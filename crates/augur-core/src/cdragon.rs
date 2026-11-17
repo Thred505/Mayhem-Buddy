@@ -55,7 +55,12 @@ pub fn mayhem_augments(cherry_json: &str, lists_json: &str) -> Result<Vec<Augmen
             "kPrismatic" => Rarity::Prismatic,
             _ => continue,
         };
-        out.push(Augment { id: c.id, name: c.name.trim().to_string(), rarity, tags: Vec::new() });
+        // Blank names are per-champion templates (e.g. GoH_PentakillAug_Generic); nothing shows them.
+        let name = c.name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        out.push(Augment { id: c.id, name: name.to_string(), rarity, tags: Vec::new() });
     }
     out.sort_by_key(|a| a.id);
     out.dedup_by_key(|a| a.id);
@@ -94,7 +99,8 @@ pub(crate) const CHERRY_SAMPLE: &str = r#"[
   {"id": 1001, "augmentNameId": "VeilOfWarding", "nameTRA": "Veil of Warding ", "rarity": "kGold"},
   {"id": 2001, "augmentNameId": "ArenaOnly", "nameTRA": "Arena Only", "rarity": "kPrismatic"},
   {"id": 3036, "augmentNameId": "DoubleTime", "nameTRA": "Double Time", "rarity": "kPrismatic"},
-  {"id": 4000, "augmentNameId": "EventThing", "nameTRA": "Event Thing", "rarity": "kEventChoice"}
+  {"id": 4000, "augmentNameId": "EventThing", "nameTRA": "Event Thing", "rarity": "kEventChoice"},
+  {"id": 3176, "augmentNameId": "GoH_Generic", "nameTRA": "   ", "rarity": "kGold"}
 ]"#;
 
 #[cfg(test)]
@@ -102,6 +108,7 @@ pub(crate) const LISTS_SAMPLE: &str = r#"[
   {"augmentList": ["Maps/ModeSpecificData/Augments/ArenaOnly"], "modeName": "CHERRY"},
   {"augmentList": ["Maps/ModeSpecificData/Augments/ARAM_ADAPt", "Maps/ModeSpecificData/Augments/VeilOfWarding",
                    "Maps/ModeSpecificData/Augments/DoubleTime", "Maps/ModeSpecificData/Augments/EventThing",
+                   "Maps/ModeSpecificData/Augments/GoH_Generic",
                    "Maps/ModeSpecificData/Augments/NotInCherry"], "modeName": "KIWI"},
   {"augmentList": ["Maps/ModeSpecificData/Augments/ArenaOnly"], "modeName": "KIWI_JADE"}
 ]"#;
