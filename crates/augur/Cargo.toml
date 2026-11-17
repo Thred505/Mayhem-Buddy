@@ -1,0 +1,7 @@
+[package]
+name = "augur"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+augur-core.workspace = true
