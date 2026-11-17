@@ -7,3 +7,4 @@ pub mod fetch;
 pub mod pack;
 #[cfg(test)]
 pub(crate) mod testkit;
+pub mod tiers;
