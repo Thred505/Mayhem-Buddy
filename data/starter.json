@@ -1,0 +1,2894 @@
+{
+  "patch": "16.22",
+  "aramhex_seq": 18,
+  "augments": [
+    {
+      "id": 1001,
+      "name": "Titan's Resolve",
+      "rarity": "prismatic",
+      "tags": [
+        "ap",
+        "ad",
+        "tank"
+      ]
+    },
+    {
+      "id": 1002,
+      "name": "Apex Inventor",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 1004,
+      "name": "Back To Basics",
+      "rarity": "prismatic",
+      "tags": [
+        "haste",
+        "heal",
+        "shield"
+      ]
+    },
+    {
+      "id": 1005,
+      "name": "Wee Woo Wee Woo",
+      "rarity": "gold",
+      "tags": [
+        "heal",
+        "shield",
+        "mobility"
+      ]
+    },
+    {
+      "id": 1006,
+      "name": "Blade Waltz",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 1007,
+      "name": "Blunt Force",
+      "rarity": "silver",
+      "tags": [
+        "ad"
+      ]
+    },
+    {
+      "id": 1011,
+      "name": "Can't Touch This",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 1013,
+      "name": "Celestial Body",
+      "rarity": "gold",
+      "tags": [
+        "tank"
+      ]
+    },
+    {
+      "id": 1015,
+      "name": "Circle of Death",
+      "rarity": "prismatic",
+      "tags": [
+        "heal"
+      ]
+    },
+    {
+      "id": 1018,
+      "name": "Courage of the Colossus",
+      "rarity": "prismatic",
+      "tags": [
+        "shield"
+      ]
+    },
+    {
+      "id": 1019,
+      "name": "Dashing",
+      "rarity": "prismatic",
+      "tags": [
+        "haste",
+        "mobility"
+      ]
+    },
+    {
+      "id": 1020,
+      "name": "Dawnbringer's Resolve",
+      "rarity": "gold",
+      "tags": [
+        "tank",
+        "heal"
+      ]
+    },
+    {
+      "id": 1022,
+      "name": "Deft",
+      "rarity": "silver",
+      "tags": [
+        "attack-speed",
+        "mobility"
+      ]
+    },
+    {
+      "id": 1025,
+      "name": "Dive Bomber",
+      "rarity": "silver",
+      "tags": []
+    },
+    {
+      "id": 1026,
+      "name": "Don't Blink",
+      "rarity": "silver",
+      "tags": [
+        "mobility"
+      ]
+    },
+    {
+      "id": 1027,
+      "name": "Earthwake",
+      "rarity": "prismatic",
+      "tags": [
+        "mobility"
+      ]
+    },
+    {
+      "id": 1028,
+      "name": "Erosion",
+      "rarity": "silver",
+      "tags": [
+        "tank"
+      ]
+    },
+    {
+      "id": 1029,
+      "name": "Ethereal Weapon",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 1030,
+      "name": "Eureka",
+      "rarity": "prismatic",
+      "tags": [
+        "ap",
+        "haste"
+      ]
+    },
+    {
+      "id": 1034,
+      "name": "Veil of Warding",
+      "rarity": "silver",
+      "tags": [
+        "shield"
+      ]
+    },
+    {
+      "id": 1036,
+      "name": "Firebrand",
+      "rarity": "gold",
+      "tags": [
+        "burn"
+      ]
+    },
+    {
+      "id": 1037,
+      "name": "First-Aid Kit",
+      "rarity": "silver",
+      "tags": [
+        "heal",
+        "shield"
+      ]
+    },
+    {
+      "id": 1038,
+      "name": "From Beginning To End",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 1041,
+      "name": "Goliath",
+      "rarity": "prismatic",
+      "tags": [
+        "ap",
+        "ad",
+        "tank"
+      ]
+    },
+    {
+      "id": 1044,
+      "name": "Ice Cold",
+      "rarity": "silver",
+      "tags": [
+        "mobility"
+      ]
+    },
+    {
+      "id": 1045,
+      "name": "Infernal Conduit",
+      "rarity": "prismatic",
+      "tags": [
+        "burn"
+      ]
+    },
+    {
+      "id": 1046,
+      "name": "Infernal Soul",
+      "rarity": "silver",
+      "tags": []
+    },
+    {
+      "id": 1047,
+      "name": "It's Critical",
+      "rarity": "gold",
+      "tags": [
+        "crit"
+      ]
+    },
+    {
+      "id": 1048,
+      "name": "Jeweled Gauntlet",
+      "rarity": "prismatic",
+      "tags": [
+        "crit"
+      ]
+    },
+    {
+      "id": 1051,
+      "name": "Light 'Em Up!",
+      "rarity": "silver",
+      "tags": []
+    },
+    {
+      "id": 1053,
+      "name": "Mad Scientist",
+      "rarity": "prismatic",
+      "tags": [
+        "ap",
+        "ad",
+        "haste",
+        "tank",
+        "mobility"
+      ]
+    },
+    {
+      "id": 1054,
+      "name": "Master of Duality",
+      "rarity": "prismatic",
+      "tags": [
+        "ap",
+        "ad"
+      ]
+    },
+    {
+      "id": 1056,
+      "name": "Mind to Matter",
+      "rarity": "silver",
+      "tags": [
+        "tank"
+      ]
+    },
+    {
+      "id": 1057,
+      "name": "Mountain Soul",
+      "rarity": "silver",
+      "tags": [
+        "shield"
+      ]
+    },
+    {
+      "id": 1058,
+      "name": "Mystic Punch",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 1060,
+      "name": "Ocean Soul",
+      "rarity": "silver",
+      "tags": [
+        "heal"
+      ]
+    },
+    {
+      "id": 1061,
+      "name": "Ok Boomerang",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 1062,
+      "name": "Omni Soul",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 1063,
+      "name": "Outlaw's Grit",
+      "rarity": "gold",
+      "tags": [
+        "tank",
+        "mobility"
+      ]
+    },
+    {
+      "id": 1067,
+      "name": "Rejuvenation",
+      "rarity": "gold",
+      "tags": [
+        "heal"
+      ]
+    },
+    {
+      "id": 1068,
+      "name": "Recursion",
+      "rarity": "gold",
+      "tags": [
+        "haste"
+      ]
+    },
+    {
+      "id": 1071,
+      "name": "Scopier Weapons",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 1072,
+      "name": "Searing Dawn",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 1073,
+      "name": "Shadow Runner",
+      "rarity": "silver",
+      "tags": [
+        "mobility"
+      ]
+    },
+    {
+      "id": 1074,
+      "name": "Shrink Ray",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 1076,
+      "name": "Sonic Boom",
+      "rarity": "silver",
+      "tags": [
+        "heal",
+        "shield"
+      ]
+    },
+    {
+      "id": 1077,
+      "name": "Soul Siphon",
+      "rarity": "gold",
+      "tags": [
+        "crit",
+        "heal"
+      ]
+    },
+    {
+      "id": 1079,
+      "name": "Symphony of War",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 1080,
+      "name": "Tank It Or Leave It",
+      "rarity": "silver",
+      "tags": [
+        "crit"
+      ]
+    },
+    {
+      "id": 1081,
+      "name": "Tap Dancer",
+      "rarity": "prismatic",
+      "tags": [
+        "attack-speed",
+        "mobility"
+      ]
+    },
+    {
+      "id": 1084,
+      "name": "Thread the Needle",
+      "rarity": "gold",
+      "tags": [
+        "tank"
+      ]
+    },
+    {
+      "id": 1087,
+      "name": "Typhoon",
+      "rarity": "silver",
+      "tags": []
+    },
+    {
+      "id": 1088,
+      "name": "Ultimate Revolution",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 1092,
+      "name": "Vulnerability",
+      "rarity": "gold",
+      "tags": [
+        "crit"
+      ]
+    },
+    {
+      "id": 1095,
+      "name": "Windspeaker's Blessing",
+      "rarity": "prismatic",
+      "tags": [
+        "tank",
+        "heal",
+        "shield"
+      ]
+    },
+    {
+      "id": 1097,
+      "name": "Witchful Thinking",
+      "rarity": "silver",
+      "tags": [
+        "ap"
+      ]
+    },
+    {
+      "id": 1098,
+      "name": "With Haste",
+      "rarity": "gold",
+      "tags": [
+        "haste",
+        "mobility"
+      ]
+    },
+    {
+      "id": 1103,
+      "name": "Bread And Butter",
+      "rarity": "gold",
+      "tags": [
+        "haste"
+      ]
+    },
+    {
+      "id": 1104,
+      "name": "Minionmancer",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 1105,
+      "name": "Homeguard",
+      "rarity": "silver",
+      "tags": [
+        "mobility"
+      ]
+    },
+    {
+      "id": 1112,
+      "name": "Ultimate Unstoppable",
+      "rarity": "silver",
+      "tags": []
+    },
+    {
+      "id": 1113,
+      "name": "Skilled Sniper",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 1115,
+      "name": "Scopiest Weapons",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 1116,
+      "name": "Flashy",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 1118,
+      "name": "Critical Healing",
+      "rarity": "gold",
+      "tags": [
+        "crit",
+        "heal",
+        "shield"
+      ]
+    },
+    {
+      "id": 1129,
+      "name": "Marksmage",
+      "rarity": "gold",
+      "tags": [
+        "ap"
+      ]
+    },
+    {
+      "id": 1133,
+      "name": "Magic Missile",
+      "rarity": "gold",
+      "tags": [
+        "tank"
+      ]
+    },
+    {
+      "id": 1134,
+      "name": "Draw Your Sword",
+      "rarity": "prismatic",
+      "tags": [
+        "ad",
+        "attack-speed",
+        "heal",
+        "mobility"
+      ]
+    },
+    {
+      "id": 1136,
+      "name": "Slap Around",
+      "rarity": "silver",
+      "tags": [
+        "ap",
+        "ad"
+      ]
+    },
+    {
+      "id": 1138,
+      "name": "Goredrink",
+      "rarity": "silver",
+      "tags": [
+        "heal"
+      ]
+    },
+    {
+      "id": 1141,
+      "name": "All For You",
+      "rarity": "gold",
+      "tags": [
+        "heal",
+        "shield"
+      ]
+    },
+    {
+      "id": 1149,
+      "name": "Impassable",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 1150,
+      "name": "Bread And Jam",
+      "rarity": "gold",
+      "tags": [
+        "haste"
+      ]
+    },
+    {
+      "id": 1151,
+      "name": "Bread and Cheese",
+      "rarity": "gold",
+      "tags": [
+        "haste"
+      ]
+    },
+    {
+      "id": 1152,
+      "name": "Steel Your Heart",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 1154,
+      "name": "Urf's Champion",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 1156,
+      "name": "Wooglet's Witchcap",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 1170,
+      "name": "Scoped Weapons",
+      "rarity": "silver",
+      "tags": []
+    },
+    {
+      "id": 1180,
+      "name": "Big Brain",
+      "rarity": "gold",
+      "tags": [
+        "ap",
+        "shield"
+      ]
+    },
+    {
+      "id": 1181,
+      "name": "Heavy Hitter",
+      "rarity": "silver",
+      "tags": [
+        "tank"
+      ]
+    },
+    {
+      "id": 1187,
+      "name": "Flashbang",
+      "rarity": "silver",
+      "tags": []
+    },
+    {
+      "id": 1194,
+      "name": "Fey Magic",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 1195,
+      "name": "Giant Slayer",
+      "rarity": "prismatic",
+      "tags": [
+        "mobility"
+      ]
+    },
+    {
+      "id": 1204,
+      "name": "Stackosaurus Rex",
+      "rarity": "silver",
+      "tags": []
+    },
+    {
+      "id": 1205,
+      "name": "ADAPt",
+      "rarity": "silver",
+      "tags": [
+        "ap",
+        "ad"
+      ]
+    },
+    {
+      "id": 1206,
+      "name": "escAPADe",
+      "rarity": "silver",
+      "tags": [
+        "ap",
+        "ad"
+      ]
+    },
+    {
+      "id": 1211,
+      "name": "It's Killing Time",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 1214,
+      "name": "Spin To Win",
+      "rarity": "silver",
+      "tags": [
+        "haste"
+      ]
+    },
+    {
+      "id": 1225,
+      "name": "Dual Wield",
+      "rarity": "prismatic",
+      "tags": [
+        "attack-speed"
+      ]
+    },
+    {
+      "id": 1237,
+      "name": "Transmute: Gold",
+      "rarity": "silver",
+      "tags": []
+    },
+    {
+      "id": 1238,
+      "name": "Transmute: Prismatic",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 1243,
+      "name": "Transmute: Chaos",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 1301,
+      "name": "Divine Intervention",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 1305,
+      "name": "Leg Day",
+      "rarity": "silver",
+      "tags": [
+        "mobility"
+      ]
+    },
+    {
+      "id": 1308,
+      "name": "FireFox",
+      "rarity": "silver",
+      "tags": [
+        "mobility"
+      ]
+    },
+    {
+      "id": 1310,
+      "name": "Clown College",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 1311,
+      "name": "Overflow",
+      "rarity": "gold",
+      "tags": [
+        "heal",
+        "shield"
+      ]
+    },
+    {
+      "id": 1314,
+      "name": "Mighty Shield",
+      "rarity": "silver",
+      "tags": [
+        "ap",
+        "ad",
+        "shield"
+      ]
+    },
+    {
+      "id": 1315,
+      "name": "Swift and Safe",
+      "rarity": "silver",
+      "tags": [
+        "shield",
+        "mobility"
+      ]
+    },
+    {
+      "id": 1318,
+      "name": "Upgrade Zhonya's",
+      "rarity": "silver",
+      "tags": [
+        "mobility"
+      ]
+    },
+    {
+      "id": 1319,
+      "name": "Upgrade Immolate",
+      "rarity": "silver",
+      "tags": []
+    },
+    {
+      "id": 1320,
+      "name": "Upgrade Collector",
+      "rarity": "silver",
+      "tags": [
+        "execute"
+      ]
+    },
+    {
+      "id": 1322,
+      "name": "Get Excited!",
+      "rarity": "gold",
+      "tags": [
+        "attack-speed",
+        "mobility"
+      ]
+    },
+    {
+      "id": 1323,
+      "name": "Cruelty",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 1324,
+      "name": "Protein Shake",
+      "rarity": "prismatic",
+      "tags": [
+        "tank",
+        "heal",
+        "shield"
+      ]
+    },
+    {
+      "id": 1325,
+      "name": "Glass Cannon",
+      "rarity": "prismatic",
+      "tags": [
+        "tank"
+      ]
+    },
+    {
+      "id": 1326,
+      "name": "Nightstalking",
+      "rarity": "gold",
+      "tags": [
+        "mobility"
+      ]
+    },
+    {
+      "id": 1328,
+      "name": "Critical Rhythm",
+      "rarity": "gold",
+      "tags": [
+        "crit",
+        "attack-speed"
+      ]
+    },
+    {
+      "id": 1329,
+      "name": "Biggest Snowball Ever",
+      "rarity": "prismatic",
+      "tags": [
+        "haste"
+      ]
+    },
+    {
+      "id": 1331,
+      "name": "Empyrean Promise",
+      "rarity": "prismatic",
+      "tags": [
+        "heal",
+        "shield"
+      ]
+    },
+    {
+      "id": 1332,
+      "name": "Ominous Pact",
+      "rarity": "prismatic",
+      "tags": [
+        "ap",
+        "tank",
+        "heal",
+        "mobility"
+      ]
+    },
+    {
+      "id": 1333,
+      "name": "Escape Plan",
+      "rarity": "silver",
+      "tags": [
+        "tank",
+        "shield",
+        "mobility"
+      ]
+    },
+    {
+      "id": 1335,
+      "name": "Goldrend",
+      "rarity": "prismatic",
+      "tags": [
+        "mobility"
+      ]
+    },
+    {
+      "id": 1336,
+      "name": "Upgrade Infinity Edge",
+      "rarity": "gold",
+      "tags": [
+        "crit"
+      ]
+    },
+    {
+      "id": 1337,
+      "name": "King Me",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 1343,
+      "name": "Sneakerhead",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 1344,
+      "name": "Final Form",
+      "rarity": "prismatic",
+      "tags": [
+        "tank",
+        "heal",
+        "shield",
+        "mobility"
+      ]
+    },
+    {
+      "id": 1347,
+      "name": "Poltergeist",
+      "rarity": "silver",
+      "tags": []
+    },
+    {
+      "id": 1348,
+      "name": "Flash 2",
+      "rarity": "silver",
+      "tags": []
+    },
+    {
+      "id": 1349,
+      "name": "Ultimate Awakening",
+      "rarity": "prismatic",
+      "tags": [
+        "haste"
+      ]
+    },
+    {
+      "id": 1353,
+      "name": "Tank Engine",
+      "rarity": "gold",
+      "tags": [
+        "tank"
+      ]
+    },
+    {
+      "id": 1358,
+      "name": "Pinball",
+      "rarity": "gold",
+      "tags": [
+        "haste",
+        "mobility"
+      ]
+    },
+    {
+      "id": 1361,
+      "name": "Icathia's Fall",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 1373,
+      "name": "Shrink Engine",
+      "rarity": "gold",
+      "tags": [
+        "haste",
+        "mobility"
+      ]
+    },
+    {
+      "id": 1375,
+      "name": "Soul Eater",
+      "rarity": "gold",
+      "tags": [
+        "tank"
+      ]
+    },
+    {
+      "id": 1379,
+      "name": "Upgrade Sword of Blossoming Dawn",
+      "rarity": "prismatic",
+      "tags": [
+        "attack-speed",
+        "tank",
+        "heal",
+        "mobility"
+      ]
+    },
+    {
+      "id": 1384,
+      "name": "Donation",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 1386,
+      "name": "Spin Me Right Round",
+      "rarity": "silver",
+      "tags": []
+    },
+    {
+      "id": 1388,
+      "name": "Infinite Recursion",
+      "rarity": "prismatic",
+      "tags": [
+        "haste"
+      ]
+    },
+    {
+      "id": 1389,
+      "name": "Hand of Baron",
+      "rarity": "prismatic",
+      "tags": [
+        "ap",
+        "ad"
+      ]
+    },
+    {
+      "id": 1390,
+      "name": "Phenomenal Evil",
+      "rarity": "gold",
+      "tags": [
+        "ap"
+      ]
+    },
+    {
+      "id": 1392,
+      "name": "Holy Snowball",
+      "rarity": "prismatic",
+      "tags": [
+        "haste",
+        "mobility"
+      ]
+    },
+    {
+      "id": 1401,
+      "name": "Growth Spurt",
+      "rarity": "gold",
+      "tags": [
+        "tank"
+      ]
+    },
+    {
+      "id": 1402,
+      "name": "Stats on Stats on Stats!",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 1403,
+      "name": "Stats on Stats!",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 1404,
+      "name": "Stats!",
+      "rarity": "silver",
+      "tags": []
+    },
+    {
+      "id": 1413,
+      "name": "Stuck In Here With Me",
+      "rarity": "prismatic",
+      "tags": [
+        "haste"
+      ]
+    },
+    {
+      "id": 1415,
+      "name": "Twin Fire",
+      "rarity": "silver",
+      "tags": [
+        "crit"
+      ]
+    },
+    {
+      "id": 1416,
+      "name": "Hextech Soul",
+      "rarity": "silver",
+      "tags": []
+    },
+    {
+      "id": 1420,
+      "name": "Sonata",
+      "rarity": "gold",
+      "tags": [
+        "heal",
+        "shield",
+        "mobility"
+      ]
+    },
+    {
+      "id": 1421,
+      "name": "Prom Queen",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 1996,
+      "name": "Upgrade Sheen",
+      "rarity": "gold",
+      "tags": [
+        "heal"
+      ]
+    },
+    {
+      "id": 2004,
+      "name": "Empowered By The Faithful",
+      "rarity": "prismatic",
+      "tags": [
+        "heal",
+        "shield",
+        "execute"
+      ]
+    },
+    {
+      "id": 2005,
+      "name": "Triggered Inferno",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 2009,
+      "name": "Zealot",
+      "rarity": "silver",
+      "tags": [
+        "crit",
+        "attack-speed"
+      ]
+    },
+    {
+      "id": 2010,
+      "name": "Double Tap",
+      "rarity": "prismatic",
+      "tags": [
+        "on-hit",
+        "crit"
+      ]
+    },
+    {
+      "id": 2016,
+      "name": "Juiced",
+      "rarity": "silver",
+      "tags": [
+        "on-hit",
+        "crit"
+      ]
+    },
+    {
+      "id": 2018,
+      "name": "Purist - Caster",
+      "rarity": "silver",
+      "tags": [
+        "attack-speed",
+        "haste"
+      ]
+    },
+    {
+      "id": 2026,
+      "name": "Kill Secured",
+      "rarity": "silver",
+      "tags": [
+        "mobility"
+      ]
+    },
+    {
+      "id": 2032,
+      "name": "Shark Bait",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 2034,
+      "name": "Shark Tempest",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 2043,
+      "name": "Nature is Healing",
+      "rarity": "gold",
+      "tags": [
+        "heal"
+      ]
+    },
+    {
+      "id": 2054,
+      "name": "Tripleshot",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 2055,
+      "name": "Multishot",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 2062,
+      "name": "Echo Cast",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 2064,
+      "name": "Quickstep",
+      "rarity": "gold",
+      "tags": [
+        "mobility"
+      ]
+    },
+    {
+      "id": 2065,
+      "name": "Terror",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 2072,
+      "name": "Spell Split",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 2073,
+      "name": "Siphon",
+      "rarity": "silver",
+      "tags": [
+        "heal"
+      ]
+    },
+    {
+      "id": 2076,
+      "name": "Stay Resolute",
+      "rarity": "silver",
+      "tags": [
+        "tank"
+      ]
+    },
+    {
+      "id": 2077,
+      "name": "Ravenous Bind",
+      "rarity": "gold",
+      "tags": [
+        "heal"
+      ]
+    },
+    {
+      "id": 2078,
+      "name": "Chain Reaction",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 2080,
+      "name": "Snowblast",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 2083,
+      "name": "Tooth Fairy",
+      "rarity": "gold",
+      "tags": [
+        "ad"
+      ]
+    },
+    {
+      "id": 2087,
+      "name": "Archmage",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 2088,
+      "name": "Snowday",
+      "rarity": "silver",
+      "tags": [
+        "haste"
+      ]
+    },
+    {
+      "id": 2091,
+      "name": "Endless Decimation",
+      "rarity": "gold",
+      "tags": [
+        "heal"
+      ]
+    },
+    {
+      "id": 2096,
+      "name": "Lil' Extra Help",
+      "rarity": "gold",
+      "tags": [
+        "attack-speed"
+      ]
+    },
+    {
+      "id": 2098,
+      "name": "En Passant",
+      "rarity": "prismatic",
+      "tags": [
+        "tank",
+        "heal",
+        "mobility"
+      ]
+    },
+    {
+      "id": 2099,
+      "name": "Rite of Ascension",
+      "rarity": "prismatic",
+      "tags": [
+        "mobility"
+      ]
+    },
+    {
+      "id": 2100,
+      "name": "Pursuit of Haste",
+      "rarity": "gold",
+      "tags": [
+        "haste"
+      ]
+    },
+    {
+      "id": 2102,
+      "name": "Pressure Cooker",
+      "rarity": "gold",
+      "tags": [
+        "tank",
+        "burn"
+      ]
+    },
+    {
+      "id": 2103,
+      "name": "From Downtown",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 2104,
+      "name": "Spirit Bomb",
+      "rarity": "prismatic",
+      "tags": [
+        "tank",
+        "heal",
+        "shield"
+      ]
+    },
+    {
+      "id": 2107,
+      "name": "Hellbent",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 2109,
+      "name": "Snap Back",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 2111,
+      "name": "BONK!",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 2115,
+      "name": "Squishy Slappy Grab",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 2116,
+      "name": "Pursuit of Power",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 2119,
+      "name": "Overextender",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 2123,
+      "name": "Overloaded",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 2125,
+      "name": "It's Go Time",
+      "rarity": "silver",
+      "tags": [
+        "mobility"
+      ]
+    },
+    {
+      "id": 2126,
+      "name": "Reload",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 2127,
+      "name": "Forged By The Master",
+      "rarity": "silver",
+      "tags": []
+    },
+    {
+      "id": 2129,
+      "name": "Terrain'd",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 2131,
+      "name": "Don't Change the Channel",
+      "rarity": "silver",
+      "tags": [
+        "shield"
+      ]
+    },
+    {
+      "id": 2132,
+      "name": "Warlock Juicebox",
+      "rarity": "gold",
+      "tags": [
+        "heal"
+      ]
+    },
+    {
+      "id": 2133,
+      "name": "Mercy's Strike",
+      "rarity": "gold",
+      "tags": [
+        "attack-speed",
+        "tank",
+        "heal",
+        "shield",
+        "mobility"
+      ]
+    },
+    {
+      "id": 2134,
+      "name": "Surge Field",
+      "rarity": "prismatic",
+      "tags": [
+        "haste",
+        "mobility"
+      ]
+    },
+    {
+      "id": 2135,
+      "name": "Pin Cushion",
+      "rarity": "prismatic",
+      "tags": [
+        "mobility",
+        "execute"
+      ]
+    },
+    {
+      "id": 2136,
+      "name": "Trusty Weapon",
+      "rarity": "silver",
+      "tags": []
+    },
+    {
+      "id": 2137,
+      "name": "Pat On The Back",
+      "rarity": "gold",
+      "tags": [
+        "shield",
+        "mobility"
+      ]
+    },
+    {
+      "id": 2138,
+      "name": "Adaptive Ward",
+      "rarity": "silver",
+      "tags": [
+        "tank"
+      ]
+    },
+    {
+      "id": 2139,
+      "name": "Porcupine",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 2140,
+      "name": "Upgrade Ravenous Hydra",
+      "rarity": "gold",
+      "tags": [
+        "heal"
+      ]
+    },
+    {
+      "id": 2141,
+      "name": "Ultra Hydra",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 2143,
+      "name": "Upgrade Sundered Sky",
+      "rarity": "gold",
+      "tags": [
+        "heal"
+      ]
+    },
+    {
+      "id": 2144,
+      "name": "Bolstered",
+      "rarity": "silver",
+      "tags": [
+        "shield"
+      ]
+    },
+    {
+      "id": 2157,
+      "name": "Upgrade Death's Dance",
+      "rarity": "silver",
+      "tags": [
+        "heal"
+      ]
+    },
+    {
+      "id": 3004,
+      "name": "Get Jinxed",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 3016,
+      "name": "Third Times the Harm",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 3018,
+      "name": "Big Shot",
+      "rarity": "prismatic",
+      "tags": [
+        "ad",
+        "crit",
+        "attack-speed"
+      ]
+    },
+    {
+      "id": 3025,
+      "name": "Sound Barrier",
+      "rarity": "silver",
+      "tags": [
+        "shield",
+        "mobility"
+      ]
+    },
+    {
+      "id": 3036,
+      "name": "Double Time",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 3039,
+      "name": "Salvation",
+      "rarity": "gold",
+      "tags": [
+        "tank",
+        "heal"
+      ]
+    },
+    {
+      "id": 3048,
+      "name": "Bouncing Bees",
+      "rarity": "prismatic",
+      "tags": [
+        "ad"
+      ]
+    },
+    {
+      "id": 3049,
+      "name": "Armored Impact",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 3051,
+      "name": "Blue Barrier",
+      "rarity": "silver",
+      "tags": [
+        "shield"
+      ]
+    },
+    {
+      "id": 3052,
+      "name": "Hands off the Talent",
+      "rarity": "silver",
+      "tags": [
+        "on-hit"
+      ]
+    },
+    {
+      "id": 3053,
+      "name": "Mosh Monster",
+      "rarity": "prismatic",
+      "tags": [
+        "tank"
+      ]
+    },
+    {
+      "id": 3055,
+      "name": "Ultimate Recursion",
+      "rarity": "silver",
+      "tags": [
+        "haste"
+      ]
+    },
+    {
+      "id": 3058,
+      "name": "Tickle Monster",
+      "rarity": "gold",
+      "tags": [
+        "ad",
+        "on-hit",
+        "attack-speed"
+      ]
+    },
+    {
+      "id": 3059,
+      "name": "No Mana, No Problem",
+      "rarity": "silver",
+      "tags": [
+        "ap"
+      ]
+    },
+    {
+      "id": 3060,
+      "name": "One Hit Wonder",
+      "rarity": "gold",
+      "tags": [
+        "haste"
+      ]
+    },
+    {
+      "id": 3063,
+      "name": "Gift of the Drowned",
+      "rarity": "silver",
+      "tags": [
+        "ad",
+        "tank"
+      ]
+    },
+    {
+      "id": 3071,
+      "name": "Brass Blast",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 3075,
+      "name": "Recoil",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 3078,
+      "name": "The Boom and the Bass",
+      "rarity": "gold",
+      "tags": [
+        "mobility"
+      ]
+    },
+    {
+      "id": 3079,
+      "name": "Totentanz",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 3081,
+      "name": "Weapon of Destiny",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 3085,
+      "name": "Flow of Spirit",
+      "rarity": "silver",
+      "tags": [
+        "attack-speed"
+      ]
+    },
+    {
+      "id": 3086,
+      "name": "BEES!!!",
+      "rarity": "gold",
+      "tags": [
+        "on-hit"
+      ]
+    },
+    {
+      "id": 3088,
+      "name": "CRIMSON COBALT",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 3094,
+      "name": "Lich Brain",
+      "rarity": "silver",
+      "tags": [
+        "ap"
+      ]
+    },
+    {
+      "id": 3116,
+      "name": "Take'em Down Down Down",
+      "rarity": "gold",
+      "tags": [
+        "heal"
+      ]
+    },
+    {
+      "id": 3118,
+      "name": "Arcane Axiom",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 3121,
+      "name": "Fruitify",
+      "rarity": "silver",
+      "tags": [
+        "heal"
+      ]
+    },
+    {
+      "id": 3123,
+      "name": "Jeweled Bracelet",
+      "rarity": "gold",
+      "tags": [
+        "crit"
+      ]
+    },
+    {
+      "id": 3129,
+      "name": "Sap Magic",
+      "rarity": "gold",
+      "tags": [
+        "heal"
+      ]
+    },
+    {
+      "id": 3131,
+      "name": "Still Here",
+      "rarity": "gold",
+      "tags": [
+        "attack-speed",
+        "tank",
+        "heal"
+      ]
+    },
+    {
+      "id": 3132,
+      "name": "Heavy Is The Crown",
+      "rarity": "gold",
+      "tags": [
+        "ap",
+        "ad",
+        "attack-speed",
+        "mobility"
+      ]
+    },
+    {
+      "id": 3134,
+      "name": "Lonely Warrior",
+      "rarity": "silver",
+      "tags": [
+        "attack-speed",
+        "tank"
+      ]
+    },
+    {
+      "id": 3149,
+      "name": "Group Hug",
+      "rarity": "prismatic",
+      "tags": [
+        "heal",
+        "shield"
+      ]
+    },
+    {
+      "id": 3150,
+      "name": "Upgrade Stormsurge",
+      "rarity": "gold",
+      "tags": [
+        "tank"
+      ]
+    },
+    {
+      "id": 3159,
+      "name": "RISE",
+      "rarity": "prismatic",
+      "tags": []
+    },
+    {
+      "id": 3163,
+      "name": "Enchanting Butterflies",
+      "rarity": "gold",
+      "tags": [
+        "heal",
+        "shield"
+      ]
+    },
+    {
+      "id": 3170,
+      "name": "HEAVY",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 3171,
+      "name": "POWER",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 3172,
+      "name": "THRASH",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 3173,
+      "name": "DOOM",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 3176,
+      "name": "",
+      "rarity": "gold",
+      "tags": []
+    },
+    {
+      "id": 12317,
+      "name": "Pandora's Box",
+      "rarity": "prismatic",
+      "tags": []
+    }
+  ],
+  "champions": [
+    {
+      "id": 1,
+      "name": "Annie",
+      "alias": "Annie"
+    },
+    {
+      "id": 2,
+      "name": "Olaf",
+      "alias": "Olaf"
+    },
+    {
+      "id": 3,
+      "name": "Galio",
+      "alias": "Galio"
+    },
+    {
+      "id": 4,
+      "name": "Twisted Fate",
+      "alias": "TwistedFate"
+    },
+    {
+      "id": 5,
+      "name": "Xin Zhao",
+      "alias": "XinZhao"
+    },
+    {
+      "id": 6,
+      "name": "Urgot",
+      "alias": "Urgot"
+    },
+    {
+      "id": 7,
+      "name": "LeBlanc",
+      "alias": "Leblanc"
+    },
+    {
+      "id": 8,
+      "name": "Vladimir",
+      "alias": "Vladimir"
+    },
+    {
+      "id": 9,
+      "name": "Fiddlesticks",
+      "alias": "FiddleSticks"
+    },
+    {
+      "id": 10,
+      "name": "Kayle",
+      "alias": "Kayle"
+    },
+    {
+      "id": 11,
+      "name": "Master Yi",
+      "alias": "MasterYi"
+    },
+    {
+      "id": 12,
+      "name": "Alistar",
+      "alias": "Alistar"
+    },
+    {
+      "id": 13,
+      "name": "Ryze",
+      "alias": "Ryze"
+    },
+    {
+      "id": 14,
+      "name": "Sion",
+      "alias": "Sion"
+    },
+    {
+      "id": 15,
+      "name": "Sivir",
+      "alias": "Sivir"
+    },
+    {
+      "id": 16,
+      "name": "Soraka",
+      "alias": "Soraka"
+    },
+    {
+      "id": 17,
+      "name": "Teemo",
+      "alias": "Teemo"
+    },
+    {
+      "id": 18,
+      "name": "Tristana",
+      "alias": "Tristana"
+    },
+    {
+      "id": 19,
+      "name": "Warwick",
+      "alias": "Warwick"
+    },
+    {
+      "id": 20,
+      "name": "Nunu & Willump",
+      "alias": "Nunu"
+    },
+    {
+      "id": 21,
+      "name": "Miss Fortune",
+      "alias": "MissFortune"
+    },
+    {
+      "id": 22,
+      "name": "Ashe",
+      "alias": "Ashe"
+    },
+    {
+      "id": 23,
+      "name": "Tryndamere",
+      "alias": "Tryndamere"
+    },
+    {
+      "id": 24,
+      "name": "Jax",
+      "alias": "Jax"
+    },
+    {
+      "id": 25,
+      "name": "Morgana",
+      "alias": "Morgana"
+    },
+    {
+      "id": 26,
+      "name": "Zilean",
+      "alias": "Zilean"
+    },
+    {
+      "id": 27,
+      "name": "Singed",
+      "alias": "Singed"
+    },
+    {
+      "id": 28,
+      "name": "Evelynn",
+      "alias": "Evelynn"
+    },
+    {
+      "id": 29,
+      "name": "Twitch",
+      "alias": "Twitch"
+    },
+    {
+      "id": 30,
+      "name": "Karthus",
+      "alias": "Karthus"
+    },
+    {
+      "id": 31,
+      "name": "Cho'Gath",
+      "alias": "Chogath"
+    },
+    {
+      "id": 32,
+      "name": "Amumu",
+      "alias": "Amumu"
+    },
+    {
+      "id": 33,
+      "name": "Rammus",
+      "alias": "Rammus"
+    },
+    {
+      "id": 34,
+      "name": "Anivia",
+      "alias": "Anivia"
+    },
+    {
+      "id": 35,
+      "name": "Shaco",
+      "alias": "Shaco"
+    },
+    {
+      "id": 36,
+      "name": "Dr. Mundo",
+      "alias": "DrMundo"
+    },
+    {
+      "id": 37,
+      "name": "Sona",
+      "alias": "Sona"
+    },
+    {
+      "id": 38,
+      "name": "Kassadin",
+      "alias": "Kassadin"
+    },
+    {
+      "id": 39,
+      "name": "Irelia",
+      "alias": "Irelia"
+    },
+    {
+      "id": 40,
+      "name": "Janna",
+      "alias": "Janna"
+    },
+    {
+      "id": 41,
+      "name": "Gangplank",
+      "alias": "Gangplank"
+    },
+    {
+      "id": 42,
+      "name": "Corki",
+      "alias": "Corki"
+    },
+    {
+      "id": 43,
+      "name": "Karma",
+      "alias": "Karma"
+    },
+    {
+      "id": 44,
+      "name": "Taric",
+      "alias": "Taric"
+    },
+    {
+      "id": 45,
+      "name": "Veigar",
+      "alias": "Veigar"
+    },
+    {
+      "id": 48,
+      "name": "Trundle",
+      "alias": "Trundle"
+    },
+    {
+      "id": 50,
+      "name": "Swain",
+      "alias": "Swain"
+    },
+    {
+      "id": 51,
+      "name": "Caitlyn",
+      "alias": "Caitlyn"
+    },
+    {
+      "id": 53,
+      "name": "Blitzcrank",
+      "alias": "Blitzcrank"
+    },
+    {
+      "id": 54,
+      "name": "Malphite",
+      "alias": "Malphite"
+    },
+    {
+      "id": 55,
+      "name": "Katarina",
+      "alias": "Katarina"
+    },
+    {
+      "id": 56,
+      "name": "Nocturne",
+      "alias": "Nocturne"
+    },
+    {
+      "id": 57,
+      "name": "Maokai",
+      "alias": "Maokai"
+    },
+    {
+      "id": 58,
+      "name": "Renekton",
+      "alias": "Renekton"
+    },
+    {
+      "id": 59,
+      "name": "Jarvan IV",
+      "alias": "JarvanIV"
+    },
+    {
+      "id": 60,
+      "name": "Elise",
+      "alias": "Elise"
+    },
+    {
+      "id": 61,
+      "name": "Orianna",
+      "alias": "Orianna"
+    },
+    {
+      "id": 62,
+      "name": "Wukong",
+      "alias": "MonkeyKing"
+    },
+    {
+      "id": 63,
+      "name": "Brand",
+      "alias": "Brand"
+    },
+    {
+      "id": 64,
+      "name": "Lee Sin",
+      "alias": "LeeSin"
+    },
+    {
+      "id": 67,
+      "name": "Vayne",
+      "alias": "Vayne"
+    },
+    {
+      "id": 68,
+      "name": "Rumble",
+      "alias": "Rumble"
+    },
+    {
+      "id": 69,
+      "name": "Cassiopeia",
+      "alias": "Cassiopeia"
+    },
+    {
+      "id": 72,
+      "name": "Skarner",
+      "alias": "Skarner"
+    },
+    {
+      "id": 74,
+      "name": "Heimerdinger",
+      "alias": "Heimerdinger"
+    },
+    {
+      "id": 75,
+      "name": "Nasus",
+      "alias": "Nasus"
+    },
+    {
+      "id": 76,
+      "name": "Nidalee",
+      "alias": "Nidalee"
+    },
+    {
+      "id": 77,
+      "name": "Udyr",
+      "alias": "Udyr"
+    },
+    {
+      "id": 78,
+      "name": "Poppy",
+      "alias": "Poppy"
+    },
+    {
+      "id": 79,
+      "name": "Gragas",
+      "alias": "Gragas"
+    },
+    {
+      "id": 80,
+      "name": "Pantheon",
+      "alias": "Pantheon"
+    },
+    {
+      "id": 81,
+      "name": "Ezreal",
+      "alias": "Ezreal"
+    },
+    {
+      "id": 82,
+      "name": "Mordekaiser",
+      "alias": "Mordekaiser"
+    },
+    {
+      "id": 83,
+      "name": "Yorick",
+      "alias": "Yorick"
+    },
+    {
+      "id": 84,
+      "name": "Akali",
+      "alias": "Akali"
+    },
+    {
+      "id": 85,
+      "name": "Kennen",
+      "alias": "Kennen"
+    },
+    {
+      "id": 86,
+      "name": "Garen",
+      "alias": "Garen"
+    },
+    {
+      "id": 89,
+      "name": "Leona",
+      "alias": "Leona"
+    },
+    {
+      "id": 90,
+      "name": "Malzahar",
+      "alias": "Malzahar"
+    },
+    {
+      "id": 91,
+      "name": "Talon",
+      "alias": "Talon"
+    },
+    {
+      "id": 92,
+      "name": "Riven",
+      "alias": "Riven"
+    },
+    {
+      "id": 96,
+      "name": "Kog'Maw",
+      "alias": "KogMaw"
+    },
+    {
+      "id": 98,
+      "name": "Shen",
+      "alias": "Shen"
+    },
+    {
+      "id": 99,
+      "name": "Lux",
+      "alias": "Lux"
+    },
+    {
+      "id": 101,
+      "name": "Xerath",
+      "alias": "Xerath"
+    },
+    {
+      "id": 102,
+      "name": "Shyvana",
+      "alias": "Shyvana"
+    },
+    {
+      "id": 103,
+      "name": "Ahri",
+      "alias": "Ahri"
+    },
+    {
+      "id": 104,
+      "name": "Graves",
+      "alias": "Graves"
+    },
+    {
+      "id": 105,
+      "name": "Fizz",
+      "alias": "Fizz"
+    },
+    {
+      "id": 106,
+      "name": "Volibear",
+      "alias": "Volibear"
+    },
+    {
+      "id": 107,
+      "name": "Rengar",
+      "alias": "Rengar"
+    },
+    {
+      "id": 110,
+      "name": "Varus",
+      "alias": "Varus"
+    },
+    {
+      "id": 111,
+      "name": "Nautilus",
+      "alias": "Nautilus"
+    },
+    {
+      "id": 112,
+      "name": "Viktor",
+      "alias": "Viktor"
+    },
+    {
+      "id": 113,
+      "name": "Sejuani",
+      "alias": "Sejuani"
+    },
+    {
+      "id": 114,
+      "name": "Fiora",
+      "alias": "Fiora"
+    },
+    {
+      "id": 115,
+      "name": "Ziggs",
+      "alias": "Ziggs"
+    },
+    {
+      "id": 117,
+      "name": "Lulu",
+      "alias": "Lulu"
+    },
+    {
+      "id": 119,
+      "name": "Draven",
+      "alias": "Draven"
+    },
+    {
+      "id": 120,
+      "name": "Hecarim",
+      "alias": "Hecarim"
+    },
+    {
+      "id": 121,
+      "name": "Kha'Zix",
+      "alias": "Khazix"
+    },
+    {
+      "id": 122,
+      "name": "Darius",
+      "alias": "Darius"
+    },
+    {
+      "id": 126,
+      "name": "Jayce",
+      "alias": "Jayce"
+    },
+    {
+      "id": 127,
+      "name": "Lissandra",
+      "alias": "Lissandra"
+    },
+    {
+      "id": 131,
+      "name": "Diana",
+      "alias": "Diana"
+    },
+    {
+      "id": 133,
+      "name": "Quinn",
+      "alias": "Quinn"
+    },
+    {
+      "id": 134,
+      "name": "Syndra",
+      "alias": "Syndra"
+    },
+    {
+      "id": 136,
+      "name": "Aurelion Sol",
+      "alias": "AurelionSol"
+    },
+    {
+      "id": 141,
+      "name": "Kayn",
+      "alias": "Kayn"
+    },
+    {
+      "id": 142,
+      "name": "Zoe",
+      "alias": "Zoe"
+    },
+    {
+      "id": 143,
+      "name": "Zyra",
+      "alias": "Zyra"
+    },
+    {
+      "id": 145,
+      "name": "Kai'Sa",
+      "alias": "Kaisa"
+    },
+    {
+      "id": 147,
+      "name": "Seraphine",
+      "alias": "Seraphine"
+    },
+    {
+      "id": 150,
+      "name": "Gnar",
+      "alias": "Gnar"
+    },
+    {
+      "id": 154,
+      "name": "Zac",
+      "alias": "Zac"
+    },
+    {
+      "id": 157,
+      "name": "Yasuo",
+      "alias": "Yasuo"
+    },
+    {
+      "id": 161,
+      "name": "Vel'Koz",
+      "alias": "Velkoz"
+    },
+    {
+      "id": 163,
+      "name": "Taliyah",
+      "alias": "Taliyah"
+    },
+    {
+      "id": 164,
+      "name": "Camille",
+      "alias": "Camille"
+    },
+    {
+      "id": 166,
+      "name": "Akshan",
+      "alias": "Akshan"
+    },
+    {
+      "id": 200,
+      "name": "Bel'Veth",
+      "alias": "Belveth"
+    },
+    {
+      "id": 201,
+      "name": "Braum",
+      "alias": "Braum"
+    },
+    {
+      "id": 202,
+      "name": "Jhin",
+      "alias": "Jhin"
+    },
+    {
+      "id": 203,
+      "name": "Kindred",
+      "alias": "Kindred"
+    },
+    {
+      "id": 221,
+      "name": "Zeri",
+      "alias": "Zeri"
+    },
+    {
+      "id": 222,
+      "name": "Jinx",
+      "alias": "Jinx"
+    },
+    {
+      "id": 223,
+      "name": "Tahm Kench",
+      "alias": "TahmKench"
+    },
+    {
+      "id": 233,
+      "name": "Briar",
+      "alias": "Briar"
+    },
+    {
+      "id": 234,
+      "name": "Viego",
+      "alias": "Viego"
+    },
+    {
+      "id": 235,
+      "name": "Senna",
+      "alias": "Senna"
+    },
+    {
+      "id": 236,
+      "name": "Lucian",
+      "alias": "Lucian"
+    },
+    {
+      "id": 238,
+      "name": "Zed",
+      "alias": "Zed"
+    },
+    {
+      "id": 240,
+      "name": "Kled",
+      "alias": "Kled"
+    },
+    {
+      "id": 245,
+      "name": "Ekko",
+      "alias": "Ekko"
+    },
+    {
+      "id": 246,
+      "name": "Qiyana",
+      "alias": "Qiyana"
+    },
+    {
+      "id": 254,
+      "name": "Vi",
+      "alias": "Vi"
+    },
+    {
+      "id": 266,
+      "name": "Aatrox",
+      "alias": "Aatrox"
+    },
+    {
+      "id": 267,
+      "name": "Nami",
+      "alias": "Nami"
+    },
+    {
+      "id": 268,
+      "name": "Azir",
+      "alias": "Azir"
+    },
+    {
+      "id": 350,
+      "name": "Yuumi",
+      "alias": "Yuumi"
+    },
+    {
+      "id": 360,
+      "name": "Samira",
+      "alias": "Samira"
+    },
+    {
+      "id": 412,
+      "name": "Thresh",
+      "alias": "Thresh"
+    },
+    {
+      "id": 420,
+      "name": "Illaoi",
+      "alias": "Illaoi"
+    },
+    {
+      "id": 421,
+      "name": "Rek'Sai",
+      "alias": "RekSai"
+    },
+    {
+      "id": 427,
+      "name": "Ivern",
+      "alias": "Ivern"
+    },
+    {
+      "id": 429,
+      "name": "Kalista",
+      "alias": "Kalista"
+    },
+    {
+      "id": 432,
+      "name": "Bard",
+      "alias": "Bard"
+    },
+    {
+      "id": 497,
+      "name": "Rakan",
+      "alias": "Rakan"
+    },
+    {
+      "id": 498,
+      "name": "Xayah",
+      "alias": "Xayah"
+    },
+    {
+      "id": 516,
+      "name": "Ornn",
+      "alias": "Ornn"
+    },
+    {
+      "id": 517,
+      "name": "Sylas",
+      "alias": "Sylas"
+    },
+    {
+      "id": 518,
+      "name": "Neeko",
+      "alias": "Neeko"
+    },
+    {
+      "id": 523,
+      "name": "Aphelios",
+      "alias": "Aphelios"
+    },
+    {
+      "id": 526,
+      "name": "Rell",
+      "alias": "Rell"
+    },
+    {
+      "id": 555,
+      "name": "Pyke",
+      "alias": "Pyke"
+    },
+    {
+      "id": 711,
+      "name": "Vex",
+      "alias": "Vex"
+    },
+    {
+      "id": 777,
+      "name": "Yone",
+      "alias": "Yone"
+    },
+    {
+      "id": 799,
+      "name": "Ambessa",
+      "alias": "Ambessa"
+    },
+    {
+      "id": 800,
+      "name": "Mel",
+      "alias": "Mel"
+    },
+    {
+      "id": 804,
+      "name": "Yunara",
+      "alias": "Yunara"
+    },
+    {
+      "id": 805,
+      "name": "Locke",
+      "alias": "Locke"
+    },
+    {
+      "id": 875,
+      "name": "Sett",
+      "alias": "Sett"
+    },
+    {
+      "id": 876,
+      "name": "Lillia",
+      "alias": "Lillia"
+    },
+    {
+      "id": 887,
+      "name": "Gwen",
+      "alias": "Gwen"
+    },
+    {
+      "id": 888,
+      "name": "Renata Glasc",
+      "alias": "Renata"
+    },
+    {
+      "id": 893,
+      "name": "Aurora",
+      "alias": "Aurora"
+    },
+    {
+      "id": 895,
+      "name": "Nilah",
+      "alias": "Nilah"
+    },
+    {
+      "id": 897,
+      "name": "K'Sante",
+      "alias": "KSante"
+    },
+    {
+      "id": 901,
+      "name": "Smolder",
+      "alias": "Smolder"
+    },
+    {
+      "id": 902,
+      "name": "Milio",
+      "alias": "Milio"
+    },
+    {
+      "id": 904,
+      "name": "Zaahen",
+      "alias": "Zaahen"
+    },
+    {
+      "id": 910,
+      "name": "Hwei",
+      "alias": "Hwei"
+    },
+    {
+      "id": 950,
+      "name": "Naafiri",
+      "alias": "Naafiri"
+    }
+  ],
+  "tiers": {
+    "1": "-C?---C--C------ACA---A-BAB-B-ADBCDABA--A-B-------B-C--BABBACB---CB-B--DCA-BA-A--BA-B-B--BABC-B-BC-B--BC-DC-B-B-A---BC-B-C-AB-B?SSAC-BBC-BB--D-D--DB----B-----------CC---CC-C-----B?C-----A------------B--BBA--S--B-B--CCBDA-ABBBB----B-AA--BBA?-B",
+    "2": "ACD-BABBC--ABBA-BB-BC-BB--C-C-S-D?BB-S--BB--C-BA-BCAD---BC-B--BB-----B--BCCA-B-A?-A---C-ABABCABS?---CBB---BBB--S?---SB?BBBBB--A?B?-CBBABSB--BC-A--B?A----D-CB-------CB-BBCDC------CSDA-------D---BASCCBBB--?BS-?-ABD-CC?-SCAAAB-SBB-BACB----BBB?-A",
+    "3": "SBS-B-DB-BBB-B-CBBB---BAD-B-B-SCBBBA-AB-B-BA--------C--BBC-----B-C--B--BABABA-BA?DS-B-D--BBBCBBBC-BBA--A----B-BAB---C-?CABSAS-BDSSACABBBCB?-BC-BB-CBB-----B-----B---CB--ABBA------BBD----BB------B-----B---CB-BB--C-B--D-ABB-BCSBBA-A-CB-B--BAB?-D",
+    "4": "-BS--D---B--D---B-S-D-S-C-BDADSDABCAAS--ACB-D-DDCDCD-C-BAB-S-BB--BBDB--CC--SSCS---S-BDD-DBBAD-A-C--A-DDB-CCDB-A-SD-----B-C-AB-ADSSAB-ABB-AB--B-CBDCA------S---------CC---B--A------AC-----S---B----D---BD--CSD-AC--DAB?CSABACSBBB----DB--A--SCD?-C",
+    "5": "SCS-BBDBADCBBC-CBSB-B-AA--C-C-SSBDAB-BB-BB-BC-CA-B-AD--ABC--D-BB----BB-CCBBSABBB?DB-ADCCSBSACBBSC-BBB-BD--BCC-BSB---B-?BBCBAB-ADBASDBBABCA--CB-BA-ADB-------C----D--DC-CBCCC------DAB-----B--D---CBAD-BBS--CBA-S--DBBDDD-SCABSBASCB-AASB-C--BBA?-B",
+    "6": "SBA-SADA---A-B--SB--B-BA--B-CAS-BBBABA--CB--B-?C-ABSC---BD-BD-BB---S-----BSC-B-S?DA---D-DBAB--BB----BCB--DBDB--SB---B-?CABSB--ACCS-CBBBBCBB-BC-B-DCCA-----C--D--B---DB--BCDB-------A-------------BBAD-BAB---BC--B-C---DD-BCA-B--ABA-ABCB----CBB?-C",
+    "7": "-CB---A---C----B--B---S-?-B-B-ADBB-AASB-B--B------B-C--BBC-ACC---BB--B--BC-CS-S---A-B-B--BBB--A-B-AB--B--DC-B-B-A---S--B-C-B--A?BABC-BBB-BB--C-C--CC----BD---D------CC--BBC-C-----BAC-----S---C--------B---B---A--C-BB-B-BBA-A-C-B----B--A--BB??-B",
+    "8": "ACS-C-CSB--B--A-BBSB--ASC-B-B-SD-BCABA--B---------C-D--AAB-BD--A-CC--B--BCSBS-B-?DS-A-C--BAB-ASB---BA-B--CC-B-ASB---BB?BABAB--ADASACBBBACBB-CD-B---BB----------A----DB--ACBCD-----CSD----BB------C-----B----B-----C-BC-D-BCA-BCSCCB-B-BC-A--ABB?-B",
+    "9": "DBB-B-CCCBBA-B--ACBB--SBB-B-B-ADBBDB-A--B--B------B-B--BBC-ABC-B-CB-BB-BBDDBS-A?SBS-B-A--BBBBABSACBAC-BB-SB-B-BAB---AB?CBCBAA-A?BABCBAABABB-CC-B--CCB-----------B---CC--ABCDC------AD----BA------C-----B---BS--B-BB-B--C-BBA-A-BBBB-B-BC-A--CAC?-B",
+    "10": "-DD---D-----B-B-ASA-B-B-D-C-BBAS-BSBBB--BB--C-BB-A-BB--ABD-BCDB--SB--B--BB-SSCA---B-A-C-ABAA-BB----B--B--DCBC-B-B---BC-C-C-B--A?ASAC-BAB-B?--A-CSBB-B---------------C?--BDC-D-----C?D-----A--------C---DB--C------CBB--D-SBABS-BBB---AS--B--CBB?-C",
+    "11": "DDD-AADC--BBABADBB-BB-AB--BA--A-DCSB-BB-BB-BC-AASBBSDA--CB-BC-BB-----A--DDCS-B-B?-B--AB-SBSADBCS--A--BB---BBC--SCB--AC?ABDDB--SDBA-D-BAB-A--CB--SSB-B-------C-------DC-SCCAD------BA-B---D---D---DASD-BBSD--BB----CD-CCD-SBS-S--SB--BSSB----ADBS-B",
+    "12": "BBDA--CASADA-BBCBBB---BADBC-D-SDBBCA-AB-A-BB-C------C-ACBB-BC--BBD--B-BBCCSBC-CAD-B-C-D--BABBABBC-BCS--SA-C-BBCAC---BDCASBSASCBBSABCABBBBC-BBCDB--CCB-----AC---AAB--CB--SCBS------DA------B------A---------CB-AB-BB-C--D-ADB-B-ABBA-S-DB-C-AABB?-C",
+    "13": "-BS----C---A----BDB---AAD-B-B-SDSBDBBS--B---------B----BAD-B-D---CB--A--CBDCA-BD--A---D--BAA--B-S--C--B--DB-B-B-B---B--C-C?B--A?BSSC-BAB-BB--D-C--BC----S-----B-----BD--BCCDD-----BBS-----S---C--------B---S---S----D--D-BAS-BBSB---B----B--ABS?-C",
+    "14": "BAD-BBCA-C-A-B--BB--C-BS--B-C-S-BBCA-S--BB--C-CB--C-----BC----BB----BB-BBBSB-B-S?CBB-BC-BBABBABA-B--SDBC----B--AB---BB?BABSBA-ACBA-BABABBC?-BC-C--BDB-----------B---BB--BCCS------CA-----B-------ADBDBCBC-CDBBAB--B--CDD-ACA-BC--BACABCB----BABA-C",
+    "15": "-CA--AC-----B---B---B-A---BBBBS-?BBBBA--BB--C-ABABBCCB--BC-BCCB---CB-B--BB-S-B----A--AC-BBAB--C-D----BB--DBBC---AB--B--B-?-A--A?AS-B-AAB-BB--B-DACBD-----D---D------C?-ABBC-D-----C?-B-------C-----A---BDC---S-BC-BD--BDCAASABC-BB---SS-----BAB?-C",
+    "16": "-CAS--DBA--A----BDB--A?CC-C-C-ACBBDAAA-AB-B--A------B-SBBC-BCB--BDB---A-BBDBB-BC--B-B-?--BBAB-B-B--B----A?--BAB-B---B--BBCDS-BB?SAB?-BBB-CBA-?B?--DB------B-----A---BC----BDC-----C?C-----CB-----------C----A--A--B-B--D-C-A-BCBCBA-B-D--C-SAABS-C",
+    "17": "-CD-B-B-----B---SSSAB-A-BAB-BBSCBABAAA--AC--C--C-CBB---BAB-AC-CB-BB--B--C--BBCA---A-B-B-CBBB--BBC--B--B--CBDB-BAA---A--B-C-A--BCSSBC-BBB-BB--B-CBDBA----S-----B-----AC-CACB-B-----BBCB----A--C---------BD---A--BB-BCBA-CAA-B-S-BBB---CB--B--ABAS-C",
+    "18": "-CB--A----D-A--CB---B-A---CBBBS--BCBBAB-BB-BB-SBAABB-B--CB-A--BB--CS----CC-S-B--?CA--AD-SBABCBCA--B--BB--DBAC---AB----?D-B-B--ADCS-B-AAB-CB-?C-CABB-B---D--D-----C--DD-A-C--D-----CB-B-------B-----A---BCD---S--C--D-CBD-SSS-BB-B--B-SS---D-BDB?-C",
+    "19": "SCB-BBCCAC-AB---BB-BB-BB--B-D-A-D?AA-A-CBB--D-CB-B-SC----B--C-CB----BB-B-BBB-B-S?-A--AC-BBABCABA----A-B?--BCB--SC---B-?BBBSBC-A?B?-CBBBBBC--CB----B-B---------B-----DB-CCC-B------BA-B---C---D---BBSC-BBS---BSS---BD--D?-SCABA--SBA-BABB--D-A???-B",
+    "20": "SBB---CAAB-A-BA-BBB---AACBB-B-SDBBBB-B--B---------C-C--BBC-BB--C-B--BB-BCCAAS-BA?CA-B-C--BBBBBAAB--BS-BB--C-B-BAB---BD?CACSAA-B-BSBCBABBCB--BD-B--CCB---------C-B---CC--BBCS------CBC----AB-----CB-----B---CA--B--C-A--D-ACB-BCABBA-A-AB-B--AB??-B",
+    "21": "-CA--BC-----B-A-SCA-B-A-BBBCBCSCBBCBBA--BB--C-BCBCBCCB-BAC-SCSC--BBS-B--CB-SACA---S-BBB-BBBB-BB-B--B-BB--CCCB-A-AB--BB-C-C-A--BCSSAC-BBB-BB--B-BBCBBB---B-----------BC-BBCS-A-----CADA---CB--C-----S---BDC-C-A-BC-C-ACBC-SBABSBBBB---BB--B--BCAS-D",
+    "22": "-CB--AC-----A-A-A-A-B-B-B-BACABC-BCBBB--BAC-B-SAAS-BBB-BB--ACBS---BS----CS-ADAC--CA-BAB-SBBBCBB----C-BBB-CBSB-B-BA--BB-B-D-BC-BCAACC-BBB-BB--C-BBABSB----C---B------SC-ABCB-S-----CB-A----B--A-----S---BAD--BB--B-BCB-BCCBSBAA--BC---SB--B--ABBS-C",
+    "23": "SCD-BA-BD-CAAB-DBCDBB-AAB-CBB-SD-?CB-SB-BS-AC-ASABBBAA-DCD--B-SA-C---A--CBBS?A?A?-A-DSCCSBAABBBS--B?BBA---BAB-AABA--B-?CBBAB--ADBSDCBAABCB--AB-DAB-DB-----DCB-------DC-ABBCB------DSDB----B--C---CASC-BBBD--BS----CC?DBD-SBSABBCSBB-ASSB-D--B?B?-B",
+    "24": "BCA-BBCB-CCABB-CBAB-C-BBD-B-C-SCBBSA-AB-AB-AD-CB-C-AD--BBB--B-BB-B--B--CBBBABBCA?DA-CBCBABABCABA--AB--BD--BCB-BSB---A-?SBCABB-ADAABC-BAB-B--BA-BB-BDB------CB-------BC-CBBCB----A-CSCC----B--D---BBSB-BBB--CBS----CCC-DD-SCSAABASC--SABB-C--BBB?-B",
+    "25": "-CS---BC-B-B----ACA---ABBAB-B-SCBBCAAS--B-A-------B-C--BAB-SDB-B-CB-AB-BBBDBA-BD?CS-B-C--BBACABBC--B---B-C--B-A-S---B-?B-C?SB-BDSSAC-ABBCBB--D-C--CBB-----D--B------BC--B-BDA-----BAB-----B------------B---BA--A--D-BB-C-BDA-A-CBC--C-B-BB--AAB?-B",
+    "26": "-CB---B--B--------A---B-CCB-B-ADSB-SBA--B-C-------C-C--BAB-ACB---CB-A--BBC-BB-B---A-A-C--BBBC-B----B--BB-CB-B-C-B---B--B-C-AB-B?SSBD-BBB-BB--D----CA------------B---SC---BB-B-----B?------B------------B----A--S--B-BA-C-B?B-B-B-B----B--B--AA?S-B",
+    "27": "DDD-A-CB-A-A-BA-SCBB--ACBAB-B-ADBBDA-S--B-A---------C--BB--BC--B-C--BB-CCCCBB-BDB-S-B-C--BABBAABB--SB--B--B-A-SAB---AC?CBBBAS-BBBAABBCBCBB?-BD-B--C-B-----------AC--DB--ACCC-------A------A------C-----B---BA--S-BB-B--D-BCA-B-BBAA-B-CC-B--BCBS-B",
+    "28": "-C--C-?---B--CB---BB--SB?-B-B-SC??-B-S--B--A------B-B--BBC-A---B-B---B--DC-BS-B-?CS-B-B--BAADBBSC-?B--C---C-S-BA?---B??C-C-B--A?B?AB-BAB-B?-?B-B--CCB----------------B--BCD-------B?B-----A---C--------B---CB--B--C-B--D-SCS-A-C-B----B--SC-B?B?-A",
+    "29": "-DD-CSB-----A---A-DSB-A-D-BBDASCCBCBBB--BA--B-ABABBBBA-CBB-AB-BB-C-S----DC-SBBC---A-DSB-SBAB--CSD--D-AB--DBAC-BSAA--B--C-D-B--ADCS-C-ASB-BB--D--ABB-----------------DC-A-DD-------D?DB----B--B-----A---BCD--AA-CB-BDC-SD-ASS-B-DBA---SS--D--BCBS-C",
+    "30": "-CS---D------A--SCB---A-BBB-B-BDBBDBBB--B---------B-B--BB--ADD-B-CB--B--C--BB-A-?BA-B-B--BBB-BBAB--B--D--CC-B-C-S---C-?D-B-D--BCBASC-BBB-AB--D-C--BBB---------B------B--AC--A-----AB-----CB---B-C------A---B---S--B-A--C-CBA-A-BBB----B--A--ABAA-B",
+    "31": "AAA-B-BA-B-ABBB-BBB-B-BSB-B-B-SBBBBA-S--BBB-C--B-ACCB--BBB-BC-C--B--BB-BCBSACBBA-CAAB---BBBABABBC--CS-BB--BDB-BAA---BC-BSBSBA-ADASBBAAABBB--BB-BB-BCB------C--B-A---BB--ABBS------CAC-----B------B-----BB--CB-AB--B-CC-D-SCA-B-SBBA-SBCB-BC-BBAS-C",
+    "32": "BBD---CB-BCA-B-CABC---BACSC-C-ACBBCB-AB-B--A------C-B--CCB--C--B-C--BB-B-BABC-BB?DB-C-CB-BBABBBSC-BCA--B----B-CAB---B-?CACSBA-BDBBACABBBBB?-BC-A--CCB-----BB---SA---CC--SBCS------DA------B------B-----B---BB-AA--C-C--D-SBB-BBASBA-A-DB-B--BBB?-C",
+    "33": "BBC-B-BB-B-A-B--BBD-C--A--C-D-ADCBCB-S-BBB--C--B----C--BCB----BA-?--C--ABBBC?B?B?CA-D-DB?BBABBBA---?A-BB----B-BAB---A-?CBBSBA-ACBBDBAAABBC?-B--B--CCB---------------CB--AB-A-------A-----AC------S-----B?---B-S---C-?--D-SCB-B-BBCA-AB?B----BBB?-C",
+    "34": "-CD---A--B------ACB---A-BBB-B-ACA?CASS--B---------C----BBB-ABB---BB-AB-BCB-BB-B--SS-B-B--BBB--B-B--B--BB-CB-B-A-A---S--B-C-BS-B?BSB?-BBC-BB--?-A--BC----B-C-----A---CD---BB-B-----B?C---B-A---C--------B---B---S----BC-C-B?B-A-BB?----B--B--BCB?-C",
+    "35": "DBD-CCC--BC--B-DABSB--BBBSBCB-SD-ADA-AC-AB-A--C-C-C-CB-SBCS-C-BC-B--SB-BSB-ASCS---A-ACB--BBBC-BA--BA-DCS--CDB-ABAD--B--B-C-SS-BDSSSD-BAB-B?-BC-DBDCS----B-------S---BC--CBS-------BB------A-------CAD-DB-C--AS----B-S-DB-ACB-A-ABB---BAD-S--CSBS-C",
+    "36": "BBD-BBCAS--A-CC-BC--C-DS--B-C-S--CBA-S--BB--D--C--------BC-B--B------B--CCSC-B-S--A-----BBAACSBA----A-B---D-B--SB---BC-BSCSB--ABAS-CABBBBB?-BD-A----A----D--CBB-----CB-CBCCB----C-DBDB-------DC-CBDDD-CBC---BSA--C----DD-SCBBBC-A-A-ABDB----BBBS-C",
+    "37": "-CSS--D-B-----B-BCA--AB-D-B-D-SDABBAAB--S-B--A------C-SBAC-ADC--BBC---B-SB-BB-B--DB-B-D--BABBAB-B--B----BDD-BAC-B---CB-B-D-S-BA?SSB?-BBB-CCS-BBD--CSC----CDD--------AD--C---D------?A-----CS-----------C--A-S--S--C-BB-D-A-A-BBCCBA---B--C-SBS??-C",
+    "38": "BC?-B-AC--BA-B-BBBBB--ABD-B-B-SDS?CA-AA-B--A------C----BBD--B--C-B---A--DCDCA-AC?AA-S-B--BAADBAAB-AB--B---B-B-CSA---S-?BCDBB--A?BSBC-BBB-B?-?C-BB-ACB------D--------CB--ABDD------CBC-----A------------B---SA--S--B-CC-D-SSADA-BSC--A-BC-B--BCB?-B",
+    "39": "SCA-CABBC-CAB--BBA--B-BA--C-C-S-BCSB-BA-BB-AC-CB-C-BD----B--C-CB-----A--DCBB-C-S?CA--AD-BBAACBCS--A---B---BDC--SB---A-?BBCBB--A?CS-CBBAB-B?-BB-B--B-B--------D--B---CD--ACCC------BA-----D-------CSSC-BBA---BS----DD--DD-SBSBA--SB--SSAB--D-A???-C",
+    "40": "-CBS--B-CC----C-BDB--AB-C-B-C-ADBBDBAA--A-B--A------B-SBBB-ACB--BCB-A?BBDA-BA-B---B-B-?--BBBBBB-BC-B---BB??-BAB-B---BC-B-B-SBBA?SSB?BBBB-BBS-?B?--DB?---D-B---B-BC--B?--??B-B-----C?-----CCB---------B-C--ABS--S--B-B--D-B-B-ACBDBA---B-SC-SABS?-C",
+    "41": "-DS-CSD------B----C---ABC-BBB-ADCB-B-B--BB----S-S-B-CS-CBB--C-C------A--CB-BDBD---A-DSC--BBBD-BSA--D-AB---BBB-DSBA--B----B-B--BCBSDC-CBB-A?-?A-DBCBB----------A------B--BBB-------AA------B---B---BAD-AB-S---S-B--C-D-AD-SBA-A--BC-B-BCB-D--ADAS-C",
+    "42": "-DB--AS---D-B-BCBB--C-S---BBSCS-BBDBBAB-BB-BC-ABACBCDA--CD-BBDB---BS-A--BC-S-B----S--AB-BBAB-BB-C-B--BA--DBBB---AA--SC-C-C-B--ADCS-B-BAB-BB--A-ABCBDB---------------DC--ABD-C-----CSD--------------S---BDB-C-B-SD-C--DBDDSSS-AC-BB-S-SS-----BBAB-C",
+    "43": "DCDS--BBC--A----CCS--BBBC-B-B-SDBBDAAA--A-B--B------D-SBAC-ABC--BCB---B-DADBA-B?-BA-B-B--BBBB-B-BB-B?---AD--BBBAA---AC-ABC?S-BB?SSB?BBABBBBS?CBD--CB------------B---BD---BC?B-----C?B-----BB-----?---B-C--ACS--A--B-BC-CBB-B-ACBCBA-B-BCSB-SBDSS-C",
+    "44": "ABAA?-?BAB-AB---BD?-CB?A?-?-?-SCBCCA-B-BBBC-DB-?-?-BB-S??C--D-BBC?--CBCBBBBB?B?A?-?-D-?-?BBBBB?BC--?A-?BS--?BB?B?---C-?BACSABBB?S??CBABBC?-BB?DD--BDB-----CB----A---BC--?BBA------C?------?------B-----C?-B-B-SA--C-C--D-S?B-D-BBBA-SB?B-?-ABAB?-D",
+    "45": "-BS---B--C------BCS---B-D-B-A-SCAACASS--B---------B-C--BSB-SCB---BB-BB-CBB-BA-S--CSSB-C--BAA--A-B--B--CB-DB-B-B-A---A--B-C-AB-B?SSBC-BBB-BB--C-C--CB----CB---SB-B---BC--BBB-B-----B?C-----S---C--------B---B---S--C-BB-CBBBB-ABBBC----B--A--ABBS-C",
+    "48": "ACB-BACBB--BBC--ABC-B-BAB-B-C-ADBDSB-A--BA--C-BA-B-AC--CBB--C-SB-C---B--BBABDBDS?CA-DBD-ABABCBBB---DA-B----BB-DAC---B-?BBCSA--BDASDCBBBBBB--CA-CB-BBB------C--B-B---CC--BB-B----A-BB----S-C------CASB-ABA---BS----CCCBCD-SCBSCACACB-AACB-C--SBBS-C",
+    "50": "SBA---CBSB-A-CB-ACB---ABBAB-C-SCBBBABS--A---------C-C--BBC-BCB-B-BB-BB-BCBSBB-CA?BAAB-C--BAA-AABC--BA--A-?C-B-CAA---BB?BACSSS-BBSSACBBBBBBB-B--B--CCA-----B-----S---BC--SCBAB-----BA------B------C-----B---B---A--B-CC-D-ABA-BBSBBA-A-CB-B--ABAS-C",
+    "51": "-CB--AD-----A-A-C---B-A---BBABS--BDBAA--CA--C-ABABBBCB--CC-ADDB---CS-A--CC-S-B----A--AB-ABBB-BB------BB--DBBC---BA--CB-D-B-B--ADDS-B-BAB-BB--B-BACBDA----D----------DB----C-D-----BAD--------------B---ADB---S--C-CD-CBDBAAS-BC-BB-A-SA---D-ABBS-D",
+    "53": "CCB-B-BB-B-B-BB-B-B---BBC-B-C-ADBB-A-A--B-B-------C-C--BBB-AB--B-B--B--BBBBBB-BBBBA-B-B--BBBBABACC-BA--B--B-B-CAC---SBBABBSAA-BBAACBBBBBBB?-BB-CB-BBB----CBB-B--B---BB-BBBBB----B-CA-A----B--D---C-----B---BB-AA--B-B--D-ABB-B-B-CA-A-CB-B--B?BS-C",
+    "54": "ABB-B-CB-CCA-B--BBB---BAC-B-C-ADBABA-A--B--B------C-B--CBC--C--B-C--CB-BABABB-BSBDA-C-C--BBBCABAC-BBS-AC--B-B-BAB---A-BBACSBB-BBBACBBAAAAB--BB-BB-CCA---D-BB---S----CB-AABCS------CABA----B--C---A-----B---CB-SA--B-BD-D-SBB-ABBBBA-S-CS-B--BSBS-C",
+    "55": "CCD-BAS---D--A-CASDBS-SAD-B-C-SA-BBB-AB-CC-BB-CA--B-C--C-D--A-DB-D---A--DC-SCCC-?SA-DAAABBAACBBS--AD--B---B-B-BSB---S-?C-C-B--SDCABB-AAB-B?-BC-BB---B---B-D---------DC--ACD--------SD----BB--------S---AS---A-----CDD--D-SBS-S-CSB---SSA-C--ABAA-C",
+    "56": "BB--BADB--DABA-DBB-BC-SS--BBB-S-CCCB-AC-BB-CC-ABACBBCB--BC--C-BB--------CDBA-B-B?CB--ABBBBABBBBSD-B--BB---BBB--SBB--A-?DACAB--A?CS-C-BAB-B?-CC-ABCBDB----D-C--------DC--BBCB-------B--------------SSC-BBDD-CSA-S--CD-CBD-SBS-SB-SB-BASAB--D-ACC?-B",
+    "57": "ABB-B-CB-SBB-B--ACAB--BACBB-C-SDBCBB-AB-B-BB--------B--BBCC-D--B-C--B--BBBABC-CA?BA-C-B--BBABABBB-BCS--S--C-B-CAB---B-?BABSAS-BCSSBCBBBBCB?-BC-B--CBB--------B--AC--BB--SBBS------CB------B------B-----B---CB-AB--B-B--D-ADB-B-BBBA-A-CB-B--ABBS-C",
+    "58": "BCD-BACBBCCA-C-CBA-CC-BB--C-D-S--CBB-BB-AB-SD--C--B-D---AB--C-CB----BB-BBBBC-D-B?BB--BBBCBABCABA--B-BDB?--B-B--SC---A-?ABBAAB-ADAS-CBBABAC--BC-A---CB-----CBB--AA---BC-BSBBB----B-CADB-------D---CSAB-BBC---BB---BB--CDD-SCS-BB-SBA-SBBB----BCB?-B",
+    "59": "ABB-BABB-CDABB-BBC--C-AA--B-B-S-BBCB-AB-BB-AC-BB-CBCD---BC--C-BB----BB-CCBAA-B-SCBB--AC-BBABBBBSD-A-SBBD--BCB--SB---A-DBACSBB-ADAS-CABABCB?-BC-C--CDB-----------B---CC--BBDA------CA----C--------BBSC-BBD--DAA-B--C--CDD-SBA-BB-ACABAAAB----BBBS-B",
+    "60": "?B--B-A--?B--C-?CBBB--AB?-B-B-BDC?CABA?-B--B------B----BBCBA-C-B-BB-BB-?BD-BB-A-?-S-B----BBB-BAAC-BB--CC-?C-B-AAB---A-?--C-B?-B?B?BD-BAB-BB--A-C--BDB---C-------C---CB--BBC-C-----B?C-----A------------C---CA-------B--C-S?BCSBCB-----BC-A--BB?--D",
+    "61": "-BAB--CD---B----BBS---AACBB-B-SDBBCAAS--A-B-DB-D-DBDB-BBAB-ADB---BB--BC-BBDAS-A?-CS-B-B-?BABD-B-BC-B--C-CDC-BCB-A---BB-B-C?A--A?SSAD-ABB-BBS-D-DB-CB----------------BD--ABB?B-----B?B-----A------------B--BBS--AD-B-BB-C-ACA-SBCBBB-B-B--A-BBBBS-B",
+    "62": "BCA-BACB-CBBBB-BBB-BC-BA--B-C-S-BBBA-AB-BB-AD-BB-C-BC---BC--C-CB----DB-CBBAA-B-A?CA--ACBBBABCBBS--S-A--D--BCB--AB---A-?ABCSBC-ADAS-CBBBBDB--BB-C--BBB---------------BC--ABCB----B-CAC------------CASC-BBD--CBS----C--BDD-SBABBB-ABA-AABB----BBBS-C",
+    "63": "-CB---B--B----S-SCBA--A-BSB-B-SCBBCABS--B---------B-C--BAC-SDB-B-CB-BB-CCB-BB-A--BS-B-B--BBA-BBAC--B--BC-DC-B-BAA---AC-B-C-AB-BDASSC-BBB-BB--D-B--CBB---BC---B--B---BD--SBB-B-----BSC-----A------------B---AA--A--C-BC-D-BBB-BCBBB----B--B--CBBA-B",
+    "64": "ACA-BACC--CB-B-BBC-B--AB--B-B-S--BDA-ABAB--A--B---B-D---BC--D--B-----B--CCCB---BCDA--AC--BBBDBBA--S--BB---B-B--SB---A-DDBBAB--ADCS-CBBBB-A?-BB-B---DB---------B--C--DB--BBCB------BB-------------CBSCBBB----A-----C--BCD-SBA-A--SC--ABAB--D-BBBS-C",
+    "67": "-C---BC---C-B-AB----B-B---CBCBS--BBBBSA-BB-SB-BBAA-BCB---B-BC-A---CS-----D-A-B----S--AC-SBBA-BC---A--CB--DBBC---BC--SB-C-D-B--BDCS-B-BAB--B--A-CASB-B-------D-B--D--D?-BBC------A-B?-B-------C-----A---CCD---S--C-CB--BD-SASAA--BB---SB-----ABD?-C",
+    "68": "DCA-B-DC---B-B--ABAB--SBBBB-B-SD-CCB-A-BA---------B-C--BBB--D--B-B---A--CCDBA-AD?CS-B-B--BAACBAB-B-A--B---C-B-CAB---BD?C-CCA--ADSSAD-BAB-B?-DD-BB--BB------B--------CC--ABBD------BA------A---C--D-----B--C-A-----B-BA-DCABS-S-BAB--B-BC-A--ADBS-B",
+    "69": "BCA-D-BCB--A--B-ACAB--ABBSB-B-SCA?CBBS--B---------B-B--BBB-ACB-B-CA--B--BBDCA-A?--S-B-B--BBA-BBBB--B?-B--DC-B-BAA---AC-BBD?A--B?ASADBBACABB-?D-B--BBB---S-----B-----B?--ABB?B-----B?C-----B---B--?-----C---BA--S--C-B--D-BCB-A-BBBA-B-B?-B--BBB?-B",
+    "72": "ABS-ABCB-C-A-B--AA--B-CA--B-C-A-BBCA-A--BB--D--B----D---BC--C-BB----BA-BBDAB-B-A?DA--BD-CBBABBBACB--S-CC----B--AA---A??CACSAB-ADBS-CABBABC?-BB-C--CDB---------------CB--ABBS-------AB------------BDCDBCBD--BBBAB--C--CDD-S?A-BB-BCA-SBDB----BAC?-D",
+    "74": "-CA---C--?------SCB---S-BBB-B-SDBBCB-A--A---------B-D--BABSSCA---BA-B--DCC-BS-A--CA-B-B--BBBC-B-C--B--BC-DB-B-A-A---B--C-B-SB-A?ASSD-BAB-BB-?C-C--CB------------B---CC---BB-A-----C?D-----A------------B---B---B--C-A--CBB?S-A-BBB----A--A--ABA?-D",
+    "75": "CDB-BBCCC--B-CA-ACB-C-BBBBB-C-SDBBBA-A--AB--D-BC----C--CBB-AB-AA-C---A--CBCBCBBB?-SACBC-CBBBCABAC--BB-A---B-B-CSB---SB?ABCAA--BDSABDBBBBBB--BA-C--BBA-------C-------CB-BSCAC----S-BBBB----B--D---CBBD-BBD--CBSSA-AB-CBDD-SBB-BBBBBA-SBDB-C--S?BS-D",
+    "76": "BB-BCDA-B-C-D--BBCA-C-ABCBB-BCSCBBCBSSC-B--BDC-C-CBC--BBBB-A-B--CBB--BC-CC-AS-B---S-BD--CBBA--ABB-BB--B-BBCDABBAA---A----B-A-BBCSSBCCBBB-BBA-BCCB-BB-----A---S------BB--BCB-B-----AAB-----B--------?----D--CA-------B--C-BBB-SBBB-B--DADBA-BSSS--C",
+    "77": "CBA-BBBBDC-BCA--SSC-B-SBBBBBA-ADBCCB-A-BBB--C-BCBCBCBA-ABC--B-BB-B--CB-BBDBBSCSBAAS-BCS-CBABCBASAB-BBCBD--BCA-BABD--SC?DBBBBB-ACDSSCBBABBA--CB-CBDBDB---------B-B---DB--BCCC------BS------A------CCBDCCAD-CBSBSB--C-ACDB-SBSCS-BS-A-ABAC-S--BAB?-C",
+    "78": "SBS-BCDB-BBA-BDBAB--D-CA--B-D-S-BBBA-SA-BBCAD--B--------CB-B--BB----BA-BBBSC-B-A?DA--C--DBBBBABA?CB-S-BB--D-B--AB---BD?BACSAB-ADAS-CAAABCC?-BC-B--DDB------C----BB--BC--ABCS------CACC-----------ADDD-CBD-?DBBSB-----CDD-S-A-CB-B-A-SBDA----BCB?-C",
+    "79": "ACS-C-BCABBB-C-DBBA---ABC-B-B-SDBBCA-AB-B--A------C-C--BBD--D--B-B--BB-CCBBBA-BB?DS-B-B--BBBCBBAB-BBA-BB--C-A-BAA---B-?BBBSAA-BDASBBBABBBB?-CB-CB-BBB---------C-BB--CB--BBCA------CA-----CB------B-----B---BB-AA--C-B--D-SCB-ACBBCA-A-BB-BD-BBBS-C",
+    "80": "BBS-BADA-BBB-B-CBB-BC-AS--B-B-S-BBBA-AC-BC-BD-BB--B-----BC----DB----BB-CBCSA-C-ACCA--AD-CBABBBBSB-B-ABBC--B-B--AB---C-BDACSBA-ADBS-CBBABCA?-BC-B--CDB-----------B---CC--BBCB------CB-----C-------CBSC-BBC--CBA-B-----BDD-SBS-AC-S-A-ABBC----BAB?-C",
+    "81": "-CS--AB---B----BBBA-B-A-B-BCABSBSABBBSB-BB-AC-BBBBBBBB-BBB-ADCB--BBS-A--CC-SBBB---S-BAB-BBBB--B-A-BC-BB--CCCB-B-AC--B--C-C-B--BDSSBC-BBB-BB--S-BBDAB-----B---B------CB--BBB-B-----ASC-----B---B----S---BCC-B-S-SB-C-BBBD-SSA-ABBBC-B-AB--BC-ABBS-D",
+    "82": "SBA-A-CB-B-ABC--SAB-B-BABAB-B-SB-BBA-S-BBC--C--B-BBCC--BBB--C-CB-B--BB-BCBBBABBB?-A-B-C-BBBACBAB-B-BA-BB--CDB-BAB---AC?BBCSBB-BCAAACBBBBBB?-BB-BB--CB-----C-----A---CB--SBCA------BAC-----B------B---B-BC-?-B-A---CCCB-D-SCA-ABSABA-ABBB-B--BBC?-C",
+    "83": "SBB-BB?BB--ABC--AA--B-BA--B-C-S-BBBA-S--AB--C-CC-?CB----BBA---BC-----B--CBAB-B-S?BB--BD-CBABCACB----ADC---D?B--AA---B-?CSCSA--B?AS-CBABCDB?-?A-D--CCB------C--B-----BB--BBBB------C?C------------CBAB-BBC--?AS--------DD-S?A-BB-B-S-SADB----A?B?-C",
+    "84": "BCB-CCB-B-C--B-BCCBB--ABD-B-B-AC-BDB-SB-C--B------C-C--BCD--B--B-B---B--CC-BS-S-?BA-B-B--BBACBAA--AB--C---B-A-BAA---S-?C-B-B--B?CSBBCBBB-B?-BB-B---DB---------B-----DB--BB--------BA------A---C-C-DC?-CB----A-----C-B-?DBSBA-B-BSB----BC-A--BCC?-B",
+    "85": "-C?-B-B-----CAA-BCABC-A-D-B-BCAD-?CBBS--AD--C--C-BBDB--BAB-ABCDA-BB--B--CB-BSDS-ABA-B-B-CBBB-BBS---B--B--DBDA-BAA---ADBB-B-B--B?ASBB-BAB-BB--C-BB?-BB----CBB-B------CB--BBC-C-----BBD-----A------------BD---S---?-BDBC?C-BAADA-BBA---BB--A--BBB?-B",
+    "86": "BBS-AACB---ABBB-BB--C-AA--BBB-S--CBA-S--BB--C-BBBCBCCB--BB-BD-B------B--BBBB-B-B--A---DBCBBBCABS----ABB---BCA--ABB--BC-BBBSB--ADAS-BBBABCB--BB-CBC-BA-----BB---A----BB-CABCA----B-BADB-----------BBAC-BBDC--BAS---CD--DD-ACA-B--BCB-ABCB--D-BBBS-C",
+    "89": "BBA---DB-SCB-B-CAC----CA--B-D-A-CBAA-A--A-CB--------C---CB--C--B----B--BBBAC---A?D-------BBACABA--B-S--A----B--AB---A-?ABCSAS-BDAA-CAAABCC?-B-----CCB------C---AA---BB-BABCA-------A---------D---BDDD-CB---DCCS---C---DD-SBB----BCA-SBDB----BBB?-D",
+    "90": "-CC---C---------SCB---A-BAB-B-SCBBCAAS--B---------B-B--BACBSCB---CB--B--CC-BB-B---S-B-C--BBB--A-D--B-----D--B-B-A---B--C-B-A--B?ASAC-BBB-BB--D----CB----------------BC--ACB-B-----B?C----CB------------B---C---A--B-CB-C-BBB-A-BCB----B--B--BBBB-C",
+    "91": "-CD-CAB---D--B-C---B--SB--B-B-S--C-B-BB-B--A------B-C---BC--B--B-----A--C--B----CBB---B--BSBDABS--B--BB---B-B--SB---A-?C-C-B--ADCS-C-BAB-B?-BD-B--CDB---------------DC--ACC-------CS--------------BAD-BA---DAC----C--CBD-SBS-BB--B-B-BAC----BA?S-B",
+    "92": "ACB-CSCB-ABA-B-SCB-B--AB--B-B-S--?CB-AS-AC-S--B---B-D---SB--B-CA----SB-BBBDB-D-C?DB---BB-BABCBBA-BS--CBB--B-B--SB---A??ABCBAS-A?AS-C-BAC-B--?C-B---BB-----C----AA---BC-BABCB------CABB-------D---CAABBAB--?-AA---BB--CCD-SBS-B--SB-BSBSB----BBB?-B",
+    "96": "-CS--BB-----BBA-ABB-B-A-B-B-BBSBBBBABS--BB--B-BB-B-B---BBC-ABBB--BBC-B--BB-SBBA---A-BBB-ABBB-BBBC--B--B--DCBB-B-A---AB-B-D-B--B-BSBB-BBB-B?--B-C-BBDB--------D------CC-BADB-A-----B?BB----B--C-----C---BC--B-C-SB--BB-CD-ABA-A-CBC---AB--B--CBB?-C",
+    "98": "ABSBSBDA-BAABB-BBCD-C-BSC-B-C-SC-BAA-SB-BC-BD--B-B-B--BCCB----BBCD--B-DBDBSB?B?S?-A-CC--BBBABABA-BB?S-BBS--DABBAB---CD?CSCSBA-ADASDBAAAB---BBCDCC--DB-----BC----A---BB--AA-S-------BD-----C------B-C---BB-C-B-A-----D--D-SCA-B-AB-A-ABDB-D--ADA?-C",
+    "99": "-BBB--C--C----A---A---A-C-B-B-SDBB-BAA--B-B--B----C-B-ABAB-ACB--CBB-B-CCBC-AS-A--CS-B-B--BBBCBB-CB-B---BCCC-BBB-A---BB-B-D-AB-B?SSBD-BBB-BBA-DCC--CBC----BB-----B---BD--B-B-A------?C-----B----------B-B--BBA--B--B-BB-C-B-A-SCB-BA---B--ACBACAS-C",
+    "101": "-CB---D---------BBB---S-C-B-B-ADBCDABA--B---------B-B--BAB-SDB---CB--B--CD-BB-A---A-B-B--BBB--B-C--B-----CC-B-B-A---C--C-C-A--B?BSAB-BBB-AB--C----CB-----D---D--C---CB--B-C-S-----B?-----BB------------B---B---B--B-BA-DABCA-S-BBB----B--A--ABBS-C",
+    "102": "SC?-BBDB---BBCA-AAACC-BBCBB-C-AB-CBB-A--ABC-D-CB-BCB---BBB-BD-BB-B---B--ABABCBCS?DBBCBC-BBABCBBB-C-DA-B---BDC-DAB---BB?ABCSA--BCSABDBAABBB--CB-CB--BB------C--------BC--BCBB----B-CBA-----B------BBAD-BCB---BSS---BCCCDDCSCBABBASDA-SBBB-C--ABB?-C",
+    "103": "-BS---B-CCC---BCBCS---S-DBB-ACSDABCA-SC-A-CBD--?-CBCC--BAB-ACB---BB-BB-DCB-BS-A--BS-B-BA?BAACBA-B-BB--BC-DB-B-B-A---AB-A-C-AB-A?SSABCBAB-BB-CB-BB-CBB----C-B-B-BB---BC--BBB-C-----B?C-----A------------B---BA--AD-C-AB-C-BBA-ABCBB----A--A--ABBS-B",
+    "104": "BDS-BAB---B-B--CB--BC-A---BBSCS--BDBBAB-CA-AD-ACACBCCB--BD-BD-AB---S-A--DB-A-B----S--AB-BBBA--BS--S--BB--CBBB--SAB--A--C-B?B--ADBS-B-AAB-BB----BBCCD-----D----------CC--ABD-------CAD------------D-S---BDA--AS--C-C---ADDSAS-BC-BC-A-AAB--D-BCBA-C",
+    "105": "CBS-A-D---A--B-BB-ABC-SBD-B-B-ADBCBB-AB-BD-AD--D--B-D--BBC--D-DB-B---B--DB-BSDS---A-B-C-CBAAC-ASB-AB--B---B-B-BAB---B--A-C-B--ADASAC-BBB-A?-CB-BB-BB-------D--------CC-CAAC-------CAD-----S--D---------BD--CA--A--C-B--D-SBACS-BSC---CAC-AD-BBA?-C",
+    "106": "SCS-ABCBCC-BBC--BSB-B-BAC-B-C-SSBCSB-B--AB--C-CA-BCSD--ABB--D-BB-B--BA-CBCAAABBA?DA-ADD-SBABCABACC-BA-BD--CCC-BSB---BC?BBCSBB-ACSABCBAAABB--CA-DA-A-B-----DC--C-B---CC--BBDB------DBD-----A---C-CDDBDCBCA-?CBAAA-BDBBDDD-SBBBSBSABB-AAAB-BD-BBB?-B",
+    "107": "CCA-BSDCD--A-B-BCC-BC-AS--BAB-S--?BC-AC-BA-AD-ABA-B-CB--BB--D-AB-----B--DDDA-B-C?-A--AD-BBABCBCS--B--BA---BBC--SBB--B-?CBD?B--A?CS-CBBAB-A?-BB-CAB-DB---------B-----DD--BA-D------BB--------------ASD-B-DB--SS----C---BD-SBSBB--SB--ASSC----AC??-B",
+    "110": "-CA--AB-----B---B-C-B-A-C-BBBBSBBBCBAA--BB--B-BBBA-BCB-BBB-ACBB--BBS----CC-SBBB---S-CAC-SBBB--B-C--B-BB--DBBB-A-AB--A--C-B-B--ADBSBC-BBB-BB--B-CBBBD----------------DD---BB-B-----BA-----BA--------S---BCD-C-B-BC-CCCCBD-ASS-SCCBC---SA--B--ABBB-C",
+    "111": "ABB-B-CB-ABB-B-CB-C---BAB-B-C-SCBB-A-SB-B-BB--------B--BCB--C--B-D--B--BBBABC-DA?DA-C-D--BBABABBDBBCS--S----B-BAB---BD?BACSAS-ADAABCAABBBB--B--BB-CCB-----A----SB---BB---BCS------DAC-----C------B---B-B--DDB-AA--B-C--D-SCB-C-A-BA-A-DB-C--BAB?-C",
+    "112": "-CS---C---------BCA---S-BBB-B-SDBBCABA--B---------C-D--BAC-ADB---BB--A--DB-BS-A---S-B-C--BBB--B-C--B-----CC-B-A-A---B--C-D-B--B?ASAB-BBB-BB--B-C--CC----------------CD---BB-B-----B?B-----A------------B---B---A--C-BB-D-BCA-A-CBC----B--B--C?AS-C",
+    "113": "BBA-A-CA-BBA-B-CBAD-C-CSC-B-C-SDBBBA-SB-BB-AD--?----C--CCB--C-BB-D--B--BB-SBDBDA?CA-C-D-?BBABBBBD-BDA-BB----B-BAB---A-?BSCSBS-ADAADBABABBB?-BC-BC-DDB----D---C--B---CB--ABBA------CAC-----C------B-----B?--DB-SB--C-D--D-ACA-B-ABBA-ABDB-D--BAC?-C",
+    "114": "ACS-BSBBC-BACBSBBB-BC-BB--B-D-S-BCSB-AS-BC-SC-CB-C-BD---BB-BB-DB-----A--CCCA-C-B--A--SC-CBSACABA--S-C-B---BDB--SC---BC-BBBDA--SDBS-CBBABBB--CA----ACA------C--------DC--BCBD------CSD------------CASD-BBB--CBS----C---DD-SBSBA--SBB-SAAB----A???-B",
+    "115": "-CB---C---------ACA---A-CBB-B-ADBBDABA--B---------B-C--BAB-SDB---BA-----CB-BB-A---A-B-B--BBB--B-C--B--C--DC-B-B-A---B--B-D-A--B?ASAD-BBB-BB--D-C--CB------------BB--CC---C--A------?D-----B---B--------B---B---B--B-BA-CBBCA-S-BBB----B--A--ADAS-C",
+    "117": "-BCS--C-BD--C---CCB-DSB-B-D-CDSDSBDAAA--S-B-BS-D-C-DA-SBAB-SCC-ASCB-C-SBAS-BB-B-?-B-B-?-DASBAABCA--B--CDA?-DBAD-B---B-?A-C-SCAA?SSB?-BAB-C-S-DA?B-DA?----D---C------BD----B-C-----C?B-----CA---------A-C?-SCS--SD-ACB--B-B?A-BCBCSS--CB-SD-SBCS?-B",
+    "119": "-DB--ABB----B-B-C---C-A---BBSCS--BCBBA--?B--D-ACBBBCBB--CC-BD-B----S-B--BD-S-B----A---BSABAA-BC------BB--CBBB---AB--BB-C-D-B--AD-S-C-AAB--B----DBCC-B------C-D-------C-BBBD--------?DB-------C-----S----DB---S--C-BD--AD-SSSBB--BB-S-SS---C-ACCA-C",
+    "120": "BDS--ACCC-DB-CB-BS----AC--D-D-S-BDSB-B--A--A------C-C---BB-CB--B-----B--CCDB---D?DA--ACA-BAACBCAB-B-CDB---B-C--SB---AC?SCCCA--A?SS-DCBABBA--BC-S--BBB-----CC---S-C--BD--SDCD-------B----------B-BCSBD-BB---AB--S--C---DD-SBS-B--SBB-A-BC----SB?S-B",
+    "121": "BCS-BAC---D--BBBCB-B--SB--B-B-S-BBDB-AB-B--B------B-D---AC-BC--C--------BC-B----?-A--AC--BABCBBAB-B--BB---B-B--AB---AD?C-C-B--A?BS-C-BAB-B?-SC-C--CCB---------B-----DC-CBBB-------BACB-------D----BSD-BA---CS--A--C---BD-SAS-S--SB----AB----BSC?-B",
+    "122": "ABS-BBBASC-A-BB-B---C-BS--C-C-S-BBBA-S--BB--C-CB--C-C---BB-BC-BA----BB-BBBSB-C-ABBS---CBCBAACABA----SDAC--B-B--SB---ACBCACSAA-ACBS-BBAABCC?-BB-B--CCB-----BB---S----CB--ABBA----B-CAC------------BCAB-B-D---BSS---C---DD-SBS-BB-BCA-SBCB----ABBS-C",
+    "126": "-C--DAB------C-----B--SB--B-BCS-AB-B-A--B---C--D-DBC----AB-A-B-B--B--A--CB-B----?-B--A--DBABCBBBB----BB--CB-C--SB---S-?--C-B--ADBS-C-BAB-BB-BC-C--BBB----------BCC--CC--BCC-B-----DA--------------BAC-BB---CSB-A-----SBD-ABSBS--------A-----ABA--B",
+    "127": "DBB-C-CB-BCB-B-CBDBB--SBB-B-B-SDBBCBASB-B-BB------B-B--BBC-BDC-B-CB-BB-BBBDBS-A??CA-B-B--BBACBAAB-BB?-CA-DB-A-BAA---A-?BBB?BA-A?AAABBBBBBBB-C?-C--CBB----DB--B-BA---CB--ABCCB-----BAC-----A------------A---BS--A--B-BB-DABBA-A-BBBB-B-BC-A--ABC?-B",
+    "131": "SBA-A-BS--DABBCCBSC-B-BSC-B-C-SBBBBA-AB-BC-B-----CCBD--BBC-BC-DB-B---B--BCSBACBS?DB-B-C-BBABCBAACBBBS-C---CDB-BAB---B??BSCSB--A?BAACABABAB--BB-AB-CCB----DCC--------CC-BSBCS------CBD-----B------A-C----B-?CB--A--CCBD-D-SCABABSSCA-ABBB-B--BAB?-C",
+    "133": "-CA-BAC---D-B-B?BB-BB-A---BBBBS-??CBAAB-CB-BB-SBABBB-B--CC-BDCBB--BS----?B-A-B--?BA--AB-SBAA-BCS?-A--BB--CBAB--SAB--BB?D-B-B--A?D?-B-SSB-BB--B-CABB-B----D---C------D?--BBD-D-----C?D----?---------S---BCC-CSS-?C--D--BDCASSBBB-B?---SS-----B?B?-B",
+    "134": "-CS---C-------A-BCS---A-DCB-B-SDBBDAAA--B---------C-D--BSC-SDC---CB--B--DB-BA-S---S-B-C--BAB-BA-B--B--C--DB-B-B-A---BB-B-D-A--B?SSBD-BAB-BB--D-D--CBB-----------BB--BD--BBB-B------?D-----A----------------B---A--C-BB-D-BCA-A-CCC----C--A--BDBS-B",
+    "136": "-CB---B--B------SDA---A-BAB-B-SCBBCABS--B-B-------B-B--B---AC----DB-BB-CDB-BB-B--BSSB-B--BBAC-B----C---B-BC-B-B-S---B--B-D-AC-B?ASAB-ABB-BB--D-B--------------B-----CD--AB--A-----BS-----SB------------B----A--A--C-B--D---B-B-BCB----B--BC-B?AS-C",
+    "141": "BDA-CSC-B-A--B-SBD-B--AB--B-B-S-BCCB-AA-B--S------B-C---AB--C--B-----B--CDDB----CDS---CS-BABCAAAB-S--BB---C-B--SB---B-CB-CCB--ADAS-CCAAA-B?-BD-B--DBB---------------CB--AC--------DAD------------CCBD-BB---CBD-S--C--BAD-ACS-B--AB-C-CAB----AD?S-B",
+    "142": "-BB-D-B--CC----CBCBA--A-?-A-B-ADBCCAAAC-B--B------C----BAC-ACB-B-BB-B--?-B-BB-A---S-B-B--BBB--ABC-BB--CB-DC-S-BAA---A--B-B-BA-B?BSBB-BBC-BB--A-C--BB------------B---CB---BB-C-----B?------B------------B---CS--B----BB-C-B?B-ACCCB----C--A--B?A?-B",
+    "143": "-CB---C--B------ACA---A-BAB-B-SDBBBAAS-BA-B-------B-B--BACASCB---BA-BB-CBB-BB-A--BS-B-C--BAAC-B-D--B--DB-DC-A-B-A---B--B-C-AB-B?SSAD-ABB-BB----C--CB------------B---BD--BBB-A-----B?C-----B----------------CA--A--C-BB-C-B?A-B-BBB----B--B--ABB?-B",
+    "145": "-BS-BCC-----B-B-ASSBB-S-C-BCBBSB-BBAAS--BC--C-CCBB-CBB-BBD-ACBBB-BBB-B--AC-SACA-?-A-BCC-BBBB-BBA---B-CB--BCCB-BAAD--BC?B-B-A--ADSSBB-AAB-BB--A-BBBBBB---------------BB-CABA-B-----BAD-----A--------B---BC--CAB--B-CCACCCBAAA-SBBBB---BS--A--BSS?-D",
+    "147": "-CAB--C-DB------ACS--BB-CBB-B-SDBBBAAA--A-B--C----C-B-ABAC-ACB-BCBB-A-CBBB-BB-B-?CA-B-C--BBBCBBBC--B---BCD--BBC-A---B-?B-C-SACB?SSAC-ABB-BBA-CCB--CBB-----------B---BC----B-A-----C?C-----B----------C-B--BBB--A--B-B--DCB?B-ACBBBA---B--B-BABBS-C",
+    "150": "AB--ABBA-BBABB-CB---C-BS--C--CS--BCABSB-C--BC-CB-B-BC----C-BC--B----BB-B-BSB---S?CA--BC-SBBB-BCB--B-A-BB-DCCB--SB---A-?CSCSBB-BD-S-BABBBB-?-B--B-C--B------------B---C--A-CB-------B-------------BCAB-BBC---BBA----C--DD-BBB-AC-BCA-AACB----BCB?-C",
+    "154": "ABA---CASABS-B-CBBB---CSC-C-C-AC-CBS-AB-B--B--------B--BCC--C--B-D--AA-BBBABC-DA?CB-B-C--BBACBBB--BCS-DA--D-B-BSA---B-?BACSBS-B?A?BCABBBBB--BD-B---BB-----BC--BSB---CB--SBCS------DB-----BB---B-BA----------B-B--BB-C--D-A?A-C-SBBS-A-DA-C--CAB?-B",
+    "157": "ADB-CAC--AD-BC-BB--CC-BB--CBB-A--CSB-BA-?D-AD-ABSB-BDB------C-DB----S--CC--B-D--?DA--SD-BBAADBBA-AA--DBB--CBB--SBB--BD?D-CDCB-ADDS-C-AAB----B---SB--B---------B------C--AC---------B----------D-CDCCD-ACB---AS----DD--DD-SCA-B--SC-B-SAB----ACBA-C",
+    "161": "-BA---C---------ACB---A-BBB-B-SCBBCABS--B---------C-C--BAB-SCB---CB--B--CC-BA-A---S-B-B--BBB--B-C--B-----DC-B-B-B---B--C-C-A--B?ASAB-BBB-BB--C-C--CB-----A------B---BC--BBB-A-----B?-----CA------------B---B---A--C-BB---BBB-A-BCB----B--B--ABBS-C",
+    "163": "-BS---?--C------ADB---S-C-B-B-SDABDABS--B-B-------B-D--BAC-A?B---CB-AA-DCB-BA-A---S-B-?--BBBC-B----B---B-D--B-B-A---?--D-C-AA-B?ASAC-BAB-BB--D-D--DC------------BC--CC--B-B-B-----A?D---BCA------------B---BS--A--D-BA-D-C-A-A-CB?----B--A--ADA?-C",
+    "164": "ACS-BABB-BBACBSBC--BC-BS--B-C-S-BBCA-AB-BA-AD-CB-CCCC---BC-BC-AA----BB-CDBBB-B-A?CA---D-BBAACABS--A--DBD--BDB--SB---A??CBBABB-ADCS-B-AAB-C--BA-C--BDB---------B-----CB--ABDB------BBD------------CBSC-BBC---AS----C---DD-SBABA--SB--SABB----ABB?-C",
+    "166": "-DC-BB?---?-B-BBB--BB-B---CBABA--?DBBA?-CB-BC-ABBBBBCB--BC-A?DBB--BB----?C-A-C----A--ABBSBAB-BCA-C?--BB--DBBB--ABB--BC-D-B-B--A-DS-B-BAB--B--C-CBBB-B---------C-----D?--BC--D------?-----C---------A---BCB--SA-?C-CD--BD-AAA-A--BB-A-SA---D-B?C?-C",
+    "200": "SCD-BBBBCB-ABDBBBA-CA-BA--CAD-A--?DB-AA-DB-AC-AASBBS-A--B--B--BB----BA-CCBBB-B-A?DAC-AC-SBAADBBB--B-BBBC--BAB--ABB--B??CBCBBB-ADDS-CBBSBDB--BC-CAS-DB-----------B---DC--BCDD-------B-------------CBSD-BCS---BS-----D--DD-SCSASC-S-A-ASSB----BCB?-C",
+    "201": "BBC-S-CB-BCAAB??B-?B--?AC-B-?-S?BBCA-SB-BBCBC--?-?-CB--?-B-BC-BB----B--BBBAA?B-A?CA-?-D-CBBBBABB--B?A-CB---?B-?AB---B??CACSAB-BCA??CABABBC--A?-C--?DB----B---B------CB--BBBA-------BC-----?------B-----C?---B-S---B----D-A?B-SB--BA-AB?B-?--BDB?-C",
+    "202": "-CA-CBC-------B----B--A---BBBCA--B-BBS--BB--C-BCBCBCBB--BC-ADBBB--BS----BC-S-C----A--BB--BBB-BBS-----BB--CBBB--AAB--BB-C-D-B--BDBS-C-BAB-BB--B-BBCCBB---A-----------CB--BBC-A-----BA-----D---------A---B-B--SS--C-C--CBD-SBS-SB--B-B-AA-----BBBA-C",
+    "203": "-DS-CA?---C-B-BCBB-BA-A---CBBBS-??BBBAA-BA-BB-ABBABCCB--CB-B--BB--CA----BC-A-C----AB-AB-SBAA-BDS?-B--BB--CBBB--ACB--DC-D-?-B--A?CS-B-BAB-BB----CBBB-B----------------?--ABC-------C?D--------------A---BCD-?AS-?C-DD--BD-SASBB--AB---SA-----BBC?-C",
+    "221": "-C--CBB---D-B-S-A-?AB-A-?-CBBBSB-?DBBAC-CB-BB-SBABBCCB-CD--BBDBA-BBA----DB-A?B?---S-DAB--BAB-ACA--B?-BB--DBBC-BSBB--SB-C-?-B--A?DSCB-SAB--B--C-DBBA-B-------B-------D?-BA-D-?-----D?-B----B--B-----A---CCC--SD--C-B-?-BD-SSS-BD?BB---SA--C--AD??-D",
+    "222": "-CC-CAC-----A---B--AB-A---BBBBS--BDABS--CA--B-ABBABBDB--C--ADCAA--CA----CD-S-B----S--AC-SBAB--BA-----BB--DBAC--SAA--B--D-D-B--ADDS-C-AAB-BB--C-CABBD----------------D?---C--C------A---------------B---BCC--S---C-DD--BDCBSS-BC-BD-B-SA---D-BCBB-C",
+    "223": "SBS-S-CS-CCB---BBSB---BSB-A-B-SBBCBA-SDCB-CB--------B--ABB--D--B-B--BB-CDDSAC-CAB-B-A-D--BBACABAC-DDA--B----B-AAA---B-CCSCSCB-ABASBCAABBCB?-BB-BB-BCB------C----C---CC---BBB------CB-----DB------C---C-C----B-BC--D-BD-D-SCS-SBSBCB-A-CB-B--ASSS-D",
+    "233": "SCS-BADSBBSABB-BBB-BB-AS--CAC-S--?SC-BA-BB-BD-BASBBSDA--BB--D-CB----AB-BACBB-C-B?DB--AD-ABABCB?S--A-BBB?--CBB--A?B--C-?CBDBBS-S?BS-DBAABDB--BC-DAB-DC-----------BD--BD--CCCB----B-CA-----C-------CBSC-BBBD--AS----DD--C?-SBSBA--SCB-AASB----DAB?-B",
+    "234": "BD?-BAA-D-D-BB-ABS-BC-SS--BAS-S--?CB-AA-CB-SD-ABACBBDB---C--B-BB-----B--DD-A-B--?CA--AB-BBAACBCS--S--BB---CBB--SBB--A-?D-C?B--A-DS-DCSSB-S--?C-BAA--B---------C-----DC--BDD-------BB------------D?B-D-BBCC--AS-----D--BD-SB--SB-SC---SSB----AC?A-B",
+    "235": "-BAS-AB-B---B---A-C-BAA---BCCASCBBBABA--BBB-BBBBBABBBBSBBB-ADBB-ABBA--A-CC-S?B?--CSSDAC-ABBBC-B-B--?-BB-SDBBBBB-AB--B--C-D-A-SBDASBD-AAB-BBA-BBCBBBD-----D---B--B---CD---CB-B-----C?------BB-------S---BCCBCSS-BB-CDC-BDBABA-SBBBBAC-AA----SAB?S-C",
+    "236": "-CB-BAB---B-B-BCBC-BC-S---BBSCS-CBBBBSB-BC-BD-ABABBDAS--BC-ABDBA--CS-A--DB-S-C----S--AB-BBBA-BCSB-B--BB--CBBB--SAA--SB-B-C-B--ADAS-B-AAB-BB--B-BBCBDB----D---D------CD--ABD-D-----BAD----B---------S---BCS-DAS-BC-BD--AD-SSS-BC-BA-S-SS-----ADBB-C",
+    "238": "CCB-BAC---C--B-SCB-B--SB--B-B-S--BDA-AB-B--A------B-D---AC--C--B-----A--BC-B----D-A---BB-BABDBBA--S--BB---B-B--SA---A-CC-C-B--ADBS-C-BAB-A?-AC-C---DB----D-----A----CB--BBC-------BAD-------------ASD-AA----A-----C--BBD-SBS-SB-SB-B--AB----ABBS-B",
+    "240": "ABB-BADA--BBAB-BBA-DB-BS--B-C-S--CCB-SB-BA-AC-CA-BCB----DC----AC-----B---CS--B-S?DB---D-ABAACBDA--B-SCB---DCB--A?---C-?CSCSC--A?C?-CAAACCC?-BD-B---?B---------------CC--B--S------DB-------------BCSC-BBB---BB-----B--D?-SDA-A--S-A-ASBB----AAB?-B",
+    "245": "BDB-B-D---B--CABBSAB--ABC-B-B-SCBBBA-SB-B--A------C-C--BBC-B---C-B---B--DC-BS-B-?DA-B-D--BBADBAAC-AB--C---C-B-AAA---BD?C-C-B--BDASBC-ABB-B?-BB-CB-ABB----S---S------CC--SBB-------CBC-----A------------B---DB--A--C-A--D-SBABSBBAC----AC-AD-ADBB-C",
+    "246": "CDS-BAB--?C--BBACB-B--AB--B-C-A-SCDA-AS-B--A------B-D---AD-BC--B----CB-?CD-B----?DB--AC--BABCBBAB-S--CBC--B-B--AB---A??D-C-BA-A?BS-C-ASA-B?-?D-C--DDB------------C--DC--BCD-------BSS-------------BAD-BA---BS--S--C--SBD-BBA-A--AB-C--AD----BB??-C",
+    "254": "BBB-ABCA-BBAB--ACS--C-BS--BBB-S-BBBB-AB-BB-BD-BBBBBBDB--BB--D-CB----BB-B-BAA-C-A?DB--BC-SBABCBBSC-A-SCBB--BBB--ABC--B-?CACSBS-ADBS-DABABBB--CB-CBBBDB---------C-AC--CD--BBCS------CA-----B-------BBSC-BBDD-CAS-A--CD-DCD-SBAAS--SBBBASAB--D-BCB?-B",
+    "266": "SBB-BACBABDB-C-BBC-B--BS--B-C-S--CDA-SB-BC-S------B-D---BC--B-BB----SB-BDBAB-C-A?-A---C--BBBCAAA--A-SCBB--C-B--AB---B-?CBCSBS-ACBS-CBAABDB?-BC-B---DB-------C---B---CB--AC-B-------BCB-------D--B-BAC-BB----BSS--AB--BCD-SDA-B--ACA-BBBB----B?CS-D",
+    "267": "-BBA--C-BC----B-BDA--BC-C-B-C-ADBBCBBA--A-B--B------B-SBAC-ADB-BBCB-ACBDAB-BA-B-?BB-B----BBBBBBBB--B---BB??-BAC-A---CC?B-D-SBCB?SSB?BBBB-BBS-?B?--CB?----B---C--B---BD--??A-B-----B?B-----BB---------------BS--A--B-BC-C-B?A-BBBCBA---A--B-ACAB?-C",
+    "268": "-BS-B-B---D-B--?BBBBB-A-CBB-ABSBB?BBBA?-BD-CC--A-BBCC--BBBABDBDB-SA--B--BB-ASDS-?DS-B-?-BBBA-CBAB-?B--B--DBCB-BAB---A-?C-D-B--A?BSSC-BAC-BB--A-CBDCD?----------------B--ACC-B-----B?----A-S------------BC--BA--AC-DCB-?D-SBAAABCBB---BA--BD-BA??-C",
+    "350": "-BBA--?-B-?----?BDA--AB-B-B-D-B?C??CAB?-S-B--S------B-SBCC-D?C--BDC---B--S-AD-C--AD-B-B--BBBA-A-B-?D----BD--BCC-C---?--A-C-S-DA-SSB?-BBB-CBS--BD--CS----------------BB----B-C-----C?B-----D----------B-D--A-B-----B-B----D-A-B-BDAA---B-BD-SBBSS-C",
+    "360": "-CA-BAB-B-D--B-B---B--A---CBBCS--D-BBAB-CB-BC-SCADBD-B--CC-BB-CA--CS-A--CC-B-C--?BA---BBBBAA-BBS--A--BB--DBBB--SBB--A-?D-B-B--SDDS-BBASB-BC--D-BBDC?B---------C-----DC--SCC-?-----BS----------D----B---A-A-DAS--D-----BD-SAS-B---D---SS-----ABB?-C",
+    "412": "BBS--CBB-ACA-B-CB-B---BAC-B-CCSDBB-S-SC-BBBBD--D-C-BC--BBB-BC-BB-B-AB--BABABDBBA?CS-CBD-BBBACABA--BCA-CB-?--A-BSA---A-?BACSAA-BBASCBBABBBBB-BC-C--BBA-----C-----AC--BB---ACB------DA------B------B-D-B-B---CBCS-C-C-C-DD-ABB-S-B-CS-A-DB-D--BAA?-D",
+    "420": "ABA-CABB---A-BC-AB--B-CS--B-C-S-BBBA-S--AB--C--B----C---BCBBC-CB-----B--ABSB-B-A?CB--BB-BBABBBBB----S-B---B-B--SB---A??BABSA--ADAS-CAAABBB?-BB-C--CBB-----DD--------BC--AB-A----A--AD---------B-BBBBB-BBD--CBAA--BB---DD-SCA-BC-BBA-ABBB----BAA?-C",
+    "421": "SAB-BB?SSBBACB-?BB-CB-BS--B-D-A--?CA-AB-CB-BD-CC-?-?D---?C--?-BA----BB-B?BSB-C-S??C--BDBCBBBBA?B--?-S-B?--CDA--S?---B-?DSBSBS-B?C?-BA?B?CB--BB-B---?B---------------DB--AC-S-------?-------------ACBD-CCC---AA----D---D?-S?B-A--ADB-ABCB--D-B?B?-C",
+    "427": "-BSS--?-??--?---?DC-?A?-D-?-C?B?B??AB?--A-B-CA-?-?-?C-SCSCBS?--?ABC-B-ABCS-BB-?-?-?-C-?-?BABBA??A--B--?CA?-?BA?-?---?-?C-D-SCBB?S?B?-?B?-D-S-?B?D-?B?--------B--B---BD----C-C-----D?A-----CA---------B-C?-S-S--S?-C?B----C?S-B-BBBB--??-SC-SC?S?-C",
+    "429": "-CC-BBC---A-B-BBA--BA-B---DACBSB-?DBBAS-DA-SB-AAAABB-A-?CD-B-DAB-CCB-A--?C-A?B----A-?B?-SBAB-BCA--S?-CB--DBAC--SBC--BC-?-?-B--A?DS-C-BAB-BC--C-DAAB?B---------C------?--ACD-D-----C?------A--------B---CB--?SC--C--B?-DD-BASCBC-A----SB-----B?B?-C",
+    "432": "?CSS---CBD-BB-A-B-B-C-ABC-B-BBABB?CBBB-BC-C-CB-B-BBC--BBBC-B-D-BBAB-B-BDB?CSS-BB?-A-S---BBBBCBBB---A?-BCBDCCCBSAB---?B?BBD?BBSB?BSA?BCBC?BBA?ACCA-BDB----C------B---D?--B?-?C------?------AA-----?-----CB--DS---C--BAC-DCA?ABB-B--B-BBAC-A-ABA??-C",
+    "497": "ABDB--CBABAB-B?BCCC--B?BD-?-D-A?BBCA-AABB-DA-B------B-ACCD-BB--BC?--B?DBBBBB?-?A?B?-C-D--ABABACBDBA?A--AA-?-BB?A?---A??BACSABCB?S?CCBBBBBD-BA?CC--?CB-----B-----A---BB--BBBA------DCD-----D------B---B-B--B?B-SB--B-B--D-B?B-C-SDBS-A-?B-D-BCBB?-B",
+    "498": "-DS-CAC-----B-B-BC-AB-A---BBBBS--BBBBA--BA--C-ABABBCCB--CC-BDCBB--CS----BB-S-B---DA---D-ABAB-BCS-----BB--DBBC--SAA--BB-D-?-B--S?BS-C-ASBCBB--C-DACB-B------C--------D?-AAC--C------?DB-------C-----B---BCD-CAS--C-CD-DBD-AASBBC-BB---SA-----CBB?-C",
+    "516": "BBC---DB-BCA-B--B-----CA--B---A-BB-A-S--B-CB--------B---CC--C--B----B--BCBAC---A?AB---C--BBBBABBD-B-S-BB--D-B--AB---B-?BABSBA-ABBS-CABABBC?-B-----DCA----C------B---CB---B-S-------BC---B--------B-----B---CB-AC--B----D--CB--B--BA-A-DB----BBBS-B",
+    "517": "SCS-C-BBBBAB-B-BCCBB--AAD-B-B-SCABBB-AA-B--A------C-D--BBD--D--B-S--BB-CBBABS-BA?-B-B-CB-BAACBAAB-ABA-CC--B-B-BSB---B-?BBCSBB-BDASBCBBBBBB--BB-BB-BCB-----------B---CC--BBCA------DAC-----B------D-----B---CB--S--C-BD-D-SBA-BBASCB-A-BC-A--CBB?-C",
+    "518": "-BA-B-B--B---B--BBBB--A-C-B-BBADB?DBAA--B-B-C--?-?BCC--BBB-SBB-B-CB-B--BBB-BA-A-?CA-B-B-?BBBBBBAB--B--CB-DB-B-BAA---A-?C-B-BA-B?BABC-BBB-BB--B-DC-BCB----CA--C--B---CB---BB-B-----BAC-----A------------B---BS--B?-B-BB-DBBBB-SBBBB----B--A--B?B?-C",
+    "523": "-DS-BAC-----B-B-C--AB-A---CBCBS--CDBBA--CB--B-SBABBCDB--CC-ADDBA--CS-------S-B----S--AC-ABAA-BCS-----BB--DBBB--SBA--BB-D-?-C--A?DS-B-ASB-BB--D-CABB-B----------------?--BCD-D-----C?---------------A---BCB--S---C-DD--BD-BSSBB--BB---SS---D-B--B-C",
+    "526": "ABB-B-CB-ABB-BBDAB--C-?A--B-D-A-BBAA-AB-AC-AD--?----D---BB-BC-CB----B--BBBAC-B-A?CB---D-?BBACBBB--B-S-BA--C-B--AB---BD?AACSAS-ACS?-DBBABBC?-B--C--?CB-----C-----B---BC--BC-S-------A-------------B------?--DC-S---C----D-A?B-C--BCA-ABDB----BBB?-C",
+    "555": "DC?-BBB-CBB--BBADC-B--BC--B-C-A--ACA-SB-B--A------C-D---BC-AC--B----BB-BBB-B----BCA---C--BBBCBAA--A--C-B--B-A--AB---BCBB-B-A--BDAS-CDABB-B?-AC-C---CB------C----B---BB--BB---------B-----C--------CB--BB----S-----C----C-ACA-B--BC----BC----BBBS-B",
+    "711": "-CS---C--CC-----BCA---A-D-B-B-SCBBCABA--B---------C-D--BAB-ACB-B-CB-BA-?CC-BS-A-?CA-B-C--BBB-ABBCBBB---B-DB-B-B-A---BB?B-C-AB-B?ASAC-BAB-BB--D-C--CBB---------------CB--BBB-B-----BBC-----A------------B--?B---A--C-BB-CSBBA-SCBBB----B--A--ABC?-C",
+    "777": "ADS-CAC--AD-AC-BB--BC-AB--CAA-S--CSB-AS-DB-AD-SBSB-BDA------C-CB----S--C-C-B-C---DS---C-BBAAD-CA-AS--CBB--BBB--ABA--BD-D-CDBA-SDDS-C-AAB--?-CC-CSB--------D---------CC--AC---------A-------------CCBD-BCC-A-AS----CD--CD-SCS-BB-SB-B-SSB----ABBS-C",
+    "799": "ACS-CSDD--DB-B-SB--B--SB--B-B-S--CCB-AS-BC-S------B-D---AB--C-CB-----A--BCDC-B-C?-S---DB-BABCAAS-AS--BB---C-B--SB---B??CCCDA--S?BS-CBBAA-B?-BD-A---DB---------B-----BB--ABDD------CAD---------C-C-SSDCBB--?-A-----C---AD-SBS-CB-SB--ABSB--D-ABC?-C",
+    "800": "-BS---C--B------ACS---A-CBB-BBSCBBCASS--B-B-D--?-?BCC--BAC-ADB---BB-BB-CBB-BA-A--CS-B-B-?BBBC-B-C--B--BB-DB-B-B-A---B--B-C-AA-B?SSBD-BBB-BB--C-BB-CB-----C---C--B---BB--ABB-B-----B?C-----A------------B---BA--AD-C-BB-C-BBA-SCCBB----B--B--BBA?-C",
+    "804": "-C---AC---D-B---A-D-B-A---BBCASS-BCBCBC-?A-BB-SBAA-BDB-B---AB-A--B-S----DC-SCB?---A-DAB-ABAB--B---BC-BB--DBAC-A-BB--A----C-B--ADDSCB-AAB--B-----ABA------------------?-B-CD-------C?DB----B--B-----B---BCC---B--C-BDC-BD-BSS-B-CBB---SS-----BBB?-C",
+    "805": "BBS-A-C---D--BABBSBB--SBC-B-B-SDB?CB-AB-B--B------B-D--BBC-BC--B-B---B--CC-BS-A-?CA-B-C--BAACBASB-AB--B---B-B-BAS---BC?C-C-B--A?CSAC-BAB-B--?B-CB-BDB------C--C------C--ABD-------CB------S------------B---CS--A--C-B--D-SASCS-CSC----SC-A--ACB?-B",
+    "875": "ABA-CADS-B-SBB--B---B-BS--B-B-S--CCA-A--BB--C-BB-B-BC---BB--C-BB----AB-BBBSA-B-ACCA---B-BBABBABA----S-BB--CCB--AB---B-CBSBSBS-ACBS-CAAAABC?-BC-C---DB-----CB----A---CC-AABCS------BA-B-------C---BBACBBBC---BAB---CD-CDDBSDSAB--ACA-ASAB--D-BABS-C",
+    "876": "BDS-C-C------DA-SDSB--ABCSB-B-SCBBCAAS--B-B-------C-C--ABB-BD--B-C---B--DB-BS-B---A-B-CB-BBADBBBB--B--B---B-B-AAA---BB-C-C-A--A?SSSB-ABB-B?--D-B--CBB------D--------CC--SC---------BD-----A---B-B------C---AA--S--C-AB-D-BBA-B-BAB----AC-B--A?B?-B",
+    "887": "SCS-B-CBC-DBBC-DASBCB-SBD-B-C-SAC?BB-AA-BB-AD--A-BBAD--ABC--C-BB-S---B---BBBSBBB--A-A-B-SBAAC-AAC-BB--B---BDB-BSB---A--CBCBB--A?CSACBBAA-C--?A-CB-BD----------B-----DC--BCDD------C?------A---C-C------BB---B--A--CCB--D-SCAAS-ASB--ABSB-B--B?A?-C",
+    "888": "-B?A--C-CB------BCB-CBB-B-C-C?ACBBCBAA--ABB-CB-?-?-?B-SBAC-ACB?BBBB-A-BBAB-BA?B-?-A-B-B-?BBBBBBBC--B--?AB?-?BBB-B---B-?B-C-SABBDSSBD-BBBCB-S-DBDB?CBD-----------B---BC----B-C------B------BB---------B-C?-B-S--A?-B?B--C-B?B-BBBCBA--?B--B-ACBA?-B",
+    "893": "-BS-D-C-B-B-D-SCBSABC-S-D-B-BCSDBBCBAAB-B-CSD--?-?BDC--BAB-ADC-B-BB--B--CB-BS-S-?BS-B-B-DBBBCBBBB-SB--B--DB?B-AAA---BC?C-C-A--A?ASACBBAB-BB--C-DC-C-B-----B---B-----CC--ABB-B-----BA------S---C--------BD--BS--SC-CDAB-C-BBS-ACCBB---CA--A--A?B?-C",
+    "895": "B?S?CSB-?-D-BB-?BD-CD-AA--?BS-S-??C?-?C-CC-BD?AAACBCCB?-?C--C-BBS----B?-BC-S-C--?BS---CBABAA?B?S?-B--BB-?-CBB?-S?B--B-?B-?-C-CA?B?-CB?A?-B-????BSBC-B---------B-----D?-CBAD-------A?-D-------D--C-BS?-BBDB-?AS-?--C?--B?-SBSAD--AC?B-SSB---?B???-B",
+    "897": "ABA-BCCB-BAA-B-BBB--C-BA--B-B-A-BCBA-SS-BBCSD--B----C---C---C-BB----BB-BBAAC-B-A?CA---C-CBBACABAC-A-S-BB--D-A--SC---A-?BBBSBA-ACB?-BBAAABC?-BA-B--BDB---------B--C--BB--ABCA------CBA----B------BADDD-CBC---BBSB-AB---DD-SBA-C--BBA-SBDA----BBA?-C",
+    "901": "-DS--AB---------BC----A--BBBSCS-BBABBA--AB--C-BCBCBCCA--AB-SDBB---BS-A--CC-S-B----SS-AC-DBAB--B-B----BB--CBCC---AB--B--C-D-A--BDSS-C-BAB-AB--A-BBDBC-----C---CB-----CC--ABB-B-----B?D--------------S---B-A-B-S-AC-C--BBDCSAS-BB-BB---BA---D-AB?S-C",
+    "902": "-CBS--?-BC------BCA--AB-C-B-C-ADBCDABB-BA-C--A------B-SBAB-A?C--BDC-BCADBA-BB-C---B-B----BABB-B-B--B---CBD--BAD-B---?--B-D-SBBB?SSB?CBBC-CBS-?B?--DB------C---------BD---CA-B-----B?B-----CB---------B-D--A-S--A--B-BC-C-C-A-BCCDAS---B--B-SAAS?-D",
+    "904": "SCA-CACBBBBBBC-ACA-BC-BA--C-B-S-CDSB-AB-BB-AD-BA-BCBC---BB----AB----AB-BCBBA-B-A?DA---C-BBAACBAAC-S-SCAD--CCB--SD---A-?BBCSAS-ADAS-CBAABBB--BB-B--CDB----D---D--B---CC--ACDB-------AC---------C-CBASB-BBB--CAS-B--C---DD-SCSAB--SBBCSSSB--D-BBB?-B",
+    "910": "-CS---C--B---D--S-B---A-BAB-B-SDABDSBS--B-B-------B-C--BAB-SCB---CB-A--BCC-BB-A--BS-B-B--BBBC-BBC--B--BB-CC-B-A-A---B--C-C-AS-A?ASAD-BBB-BB--C-C--CB-------D--------CC---B--A------?C-----A------------B---BS--A--C-CB-C-B?A-A-CBB----B--BD-A?BS-C",
+    "950": "BDA-BABB--CB-B-ABA-B--SB--B-B-S-??DB-AA-B--B------B-C---ACB-B--B-----B--BBDB---C?-A---BC-BABCBBAB-S--BB---B-B--AB---A-?BBB?A--S?BS-C-ASA-A?-?B-C--CDB-----D---------BC--BBBD------BBD------------?SAD-BB---CA--S--C--BBD-SBS-SB-SB-BA-SC----ACC?-B"
+  }
+}

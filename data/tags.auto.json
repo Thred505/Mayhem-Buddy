@@ -1,0 +1,1364 @@
+{
+  "1001": {
+    "name": "Titan's Resolve",
+    "tags": [
+      "ap",
+      "ad",
+      "tank"
+    ]
+  },
+  "1002": {
+    "name": "Apex Inventor",
+    "tags": []
+  },
+  "1004": {
+    "name": "Back To Basics",
+    "tags": [
+      "haste",
+      "heal",
+      "shield"
+    ]
+  },
+  "1005": {
+    "name": "Wee Woo Wee Woo",
+    "tags": [
+      "heal",
+      "shield",
+      "mobility"
+    ]
+  },
+  "1006": {
+    "name": "Blade Waltz",
+    "tags": []
+  },
+  "1007": {
+    "name": "Blunt Force",
+    "tags": [
+      "ad"
+    ]
+  },
+  "1011": {
+    "name": "Can't Touch This",
+    "tags": []
+  },
+  "1013": {
+    "name": "Celestial Body",
+    "tags": [
+      "tank"
+    ]
+  },
+  "1015": {
+    "name": "Circle of Death",
+    "tags": [
+      "heal"
+    ]
+  },
+  "1018": {
+    "name": "Courage of the Colossus",
+    "tags": [
+      "shield"
+    ]
+  },
+  "1019": {
+    "name": "Dashing",
+    "tags": [
+      "haste",
+      "mobility"
+    ]
+  },
+  "1020": {
+    "name": "Dawnbringer's Resolve",
+    "tags": [
+      "tank",
+      "heal"
+    ]
+  },
+  "1022": {
+    "name": "Deft",
+    "tags": [
+      "attack-speed",
+      "mobility"
+    ]
+  },
+  "1025": {
+    "name": "Dive Bomber",
+    "tags": []
+  },
+  "1026": {
+    "name": "Don't Blink",
+    "tags": [
+      "mobility"
+    ]
+  },
+  "1027": {
+    "name": "Earthwake",
+    "tags": [
+      "mobility"
+    ]
+  },
+  "1028": {
+    "name": "Erosion",
+    "tags": [
+      "tank"
+    ]
+  },
+  "1029": {
+    "name": "Ethereal Weapon",
+    "tags": []
+  },
+  "1030": {
+    "name": "Eureka",
+    "tags": [
+      "ap",
+      "haste"
+    ]
+  },
+  "1034": {
+    "name": "Veil of Warding",
+    "tags": [
+      "shield"
+    ]
+  },
+  "1036": {
+    "name": "Firebrand",
+    "tags": [
+      "burn"
+    ]
+  },
+  "1037": {
+    "name": "First-Aid Kit",
+    "tags": [
+      "heal",
+      "shield"
+    ]
+  },
+  "1038": {
+    "name": "From Beginning To End",
+    "tags": []
+  },
+  "1041": {
+    "name": "Goliath",
+    "tags": [
+      "ap",
+      "ad",
+      "tank"
+    ]
+  },
+  "1044": {
+    "name": "Ice Cold",
+    "tags": [
+      "mobility"
+    ]
+  },
+  "1045": {
+    "name": "Infernal Conduit",
+    "tags": [
+      "burn"
+    ]
+  },
+  "1046": {
+    "name": "Infernal Soul",
+    "tags": []
+  },
+  "1047": {
+    "name": "It's Critical",
+    "tags": [
+      "crit"
+    ]
+  },
+  "1048": {
+    "name": "Jeweled Gauntlet",
+    "tags": [
+      "crit"
+    ]
+  },
+  "1051": {
+    "name": "Light 'Em Up!",
+    "tags": []
+  },
+  "1053": {
+    "name": "Mad Scientist",
+    "tags": [
+      "ap",
+      "ad",
+      "haste",
+      "tank",
+      "mobility"
+    ]
+  },
+  "1054": {
+    "name": "Master of Duality",
+    "tags": [
+      "ap",
+      "ad"
+    ]
+  },
+  "1056": {
+    "name": "Mind to Matter",
+    "tags": [
+      "tank"
+    ]
+  },
+  "1057": {
+    "name": "Mountain Soul",
+    "tags": [
+      "shield"
+    ]
+  },
+  "1058": {
+    "name": "Mystic Punch",
+    "tags": []
+  },
+  "1060": {
+    "name": "Ocean Soul",
+    "tags": [
+      "heal"
+    ]
+  },
+  "1061": {
+    "name": "Ok Boomerang",
+    "tags": []
+  },
+  "1062": {
+    "name": "Omni Soul",
+    "tags": []
+  },
+  "1063": {
+    "name": "Outlaw's Grit",
+    "tags": [
+      "tank",
+      "mobility"
+    ]
+  },
+  "1067": {
+    "name": "Rejuvenation",
+    "tags": [
+      "heal"
+    ]
+  },
+  "1068": {
+    "name": "Recursion",
+    "tags": [
+      "haste"
+    ]
+  },
+  "1071": {
+    "name": "Scopier Weapons",
+    "tags": []
+  },
+  "1072": {
+    "name": "Searing Dawn",
+    "tags": []
+  },
+  "1073": {
+    "name": "Shadow Runner",
+    "tags": [
+      "mobility"
+    ]
+  },
+  "1074": {
+    "name": "Shrink Ray",
+    "tags": []
+  },
+  "1076": {
+    "name": "Sonic Boom",
+    "tags": [
+      "heal",
+      "shield"
+    ]
+  },
+  "1077": {
+    "name": "Soul Siphon",
+    "tags": [
+      "crit",
+      "heal"
+    ]
+  },
+  "1079": {
+    "name": "Symphony of War",
+    "tags": []
+  },
+  "1080": {
+    "name": "Tank It Or Leave It",
+    "tags": [
+      "crit"
+    ]
+  },
+  "1081": {
+    "name": "Tap Dancer",
+    "tags": [
+      "attack-speed",
+      "mobility"
+    ]
+  },
+  "1084": {
+    "name": "Thread the Needle",
+    "tags": [
+      "tank"
+    ]
+  },
+  "1087": {
+    "name": "Typhoon",
+    "tags": []
+  },
+  "1088": {
+    "name": "Ultimate Revolution",
+    "tags": []
+  },
+  "1092": {
+    "name": "Vulnerability",
+    "tags": [
+      "crit"
+    ]
+  },
+  "1095": {
+    "name": "Windspeaker's Blessing",
+    "tags": [
+      "tank",
+      "heal",
+      "shield"
+    ]
+  },
+  "1097": {
+    "name": "Witchful Thinking",
+    "tags": [
+      "ap"
+    ]
+  },
+  "1098": {
+    "name": "With Haste",
+    "tags": [
+      "haste",
+      "mobility"
+    ]
+  },
+  "1103": {
+    "name": "Bread And Butter",
+    "tags": [
+      "haste"
+    ]
+  },
+  "1104": {
+    "name": "Minionmancer",
+    "tags": []
+  },
+  "1105": {
+    "name": "Homeguard",
+    "tags": [
+      "mobility"
+    ]
+  },
+  "1112": {
+    "name": "Ultimate Unstoppable",
+    "tags": []
+  },
+  "1113": {
+    "name": "Skilled Sniper",
+    "tags": []
+  },
+  "1115": {
+    "name": "Scopiest Weapons",
+    "tags": []
+  },
+  "1116": {
+    "name": "Flashy",
+    "tags": []
+  },
+  "1118": {
+    "name": "Critical Healing",
+    "tags": [
+      "crit",
+      "heal",
+      "shield"
+    ]
+  },
+  "1129": {
+    "name": "Marksmage",
+    "tags": [
+      "ap"
+    ]
+  },
+  "1133": {
+    "name": "Magic Missile",
+    "tags": [
+      "tank"
+    ]
+  },
+  "1134": {
+    "name": "Draw Your Sword",
+    "tags": [
+      "ad",
+      "attack-speed",
+      "heal",
+      "mobility"
+    ]
+  },
+  "1136": {
+    "name": "Slap Around",
+    "tags": [
+      "ap",
+      "ad"
+    ]
+  },
+  "1138": {
+    "name": "Goredrink",
+    "tags": [
+      "heal"
+    ]
+  },
+  "1141": {
+    "name": "All For You",
+    "tags": [
+      "heal",
+      "shield"
+    ]
+  },
+  "1149": {
+    "name": "Impassable",
+    "tags": []
+  },
+  "1150": {
+    "name": "Bread And Jam",
+    "tags": [
+      "haste"
+    ]
+  },
+  "1151": {
+    "name": "Bread and Cheese",
+    "tags": [
+      "haste"
+    ]
+  },
+  "1152": {
+    "name": "Steel Your Heart",
+    "tags": []
+  },
+  "1154": {
+    "name": "Urf's Champion",
+    "tags": []
+  },
+  "1156": {
+    "name": "Wooglet's Witchcap",
+    "tags": []
+  },
+  "1170": {
+    "name": "Scoped Weapons",
+    "tags": []
+  },
+  "1180": {
+    "name": "Big Brain",
+    "tags": [
+      "ap",
+      "shield"
+    ]
+  },
+  "1181": {
+    "name": "Heavy Hitter",
+    "tags": [
+      "tank"
+    ]
+  },
+  "1187": {
+    "name": "Flashbang",
+    "tags": []
+  },
+  "1194": {
+    "name": "Fey Magic",
+    "tags": []
+  },
+  "1195": {
+    "name": "Giant Slayer",
+    "tags": [
+      "mobility"
+    ]
+  },
+  "1204": {
+    "name": "Stackosaurus Rex",
+    "tags": []
+  },
+  "1205": {
+    "name": "ADAPt",
+    "tags": [
+      "ap",
+      "ad"
+    ]
+  },
+  "1206": {
+    "name": "escAPADe",
+    "tags": [
+      "ap",
+      "ad"
+    ]
+  },
+  "1211": {
+    "name": "It's Killing Time",
+    "tags": []
+  },
+  "1214": {
+    "name": "Spin To Win",
+    "tags": [
+      "haste"
+    ]
+  },
+  "1225": {
+    "name": "Dual Wield",
+    "tags": [
+      "attack-speed"
+    ]
+  },
+  "12317": {
+    "name": "Pandora's Box",
+    "tags": []
+  },
+  "1237": {
+    "name": "Transmute: Gold",
+    "tags": []
+  },
+  "1238": {
+    "name": "Transmute: Prismatic",
+    "tags": []
+  },
+  "1243": {
+    "name": "Transmute: Chaos",
+    "tags": []
+  },
+  "1301": {
+    "name": "Divine Intervention",
+    "tags": []
+  },
+  "1305": {
+    "name": "Leg Day",
+    "tags": [
+      "mobility"
+    ]
+  },
+  "1308": {
+    "name": "FireFox",
+    "tags": [
+      "mobility"
+    ]
+  },
+  "1310": {
+    "name": "Clown College",
+    "tags": []
+  },
+  "1311": {
+    "name": "Overflow",
+    "tags": [
+      "heal",
+      "shield"
+    ]
+  },
+  "1314": {
+    "name": "Mighty Shield",
+    "tags": [
+      "ap",
+      "ad",
+      "shield"
+    ]
+  },
+  "1315": {
+    "name": "Swift and Safe",
+    "tags": [
+      "shield",
+      "mobility"
+    ]
+  },
+  "1318": {
+    "name": "Upgrade Zhonya's",
+    "tags": [
+      "mobility"
+    ]
+  },
+  "1319": {
+    "name": "Upgrade Immolate",
+    "tags": []
+  },
+  "1320": {
+    "name": "Upgrade Collector",
+    "tags": [
+      "execute"
+    ]
+  },
+  "1322": {
+    "name": "Get Excited!",
+    "tags": [
+      "attack-speed",
+      "mobility"
+    ]
+  },
+  "1323": {
+    "name": "Cruelty",
+    "tags": []
+  },
+  "1324": {
+    "name": "Protein Shake",
+    "tags": [
+      "tank",
+      "heal",
+      "shield"
+    ]
+  },
+  "1325": {
+    "name": "Glass Cannon",
+    "tags": [
+      "tank"
+    ]
+  },
+  "1326": {
+    "name": "Nightstalking",
+    "tags": [
+      "mobility"
+    ]
+  },
+  "1328": {
+    "name": "Critical Rhythm",
+    "tags": [
+      "crit",
+      "attack-speed"
+    ]
+  },
+  "1329": {
+    "name": "Biggest Snowball Ever",
+    "tags": [
+      "haste"
+    ]
+  },
+  "1331": {
+    "name": "Empyrean Promise",
+    "tags": [
+      "heal",
+      "shield"
+    ]
+  },
+  "1332": {
+    "name": "Ominous Pact",
+    "tags": [
+      "ap",
+      "tank",
+      "heal",
+      "mobility"
+    ]
+  },
+  "1333": {
+    "name": "Escape Plan",
+    "tags": [
+      "tank",
+      "shield",
+      "mobility"
+    ]
+  },
+  "1335": {
+    "name": "Goldrend",
+    "tags": [
+      "mobility"
+    ]
+  },
+  "1336": {
+    "name": "Upgrade Infinity Edge",
+    "tags": [
+      "crit"
+    ]
+  },
+  "1337": {
+    "name": "King Me",
+    "tags": []
+  },
+  "1343": {
+    "name": "Sneakerhead",
+    "tags": []
+  },
+  "1344": {
+    "name": "Final Form",
+    "tags": [
+      "tank",
+      "heal",
+      "shield",
+      "mobility"
+    ]
+  },
+  "1347": {
+    "name": "Poltergeist",
+    "tags": []
+  },
+  "1348": {
+    "name": "Flash 2",
+    "tags": []
+  },
+  "1349": {
+    "name": "Ultimate Awakening",
+    "tags": [
+      "haste"
+    ]
+  },
+  "1353": {
+    "name": "Tank Engine",
+    "tags": [
+      "tank"
+    ]
+  },
+  "1358": {
+    "name": "Pinball",
+    "tags": [
+      "haste",
+      "mobility"
+    ]
+  },
+  "1361": {
+    "name": "Icathia's Fall",
+    "tags": []
+  },
+  "1373": {
+    "name": "Shrink Engine",
+    "tags": [
+      "haste",
+      "mobility"
+    ]
+  },
+  "1375": {
+    "name": "Soul Eater",
+    "tags": [
+      "tank"
+    ]
+  },
+  "1379": {
+    "name": "Upgrade Sword of Blossoming Dawn",
+    "tags": [
+      "attack-speed",
+      "tank",
+      "heal",
+      "mobility"
+    ]
+  },
+  "1384": {
+    "name": "Donation",
+    "tags": []
+  },
+  "1386": {
+    "name": "Spin Me Right Round",
+    "tags": []
+  },
+  "1388": {
+    "name": "Infinite Recursion",
+    "tags": [
+      "haste"
+    ]
+  },
+  "1389": {
+    "name": "Hand of Baron",
+    "tags": [
+      "ap",
+      "ad"
+    ]
+  },
+  "1390": {
+    "name": "Phenomenal Evil",
+    "tags": [
+      "ap"
+    ]
+  },
+  "1392": {
+    "name": "Holy Snowball",
+    "tags": [
+      "haste",
+      "mobility"
+    ]
+  },
+  "1401": {
+    "name": "Growth Spurt",
+    "tags": [
+      "tank"
+    ]
+  },
+  "1402": {
+    "name": "Stats on Stats on Stats!",
+    "tags": []
+  },
+  "1403": {
+    "name": "Stats on Stats!",
+    "tags": []
+  },
+  "1404": {
+    "name": "Stats!",
+    "tags": []
+  },
+  "1413": {
+    "name": "Stuck In Here With Me",
+    "tags": [
+      "haste"
+    ]
+  },
+  "1415": {
+    "name": "Twin Fire",
+    "tags": [
+      "crit"
+    ]
+  },
+  "1416": {
+    "name": "Hextech Soul",
+    "tags": []
+  },
+  "1420": {
+    "name": "Sonata",
+    "tags": [
+      "heal",
+      "shield",
+      "mobility"
+    ]
+  },
+  "1421": {
+    "name": "Prom Queen",
+    "tags": []
+  },
+  "1996": {
+    "name": "Upgrade Sheen",
+    "tags": [
+      "heal"
+    ]
+  },
+  "2004": {
+    "name": "Empowered By The Faithful",
+    "tags": [
+      "heal",
+      "shield",
+      "execute"
+    ]
+  },
+  "2005": {
+    "name": "Triggered Inferno",
+    "tags": []
+  },
+  "2009": {
+    "name": "Zealot",
+    "tags": [
+      "crit",
+      "attack-speed"
+    ]
+  },
+  "2010": {
+    "name": "Double Tap",
+    "tags": [
+      "on-hit",
+      "crit"
+    ]
+  },
+  "2016": {
+    "name": "Juiced",
+    "tags": [
+      "on-hit",
+      "crit"
+    ]
+  },
+  "2018": {
+    "name": "Purist - Caster",
+    "tags": [
+      "attack-speed",
+      "haste"
+    ]
+  },
+  "2026": {
+    "name": "Kill Secured",
+    "tags": [
+      "mobility"
+    ]
+  },
+  "2032": {
+    "name": "Shark Bait",
+    "tags": []
+  },
+  "2034": {
+    "name": "Shark Tempest",
+    "tags": []
+  },
+  "2043": {
+    "name": "Nature is Healing",
+    "tags": [
+      "heal"
+    ]
+  },
+  "2054": {
+    "name": "Tripleshot",
+    "tags": []
+  },
+  "2055": {
+    "name": "Multishot",
+    "tags": []
+  },
+  "2062": {
+    "name": "Echo Cast",
+    "tags": []
+  },
+  "2064": {
+    "name": "Quickstep",
+    "tags": [
+      "mobility"
+    ]
+  },
+  "2065": {
+    "name": "Terror",
+    "tags": []
+  },
+  "2072": {
+    "name": "Spell Split",
+    "tags": []
+  },
+  "2073": {
+    "name": "Siphon",
+    "tags": [
+      "heal"
+    ]
+  },
+  "2076": {
+    "name": "Stay Resolute",
+    "tags": [
+      "tank"
+    ]
+  },
+  "2077": {
+    "name": "Ravenous Bind",
+    "tags": [
+      "heal"
+    ]
+  },
+  "2078": {
+    "name": "Chain Reaction",
+    "tags": []
+  },
+  "2080": {
+    "name": "Snowblast",
+    "tags": []
+  },
+  "2083": {
+    "name": "Tooth Fairy",
+    "tags": [
+      "ad"
+    ]
+  },
+  "2087": {
+    "name": "Archmage",
+    "tags": []
+  },
+  "2088": {
+    "name": "Snowday",
+    "tags": [
+      "haste"
+    ]
+  },
+  "2091": {
+    "name": "Endless Decimation",
+    "tags": [
+      "heal"
+    ]
+  },
+  "2096": {
+    "name": "Lil' Extra Help",
+    "tags": [
+      "attack-speed"
+    ]
+  },
+  "2098": {
+    "name": "En Passant",
+    "tags": [
+      "tank",
+      "heal",
+      "mobility"
+    ]
+  },
+  "2099": {
+    "name": "Rite of Ascension",
+    "tags": [
+      "mobility"
+    ]
+  },
+  "2100": {
+    "name": "Pursuit of Haste",
+    "tags": [
+      "haste"
+    ]
+  },
+  "2102": {
+    "name": "Pressure Cooker",
+    "tags": [
+      "tank",
+      "burn"
+    ]
+  },
+  "2103": {
+    "name": "From Downtown",
+    "tags": []
+  },
+  "2104": {
+    "name": "Spirit Bomb",
+    "tags": [
+      "tank",
+      "heal",
+      "shield"
+    ]
+  },
+  "2107": {
+    "name": "Hellbent",
+    "tags": []
+  },
+  "2109": {
+    "name": "Snap Back",
+    "tags": []
+  },
+  "2111": {
+    "name": "BONK!",
+    "tags": []
+  },
+  "2115": {
+    "name": "Squishy Slappy Grab",
+    "tags": []
+  },
+  "2116": {
+    "name": "Pursuit of Power",
+    "tags": []
+  },
+  "2119": {
+    "name": "Overextender",
+    "tags": []
+  },
+  "2123": {
+    "name": "Overloaded",
+    "tags": []
+  },
+  "2125": {
+    "name": "It's Go Time",
+    "tags": [
+      "mobility"
+    ]
+  },
+  "2126": {
+    "name": "Reload",
+    "tags": []
+  },
+  "2127": {
+    "name": "Forged By The Master",
+    "tags": []
+  },
+  "2129": {
+    "name": "Terrain'd",
+    "tags": []
+  },
+  "2131": {
+    "name": "Don't Change the Channel",
+    "tags": [
+      "shield"
+    ]
+  },
+  "2132": {
+    "name": "Warlock Juicebox",
+    "tags": [
+      "heal"
+    ]
+  },
+  "2133": {
+    "name": "Mercy's Strike",
+    "tags": [
+      "attack-speed",
+      "tank",
+      "heal",
+      "shield",
+      "mobility"
+    ]
+  },
+  "2134": {
+    "name": "Surge Field",
+    "tags": [
+      "haste",
+      "mobility"
+    ]
+  },
+  "2135": {
+    "name": "Pin Cushion",
+    "tags": [
+      "mobility",
+      "execute"
+    ]
+  },
+  "2136": {
+    "name": "Trusty Weapon",
+    "tags": []
+  },
+  "2137": {
+    "name": "Pat On The Back",
+    "tags": [
+      "shield",
+      "mobility"
+    ]
+  },
+  "2138": {
+    "name": "Adaptive Ward",
+    "tags": [
+      "tank"
+    ]
+  },
+  "2139": {
+    "name": "Porcupine",
+    "tags": []
+  },
+  "2140": {
+    "name": "Upgrade Ravenous Hydra",
+    "tags": [
+      "heal"
+    ]
+  },
+  "2141": {
+    "name": "Ultra Hydra",
+    "tags": []
+  },
+  "2143": {
+    "name": "Upgrade Sundered Sky",
+    "tags": [
+      "heal"
+    ]
+  },
+  "2144": {
+    "name": "Bolstered",
+    "tags": [
+      "shield"
+    ]
+  },
+  "2157": {
+    "name": "Upgrade Death's Dance",
+    "tags": [
+      "heal"
+    ]
+  },
+  "3004": {
+    "name": "Get Jinxed",
+    "tags": []
+  },
+  "3016": {
+    "name": "Third Times the Harm",
+    "tags": []
+  },
+  "3018": {
+    "name": "Big Shot",
+    "tags": [
+      "ad",
+      "crit",
+      "attack-speed"
+    ]
+  },
+  "3025": {
+    "name": "Sound Barrier",
+    "tags": [
+      "shield",
+      "mobility"
+    ]
+  },
+  "3036": {
+    "name": "Double Time",
+    "tags": []
+  },
+  "3039": {
+    "name": "Salvation",
+    "tags": [
+      "tank",
+      "heal"
+    ]
+  },
+  "3048": {
+    "name": "Bouncing Bees",
+    "tags": [
+      "ad"
+    ]
+  },
+  "3049": {
+    "name": "Armored Impact",
+    "tags": []
+  },
+  "3051": {
+    "name": "Blue Barrier",
+    "tags": [
+      "shield"
+    ]
+  },
+  "3052": {
+    "name": "Hands off the Talent",
+    "tags": [
+      "on-hit"
+    ]
+  },
+  "3053": {
+    "name": "Mosh Monster",
+    "tags": [
+      "tank"
+    ]
+  },
+  "3055": {
+    "name": "Ultimate Recursion",
+    "tags": [
+      "haste"
+    ]
+  },
+  "3058": {
+    "name": "Tickle Monster",
+    "tags": [
+      "ad",
+      "on-hit",
+      "attack-speed"
+    ]
+  },
+  "3059": {
+    "name": "No Mana, No Problem",
+    "tags": [
+      "ap"
+    ]
+  },
+  "3060": {
+    "name": "One Hit Wonder",
+    "tags": [
+      "haste"
+    ]
+  },
+  "3063": {
+    "name": "Gift of the Drowned",
+    "tags": [
+      "ad",
+      "tank"
+    ]
+  },
+  "3071": {
+    "name": "Brass Blast",
+    "tags": []
+  },
+  "3075": {
+    "name": "Recoil",
+    "tags": []
+  },
+  "3078": {
+    "name": "The Boom and the Bass",
+    "tags": [
+      "mobility"
+    ]
+  },
+  "3079": {
+    "name": "Totentanz",
+    "tags": []
+  },
+  "3081": {
+    "name": "Weapon of Destiny",
+    "tags": []
+  },
+  "3085": {
+    "name": "Flow of Spirit",
+    "tags": [
+      "attack-speed"
+    ]
+  },
+  "3086": {
+    "name": "BEES!!!",
+    "tags": [
+      "on-hit"
+    ]
+  },
+  "3088": {
+    "name": "CRIMSON COBALT",
+    "tags": []
+  },
+  "3094": {
+    "name": "Lich Brain",
+    "tags": [
+      "ap"
+    ]
+  },
+  "3116": {
+    "name": "Take'em Down Down Down",
+    "tags": [
+      "heal"
+    ]
+  },
+  "3118": {
+    "name": "Arcane Axiom",
+    "tags": []
+  },
+  "3121": {
+    "name": "Fruitify",
+    "tags": [
+      "heal"
+    ]
+  },
+  "3123": {
+    "name": "Jeweled Bracelet",
+    "tags": [
+      "crit"
+    ]
+  },
+  "3129": {
+    "name": "Sap Magic",
+    "tags": [
+      "heal"
+    ]
+  },
+  "3131": {
+    "name": "Still Here",
+    "tags": [
+      "attack-speed",
+      "tank",
+      "heal"
+    ]
+  },
+  "3132": {
+    "name": "Heavy Is The Crown",
+    "tags": [
+      "ap",
+      "ad",
+      "attack-speed",
+      "mobility"
+    ]
+  },
+  "3134": {
+    "name": "Lonely Warrior",
+    "tags": [
+      "attack-speed",
+      "tank"
+    ]
+  },
+  "3149": {
+    "name": "Group Hug",
+    "tags": [
+      "heal",
+      "shield"
+    ]
+  },
+  "3150": {
+    "name": "Upgrade Stormsurge",
+    "tags": [
+      "tank"
+    ]
+  },
+  "3159": {
+    "name": "RISE",
+    "tags": []
+  },
+  "3163": {
+    "name": "Enchanting Butterflies",
+    "tags": [
+      "heal",
+      "shield"
+    ]
+  },
+  "3170": {
+    "name": "HEAVY",
+    "tags": []
+  },
+  "3171": {
+    "name": "POWER",
+    "tags": []
+  },
+  "3172": {
+    "name": "THRASH",
+    "tags": []
+  },
+  "3173": {
+    "name": "DOOM",
+    "tags": []
+  },
+  "3176": {
+    "name": "",
+    "tags": []
+  }
+}
