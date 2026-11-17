@@ -17,6 +17,7 @@ pub struct Http {
 impl Http {
     pub fn new() -> Http {
         let agent = ureq::Agent::config_builder()
+            .https_only(true)
             .timeout_global(Some(Duration::from_secs(120)))
             .user_agent(concat!("Augur/", env!("CARGO_PKG_VERSION")))
             .build()

@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
 /// AramHex asks for downloads from the repository rather than its website.
-pub const BASE: &str = "https://raw.githubusercontent.com/czgreat/aramhex-data/main";
+pub const BASE: &str = "https://raw.githubusercontent.com/czgreat/aramhex-data";
 pub const TOTAL_FILE: &str = "hero_augments.json";
 pub const CASUAL_FILE: &str = "bands/casual/hero_augments.json";
 
@@ -18,6 +18,8 @@ pub struct FileEntry {
 #[derive(Clone, Debug, Deserialize)]
 pub struct Latest {
     pub patch: String,
+    /// "normal" for regular data. Event modes have win rates that are not comparable.
+    pub mode: String,
     /// Folder of the current data, e.g. "patches/16.22/normal".
     pub path: String,
     /// Goes up by one with every data update.
@@ -27,26 +29,36 @@ pub struct Latest {
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 pub struct Stat {
-    pub games: u64,
-    pub wins: u64,
-    pub win_rate: f64,
+    pub(crate) games: u64,
+    pub(crate) wins: u64,
+    pub(crate) win_rate: f64,
     #[serde(default)]
-    pub low_sample: bool,
+    pub(crate) low_sample: bool,
 }
 
 /// Champion id -> augment id -> stats.
 pub type HeroAugments = HashMap<i64, HashMap<i64, Stat>>;
 
 pub fn latest_url(base: &str) -> String {
-    format!("{base}/latest.json")
+    format!("{base}/main/latest.json")
 }
 
+/// Pinned to the `data-v{seq}` tag AramHex creates for every update, so the files cannot mix updates.
 pub fn file_url(base: &str, latest: &Latest, file: &str) -> String {
-    format!("{base}/{}/{file}", latest.path)
+    format!("{base}/data-v{}/{}/{file}", latest.seq, latest.path)
 }
 
 pub fn parse_latest(json: &str) -> Result<Latest, String> {
-    serde_json::from_str(json).map_err(|e| format!("AramHex latest.json: {e}"))
+    let latest: Latest = serde_json::from_str(json).map_err(|e| format!("AramHex latest.json: {e}"))?;
+    if latest.mode != "normal" {
+        return Err(format!("AramHex latest.json is for mode {:?}, not \"normal\"", latest.mode));
+    }
+    let p = &latest.path;
+    let safe_chars = p.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-'));
+    if p.is_empty() || p.starts_with('/') || p.split('/').any(|seg| seg == "..") || !safe_chars {
+        return Err(format!("AramHex latest.json has an unsafe path: {p:?}"));
+    }
+    Ok(latest)
 }
 
 pub fn parse_hero_augments(json: &str) -> Result<HeroAugments, String> {
@@ -89,7 +101,7 @@ mod tests {
 
     fn latest_for(total: &str) -> String {
         format!(
-            r#"{{"patch": "16.22", "path": "patches/16.22/normal", "seq": 18, "bands": true,
+            r#"{{"patch": "16.22", "mode": "normal", "path": "patches/16.22/normal", "seq": 18, "bands": true,
                  "files": {{"hero_augments.json": {{"sha256": "{}", "size": 1}}}}}}"#,
             sha256_hex(total.as_bytes())
         )
@@ -107,7 +119,7 @@ mod tests {
     fn downloads_and_verifies_a_file() {
         let fake = FakeFetch::new()
             .with(&latest_url("B"), &latest_for(TOTAL))
-            .with("B/patches/16.22/normal/hero_augments.json", TOTAL);
+            .with("B/data-v18/patches/16.22/normal/hero_augments.json", TOTAL);
         let latest = fetch_latest(&fake, "B").unwrap();
         assert_eq!((latest.patch.as_str(), latest.seq), ("16.22", 18));
         let stats = download(&fake, "B", &latest, TOTAL_FILE).unwrap();
@@ -118,9 +130,30 @@ mod tests {
     fn rejects_a_file_whose_hash_differs() {
         let fake = FakeFetch::new()
             .with(&latest_url("B"), &latest_for("something else"))
-            .with("B/patches/16.22/normal/hero_augments.json", TOTAL);
+            .with("B/data-v18/patches/16.22/normal/hero_augments.json", TOTAL);
         let latest = fetch_latest(&fake, "B").unwrap();
         assert!(download(&fake, "B", &latest, TOTAL_FILE).unwrap_err().contains("SHA-256"));
+    }
+
+    #[test]
+    fn urls_are_pinned_to_the_update_tag() {
+        let latest = parse_latest(&latest_for(TOTAL)).unwrap();
+        assert_eq!(latest_url("B"), "B/main/latest.json");
+        assert_eq!(file_url("B", &latest, TOTAL_FILE), "B/data-v18/patches/16.22/normal/hero_augments.json");
+    }
+
+    #[test]
+    fn rejects_event_modes() {
+        let json = latest_for(TOTAL).replace("\"normal\"", "\"first-prismatic\"");
+        assert!(parse_latest(&json).unwrap_err().contains("first-prismatic"));
+    }
+
+    #[test]
+    fn rejects_unsafe_paths() {
+        for bad in ["../x", "a/../x", "/abs", "", "a b", "a?b", "a\\b", "a%2e"] {
+            let json = latest_for(TOTAL).replace("patches/16.22/normal", bad);
+            assert!(parse_latest(&json).unwrap_err().contains("unsafe path"), "{bad:?}");
+        }
     }
 
     #[test]

@@ -35,6 +35,7 @@ fn main() {
         pack.champions.len(),
         outcome
     );
+    println!("Augment stats: AramHex (github.com/czgreat/aramhex-data), CC BY-NC 4.0");
 }
 
 #[cfg(test)]

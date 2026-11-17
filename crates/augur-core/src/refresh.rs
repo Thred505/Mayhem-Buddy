@@ -27,12 +27,21 @@ pub enum Outcome {
     Failed(String),
 }
 
-/// The pack to start with: the cache if it is valid and at least as new as the starter copy.
+/// The pack to start with: the cache if it is valid and strictly newer than the starter copy. At the
+/// same seq the starter wins, so tags fixed in a new build reach users who already have a cache. A
+/// winning cache still takes its tags from the starter for every augment the starter knows.
 pub fn load(cache_dir: &Path, starter: &DataPack) -> DataPack {
     let cached =
         std::fs::read_to_string(cache_dir.join(CACHE_FILE)).ok().and_then(|s| DataPack::from_json(&s).ok());
     match cached {
-        Some(c) if c.aramhex_seq >= starter.aramhex_seq => c,
+        Some(mut c) if c.aramhex_seq > starter.aramhex_seq => {
+            for a in &mut c.augments {
+                if let Some(s) = starter.augment(a.id) {
+                    a.tags = s.tags.clone();
+                }
+            }
+            c
+        }
         _ => starter.clone(),
     }
 }
@@ -61,7 +70,9 @@ fn newer_pack(fetch: &dyn Fetch, s: &Sources, current: &DataPack) -> Result<Opti
     }
     let total = aramhex::download(fetch, &s.aramhex, &latest, aramhex::TOTAL_FILE)?;
     let casual = aramhex::download(fetch, &s.aramhex, &latest, aramhex::CASUAL_FILE)?;
-    let (augments, champions) = if latest.patch == current.patch {
+    // A new patch, or an augment the current pack has never heard of, means the lists are out of date.
+    let unknown_augment = total.values().flat_map(|m| m.keys()).any(|id| current.augment(*id).is_none());
+    let (augments, champions) = if latest.patch == current.patch && !unknown_augment {
         (current.augments.clone(), current.champions.clone())
     } else {
         let get = |file| -> Result<String, String> { text(fetch.get(&cdragon::url(&s.cdragon, file))?) };
@@ -101,6 +112,7 @@ mod tests {
     use crate::cdragon::{CHAMPIONS_SAMPLE, CHERRY_SAMPLE, LISTS_SAMPLE};
     use crate::pack::{Tier, sample_pack};
     use crate::testkit::{FakeFetch, temp_dir};
+    use std::collections::BTreeMap;
 
     // Stats for Annie (1): Magic Missile is the only silver, so B. Gold median is 50 %, so
     // Blade Waltz (+6) is S and Upgrade Immolate (-6) is D. Shield Bash has no stats.
@@ -116,7 +128,7 @@ mod tests {
 
     fn latest(seq: u64, patch: &str, total_sha: &str) -> String {
         format!(
-            r#"{{"patch": "{patch}", "path": "p", "seq": {seq},
+            r#"{{"patch": "{patch}", "mode": "normal", "path": "p", "seq": {seq},
                  "files": {{"hero_augments.json": {{"sha256": "{total_sha}"}},
                             "bands/casual/hero_augments.json": {{"sha256": "{}"}}}}}}"#,
             sha256_hex(CASUAL.as_bytes())
@@ -125,9 +137,9 @@ mod tests {
 
     fn network(seq: u64, patch: &str) -> FakeFetch {
         FakeFetch::new()
-            .with("HX/latest.json", &latest(seq, patch, &sha256_hex(TOTAL.as_bytes())))
-            .with("HX/p/hero_augments.json", TOTAL)
-            .with("HX/p/bands/casual/hero_augments.json", CASUAL)
+            .with("HX/main/latest.json", &latest(seq, patch, &sha256_hex(TOTAL.as_bytes())))
+            .with(&format!("HX/data-v{seq}/p/hero_augments.json"), TOTAL)
+            .with(&format!("HX/data-v{seq}/p/bands/casual/hero_augments.json"), CASUAL)
             .with("CD/cherry-augments.json", CHERRY_SAMPLE)
             .with("CD/augment-lists.json", LISTS_SAMPLE)
             .with("CD/champion-summary.json", CHAMPIONS_SAMPLE)
@@ -179,8 +191,8 @@ mod tests {
     fn a_bad_hash_keeps_the_current_pack() {
         let dir = temp_dir("refresh-bad-hash");
         let net = FakeFetch::new()
-            .with("HX/latest.json", &latest(19, "16.22", "00"))
-            .with("HX/p/hero_augments.json", TOTAL);
+            .with("HX/main/latest.json", &latest(19, "16.22", "00"))
+            .with("HX/data-v19/p/hero_augments.json", TOTAL);
         let (pack, outcome) = refresh(&net, &sources(), &dir, sample_pack());
         assert!(matches!(outcome, Outcome::Failed(ref e) if e.contains("SHA-256")));
         assert_eq!(pack, sample_pack());
@@ -218,9 +230,54 @@ mod tests {
         older.aramhex_seq = 17;
         std::fs::write(dir.join(CACHE_FILE), older.to_json()).unwrap();
         assert_eq!(load(&dir, &starter), starter); // a newer Augur build ships newer data
+        let mut same = sample_pack();
+        same.augments[0].tags = vec!["stale".into()];
+        std::fs::write(dir.join(CACHE_FILE), same.to_json()).unwrap();
+        assert_eq!(load(&dir, &starter), starter); // same seq: the starter wins
         let mut newer = sample_pack();
         newer.aramhex_seq = 25;
         std::fs::write(dir.join(CACHE_FILE), newer.to_json()).unwrap();
         assert_eq!(load(&dir, &starter), newer);
+    }
+
+    #[test]
+    fn a_newer_cache_takes_its_tags_from_the_starter() {
+        let dir = temp_dir("refresh-load-tags");
+        let starter = sample_pack();
+        let mut cache = sample_pack();
+        cache.aramhex_seq = 25;
+        cache.augments[0].tags = vec!["stale".into()]; // 1001: the starter knows it
+        let mut only_cached = cache.augments[1].clone();
+        only_cached.id = 9999;
+        only_cached.tags = vec!["kept".into()];
+        cache.augments.push(only_cached);
+        cache.tiers = BTreeMap::from([(1, "AAAAA".to_string()), (62, "DACB?".to_string())]);
+        std::fs::write(dir.join(CACHE_FILE), cache.to_json()).unwrap();
+        let loaded = load(&dir, &starter);
+        assert_eq!(loaded.aramhex_seq, 25);
+        assert_eq!(loaded.tiers, cache.tiers);
+        assert_eq!(loaded.augment(1001).unwrap().tags, vec!["ap".to_string()]);
+        assert_eq!(loaded.augment(9999).unwrap().tags, vec!["kept".to_string()]);
+    }
+
+    #[test]
+    fn same_patch_with_an_unknown_augment_refetches_the_lists() {
+        let dir = temp_dir("refresh-unknown-augment");
+        let total =
+            r#"{"1": {"1205": {"games": 9000, "wins": 4500, "win_rate": 0.50, "low_sample": false}}}"#;
+        let net = FakeFetch::new()
+            .with("HX/main/latest.json", &latest(19, "16.22", &sha256_hex(total.as_bytes())))
+            .with("HX/data-v19/p/hero_augments.json", total)
+            .with("HX/data-v19/p/bands/casual/hero_augments.json", CASUAL)
+            .with("CD/cherry-augments.json", CHERRY_SAMPLE)
+            .with("CD/augment-lists.json", LISTS_SAMPLE)
+            .with("CD/champion-summary.json", CHAMPIONS_SAMPLE);
+        let mut current = sample_pack();
+        current.tiers.clear();
+        let (pack, outcome) = refresh(&net, &sources(), &dir, current);
+        assert_eq!(outcome, Outcome::Updated);
+        assert!(net.was_asked("CD/cherry-augments.json"));
+        assert!(pack.augment(1205).is_some());
+        assert_eq!(pack.augment(1001).unwrap().tags, vec!["ap".to_string()]);
     }
 }

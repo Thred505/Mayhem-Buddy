@@ -49,7 +49,12 @@ fn build(dir: &Path) -> Result<(), String> {
     let texts = kiwi::augment_texts(&get(kiwi::KIWI_BIN_URL)?, &get(kiwi::STRINGTABLE_URL)?)?;
     let auto = tags::draft_all(&augments, &texts);
     write(&dir.join("tags.auto.json"), &tags::auto_json(&augments, &auto))?;
-    let edits_json = std::fs::read_to_string(dir.join("tags.edits.json")).unwrap_or_else(|_| "{}".into());
+    let edits_path = dir.join("tags.edits.json");
+    let edits_json = match std::fs::read_to_string(&edits_path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "{}".into(),
+        Err(e) => return Err(format!("{}: {e}", edits_path.display())),
+    };
     let warnings = tags::apply(&mut augments, &auto, &tags::load_edits(&edits_json)?);
 
     println!("AramHex stats…");
