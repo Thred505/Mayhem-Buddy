@@ -5,6 +5,7 @@ pub mod aramhex;
 pub mod cdragon;
 pub mod fetch;
 pub mod pack;
+pub mod score;
 #[cfg(test)]
 pub(crate) mod testkit;
 pub mod tiers;

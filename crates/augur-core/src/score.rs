@@ -1,0 +1,87 @@
+//! What each card shows: the tier for your champion, and which earlier pick it fits.
+
+use crate::pack::{DataPack, Tier};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CardView {
+    pub augment_id: i64,
+    pub tier: Tier,
+    /// Name of the picked augment this offer shares the most tags with (the most recent on a tie).
+    pub fits: Option<String>,
+}
+
+/// One view per offer, in offer order. `picks` are in the order they were taken.
+pub fn score(pack: &DataPack, champion_id: Option<i64>, offers: &[i64], picks: &[i64]) -> Vec<CardView> {
+    offers
+        .iter()
+        .map(|&offer| CardView {
+            augment_id: offer,
+            tier: champion_id.map_or(Tier::NoData, |c| pack.tier(c, offer)),
+            fits: fits(pack, offer, picks),
+        })
+        .collect()
+}
+
+fn fits(pack: &DataPack, offer: i64, picks: &[i64]) -> Option<String> {
+    let offer_tags = &pack.augment(offer)?.tags;
+    let mut best: Option<(usize, &str)> = None;
+    for &p in picks {
+        if p == offer {
+            continue;
+        }
+        let Some(picked) = pack.augment(p) else { continue };
+        let shared = picked.tags.iter().filter(|t| offer_tags.contains(t)).count();
+        if shared > 0 && best.is_none_or(|(most, _)| shared >= most) {
+            best = Some((shared, &picked.name));
+        }
+    }
+    best.map(|(_, name)| name.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pack::sample_pack;
+
+    // sample_pack: 1001 Magic Missile [ap], 1002 Blade Waltz [ad, mobility],
+    // 1003 Upgrade Immolate [tank, burn], 1004 Shield Bash [tank, shield]. Annie (1) tiers "SB?-".
+
+    #[test]
+    fn gives_each_offer_its_tier_in_order() {
+        let views = score(&sample_pack(), Some(1), &[1003, 1001, 1004], &[]);
+        let tiers: Vec<Tier> = views.iter().map(|v| v.tier).collect();
+        assert_eq!(tiers, vec![Tier::FewGames, Tier::S, Tier::NoData]);
+        assert!(views.iter().all(|v| v.fits.is_none()));
+    }
+
+    #[test]
+    fn unknown_champion_has_no_tiers() {
+        let views = score(&sample_pack(), None, &[1001], &[]);
+        assert_eq!(views[0].tier, Tier::NoData);
+    }
+
+    #[test]
+    fn fits_the_pick_sharing_a_tag() {
+        let views = score(&sample_pack(), Some(1), &[1004, 1002], &[1003]);
+        assert_eq!(views[0].fits.as_deref(), Some("Upgrade Immolate"));
+        assert_eq!(views[1].fits, None);
+    }
+
+    #[test]
+    fn prefers_more_shared_tags_then_the_latest_pick() {
+        let mut pack = sample_pack();
+        pack.augments[0].tags = vec!["tank".into()]; // Magic Missile now [tank]
+        // Shield Bash [tank, shield]: Immolate shares 1, Magic Missile shares 1 and is later.
+        let views = score(&pack, Some(1), &[1004], &[1003, 1001]);
+        assert_eq!(views[0].fits.as_deref(), Some("Magic Missile"));
+        pack.augments[2].tags = vec!["tank".into(), "shield".into()]; // Immolate shares 2 now
+        let views = score(&pack, Some(1), &[1004], &[1003, 1001]);
+        assert_eq!(views[0].fits.as_deref(), Some("Upgrade Immolate"));
+    }
+
+    #[test]
+    fn never_fits_itself() {
+        let views = score(&sample_pack(), Some(1), &[1003], &[1003]);
+        assert_eq!(views[0].fits, None);
+    }
+}
