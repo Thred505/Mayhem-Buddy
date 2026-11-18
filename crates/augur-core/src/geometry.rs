@@ -1,5 +1,6 @@
 //! Where the pick screen puts things. Every number is in pixels of a 1080-high game, and the cards
-//! scale with the game height. The measurements are Hexsight's, taken from real games
+//! scale with the game height. The measurements are Hexsight's, taken from real games.
+//! `capture_rect` and `band_rows` are Hexsight's `crop_of` and `band_rows`. Adapted from Hexsight
 //! (github.com/bard58/hexsight, MIT; see THIRD-PARTY-NOTICES.md).
 
 /// A rectangle in screen pixels.
@@ -41,9 +42,32 @@ pub fn band_rows(crop_h: u32) -> (u32, u32) {
     (top, bottom.saturating_sub(top))
 }
 
+/// Which of the three card slots (0 left, 1 middle, 2 right) has its center nearest `x`, a place
+/// as a fraction of a capture `w` by `h` pixels.
+pub fn slot_of(x: f32, w: u32, h: u32) -> usize {
+    let unit = (h as f32 / CAPTURE_HEIGHT) / 1080.0;
+    let step = CARD_PITCH * unit / w.max(1) as f32;
+    let nearest = ((x - 0.5) / step).round().clamp(-1.0, 1.0);
+    (nearest + 1.0) as usize
+}
+
+/// The center of slot `slot` as a fraction of the capture width (see `slot_of`).
+pub fn slot_center(slot: usize, w: u32, h: u32) -> f32 {
+    let unit = (h as f32 / CAPTURE_HEIGHT) / 1080.0;
+    0.5 + (slot as f32 - 1.0) * CARD_PITCH * unit / w.max(1) as f32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_place_belongs_to_the_nearest_card_slot() {
+        for (x, slot) in [(0.26, 0), (0.50, 1), (0.74, 2), (0.05, 0), (0.95, 2), (0.38, 0), (0.39, 1)] {
+            assert_eq!(slot_of(x, 1536, 712), slot, "{x}");
+        }
+        assert!((slot_center(0, 1536, 712) - 0.2607).abs() < 0.001);
+    }
 
     #[test]
     fn the_capture_is_the_middle_of_the_game() {
