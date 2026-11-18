@@ -9,6 +9,7 @@ pub mod geometry;
 pub mod matcher;
 pub mod pack;
 pub mod presence;
+pub mod reader;
 pub mod refresh;
 pub mod score;
 #[cfg(test)]
