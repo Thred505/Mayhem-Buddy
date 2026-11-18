@@ -5,6 +5,7 @@ pub mod aramhex;
 pub mod cdragon;
 pub mod fetch;
 pub mod geometry;
+pub mod matcher;
 pub mod pack;
 pub mod presence;
 pub mod refresh;

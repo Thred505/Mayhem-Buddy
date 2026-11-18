@@ -1,0 +1,389 @@
+//! OCR text lines to offered augments. Adapted from Hexsight's `Matcher`
+//! (github.com/bard58/hexsight, MIT; see THIRD-PARTY-NOTICES.md), whose bars and row rules were
+//! tuned on real pick screens.
+
+use crate::pack::DataPack;
+use std::collections::HashMap;
+
+/// One line of OCR text. Its center and height are fractions of the read image (0..1).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub text: String,
+    pub x: f32,
+    pub y: f32,
+    pub h: f32,
+}
+
+/// An offered augment and the place of its title line (fractions of the read image).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Card {
+    pub id: i64,
+    pub x: f32,
+    pub y: f32,
+    pub h: f32,
+}
+
+/// Lowercase, drop accents, keep letters and digits only.
+pub fn fold(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars().flat_map(|c| c.to_lowercase()) {
+        let c = match c {
+            'î' | 'ï' | 'í' | 'ì' => 'i',
+            'ü' | 'û' | 'ú' | 'ù' => 'u',
+            'ö' | 'ô' | 'ó' | 'ò' => 'o',
+            'ç' => 'c',
+            'â' | 'á' | 'à' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            c => c,
+        };
+        if c.is_alphanumeric() {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Fold, then merge letters Windows OCR confuses on the game's title font: l/1/j/!/| -> i, m -> n,
+/// q -> c, 0 -> o, 5 -> s. Both sides of a match go through this.
+pub fn shape(s: &str) -> String {
+    fold(s)
+        .chars()
+        .map(|c| match c {
+            'l' | '1' | 'j' | '|' => 'i',
+            'm' => 'n',
+            'q' => 'c',
+            '0' => 'o',
+            '5' => 's',
+            c => c,
+        })
+        .collect()
+}
+
+fn levenshtein(a: &[char], b: &[char]) -> usize {
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0; b.len() + 1];
+    for i in 1..=a.len() {
+        cur[0] = i;
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
+
+/// Similarity 0..1 of two shaped strings: 1 minus the edit distance over the longer length.
+pub fn similarity(a: &str, b: &str) -> f32 {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let n = a.len().max(b.len());
+    if n == 0 {
+        return 0.0;
+    }
+    1.0 - levenshtein(&a, &b) as f32 / n as f32
+}
+
+/// The similarity a line in the free column of the title row needs to be the third card.
+const THIRD_CARD_BAR: f32 = 0.6;
+
+pub struct Matcher {
+    /// (shaped name, augment id).
+    names: Vec<(String, i64)>,
+}
+
+impl Matcher {
+    pub fn new<'a>(names: impl Iterator<Item = (i64, &'a str)>) -> Matcher {
+        let mut v: Vec<(String, i64)> =
+            names.map(|(id, n)| (shape(n), id)).filter(|(n, _)| n.len() >= 3).collect();
+        v.sort();
+        v.dedup();
+        Matcher { names: v }
+    }
+
+    pub fn from_pack(pack: &DataPack) -> Matcher {
+        Matcher::new(pack.augments.iter().map(|a| (a.id, a.name.as_str())))
+    }
+
+    fn best(&self, text: &str) -> Option<(i64, f32)> {
+        self.best_with(text, None, &[])
+    }
+
+    /// The best name for `text`, leaving out the ids in `skip`. `floor` replaces the usual bar.
+    fn best_with(&self, text: &str, floor: Option<f32>, skip: &[i64]) -> Option<(i64, f32)> {
+        let t = shape(text);
+        if t.len() < 3 {
+            return None;
+        }
+        let max_gap = if floor.is_some() { 0.5 } else { 0.35 };
+        let mut best: Option<(i64, f32)> = None;
+        for (name, id) in &self.names {
+            // Titles are whole lines: skip far length differences early.
+            let (ln, lt) = (name.chars().count() as f32, t.chars().count() as f32);
+            if (ln - lt).abs() / ln.max(lt) > max_gap || skip.contains(id) {
+                continue;
+            }
+            let s = similarity(&t, name);
+            // Short names must be near exact; long names allow more OCR noise.
+            let need = floor.unwrap_or(match ln as usize {
+                0..7 => 0.9,
+                7..15 => 0.78,
+                _ => 0.72,
+            });
+            if s >= need && best.is_none_or(|b| s > b.1) {
+                best = Some((*id, s));
+            }
+        }
+        best
+    }
+
+    /// With two cards found, the third title sits in the same row, in the free column. OCR often
+    /// garbles a short title, so a line there gets the lower `THIRD_CARD_BAR`.
+    fn third_card(&self, lines: &[Line], two: &[Card]) -> Option<Card> {
+        let (a, b) = (two[0], two[1]);
+        lines
+            .iter()
+            .map(|l| (Card { id: 0, x: l.x, y: l.y, h: l.h }, l))
+            .filter(|(c, _)| {
+                on_one_row(c, &a)
+                    && on_one_row(c, &b)
+                    && (c.x - a.x).abs() >= 0.12
+                    && (c.x - b.x).abs() >= 0.12
+            })
+            .filter_map(|(c, l)| {
+                self.best_with(&l.text, Some(THIRD_CARD_BAR), &[a.id, b.id])
+                    .map(|(id, s)| (Card { id, ..c }, s))
+            })
+            .max_by(|x, y| x.1.total_cmp(&y.1))
+            .map(|h| h.0)
+    }
+
+    /// Offered augments, left to right, at most 3, each with the place of its title line. Only
+    /// names that share one row count, so a name in the chat never joins the cards.
+    pub fn find(&self, lines: &[Line]) -> Vec<Card> {
+        let mut hits: Vec<(Card, f32)> = Vec::new();
+        for (i, l) in lines.iter().enumerate() {
+            let one = self.best(&l.text).map(|(id, s)| (Card { id, x: l.x, y: l.y, h: l.h }, s));
+            // A long title can wrap to two lines on its card: keep the better reading.
+            let two = lines
+                .get(i + 1)
+                .filter(|n| (n.x - l.x).abs() < 0.08 && (n.y - l.y).abs() < l.h * 2.5)
+                .and_then(|n| {
+                    self.best(&format!("{} {}", l.text, n.text))
+                        .map(|(id, s)| (Card { id, x: (l.x + n.x) / 2.0, y: l.y, h: l.h }, s))
+                });
+            if let Some(h) = [one, two].into_iter().flatten().max_by(|a, b| a.1.total_cmp(&b.1)) {
+                hits.push(h);
+            }
+        }
+        // One augment per card column: the best score per id, then per column.
+        let mut by_id: HashMap<i64, (Card, f32)> = HashMap::new();
+        for (card, s) in hits {
+            let e = by_id.entry(card.id).or_insert((card, s));
+            if s > e.1 {
+                *e = (card, s);
+            }
+        }
+        let mut v: Vec<(Card, f32)> = by_id.into_values().collect();
+        v.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+        let mut cols: Vec<(Card, f32)> = Vec::new();
+        for h in v {
+            match cols.last_mut() {
+                Some(last) if (h.0.x - last.0.x).abs() < 0.1 => {
+                    if h.1 > last.1 {
+                        *last = h;
+                    }
+                }
+                _ => cols.push(h),
+            }
+        }
+        let mut row: Vec<Card> = same_row(cols).into_iter().take(3).map(|h| h.0).collect();
+        if row.len() == 2
+            && let Some(third) = self.third_card(lines, &row)
+        {
+            row.push(third);
+            row.sort_by(|a, b| a.x.total_cmp(&b.x));
+        }
+        row
+    }
+}
+
+/// Two title lines sit in one row when their centers differ by at most one title height.
+fn on_one_row(a: &Card, b: &Card) -> bool {
+    (a.y - b.y).abs() <= a.h.max(b.h)
+}
+
+/// Keep the cards that share one row. The row with the most cards wins, then the better scores.
+fn same_row(cols: Vec<(Card, f32)>) -> Vec<(Card, f32)> {
+    let mut best: Vec<usize> = Vec::new();
+    let mut best_score = f32::MIN;
+    for anchor in &cols {
+        let row: Vec<usize> = (0..cols.len()).filter(|&i| on_one_row(&anchor.0, &cols[i].0)).collect();
+        let score: f32 = row.iter().map(|&i| cols[i].1).sum();
+        if row.len() > best.len() || (row.len() == best.len() && score > best_score) {
+            best = row;
+            best_score = score;
+        }
+    }
+    cols.into_iter().enumerate().filter(|(i, _)| best.contains(i)).map(|(_, c)| c).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(text: &str, x: f32, y: f32) -> Line {
+        Line { text: text.into(), x, y, h: 0.03 }
+    }
+
+    fn ids(found: Vec<Card>) -> Vec<i64> {
+        found.into_iter().map(|c| c.id).collect()
+    }
+
+    fn names() -> Matcher {
+        Matcher::new(
+            [
+                (1079, "Symphony of War"),
+                (1058, "Mystic Punch"),
+                (1343, "Sneakerhead"),
+                (1001, "Titan's Resolve"),
+                (1205, "ADAPt"),
+            ]
+            .into_iter(),
+        )
+    }
+
+    /// Real Windows OCR lines from an English ARAM: Mayhem pick screen at 1080p, as recorded in
+    /// Hexsight's tests.
+    #[test]
+    fn reads_a_real_pick_screen() {
+        let lines = vec![
+            line("Symphony of War", 0.19, 0.51),
+            line("Damage Speed", 0.19, 0.56),
+            line("Cain the Lethal Tempo and Conqueror", 0.19, 0.64),
+            line("Keystone Runes.", 0.19, 0.67),
+            line("Mystic Punch", 0.50, 0.51),
+            line("Speed", 0.50, 0.56),
+            line("On-Hit reduce the cooldown of your", 0.51, 0.64),
+            line("basic abilities by 20% of their remaining", 0.50, 0.67),
+            line("cooldown.", 0.50, 0.70),
+            line("Sneakerhead", 0.81, 0.51),
+            line("Speed", 0.81, 0.56),
+            line("Immediate: Cain a random pair of upgraded", 0.81, 0.64),
+            line("boots.", 0.81, 0.67),
+            line("Requirement: Complete its quest to swap", 0.81, 0.74),
+            line("for another.", 0.81, 0.76),
+            line("Reward: Jarvan I's Boot", 0.81, 0.83),
+        ];
+        assert_eq!(ids(names().find(&lines)), vec![1079, 1058, 1343]);
+    }
+
+    #[test]
+    fn shapes_the_letters_ocr_confuses() {
+        assert_eq!(shape("BEES!!!"), "bees");
+        assert_eq!(shape("Apex lnventor"), shape("Apex Inventor"));
+        assert_eq!(shape("Critica1 Hea1ing"), shape("Critical Healing"));
+        assert_eq!(fold("Café Crème!"), "cafecreme");
+    }
+
+    #[test]
+    fn matches_noisy_ocr_and_orders_by_x() {
+        let m = Matcher::new(
+            [(1, "Titan's Resolve"), (3, "Goliath"), (4, "Apex Inventor"), (6, "Mystic Punch")].into_iter(),
+        );
+        let lines = vec![
+            line("Gain 10 Ability Haste and deal more damage", 0.5, 0.6),
+            line("Mystic Punch", 0.5, 0.3),
+            line("Titans Resolue", 0.2, 0.3),
+            line("Apex lnventor", 0.8, 0.3),
+            line("Goliath grows", 0.2, 0.7),
+        ];
+        let found = m.find(&lines);
+        assert_eq!(found.iter().map(|c| c.id).collect::<Vec<_>>(), vec![1, 6, 4]);
+        for (c, x) in found.iter().zip([0.2, 0.5, 0.8]) {
+            assert!((c.x - x).abs() < 0.001, "x {} for augment {}", c.x, c.id);
+        }
+    }
+
+    #[test]
+    fn the_third_card_gets_a_lower_bar_in_its_place() {
+        let m = Matcher::new(
+            [(1, "Mystic Punch"), (2, "Sneakerhead"), (3, "Typhoon"), (4, "Firebrand")].into_iter(),
+        );
+        // "Typhoon" garbled to "Tyhon" (similarity 0.71, under the usual 0.78 bar for 7 letters)
+        // still wins its free column.
+        let mut lines = vec![
+            line("Mystic Punch", 0.26, 0.44),
+            line("Sneakerhead", 0.50, 0.44),
+            line("Tyhon", 0.74, 0.44),
+        ];
+        assert_eq!(ids(m.find(&lines)), vec![1, 2, 3]);
+        // The same text in another row is no title.
+        lines[2].y = 0.60;
+        assert_eq!(ids(m.find(&lines)), vec![1, 2]);
+        // In the row but in a found card's column: not the third card.
+        lines[2] = line("Tyhon", 0.30, 0.44);
+        assert_eq!(ids(m.find(&lines)), vec![1, 2]);
+    }
+
+    #[test]
+    fn description_lines_do_not_match() {
+        let lines = vec![
+            line("Gain stacks when taking or dealing damage.", 0.5, 0.6),
+            line("For every 10 stacks, gain Adaptive Force,", 0.5, 0.64),
+            line("Armor, Magic Resist, Size and Tenacity.", 0.5, 0.68),
+        ];
+        assert!(names().find(&lines).is_empty());
+    }
+
+    #[test]
+    fn joins_wrapped_titles_and_keeps_the_first_lines_row() {
+        let m = Matcher::new([(9, "Upgrade Sword of Blossoming Dawn"), (1058, "Mystic Punch")].into_iter());
+        let lines = vec![
+            line("Upgrade Sword of", 0.2, 0.50),
+            line("Blossoming Dawn", 0.2, 0.53),
+            line("Mystic Punch", 0.6, 0.51),
+        ];
+        assert_eq!(ids(m.find(&lines)), vec![9, 1058]);
+    }
+
+    #[test]
+    fn names_on_different_rows_are_no_pick_screen() {
+        let lines = vec![
+            line("Symphony of War", 0.10, 0.20),
+            line("Mystic Punch", 0.45, 0.35),
+            line("Sneakerhead", 0.80, 0.50),
+        ];
+        assert!(names().find(&lines).len() < 2);
+    }
+
+    #[test]
+    fn a_stray_name_in_the_chat_does_not_join_the_cards() {
+        let lines = vec![
+            line("Titans Resolve", 0.04, 0.90),
+            line("Symphony of War", 0.19, 0.51),
+            line("Mystic Punch", 0.50, 0.51),
+            line("Sneakerhead", 0.81, 0.52),
+        ];
+        assert_eq!(ids(names().find(&lines)), vec![1079, 1058, 1343]);
+    }
+
+    #[test]
+    fn the_row_tolerance_is_one_title_height() {
+        let at = |dy: f32| vec![line("Symphony of War", 0.2, 0.50), line("Mystic Punch", 0.6, 0.50 + dy)];
+        assert_eq!(names().find(&at(0.029)).len(), 2);
+        assert_eq!(names().find(&at(-0.029)).len(), 2);
+        assert!(names().find(&at(0.035)).len() < 2);
+    }
+
+    #[test]
+    fn builds_from_the_pack() {
+        let m = Matcher::from_pack(&crate::pack::sample_pack());
+        let lines = vec![
+            line("Magic Missile", 0.2, 0.5),
+            line("Blade Waltz", 0.5, 0.5),
+            line("Upgrade lmmolate", 0.8, 0.5),
+        ];
+        assert_eq!(ids(m.find(&lines)), vec![1001, 1002, 1003]);
+    }
+}
