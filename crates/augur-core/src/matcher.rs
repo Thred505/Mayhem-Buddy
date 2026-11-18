@@ -43,13 +43,15 @@ pub fn fold(s: &str) -> String {
     out
 }
 
-/// Fold, then merge letters Windows OCR confuses on the game's title font: l/1/j/!/| -> i, m -> n,
-/// q -> c, 0 -> o, 5 -> s. Both sides of a match go through this.
+/// Before folding, `|` becomes `i` (folding would otherwise drop it). Folding then drops
+/// punctuation, including `!`. Last, l/1/j -> i, m -> n, q -> c, 0 -> o, 5 -> s, which merges the
+/// letters Windows OCR confuses on the game's title font. Both sides of a match go through this.
 pub fn shape(s: &str) -> String {
-    fold(s)
+    let s: String = s.chars().map(|c| if c == '|' { 'i' } else { c }).collect();
+    fold(&s)
         .chars()
         .map(|c| match c {
-            'l' | '1' | 'j' | '|' => 'i',
+            'l' | '1' | 'j' => 'i',
             'm' => 'n',
             'q' => 'c',
             '0' => 'o',
@@ -281,6 +283,7 @@ mod tests {
     #[test]
     fn shapes_the_letters_ocr_confuses() {
         assert_eq!(shape("BEES!!!"), "bees");
+        assert_eq!(shape("|ethal"), shape("Lethal"));
         assert_eq!(shape("Apex lnventor"), shape("Apex Inventor"));
         assert_eq!(shape("Critica1 Hea1ing"), shape("Critical Healing"));
         assert_eq!(fold("Café Crème!"), "cafecreme");
