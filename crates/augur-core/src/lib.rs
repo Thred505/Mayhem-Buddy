@@ -2,6 +2,7 @@
 //! Nothing here calls Windows, so `cargo test` runs on Linux.
 
 pub mod aramhex;
+pub mod band;
 pub mod cdragon;
 pub mod fetch;
 pub mod geometry;
