@@ -40,10 +40,10 @@ Known tags: ap, ad, on-hit, crit, attack-speed, haste, tank, heal, shield, mobil
 On Windows, with League in Borderless or Windowed mode:
 
     augur.exe --check            # is English OCR installed, is a League game window open?
-    augur.exe --check <folder>   # read every screenshot in the folder: PASS/FAIL, names, time
+    augur.exe --check <folder>   # read every screenshot in the folder: PASS/FAIL, names, time, pixel check
     augur.exe --watch            # read the cards whenever they're up in a real game (Ctrl+C stops)
 
-`--watch` captures nothing until a League game window is open. It writes what it read to
+`--watch` captures nothing until a League game window is open and in front. It writes what it read to
 `%LOCALAPPDATA%\Augur\logs\watch.log` and keeps the last 20 title bands it couldn't read as PNGs
 beside it. If `--check` says English OCR is missing, add English (United States) in Windows
 Settings > Time & language > Language & region.

@@ -7,24 +7,39 @@ use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC,
     DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SRCCOPY, SelectObject,
 };
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetClientRect};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowW, GetClientRect, GetForegroundWindow, IsWindowVisible,
+};
 use windows::core::w;
 
-/// The screen rect of the League game's client area, or `None` without a game window (or while it
-/// is minimized).
-pub fn game_window() -> Option<Rect> {
+/// The smallest client area taken for a game window.
+const MIN_GAME: (i32, i32) = (640, 360);
+
+/// The League game window: where its client area is on screen, and whether it is the window in
+/// front.
+pub struct GameWindow {
+    pub rect: Rect,
+    pub foreground: bool,
+}
+
+/// The League game window, or `None` without one, while it is hidden or minimized, or when its
+/// client area is under 640x360.
+pub fn game_window() -> Option<GameWindow> {
     unsafe {
         let hwnd = FindWindowW(w!("RiotWindowClass"), w!("League of Legends (TM) Client")).ok()?;
-        if hwnd.is_invalid() {
+        if hwnd.is_invalid() || !IsWindowVisible(hwnd).as_bool() {
             return None;
         }
         let mut r = RECT::default();
-        if GetClientRect(hwnd, &mut r).is_err() || r.right <= 0 || r.bottom <= 0 {
+        if GetClientRect(hwnd, &mut r).is_err() || r.right < MIN_GAME.0 || r.bottom < MIN_GAME.1 {
             return None;
         }
         let mut p = POINT { x: 0, y: 0 };
         let _ = ClientToScreen(hwnd, &mut p);
-        Some(Rect { x: p.x, y: p.y, w: r.right, h: r.bottom })
+        Some(GameWindow {
+            rect: Rect { x: p.x, y: p.y, w: r.right, h: r.bottom },
+            foreground: GetForegroundWindow() == hwnd,
+        })
     }
 }
 

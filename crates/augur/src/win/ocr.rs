@@ -20,10 +20,20 @@ pub struct WinOcr {
 }
 
 impl WinOcr {
-    /// The English (United States) engine, or `None` when that OCR language isn't installed.
+    /// The English OCR engine: en-US when installed, else the first installed English language
+    /// (en-GB and so on). `None` when no English OCR language is installed.
     pub fn english() -> Option<WinOcr> {
-        let lang = Language::CreateLanguage(&HSTRING::from("en-US")).ok()?;
-        let engine = OcrEngine::TryCreateFromLanguage(&lang).ok()?;
+        let us = Language::CreateLanguage(&HSTRING::from("en-US"))
+            .ok()
+            .and_then(|lang| OcrEngine::TryCreateFromLanguage(&lang).ok());
+        let engine = us.or_else(|| {
+            OcrEngine::AvailableRecognizerLanguages().ok()?.into_iter().find_map(|lang| {
+                let english = lang
+                    .LanguageTag()
+                    .is_ok_and(|t| t.to_string_lossy().to_ascii_lowercase().starts_with("en"));
+                if english { OcrEngine::TryCreateFromLanguage(&lang).ok() } else { None }
+            })
+        })?;
         let max_side = OcrEngine::MaxImageDimension().unwrap_or(FALLBACK_MAX_DIMENSION);
         let language = engine
             .RecognizerLanguage()

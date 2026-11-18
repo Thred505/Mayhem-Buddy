@@ -6,35 +6,64 @@ use augur_core::band::band_signature;
 use augur_core::matcher::Matcher;
 use augur_core::presence::cards_visible;
 use augur_core::reader::{Ocr, Reading, read_cards};
+use std::time::{Duration, Instant};
+
+/// A band read well is trusted for this long, then read again. The memo is Hexsight's idea
+/// (github.com/bard58/hexsight, MIT; see THIRD-PARTY-NOTICES.md).
+const REUSE_MAX: Duration = Duration::from_secs(10);
+/// A band that gave no cards (or an engine failure) is tried again this often.
+const UNREAD_RETRY: Duration = Duration::from_secs(2);
 
 #[derive(Debug, PartialEq)]
 pub enum Seen {
     NoCards,
-    /// The same title band as the last read: nothing to do.
+    /// Nothing to do: the same band as a recent read, or an unread band tried a moment ago.
     Same,
     Read(Reading),
-    /// The pixel check says cards are up, but OCR didn't find two names.
-    Unread(Reading),
+    /// The pixel check says cards are up, but OCR didn't find two names. `new_band` is true the
+    /// first time this band comes back unread, so the evidence is saved once.
+    Unread {
+        reading: Reading,
+        new_band: bool,
+    },
 }
+
+/// What identifies a title band: its signature (when it has one) and the capture size.
+type Key = (Option<u64>, u32, u32);
 
 #[derive(Default)]
 pub struct Watch {
-    last_sig: Option<u64>,
+    /// The last band read from the title band alone with a working engine.
+    read: Option<(Key, Instant)>,
+    /// The last band that came back unread.
+    unread: Option<(Key, Instant)>,
 }
 
 impl Watch {
-    pub fn step(&mut self, ocr: &dyn Ocr, m: &Matcher, bgra: &[u8], w: u32, h: u32) -> Seen {
+    pub fn step(&mut self, ocr: &dyn Ocr, m: &Matcher, bgra: &[u8], w: u32, h: u32, now: Instant) -> Seen {
         if !cards_visible(bgra, w, h) {
-            self.last_sig = None;
+            *self = Watch::default();
             return Seen::NoCards;
         }
         let sig = band_signature(bgra, w, h);
-        if sig.is_some() && sig == self.last_sig {
+        let key = (sig, w, h);
+        let fresh = |memo: Option<(Key, Instant)>, max: Duration| {
+            memo.is_some_and(|(k, at)| k == key && now.saturating_duration_since(at) < max)
+        };
+        if sig.is_some() && fresh(self.read, REUSE_MAX) || fresh(self.unread, UNREAD_RETRY) {
             return Seen::Same;
         }
-        self.last_sig = sig;
         let r = read_cards(ocr, m, bgra, w, h);
-        if r.cards_up() { Seen::Read(r) } else { Seen::Unread(r) }
+        if r.cards_up() {
+            self.unread = None;
+            self.read = (sig.is_some() && r.from_band && !r.engine_failed).then_some((key, now));
+            Seen::Read(r)
+        } else {
+            let new_band = self.unread.is_none_or(|(k, _)| k != key);
+            self.read = None;
+            self.unread = Some((key, now));
+            Seen::Unread { reading: r, new_band }
+        }
     }
 }
 
@@ -42,42 +71,92 @@ impl Watch {
 pub fn run(pack: &augur_core::pack::DataPack, logs: &std::path::Path) -> Result<(), String> {
     use crate::report::{Log, describe, save_band};
     use crate::win::capture::{capture, game_window};
-    use augur_core::geometry::capture_rect;
-    use std::time::{Duration, Instant};
+    use augur_core::geometry::{Rect, capture_rect};
 
     let ocr = crate::win::ocr::WinOcr::english().ok_or(crate::check::NO_ENGLISH_OCR)?;
     let m = Matcher::from_pack(pack);
     let mut log = Log::open(logs)?;
     log.say(&format!("Watching. Logs and unread title bands go to {}. Ctrl+C stops.", logs.display()));
     let mut watch = Watch::default();
+    // What was last logged, so each change is logged once.
     let mut waiting = false;
+    let mut seen_rect: Option<Rect> = None;
+    let mut background = false;
+    let mut capture_failed = false;
+    let mut cards_up = false;
     loop {
         let Some(game) = game_window() else {
             if !waiting {
                 log.say("Waiting for a League game window...");
                 waiting = true;
             }
+            seen_rect = None;
             std::thread::sleep(Duration::from_secs(5));
             continue;
         };
         waiting = false;
-        let cap = capture_rect(game);
-        if let Some(bgra) = capture(cap) {
-            let (w, h) = (cap.w as u32, cap.h as u32);
-            let t = Instant::now();
-            match watch.step(&ocr, &m, &bgra, w, h) {
-                Seen::Read(r) => {
-                    log.say(&format!("Cards: {} in {} ms", describe(&r, pack), t.elapsed().as_millis()))
+        if seen_rect != Some(game.rect) {
+            let r = game.rect;
+            log.say(&format!("League window {}x{} at {},{}", r.w, r.h, r.x, r.y));
+            seen_rect = Some(game.rect);
+        }
+        if !game.foreground {
+            if !background {
+                log.say("League window is in the background; not capturing");
+                background = true;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+            continue;
+        }
+        if background {
+            log.say("League window is in front again");
+            background = false;
+        }
+        let cap = capture_rect(game.rect);
+        match capture(cap) {
+            None => {
+                if !capture_failed {
+                    log.say("Capture failed");
+                    capture_failed = true;
                 }
-                Seen::Unread(r) => {
-                    let saved = save_band(logs, &bgra, w, h, 20).unwrap_or_else(|e| e.into());
-                    log.say(&format!(
-                        "Cards up but unread ({} OCR lines). Saved {}",
-                        r.lines.len(),
-                        saved.display()
-                    ));
+            }
+            Some(bgra) => {
+                if capture_failed {
+                    log.say("Capture working again");
+                    capture_failed = false;
                 }
-                Seen::NoCards | Seen::Same => {}
+                let (w, h) = (cap.w as u32, cap.h as u32);
+                let t = Instant::now();
+                let seen = watch.step(&ocr, &m, &bgra, w, h, t);
+                match (&seen, cards_up) {
+                    (Seen::NoCards, true) => log.say("Cards gone"),
+                    (Seen::NoCards, false) => {}
+                    (_, false) => log.say("Cards up (pixel check)"),
+                    (_, true) => {}
+                }
+                cards_up = !matches!(seen, Seen::NoCards);
+                match seen {
+                    Seen::Read(r) => {
+                        log.say(&format!("Cards: {} in {} ms", describe(&r, pack), t.elapsed().as_millis()))
+                    }
+                    Seen::Unread { reading, new_band } => {
+                        let what = if reading.engine_failed {
+                            "OCR engine failed".to_string()
+                        } else {
+                            format!("Cards up but unread ({} OCR lines)", reading.lines.len())
+                        };
+                        if new_band {
+                            match save_band(logs, &bgra, w, h, 20) {
+                                Ok(path) => log.say(&format!("{what}. Saved {}", path.display())),
+                                Err(e) => {
+                                    log.say(&format!("{what}."));
+                                    log.say(&format!("Couldn't save the title band: {e}"));
+                                }
+                            }
+                        }
+                    }
+                    Seen::NoCards | Seen::Same => {}
+                }
             }
         }
         std::thread::sleep(Duration::from_millis(500));
@@ -137,28 +216,79 @@ pub(crate) mod tests {
         Matcher::new([(1, "Mystic Punch"), (2, "Sneakerhead"), (3, "Symphony of War")].into_iter())
     }
 
-    #[test]
-    fn reads_once_per_band_and_resets_when_the_cards_go() {
-        let ocr = FakeOcr(Some(vec![
-            line("Mystic Punch", 0.2),
+    fn three() -> FakeOcr {
+        FakeOcr(Some(vec![
+            line("Mystic Punch", 0.26),
             line("Sneakerhead", 0.5),
-            line("Symphony of War", 0.8),
-        ]));
-        let (cards, w, h) = capture_of(&screen_with_cards(true));
-        let (empty, _, _) = capture_of(&screen_with_cards(false));
-        let mut watch = Watch::default();
-        assert!(
-            matches!(watch.step(&ocr, &matcher(), &cards, w, h), Seen::Read(ref r) if r.cards.len() == 3)
-        );
-        assert_eq!(watch.step(&ocr, &matcher(), &cards, w, h), Seen::Same);
-        assert_eq!(watch.step(&ocr, &matcher(), &empty, w, h), Seen::NoCards);
-        assert!(matches!(watch.step(&ocr, &matcher(), &cards, w, h), Seen::Read(_)));
+            line("Symphony of War", 0.74),
+        ]))
+    }
+
+    fn secs(base: Instant, s: u64) -> Instant {
+        base + Duration::from_secs(s)
     }
 
     #[test]
-    fn cards_without_names_are_unread() {
+    fn reuses_a_good_band_read_for_ten_seconds_and_resets_when_the_cards_go() {
+        let ocr = three();
+        let (cards, w, h) = capture_of(&screen_with_cards(true));
+        let (empty, _, _) = capture_of(&screen_with_cards(false));
+        let (m, t0) = (matcher(), Instant::now());
+        let mut watch = Watch::default();
+        assert!(matches!(watch.step(&ocr, &m, &cards, w, h, t0), Seen::Read(ref r) if r.cards.len() == 3));
+        assert_eq!(watch.step(&ocr, &m, &cards, w, h, secs(t0, 9)), Seen::Same);
+        assert!(matches!(watch.step(&ocr, &m, &cards, w, h, secs(t0, 11)), Seen::Read(_)), "10 s is up");
+        assert_eq!(watch.step(&ocr, &m, &cards, w, h, secs(t0, 12)), Seen::Same);
+        assert_eq!(watch.step(&ocr, &m, &empty, w, h, secs(t0, 13)), Seen::NoCards);
+        assert!(matches!(watch.step(&ocr, &m, &cards, w, h, secs(t0, 14)), Seen::Read(_)));
+    }
+
+    #[test]
+    fn an_unread_band_is_retried_every_two_seconds_and_flagged_new_once() {
         let ocr = FakeOcr(Some(vec![line("Shop", 0.5)]));
         let (cards, w, h) = capture_of(&screen_with_cards(true));
-        assert!(matches!(Watch::default().step(&ocr, &matcher(), &cards, w, h), Seen::Unread(_)));
+        let (m, t0) = (matcher(), Instant::now());
+        let mut watch = Watch::default();
+        let first = watch.step(&ocr, &m, &cards, w, h, t0);
+        assert!(matches!(first, Seen::Unread { new_band: true, .. }), "{first:?}");
+        assert_eq!(watch.step(&ocr, &m, &cards, w, h, secs(t0, 1)), Seen::Same);
+        let again = watch.step(&ocr, &m, &cards, w, h, secs(t0, 2));
+        assert!(matches!(again, Seen::Unread { new_band: false, .. }), "{again:?}");
+    }
+
+    #[test]
+    fn an_engine_failure_is_retried_not_remembered() {
+        let (cards, w, h) = capture_of(&screen_with_cards(true));
+        let (m, t0) = (matcher(), Instant::now());
+        let mut watch = Watch::default();
+        let first = watch.step(&FakeOcr(None), &m, &cards, w, h, t0);
+        assert!(matches!(first, Seen::Unread { ref reading, .. } if reading.engine_failed), "{first:?}");
+        // The engine comes back: the same band reads at the next retry, not after ten seconds.
+        let next = watch.step(&three(), &m, &cards, w, h, secs(t0, 2));
+        assert!(matches!(next, Seen::Read(_)), "{next:?}");
+    }
+
+    #[test]
+    fn a_whole_capture_read_is_not_remembered() {
+        /// The band image (short) finds one card; the whole capture finds three.
+        struct BandThenWhole;
+        impl Ocr for BandThenWhole {
+            fn recognize(&self, _bgra: &[u8], _w: u32, h: u32) -> Option<Vec<Line>> {
+                Some(if h < 400 {
+                    vec![line("Mystic Punch", 0.26)]
+                } else {
+                    vec![line("Mystic Punch", 0.26), line("Sneakerhead", 0.5), line("Symphony of War", 0.74)]
+                })
+            }
+            fn max_side(&self) -> u32 {
+                2600
+            }
+        }
+        let (cards, w, h) = capture_of(&screen_with_cards(true));
+        let (m, t0) = (matcher(), Instant::now());
+        let mut watch = Watch::default();
+        let first = watch.step(&BandThenWhole, &m, &cards, w, h, t0);
+        assert!(matches!(first, Seen::Read(ref r) if !r.from_band && r.cards.len() == 3), "{first:?}");
+        assert!(matches!(watch.step(&BandThenWhole, &m, &cards, w, h, secs(t0, 1)), Seen::Read(_)));
     }
 }

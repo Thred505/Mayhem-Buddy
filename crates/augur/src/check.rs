@@ -1,5 +1,6 @@
 //! `augur --check [folder]`: is Windows OCR ready, is a League game open, and does Augur read the
-//! screenshots in a folder?
+//! screenshots in a folder? `capture_from_image` is Hexsight's `shot_from_image`. Adapted from
+//! Hexsight (github.com/bard58/hexsight, MIT; see THIRD-PARTY-NOTICES.md).
 
 use crate::report::describe;
 use augur_core::geometry::{Rect, capture_rect};
@@ -32,28 +33,27 @@ pub fn capture_from_image(img: &image::RgbaImage) -> (Vec<u8>, u32, u32) {
     (bgra, c.w as u32, c.h as u32)
 }
 
-/// One line about one screenshot: whether the cards are up, and what OCR read.
+/// One line about one screenshot: what OCR read, and what the pixel check said. With OCR the
+/// screenshot is always read, so a pixel check that is wrong shows up here.
 pub fn check_image(img: &image::RgbaImage, ocr: Option<&dyn Ocr>, m: &Matcher, pack: &DataPack) -> String {
     if img.width() < 640 || img.height() < 360 {
         return format!("too small for a game screenshot ({}x{})", img.width(), img.height());
     }
     let (bgra, w, h) = capture_from_image(img);
-    if !cards_visible(&bgra, w, h) {
-        return "no augment cards on screen".into();
-    }
+    let pixels = if cards_visible(&bgra, w, h) { "yes" } else { "no" };
     let Some(ocr) = ocr else {
-        return "cards on screen (no OCR on this computer)".into();
+        return format!("pixel check: {pixels} (no OCR on this computer)");
     };
     let t = std::time::Instant::now();
     let r = read_cards(ocr, m, &bgra, w, h);
     let ms = t.elapsed().as_millis();
     if r.cards_up() {
-        format!("PASS {} in {ms} ms", describe(&r, pack))
+        format!("PASS {} in {ms} ms (pixel check: {pixels})", describe(&r, pack))
     } else if r.engine_failed {
-        "FAIL the OCR engine failed".into()
+        format!("FAIL the OCR engine failed in {ms} ms (pixel check: {pixels})")
     } else {
         let texts: Vec<&str> = r.lines.iter().map(|l| l.text.as_str()).take(6).collect();
-        format!("FAIL cards on screen, but no two names read; OCR saw {texts:?}")
+        format!("FAIL no two names read; OCR saw {texts:?} in {ms} ms (pixel check: {pixels})")
     }
 }
 
@@ -67,7 +67,14 @@ pub fn run(folder: Option<&Path>, pack: &DataPack) -> Result<(), String> {
             None => println!("OCR: {NO_ENGLISH_OCR}"),
         }
         match crate::win::capture::game_window() {
-            Some(r) => println!("League game window: {}x{} at {},{}", r.w, r.h, r.x, r.y),
+            Some(g) => println!(
+                "League game window: {}x{} at {},{} ({})",
+                g.rect.w,
+                g.rect.h,
+                g.rect.x,
+                g.rect.y,
+                if g.foreground { "in front" } else { "in the background" }
+            ),
             None => println!("League game window: not open"),
         }
     }
@@ -125,27 +132,32 @@ mod tests {
         let p = pack();
         let m = Matcher::from_pack(&p);
         let ok = FakeOcr(Some(vec![
-            line("Mystic Punch", 0.2),
+            line("Mystic Punch", 0.26),
             line("Sneakerhead", 0.5),
-            line("Symphony of War", 0.8),
+            line("Symphony of War", 0.74),
         ]));
-        assert!(
-            check_image(&screen_with_cards(true), Some(&ok), &m, &p)
-                .starts_with("PASS Mystic Punch · Sneakerhead · Symphony of War")
-        );
-        assert_eq!(check_image(&screen_with_cards(false), Some(&ok), &m, &p), "no augment cards on screen");
+        let up = check_image(&screen_with_cards(true), Some(&ok), &m, &p);
+        assert!(up.starts_with("PASS Mystic Punch · Sneakerhead · Symphony of War (title band) in "), "{up}");
+        assert!(up.ends_with(" ms (pixel check: yes)"), "{up}");
+        // The pixel check says no, but OCR is available, so the screenshot is read anyway.
+        let down = check_image(&screen_with_cards(false), Some(&ok), &m, &p);
+        assert!(down.starts_with("PASS Mystic Punch"), "{down}");
+        assert!(down.ends_with(" ms (pixel check: no)"), "{down}");
         assert_eq!(
             check_image(&screen_with_cards(true), None, &m, &p),
-            "cards on screen (no OCR on this computer)"
-        );
-        let blank = FakeOcr(Some(vec![line("Shop", 0.5)]));
-        assert!(
-            check_image(&screen_with_cards(true), Some(&blank), &m, &p).starts_with("FAIL cards on screen")
+            "pixel check: yes (no OCR on this computer)"
         );
         assert_eq!(
-            check_image(&screen_with_cards(true), Some(&FakeOcr(None)), &m, &p),
-            "FAIL the OCR engine failed"
+            check_image(&screen_with_cards(false), None, &m, &p),
+            "pixel check: no (no OCR on this computer)"
         );
+        let blank = FakeOcr(Some(vec![line("Shop", 0.5)]));
+        let fail = check_image(&screen_with_cards(true), Some(&blank), &m, &p);
+        assert!(fail.starts_with("FAIL no two names read; OCR saw [\"Shop\"] in "), "{fail}");
+        assert!(fail.ends_with(" ms (pixel check: yes)"), "{fail}");
+        let broken = check_image(&screen_with_cards(false), Some(&FakeOcr(None)), &m, &p);
+        assert!(broken.starts_with("FAIL the OCR engine failed in "), "{broken}");
+        assert!(broken.ends_with(" ms (pixel check: no)"), "{broken}");
         let tiny = image::RgbaImage::new(272, 90);
         assert_eq!(check_image(&tiny, Some(&ok), &m, &p), "too small for a game screenshot (272x90)");
     }
