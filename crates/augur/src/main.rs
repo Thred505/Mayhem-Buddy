@@ -1,15 +1,25 @@
 //! Augur, the ARAM: Mayhem augment overlay for Windows.
-//! Load the built-in data, refresh it once, print a summary. `--check` and `--watch` arrive in the
-//! next task; the overlay and game watcher in later build steps.
+//!
+//!   augur                  load the built-in data, refresh it once, print a summary
+//!   augur --check [folder] is OCR ready, is a League game open, and read the screenshots in folder
+//!   augur --watch          read the cards whenever they're up in a real game, and log what it read
+//!
+//! The overlay and game watcher arrive in later build steps.
 
+mod check;
 mod paths;
-// `--watch` (next task) uses these, and it runs on Windows only.
+// `--watch` runs on Windows only, so on Linux its parts are used by tests alone.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod report;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod watch;
+#[cfg(windows)]
+mod win;
 
 use augur_core::fetch::Http;
 use augur_core::pack::DataPack;
 use augur_core::refresh::{self, Sources};
+use std::path::Path;
 use std::process::ExitCode;
 
 /// Built by `augur-data build`; compiled in so Augur always starts, even offline.
@@ -17,15 +27,19 @@ const STARTER: &str = include_str!("../../../data/starter.json");
 const CREDIT: &str = "Augment stats: AramHex (github.com/czgreat/aramhex-data), CC BY-NC 4.0";
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    win::init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let starter = DataPack::from_json(STARTER).expect("the built-in data pack is valid");
     let pack = refresh::load(&paths::data_dir(), &starter);
-    let result: Result<(), String> = match args.first().map(String::as_str) {
+    let result = match args.first().map(String::as_str) {
         None => {
             summary(pack);
             Ok(())
         }
-        Some(_) => Err("usage: augur".into()),
+        Some("--check") => check::run(args.get(1).map(Path::new), &pack),
+        Some("--watch") => watch::run(&pack, &paths::logs_dir()),
+        Some(_) => Err("usage: augur [--check [folder] | --watch]".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

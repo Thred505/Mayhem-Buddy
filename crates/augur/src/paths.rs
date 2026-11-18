@@ -12,3 +12,7 @@ pub fn app_dir() -> PathBuf {
 pub fn data_dir() -> PathBuf {
     app_dir().join("data")
 }
+
+pub fn logs_dir() -> PathBuf {
+    app_dir().join("logs")
+}
