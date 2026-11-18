@@ -13,6 +13,11 @@ use std::path::Path;
 pub const NO_ENGLISH_OCR: &str = "English OCR is not installed. Add English (United States) in Windows Settings \
      > Time & language > Language & region, then run augur.exe --check again.";
 
+/// Open a screenshot file (PNG or JPEG) as RGBA.
+pub fn load_screenshot(path: &Path) -> Result<image::RgbaImage, String> {
+    image::open(path).map(|i| i.to_rgba8()).map_err(|e| format!("can't open: {e}"))
+}
+
 /// The capture rect of a full-screen screenshot, as BGRA.
 pub fn capture_from_image(img: &image::RgbaImage) -> (Vec<u8>, u32, u32) {
     let (iw, ih) = img.dimensions();
@@ -86,9 +91,9 @@ pub fn run(folder: Option<&Path>, pack: &DataPack) -> Result<(), String> {
     files.sort();
     let m = Matcher::from_pack(pack);
     for f in files {
-        let line = match image::open(&f) {
-            Ok(img) => check_image(&img.to_rgba8(), ocr, &m, pack),
-            Err(e) => format!("can't open: {e}"),
+        let line = match load_screenshot(&f) {
+            Ok(img) => check_image(&img, ocr, &m, pack),
+            Err(e) => e,
         };
         println!(
             "{}: {line}",
@@ -143,6 +148,24 @@ mod tests {
         );
         let tiny = image::RgbaImage::new(272, 90);
         assert_eq!(check_image(&tiny, Some(&ok), &m, &p), "too small for a game screenshot (272x90)");
+    }
+
+    #[test]
+    fn opens_png_and_jpeg_screenshots() {
+        let dir = std::env::temp_dir().join(format!("augur-test-shots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = screen_with_cards(true);
+        img.save(dir.join("shot.png")).unwrap();
+        image::DynamicImage::ImageRgba8(img).to_rgb8().save(dir.join("shot.jpg")).unwrap();
+        std::fs::write(dir.join("bad.png"), b"not an image").unwrap();
+        for name in ["shot.png", "shot.jpg"] {
+            let shot = load_screenshot(&dir.join(name)).unwrap();
+            assert_eq!((shot.width(), shot.height()), (1920, 1080), "{name}");
+        }
+        let err = load_screenshot(&dir.join("bad.png")).unwrap_err();
+        assert!(err.starts_with("can't open"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
