@@ -6,6 +6,7 @@ pub mod cdragon;
 pub mod fetch;
 pub mod geometry;
 pub mod pack;
+pub mod presence;
 pub mod refresh;
 pub mod score;
 #[cfg(test)]
