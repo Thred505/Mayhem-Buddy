@@ -1,31 +1,43 @@
 //! Augur, the ARAM: Mayhem augment overlay for Windows.
-//! Build step 1: load the built-in data pack, refresh it once, and say what it has.
-//! The overlay, card reader and game watcher arrive in later steps.
+//! Load the built-in data, refresh it once, print a summary. `--check` and `--watch` arrive in the
+//! next task; the overlay and game watcher in later build steps.
+
+mod paths;
+// `--watch` (next task) uses these, and it runs on Windows only.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod report;
 
 use augur_core::fetch::Http;
 use augur_core::pack::DataPack;
 use augur_core::refresh::{self, Sources};
-use std::path::PathBuf;
+use std::process::ExitCode;
 
 /// Built by `augur-data build`; compiled in so Augur always starts, even offline.
 const STARTER: &str = include_str!("../../../data/starter.json");
+const CREDIT: &str = "Augment stats: AramHex (github.com/czgreat/aramhex-data), CC BY-NC 4.0";
 
-/// `%LOCALAPPDATA%\Augur\data` on Windows; `~/.cache/augur/data` when testing on Linux.
-fn data_dir() -> PathBuf {
-    match std::env::var_os("LOCALAPPDATA") {
-        Some(dir) => PathBuf::from(dir).join("Augur").join("data"),
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let starter = DataPack::from_json(STARTER).expect("the built-in data pack is valid");
+    let pack = refresh::load(&paths::data_dir(), &starter);
+    let result: Result<(), String> = match args.first().map(String::as_str) {
         None => {
-            let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-            home.join(".cache").join("augur").join("data")
+            summary(pack);
+            Ok(())
+        }
+        Some(_) => Err("usage: augur".into()),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
         }
     }
 }
 
-fn main() {
-    let starter = DataPack::from_json(STARTER).expect("the built-in data pack is valid");
-    let dir = data_dir();
-    let current = refresh::load(&dir, &starter);
-    let (pack, outcome) = refresh::refresh(&Http::new(), &Sources::default(), &dir, current);
+fn summary(current: DataPack) {
+    let (pack, outcome) = refresh::refresh(&Http::new(), &Sources::default(), &paths::data_dir(), current);
     println!(
         "Augur {}: data from patch {} (AramHex #{}), {} augments, {} champions. Refresh: {:?}",
         env!("CARGO_PKG_VERSION"),
@@ -35,7 +47,7 @@ fn main() {
         pack.champions.len(),
         outcome
     );
-    println!("Augment stats: AramHex (github.com/czgreat/aramhex-data), CC BY-NC 4.0");
+    println!("{CREDIT}");
 }
 
 #[cfg(test)]

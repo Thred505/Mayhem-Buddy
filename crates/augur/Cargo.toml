@@ -5,3 +5,4 @@ edition.workspace = true
 
 [dependencies]
 augur-core.workspace = true
+image.workspace = true
