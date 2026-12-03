@@ -406,6 +406,10 @@ impl<'a> Runner<'a> {
             }
             _ => {}
         }
+        // The next look follows what this one found: cards that just came up get the cards-up pace.
+        if let Some(pause) = scan_pause(level, self.tracker.picks().len(), self.tracker.cards_up()) {
+            self.next_scan = Some(now + pause);
+        }
         self.report(events);
     }
 
@@ -863,6 +867,18 @@ pub(crate) mod tests {
         env.window = Some(Window { rect: Rect { x: 0, y: 0, w: 1920, h: 1080 }, foreground: true });
     }
 
+    /// Take the cards away and keep looking at the cards-up pace for a second, until they count as
+    /// closed. Returns the time of the last look.
+    fn close_cards(r: &mut Runner, env: &mut FakeEnv, t0: Instant, from_ms: u64) -> u64 {
+        env.screen = Some(capture_of(&screen_with_cards(false)).0);
+        let mut at = from_ms;
+        for _ in 0..5 {
+            at += 200;
+            r.tick(env, ms(t0, at));
+        }
+        at
+    }
+
     #[test]
     fn reads_the_cards_tracks_a_click_and_records_the_pick() {
         let dir = logs_dir("pick");
@@ -874,16 +890,19 @@ pub(crate) mod tests {
         let (cards, _, _) = capture_of(&screen_with_cards(true));
         let (empty, _, _) = capture_of(&screen_with_cards(false));
         env.screen = Some(cards);
-        // Level 3: a pick is due, so the reader looks right away and the cards are up.
-        assert_eq!(r.tick(&mut env, t0), ms(t0, 500));
+        // Level 3: a pick is due, so the reader looks right away; the cards are up, so it looks
+        // again in a fifth of a second.
+        assert_eq!(r.tick(&mut env, t0), ms(t0, 200));
         assert_eq!(r.status(), Status::ReadingCards);
         assert!(env.listening);
         env.clicks = vec![(960, 450), (960, 760)];
-        r.tick(&mut env, ms(t0, 500));
+        r.tick(&mut env, ms(t0, 200));
         env.screen = Some(empty);
-        r.tick(&mut env, ms(t0, 1000));
-        assert!(env.listening, "one look without cards can be a flicker");
-        r.tick(&mut env, ms(t0, 1500));
+        for at in [400, 600, 800, 1000] {
+            r.tick(&mut env, ms(t0, at));
+            assert!(env.listening, "under a second without cards can be a flicker or a reroll's flip");
+        }
+        r.tick(&mut env, ms(t0, 1200));
         assert!(!env.listening);
         assert_eq!(r.status(), Status::InGame);
         let game = read_log(&dir, "game-");
@@ -895,12 +914,12 @@ pub(crate) mod tests {
             assert!(game.contains(line), "{line:?} in\n{game}");
         }
         assert_eq!(game.matches("Clicked card").count(), 1, "the reroll button is outside the frames");
-        // Picked: the reader slows to the heartbeat.
-        assert_eq!(r.tick(&mut env, ms(t0, 2000)), ms(t0, 3500));
+        // Picked: the reader slows to the heartbeat, 1.5 s after the look that saw the close.
+        assert_eq!(r.tick(&mut env, ms(t0, 2000)), ms(t0, 2700));
         env.session("EndOfGame", 2400, 77);
         r.tick(&mut env, ms(t0, 4000));
         let game = read_log(&dir, "game-");
-        assert!(game.contains("Card reader: 5 looks ("), "{game}");
+        assert!(game.contains("Card reader: 7 looks ("), "{game}");
         assert!(game.contains("), 1 of them read text ("), "{game}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -933,9 +952,7 @@ pub(crate) mod tests {
         *ocr.0.borrow_mut() =
             vec![line("Mystic Punch", 0.26), line("Blade Waltz", 0.5), line("Symphony of War", 0.74)];
         r.tick(&mut env, ms(t0, 11_000));
-        env.screen = Some(capture_of(&screen_with_cards(false)).0);
-        r.tick(&mut env, ms(t0, 11_500));
-        r.tick(&mut env, ms(t0, 12_000));
+        close_cards(&mut r, &mut env, t0, 11_000);
         let game = read_log(&dir, "game-");
         for line in [
             "Clicked card 2",
@@ -966,9 +983,7 @@ pub(crate) mod tests {
         r.tick(&mut env, t0);
         env.clicks = vec![(1512, 450)];
         r.tick(&mut env, ms(t0, 500));
-        env.screen = Some(capture_of(&screen_with_cards(false)).0);
-        r.tick(&mut env, ms(t0, 1000));
-        r.tick(&mut env, ms(t0, 1500));
+        close_cards(&mut r, &mut env, t0, 500);
         let game = read_log(&dir, "game-");
         for line in [
             "Cards: S Mystic Punch | B Sneakerhead | few games Symphony of War | A Blade Waltz",
@@ -1014,9 +1029,7 @@ pub(crate) mod tests {
         env.clicks = vec![(960, 450)];
         r.tick(&mut env, ms(t0, 500));
         env.window = front;
-        env.screen = Some(capture_of(&screen_with_cards(false)).0);
-        r.tick(&mut env, ms(t0, 1000));
-        r.tick(&mut env, ms(t0, 1500));
+        close_cards(&mut r, &mut env, t0, 500);
         let game = read_log(&dir, "game-");
         assert!(game.contains("unknown pick"), "{game}");
         assert!(!game.contains("Clicked card"), "{game}");
@@ -1033,11 +1046,12 @@ pub(crate) mod tests {
         in_mayhem_game(&mut env);
         env.screen = Some(capture_of(&screen_with_cards(true)).0);
         r.tick(&mut env, t0);
-        env.screen = Some(capture_of(&screen_with_cards(false)).0);
-        r.tick(&mut env, ms(t0, 500));
-        r.tick(&mut env, ms(t0, 1000));
+        let at = close_cards(&mut r, &mut env, t0, 0);
+        assert!(!r.tracker.cards_up(), "the first screen closed");
         env.screen = Some(capture_of(&screen_with_cards(true)).0);
-        r.tick(&mut env, ms(t0, 1500));
+        // After a pick the reader is back at the 1.5 s pace.
+        r.tick(&mut env, ms(t0, at + 1500));
+        assert!(r.tracker.cards_up(), "a second screen");
         let game = read_log(&dir, "game-");
         let line = "The mouse hook was refused, so picks will be unknown";
         assert_eq!(game.matches(line).count(), 1, "{game}");
@@ -1056,9 +1070,7 @@ pub(crate) mod tests {
         r.tick(&mut env, t0);
         env.clicks = vec![(960, 760), (100, 100)];
         r.tick(&mut env, ms(t0, 500));
-        env.screen = Some(capture_of(&screen_with_cards(false)).0);
-        r.tick(&mut env, ms(t0, 1000));
-        r.tick(&mut env, ms(t0, 1500));
+        close_cards(&mut r, &mut env, t0, 500);
         let game = read_log(&dir, "game-");
         assert!(
             game.contains("Cards closed without a click on a card (2 clicks elsewhere): unknown pick"),

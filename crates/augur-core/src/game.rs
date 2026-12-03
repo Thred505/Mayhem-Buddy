@@ -12,10 +12,13 @@ use std::time::Duration;
 pub const PICK_LEVELS: [i64; 4] = [3, 7, 11, 15];
 /// Failed session reads in a row before the phase counts as lost. One slow reply doesn't end a game.
 const SESSION_MISSES: u32 = 3;
-/// How often the card reader looks while the cards are up, and from the moment a pick level is
-/// reached until that pick is recorded. The game holds a pick until your shop opens (at spawn,
-/// while dead, or in the fountain), so the wait can be long; a look without cards costs a capture
-/// and the pixel check, no OCR.
+/// How often the card reader looks while the cards are up: a reroll shows within a fifth of a
+/// second. A look at an unchanged title band costs a capture and a hash, no OCR.
+pub const SCAN_CARDS: Duration = Duration::from_millis(200);
+/// How often the card reader looks from the moment a pick level is reached until that pick is
+/// recorded. The game holds a pick until your shop opens (at spawn, while dead, or in the
+/// fountain), so the wait can be long; a look without cards costs a capture and the pixel check,
+/// no OCR.
 pub const SCAN_FAST: Duration = Duration::from_millis(500);
 /// How often the card reader looks the rest of the game: a pick screen can come when nobody
 /// expected it (a Headliner's extra screen, for one).
@@ -184,12 +187,15 @@ pub fn picks_due(level: i64) -> usize {
 }
 
 /// The pause before the card reader's next look, with `recorded` picks so far; `None` while the
-/// level isn't known. Fast while the cards are up or a pick is owed, slower once it is picked.
+/// level isn't known. Fastest while the cards are up, fast while a pick is owed, slower once it
+/// is picked.
 pub fn scan_pause(level: i64, recorded: usize, cards_up: bool) -> Option<Duration> {
     if level <= 0 {
         return None;
     }
-    Some(if cards_up || picks_due(level) > recorded {
+    Some(if cards_up {
+        SCAN_CARDS
+    } else if picks_due(level) > recorded {
         SCAN_FAST
     } else if recorded >= PICK_LEVELS.len() {
         HEARTBEAT_FINISHED
@@ -297,7 +303,13 @@ mod tests {
         assert_eq!(scan_pause(0, 0, false), None, "level not known yet");
         assert_eq!(scan_pause(3, 0, false), Some(SCAN_FAST), "level 3, at spawn: the first pick is owed");
         assert_eq!(scan_pause(3, 1, false), Some(HEARTBEAT), "picked");
-        assert_eq!(scan_pause(6, 1, true), Some(SCAN_FAST), "cards up when nothing was owed");
+        assert_eq!(scan_pause(6, 1, true), Some(SCAN_CARDS), "cards up when nothing was owed");
+        assert_eq!(
+            scan_pause(3, 0, true),
+            Some(SCAN_CARDS),
+            "cards up: rerolls show within a fifth of a second"
+        );
+        assert!(SCAN_CARDS < SCAN_FAST);
         assert_eq!(scan_pause(7, 1, false), Some(SCAN_FAST), "level 7: owed until picked, however long");
         assert_eq!(scan_pause(12, 2, false), Some(SCAN_FAST), "level 11's pick is owed too");
         assert_eq!(scan_pause(15, 4, false), Some(HEARTBEAT_FINISHED), "all four picked");

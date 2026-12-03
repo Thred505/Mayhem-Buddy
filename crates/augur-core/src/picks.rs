@@ -1,14 +1,15 @@
 //! The pick tracker: turns what the card reader saw, and where the player clicked, into picks.
 //! A click inside a card's frame chooses it; a name change in that card's slot afterwards means the
 //! click was a reroll. Cards that close without a chosen card make an unknown pick: Augur never
-//! guesses. "Two missed looks close the cards" and "two of the same cards back means the same
-//! screen" are Hexsight's rules from real games (adapted from Hexsight
+//! guesses. "A run of missed looks closes the cards" and "two of the same cards back means the
+//! same screen" are Hexsight's rules from real games (adapted from Hexsight
 //! (github.com/bard58/hexsight, MIT; see THIRD-PARTY-NOTICES.md)).
 
 use crate::geometry::Rect;
 
-/// Looks without cards in a row before the cards count as closed: one can be a flicker.
-const MISSES_TO_CLOSE: u8 = 2;
+/// Looks without cards in a row before the cards count as closed: about a second at the cards-up
+/// pace (`game::SCAN_CARDS`), so a flicker or a reroll's flip doesn't close them.
+const MISSES_TO_CLOSE: u8 = 5;
 /// Cards back in this many of the slots of the screen that just closed: the same screen.
 const SAME_SCREEN: usize = 2;
 
@@ -90,10 +91,11 @@ impl Tracker {
                 (s.slots, s.chosen) = (slots.to_vec(), None);
                 return vec![Event::Shown(slots.to_vec())];
             }
-            // Every slot changed at once: a new screen replaced this one, not a run of rerolls.
+            // Two or more cards changed at once: a new screen replaced this one. A reroll changes
+            // one card, and a card that couldn't be read this look doesn't count as changed.
             let both = s.slots.iter().zip(slots).filter(|(a, b)| a.is_some() && b.is_some());
-            let (comparable, same) = both.fold((0, 0), |(n, m), (a, b)| (n + 1, m + usize::from(a == b)));
-            if comparable >= 2 && same < SAME_SCREEN {
+            let changed = both.filter(|(a, b)| a != b).count();
+            if changed >= 2 {
                 let mut out = self.close();
                 self.screen =
                     Some(Screen { slots: slots.to_vec(), frames, chosen: None, misses: 0, clicks: 0 });
@@ -216,6 +218,14 @@ mod tests {
     const MIDDLE: (i32, i32) = (960, 450);
     const REROLL_BUTTON: (i32, i32) = (960, 760);
 
+    /// Enough looks without cards to close them; returns what the last look said.
+    fn close_cards(t: &mut Tracker) -> Vec<Event> {
+        for _ in 1..MISSES_TO_CLOSE {
+            assert_eq!(t.missed(), vec![], "still up");
+        }
+        t.missed()
+    }
+
     fn frames() -> Vec<Rect> {
         card_frames(GAME, Layout::Three)
     }
@@ -228,7 +238,9 @@ mod tests {
         assert_eq!(t.seen(&ABC, frames()), vec![Event::Shown(ABC.to_vec())]);
         assert!(t.cards_up());
         assert_eq!(t.click(MIDDLE.0, MIDDLE.1), vec![Event::Chose(1)]);
-        assert_eq!(t.missed(), vec![], "one miss can be a flicker");
+        for _ in 1..MISSES_TO_CLOSE {
+            assert_eq!(t.missed(), vec![], "a flicker or a reroll's flip hides the cards for a moment");
+        }
         assert_eq!(t.missed(), vec![Event::Picked(2)]);
         assert_eq!(t.picks(), &[Pick::Known(2)]);
         assert_eq!(t.known(), vec![2]);
@@ -252,8 +264,7 @@ mod tests {
         t.seen(&ABC, frames());
         assert_eq!(t.click(REROLL_BUTTON.0, REROLL_BUTTON.1), vec![]);
         assert_eq!(t.click(776, 450), vec![], "between two cards");
-        t.missed();
-        assert_eq!(t.missed(), vec![Event::UnknownPick { clicks: 2 }]);
+        assert_eq!(close_cards(&mut t), vec![Event::UnknownPick { clicks: 2 }]);
         assert_eq!(t.picks(), &[Pick::Unknown]);
     }
 
@@ -268,8 +279,31 @@ mod tests {
             vec![Event::Rerolled { slot: 1, from: 2, to: 9 }, Event::ChoiceCleared(1)]
         );
         assert_eq!(t.slots(), Some(vec![Some(1), Some(9), Some(3)]));
-        t.missed();
-        assert_eq!(t.missed(), vec![Event::UnknownPick { clicks: 1 }]);
+        assert_eq!(close_cards(&mut t), vec![Event::UnknownPick { clicks: 1 }]);
+    }
+
+    #[test]
+    fn a_reroll_seen_while_another_card_is_unread_is_still_a_reroll() {
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        // A click on the left card's reroll button, inside the frame estimate.
+        t.click(592, 680);
+        // The next look: the left card rerolled, and a tooltip hides the middle one.
+        assert_eq!(
+            t.seen(&[Some(9), None, Some(3)], frames()),
+            vec![Event::Rerolled { slot: 0, from: 1, to: 9 }, Event::ChoiceCleared(0)]
+        );
+        assert_eq!(t.picks(), &[], "no pick recorded");
+        assert!(t.cards_up());
+    }
+
+    #[test]
+    fn closing_the_cards_takes_about_a_second_of_looks() {
+        assert_eq!(
+            crate::game::SCAN_CARDS * MISSES_TO_CLOSE as u32,
+            std::time::Duration::from_secs(1),
+            "the close waits out a reroll's flip at the cards-up pace"
+        );
     }
 
     #[test]
@@ -285,8 +319,7 @@ mod tests {
     fn the_same_cards_coming_back_undo_the_close() {
         let mut t = Tracker::default();
         t.seen(&ABC, frames());
-        t.missed();
-        t.missed();
+        close_cards(&mut t);
         assert_eq!(t.picks(), &[Pick::Unknown]);
         // The player only put the pick off (or a reroll hid the cards for two looks).
         assert_eq!(
@@ -296,8 +329,7 @@ mod tests {
         assert_eq!(t.picks(), &[]);
         // New cards after a close are a new screen.
         t.click(MIDDLE.0, MIDDLE.1);
-        t.missed();
-        t.missed();
+        close_cards(&mut t);
         assert_eq!(t.picks(), &[Pick::Unknown], "the middle slot was never read");
         assert_eq!(
             t.seen(&[Some(4), Some(5), Some(6)], frames()),
@@ -316,8 +348,7 @@ mod tests {
         assert_eq!(t.seen(&DEF, frames()), vec![Event::Picked(2), Event::Shown(DEF.to_vec())]);
         assert_eq!(t.picks(), &[Pick::Known(2)]);
         assert_eq!(t.slots(), Some(DEF.to_vec()));
-        t.missed();
-        assert_eq!(t.missed(), vec![Event::UnknownPick { clicks: 0 }], "clicks do not carry over");
+        assert_eq!(close_cards(&mut t), vec![Event::UnknownPick { clicks: 0 }], "clicks do not carry over");
         assert_eq!(t.picks(), &[Pick::Known(2), Pick::Unknown]);
     }
 
@@ -337,8 +368,7 @@ mod tests {
         let mut t = Tracker::default();
         t.seen(&ABC, frames());
         t.click(MIDDLE.0, MIDDLE.1);
-        t.missed();
-        assert_eq!(t.missed(), vec![Event::Picked(2)]);
+        assert_eq!(close_cards(&mut t), vec![Event::Picked(2)]);
         assert_eq!(t.picks(), &[Pick::Known(2)]);
         assert_eq!(t.seen(&ABC, frames()), vec![Event::Reopened, Event::Shown(ABC.to_vec())]);
         assert_eq!(t.picks(), &[]);
@@ -354,8 +384,7 @@ mod tests {
             vec![Event::Chose(3)],
             "the fourth card, right of the three-card frames"
         );
-        t.missed();
-        assert_eq!(t.missed(), vec![Event::Picked(4)]);
+        assert_eq!(close_cards(&mut t), vec![Event::Picked(4)]);
     }
 
     #[test]
@@ -365,8 +394,11 @@ mod tests {
         t.click(MIDDLE.0, MIDDLE.1);
         let four = [Some(1), Some(2), Some(3), Some(4)];
         assert_eq!(t.seen(&four, card_frames(GAME, Layout::Four)), vec![Event::Shown(four.to_vec())]);
-        t.missed();
-        assert_eq!(t.missed(), vec![Event::UnknownPick { clicks: 1 }], "the click was on the old layout");
+        assert_eq!(
+            close_cards(&mut t),
+            vec![Event::UnknownPick { clicks: 1 }],
+            "the click was on the old layout"
+        );
     }
 
     #[test]
