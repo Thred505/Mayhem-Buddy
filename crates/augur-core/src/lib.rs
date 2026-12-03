@@ -18,6 +18,7 @@ pub mod reader;
 pub mod refresh;
 pub mod riot;
 pub mod score;
+pub mod styles;
 #[cfg(test)]
 pub(crate) mod testkit;
 pub mod tiers;

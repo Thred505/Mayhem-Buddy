@@ -1,0 +1,652 @@
+//! The play-style list: augment chains we curate, who they suit, how to play them, which items fit,
+//! and the goal some of them chase. `augur-data build` writes it to `data/styles.json` with the
+//! game data it needs; Augur embeds that copy and refreshes it from our GitHub repo at startup.
+
+use crate::fetch::{Fetch, text};
+use crate::icons::Icons;
+use crate::pack::DataPack;
+use crate::refresh::Outcome;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
+
+/// The newest list format this Augur reads. Lists with a higher number are refused whole.
+pub const SCHEMA: u32 = 1;
+/// Where the list is published: the `data/` folder on our repo's main branch.
+pub const BASE: &str = "https://raw.githubusercontent.com/Thred505/Mayhem-Buddy/main/data";
+pub const STYLES_FILE: &str = "styles.json";
+pub const ICONS_FILE: &str = "icons.bin";
+pub const MAX_STYLES_BYTES: usize = 512 * 1024;
+pub const MAX_ICONS_BYTES: usize = 2 * 1024 * 1024;
+pub const SLOTS: [&str; 4] = ["Q", "W", "E", "R"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    /// Suits every champion with one of its `roles`.
+    Generic,
+    /// Suits only the champions it names.
+    Champion,
+}
+
+/// Which item list a champion gets: ability power or attack damage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Damage {
+    Ap,
+    Ad,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Goal {
+    /// Two spells refunding each other's cooldowns (Archmage). The target is ability haste.
+    SpellLoop { loop_s: f64, refund: f64 },
+    /// A stat threshold, e.g. `crit` 1.0 for 100 % crit. Values use the Live Client's units.
+    Stat { stat: String, target: f64 },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct StyleItems {
+    #[serde(default)]
+    pub ap: Vec<i64>,
+    #[serde(default)]
+    pub ad: Vec<i64>,
+}
+
+/// A goal worked out for one champion.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Target {
+    /// The two loop spells, e.g. ["Q", "W"]. Empty for a stat goal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spells: Vec<String>,
+    /// Ability haste for a loop; the stat's value for a stat goal.
+    pub value: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Style {
+    /// Stable, e.g. "archmage-loop".
+    pub id: String,
+    /// What the screen says, e.g. "Archmage loop".
+    pub name: String,
+    pub kind: Kind,
+    #[serde(default)]
+    pub roles: Vec<String>,
+    /// Champion ids this style names (all of them for a champion style).
+    #[serde(default)]
+    pub champions: Vec<i64>,
+    /// Champion ids it never suits.
+    #[serde(default)]
+    pub skip: Vec<i64>,
+    /// Augment ids. Taking any one starts the style.
+    pub core: Vec<i64>,
+    /// Augment ids that build the style once it has started.
+    #[serde(default)]
+    pub support: Vec<i64>,
+    /// How many picked members (core + support) complete it: "Builds X (n of full)".
+    pub full: u32,
+    /// One line on how to play it.
+    pub play: String,
+    #[serde(default)]
+    pub items: StyleItems,
+    /// Champion id -> items that replace `items` for that champion.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub champion_items: BTreeMap<i64, Vec<i64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<Goal>,
+    /// Champion id -> the goal for that champion. A champion without a row gets no goal numbers.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub targets: BTreeMap<i64, Target>,
+}
+
+/// Base cooldowns in seconds, indexed by rank − 1 (Q/W/E five ranks, R three).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Cooldowns {
+    #[serde(default)]
+    pub q: Vec<f64>,
+    #[serde(default)]
+    pub w: Vec<f64>,
+    #[serde(default)]
+    pub e: Vec<f64>,
+    #[serde(default)]
+    pub r: Vec<f64>,
+}
+
+impl Cooldowns {
+    /// "Q", "W", "E" or "R".
+    pub fn slot(&self, slot: &str) -> Option<&[f64]> {
+        match slot {
+            "Q" => Some(&self.q),
+            "W" => Some(&self.w),
+            "E" => Some(&self.e),
+            "R" => Some(&self.r),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChampionData {
+    /// CommunityDragon roles: "mage", "marksman", "tank", …
+    #[serde(default)]
+    pub roles: Vec<String>,
+    pub damage: Damage,
+    /// The most-played AramHex core build, as item ids.
+    #[serde(default)]
+    pub core_items: Vec<i64>,
+    #[serde(default)]
+    pub cooldowns: Cooldowns,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StylePack {
+    pub schema: u32,
+    /// Rises with every change. A refresh only takes a higher version.
+    pub version: u64,
+    /// The game patch the game data was read from, e.g. "16.23".
+    pub patch: String,
+    pub styles: Vec<Style>,
+    pub champions: BTreeMap<i64, ChampionData>,
+    /// Augment id -> stat -> what taking it adds, e.g. {"haste": 60}.
+    #[serde(default)]
+    pub grants: BTreeMap<i64, BTreeMap<String, f64>>,
+    /// Item id -> name. Every item a style or core build uses is here.
+    #[serde(default)]
+    pub items: BTreeMap<i64, String>,
+}
+
+/// The file as it arrives: entries stay loose so one bad entry can't sink the rest.
+#[derive(Deserialize)]
+struct Loose {
+    schema: u32,
+    version: u64,
+    #[serde(default)]
+    patch: String,
+    #[serde(default)]
+    styles: Vec<Value>,
+    #[serde(default)]
+    champions: BTreeMap<i64, ChampionData>,
+    #[serde(default)]
+    grants: BTreeMap<i64, BTreeMap<String, f64>>,
+    #[serde(default)]
+    items: BTreeMap<i64, String>,
+}
+
+impl StylePack {
+    /// Parse a list. A style that doesn't parse or doesn't check out is dropped and named in the
+    /// warnings; the rest load. A broken top level or a newer schema is an error.
+    pub fn from_json(json: &str) -> Result<(StylePack, Vec<String>), String> {
+        let loose: Loose = serde_json::from_str(json).map_err(|e| format!("styles: {e}"))?;
+        if loose.schema == 0 || loose.schema > SCHEMA {
+            return Err(format!("styles: schema {} (this Augur reads up to {SCHEMA})", loose.schema));
+        }
+        let mut pack = StylePack {
+            schema: loose.schema,
+            version: loose.version,
+            patch: loose.patch,
+            styles: Vec::new(),
+            champions: loose.champions,
+            grants: loose.grants,
+            items: loose.items,
+        };
+        let mut warnings = Vec::new();
+        let mut seen = HashSet::new();
+        for (i, value) in loose.styles.into_iter().enumerate() {
+            match parse_style(value, &pack) {
+                Ok((style, w)) if seen.insert(style.id.clone()) => {
+                    warnings.extend(w);
+                    pack.styles.push(style);
+                }
+                Ok((style, _)) => {
+                    warnings.push(format!("style {}: a second entry with this id, dropped", style.id))
+                }
+                Err(e) => warnings.push(format!("style #{}: {e}, dropped", i + 1)),
+            }
+        }
+        Ok((pack, warnings))
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).expect("a style pack always serializes")
+    }
+
+    pub fn style(&self, id: &str) -> Option<&Style> {
+        self.styles.iter().find(|s| s.id == id)
+    }
+
+    /// Fit the list to the augments this patch has. Unknown augment ids are taken out of
+    /// `core` and `support`; a style left with no core is dropped. Returns what changed.
+    pub fn retain_known(&mut self, data: &DataPack) -> Vec<String> {
+        let mut warnings = Vec::new();
+        for s in &mut self.styles {
+            for (list, what) in [(&mut s.core, "core"), (&mut s.support, "support")] {
+                let before = list.len();
+                list.retain(|id| data.augment(*id).is_some());
+                if list.len() < before {
+                    warnings.push(format!(
+                        "style {}: {} {what} augment(s) aren't in this patch's Mayhem list",
+                        s.id,
+                        before - list.len()
+                    ));
+                }
+            }
+        }
+        self.styles.retain(|s| {
+            let keep = !s.core.is_empty();
+            if !keep {
+                warnings.push(format!("style {}: no core augment left, dropped", s.id));
+            }
+            keep
+        });
+        warnings
+    }
+}
+
+fn parse_style(mut value: Value, pack: &StylePack) -> Result<(Style, Vec<String>), String> {
+    let goal = value.as_object_mut().ok_or("not an object")?.remove("goal");
+    let mut style: Style = serde_json::from_value(value).map_err(|e| e.to_string())?;
+    let mut warnings = Vec::new();
+    style.goal = match goal {
+        None | Some(Value::Null) => None,
+        Some(g) => match serde_json::from_value::<Goal>(g) {
+            Ok(g) => Some(g),
+            Err(e) => {
+                warnings.push(format!("style {}: goal skipped ({e})", style.id));
+                None
+            }
+        },
+    };
+    if style.goal.is_none() {
+        style.targets.clear();
+    }
+    check(&style, pack).map_err(|e| format!("{}: {e}", style.id))?;
+    Ok((style, warnings))
+}
+
+fn check(s: &Style, pack: &StylePack) -> Result<(), String> {
+    if s.id.trim().is_empty() || s.name.trim().is_empty() || s.play.trim().is_empty() {
+        return Err("id, name and play can't be blank".into());
+    }
+    if s.core.is_empty() {
+        return Err("no core augments".into());
+    }
+    if s.full == 0 {
+        return Err("full must be at least 1".into());
+    }
+    match s.kind {
+        Kind::Generic if s.roles.is_empty() => return Err("a generic style needs roles".into()),
+        Kind::Champion if s.champions.is_empty() => return Err("a champion style needs champions".into()),
+        _ => {}
+    }
+    let items = s.items.ap.iter().chain(&s.items.ad).chain(s.champion_items.values().flatten());
+    if let Some(id) = items.into_iter().find(|id| !pack.items.contains_key(id)) {
+        return Err(format!("unknown item {id}"));
+    }
+    let champions = s.champions.iter().chain(&s.skip).chain(s.champion_items.keys()).chain(s.targets.keys());
+    if let Some(id) = champions.into_iter().find(|id| !pack.champions.contains_key(id)) {
+        return Err(format!("unknown champion {id}"));
+    }
+    let finite_pos = |x: f64| x.is_finite() && x > 0.0;
+    let goal_ok = match &s.goal {
+        Some(Goal::SpellLoop { loop_s, refund }) => {
+            finite_pos(*loop_s) && finite_pos(*refund) && *refund < 1.0
+        }
+        Some(Goal::Stat { stat, target }) => !stat.trim().is_empty() && finite_pos(*target),
+        None => true,
+    };
+    if !goal_ok {
+        return Err(
+            "bad goal: spell_loop needs loop_s > 0 and 0 < refund < 1, stat needs a stat and a target > 0"
+                .into(),
+        );
+    }
+    let loop_goal = matches!(s.goal, Some(Goal::SpellLoop { .. }));
+    for (champ, t) in &s.targets {
+        let spells_ok = t.spells.iter().all(|x| SLOTS.contains(&x.as_str()))
+            && if loop_goal {
+                t.spells.len() == 2 && t.spells[0] != t.spells[1]
+            } else {
+                t.spells.is_empty()
+            };
+        if !(t.value.is_finite() && t.value >= 0.0) || !spells_ok {
+            return Err(format!("bad target for champion {champ}"));
+        }
+    }
+    Ok(())
+}
+
+/// The list to start with: the cache when it loads and is strictly newer than the built-in copy.
+pub fn load(cache_dir: &Path, starter: &StylePack) -> StylePack {
+    let cached = std::fs::read_to_string(cache_dir.join(STYLES_FILE))
+        .ok()
+        .and_then(|s| StylePack::from_json(&s).ok())
+        .map(|(pack, _)| pack);
+    match cached {
+        Some(c) if c.version > starter.version => c,
+        _ => starter.clone(),
+    }
+}
+
+/// The icons to start with: the cache when it decodes and is strictly newer than the built-in copy.
+pub fn load_icons(cache_dir: &Path, starter: &Icons) -> Icons {
+    let cached = std::fs::read(cache_dir.join(ICONS_FILE)).ok().and_then(|b| Icons::decode(&b).ok());
+    match cached {
+        Some(c) if c.version > starter.version => c,
+        _ => starter.clone(),
+    }
+}
+
+pub struct Refreshed {
+    pub styles: StylePack,
+    /// New icons, when the list changed and its icons arrived. `None` keeps the current ones.
+    pub icons: Option<Icons>,
+    pub outcome: Outcome,
+    /// Styles dropped or trimmed while loading the new list.
+    pub warnings: Vec<String>,
+}
+
+/// Ask our repo once. A higher version replaces the list, and its icons come with it. Every
+/// failure keeps what Augur already has.
+pub fn refresh(fetch: &dyn Fetch, base: &str, cache_dir: &Path, current: &StylePack) -> Refreshed {
+    let keep = |outcome| Refreshed { styles: current.clone(), icons: None, outcome, warnings: Vec::new() };
+    let (json, next, warnings) = match newer_list(fetch, base, current) {
+        Ok(Some(found)) => found,
+        Ok(None) => return keep(Outcome::Unchanged),
+        Err(e) => return keep(Outcome::Failed(e)),
+    };
+    let icons = fetch_icons(fetch, base, next.version);
+    let saved = icons
+        .as_ref()
+        .ok()
+        .map_or(Ok(()), |i| save_file(cache_dir, ICONS_FILE, &i.encode()))
+        .and_then(|()| save_file(cache_dir, STYLES_FILE, json.as_bytes()));
+    let outcome = match (&icons, saved) {
+        (_, Err(e)) => Outcome::Failed(format!("updated, but saving the cache failed: {e}")),
+        (Err(e), Ok(())) => Outcome::Failed(format!("styles updated to v{}, but icons: {e}", next.version)),
+        (Ok(_), Ok(())) => Outcome::Updated,
+    };
+    Refreshed { styles: next, icons: icons.ok(), outcome, warnings }
+}
+
+fn newer_list(
+    fetch: &dyn Fetch,
+    base: &str,
+    current: &StylePack,
+) -> Result<Option<(String, StylePack, Vec<String>)>, String> {
+    let bytes = fetch.get(&format!("{base}/{STYLES_FILE}"))?;
+    if bytes.len() > MAX_STYLES_BYTES {
+        return Err(format!("{STYLES_FILE} is {} bytes, over the {MAX_STYLES_BYTES}-byte cap", bytes.len()));
+    }
+    let json = text(bytes)?;
+    let (next, warnings) = StylePack::from_json(&json)?;
+    Ok((next.version > current.version).then_some((json, next, warnings)))
+}
+
+fn fetch_icons(fetch: &dyn Fetch, base: &str, version: u64) -> Result<Icons, String> {
+    let bytes = fetch.get(&format!("{base}/{ICONS_FILE}"))?;
+    if bytes.len() > MAX_ICONS_BYTES {
+        return Err(format!("{ICONS_FILE} is {} bytes, over the {MAX_ICONS_BYTES}-byte cap", bytes.len()));
+    }
+    let icons = Icons::decode(&bytes)?;
+    if icons.version != version {
+        return Err(format!("{ICONS_FILE} is for v{}, not v{version}", icons.version));
+    }
+    Ok(icons)
+}
+
+fn save_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let tmp = dir.join(format!("{name}.tmp"));
+    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, dir.join(name)).map_err(|e| e.to_string())
+}
+
+/// A small list for tests: one loop style with a target for Annie (1), one champion style for
+/// Wukong (62). Augments and champions match `pack::sample_pack`.
+#[cfg(test)]
+pub(crate) fn sample_styles(version: u64) -> StylePack {
+    let cooldowns = Cooldowns {
+        q: vec![4.0; 5],
+        w: vec![14.0, 13.0, 12.0, 11.0, 10.0],
+        e: vec![14.0; 5],
+        r: vec![130.0, 115.0, 100.0],
+    };
+    StylePack {
+        schema: SCHEMA,
+        version,
+        patch: "16.23".into(),
+        styles: vec![
+            Style {
+                id: "missile-loop".into(),
+                name: "Missile loop".into(),
+                kind: Kind::Generic,
+                roles: vec!["mage".into()],
+                champions: vec![],
+                skip: vec![],
+                core: vec![1001],
+                support: vec![1003],
+                full: 2,
+                play: "Alternate Q and W.".into(),
+                items: StyleItems { ap: vec![3118], ad: vec![] },
+                champion_items: BTreeMap::new(),
+                goal: Some(Goal::SpellLoop { loop_s: 0.75, refund: 0.3 }),
+                targets: BTreeMap::from([(1, Target { spells: vec!["Q".into(), "W".into()], value: 135.0 })]),
+            },
+            Style {
+                id: "waltz-wukong".into(),
+                name: "Waltz Wukong".into(),
+                kind: Kind::Champion,
+                roles: vec![],
+                champions: vec![62],
+                skip: vec![],
+                core: vec![1002, 1004],
+                support: vec![],
+                full: 2,
+                play: "Dash in, waltz out.".into(),
+                items: StyleItems::default(),
+                champion_items: BTreeMap::from([(62, vec![4629])]),
+                goal: None,
+                targets: BTreeMap::new(),
+            },
+        ],
+        champions: BTreeMap::from([
+            (
+                1,
+                ChampionData {
+                    roles: vec!["mage".into()],
+                    damage: Damage::Ap,
+                    core_items: vec![3118],
+                    cooldowns,
+                },
+            ),
+            (
+                62,
+                ChampionData {
+                    roles: vec!["fighter".into()],
+                    damage: Damage::Ad,
+                    core_items: vec![],
+                    cooldowns: Cooldowns::default(),
+                },
+            ),
+        ]),
+        grants: BTreeMap::from([(1003, BTreeMap::from([("haste".to_string(), 60.0)]))]),
+        items: BTreeMap::from([(3118, "Malignance".into()), (4629, "Cosmic Drive".into())]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::icons::sample_icons;
+    use crate::pack::sample_pack;
+    use crate::testkit::{FakeFetch, temp_dir};
+
+    fn with_style(edit: impl FnOnce(&mut Value)) -> String {
+        let mut v: Value = serde_json::from_str(&sample_styles(1).to_json()).unwrap();
+        edit(&mut v["styles"][0]);
+        v.to_string()
+    }
+
+    #[test]
+    fn round_trips_through_json() {
+        let pack = sample_styles(3);
+        let (back, warnings) = StylePack::from_json(&pack.to_json()).unwrap();
+        assert_eq!(back, pack);
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn refuses_a_newer_schema_or_a_broken_file() {
+        let mut v: Value = serde_json::from_str(&sample_styles(1).to_json()).unwrap();
+        v["schema"] = (SCHEMA + 1).into();
+        assert!(StylePack::from_json(&v.to_string()).unwrap_err().contains("schema 2"));
+        assert!(StylePack::from_json("[]").unwrap_err().starts_with("styles:"));
+    }
+
+    #[test]
+    fn drops_a_bad_entry_and_keeps_the_rest() {
+        type Edit = Box<dyn Fn(&mut Value)>;
+        let cases: [(&str, Edit); 6] = [
+            ("unknown item 999", Box::new(|s| s["items"]["ap"] = serde_json::json!([999]))),
+            ("unknown champion 7", Box::new(|s| s["skip"] = serde_json::json!([7]))),
+            ("no core augments", Box::new(|s| s["core"] = serde_json::json!([]))),
+            ("needs roles", Box::new(|s| s["roles"] = serde_json::json!([]))),
+            (
+                "bad target for champion 1",
+                Box::new(|s| s["targets"]["1"]["spells"] = serde_json::json!(["Q"])),
+            ),
+            (
+                "missing field `play`",
+                Box::new(|s| {
+                    s.as_object_mut().unwrap().remove("play");
+                }),
+            ),
+        ];
+        for (want, edit) in cases {
+            let (pack, warnings) = StylePack::from_json(&with_style(edit)).unwrap();
+            assert_eq!(pack.styles.len(), 1, "{want}");
+            assert_eq!(pack.styles[0].id, "waltz-wukong");
+            assert!(warnings.len() == 1 && warnings[0].contains(want), "{want}: {warnings:?}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_goal_type_keeps_the_style_without_its_goal() {
+        let json = with_style(|s| s["goal"] = serde_json::json!({"type": "teleport_loop", "x": 1}));
+        let (pack, warnings) = StylePack::from_json(&json).unwrap();
+        let style = pack.style("missile-loop").unwrap();
+        assert!(style.goal.is_none() && style.targets.is_empty());
+        assert!(warnings[0].contains("goal skipped"));
+    }
+
+    #[test]
+    fn checks_goal_values() {
+        let json = with_style(|s| s["goal"]["refund"] = 1.5.into());
+        let (pack, warnings) = StylePack::from_json(&json).unwrap();
+        assert!(pack.style("missile-loop").is_none());
+        assert!(warnings[0].contains("0 < refund < 1"));
+    }
+
+    #[test]
+    fn a_second_entry_with_the_same_id_is_dropped() {
+        let mut v: Value = serde_json::from_str(&sample_styles(1).to_json()).unwrap();
+        let first = v["styles"][0].clone();
+        v["styles"].as_array_mut().unwrap().push(first);
+        let (pack, warnings) = StylePack::from_json(&v.to_string()).unwrap();
+        assert_eq!(pack.styles.len(), 2);
+        assert!(warnings[0].contains("second entry"));
+    }
+
+    #[test]
+    fn retain_known_trims_augments_the_patch_lacks() {
+        let mut styles = sample_styles(1);
+        styles.styles[0].support.push(4242);
+        let mut data = sample_pack();
+        data.augments.retain(|a| a.id != 1002); // Wukong's style keeps 1004 as core
+        let warnings = styles.retain_known(&data);
+        assert_eq!(styles.styles[0].support, vec![1003]);
+        assert_eq!(styles.styles[1].core, vec![1004]);
+        assert_eq!(warnings.len(), 2);
+        data.augments.retain(|a| a.id != 1004);
+        styles.retain_known(&data);
+        assert!(styles.style("waltz-wukong").is_none());
+    }
+
+    #[test]
+    fn cooldowns_by_slot() {
+        let c = &sample_styles(1).champions[&1].cooldowns;
+        assert_eq!(c.slot("W").unwrap()[4], 10.0);
+        assert_eq!(c.slot("R").unwrap().len(), 3);
+        assert!(c.slot("P").is_none());
+    }
+
+    fn network(styles: &StylePack, icons: &Icons) -> FakeFetch {
+        let fake = FakeFetch::new().with("GH/styles.json", &styles.to_json());
+        fake.with_bytes("GH/icons.bin", icons.encode())
+    }
+
+    #[test]
+    fn refresh_takes_a_higher_version_with_its_icons() {
+        let dir = temp_dir("styles-refresh-new");
+        let net = network(&sample_styles(5), &sample_icons(5));
+        let r = refresh(&net, "GH", &dir, &sample_styles(4));
+        assert_eq!(r.outcome, Outcome::Updated);
+        assert_eq!(r.styles.version, 5);
+        assert_eq!(r.icons, Some(sample_icons(5)));
+        assert_eq!(load(&dir, &sample_styles(4)).version, 5);
+        assert_eq!(load_icons(&dir, &sample_icons(4)), sample_icons(5));
+    }
+
+    #[test]
+    fn refresh_ignores_the_same_or_an_older_version() {
+        let dir = temp_dir("styles-refresh-same");
+        let net = network(&sample_styles(5), &sample_icons(5));
+        let r = refresh(&net, "GH", &dir, &sample_styles(5));
+        assert_eq!(r.outcome, Outcome::Unchanged);
+        assert!(r.icons.is_none());
+        assert!(!net.was_asked("GH/icons.bin"));
+        assert!(!dir.join(STYLES_FILE).exists());
+    }
+
+    #[test]
+    fn refresh_takes_the_list_even_when_its_icons_are_wrong() {
+        let dir = temp_dir("styles-refresh-icons");
+        let net = network(&sample_styles(5), &sample_icons(4));
+        let r = refresh(&net, "GH", &dir, &sample_styles(4));
+        assert!(matches!(r.outcome, Outcome::Failed(ref e) if e.contains("icons.bin is for v4, not v5")));
+        assert_eq!(r.styles.version, 5);
+        assert!(r.icons.is_none());
+        assert!(!dir.join(ICONS_FILE).exists());
+        assert!(dir.join(STYLES_FILE).exists());
+    }
+
+    #[test]
+    fn refresh_keeps_the_current_list_on_any_list_failure() {
+        let dir = temp_dir("styles-refresh-fail");
+        let offline = refresh(&FakeFetch::new(), "GH", &dir, &sample_styles(4));
+        assert!(matches!(offline.outcome, Outcome::Failed(ref e) if e.contains("404")));
+        assert_eq!(offline.styles, sample_styles(4));
+        let huge = FakeFetch::new().with("GH/styles.json", &" ".repeat(MAX_STYLES_BYTES + 1));
+        let r = refresh(&huge, "GH", &dir, &sample_styles(4));
+        assert!(matches!(r.outcome, Outcome::Failed(ref e) if e.contains("cap")));
+        let broken = FakeFetch::new().with("GH/styles.json", "{\"schema\": 1}");
+        let r = refresh(&broken, "GH", &dir, &sample_styles(4));
+        assert!(matches!(r.outcome, Outcome::Failed(ref e) if e.contains("version")));
+        assert!(!dir.join(STYLES_FILE).exists());
+    }
+
+    #[test]
+    fn load_falls_back_to_the_starter() {
+        let dir = temp_dir("styles-load");
+        let starter = sample_styles(3);
+        assert_eq!(load(&dir, &starter), starter); // no cache
+        std::fs::write(dir.join(STYLES_FILE), "not json").unwrap();
+        assert_eq!(load(&dir, &starter), starter); // corrupt cache
+        std::fs::write(dir.join(STYLES_FILE), sample_styles(3).to_json()).unwrap();
+        assert_eq!(load(&dir, &starter), starter); // same version: the built-in copy wins
+        std::fs::write(dir.join(ICONS_FILE), b"junk").unwrap();
+        assert_eq!(load_icons(&dir, &sample_icons(3)), sample_icons(3));
+    }
+}

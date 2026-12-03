@@ -21,6 +21,11 @@ impl FakeFetch {
         self
     }
 
+    pub fn with_bytes(mut self, url: &str, body: Vec<u8>) -> FakeFetch {
+        self.bodies.insert(url.to_string(), body);
+        self
+    }
+
     pub fn was_asked(&self, url: &str) -> bool {
         self.asked.borrow().iter().any(|u| u == url)
     }
