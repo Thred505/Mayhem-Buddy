@@ -31,6 +31,8 @@ name = "augur-core"
 version = "0.1.0"
 dependencies = [
  "image",
+ "ring",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",

@@ -1,0 +1,559 @@
+//! HTTPS to Riot's two local APIs on 127.0.0.1: the League Client API (Basic auth with the
+//! lockfile's password) and the game's Live Client Data API (port 2999, no auth).
+//!
+//! Both serve certificates made by Riot's own root, `certs/riotgames.pem` (published at
+//! developer.riotgames.com/docs/lol). That root is a v1 certificate signed with SHA-1, which webpki
+//! refuses, and the server certificates don't name 127.0.0.1. So Augur checks what matters on
+//! this machine: the server's certificate is signed by Riot's root key, and the handshake is signed
+//! by that certificate's key. Checking is never turned off.
+
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{DigitallySignedStruct, SignatureScheme};
+use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::sync::Arc;
+use std::time::Duration;
+
+pub const LIVE_PORT: u16 = 2999;
+const RIOT_ROOT: &[u8] = include_bytes!("../certs/riotgames.pem");
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(1000);
+const IO_TIMEOUT: Duration = Duration::from_millis(2000);
+/// Bodies above this are refused. A late-game `allgamedata` is a few hundred KB.
+const MAX_BODY: usize = 16 * 1024 * 1024;
+const MAX_HEAD: usize = 64 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Response {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+impl Response {
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+}
+
+pub struct LocalApi {
+    config: Arc<rustls::ClientConfig>,
+}
+
+impl LocalApi {
+    /// Checks servers against Riot's root.
+    pub fn new() -> LocalApi {
+        LocalApi::with_root(RIOT_ROOT).expect("Riot's root certificate is built in and valid")
+    }
+
+    /// Checks servers against the RSA root in `pem`. `None` when it isn't one.
+    pub fn with_root(pem: &[u8]) -> Option<LocalApi> {
+        let verifier = Arc::new(RootKeyVerifier::from_pem(pem)?);
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .ok()?
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_no_client_auth();
+        Some(LocalApi { config: Arc::new(config) })
+    }
+
+    /// GET `path` on 127.0.0.1:`port`. With `password`, sends Basic auth as user `riot`. Errors
+    /// name the port and path, never the password.
+    pub fn get(&self, port: u16, path: &str, password: Option<&str>) -> Result<Response, String> {
+        let at = format!("127.0.0.1:{port}{path}");
+        let fail = |e: String| format!("{at}: {e}");
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let tcp = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(|e| fail(e.to_string()))?;
+        tcp.set_read_timeout(Some(IO_TIMEOUT)).map_err(|e| fail(e.to_string()))?;
+        tcp.set_write_timeout(Some(IO_TIMEOUT)).map_err(|e| fail(e.to_string()))?;
+        let name = ServerName::IpAddress(Ipv4Addr::LOCALHOST.into());
+        let conn =
+            rustls::ClientConnection::new(self.config.clone(), name).map_err(|e| fail(e.to_string()))?;
+        let mut tls = rustls::StreamOwned::new(conn, tcp);
+        let auth = password
+            .map(|p| format!("Authorization: Basic {}\r\n", base64(format!("riot:{p}").as_bytes())))
+            .unwrap_or_default();
+        let request = format!(
+            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\n{auth}Connection: close\r\n\r\n"
+        );
+        tls.write_all(request.as_bytes()).map_err(|e| fail(e.to_string()))?;
+        read_response(&mut tls).map_err(fail)
+    }
+}
+
+impl Default for LocalApi {
+    fn default() -> Self {
+        LocalApi::new()
+    }
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            out.push(if i <= c.len() { ABC[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+/// Some bytes, or 0 at the end. A TLS close without close_notify counts as the end.
+fn read_some(r: &mut impl Read, buf: &mut [u8]) -> Result<usize, String> {
+    match r.read(buf) {
+        Ok(n) => Ok(n),
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(0),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// One HTTP/1.1 response: the status and the body, by Content-Length, chunks, or to the end.
+fn read_response(r: &mut impl Read) -> Result<Response, String> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 16 * 1024];
+    let head_end = loop {
+        if let Some(i) = find(&buf, b"\r\n\r\n") {
+            break i + 4;
+        }
+        if buf.len() > MAX_HEAD {
+            return Err("response head too long".into());
+        }
+        let n = read_some(r, &mut chunk)?;
+        if n == 0 {
+            return Err("connection closed before a response".into());
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    };
+    let head = std::str::from_utf8(&buf[..head_end]).map_err(|_| "response head isn't text")?;
+    let mut lines = head.split("\r\n");
+    let status = lines
+        .next()
+        .and_then(|l| l.split(' ').nth(1))
+        .and_then(|s| s.parse().ok())
+        .ok_or("no status line")?;
+    let (mut length, mut chunked) = (None, false);
+    for (key, value) in lines.filter_map(|l| l.split_once(':')) {
+        let (key, value) = (key.trim(), value.trim());
+        if key.eq_ignore_ascii_case("content-length") {
+            length = value.parse::<usize>().ok();
+        } else if key.eq_ignore_ascii_case("transfer-encoding") {
+            chunked = value.to_ascii_lowercase().contains("chunked");
+        }
+    }
+    let mut body = buf.split_off(head_end);
+    loop {
+        let complete =
+            if chunked { dechunk(&body)?.is_some() } else { length.is_some_and(|n| body.len() >= n) };
+        if complete {
+            break;
+        }
+        if body.len() > MAX_BODY {
+            return Err("response too large".into());
+        }
+        let n = read_some(r, &mut chunk)?;
+        if n == 0 {
+            if chunked || length.is_some() {
+                return Err("connection closed in the middle of a response".into());
+            }
+            break;
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+    if chunked {
+        body = dechunk(&body)?.unwrap_or_default();
+    } else if let Some(n) = length {
+        body.truncate(n);
+    }
+    Ok(Response { status, body })
+}
+
+/// The body of a whole chunked message, or `None` while more is needed.
+fn dechunk(mut data: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    let mut out = Vec::new();
+    loop {
+        let Some(i) = find(data, b"\r\n") else { return Ok(None) };
+        let size = std::str::from_utf8(&data[..i])
+            .ok()
+            .and_then(|s| usize::from_str_radix(s.split(';').next().unwrap_or("").trim(), 16).ok())
+            .ok_or("bad chunk size")?;
+        data = &data[i + 2..];
+        if size == 0 {
+            return Ok(Some(out));
+        }
+        if data.len() < size + 2 {
+            return Ok(None);
+        }
+        out.extend_from_slice(&data[..size]);
+        data = &data[size + 2..];
+    }
+}
+
+// --- The certificate check --------------------------------------------------------------------
+
+/// One DER element: its tag, its contents, the whole element, and what follows it.
+type Element<'a> = (u8, &'a [u8], &'a [u8], &'a [u8]);
+
+fn tlv(input: &[u8]) -> Option<Element<'_>> {
+    let (&tag, rest) = input.split_first()?;
+    let (&first, rest) = rest.split_first()?;
+    let (len, rest) = if first < 0x80 {
+        (first as usize, rest)
+    } else {
+        let n = (first & 0x7f) as usize;
+        if n == 0 || n > 4 || rest.len() < n {
+            return None;
+        }
+        (rest[..n].iter().fold(0usize, |a, &b| a << 8 | b as usize), &rest[n..])
+    };
+    if rest.len() < len {
+        return None;
+    }
+    let header = input.len() - rest.len();
+    Some((tag, &rest[..len], &input[..header + len], &rest[len..]))
+}
+
+const SEQUENCE: u8 = 0x30;
+const BIT_STRING: u8 = 0x03;
+const OID: u8 = 0x06;
+const VERSION: u8 = 0xa0;
+
+/// The parts of an X.509 certificate the check needs. A v1 certificate has no version field.
+struct Cert<'a> {
+    /// The signed part, whole.
+    tbs: &'a [u8],
+    sig_oid: &'a [u8],
+    signature: &'a [u8],
+    issuer: &'a [u8],
+    subject: &'a [u8],
+    key_oid: &'a [u8],
+    key: &'a [u8],
+}
+
+fn bits(content: &[u8]) -> Option<&[u8]> {
+    match content.split_first() {
+        Some((0, b)) => Some(b),
+        _ => None,
+    }
+}
+
+fn oid_in(algorithm: &[u8]) -> Option<&[u8]> {
+    let (tag, oid, _, _) = tlv(algorithm)?;
+    (tag == OID).then_some(oid)
+}
+
+fn parse_cert(der: &[u8]) -> Option<Cert<'_>> {
+    let (SEQUENCE, cert, _, _) = tlv(der)? else { return None };
+    let (SEQUENCE, fields, tbs, rest) = tlv(cert)? else { return None };
+    let (SEQUENCE, sig_alg, _, rest) = tlv(rest)? else { return None };
+    let (BIT_STRING, sig, _, _) = tlv(rest)? else { return None };
+    let mut r = fields;
+    let (tag, _, _, after_version) = tlv(r)?;
+    if tag == VERSION {
+        r = after_version;
+    }
+    let (_, _, _, r) = tlv(r)?; // serial number
+    let (_, _, _, r) = tlv(r)?; // signature algorithm, again
+    let (SEQUENCE, _, issuer, r) = tlv(r)? else { return None };
+    let (_, _, _, r) = tlv(r)?; // validity
+    let (SEQUENCE, _, subject, r) = tlv(r)? else { return None };
+    let (SEQUENCE, spki, _, _) = tlv(r)? else { return None };
+    let (SEQUENCE, key_alg, _, rest) = tlv(spki)? else { return None };
+    let (BIT_STRING, key, _, _) = tlv(rest)? else { return None };
+    Some(Cert {
+        tbs,
+        sig_oid: oid_in(sig_alg)?,
+        signature: bits(sig)?,
+        issuer,
+        subject,
+        key_oid: oid_in(key_alg)?,
+        key: bits(key)?,
+    })
+}
+
+// Object identifiers (their DER contents).
+const SHA1_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x05];
+const SHA256_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+const SHA384_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0c];
+const SHA512_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0d];
+const RSA_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
+const EC_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+
+/// The certificate's signature algorithm. SHA-1 is in the list because Riot's certificates use it.
+fn cert_signature(oid: &[u8]) -> Option<&'static dyn ring::signature::VerificationAlgorithm> {
+    use ring::signature::*;
+    Some(match oid {
+        SHA1_RSA => &RSA_PKCS1_2048_8192_SHA1_FOR_LEGACY_USE_ONLY,
+        SHA256_RSA => &RSA_PKCS1_2048_8192_SHA256,
+        SHA384_RSA => &RSA_PKCS1_2048_8192_SHA384,
+        SHA512_RSA => &RSA_PKCS1_2048_8192_SHA512,
+        _ => return None,
+    })
+}
+
+/// Takes a server certificate when the root's key signed it. Names and dates aren't checked: the
+/// servers are on 127.0.0.1 and their certificates don't name it.
+#[derive(Debug)]
+struct RootKeyVerifier {
+    root_subject: Vec<u8>,
+    root_key: Vec<u8>,
+}
+
+impl RootKeyVerifier {
+    fn from_pem(pem: &[u8]) -> Option<RootKeyVerifier> {
+        let der = CertificateDer::from_pem_slice(pem).ok()?;
+        let root = parse_cert(&der)?;
+        (root.key_oid == RSA_KEY)
+            .then(|| RootKeyVerifier { root_subject: root.subject.to_vec(), root_key: root.key.to_vec() })
+    }
+
+    fn check(&self, der: &[u8]) -> Result<(), String> {
+        let cert = parse_cert(der).ok_or("the server's certificate doesn't parse")?;
+        if cert.issuer != self.root_subject.as_slice() {
+            return Err("the server's certificate isn't from Riot's root".into());
+        }
+        let algorithm =
+            cert_signature(cert.sig_oid).ok_or("the server's certificate uses an unknown signature")?;
+        ring::signature::UnparsedPublicKey::new(algorithm, &self.root_key)
+            .verify(cert.tbs, cert.signature)
+            .map_err(|_| "the server's certificate isn't signed by Riot's root".to_string())
+    }
+
+    fn check_signed(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        use ring::signature::*;
+        let bad = || rustls::Error::General("the server's handshake signature is wrong".into());
+        let c = parse_cert(cert).ok_or_else(bad)?;
+        let algorithm: &'static dyn VerificationAlgorithm = match (dss.scheme, c.key_oid) {
+            (SignatureScheme::RSA_PKCS1_SHA256, RSA_KEY) => &RSA_PKCS1_2048_8192_SHA256,
+            (SignatureScheme::RSA_PKCS1_SHA384, RSA_KEY) => &RSA_PKCS1_2048_8192_SHA384,
+            (SignatureScheme::RSA_PKCS1_SHA512, RSA_KEY) => &RSA_PKCS1_2048_8192_SHA512,
+            (SignatureScheme::RSA_PSS_SHA256, RSA_KEY) => &RSA_PSS_2048_8192_SHA256,
+            (SignatureScheme::RSA_PSS_SHA384, RSA_KEY) => &RSA_PSS_2048_8192_SHA384,
+            (SignatureScheme::RSA_PSS_SHA512, RSA_KEY) => &RSA_PSS_2048_8192_SHA512,
+            (SignatureScheme::ECDSA_NISTP256_SHA256, EC_KEY) => &ECDSA_P256_SHA256_ASN1,
+            (SignatureScheme::ECDSA_NISTP384_SHA384, EC_KEY) => &ECDSA_P384_SHA384_ASN1,
+            _ => return Err(bad()),
+        };
+        UnparsedPublicKey::new(algorithm, c.key).verify(message, dss.signature()).map_err(|_| bad())?;
+        Ok(HandshakeSignatureValid::assertion())
+    }
+}
+
+impl ServerCertVerifier for RootKeyVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        self.check(end_entity).map_err(rustls::Error::General)?;
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.check_signed(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.check_signed(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        use SignatureScheme::*;
+        vec![
+            RSA_PSS_SHA256,
+            RSA_PSS_SHA384,
+            RSA_PSS_SHA512,
+            RSA_PKCS1_SHA256,
+            RSA_PKCS1_SHA384,
+            RSA_PKCS1_SHA512,
+            ECDSA_NISTP256_SHA256,
+            ECDSA_NISTP384_SHA384,
+        ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustls::pki_types::PrivateKeyDer;
+    use std::sync::mpsc;
+
+    const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/tls");
+
+    fn fixture(name: &str) -> Vec<u8> {
+        std::fs::read(format!("{FIXTURES}/{name}")).unwrap()
+    }
+
+    fn der(name: &str) -> CertificateDer<'static> {
+        CertificateDer::from_pem_slice(&fixture(name)).unwrap()
+    }
+
+    #[test]
+    fn base64_pads_like_the_standard() {
+        assert_eq!(base64(b"riot:pw"), "cmlvdDpwdw==");
+        assert_eq!(base64(b"a"), "YQ==");
+        assert_eq!(base64(b"ab"), "YWI=");
+        assert_eq!(base64(b"abc"), "YWJj");
+        assert_eq!(base64(b""), "");
+    }
+
+    /// Hands out its bytes a few at a time, as a socket can.
+    struct Trickle(Vec<u8>, usize);
+
+    impl Read for Trickle {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = 3.min(buf.len()).min(self.0.len() - self.1);
+            buf[..n].copy_from_slice(&self.0[self.1..self.1 + n]);
+            self.1 += n;
+            Ok(n)
+        }
+    }
+
+    fn response(raw: &str) -> Result<Response, String> {
+        read_response(&mut Trickle(raw.as_bytes().to_vec(), 0))
+    }
+
+    #[test]
+    fn reads_responses_by_length_by_chunks_and_to_the_end() {
+        let r = response("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhelloEXTRA").unwrap();
+        assert_eq!((r.status, r.text().as_str()), (200, "hello"));
+        let r = response(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n6;x=y\r\npedia!\r\n0\r\n\r\n",
+        )
+        .unwrap();
+        assert_eq!(r.text(), "Wikipedia!");
+        let r =
+            response("HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\n\r\n{\"x\":1}").unwrap();
+        assert_eq!((r.status, r.text().as_str()), (404, "{\"x\":1}"));
+        assert!(response("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nshort").is_err());
+        assert!(response("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWi").is_err());
+        assert!(response("").is_err());
+    }
+
+    #[test]
+    fn takes_certificates_signed_by_the_root_key_only() {
+        let v = RootKeyVerifier::from_pem(&fixture("root.pem")).unwrap();
+        assert_eq!(v.check(&der("leaf-v1-sha1.pem")), Ok(()), "v1 and SHA-1, like Riot's");
+        assert_eq!(v.check(&der("leaf-v3-sha256.pem")), Ok(()));
+        // Same issuer name as the root, different key.
+        let err = v.check(&der("leaf-impostor.pem")).unwrap_err();
+        assert!(err.contains("isn't signed by Riot's root"), "{err}");
+        assert!(v.check(b"not a certificate").is_err());
+    }
+
+    #[test]
+    fn riots_root_is_built_in() {
+        let riot = RootKeyVerifier::from_pem(RIOT_ROOT).unwrap();
+        let err = riot.check(&der("leaf-v3-sha256.pem")).unwrap_err();
+        assert!(err.contains("isn't from Riot's root"), "{err}");
+        let _ = LocalApi::new();
+    }
+
+    /// Always serves the one certificate. rustls's `with_single_cert` refuses a v1 certificate.
+    #[derive(Debug)]
+    struct One(Arc<rustls::sign::CertifiedKey>);
+
+    impl rustls::server::ResolvesServerCert for One {
+        fn resolve(&self, _: rustls::server::ClientHello<'_>) -> Option<Arc<rustls::sign::CertifiedKey>> {
+            Some(self.0.clone())
+        }
+    }
+
+    /// A one-request HTTPS server on 127.0.0.1 with the leaf certificate `cert`. It answers `reply`
+    /// and sends the request it got back on the channel.
+    fn serve(cert: &str, tls13: bool, reply: &'static str) -> (u16, mpsc::Receiver<String>) {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let key = provider
+            .key_provider
+            .load_private_key(PrivateKeyDer::from_pem_slice(&fixture("leaf.key")).unwrap());
+        let certified = rustls::sign::CertifiedKey::new(vec![der(cert)], key.unwrap());
+        let versions: &[&rustls::SupportedProtocolVersion] =
+            if tls13 { &[&rustls::version::TLS13] } else { &[&rustls::version::TLS12] };
+        let config = Arc::new(
+            rustls::ServerConfig::builder_with_provider(provider)
+                .with_protocol_versions(versions)
+                .unwrap()
+                .with_no_client_auth()
+                .with_cert_resolver(Arc::new(One(Arc::new(certified)))),
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            let mut tls = rustls::StreamOwned::new(rustls::ServerConnection::new(config).unwrap(), socket);
+            let mut request = Vec::new();
+            let mut buf = [0u8; 1024];
+            while find(&request, b"\r\n\r\n").is_none() {
+                match tls.read(&mut buf) {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => request.extend_from_slice(&buf[..n]),
+                }
+            }
+            let _ = tx.send(String::from_utf8_lossy(&request).into_owned());
+            let _ = tls.write_all(reply.as_bytes());
+            tls.conn.send_close_notify();
+            let _ = tls.flush();
+        });
+        (port, rx)
+    }
+
+    #[test]
+    fn gets_over_tls_with_basic_auth() {
+        let api = LocalApi::with_root(&fixture("root.pem")).unwrap();
+        for (cert, tls13) in
+            [("leaf-v1-sha1.pem", true), ("leaf-v1-sha1.pem", false), ("leaf-v3-sha256.pem", true)]
+        {
+            let (port, request) = serve(cert, tls13, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+            let r = api.get(port, "/lol-gameflow/v1/session", Some("pw")).unwrap();
+            assert_eq!((r.status, r.text().as_str()), (200, "ok"), "{cert} tls13={tls13}");
+            let request = request.recv().unwrap();
+            assert!(request.starts_with("GET /lol-gameflow/v1/session HTTP/1.1\r\n"), "{request}");
+            assert!(request.contains("Authorization: Basic cmlvdDpwdw==\r\n"), "{request}");
+        }
+        let (port, request) =
+            serve("leaf-v3-sha256.pem", true, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        api.get(port, "/liveclientdata/allgamedata", None).unwrap();
+        assert!(!request.recv().unwrap().contains("Authorization"));
+    }
+
+    #[test]
+    fn refuses_a_server_whose_certificate_the_root_didnt_sign() {
+        let api = LocalApi::with_root(&fixture("root.pem")).unwrap();
+        let (port, _) = serve("leaf-impostor.pem", true, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        let err = api.get(port, "/x", Some("secret-pw")).unwrap_err();
+        assert!(err.starts_with(&format!("127.0.0.1:{port}/x: ")), "{err}");
+        assert!(!err.contains("secret-pw"), "{err}");
+    }
+
+    #[test]
+    fn a_closed_port_is_an_error_naming_it() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let err = LocalApi::new().get(port, "/x", None).unwrap_err();
+        assert!(err.starts_with(&format!("127.0.0.1:{port}/x: ")), "{err}");
+    }
+}

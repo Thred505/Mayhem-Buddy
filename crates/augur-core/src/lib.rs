@@ -6,6 +6,7 @@ pub mod band;
 pub mod cdragon;
 pub mod fetch;
 pub mod geometry;
+pub mod localapi;
 pub mod matcher;
 pub mod pack;
 pub mod presence;
