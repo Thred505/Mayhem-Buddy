@@ -10,6 +10,7 @@ pub mod geometry;
 pub mod localapi;
 pub mod matcher;
 pub mod pack;
+pub mod picks;
 pub mod presence;
 pub mod reader;
 pub mod refresh;
