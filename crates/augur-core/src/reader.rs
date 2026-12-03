@@ -3,7 +3,7 @@
 //! Hexsight (github.com/bard58/hexsight, MIT; see THIRD-PARTY-NOTICES.md).
 
 use crate::band::{band_to_capture, title_band};
-use crate::geometry::{slot_center, slot_of};
+use crate::geometry::{Layout, layout_of, slot_center, slot_of};
 use crate::matcher::{Card, Line, Matcher};
 
 pub trait Ocr {
@@ -20,9 +20,11 @@ pub struct Reading {
     pub lines: Vec<Line>,
     /// The offered augments found, left to right (2 or 3 means the cards are up).
     pub cards: Vec<Card>,
-    /// The augment in each of the three card slots, left to right. Two names in one slot fill it
-    /// once.
-    pub slots: [Option<i64>; 3],
+    /// Three cards, or four with the Maestro Headliner (from where the names sit).
+    pub layout: Layout,
+    /// The augment in each card slot, left to right (`layout.cards()` of them). Two names in one
+    /// slot fill it once.
+    pub slots: Vec<Option<i64>>,
     /// The engine failed on every image it was given.
     pub engine_failed: bool,
     /// The cards came from the title band alone.
@@ -30,23 +32,26 @@ pub struct Reading {
 }
 
 impl Reading {
-    /// At least 2 of the 3 slots matched an augment name, each in its own slot: the cards are up.
+    /// At least two slots matched an augment name, each in its own slot: the cards are up.
     pub fn cards_up(&self) -> bool {
         self.slots.iter().flatten().count() >= 2
     }
 }
 
-/// Give each card to the slot whose center is nearest; of two cards in one slot, the nearer one wins.
-fn fill_slots(cards: &[Card], w: u32, h: u32) -> [Option<i64>; 3] {
-    let mut best: [Option<(f32, i64)>; 3] = [None; 3];
+/// The layout the names fit, and each card in the slot whose center is nearest; of two cards in
+/// one slot, the nearer one wins.
+fn fill_slots(cards: &[Card], w: u32, h: u32) -> (Layout, Vec<Option<i64>>) {
+    let xs: Vec<f32> = cards.iter().map(|c| c.x).collect();
+    let layout = layout_of(&xs, w, h);
+    let mut best: Vec<Option<(f32, i64)>> = vec![None; layout.cards()];
     for c in cards {
-        let slot = slot_of(c.x, w, h);
-        let off = (c.x - slot_center(slot, w, h)).abs();
+        let slot = slot_of(layout, c.x, w, h);
+        let off = (c.x - slot_center(layout, slot, w, h)).abs();
         if best[slot].is_none_or(|(o, _)| off < o) {
             best[slot] = Some((off, c.id));
         }
     }
-    best.map(|b| b.map(|(_, id)| id))
+    (layout, best.into_iter().map(|b| b.map(|(_, id)| id)).collect())
 }
 
 /// Read the offered augments in a capture (BGRA, made by `geometry::capture_rect`). Windows OCR
@@ -61,21 +66,29 @@ pub fn read_cards(ocr: &dyn Ocr, matcher: &Matcher, bgra: &[u8], w: u32, h: u32)
     let band_lines = band_lines.unwrap_or_default();
     let band = matcher.find(&band_lines);
     if band.len() >= 2 {
-        let slots = fill_slots(&band, w, h);
-        return Reading { lines: band_lines, cards: band, slots, engine_failed: false, from_band: true };
+        let (layout, slots) = fill_slots(&band, w, h);
+        return Reading {
+            lines: band_lines,
+            cards: band,
+            layout,
+            slots,
+            engine_failed: false,
+            from_band: true,
+        };
     }
     let whole_lines = ocr.recognize(bgra, w, h);
     let whole_failed = whole_lines.is_none();
     let whole_lines = whole_lines.unwrap_or_default();
     let whole = matcher.find(&whole_lines);
     if whole.len() >= band.len() && !whole_failed {
-        let slots = fill_slots(&whole, w, h);
-        Reading { lines: whole_lines, cards: whole, slots, engine_failed: false, from_band: false }
+        let (layout, slots) = fill_slots(&whole, w, h);
+        Reading { lines: whole_lines, cards: whole, layout, slots, engine_failed: false, from_band: false }
     } else {
-        let slots = fill_slots(&band, w, h);
+        let (layout, slots) = fill_slots(&band, w, h);
         Reading {
             lines: band_lines,
             cards: band,
+            layout,
             slots,
             engine_failed: band_failed && whole_failed,
             from_band: true,
@@ -110,7 +123,10 @@ mod tests {
     }
 
     fn matcher() -> Matcher {
-        Matcher::new([(1, "Mystic Punch"), (2, "Sneakerhead"), (3, "Symphony of War")].into_iter())
+        Matcher::new(
+            [(1, "Mystic Punch"), (2, "Sneakerhead"), (3, "Symphony of War"), (4, "Titan's Resolve")]
+                .into_iter(),
+        )
     }
 
     fn capture() -> Vec<u8> {
@@ -168,14 +184,31 @@ mod tests {
     #[test]
     fn left_and_right_cards_are_up_and_three_fill_all_slots() {
         let r = band_reading(vec![line("Mystic Punch", 0.26, 0.5), line("Symphony of War", 0.74, 0.5)]);
-        assert_eq!(r.slots, [Some(1), None, Some(3)]);
+        assert_eq!(r.slots, vec![Some(1), None, Some(3)]);
         assert!(r.cards_up());
         let r = band_reading(vec![
             line("Mystic Punch", 0.26, 0.5),
             line("Sneakerhead", 0.5, 0.5),
             line("Symphony of War", 0.74, 0.5),
         ]);
-        assert_eq!(r.slots, [Some(1), Some(2), Some(3)]);
+        assert_eq!(r.slots, vec![Some(1), Some(2), Some(3)]);
+        assert_eq!(r.layout, Layout::Three);
+    }
+
+    #[test]
+    fn four_cards_fill_four_slots() {
+        let r = band_reading(vec![
+            line("Mystic Punch", 0.14, 0.5),
+            line("Sneakerhead", 0.38, 0.5),
+            line("Symphony of War", 0.62, 0.5),
+            line("Titan's Resolve", 0.86, 0.5),
+        ]);
+        assert_eq!(r.layout, Layout::Four);
+        assert_eq!(r.slots, vec![Some(1), Some(2), Some(3), Some(4)]);
+        // Two of four read still sit in their own slots.
+        let r = band_reading(vec![line("Sneakerhead", 0.38, 0.5), line("Titan's Resolve", 0.86, 0.5)]);
+        assert_eq!(r.slots, vec![None, Some(2), None, Some(4)]);
+        assert!(r.cards_up());
     }
 
     #[test]

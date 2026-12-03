@@ -2,6 +2,11 @@
 //! scale with the game height. The measurements are Hexsight's, taken from real games.
 //! `capture_rect` and `band_rows` are Hexsight's `crop_of` and `band_rows`. Adapted from Hexsight
 //! (github.com/bard58/hexsight, MIT; see THIRD-PARTY-NOTICES.md).
+//!
+//! A pick screen shows three cards, or four with the Maestro Headliner. Four cards keep the
+//! three-card size and spacing, centered: the slots sit at -1, 0, 1 or -1.5, -0.5, 0.5, 1.5 card
+//! pitches from the middle. That is the community's measurement; Augur hasn't seen a four-card
+//! screen in a real game yet.
 
 /// A rectangle in screen pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,6 +32,59 @@ pub const CAPTURE_HEIGHT: f32 = 0.66;
 /// reads the game's title font far better a little larger.
 pub const BAND_HEIGHT: f32 = 308.0;
 
+/// The top and bottom of a card's frame, as fractions of the game height. Not measured, so the
+/// click area is kept inside the frame: the pixel check's rim rows (0.30 to 0.60) cross it, its top
+/// sits about 0.30 of the capture height above the titles (Hexsight's estimate), and the reroll
+/// button below the card stays outside.
+pub const CARD_TOP: f32 = 0.21;
+pub const CARD_BOTTOM: f32 = 0.64;
+
+/// How many cards the pick screen shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layout {
+    #[default]
+    Three,
+    /// The Maestro Headliner.
+    Four,
+}
+
+impl Layout {
+    pub fn cards(self) -> usize {
+        match self {
+            Layout::Three => 3,
+            Layout::Four => 4,
+        }
+    }
+
+    /// The center of slot `slot` (0 is the left card), in card pitches from the middle.
+    pub fn offset(self, slot: usize) -> f32 {
+        slot as f32 - (self.cards() as f32 - 1.0) / 2.0
+    }
+
+    /// The slots' centers, left to right, in card pitches from the middle.
+    pub fn offsets(self) -> Vec<f32> {
+        (0..self.cards()).map(|k| self.offset(k)).collect()
+    }
+}
+
+/// Where the cards' frames sit on screen, left to right, in a game window at `game`. A click
+/// inside one chooses that card.
+pub fn card_frames(game: Rect, layout: Layout) -> Vec<Rect> {
+    let unit = game.h as f32 / 1080.0;
+    let top = game.y + (CARD_TOP * game.h as f32).round() as i32;
+    let bottom = game.y + (CARD_BOTTOM * game.h as f32).round() as i32;
+    let half = (CARD_RIM * unit).round() as i32;
+    let middle = game.x as f32 + game.w as f32 / 2.0;
+    layout
+        .offsets()
+        .into_iter()
+        .map(|k| {
+            let center = (middle + k * CARD_PITCH * unit).round() as i32;
+            Rect { x: center - half, y: top, w: 2 * half, h: bottom - top }
+        })
+        .collect()
+}
+
 /// The part of the game area Augur captures: x 10–90 %, y 12–78 %. The cards sit inside it.
 pub fn capture_rect(game: Rect) -> Rect {
     Rect { x: game.x + game.w / 10, y: game.y + game.h * 12 / 100, w: game.w * 8 / 10, h: game.h * 66 / 100 }
@@ -42,19 +100,42 @@ pub fn band_rows(crop_h: u32) -> (u32, u32) {
     (top, bottom.saturating_sub(top))
 }
 
-/// Which of the three card slots (0 left, 1 middle, 2 right) has its center nearest `x`, a place
-/// as a fraction of a capture `w` by `h` pixels.
-pub fn slot_of(x: f32, w: u32, h: u32) -> usize {
+/// One card pitch as a fraction of a capture `w` by `h` pixels.
+fn pitch(w: u32, h: u32) -> f32 {
     let unit = (h as f32 / CAPTURE_HEIGHT) / 1080.0;
-    let step = CARD_PITCH * unit / w.max(1) as f32;
-    let nearest = ((x - 0.5) / step).round().clamp(-1.0, 1.0);
-    (nearest + 1.0) as usize
+    CARD_PITCH * unit / w.max(1) as f32
+}
+
+/// Which card slot (0 is the left card) has its center nearest `x`, a place as a fraction of a
+/// capture `w` by `h` pixels.
+pub fn slot_of(layout: Layout, x: f32, w: u32, h: u32) -> usize {
+    let last = layout.cards() as f32 - 1.0;
+    ((x - 0.5) / pitch(w, h) + last / 2.0).round().clamp(0.0, last) as usize
 }
 
 /// The center of slot `slot` as a fraction of the capture width (see `slot_of`).
-pub fn slot_center(slot: usize, w: u32, h: u32) -> f32 {
-    let unit = (h as f32 / CAPTURE_HEIGHT) / 1080.0;
-    0.5 + (slot as f32 - 1.0) * CARD_PITCH * unit / w.max(1) as f32
+pub fn slot_center(layout: Layout, slot: usize, w: u32, h: u32) -> f32 {
+    0.5 + layout.offset(slot) * pitch(w, h)
+}
+
+/// Which layout titles at `xs` (fractions of a capture `w` by `h`) fit. In half pitches from the
+/// middle, three cards sit at even places (-2, 0, 2) and four at odd ones (-3, -1, 1, 3). A title
+/// within 0.3 of a place votes for its layout; one halfway between votes for neither. More votes
+/// for four than for three make it four.
+pub fn layout_of(xs: &[f32], w: u32, h: u32) -> Layout {
+    let half = pitch(w, h) / 2.0;
+    let (mut even, mut odd) = (0, 0);
+    for &x in xs {
+        let place = (x - 0.5) / half;
+        if (place - place.round()).abs() < 0.3 {
+            if (place.round() as i64).rem_euclid(2) == 1 {
+                odd += 1;
+            } else {
+                even += 1;
+            }
+        }
+    }
+    if odd > even { Layout::Four } else { Layout::Three }
 }
 
 #[cfg(test)]
@@ -64,9 +145,42 @@ mod tests {
     #[test]
     fn a_place_belongs_to_the_nearest_card_slot() {
         for (x, slot) in [(0.26, 0), (0.50, 1), (0.74, 2), (0.05, 0), (0.95, 2), (0.38, 0), (0.39, 1)] {
-            assert_eq!(slot_of(x, 1536, 712), slot, "{x}");
+            assert_eq!(slot_of(Layout::Three, x, 1536, 712), slot, "{x}");
         }
-        assert!((slot_center(0, 1536, 712) - 0.2607).abs() < 0.001);
+        assert!((slot_center(Layout::Three, 0, 1536, 712) - 0.2607).abs() < 0.001);
+        // Four cards: slots at 0.141, 0.380, 0.620 and 0.859 of a 1080p capture.
+        for (x, slot) in
+            [(0.14, 0), (0.38, 1), (0.62, 2), (0.86, 3), (0.01, 0), (0.99, 3), (0.49, 1), (0.51, 2)]
+        {
+            assert_eq!(slot_of(Layout::Four, x, 1536, 712), slot, "{x}");
+        }
+        assert!((slot_center(Layout::Four, 3, 1536, 712) - 0.859).abs() < 0.001);
+    }
+
+    #[test]
+    fn the_title_places_tell_three_cards_from_four() {
+        let (w, h) = (1536, 712);
+        assert_eq!(layout_of(&[0.26, 0.5, 0.74], w, h), Layout::Three);
+        assert_eq!(layout_of(&[0.14, 0.38, 0.62, 0.86], w, h), Layout::Four);
+        assert_eq!(layout_of(&[0.38, 0.86], w, h), Layout::Four, "two of four read");
+        assert_eq!(layout_of(&[0.26, 0.74], w, h), Layout::Three, "two of three read");
+        assert_eq!(layout_of(&[0.26, 0.5, 0.74, 0.62], w, h), Layout::Three, "a stray fourth name");
+        assert_eq!(layout_of(&[0.44, 0.56], w, h), Layout::Three, "halfway: no votes");
+        assert_eq!(layout_of(&[], w, h), Layout::Three);
+    }
+
+    #[test]
+    fn card_frames_sit_around_the_card_centers() {
+        let game = Rect { x: 0, y: 0, w: 1920, h: 1080 };
+        let f = card_frames(game, Layout::Three);
+        assert_eq!(f.len(), 3);
+        assert_eq!(f[1], Rect { x: 811, y: 227, w: 298, h: 464 });
+        assert_eq!((f[0].x + f[0].w / 2, f[2].x + f[2].w / 2), (592, 1328));
+        let centers: Vec<i32> = card_frames(game, Layout::Four).iter().map(|f| f.x + f.w / 2).collect();
+        assert_eq!(centers, vec![408, 776, 1144, 1512]);
+        // A 1280x720 window at 100,50 scales and keeps its origin.
+        let f = card_frames(Rect { x: 100, y: 50, w: 1280, h: 720 }, Layout::Three);
+        assert_eq!(f[1], Rect { x: 641, y: 201, w: 198, h: 310 });
     }
 
     #[test]

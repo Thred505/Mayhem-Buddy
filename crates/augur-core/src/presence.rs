@@ -2,7 +2,7 @@
 //! capture and takes microseconds. Adapted from Hexsight's `cards_visible`
 //! (github.com/bard58/hexsight, MIT; see THIRD-PARTY-NOTICES.md).
 
-use crate::geometry::{CAPTURE_HEIGHT, CAPTURE_TOP, CARD_INNER, CARD_PITCH, CARD_RIM};
+use crate::geometry::{CAPTURE_HEIGHT, CAPTURE_TOP, CARD_INNER, CARD_PITCH, CARD_RIM, Layout};
 
 /// Rows that cross the frame of a card between its corner decorations, and the two empty rows of
 /// the body under the description text (fractions of the game height).
@@ -13,8 +13,10 @@ const BODY_DX: [f32; 7] = [-90.0, -60.0, -30.0, 0.0, 30.0, 60.0, 90.0];
 /// frame points are lighter than the body next to them.
 const BODY_HITS: usize = 8;
 const RIM_HITS: usize = 7;
-/// Two cards are enough: a tooltip or a flip can hide the third.
-const CARDS_NEEDED: usize = 2;
+/// Cards that must show: two of three, as a tooltip or a flip can hide one; three of four, so that
+/// the four-card places on a three-card screen (they overlap two of its cards) don't count.
+const THREE_NEEDED: usize = 2;
+const FOUR_NEEDED: usize = 3;
 
 /// The body of a card is a flat dark teal (about r 1, g 15, b 16). The same color, dimmed, shows
 /// while the screen fades in.
@@ -22,10 +24,10 @@ fn is_card_body(r: i32, g: i32, b: i32) -> bool {
     r <= 12 && (7..=32).contains(&g) && (7..=36).contains(&b) && (g - b).abs() <= 7 && g > r + 4
 }
 
-/// Do at least two augment cards stand in the middle of this capture (BGRA, made by
-/// `geometry::capture_rect`)? A card shows by its flat dark body, or by its light frame while the
-/// game plays a gold or flip animation over the body. A capture of the wrong size answers `true`:
-/// a wrong yes costs one OCR pass, a wrong no costs a pick.
+/// Do augment cards stand in the middle of this capture (BGRA, made by `geometry::capture_rect`):
+/// two at the three-card places, or three at the four-card places? A card shows by its flat dark
+/// body, or by its light frame while the game plays a gold or flip animation over the body. A
+/// capture of the wrong size answers `true`: a wrong yes costs one OCR pass, a wrong no costs a pick.
 pub fn cards_visible(bgra: &[u8], w: u32, h: u32) -> bool {
     let (w, h) = (w as usize, h as usize);
     if w < 64 || h < 64 || bgra.len() < w * h * 4 {
@@ -44,8 +46,7 @@ pub fn cards_visible(bgra: &[u8], w: u32, h: u32) -> bool {
         Some([bgra[i + 2] as i32, bgra[i + 1] as i32, bgra[i] as i32])
     };
     let lum = |p: [i32; 3]| (p[0] * 77 + p[1] * 150 + p[2] * 29) >> 8;
-    let mut cards = 0;
-    for card in [-1.0, 0.0, 1.0] {
+    let shows = |card: f32| {
         let body = BODY_ROWS
             .iter()
             .flat_map(|&row| BODY_DX.iter().map(move |&dx| (dx, row)))
@@ -61,11 +62,10 @@ pub fn cards_visible(bgra: &[u8], w: u32, h: u32) -> bool {
                 }
             })
             .count();
-        if body >= BODY_HITS || rim >= RIM_HITS {
-            cards += 1;
-        }
-    }
-    cards >= CARDS_NEEDED
+        body >= BODY_HITS || rim >= RIM_HITS
+    };
+    let count = |layout: Layout| layout.offsets().into_iter().filter(|&k| shows(k)).count();
+    count(Layout::Three) >= THREE_NEEDED || count(Layout::Four) >= FOUR_NEEDED
 }
 
 #[cfg(test)]
@@ -80,6 +80,11 @@ mod tests {
     /// A capture of a game `game_w` x `game_h` with `cards` cards from the left, each with a light
     /// frame and a body of color `body`, over a busy background that is never a card body.
     fn card_capture(game_h: usize, game_w: usize, cards: usize, body: [u8; 3]) -> (Vec<u8>, u32, u32) {
+        card_capture_at(game_h, game_w, &[-1.0, 0.0, 1.0][..cards], body)
+    }
+
+    /// The same, with cards centered at `offsets` card pitches from the middle.
+    fn card_capture_at(game_h: usize, game_w: usize, offsets: &[f32], body: [u8; 3]) -> (Vec<u8>, u32, u32) {
         let crop = capture_rect(Rect { x: 0, y: 0, w: game_w as i32, h: game_h as i32 });
         let (w, h) = (crop.w as usize, crop.h as usize);
         let unit = game_h as f32 / 1080.0;
@@ -89,8 +94,8 @@ mod tests {
                 let n = ((x * 7 + y * 13) % 40) as u8;
                 let mut px = [90 + n, 100 + n, 60 + n];
                 let (gx, gy) = ((x as i32 + crop.x) as f32, (y as i32 + crop.y) as f32);
-                for k in 0..cards {
-                    let dx = (gx - (game_w as f32 / 2.0 + (k as f32 - 1.0) * CARD_PITCH * unit)).abs();
+                for k in offsets {
+                    let dx = (gx - (game_w as f32 / 2.0 + k * CARD_PITCH * unit)).abs();
                     if dx <= 160.0 * unit && (193.0 * unit..=718.0 * unit).contains(&gy) {
                         px = if dx >= 138.0 * unit { [190, 190, 190] } else { body };
                     }
@@ -109,6 +114,18 @@ mod tests {
             let (bgra, w, h) = card_capture(gh, gw, 3, TEAL);
             assert!(cards_visible(&bgra, w, h), "{gw}x{gh}");
         }
+    }
+
+    #[test]
+    fn four_cards_are_seen_and_three_of_them_are_enough() {
+        for (gw, gh) in [(1920, 1080), (1280, 720), (2560, 1440)] {
+            let (bgra, w, h) = card_capture_at(gh, gw, &[-1.5, -0.5, 0.5, 1.5], TEAL);
+            assert!(cards_visible(&bgra, w, h), "{gw}x{gh}");
+        }
+        let (bgra, w, h) = card_capture_at(1080, 1920, &[-1.5, -0.5, 1.5], TEAL);
+        assert!(cards_visible(&bgra, w, h), "a tooltip hides one");
+        let (bgra, w, h) = card_capture_at(1080, 1920, &[-1.5], TEAL);
+        assert!(!cards_visible(&bgra, w, h), "one card alone");
     }
 
     #[test]

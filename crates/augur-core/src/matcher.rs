@@ -160,8 +160,9 @@ impl Matcher {
             .map(|h| h.0)
     }
 
-    /// Offered augments, left to right, at most 3, each with the place of its title line. Only
-    /// names that share one row count, so a name in the chat never joins the cards.
+    /// Offered augments, left to right, at most 4 (the Maestro Headliner shows four), each with the
+    /// place of its title line. Only names that share one row count, so a name in the chat never
+    /// joins the cards.
     pub fn find(&self, lines: &[Line]) -> Vec<Card> {
         let mut hits: Vec<(Card, f32)> = Vec::new();
         for (i, l) in lines.iter().enumerate() {
@@ -199,7 +200,7 @@ impl Matcher {
                 _ => cols.push(h),
             }
         }
-        let mut row: Vec<Card> = same_row(cols).into_iter().take(3).map(|h| h.0).collect();
+        let mut row: Vec<Card> = same_row(cols).into_iter().take(4).map(|h| h.0).collect();
         if row.len() == 2
             && let Some(third) = self.third_card(lines, &row)
         {
