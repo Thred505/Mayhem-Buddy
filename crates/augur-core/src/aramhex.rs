@@ -9,6 +9,8 @@ use std::collections::HashMap;
 pub const BASE: &str = "https://raw.githubusercontent.com/czgreat/aramhex-data";
 pub const TOTAL_FILE: &str = "hero_augments.json";
 pub const CASUAL_FILE: &str = "bands/casual/hero_augments.json";
+/// Champion id -> its most-played three-item builds (read by the play-style build).
+pub const CORE_BUILDS_FILE: &str = "core_builds.json";
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct FileEntry {
@@ -84,11 +86,16 @@ pub fn fetch_latest(fetch: &dyn Fetch, base: &str) -> Result<Latest, String> {
     parse_latest(&text(fetch.get(&latest_url(base))?)?)
 }
 
-/// Download one stats file of `latest`, verify it, and parse it.
-pub fn download(fetch: &dyn Fetch, base: &str, latest: &Latest, file: &str) -> Result<HeroAugments, String> {
+/// Download one file of `latest` and verify it.
+pub fn download_bytes(fetch: &dyn Fetch, base: &str, latest: &Latest, file: &str) -> Result<Vec<u8>, String> {
     let bytes = fetch.get(&file_url(base, latest, file))?;
     verify(latest, file, &bytes)?;
-    parse_hero_augments(&text(bytes)?)
+    Ok(bytes)
+}
+
+/// Download one stats file of `latest`, verify it, and parse it.
+pub fn download(fetch: &dyn Fetch, base: &str, latest: &Latest, file: &str) -> Result<HeroAugments, String> {
+    parse_hero_augments(&text(download_bytes(fetch, base, latest, file)?)?)
 }
 
 #[cfg(test)]

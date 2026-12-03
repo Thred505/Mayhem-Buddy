@@ -44,6 +44,7 @@ name = "augur-data"
 version = "0.1.0"
 dependencies = [
  "augur-core",
+ "image",
  "regex",
  "serde",
  "serde_json",

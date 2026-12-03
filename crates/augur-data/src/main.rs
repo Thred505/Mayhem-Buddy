@@ -4,6 +4,7 @@
 //!   augur-data score <champion> <augment>... [--picked <augment>...]
 
 mod champdata;
+mod items;
 mod kiwi;
 mod tags;
 
