@@ -121,7 +121,8 @@ pub struct Built {
 }
 
 /// Build the list. `previous` is the current `styles.json`: the version stays when nothing
-/// changed and goes up by one when anything did.
+/// changed and goes up by one when anything did. `None` starts at version 1; a `previous` that
+/// doesn't parse is an error, so a damaged file can't silently reset the version.
 pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<Built, String> {
     let pack = game.pack;
     let mut champions = BTreeMap::new();
@@ -187,7 +188,9 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
         grants,
         items,
     };
-    if let Some((prev, _)) = previous.and_then(|p| StylePack::from_json(p).ok()) {
+    let prev =
+        previous.map(StylePack::from_json).transpose().map_err(|e| format!("previous styles.json: {e}"))?;
+    if let Some((prev, _)) = prev {
         next.version = prev.version;
         if prev != next {
             next.version = prev.version + 1;
@@ -221,6 +224,9 @@ fn build_style(
     let pack = game.pack;
     if let Some(r) = e.roles.iter().find(|r| !ROLES.contains(&r.as_str())) {
         return Err(format!("unknown role \"{r}\" (roles are {ROLES:?})"));
+    }
+    if e.core.is_empty() {
+        return Err("no core augments".into());
     }
     let named = e.champions.iter().map(|n| champion_id(pack, n)).collect::<Result<Vec<_>, _>>()?;
     let core = e.core.iter().map(|n| augment_id(pack, n)).collect::<Result<Vec<_>, _>>()?;
@@ -410,7 +416,7 @@ mod tests {
                 (1, roles(&["mage"])),
                 (12, roles(&["tank", "support"])),
                 (21, roles(&["marksman"])),
-                (62, roles(&["fighter"])),
+                (62, roles(&["fighter", "tank"])),
                 (126, roles(&["fighter", "marksman"])),
             ]),
             cooldowns: BTreeMap::from([
@@ -454,7 +460,7 @@ mod tests {
         assert_eq!(t(1), Some(("Q+W".into(), 315.0))); // Annie: Q 4 s, W 8 s
         assert_eq!(t(12), Some(("Q+W".into(), 170.0))); // Alistar: 10 s and 10 s
         assert_eq!(t(21), Some(("W+E".into(), 225.0))); // Miss Fortune, spells from the override
-        assert_eq!(t(62), None); // Wukong: skipped (and a fighter)
+        assert_eq!(t(62), None); // Wukong: skipped (a tank, so the role match would take him)
         assert_eq!(t(126), None); // Jayce: odd kit
         assert_eq!(built.review, vec!["archmage-loop: Jayce (transforms)"]);
         assert_eq!(style.goal, Some(Goal::SpellLoop { loop_s: 0.75, refund: 0.3 }));
@@ -487,11 +493,25 @@ mod tests {
         assert_eq!(same.version, 1);
         let changed = EDITS.replace("keep the others ready", "keep E and R ready");
         assert_eq!(run(&changed, Some(&first.to_json())).unwrap().styles.version, 2);
+        let mut v7 = first.clone();
+        v7.version = 7;
+        assert_eq!(run(EDITS, Some(&v7.to_json())).unwrap().styles.version, 7);
+        assert_eq!(run(&changed, Some(&v7.to_json())).unwrap().styles.version, 8);
+        let err = run(EDITS, Some("not json")).err().unwrap();
+        assert!(err.contains("previous styles.json"), "got {err:?}");
+    }
+
+    #[test]
+    fn an_empty_core_is_an_error() {
+        let edits = EDITS.replace(r#""core": ["Archmage"]"#, r#""core": []"#);
+        let err = run(&edits, None).err().unwrap_or_default();
+        assert!(err.contains("no core augments"), "got {err:?}");
     }
 
     #[test]
     fn an_override_target_replaces_the_math() {
-        let edits = EDITS.replace(r#""Wukong": {"skip": true}"#, r#""Jayce": {"target": 300}"#);
+        let edits = EDITS
+            .replace(r#""Wukong": {"skip": true}"#, r#""Wukong": {"skip": true}, "Jayce": {"target": 300}"#);
         let built = run(&edits, None).unwrap();
         let t = &built.styles.style("archmage-loop").unwrap().targets[&126];
         assert_eq!((t.spells.join("+"), t.value), ("Q+W".into(), 300.0));
