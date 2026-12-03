@@ -11,6 +11,7 @@ pub mod pack;
 pub mod presence;
 pub mod reader;
 pub mod refresh;
+pub mod riot;
 pub mod score;
 #[cfg(test)]
 pub(crate) mod testkit;
