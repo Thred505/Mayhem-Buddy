@@ -192,6 +192,14 @@ impl StylePack {
             items: loose.items,
         };
         let mut warnings = Vec::new();
+        for (id, champion) in pack.champions.iter_mut() {
+            let before = champion.core_items.len();
+            champion.core_items.retain(|item| pack.items.contains_key(item));
+            let lost = before - champion.core_items.len();
+            if lost > 0 {
+                warnings.push(format!("champion {id}: {lost} core item(s) aren't in the item list"));
+            }
+        }
         let mut seen = HashSet::new();
         for (i, value) in loose.styles.into_iter().enumerate() {
             match parse_style(value, &pack) {
@@ -250,13 +258,17 @@ fn parse_style(mut value: Value, pack: &StylePack) -> Result<(Style, Vec<String>
     let mut warnings = Vec::new();
     style.goal = match goal {
         None | Some(Value::Null) => None,
-        Some(g) => match serde_json::from_value::<Goal>(g) {
-            Ok(g) => Some(g),
-            Err(e) => {
-                warnings.push(format!("style {}: goal skipped ({e})", style.id));
-                None
+        Some(g) => {
+            let known = matches!(g.get("type").and_then(Value::as_str), Some("spell_loop" | "stat"));
+            match serde_json::from_value::<Goal>(g) {
+                Ok(g) => Some(g),
+                Err(e) if known => return Err(format!("bad goal: {e}")),
+                Err(e) => {
+                    warnings.push(format!("style {}: goal skipped ({e})", style.id));
+                    None
+                }
             }
-        },
+        }
     };
     if style.goal.is_none() {
         style.targets.clear();
@@ -348,7 +360,8 @@ pub struct Refreshed {
 }
 
 /// Ask our repo once. A higher version replaces the list, and its icons come with it. Every
-/// failure keeps what Augur already has.
+/// failure keeps what Augur already has. A list whose icons fail is kept in memory but not
+/// cached, so the next start tries both again.
 pub fn refresh(fetch: &dyn Fetch, base: &str, cache_dir: &Path, current: &StylePack) -> Refreshed {
     let keep = |outcome| Refreshed { styles: current.clone(), icons: None, outcome, warnings: Vec::new() };
     let (json, next, warnings) = match newer_list(fetch, base, current) {
@@ -357,11 +370,12 @@ pub fn refresh(fetch: &dyn Fetch, base: &str, cache_dir: &Path, current: &StyleP
         Err(e) => return keep(Outcome::Failed(e)),
     };
     let icons = fetch_icons(fetch, base, next.version);
-    let saved = icons
-        .as_ref()
-        .ok()
-        .map_or(Ok(()), |i| save_file(cache_dir, ICONS_FILE, &i.encode()))
-        .and_then(|()| save_file(cache_dir, STYLES_FILE, json.as_bytes()));
+    // Nothing is cached unless the icons arrived, so a failed icons fetch is retried at next start.
+    let saved = match &icons {
+        Ok(i) => save_file(cache_dir, ICONS_FILE, &i.encode())
+            .and_then(|()| save_file(cache_dir, STYLES_FILE, json.as_bytes())),
+        Err(_) => Ok(()),
+    };
     let outcome = match (&icons, saved) {
         (_, Err(e)) => Outcome::Failed(format!("updated, but saving the cache failed: {e}")),
         (Err(e), Ok(())) => Outcome::Failed(format!("styles updated to v{}, but icons: {e}", next.version)),
@@ -611,7 +625,7 @@ mod tests {
     }
 
     #[test]
-    fn refresh_takes_the_list_even_when_its_icons_are_wrong() {
+    fn refresh_takes_the_list_in_memory_when_its_icons_are_wrong() {
         let dir = temp_dir("styles-refresh-icons");
         let net = network(&sample_styles(5), &sample_icons(4));
         let r = refresh(&net, "GH", &dir, &sample_styles(4));
@@ -619,7 +633,29 @@ mod tests {
         assert_eq!(r.styles.version, 5);
         assert!(r.icons.is_none());
         assert!(!dir.join(ICONS_FILE).exists());
-        assert!(dir.join(STYLES_FILE).exists());
+        assert!(!dir.join(STYLES_FILE).exists());
+    }
+
+    #[test]
+    fn a_known_goal_type_with_a_missing_field_drops_the_style() {
+        let json = with_style(|s| {
+            s["goal"].as_object_mut().unwrap().remove("refund");
+        });
+        let (pack, warnings) = StylePack::from_json(&json).unwrap();
+        assert!(pack.style("missile-loop").is_none());
+        assert!(pack.style("waltz-wukong").is_some());
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("bad goal"));
+    }
+
+    #[test]
+    fn unknown_core_items_are_trimmed() {
+        let mut pack = sample_styles(1);
+        pack.champions.get_mut(&1).unwrap().core_items.push(999);
+        let (back, warnings) = StylePack::from_json(&pack.to_json()).unwrap();
+        assert_eq!(back.champions[&1].core_items, vec![3118]);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("champion 1"));
     }
 
     #[test]
