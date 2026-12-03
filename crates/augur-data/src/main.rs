@@ -6,6 +6,7 @@
 mod champdata;
 mod items;
 mod kiwi;
+mod style_build;
 mod tags;
 
 use augur_core::fetch::{Fetch, Http, text};

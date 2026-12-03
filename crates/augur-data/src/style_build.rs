@@ -1,0 +1,572 @@
+//! The play-style build: our hand-written `data/styles.edits.json` plus game data becomes
+//! `data/styles.json`. Every name is resolved to an id here, and every goal is worked out per
+//! champion, so Augur only looks things up during a game.
+
+use crate::champdata::ROLES;
+use crate::items::{self, Items};
+use augur_core::goals::loop_target;
+use augur_core::pack::DataPack;
+use augur_core::styles::{
+    ChampionData, Cooldowns, Goal, Kind, SCHEMA, SLOTS, Style, StyleItems, StylePack, Target,
+};
+use serde::Deserialize;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Edits {
+    /// Champion name -> why its kit breaks the cooldown math ("transforms", "resets cooldowns").
+    /// These get no loop target unless an override names their spells.
+    #[serde(default)]
+    pub odd_kits: BTreeMap<String, String>,
+    /// Stat -> augment name -> the data value holding what the augment adds,
+    /// e.g. "haste" -> "Recursion" -> "AbilityHaste".
+    #[serde(default)]
+    pub grants: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(default)]
+    pub styles: Vec<EditStyle>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EditStyle {
+    pub id: String,
+    pub name: String,
+    pub kind: Kind,
+    #[serde(default)]
+    pub roles: Vec<String>,
+    #[serde(default)]
+    pub champions: Vec<String>,
+    pub core: Vec<String>,
+    #[serde(default)]
+    pub support: Vec<String>,
+    #[serde(default = "default_full")]
+    pub full: u32,
+    pub play: String,
+    #[serde(default)]
+    pub items: EditItems,
+    #[serde(default)]
+    pub goal: Option<EditGoal>,
+    /// Champion name -> changes for that champion.
+    #[serde(default)]
+    pub overrides: BTreeMap<String, Override>,
+}
+
+fn default_full() -> u32 {
+    3
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EditItems {
+    #[serde(default)]
+    pub ap: Vec<String>,
+    #[serde(default)]
+    pub ad: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum EditGoal {
+    /// `refund` defaults to the first core augment's `RefundPercent` data value.
+    SpellLoop {
+        loop_s: f64,
+        #[serde(default)]
+        refund: Option<f64>,
+    },
+    Stat {
+        stat: String,
+        target: f64,
+    },
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Override {
+    #[serde(default)]
+    pub skip: bool,
+    /// The two loop spells, e.g. ["W", "E"], instead of the two fastest.
+    #[serde(default)]
+    pub spells: Option<Vec<String>>,
+    /// Items instead of the style's AP/AD list.
+    #[serde(default)]
+    pub items: Option<Vec<String>>,
+    /// A hand-set target instead of the math.
+    #[serde(default)]
+    pub target: Option<f64>,
+}
+
+pub fn load_edits(json: &str) -> Result<Edits, String> {
+    serde_json::from_str(json).map_err(|e| format!("styles.edits.json: {e}"))
+}
+
+/// Everything the build reads besides the edits.
+pub struct GameData<'a> {
+    pub pack: &'a DataPack,
+    /// Data Dragon's patch, e.g. "16.23".
+    pub patch: &'a str,
+    pub roles: &'a BTreeMap<i64, Vec<String>>,
+    pub cooldowns: &'a BTreeMap<i64, Cooldowns>,
+    /// Augment id -> data values (`kiwi::augment_values`).
+    pub values: &'a HashMap<i64, BTreeMap<String, f64>>,
+    pub items: &'a Items,
+    pub core_builds: &'a BTreeMap<i64, Vec<i64>>,
+}
+
+pub struct Built {
+    pub styles: StylePack,
+    /// "style: Champion (why)" for every champion a loop suits but got no target. An override
+    /// with `spells` or `target` fixes one.
+    pub review: Vec<String>,
+}
+
+/// Build the list. `previous` is the current `styles.json`: the version stays when nothing
+/// changed and goes up by one when anything did.
+pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<Built, String> {
+    let pack = game.pack;
+    let mut champions = BTreeMap::new();
+    for c in &pack.champions {
+        let roles = game.roles.get(&c.id).cloned().unwrap_or_default();
+        let core_items: Vec<i64> = game
+            .core_builds
+            .get(&c.id)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|id| game.items.by_id.contains_key(id))
+            .collect();
+        let damage = items::damage(&core_items, game.items, &roles);
+        let cooldowns = game.cooldowns.get(&c.id).cloned().unwrap_or_default();
+        champions.insert(c.id, ChampionData { roles, damage, core_items, cooldowns });
+    }
+
+    let mut grants: BTreeMap<i64, BTreeMap<String, f64>> = BTreeMap::new();
+    for (stat, by_augment) in &edits.grants {
+        for (name, key) in by_augment {
+            let id = augment_id(pack, name).map_err(|e| format!("grants: {e}"))?;
+            let value = game
+                .values
+                .get(&id)
+                .and_then(|v| v.get(key))
+                .ok_or(format!("grants: {name} has no data value {key}"))?;
+            grants.entry(id).or_default().insert(stat.clone(), *value);
+        }
+    }
+
+    let mut odd = BTreeMap::new();
+    for (name, why) in &edits.odd_kits {
+        odd.insert(champion_id(pack, name).map_err(|e| format!("odd_kits: {e}"))?, why.clone());
+    }
+
+    let mut styles = Vec::new();
+    let mut review = Vec::new();
+    let mut seen = BTreeSet::new();
+    for e in &edits.styles {
+        if !seen.insert(e.id.clone()) {
+            return Err(format!("style {}: the id is used twice", e.id));
+        }
+        let style = build_style(e, game, &champions, &odd, &mut review)
+            .map_err(|err| format!("style {}: {err}", e.id))?;
+        styles.push(style);
+    }
+
+    let used: BTreeSet<i64> = styles
+        .iter()
+        .flat_map(|s| s.items.ap.iter().chain(&s.items.ad).chain(s.champion_items.values().flatten()))
+        .chain(champions.values().flat_map(|c| &c.core_items))
+        .copied()
+        .collect();
+    let items = used.into_iter().map(|id| (id, game.items.by_id[&id].name.clone())).collect();
+
+    let mut next = StylePack {
+        schema: SCHEMA,
+        version: 1,
+        patch: game.patch.to_string(),
+        styles,
+        champions,
+        grants,
+        items,
+    };
+    if let Some((prev, _)) = previous.and_then(|p| StylePack::from_json(p).ok()) {
+        next.version = prev.version;
+        if prev != next {
+            next.version = prev.version + 1;
+        }
+    }
+
+    // What Augur will load must load whole.
+    let (mut check, warnings) = StylePack::from_json(&next.to_json())?;
+    let trimmed = check.retain_known(pack);
+    if let Some(w) = warnings.iter().chain(&trimmed).next() {
+        return Err(format!("the built list doesn't load cleanly: {w}"));
+    }
+    Ok(Built { styles: next, review })
+}
+
+fn augment_id(pack: &DataPack, name: &str) -> Result<i64, String> {
+    pack.augment_by_name(name).map(|a| a.id).ok_or(format!("no Mayhem augment called \"{name}\""))
+}
+
+fn champion_id(pack: &DataPack, name: &str) -> Result<i64, String> {
+    pack.champion_by_name(name).map(|c| c.id).ok_or(format!("no champion called \"{name}\""))
+}
+
+fn build_style(
+    e: &EditStyle,
+    game: &GameData,
+    champions: &BTreeMap<i64, ChampionData>,
+    odd: &BTreeMap<i64, String>,
+    review: &mut Vec<String>,
+) -> Result<Style, String> {
+    let pack = game.pack;
+    if let Some(r) = e.roles.iter().find(|r| !ROLES.contains(&r.as_str())) {
+        return Err(format!("unknown role \"{r}\" (roles are {ROLES:?})"));
+    }
+    let named = e.champions.iter().map(|n| champion_id(pack, n)).collect::<Result<Vec<_>, _>>()?;
+    let core = e.core.iter().map(|n| augment_id(pack, n)).collect::<Result<Vec<_>, _>>()?;
+    let support = e.support.iter().map(|n| augment_id(pack, n)).collect::<Result<Vec<_>, _>>()?;
+    let mut members = BTreeSet::new();
+    if let Some(dup) = core.iter().chain(&support).find(|id| !members.insert(**id)) {
+        return Err(format!("augment {} is listed twice", pack.augment(*dup).expect("resolved").name));
+    }
+    let item_ids =
+        |names: &[String]| names.iter().map(|n| game.items.resolve(n)).collect::<Result<Vec<_>, _>>();
+    let items = StyleItems { ap: item_ids(&e.items.ap)?, ad: item_ids(&e.items.ad)? };
+
+    let mut overrides = BTreeMap::new();
+    for (name, o) in &e.overrides {
+        if let Some(bad) = o.spells.iter().flatten().find(|s| !SLOTS.contains(&s.as_str())) {
+            return Err(format!("{name}: \"{bad}\" isn't Q, W, E or R"));
+        }
+        overrides.insert(champion_id(pack, name)?, o);
+    }
+    let skip: Vec<i64> = overrides.iter().filter(|(_, o)| o.skip).map(|(id, _)| *id).collect();
+    let mut champion_items = BTreeMap::new();
+    for (id, o) in &overrides {
+        if let Some(names) = &o.items {
+            champion_items.insert(*id, item_ids(names)?);
+        }
+    }
+
+    let suits = |id: i64, data: &ChampionData| {
+        !skip.contains(&id)
+            && match e.kind {
+                Kind::Champion => named.contains(&id),
+                Kind::Generic => named.contains(&id) || data.roles.iter().any(|r| e.roles.contains(r)),
+            }
+    };
+    let name_of =
+        |id: i64| pack.champions.iter().find(|c| c.id == id).map_or("?", |c| c.name.as_str()).to_string();
+
+    let mut targets = BTreeMap::new();
+    let goal = match &e.goal {
+        None => None,
+        Some(EditGoal::Stat { stat, target }) => {
+            for (id, o) in &overrides {
+                if let Some(value) = o.target {
+                    targets.insert(*id, Target { spells: Vec::new(), value });
+                }
+            }
+            Some(Goal::Stat { stat: stat.clone(), target: *target })
+        }
+        Some(EditGoal::SpellLoop { loop_s, refund }) => {
+            let refund = match refund {
+                Some(r) => *r,
+                None => game
+                    .values
+                    .get(&core[0])
+                    .and_then(|v| v.get("RefundPercent"))
+                    .copied()
+                    .ok_or(format!("{} has no RefundPercent; set goal.refund", e.core[0]))?,
+            };
+            for (&id, data) in champions.iter().filter(|(id, data)| suits(**id, data)) {
+                let o = overrides.get(&id);
+                let spells = o.and_then(|o| o.spells.clone());
+                let why = odd.get(&id).cloned().or_else(|| odd_cooldowns(&data.cooldowns));
+                let spells = match (spells, why) {
+                    (Some(s), _) => s,
+                    (None, Some(why)) if o.and_then(|o| o.target).is_none() => {
+                        review.push(format!("{}: {} ({why})", e.id, name_of(id)));
+                        continue;
+                    }
+                    (None, _) => two_fastest(&data.cooldowns).unwrap_or_default(),
+                };
+                let value = match o.and_then(|o| o.target) {
+                    Some(t) => t,
+                    None => {
+                        let max_rank = |slot: &str| data.cooldowns.slot(slot).and_then(|c| c.last().copied());
+                        match (
+                            spells.first().and_then(|s| max_rank(s)),
+                            spells.get(1).and_then(|s| max_rank(s)),
+                        ) {
+                            (Some(a), Some(b)) if a > 0.0 && b > 0.0 => loop_target(a, b, refund, *loop_s),
+                            _ => {
+                                review.push(format!(
+                                    "{}: {} (no cooldowns for {spells:?})",
+                                    e.id,
+                                    name_of(id)
+                                ));
+                                continue;
+                            }
+                        }
+                    }
+                };
+                if spells.len() != 2 {
+                    review.push(format!("{}: {} (a target needs two spells)", e.id, name_of(id)));
+                    continue;
+                }
+                targets.insert(id, Target { spells, value });
+            }
+            Some(Goal::SpellLoop { loop_s: *loop_s, refund })
+        }
+    };
+
+    Ok(Style {
+        id: e.id.clone(),
+        name: e.name.clone(),
+        kind: e.kind,
+        roles: e.roles.clone(),
+        champions: named,
+        skip,
+        core,
+        support,
+        full: e.full,
+        play: e.play.clone(),
+        items,
+        champion_items,
+        goal,
+        targets,
+    })
+}
+
+/// Why a champion's basic spells can't feed the loop math, if they can't: a spell with no
+/// readable or non-zero cooldown (ammo, resource or passive-driven spells).
+fn odd_cooldowns(c: &Cooldowns) -> Option<String> {
+    let plain = |v: &[f64]| v.len() == 5 && v.iter().all(|x| *x > 0.0);
+    let odd: Vec<&str> = ["Q", "W", "E"].into_iter().filter(|s| !plain(c.slot(s).unwrap_or(&[]))).collect();
+    (!odd.is_empty()).then(|| format!("no plain cooldown on {}", odd.join("/")))
+}
+
+/// The two basic spells with the shortest max-rank cooldown, in slot order on a tie.
+fn two_fastest(c: &Cooldowns) -> Option<Vec<String>> {
+    let mut basic: Vec<(&str, f64)> = ["Q", "W", "E"]
+        .into_iter()
+        .filter_map(|s| Some((s, *c.slot(s)?.last()?)))
+        .filter(|(_, cd)| *cd > 0.0)
+        .collect();
+    basic.sort_by(|a, b| a.1.total_cmp(&b.1));
+    (basic.len() >= 2).then(|| basic[..2].iter().map(|(s, _)| s.to_string()).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::items::ITEMS_SAMPLE;
+
+    const PACK: &str = r#"{"patch": "16.23", "aramhex_seq": 24,
+      "augments": [{"id": 1068, "name": "Recursion", "rarity": "gold"},
+                   {"id": 1388, "name": "Infinite Recursion", "rarity": "prismatic"},
+                   {"id": 2087, "name": "Archmage", "rarity": "prismatic"}],
+      "champions": [{"id": 1, "name": "Annie", "alias": "Annie"},
+                    {"id": 12, "name": "Alistar", "alias": "Alistar"},
+                    {"id": 21, "name": "Miss Fortune", "alias": "MissFortune"},
+                    {"id": 62, "name": "Wukong", "alias": "MonkeyKing"},
+                    {"id": 126, "name": "Jayce", "alias": "Jayce"}],
+      "tiers": {}}"#;
+
+    const EDITS: &str = r#"{
+      "odd_kits": {"Jayce": "transforms"},
+      "grants": {"haste": {"Recursion": "AbilityHaste", "Infinite Recursion": "StartingHaste"}},
+      "styles": [{
+        "id": "archmage-loop", "name": "Archmage loop", "kind": "generic",
+        "roles": ["mage", "tank", "marksman"],
+        "core": ["Archmage"], "support": ["Recursion", "Infinite Recursion"],
+        "play": "Alternate your two loop spells; keep the others ready.",
+        "items": {"ap": ["Cosmic Drive", "Malignance"], "ad": ["Spear of Shojin"]},
+        "goal": {"type": "spell_loop", "loop_s": 0.75},
+        "overrides": {"Miss Fortune": {"spells": ["W", "E"], "items": ["Ionian Boots of Lucidity"]},
+                      "Wukong": {"skip": true}}
+      }]
+    }"#;
+
+    struct Fixture {
+        pack: DataPack,
+        roles: BTreeMap<i64, Vec<String>>,
+        cooldowns: BTreeMap<i64, Cooldowns>,
+        values: HashMap<i64, BTreeMap<String, f64>>,
+        items: Items,
+        core_builds: BTreeMap<i64, Vec<i64>>,
+    }
+
+    fn cd(q: f64, w: f64, e: f64) -> Cooldowns {
+        Cooldowns { q: vec![q; 5], w: vec![w; 5], e: vec![e; 5], r: vec![100.0; 3] }
+    }
+
+    fn fixture() -> Fixture {
+        let roles = |r: &[&str]| r.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        Fixture {
+            pack: DataPack::from_json(PACK).unwrap(),
+            roles: BTreeMap::from([
+                (1, roles(&["mage"])),
+                (12, roles(&["tank", "support"])),
+                (21, roles(&["marksman"])),
+                (62, roles(&["fighter"])),
+                (126, roles(&["fighter", "marksman"])),
+            ]),
+            cooldowns: BTreeMap::from([
+                (1, cd(4.0, 8.0, 14.0)),
+                (12, cd(10.0, 10.0, 12.0)),
+                (21, cd(7.0, 12.0, 14.0)),
+                (126, cd(4.0, 6.0, 8.0)),
+            ]),
+            values: HashMap::from([
+                (2087, BTreeMap::from([("RefundPercent".to_string(), 0.3)])),
+                (1068, BTreeMap::from([("AbilityHaste".to_string(), 60.0)])),
+                (
+                    1388,
+                    BTreeMap::from([("StartingHaste".to_string(), 60.0), ("HastePerStack".to_string(), 3.0)]),
+                ),
+            ]),
+            items: Items::parse(ITEMS_SAMPLE).unwrap(),
+            core_builds: BTreeMap::from([(1, vec![3118, 4629, 3161, 9999])]),
+        }
+    }
+
+    fn run(edits: &str, previous: Option<&str>) -> Result<Built, String> {
+        let f = fixture();
+        let game = GameData {
+            pack: &f.pack,
+            patch: "16.23",
+            roles: &f.roles,
+            cooldowns: &f.cooldowns,
+            values: &f.values,
+            items: &f.items,
+            core_builds: &f.core_builds,
+        };
+        build(&load_edits(edits)?, &game, previous)
+    }
+
+    #[test]
+    fn works_out_a_loop_target_per_champion() {
+        let built = run(EDITS, None).unwrap();
+        let style = built.styles.style("archmage-loop").unwrap();
+        let t = |id| style.targets.get(&id).map(|t| (t.spells.join("+"), t.value));
+        assert_eq!(t(1), Some(("Q+W".into(), 315.0))); // Annie: Q 4 s, W 8 s
+        assert_eq!(t(12), Some(("Q+W".into(), 170.0))); // Alistar: 10 s and 10 s
+        assert_eq!(t(21), Some(("W+E".into(), 225.0))); // Miss Fortune, spells from the override
+        assert_eq!(t(62), None); // Wukong: skipped (and a fighter)
+        assert_eq!(t(126), None); // Jayce: odd kit
+        assert_eq!(built.review, vec!["archmage-loop: Jayce (transforms)"]);
+        assert_eq!(style.goal, Some(Goal::SpellLoop { loop_s: 0.75, refund: 0.3 }));
+        assert_eq!(style.skip, vec![62]);
+    }
+
+    #[test]
+    fn resolves_names_and_collects_the_items_it_uses() {
+        let built = run(EDITS, None).unwrap();
+        let s = &built.styles;
+        let style = s.style("archmage-loop").unwrap();
+        assert_eq!(style.core, vec![2087]);
+        assert_eq!(style.support, vec![1068, 1388]);
+        assert_eq!(style.items.ap, vec![4629, 3118]);
+        assert_eq!(style.champion_items[&21], vec![3158]);
+        // 9999 isn't an Abyss item, so Annie's core build drops it.
+        assert_eq!(s.champions[&1].core_items, vec![3118, 4629, 3161]);
+        let ids: Vec<i64> = s.items.keys().copied().collect();
+        assert_eq!(ids, vec![3118, 3158, 3161, 4629]);
+        assert_eq!(s.grants[&1068]["haste"], 60.0);
+        assert_eq!(s.grants[&1388]["haste"], 60.0);
+        assert_eq!(s.patch, "16.23");
+    }
+
+    #[test]
+    fn the_version_moves_only_when_something_changed() {
+        let first = run(EDITS, None).unwrap().styles;
+        assert_eq!(first.version, 1);
+        let same = run(EDITS, Some(&first.to_json())).unwrap().styles;
+        assert_eq!(same.version, 1);
+        let changed = EDITS.replace("keep the others ready", "keep E and R ready");
+        assert_eq!(run(&changed, Some(&first.to_json())).unwrap().styles.version, 2);
+    }
+
+    #[test]
+    fn an_override_target_replaces_the_math() {
+        let edits = EDITS.replace(r#""Wukong": {"skip": true}"#, r#""Jayce": {"target": 300}"#);
+        let built = run(&edits, None).unwrap();
+        let t = &built.styles.style("archmage-loop").unwrap().targets[&126];
+        assert_eq!((t.spells.join("+"), t.value), ("Q+W".into(), 300.0));
+        assert!(built.review.is_empty());
+    }
+
+    #[test]
+    fn a_champion_without_cooldowns_goes_to_review() {
+        let edits = EDITS
+            .replace(r#""roles": ["mage", "tank", "marksman"]"#, r#""roles": ["fighter"]"#)
+            .replace(r#""Wukong": {"skip": true}"#, r#""Annie": {"skip": true}"#);
+        let built = run(&edits, None).unwrap();
+        assert!(built.review.contains(&"archmage-loop: Wukong (no plain cooldown on Q/W/E)".to_string()));
+    }
+
+    #[test]
+    fn a_stat_goal_takes_targets_from_overrides_only() {
+        let edits = r#"{"styles": [{"id": "crit", "name": "Crit spells", "kind": "champion",
+            "champions": ["Annie", "Alistar"], "core": ["Archmage"], "play": "Crit everything.",
+            "goal": {"type": "stat", "stat": "crit", "target": 1.0},
+            "overrides": {"Annie": {"target": 0.7}}}]}"#;
+        let built = run(edits, None).unwrap();
+        let style = built.styles.style("crit").unwrap();
+        assert_eq!(style.targets.len(), 1);
+        assert_eq!(style.targets[&1], Target { spells: vec![], value: 0.7 });
+        assert_eq!(style.champions, vec![1, 12]);
+        assert_eq!(style.full, 3);
+    }
+
+    #[test]
+    fn fails_on_names_it_cannot_resolve() {
+        let cases = [
+            (
+                EDITS.replace(r#""core": ["Archmage"]"#, r#""core": ["Archmagi"]"#),
+                "no Mayhem augment called \"Archmagi\"",
+            ),
+            (EDITS.replace("\"Malignance\"", "\"Malignant\""), "no Howling Abyss item called \"Malignant\""),
+            (EDITS.replace("\"Wukong\": {", "\"Wukang\": {"), "no champion called \"Wukang\""),
+            (EDITS.replace("\"tank\",", "\"tanky\","), "unknown role \"tanky\""),
+            (
+                EDITS.replace(r#""support": ["Recursion","#, r#""support": ["Archmage","#),
+                "Archmage is listed twice",
+            ),
+            (EDITS.replace(r#"["W", "E"]"#, r#"["W", "P"]"#), "\"P\" isn't Q, W, E or R"),
+            (
+                EDITS.replace("StartingHaste", "Startinghaste"),
+                "Infinite Recursion has no data value Startinghaste",
+            ),
+            (EDITS.replace("\"odd_kits\"", "\"odd_kit\""), "unknown field `odd_kit`"),
+        ];
+        for (edits, want) in cases {
+            let err = run(&edits, None).err().unwrap_or_default();
+            assert!(err.contains(want), "want {want:?}, got {err:?}");
+        }
+    }
+
+    #[test]
+    fn fails_on_a_repeated_id_or_a_missing_refund() {
+        let twice = EDITS.replace(r#""styles": [{"#, r#""styles": [{"id": "archmage-loop", "name": "x", "kind": "champion", "champions": ["Annie"], "core": ["Recursion"], "play": "x"}, {"#);
+        assert!(run(&twice, None).err().unwrap().contains("the id is used twice"));
+        let no_refund = EDITS.replace(
+            r#""core": ["Archmage"], "support": ["Recursion", "Infinite Recursion"]"#,
+            r#""core": ["Recursion"]"#,
+        );
+        assert!(run(&no_refund, None).err().unwrap().contains("Recursion has no RefundPercent"));
+    }
+
+    #[test]
+    fn helpers_pick_spells_and_spot_odd_kits() {
+        assert_eq!(two_fastest(&cd(7.0, 12.0, 14.0)), Some(vec!["Q".into(), "W".into()]));
+        assert_eq!(two_fastest(&cd(9.0, 6.0, 6.0)), Some(vec!["W".into(), "E".into()]));
+        let mut ammo = cd(0.0, 12.0, 14.0);
+        assert_eq!(odd_cooldowns(&ammo), Some("no plain cooldown on Q".into()));
+        ammo.w.clear();
+        assert_eq!(two_fastest(&ammo), None);
+        assert_eq!(odd_cooldowns(&cd(1.0, 2.0, 3.0)), None);
+    }
+}
