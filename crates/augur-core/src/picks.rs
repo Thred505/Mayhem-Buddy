@@ -298,6 +298,17 @@ mod tests {
     }
 
     #[test]
+    fn two_cards_changed_while_a_third_is_unread_is_a_new_screen() {
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.click(MIDDLE.0, MIDDLE.1);
+        assert_eq!(
+            t.seen(&[Some(4), None, Some(6)], frames()),
+            vec![Event::Picked(2), Event::Shown(vec![Some(4), None, Some(6)])]
+        );
+    }
+
+    #[test]
     fn closing_the_cards_takes_about_a_second_of_looks() {
         assert_eq!(
             crate::game::SCAN_CARDS * MISSES_TO_CLOSE as u32,
@@ -321,7 +332,7 @@ mod tests {
         t.seen(&ABC, frames());
         close_cards(&mut t);
         assert_eq!(t.picks(), &[Pick::Unknown]);
-        // The player only put the pick off (or a reroll hid the cards for two looks).
+        // The player only put the pick off (or a reroll hid the cards for a few looks).
         assert_eq!(
             t.seen(&[Some(1), None, Some(3)], frames()),
             vec![Event::Reopened, Event::Shown(vec![Some(1), None, Some(3)])]
