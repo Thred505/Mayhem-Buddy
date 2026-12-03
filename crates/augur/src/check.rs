@@ -4,10 +4,12 @@
 
 use crate::report::describe;
 use augur_core::geometry::{Rect, capture_rect};
+use augur_core::localapi::Response;
 use augur_core::matcher::Matcher;
 use augur_core::pack::DataPack;
 use augur_core::presence::cards_visible;
 use augur_core::reader::{Ocr, read_cards};
+use augur_core::riot::parse_session;
 use std::path::Path;
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -57,6 +59,57 @@ pub fn check_image(img: &image::RgbaImage, ocr: Option<&dyn Ocr>, m: &Matcher, p
     }
 }
 
+/// What the client's gameflow session answered: "answers: phase InGame, queue 2400", or the error.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn session_line(answer: Result<Response, String>) -> String {
+    match answer {
+        Ok(r) if r.status == 404 => "answers: no lobby or game".into(),
+        Ok(r) if r.status == 200 => match parse_session(&r.text()) {
+            Some(s) => {
+                let queue = s.queue.map(|q| format!(", queue {q}")).unwrap_or_default();
+                format!("answers: phase {:?}{queue}", s.phase)
+            }
+            None => "answers, but not with a gameflow session".into(),
+        },
+        Ok(r) => format!("answers HTTP {}", r.status),
+        Err(e) => e,
+    }
+}
+
+/// The League client and game, as the game watcher sees them.
+#[cfg(windows)]
+fn report_league() {
+    use augur_core::localapi::{LIVE_PORT, LocalApi};
+    use augur_core::riot::parse_window_mode;
+    let api = LocalApi::new();
+    match crate::win::client::league_dir() {
+        None => println!("League client: not running"),
+        Some(dir) => {
+            println!("League client: running from {}", dir.display());
+            match crate::win::client::lockfile() {
+                None => println!("League Client API: no lockfile in that folder"),
+                Some(lock) => {
+                    let session = api.get(lock.port, "/lol-gameflow/v1/session", Some(&lock.password));
+                    println!("League Client API: {}", session_line(session));
+                    let mode = api
+                        .get(lock.port, "/lol-game-settings/v1/game-settings", Some(&lock.password))
+                        .ok()
+                        .filter(|r| r.status == 200)
+                        .and_then(|r| parse_window_mode(&r.text()));
+                    println!(
+                        "Window mode: {}",
+                        mode.map_or_else(|| "unknown".to_string(), |m| format!("{m:?}"))
+                    );
+                }
+            }
+        }
+    }
+    match api.get(LIVE_PORT, "/liveclientdata/gamestats", None) {
+        Ok(r) => println!("Live Client API: answers (HTTP {})", r.status),
+        Err(e) => println!("Live Client API: no answer, normal outside a game ({e})"),
+    }
+}
+
 pub fn run(folder: Option<&Path>, pack: &DataPack) -> Result<(), String> {
     #[cfg(windows)]
     let engine = crate::win::ocr::WinOcr::english();
@@ -77,6 +130,7 @@ pub fn run(folder: Option<&Path>, pack: &DataPack) -> Result<(), String> {
             ),
             None => println!("League game window: not open"),
         }
+        report_league();
     }
     #[cfg(windows)]
     let ocr: Option<&dyn Ocr> = engine.as_ref().map(|e| e as &dyn Ocr);
@@ -185,5 +239,22 @@ mod tests {
         let (bgra, w, h) = capture_from_image(&screen_with_cards(false));
         assert_eq!((w, h), (1536, 712));
         assert_eq!(bgra.len(), 1536 * 712 * 4);
+    }
+
+    #[test]
+    fn says_what_the_client_answered() {
+        let answer = |status: u16, body: &str| Ok(Response { status, body: body.as_bytes().to_vec() });
+        assert_eq!(
+            session_line(answer(
+                200,
+                r#"{"phase":"InProgress","gameData":{"gameId":7,"queue":{"id":2400}}}"#
+            )),
+            "answers: phase InGame, queue 2400"
+        );
+        assert_eq!(session_line(answer(200, r#"{"phase":"Lobby"}"#)), "answers: phase Lobby");
+        assert_eq!(session_line(answer(404, "{}")), "answers: no lobby or game");
+        assert_eq!(session_line(answer(401, "")), "answers HTTP 401");
+        assert_eq!(session_line(answer(200, "<html>")), "answers, but not with a gameflow session");
+        assert_eq!(session_line(Err("127.0.0.1:5/x: refused".into())), "127.0.0.1:5/x: refused");
     }
 }
