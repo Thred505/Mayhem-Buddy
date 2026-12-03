@@ -219,6 +219,7 @@ mod tests {
             level,
             champion_raw: "game_character_displayname_MonkeyKing".into(),
             champion_name: "Wukong".into(),
+            ..Live::default()
         }
     }
 

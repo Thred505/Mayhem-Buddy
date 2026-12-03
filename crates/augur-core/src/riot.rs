@@ -5,6 +5,7 @@
 
 use crate::pack::DataPack;
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// ARAM: Mayhem. The client names the queue, the game names the mode.
 pub const MAYHEM_QUEUE: i64 = 2400;
@@ -67,7 +68,7 @@ pub fn parse_session(json: &str) -> Option<Session> {
 }
 
 /// What the game says about you.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Live {
     /// "KIWI" in Mayhem.
     pub mode: Option<String>,
@@ -76,6 +77,21 @@ pub struct Live {
     /// `championName` ("Wukong"). Empty when you weren't found in the player list.
     pub champion_raw: String,
     pub champion_name: String,
+    pub build: Build,
+}
+
+/// Your stats, spell ranks and items right now, for play-style goals and item suggestions.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Build {
+    /// `activePlayer.championStats` by the game's names ("abilityHaste", "critChance", …).
+    /// Only finite numbers are kept; a stat the game doesn't send is simply absent.
+    pub stats: BTreeMap<String, f64>,
+    /// Q, W, E and R ranks from `activePlayer.abilities`; 0 for a spell not learned yet.
+    pub ranks: [u32; 4],
+    /// `isDead` from your `allPlayers` entry.
+    pub dead: bool,
+    /// The `itemID` of every item you hold.
+    pub items: Vec<i64>,
 }
 
 /// `/liveclientdata/allgamedata`. `None` when it isn't a game's answer (the game is still loading).
@@ -90,11 +106,27 @@ pub fn parse_live(json: &str) -> Option<Live> {
         .flatten()
         .find(|p| !id.is_empty() && p["riotId"].as_str().or(p["summonerName"].as_str()) == Some(id));
     let text = |key: &str| player.and_then(|p| p[key].as_str()).unwrap_or("").to_string();
+    let stats = me["championStats"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, v)| Some((k.clone(), v.as_f64().filter(|x| x.is_finite())?)))
+        .collect();
+    let rank = |slot: &str| me.pointer(&format!("/abilities/{slot}/abilityLevel")).and_then(Value::as_u64);
+    let ranks = ["Q", "W", "E", "R"].map(|s| rank(s).map_or(0, |r| r.min(u32::MAX as u64) as u32));
+    let items = player
+        .and_then(|p| p["items"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|i| i["itemID"].as_i64())
+        .collect();
+    let dead = player.and_then(|p| p["isDead"].as_bool()).unwrap_or(false);
     Some(Live {
         mode: v.pointer("/gameData/gameMode").and_then(Value::as_str).map(str::to_string),
         level,
         champion_raw: text("rawChampionName"),
         champion_name: text("championName"),
+        build: Build { stats, ranks, dead, items },
     })
 }
 
@@ -208,10 +240,15 @@ mod tests {
     }
 
     const LIVE: &str = r#"{
-        "activePlayer": {"level": 7, "riotId": "Me#EUW", "summonerName": "Me#EUW"},
+        "activePlayer": {"level": 7, "riotId": "Me#EUW", "summonerName": "Me#EUW",
+            "championStats": {"abilityHaste": 85.0, "critChance": 0.25, "attackSpeed": 1.1, "resourceType": "MANA"},
+            "abilities": {"Passive": {"id": "MonkeyKingPassive"}, "Q": {"abilityLevel": 3},
+                          "W": {"abilityLevel": 1}, "E": {"abilityLevel": 2}, "R": {"abilityLevel": 1}}},
         "allPlayers": [
-            {"championName": "Annie", "rawChampionName": "game_character_displayname_Annie", "riotId": "Bob#NA1", "level": 6},
-            {"championName": "Wukong", "rawChampionName": "game_character_displayname_MonkeyKing", "riotId": "Me#EUW", "level": 7}
+            {"championName": "Annie", "rawChampionName": "game_character_displayname_Annie", "riotId": "Bob#NA1", "level": 6,
+             "isDead": true, "items": [{"itemID": 3089}]},
+            {"championName": "Wukong", "rawChampionName": "game_character_displayname_MonkeyKing", "riotId": "Me#EUW", "level": 7,
+             "isDead": false, "items": [{"itemID": 3078, "slot": 0}, {"itemID": 220013, "consumable": true}]}
         ],
         "gameData": {"gameMode": "KIWI", "gameTime": 312.5, "mapName": "Map12"}
     }"#;
@@ -225,6 +262,25 @@ mod tests {
         assert_eq!(champion_of(&sample_pack(), &live), Some(62));
         // A loading game answers with an error object.
         assert_eq!(parse_live(r#"{"errorCode":"RESOURCE_NOT_FOUND","httpStatus":404}"#), None);
+    }
+
+    #[test]
+    fn reads_your_stats_ranks_items_and_whether_you_are_dead() {
+        let b = parse_live(LIVE).unwrap().build;
+        assert_eq!(b.stats["abilityHaste"], 85.0);
+        assert_eq!(b.stats["critChance"], 0.25);
+        assert!(!b.stats.contains_key("resourceType")); // text, not a number
+        assert_eq!(b.ranks, [3, 1, 2, 1]);
+        assert_eq!(b.items, vec![3078, 220013]); // yours, not Bob's
+        assert!(!b.dead);
+        let dead = LIVE.replace(r#""isDead": false"#, r#""isDead": true"#);
+        assert!(parse_live(&dead).unwrap().build.dead);
+    }
+
+    #[test]
+    fn a_game_without_stats_gives_an_empty_build() {
+        let bare = r#"{"activePlayer": {"level": 1, "riotId": "Me#1"}, "allPlayers": []}"#;
+        assert_eq!(parse_live(bare).unwrap().build, Build::default());
     }
 
     #[test]
