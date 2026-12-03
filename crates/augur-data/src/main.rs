@@ -3,6 +3,7 @@
 //!   augur-data build                      download every source, rewrite data/
 //!   augur-data score <champion> <augment>... [--picked <augment>...]
 
+mod champdata;
 mod kiwi;
 mod tags;
 

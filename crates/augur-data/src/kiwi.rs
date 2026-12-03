@@ -1,7 +1,7 @@
 //! Augment text, from Mayhem's mode data (kiwi.bin.json) and the game's string table.
 
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 pub const KIWI_BIN_URL: &str =
     "https://raw.communitydragon.org/latest/game/maps/modespecificdata/kiwi.bin.json";
@@ -47,6 +47,41 @@ pub fn augment_texts(kiwi_bin: &str, stringtable: &str) -> Result<HashMap<i64, S
     Ok(out)
 }
 
+/// Augment id -> each data value of its root spell (the numbers behind `@Name@` in its text), first
+/// value only, rounded to 6 decimals. E.g. Archmage -> {"RefundPercent": 0.3}, Recursion ->
+/// {"AbilityHaste": 60}.
+///
+/// Each `AugmentData` entry names its `RootSpell`, a key in the same bin whose
+/// `mSpell.DataValues` is a list of `{name, values}`.
+pub fn augment_values(kiwi_bin: &str) -> Result<HashMap<i64, BTreeMap<String, f64>>, String> {
+    let bin: Value = serde_json::from_str(kiwi_bin).map_err(|e| format!("kiwi.bin.json: {e}"))?;
+    let top = bin.as_object().ok_or("kiwi.bin.json is not an object")?;
+    let mut out = HashMap::new();
+    for entry in top.values().filter(|v| v.get("__type").and_then(Value::as_str) == Some("AugmentData")) {
+        let Some(id) = entry.get("AugmentPlatformId").and_then(Value::as_i64) else { continue };
+        let Some(spell) = entry.get("RootSpell").and_then(Value::as_str).and_then(|k| top.get(k)) else {
+            continue;
+        };
+        let values: BTreeMap<String, f64> = spell
+            .pointer("/mSpell/DataValues")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|dv| {
+                let name = dv.get("name")?.as_str()?;
+                let first = dv.get("values")?.as_array()?.first()?.as_f64()?;
+                // The bin stores 32-bit floats: 0.30000001192092896 is 0.3.
+                Some((name.to_string(), (first * 1e6).round() / 1e6))
+            })
+            .collect();
+        out.insert(id, values);
+    }
+    if out.is_empty() {
+        return Err("no augment data values found in kiwi.bin.json".into());
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -66,6 +101,27 @@ mod tests {
         assert_eq!(texts.len(), 2);
         assert_eq!(texts[&1305], "Gain <speed>Movement Speed</speed>.");
         assert_eq!(texts[&1001], "Gain a <shield>Shield</shield>.");
+    }
+
+    const VALUES_BIN: &str = r#"{
+      "Maps/ModeSpecificData/Augments/ARAM_Archmage": {"__type": "AugmentData", "AugmentPlatformId": 2087,
+          "RootSpell": "Maps/ModeSpecificData/Augments/ARAM_Archmage/Augment_ARAM_Archmage"},
+      "Maps/ModeSpecificData/Augments/ARAM_Archmage/Augment_ARAM_Archmage": {"__type": "SpellObject",
+          "mSpell": {"DataValues": [{"name": "RefundPercent", "values": [0.30000001192092896, 0.3]},
+                                    {"name": "Tooltip"}, {"name": "MaxLevel", "values": [1.0]}]}},
+      "Maps/ModeSpecificData/Augments/ARAM_Lost": {"__type": "AugmentData", "AugmentPlatformId": 9,
+          "RootSpell": "Nowhere"}
+    }"#;
+
+    #[test]
+    fn reads_each_augments_data_values() {
+        let values = augment_values(VALUES_BIN).unwrap();
+        assert_eq!(values.len(), 1);
+        let archmage = &values[&2087];
+        assert_eq!(archmage["RefundPercent"], 0.3);
+        assert_eq!(archmage["MaxLevel"], 1.0);
+        assert!(!archmage.contains_key("Tooltip"));
+        assert!(augment_values("{}").is_err());
     }
 
     #[test]
