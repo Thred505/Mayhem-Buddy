@@ -11,6 +11,13 @@ into tier letters and doesn't show the win rates. Augur is free and non-commerci
 Augment names, rarities, text and champion lists come from CommunityDragon
 (https://www.communitydragon.org/), a mirror of League of Legends game data.
 
+## Data Dragon
+
+Item names, item stats, item icons, and champion roles and cooldowns come from Riot Games' Data
+Dragon (https://developer.riotgames.com/docs/lol#data-dragon). `data/icons.bin` holds item icons
+scaled down from Data Dragon; they are Riot Games' art, used under Riot's Legal Jibber Jabber
+policy (https://www.riotgames.com/en/legal).
+
 ## Hexsight
 
 The card geometry, the cards-on-screen pixel check, the name matcher, the title-band handling, the

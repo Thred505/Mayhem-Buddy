@@ -866,10 +866,6 @@
     "name": "Shark Bait",
     "tags": []
   },
-  "2034": {
-    "name": "Shark Tempest",
-    "tags": []
-  },
   "2043": {
     "name": "Nature is Healing",
     "tags": [
@@ -1063,13 +1059,6 @@
       "mobility"
     ]
   },
-  "2134": {
-    "name": "Surge Field",
-    "tags": [
-      "haste",
-      "mobility"
-    ]
-  },
   "2135": {
     "name": "Pin Cushion",
     "tags": [
@@ -1080,13 +1069,6 @@
   "2136": {
     "name": "Trusty Weapon",
     "tags": []
-  },
-  "2137": {
-    "name": "Pat On The Back",
-    "tags": [
-      "shield",
-      "mobility"
-    ]
   },
   "2138": {
     "name": "Adaptive Ward",
@@ -1355,6 +1337,22 @@
   },
   "3173": {
     "name": "DOOM",
+    "tags": []
+  },
+  "3262": {
+    "name": "Slime Time",
+    "tags": []
+  },
+  "3263": {
+    "name": "Steadfaster Presence",
+    "tags": []
+  },
+  "3264": {
+    "name": "Mystic Guard",
+    "tags": []
+  },
+  "3265": {
+    "name": "Fortified",
     "tags": []
   }
 }

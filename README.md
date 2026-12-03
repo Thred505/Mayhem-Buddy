@@ -35,6 +35,48 @@ Never edit that file; the next build overwrites it. To change an augment's tags,
 
 Known tags: ap, ad, on-hit, crit, attack-speed, haste, tank, heal, shield, mobility, burn, execute.
 
+### Play styles
+
+Play styles are augment chains we pick by hand: which augments start and build one, who it suits,
+one line on how to play it, and the items that fit. Write them in `data/styles.edits.json`, by
+name. The build checks every name and writes `data/styles.json` and `data/icons.bin`; never edit
+those two. Their version goes up by one whenever anything in them changes.
+
+    {
+      "odd_kits": { "Jayce": "transforms" },
+      "grants": { "haste": { "Recursion": "AbilityHaste" } },
+      "styles": [{
+        "id": "archmage-loop", "name": "Archmage loop", "kind": "generic",
+        "roles": ["mage", "support", "tank"],
+        "core": ["Archmage"], "support": ["Infinite Recursion", "Recursion"], "full": 3,
+        "play": "Alternate your two loop spells; keep the others ready.",
+        "items": { "ap": ["Cosmic Drive"], "ad": ["Spear of Shojin"] },
+        "goal": { "type": "spell_loop", "loop_s": 0.75 },
+        "overrides": { "Miss Fortune": { "spells": ["W", "E"] }, "Zilean": { "target": 200 } }
+      }]
+    }
+
+- `kind`: `generic` suits every champion with one of its `roles` (assassin, fighter, mage,
+  marksman, support, tank); `champion` suits only the `champions` it names.
+- `core`: taking any one starts the style. `support`: augments that build it. `full`: how many
+  picked members complete it (default 3).
+- `items`: by the champion's damage type, AP or AD, taken from its most-played AramHex core build.
+- `goal`: `spell_loop` works out, per champion, the ability haste a two-spell Archmage loop needs.
+  Each cast refunds `refund` (default: the first core augment's `RefundPercent`) of its base
+  cooldown to the other spell; `loop_s` is how soon a spell must be back. The two loop spells are
+  the two basic spells with the shortest max-rank cooldown. `stat` sets one threshold, e.g.
+  `{ "type": "stat", "stat": "crit", "target": 1.0 }`.
+- `overrides`, per champion: `skip`, `spells`, `items`, `target` (a hand-set number instead of the
+  math).
+- `odd_kits`: champions whose kit breaks the cooldown math. They get no loop target unless an
+  override sets their `spells` or `target`. Champions with an ammo, passive or zero-cooldown basic
+  spell are flagged by themselves. The build prints every flagged champion as `review:`.
+- `grants`: which data value of an augment counts toward a goal's stat, e.g. Recursion's
+  `AbilityHaste` (60) counts as haste.
+
+After a build, push `data/` to main: Augur fetches `data/styles.json` and `data/icons.bin` from
+this repo at startup and takes them when their version is higher than the copy it has.
+
 ## Following a game (build step 3)
 
 On Windows, with League in Borderless or Windowed mode, run `augur.exe` with no arguments and leave

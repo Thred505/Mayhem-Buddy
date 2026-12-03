@@ -10,8 +10,9 @@ mod style_build;
 mod tags;
 
 use augur_core::fetch::{Fetch, Http, text};
+use augur_core::icons::Icons;
 use augur_core::pack::{DataPack, Tier};
-use augur_core::{aramhex, cdragon, score, tiers};
+use augur_core::{aramhex, cdragon, score, styles, tiers};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -49,15 +50,11 @@ fn build(dir: &Path) -> Result<(), String> {
     let champions = cdragon::champions(&get(&cd(cdragon::CHAMPIONS))?)?;
 
     println!("Augment text (about 45 MB)…");
-    let texts = kiwi::augment_texts(&get(kiwi::KIWI_BIN_URL)?, &get(kiwi::STRINGTABLE_URL)?)?;
+    let kiwi_bin = get(kiwi::KIWI_BIN_URL)?;
+    let texts = kiwi::augment_texts(&kiwi_bin, &get(kiwi::STRINGTABLE_URL)?)?;
     let auto = tags::draft_all(&augments, &texts);
     write(&dir.join("tags.auto.json"), &tags::auto_json(&augments, &auto))?;
-    let edits_path = dir.join("tags.edits.json");
-    let edits_json = match std::fs::read_to_string(&edits_path) {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "{}".into(),
-        Err(e) => return Err(format!("{}: {e}", edits_path.display())),
-    };
+    let edits_json = read_or_empty(&dir.join("tags.edits.json"))?;
     let warnings = tags::apply(&mut augments, &auto, &tags::load_edits(&edits_json)?);
 
     println!("AramHex stats…");
@@ -71,7 +68,87 @@ fn build(dir: &Path) -> Result<(), String> {
     DataPack::from_json(&json)?; // what Augur will load must load
     write(&dir.join("starter.json"), &(json + "\n"))?;
     report(&pack, &texts, &total, &warnings);
+    build_styles(dir, &http, &pack, &latest, &kiwi_bin)
+}
+
+/// `data/styles.json` and `data/icons.bin` from `data/styles.edits.json` and game data.
+fn build_styles(
+    dir: &Path,
+    http: &Http,
+    pack: &DataPack,
+    latest: &aramhex::Latest,
+    kiwi_bin: &str,
+) -> Result<(), String> {
+    let get = |url: &str| -> Result<String, String> { text(http.get(url)?) };
+    let edits = style_build::load_edits(&read_or_empty(&dir.join("styles.edits.json"))?)?;
+
+    println!("\nPlay styles: Data Dragon items and champions, AramHex core builds…");
+    let version = items::latest_version(&get(items::VERSIONS_URL)?)?;
+    let items = items::Items::parse(&get(&items::item_url(&version))?)?;
+    let core_bytes = aramhex::download_bytes(http, aramhex::BASE, latest, aramhex::CORE_BUILDS_FILE)?;
+    let core_builds = items::core_builds(&text(core_bytes)?)?;
+    let values = kiwi::augment_values(kiwi_bin)?;
+    let facts = champdata::champions(&get(&champdata::full_url(&version))?)?;
+    let roles = facts.iter().map(|(id, f)| (*id, f.roles.clone())).collect();
+    let cooldowns = facts.iter().map(|(id, f)| (*id, f.cooldowns.clone())).collect();
+    let unread: Vec<&str> =
+        pack.champions.iter().filter(|c| !facts.contains_key(&c.id)).map(|c| c.name.as_str()).collect();
+
+    let patch: String = version.split('.').take(2).collect::<Vec<_>>().join(".");
+    let previous = match std::fs::read_to_string(dir.join(styles::STYLES_FILE)) {
+        Ok(s) => Some(s),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("data/styles.json: {e}")),
+    };
+    let game = style_build::GameData {
+        pack,
+        patch: &patch,
+        roles: &roles,
+        cooldowns: &cooldowns,
+        values: &values,
+        items: &items,
+        core_builds: &core_builds,
+    };
+    let built = style_build::build(&edits, &game, previous.as_deref())?;
+
+    println!("Icons for {} items…", built.styles.items.len());
+    let mut icons = Icons { version: built.styles.version, png: BTreeMap::new() };
+    for id in built.styles.items.keys() {
+        let png = http.get(&items::icon_url(&version, *id))?;
+        icons.png.insert(*id, items::small_icon(&png).map_err(|e| format!("item {id}'s icon: {e}"))?);
+    }
+    let json = built.styles.to_json() + "\n";
+    let icon_bytes = icons.encode();
+    Icons::decode(&icon_bytes)?; // what Augur will load must load
+    write(&dir.join(styles::STYLES_FILE), &json)?;
+    std::fs::write(dir.join(styles::ICONS_FILE), &icon_bytes).map_err(|e| format!("icons.bin: {e}"))?;
+
+    let targets: usize = built.styles.styles.iter().map(|s| s.targets.len()).sum();
+    println!(
+        "\nWrote data/styles.json v{} (patch {patch}, {} KB): {} styles, {targets} champion targets, {} items, {} grants.",
+        built.styles.version,
+        json.len() / 1024,
+        built.styles.styles.len(),
+        built.styles.items.len(),
+        built.styles.grants.len()
+    );
+    println!("Wrote data/icons.bin ({} KB).", icon_bytes.len() / 1024);
+    for line in &built.review {
+        println!("review: {line}");
+    }
+    if !unread.is_empty() {
+        println!("Champions missing from Data Dragon: {unread:?}");
+    }
     Ok(())
+}
+
+/// A file's text, or "{}" when it doesn't exist.
+fn read_or_empty(path: &Path) -> Result<String, String> {
+    match std::fs::read_to_string(path) {
+        Ok(s) => Ok(s),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok("{}".into()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
 }
 
 fn write(path: &Path, contents: &str) -> Result<(), String> {

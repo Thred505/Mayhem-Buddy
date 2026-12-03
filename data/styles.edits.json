@@ -1,0 +1,37 @@
+{
+  "odd_kits": {
+    "Elise": "transforms",
+    "Gnar": "transforms",
+    "Jayce": "transforms",
+    "Nidalee": "transforms",
+    "Ryze": "his passive resets cooldowns",
+    "Yasuo": "Q cooldown scales with attack speed",
+    "Yone": "Q cooldown scales with attack speed"
+  },
+  "grants": {
+    "haste": {
+      "Infinite Recursion": "StartingHaste",
+      "Recursion": "AbilityHaste"
+    }
+  },
+  "styles": [
+    {
+      "id": "archmage-loop",
+      "name": "Archmage loop",
+      "kind": "generic",
+      "roles": ["mage", "support", "tank"],
+      "core": ["Archmage"],
+      "support": ["Infinite Recursion", "Recursion", "Shrink Engine", "Mind to Matter"],
+      "play": "Alternate your two loop spells; keep the others ready so every refund lands on the loop.",
+      "items": {
+        "ap": ["Cosmic Drive", "Malignance"],
+        "ad": ["Spear of Shojin", "Serylda's Grudge"]
+      },
+      "goal": { "type": "spell_loop", "loop_s": 0.75 },
+      "overrides": {
+        "Ashe": { "spells": ["E", "R"] },
+        "Miss Fortune": { "spells": ["W", "E"] }
+      }
+    }
+  ]
+}
