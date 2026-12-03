@@ -90,7 +90,7 @@ At each pick it prints what the overlay will show, for example:
 With the play-style list (see "Play styles" above) each card gets the list's note instead, and the
 lines under the cards and what to buy while you're dead are printed too:
 
-    Cards: S Mystic Punch, unlocks Archmage loop | B Sneakerhead | few games Symphony of War
+    Cards: S Archmage, unlocks Archmage loop | B Sneakerhead | few games Symphony of War
     Cards: B Recursion, +60 haste → 145 / 230 | A Blade Waltz | C Spin To Win
     Under the cards: Archmage loop: Alternate your two loop spells; … / haste 85 / 230 · Q 2.2 s, W 7.6 s
     Dead: Archmage loop · haste 85 / 230; buy Cosmic Drive, Malignance

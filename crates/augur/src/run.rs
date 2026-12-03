@@ -116,6 +116,7 @@ pub struct Runner<'a> {
     clock: Instant,
     /// Said this game: which stats the game sends; said for this death: what to buy.
     stats_said: bool,
+    stats_none_said: bool,
     dead_said: bool,
 }
 
@@ -163,6 +164,7 @@ impl<'a> Runner<'a> {
             build: None,
             clock: now,
             stats_said: false,
+            stats_none_said: false,
             dead_said: false,
         })
     }
@@ -348,10 +350,17 @@ impl<'a> Runner<'a> {
     /// what the play style suggests buying.
     fn got_build(&mut self, build: Build, now: Instant) {
         if !self.stats_said {
-            self.stats_said = true;
-            let names: Vec<&str> = build.stats.keys().map(String::as_str).collect();
-            let names = if names.is_empty() { "none".to_string() } else { names.join(", ") };
-            self.say(&format!("Live stats: {names}"));
+            if build.stats.is_empty() {
+                // Keep waiting: this line is how the first game shows the field name.
+                if !self.stats_none_said {
+                    self.stats_none_said = true;
+                    self.say("Live stats: none yet");
+                }
+            } else {
+                self.stats_said = true;
+                let names: Vec<&str> = build.stats.keys().map(String::as_str).collect();
+                self.say(&format!("Live stats: {}", names.join(", ")));
+            }
         }
         let dead = build.dead;
         self.build = Some((build, now));
@@ -390,7 +399,7 @@ impl<'a> Runner<'a> {
             }
         }
         self.say("Mayhem game started");
-        (self.build, self.stats_said, self.dead_said) = (None, false, false);
+        (self.build, self.stats_said, self.stats_none_said, self.dead_said) = (None, false, false, false);
         self.tracker = Tracker::default();
         self.watch = Watch::default();
         self.hook_refused = false;
@@ -1160,6 +1169,61 @@ pub(crate) mod tests {
         }
         assert_eq!(game.matches("Live stats:").count(), 1);
         assert_eq!(game.matches("Dead:").count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn live_stats_wait_for_an_answer_that_has_them() {
+        let dir = logs_dir("stats-wait");
+        let ocr = FakeOcr(None);
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut env = FakeEnv::default();
+        in_mayhem_game(&mut env);
+        r.tick(&mut env, t0);
+        r.tick(&mut env, ms(t0, 2000));
+        env.build(3, false);
+        r.tick(&mut env, ms(t0, 4000));
+        r.tick(&mut env, ms(t0, 6000));
+        let game = read_log(&dir, "game-");
+        assert_eq!(game.matches("Live stats: none yet").count(), 1, "{game}");
+        assert_eq!(game.matches("Live stats: abilityHaste, critChance").count(), 1, "{game}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_build_older_than_ten_seconds_shows_no_numbers() {
+        let dir = logs_dir("stale");
+        let ocr = Script(std::cell::RefCell::new(vec![
+            line("Mystic Punch", 0.26),
+            line("Sneakerhead", 0.5),
+            line("Symphony of War", 0.74),
+        ]));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        r.swap_styles(styles(), "built in", &[]);
+        let mut env = FakeEnv::default();
+        in_mayhem_game(&mut env);
+        env.build(3, false);
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        r.tick(&mut env, t0);
+        env.clicks = vec![(500, 450)];
+        r.tick(&mut env, ms(t0, 200));
+        let at = close_cards(&mut r, &mut env, t0, 200);
+        // The game stops answering; new cards come up well over ten seconds after the last answer.
+        env.live = Some((500, String::new()));
+        *ocr.0.borrow_mut() = vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5)];
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        let later = at + 20_000;
+        for step in 0..3 {
+            r.tick(&mut env, ms(t0, later + step * 200));
+        }
+        let game = read_log(&dir, "game-");
+        assert!(game.contains("Cards: B Sneakerhead, builds Punch loop (2 of 2) | A Blade Waltz"), "{game}");
+        assert!(!game.contains("+60 haste → 145"), "{game}");
+        for l in game.lines().filter(|l| l.contains("Under the cards:")) {
+            assert!(!l.contains("haste"), "{l}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
