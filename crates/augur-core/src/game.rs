@@ -1,0 +1,305 @@
+//! The game watcher's rules: what League is doing, when a Mayhem game starts and ends, your
+//! champion and level, and how often the card reader looks. The requests and the clock belong to
+//! the caller, so this runs on Linux. The phase grouping, the pick levels and the scan pauses are
+//! Hexsight's, tuned in real games (adapted from Hexsight (github.com/bard58/hexsight, MIT; see
+//! THIRD-PARTY-NOTICES.md)).
+
+use crate::pack::DataPack;
+use crate::riot::{Live, MAYHEM_MODE, MAYHEM_QUEUE, Phase, Session, champion_of};
+use std::time::Duration;
+
+/// The levels of the pick screens. A screen at another level is still seen: see `scan_pause`.
+pub const PICK_LEVELS: [i64; 4] = [3, 7, 11, 15];
+/// Failed session reads in a row before the phase counts as lost. One slow reply doesn't end a game.
+const SESSION_MISSES: u32 = 3;
+/// How often the card reader looks while the cards are up, and from the moment a pick level is
+/// reached until that pick is recorded. The game holds a pick until your shop opens (at spawn,
+/// while dead, or in the fountain), so the wait can be long; a look without cards costs a capture
+/// and the pixel check, no OCR.
+pub const SCAN_FAST: Duration = Duration::from_millis(500);
+/// How often the card reader looks the rest of the game: a pick screen can come when nobody
+/// expected it (a Headliner's extra screen, for one).
+pub const HEARTBEAT: Duration = Duration::from_millis(1500);
+/// The pace after the four normal picks: a fifth screen is rare.
+pub const HEARTBEAT_FINISHED: Duration = Duration::from_secs(5);
+
+/// What the tray will say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    WaitingForLeague,
+    LeagueOpen,
+    InLobby,
+    InGame,
+    ReadingCards,
+    SetBorderless,
+}
+
+impl Status {
+    pub fn text(self) -> &'static str {
+        match self {
+            Status::WaitingForLeague => "Waiting for League",
+            Status::LeagueOpen => "League open",
+            Status::InLobby => "In lobby",
+            Status::InGame => "In game",
+            Status::ReadingCards => "Reading cards",
+            Status::SetBorderless => "Set League to Borderless",
+        }
+    }
+}
+
+/// The Mayhem game being played.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Game {
+    /// From the client's session, once it has one.
+    pub id: Option<i64>,
+    pub champion: Option<i64>,
+    /// 0 until the game answers.
+    pub level: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    Started,
+    Ended { id: Option<i64> },
+    Champion(i64),
+    Level(i64),
+}
+
+#[derive(Debug, Default)]
+pub struct Watcher {
+    client: bool,
+    phase: Phase,
+    misses: u32,
+    queue: Option<i64>,
+    game_id: Option<i64>,
+    /// The game's mode from the Live Client, for a session that names no queue.
+    mode: Option<String>,
+    game: Option<Game>,
+}
+
+impl Watcher {
+    pub fn game(&self) -> Option<&Game> {
+        self.game.as_ref()
+    }
+
+    /// Ask the Live Client: a game is running, and it is Mayhem or its queue isn't known yet.
+    pub fn wants_live(&self) -> bool {
+        self.phase == Phase::InGame && self.queue.is_none_or(|q| q == MAYHEM_QUEUE)
+    }
+
+    pub fn status(&self) -> Status {
+        if !self.client {
+            return Status::WaitingForLeague;
+        }
+        match self.phase {
+            Phase::Lobby | Phase::ChampSelect => Status::InLobby,
+            Phase::InGame if self.game.is_some() => Status::InGame,
+            _ => Status::LeagueOpen,
+        }
+    }
+
+    /// The League client isn't running.
+    pub fn no_client(&mut self) -> Vec<Change> {
+        let ended = self.end();
+        *self = Watcher::default();
+        ended
+    }
+
+    /// One read of the client's gameflow session; `None` when the request failed.
+    pub fn session(&mut self, read: Option<Session>) -> Vec<Change> {
+        self.client = true;
+        let Some(s) = read else {
+            self.misses += 1;
+            if self.misses >= SESSION_MISSES {
+                self.phase = Phase::None;
+                (self.queue, self.game_id, self.mode) = (None, None, None);
+            }
+            return self.update();
+        };
+        self.misses = 0;
+        let in_game = s.phase == Phase::InGame;
+        // In game, a read without a queue or id keeps the last one.
+        self.queue = s.queue.or(if in_game { self.queue } else { None });
+        self.game_id = s.game_id.or(if in_game { self.game_id } else { None });
+        if !in_game {
+            self.mode = None;
+        }
+        self.phase = s.phase;
+        if let Some(g) = self.game.as_mut()
+            && g.id.is_none()
+        {
+            g.id = self.game_id;
+        }
+        self.update()
+    }
+
+    /// One read of the Live Client; `None` when it didn't answer.
+    pub fn live(&mut self, read: Option<&Live>, pack: &DataPack) -> Vec<Change> {
+        let Some(live) = read else { return vec![] };
+        self.mode = live.mode.clone();
+        let mut out = self.update();
+        if let Some(g) = self.game.as_mut() {
+            if g.champion.is_none()
+                && let Some(c) = champion_of(pack, live)
+            {
+                g.champion = Some(c);
+                out.push(Change::Champion(c));
+            }
+            if live.level > 0 && live.level != g.level {
+                g.level = live.level;
+                out.push(Change::Level(live.level));
+            }
+        }
+        out
+    }
+
+    /// The client's queue decides; without one, the game's mode.
+    fn mayhem(&self) -> bool {
+        match self.queue {
+            Some(q) => q == MAYHEM_QUEUE,
+            None => self.mode.as_deref() == Some(MAYHEM_MODE),
+        }
+    }
+
+    fn update(&mut self) -> Vec<Change> {
+        let on = self.phase == Phase::InGame && self.mayhem();
+        match (on, self.game.is_some()) {
+            (true, false) => {
+                self.game = Some(Game { id: self.game_id, ..Game::default() });
+                vec![Change::Started]
+            }
+            (false, true) => self.end(),
+            _ => vec![],
+        }
+    }
+
+    fn end(&mut self) -> Vec<Change> {
+        self.game.take().map(|g| vec![Change::Ended { id: g.id }]).unwrap_or_default()
+    }
+}
+
+/// Pick screens due by `level`.
+pub fn picks_due(level: i64) -> usize {
+    PICK_LEVELS.iter().filter(|&&l| level >= l).count()
+}
+
+/// The pause before the card reader's next look, with `recorded` picks so far; `None` while the
+/// level isn't known. Fast while the cards are up or a pick is owed, slower once it is picked.
+pub fn scan_pause(level: i64, recorded: usize, cards_up: bool) -> Option<Duration> {
+    if level <= 0 {
+        return None;
+    }
+    Some(if cards_up || picks_due(level) > recorded {
+        SCAN_FAST
+    } else if recorded >= PICK_LEVELS.len() {
+        HEARTBEAT_FINISHED
+    } else {
+        HEARTBEAT
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pack::sample_pack;
+
+    fn session(phase: Phase, queue: Option<i64>, game_id: Option<i64>) -> Option<Session> {
+        Some(Session { phase, queue, game_id })
+    }
+
+    fn live(level: i64, mode: &str) -> Live {
+        Live {
+            mode: Some(mode.into()),
+            level,
+            champion_raw: "game_character_displayname_MonkeyKing".into(),
+            champion_name: "Wukong".into(),
+        }
+    }
+
+    #[test]
+    fn follows_a_mayhem_game_from_lobby_to_end() {
+        let pack = sample_pack();
+        let mut w = Watcher::default();
+        assert_eq!(w.status(), Status::WaitingForLeague);
+        assert_eq!(w.session(session(Phase::None, None, None)), vec![]);
+        assert_eq!(w.status(), Status::LeagueOpen);
+        w.session(session(Phase::ChampSelect, Some(2400), None));
+        assert_eq!(w.status(), Status::InLobby);
+        assert!(!w.wants_live());
+        assert_eq!(w.session(session(Phase::InGame, Some(2400), Some(77))), vec![Change::Started]);
+        assert_eq!(w.status(), Status::InGame);
+        assert!(w.wants_live());
+        assert_eq!(w.game().unwrap().id, Some(77));
+        assert_eq!(w.live(Some(&live(3, "KIWI")), &pack), vec![Change::Champion(62), Change::Level(3)]);
+        assert_eq!(w.live(Some(&live(3, "KIWI")), &pack), vec![]);
+        assert_eq!(w.live(None, &pack), vec![]);
+        assert_eq!(w.game().unwrap().level, 3);
+        assert_eq!(
+            w.session(session(Phase::PostGame, Some(2400), Some(77))),
+            vec![Change::Ended { id: Some(77) }]
+        );
+        assert_eq!(w.status(), Status::LeagueOpen);
+        assert!(w.game().is_none());
+    }
+
+    #[test]
+    fn another_queue_is_not_watched() {
+        let pack = sample_pack();
+        let mut w = Watcher::default();
+        assert_eq!(w.session(session(Phase::InGame, Some(450), Some(5))), vec![]);
+        assert!(!w.wants_live());
+        assert_eq!(w.live(Some(&live(3, "ARAM")), &pack), vec![]);
+        assert_eq!(w.status(), Status::LeagueOpen);
+    }
+
+    #[test]
+    fn a_game_without_a_queue_is_mayhem_when_the_game_says_kiwi() {
+        let pack = sample_pack();
+        let mut w = Watcher::default();
+        assert_eq!(w.session(session(Phase::InGame, None, None)), vec![]);
+        assert!(w.wants_live(), "the queue isn't known: ask the game");
+        assert_eq!(
+            w.live(Some(&live(1, "KIWI")), &pack),
+            vec![Change::Started, Change::Champion(62), Change::Level(1)]
+        );
+        // The session's id arrives late.
+        w.session(session(Phase::InGame, None, Some(90)));
+        assert_eq!(w.game().unwrap().id, Some(90));
+    }
+
+    #[test]
+    fn one_failed_read_does_not_end_a_game_but_three_do() {
+        let mut w = Watcher::default();
+        w.session(session(Phase::InGame, Some(2400), Some(77)));
+        assert_eq!(w.session(None), vec![]);
+        assert_eq!(w.session(None), vec![]);
+        assert_eq!(w.game().unwrap().id, Some(77));
+        assert_eq!(w.session(None), vec![Change::Ended { id: Some(77) }]);
+    }
+
+    #[test]
+    fn the_client_closing_ends_the_game() {
+        let mut w = Watcher::default();
+        w.session(session(Phase::InGame, Some(2400), Some(77)));
+        assert_eq!(w.no_client(), vec![Change::Ended { id: Some(77) }]);
+        assert_eq!(w.status(), Status::WaitingForLeague);
+        assert_eq!(w.no_client(), vec![]);
+    }
+
+    #[test]
+    fn picks_come_at_three_seven_eleven_and_fifteen() {
+        let due: Vec<usize> = [1, 2, 3, 6, 7, 10, 11, 14, 15, 18].map(picks_due).to_vec();
+        assert_eq!(due, vec![0, 0, 1, 1, 2, 2, 3, 3, 4, 4]);
+    }
+
+    #[test]
+    fn looks_fast_from_a_pick_level_until_the_pick_then_slower() {
+        assert_eq!(scan_pause(0, 0, false), None, "level not known yet");
+        assert_eq!(scan_pause(3, 0, false), Some(SCAN_FAST), "level 3, at spawn: the first pick is owed");
+        assert_eq!(scan_pause(3, 1, false), Some(HEARTBEAT), "picked");
+        assert_eq!(scan_pause(6, 1, true), Some(SCAN_FAST), "cards up when nothing was owed");
+        assert_eq!(scan_pause(7, 1, false), Some(SCAN_FAST), "level 7: owed until picked, however long");
+        assert_eq!(scan_pause(12, 2, false), Some(SCAN_FAST), "level 11's pick is owed too");
+        assert_eq!(scan_pause(15, 4, false), Some(HEARTBEAT_FINISHED), "all four picked");
+    }
+}
