@@ -8,6 +8,7 @@ pub mod fetch;
 pub mod game;
 pub mod geometry;
 pub mod goals;
+pub mod icons;
 pub mod localapi;
 pub mod matcher;
 pub mod pack;
