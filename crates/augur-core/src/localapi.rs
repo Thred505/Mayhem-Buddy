@@ -182,6 +182,7 @@ fn dechunk(mut data: &[u8]) -> Result<Option<Vec<u8>>, String> {
         let size = std::str::from_utf8(&data[..i])
             .ok()
             .and_then(|s| usize::from_str_radix(s.split(';').next().unwrap_or("").trim(), 16).ok())
+            .filter(|&n| n <= MAX_BODY)
             .ok_or("bad chunk size")?;
         data = &data[i + 2..];
         if size == 0 {
@@ -452,6 +453,15 @@ mod tests {
         assert!(response("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nshort").is_err());
         assert!(response("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWi").is_err());
         assert!(response("").is_err());
+    }
+
+    #[test]
+    fn refuses_oversized_chunk_sizes_without_panicking() {
+        assert!(
+            response("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nx").is_err()
+        );
+        let over = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\nx", MAX_BODY + 1);
+        assert!(response(&over).is_err());
     }
 
     #[test]
