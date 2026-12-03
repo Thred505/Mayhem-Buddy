@@ -23,48 +23,70 @@ pub fn save_band(dir: &Path, bgra: &[u8], w: u32, h: u32, keep: usize) -> Result
     let rgba: Vec<u8> = band.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], 255]).collect();
     let img = image::RgbaImage::from_raw(w, rows, rgba).ok_or("bad band size")?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let millis =
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
-    let path = dir.join(format!("band-{millis:015}.png"));
+    let path = dir.join(format!("band-{}.png", stamp()));
     img.save(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut bands: Vec<PathBuf> = std::fs::read_dir(dir)
+    keep_newest(dir, "band-", ".png", keep)?;
+    Ok(path)
+}
+
+/// Delete all but the newest `keep` files in `dir` named `<prefix>…<suffix>`. The names carry a
+/// zero-padded time, so the newest sort last.
+pub fn keep_newest(dir: &Path, prefix: &str, suffix: &str, keep: usize) -> Result<(), String> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
         .map_err(|e| e.to_string())?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| {
             p.file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("band-") && n.ends_with(".png"))
+                .is_some_and(|n| n.starts_with(prefix) && n.ends_with(suffix))
         })
         .collect();
-    bands.sort();
-    let extra = bands.len().saturating_sub(keep);
-    for old in &bands[..extra] {
+    files.sort();
+    let extra = files.len().saturating_sub(keep);
+    for old in &files[..extra] {
         let _ = std::fs::remove_file(old);
     }
-    Ok(path)
+    Ok(())
 }
 
-/// Appends timestamped lines to `watch.log` and echoes them to the terminal.
+/// Milliseconds since 1970, zero-padded, for file names that sort by time.
+pub fn stamp() -> String {
+    let millis =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    format!("{millis:015}")
+}
+
+/// Writes timestamped lines to a log file, and echoes them to the terminal when asked.
 pub struct Log {
     file: std::fs::File,
+    echo: bool,
 }
 
 impl Log {
+    /// `watch.log` in `dir`, appended to and echoed.
     pub fn open(dir: &Path) -> Result<Log, String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        let path = dir.join("watch.log");
+        Log::at(&dir.join("watch.log"), true, true)
+    }
+
+    /// The log at `path`: appended to or started fresh, echoed or not.
+    pub fn at(path: &Path, append: bool, echo: bool) -> Result<Log, String> {
         let file = std::fs::OpenOptions::new()
             .create(true)
-            .append(true)
-            .open(&path)
+            .write(true)
+            .append(append)
+            .truncate(!append)
+            .open(path)
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok(Log { file })
+        Ok(Log { file, echo })
     }
 
     pub fn say(&mut self, line: &str) {
         let secs =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let _ = writeln!(std::io::stdout(), "{line}");
+        if self.echo {
+            let _ = writeln!(std::io::stdout(), "{line}");
+        }
         let _ = writeln!(self.file, "{secs} {line}");
     }
 }
@@ -100,6 +122,22 @@ mod tests {
         assert!(!saved[0].exists() && saved[3].exists());
         let img = image::open(&saved[3]).unwrap();
         assert_eq!((img.width(), img.height()), (w, band_rows(h).1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_log_starts_fresh_or_appends() {
+        let dir = std::env::temp_dir().join(format!("augur-test-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.log");
+        Log::at(&path, false, false).unwrap().say("one");
+        Log::at(&path, true, false).unwrap().say("two");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(" one\n") && text.ends_with(" two\n"), "{text}");
+        Log::at(&path, false, false).unwrap().say("three");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("one") && text.ends_with(" three\n"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

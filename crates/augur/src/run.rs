@@ -1,0 +1,658 @@
+//! `augur.exe` with no arguments: wait for League, follow each Mayhem game, and check the picks
+//! against the match history afterwards. Until the overlay exists (build step 4) it prints what it
+//! sees. The Windows calls sit behind `Env`, so the whole loop runs with fakes on Linux.
+
+use crate::report::{Log, keep_newest, stamp};
+use augur_core::game::{Change, Status, Watcher};
+use augur_core::geometry::Rect;
+use augur_core::localapi::Response;
+use augur_core::matcher::Matcher;
+use augur_core::pack::DataPack;
+use augur_core::picks::{Check, Pick, Tracker, check};
+use augur_core::reader::Ocr;
+use augur_core::riot::{self, Lockfile, Session, WindowMode};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// Look for the League client this often while it's closed.
+const CLIENT_EVERY: Duration = Duration::from_secs(5);
+/// Ask the client's gameflow session, and the game's Live Client API, this often.
+const POLL_EVERY: Duration = Duration::from_secs(2);
+/// Waits before each try to read a finished game from the match history. The game can show up
+/// late, so the tries spread over about two minutes (Hexsight's numbers).
+const HISTORY_TRIES: [Duration; 5] = [
+    Duration::from_secs(4),
+    Duration::from_secs(10),
+    Duration::from_secs(20),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+];
+/// Game logs kept in the logs folder.
+const GAME_LOGS: usize = 20;
+
+const SESSION: &str = "/lol-gameflow/v1/session";
+const GAME_SETTINGS: &str = "/lol-game-settings/v1/game-settings";
+const GAME_VERSION: &str = "/lol-patch/v1/game-version";
+const CURRENT_SUMMONER: &str = "/lol-summoner/v1/current-summoner";
+const LIVE_DATA: &str = "/liveclientdata/allgamedata";
+
+/// The League game window: its client area on screen, and whether it is in front.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Window {
+    pub rect: Rect,
+    pub foreground: bool,
+}
+
+/// What the loop needs from Windows and from Riot's local APIs.
+pub trait Env {
+    /// The League client's lockfile, or `None` while the client isn't running.
+    fn lockfile(&mut self) -> Option<Lockfile>;
+    /// GET on the League Client API.
+    fn lcu(&mut self, lock: &Lockfile, path: &str) -> Result<Response, String>;
+    /// GET on the game's Live Client Data API.
+    fn live(&mut self, path: &str) -> Result<Response, String>;
+    fn game_window(&mut self) -> Option<Window>;
+    /// The screen inside `r`, as BGRA rows.
+    fn capture(&mut self, r: Rect) -> Option<Vec<u8>>;
+    /// Start or stop recording left clicks.
+    fn listen_clicks(&mut self, on: bool);
+    /// The left clicks since the last call, in screen pixels.
+    fn clicks(&mut self) -> Vec<(i32, i32)>;
+}
+
+/// A finished game waiting for the match history.
+struct HistoryCheck {
+    game_id: i64,
+    picks: Vec<Pick>,
+    tries: usize,
+    at: Instant,
+}
+
+pub struct Runner<'a> {
+    #[allow(dead_code)]
+    ocr: &'a dyn Ocr,
+    pack: DataPack,
+    #[allow(dead_code)]
+    matcher: Matcher,
+    logs: PathBuf,
+    /// `augur.log`: everything, started fresh at each run.
+    log: Log,
+    /// `game-<time>.log`: one game, from its start to its pick check.
+    game_log: Option<Log>,
+    watcher: Watcher,
+    lock: Option<Lockfile>,
+    puuid: Option<String>,
+    shown: Option<Status>,
+    fullscreen: bool,
+    tracker: Tracker,
+    history: Option<HistoryCheck>,
+    next_client: Instant,
+    next_session: Instant,
+    next_live: Instant,
+}
+
+/// The body of a 200 answer.
+fn ok_text(r: Result<Response, String>) -> Option<String> {
+    r.ok().filter(|r| r.status == 200).map(|r| r.text())
+}
+
+impl<'a> Runner<'a> {
+    pub fn new(ocr: &'a dyn Ocr, pack: DataPack, logs: &Path, now: Instant) -> Result<Runner<'a>, String> {
+        std::fs::create_dir_all(logs).map_err(|e| format!("{}: {e}", logs.display()))?;
+        let log = Log::at(&logs.join("augur.log"), false, true)?;
+        Ok(Runner {
+            ocr,
+            matcher: Matcher::from_pack(&pack),
+            pack,
+            logs: logs.to_path_buf(),
+            log,
+            game_log: None,
+            watcher: Watcher::default(),
+            lock: None,
+            puuid: None,
+            shown: None,
+            fullscreen: false,
+            tracker: Tracker::default(),
+            history: None,
+            next_client: now,
+            next_session: now,
+            next_live: now,
+        })
+    }
+
+    /// Use newer data (from the startup refresh).
+    pub fn swap_pack(&mut self, pack: DataPack, outcome: &str) {
+        self.matcher = Matcher::from_pack(&pack);
+        self.pack = pack;
+        self.say(&format!(
+            "Data: patch {} (AramHex #{}); refresh: {outcome}",
+            self.pack.patch, self.pack.aramhex_seq
+        ));
+    }
+
+    /// What the tray would say now.
+    pub fn status(&self) -> Status {
+        match self.watcher.status() {
+            Status::InGame if self.fullscreen => Status::SetBorderless,
+            Status::InGame if self.tracker.cards_up() => Status::ReadingCards,
+            s => s,
+        }
+    }
+
+    /// One pass: does what is due at `now`, and says when the next pass is due.
+    pub fn tick(&mut self, env: &mut dyn Env, now: Instant) -> Instant {
+        self.poll_client(env, now);
+        if self.watcher.wants_live() && now >= self.next_live {
+            self.next_live = now + POLL_EVERY;
+            let live = ok_text(env.live(LIVE_DATA)).and_then(|t| riot::parse_live(&t));
+            let changes = self.watcher.live(live.as_ref(), &self.pack);
+            self.apply(env, changes, now);
+        }
+        self.check_history(env, now);
+        let status = self.status();
+        if self.shown != Some(status) {
+            self.shown = Some(status);
+            self.say(&format!("Status: {}", status.text()));
+        }
+        self.next_due(now)
+    }
+
+    fn next_due(&self, now: Instant) -> Instant {
+        let mut next = if self.lock.is_none() { self.next_client } else { self.next_session };
+        if self.watcher.wants_live() {
+            next = next.min(self.next_live);
+        }
+        if let Some(h) = &self.history {
+            next = next.min(h.at);
+        }
+        next.max(now)
+    }
+
+    fn say(&mut self, line: &str) {
+        self.log.say(line);
+        if let Some(g) = self.game_log.as_mut() {
+            g.say(line);
+        }
+    }
+
+    fn poll_client(&mut self, env: &mut dyn Env, now: Instant) {
+        if self.lock.is_none() {
+            if now < self.next_client {
+                return;
+            }
+            self.next_client = now + CLIENT_EVERY;
+            let Some(lock) = env.lockfile() else {
+                let changes = self.watcher.no_client();
+                self.apply(env, changes, now);
+                return;
+            };
+            self.say(&format!("League client found (port {})", lock.port));
+            self.note_version(env, &lock);
+            self.lock = Some(lock);
+            self.next_session = now;
+        }
+        if now < self.next_session {
+            return;
+        }
+        self.next_session = now + POLL_EVERY;
+        let Some(lock) = self.lock.clone() else { return };
+        let read = match env.lcu(&lock, SESSION) {
+            Ok(r) if r.status == 200 => riot::parse_session(&r.text()),
+            // No gameflow session: the client is open and idle.
+            Ok(r) if r.status == 404 => Some(Session::default()),
+            _ => None,
+        };
+        if read.is_none() {
+            // The client may have closed, or restarted on a new port.
+            match env.lockfile() {
+                Some(l) if l == lock => {}
+                Some(l) => {
+                    self.say(&format!("League client restarted (port {})", l.port));
+                    self.lock = Some(l);
+                    self.puuid = None;
+                }
+                None => {
+                    self.say("League client closed");
+                    self.lock = None;
+                    self.puuid = None;
+                    self.next_client = now + CLIENT_EVERY;
+                    let changes = self.watcher.no_client();
+                    self.apply(env, changes, now);
+                    return;
+                }
+            }
+        }
+        let changes = self.watcher.session(read);
+        self.apply(env, changes, now);
+    }
+
+    /// Say so once when the game's patch is newer than the data's.
+    fn note_version(&mut self, env: &mut dyn Env, lock: &Lockfile) {
+        if let Some(version) = ok_text(env.lcu(lock, GAME_VERSION))
+            && riot::data_is_behind(&version, &self.pack.patch)
+        {
+            let game = version.trim().trim_matches('"').to_string();
+            self.say(&format!("Data from {}; the game is on {game}", self.pack.patch));
+        }
+    }
+
+    fn apply(&mut self, env: &mut dyn Env, changes: Vec<Change>, now: Instant) {
+        for change in changes {
+            match change {
+                Change::Started => self.game_started(env),
+                Change::Ended { id } => self.game_ended(env, id, now),
+                Change::Champion(id) => {
+                    let name =
+                        self.pack.champions.iter().find(|c| c.id == id).map_or("?", |c| c.name.as_str());
+                    let line = format!("Champion: {name}");
+                    self.say(&line);
+                }
+                Change::Level(level) => self.say(&format!("Level {level}")),
+            }
+        }
+    }
+
+    fn game_started(&mut self, env: &mut dyn Env) {
+        if let Some(h) = self.history.take() {
+            self.say(&format!("A new game started before the match history had game {}", h.game_id));
+        }
+        let path = self.logs.join(format!("game-{}.log", stamp()));
+        match Log::at(&path, false, false) {
+            Ok(log) => {
+                self.game_log = Some(log);
+                let _ = keep_newest(&self.logs, "game-", ".log", GAME_LOGS);
+            }
+            Err(e) => {
+                self.game_log = None;
+                self.say(&format!("Couldn't start a game log: {e}"));
+            }
+        }
+        self.say("Mayhem game started");
+        self.tracker = Tracker::default();
+        let mode = self.lock.clone().and_then(|l| ok_text(env.lcu(&l, GAME_SETTINGS)));
+        self.fullscreen = mode.and_then(|m| riot::parse_window_mode(&m)) == Some(WindowMode::Fullscreen);
+        if self.fullscreen {
+            self.say("League is in Fullscreen. Set it to Borderless (Settings > Video > Window Mode) so Augur can read the cards");
+        }
+    }
+
+    fn game_ended(&mut self, env: &mut dyn Env, id: Option<i64>, now: Instant) {
+        env.listen_clicks(false);
+        let picks = self.tracker.picks().to_vec();
+        let line = format!("Game over. Picks recorded: {}", self.pick_names(&picks));
+        self.say(&line);
+        self.tracker = Tracker::default();
+        match id {
+            Some(game_id) => {
+                self.history = Some(HistoryCheck { game_id, picks, tries: 0, at: now + HISTORY_TRIES[0] })
+            }
+            None => {
+                self.say("The client gave no game id, so there is no match history check");
+                self.game_log = None;
+            }
+        }
+    }
+
+    fn check_history(&mut self, env: &mut dyn Env, now: Instant) {
+        let Some(h) = self.history.as_mut() else { return };
+        if now < h.at {
+            return;
+        }
+        let Some(lock) = self.lock.clone() else {
+            let id = h.game_id;
+            self.finish_history(&format!("League closed before the match history had game {id}"));
+            return;
+        };
+        if self.puuid.is_none() {
+            self.puuid = ok_text(env.lcu(&lock, CURRENT_SUMMONER)).and_then(|t| riot::parse_puuid(&t));
+        }
+        let Some(h) = self.history.as_mut() else { return };
+        let path = format!("/lol-match-history/v1/games/{}", h.game_id);
+        let found = self
+            .puuid
+            .as_deref()
+            .and_then(|puuid| ok_text(env.lcu(&lock, &path)).and_then(|t| riot::history_picks(&t, puuid)));
+        match found {
+            Some(history) => {
+                let (game_id, picks) = (h.game_id, h.picks.clone());
+                self.report_check(game_id, &picks, &history);
+                self.finish_history("");
+            }
+            None => {
+                h.tries += 1;
+                match HISTORY_TRIES.get(h.tries) {
+                    Some(wait) => h.at = now + *wait,
+                    None => {
+                        let id = h.game_id;
+                        self.finish_history(&format!(
+                            "The match history didn't have game {id}; no pick check"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    fn finish_history(&mut self, line: &str) {
+        if !line.is_empty() {
+            self.say(line);
+        }
+        self.history = None;
+        self.game_log = None;
+    }
+
+    fn report_check(&mut self, game_id: i64, picks: &[Pick], history: &[i64]) {
+        let lines = check(picks, history);
+        let matches = lines.iter().filter(|c| matches!(c, Check::Match(_))).count();
+        self.say(&format!("Pick check, game {game_id}: {matches} of {} picks match", history.len()));
+        for (i, c) in lines.iter().enumerate() {
+            let line = match *c {
+                Check::Match(id) => format!("{}: match", self.name(id)),
+                Check::Mismatch { recorded, history } => {
+                    format!(
+                        "recorded {}, the history says {}: MISMATCH",
+                        self.name(recorded),
+                        self.name(history)
+                    )
+                }
+                Check::Unknown { history } => format!("unknown, the history says {}", self.name(history)),
+                Check::Missed { history } => format!("not recorded, the history says {}", self.name(history)),
+                Check::Extra(p) => format!("recorded {}, not in the history", self.pick_names(&[p])),
+            };
+            self.say(&format!("  {}. {line}", i + 1));
+        }
+    }
+
+    fn name(&self, id: i64) -> String {
+        self.pack.augment(id).map_or_else(|| format!("augment {id}"), |a| a.name.clone())
+    }
+
+    fn pick_names(&self, picks: &[Pick]) -> String {
+        if picks.is_empty() {
+            return "none".into();
+        }
+        let names: Vec<String> = picks
+            .iter()
+            .map(|p| match p {
+                Pick::Known(id) => self.name(*id),
+                Pick::Unknown => "unknown".into(),
+            })
+            .collect();
+        names.join(", ")
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::watch::tests::FakeOcr;
+    use augur_core::pack::{Augment, Champion, Rarity};
+    use std::collections::HashMap;
+
+    /// A League client and game made of canned answers.
+    #[derive(Default)]
+    pub struct FakeEnv {
+        pub lock: Option<Lockfile>,
+        /// Path to (status, body) on the League Client API.
+        pub lcu: HashMap<String, (u16, String)>,
+        pub live: Option<(u16, String)>,
+        pub window: Option<Window>,
+        pub screen: Option<Vec<u8>>,
+        pub clicks: Vec<(i32, i32)>,
+        pub listening: bool,
+        /// Every request and capture, in order.
+        pub asked: Vec<String>,
+    }
+
+    impl Env for FakeEnv {
+        fn lockfile(&mut self) -> Option<Lockfile> {
+            self.lock.clone()
+        }
+        fn lcu(&mut self, _lock: &Lockfile, path: &str) -> Result<Response, String> {
+            self.asked.push(path.to_string());
+            match self.lcu.get(path) {
+                Some((status, body)) => Ok(Response { status: *status, body: body.clone().into_bytes() }),
+                None => Err(format!("{path}: connection refused")),
+            }
+        }
+        fn live(&mut self, path: &str) -> Result<Response, String> {
+            self.asked.push(path.to_string());
+            match &self.live {
+                Some((status, body)) => Ok(Response { status: *status, body: body.clone().into_bytes() }),
+                None => Err("connection refused".into()),
+            }
+        }
+        fn game_window(&mut self) -> Option<Window> {
+            self.window
+        }
+        fn capture(&mut self, _r: Rect) -> Option<Vec<u8>> {
+            self.asked.push("capture".into());
+            self.screen.clone()
+        }
+        fn listen_clicks(&mut self, on: bool) {
+            self.listening = on;
+        }
+        fn clicks(&mut self) -> Vec<(i32, i32)> {
+            std::mem::take(&mut self.clicks)
+        }
+    }
+
+    impl FakeEnv {
+        pub fn session(&mut self, phase: &str, queue: i64, game_id: i64) {
+            let body = format!(
+                r#"{{"phase":"{phase}","gameData":{{"gameId":{game_id},"queue":{{"id":{queue}}}}}}}"#
+            );
+            self.lcu.insert(SESSION.into(), (200, body));
+        }
+        pub fn level(&mut self, level: i64) {
+            let body = format!(
+                r#"{{"activePlayer":{{"level":{level},"riotId":"Me#1"}},
+                    "allPlayers":[{{"riotId":"Me#1","championName":"Annie","rawChampionName":"game_character_displayname_Annie"}}],
+                    "gameData":{{"gameMode":"KIWI"}}}}"#
+            );
+            self.live = Some((200, body));
+        }
+    }
+
+    /// Mystic Punch (1), Sneakerhead (2), Symphony of War (3), Blade Waltz (4); for Annie (1) they
+    /// are S, B, few games and A.
+    pub fn pack() -> DataPack {
+        let aug = |id, name: &str| Augment { id, name: name.into(), rarity: Rarity::Gold, tags: vec![] };
+        DataPack {
+            patch: "16.22".into(),
+            aramhex_seq: 18,
+            augments: vec![
+                aug(1, "Mystic Punch"),
+                aug(2, "Sneakerhead"),
+                aug(3, "Symphony of War"),
+                aug(4, "Blade Waltz"),
+            ],
+            champions: vec![Champion { id: 1, name: "Annie".into(), alias: "Annie".into() }],
+            tiers: [(1, "SB?A".to_string())].into_iter().collect(),
+        }
+    }
+
+    pub fn logs_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("augur-test-run-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    pub fn ms(base: Instant, ms: u64) -> Instant {
+        base + Duration::from_millis(ms)
+    }
+
+    pub fn read_log(dir: &Path, prefix: &str) -> String {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(prefix))
+            .collect();
+        files.sort();
+        files.last().map(|p| std::fs::read_to_string(p).unwrap()).unwrap_or_default()
+    }
+
+    fn lock() -> Lockfile {
+        Lockfile { port: 52314, password: "pw".into() }
+    }
+
+    #[test]
+    fn follows_the_client_from_closed_to_lobby_and_back() {
+        let dir = logs_dir("stages");
+        let ocr = FakeOcr(None);
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut env = FakeEnv::default();
+        assert_eq!(r.tick(&mut env, t0), ms(t0, 5000), "no client: look again in 5 s");
+        assert_eq!(r.status(), Status::WaitingForLeague);
+        assert_eq!(r.tick(&mut env, ms(t0, 1000)), ms(t0, 5000), "nothing is due before then");
+        env.lock = Some(lock());
+        env.lcu.insert(SESSION.into(), (404, r#"{"message":"No gameflow session"}"#.into()));
+        env.lcu.insert(GAME_VERSION.into(), (200, r#""16.23.734.6363""#.into()));
+        assert_eq!(r.tick(&mut env, ms(t0, 5000)), ms(t0, 7000), "the session every 2 s");
+        assert_eq!(r.status(), Status::LeagueOpen);
+        env.session("Lobby", 2400, 0);
+        r.tick(&mut env, ms(t0, 7000));
+        assert_eq!(r.status(), Status::InLobby);
+        env.lock = None;
+        env.lcu.clear();
+        r.tick(&mut env, ms(t0, 9000));
+        assert_eq!(r.status(), Status::WaitingForLeague);
+        let log = read_log(&dir, "augur.log");
+        for line in [
+            "Status: Waiting for League",
+            "League client found (port 52314)",
+            "Data from 16.22; the game is on 16.23.734.6363",
+            "Status: League open",
+            "Status: In lobby",
+            "League client closed",
+        ] {
+            assert!(log.contains(line), "{line:?} in\n{log}");
+        }
+        assert!(!log.contains("pw"), "the password is never logged");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn another_mode_is_not_followed() {
+        let dir = logs_dir("aram");
+        let ocr = FakeOcr(None);
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+        env.session("InProgress", 450, 5);
+        env.level(3);
+        for s in 0..5 {
+            r.tick(&mut env, ms(t0, s * 2000));
+        }
+        assert!(!env.asked.iter().any(|a| a == LIVE_DATA), "{:?}", env.asked);
+        assert_eq!(r.status(), Status::LeagueOpen);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_mayhem_game_gets_its_own_log_and_a_pick_check_afterwards() {
+        let dir = logs_dir("game");
+        let ocr = FakeOcr(None);
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+        env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));
+        env.session("InProgress", 2400, 77);
+        env.level(3);
+        r.tick(&mut env, t0);
+        assert_eq!(r.status(), Status::InGame);
+        env.session("EndOfGame", 2400, 77);
+        r.tick(&mut env, ms(t0, 2000));
+        assert_eq!(r.status(), Status::LeagueOpen);
+        // The first try is 4 s after the end; the history isn't there yet.
+        env.lcu.insert(CURRENT_SUMMONER.into(), (200, r#"{"puuid":"p-me"}"#.into()));
+        assert_eq!(r.tick(&mut env, ms(t0, 3000)), ms(t0, 4000));
+        r.tick(&mut env, ms(t0, 6000));
+        assert!(env.asked.iter().any(|a| a == "/lol-match-history/v1/games/77"));
+        env.lcu.insert(
+            "/lol-match-history/v1/games/77".into(),
+            (
+                200,
+                r#"{"participantIdentities":[{"participantId":3,"player":{"puuid":"p-me"}}],
+                    "participants":[{"participantId":3,"stats":{"playerAugment1":2,"playerAugment2":3}}]}"#
+                    .into(),
+            ),
+        );
+        r.tick(&mut env, ms(t0, 15_999));
+        assert!(read_log(&dir, "game-").contains("Game over"), "the check waits for its 10 s");
+        r.tick(&mut env, ms(t0, 16_000));
+        let game = read_log(&dir, "game-");
+        for line in [
+            "Mayhem game started",
+            "Champion: Annie",
+            "Level 3",
+            "Game over. Picks recorded: none",
+            "Pick check, game 77: 0 of 2 picks match",
+            "  1. not recorded, the history says Sneakerhead",
+            "  2. not recorded, the history says Symphony of War",
+        ] {
+            assert!(game.contains(line), "{line:?} in\n{game}");
+        }
+        assert!(read_log(&dir, "augur.log").contains("Pick check, game 77"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gives_up_on_the_match_history_after_five_tries() {
+        let dir = logs_dir("giveup");
+        let ocr = FakeOcr(None);
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+        env.session("InProgress", 2400, 77);
+        r.tick(&mut env, t0);
+        env.session("EndOfGame", 2400, 77);
+        // Tries at 4, 14, 34, 64 and 124 s after the end.
+        let mut now = ms(t0, 2000);
+        while now < ms(t0, 130_000) {
+            now = r.tick(&mut env, now);
+        }
+        let tries = env.asked.iter().filter(|a| a.as_str() == "/lol-summoner/v1/current-summoner").count();
+        assert_eq!(tries, 5);
+        assert!(read_log(&dir, "game-").contains("The match history didn't have game 77; no pick check"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn says_when_league_is_in_fullscreen() {
+        let dir = logs_dir("fullscreen");
+        let ocr = FakeOcr(None);
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+        env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":0}}"#.into()));
+        env.session("InProgress", 2400, 77);
+        r.tick(&mut env, t0);
+        assert_eq!(r.status(), Status::SetBorderless);
+        assert!(read_log(&dir, "augur.log").contains("Status: Set League to Borderless"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keeps_twenty_game_logs() {
+        let dir = logs_dir("keep");
+        let ocr = FakeOcr(None);
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+        for g in 0..22u64 {
+            env.session("InProgress", 2400, 0);
+            r.tick(&mut env, ms(t0, g * 10_000));
+            env.session("EndOfGame", 2400, 0);
+            r.tick(&mut env, ms(t0, g * 10_000 + 2000));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let games = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("game-"))
+            .count();
+        assert_eq!(games, 20);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

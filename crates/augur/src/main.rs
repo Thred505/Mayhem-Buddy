@@ -12,6 +12,8 @@ mod paths;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod report;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod run;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod watch;
 #[cfg(windows)]
 mod win;
