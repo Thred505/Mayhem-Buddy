@@ -7,6 +7,7 @@ pub mod cdragon;
 pub mod fetch;
 pub mod game;
 pub mod geometry;
+pub mod goals;
 pub mod localapi;
 pub mod matcher;
 pub mod pack;
