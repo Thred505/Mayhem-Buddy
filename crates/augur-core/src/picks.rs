@@ -33,8 +33,10 @@ pub enum Event {
     /// Card `slot` changed after a click on it: that click was a reroll.
     ChoiceCleared(usize),
     Picked(i64),
-    /// The cards closed with no card chosen.
-    UnknownPick,
+    /// The cards closed with no card chosen; `clicks` is how many clicks (anywhere) the screen got.
+    UnknownPick {
+        clicks: usize,
+    },
     /// The cards that closed are back: that close wasn't a pick, and its pick is dropped.
     Reopened,
 }
@@ -45,6 +47,7 @@ struct Screen {
     frames: Vec<Rect>,
     chosen: Option<usize>,
     misses: u8,
+    clicks: usize,
 }
 
 #[derive(Debug, Default)]
@@ -81,11 +84,21 @@ impl Tracker {
         let mut out = Vec::new();
         if let Some(s) = self.screen.as_mut() {
             s.misses = 0;
-            s.frames = frames;
+            s.frames = frames.clone();
             if s.slots.len() != slots.len() {
                 // Read as three cards, then four (or back): start the slots again.
                 (s.slots, s.chosen) = (slots.to_vec(), None);
                 return vec![Event::Shown(slots.to_vec())];
+            }
+            // Every slot changed at once: a new screen replaced this one, not a run of rerolls.
+            let both = s.slots.iter().zip(slots).filter(|(a, b)| a.is_some() && b.is_some());
+            let (comparable, same) = both.fold((0, 0), |(n, m), (a, b)| (n + 1, m + usize::from(a == b)));
+            if comparable >= 2 && same < SAME_SCREEN {
+                let mut out = self.close();
+                self.screen =
+                    Some(Screen { slots: slots.to_vec(), frames, chosen: None, misses: 0, clicks: 0 });
+                out.push(Event::Shown(slots.to_vec()));
+                return out;
             }
             for (k, &read) in slots.iter().enumerate() {
                 match (s.slots[k], read) {
@@ -110,7 +123,7 @@ impl Tracker {
                 out.push(Event::Reopened);
             }
         }
-        self.screen = Some(Screen { slots: slots.to_vec(), frames, chosen: None, misses: 0 });
+        self.screen = Some(Screen { slots: slots.to_vec(), frames, chosen: None, misses: 0, clicks: 0 });
         out.push(Event::Shown(slots.to_vec()));
         out
     }
@@ -122,6 +135,11 @@ impl Tracker {
         if s.misses < MISSES_TO_CLOSE {
             return vec![];
         }
+        self.close()
+    }
+
+    /// Close the screen that is up: record its pick, known if the chosen card was read.
+    fn close(&mut self) -> Vec<Event> {
         let Some(s) = self.screen.take() else { return vec![] };
         let pick = s.chosen.and_then(|k| s.slots.get(k).copied().flatten());
         self.closed = Some(s.slots);
@@ -132,7 +150,7 @@ impl Tracker {
             }
             None => {
                 self.picks.push(Pick::Unknown);
-                vec![Event::UnknownPick]
+                vec![Event::UnknownPick { clicks: s.clicks }]
             }
         }
     }
@@ -140,6 +158,7 @@ impl Tracker {
     /// A left click at (`x`, `y`), in screen pixels.
     pub fn click(&mut self, x: i32, y: i32) -> Vec<Event> {
         let Some(s) = self.screen.as_mut() else { return vec![] };
+        s.clicks += 1;
         let inside = |f: &Rect| x >= f.x && x < f.x + f.w && y >= f.y && y < f.y + f.h;
         match s.frames.iter().position(inside) {
             Some(k) => {
@@ -234,7 +253,7 @@ mod tests {
         assert_eq!(t.click(REROLL_BUTTON.0, REROLL_BUTTON.1), vec![]);
         assert_eq!(t.click(776, 450), vec![], "between two cards");
         t.missed();
-        assert_eq!(t.missed(), vec![Event::UnknownPick]);
+        assert_eq!(t.missed(), vec![Event::UnknownPick { clicks: 2 }]);
         assert_eq!(t.picks(), &[Pick::Unknown]);
     }
 
@@ -250,7 +269,7 @@ mod tests {
         );
         assert_eq!(t.slots(), Some(vec![Some(1), Some(9), Some(3)]));
         t.missed();
-        assert_eq!(t.missed(), vec![Event::UnknownPick]);
+        assert_eq!(t.missed(), vec![Event::UnknownPick { clicks: 1 }]);
     }
 
     #[test]
@@ -287,6 +306,44 @@ mod tests {
         assert_eq!(t.picks(), &[Pick::Unknown]);
     }
 
+    const DEF: [Option<i64>; 3] = [Some(4), Some(5), Some(6)];
+
+    #[test]
+    fn a_screen_replaced_at_once_records_the_first_pick() {
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.click(MIDDLE.0, MIDDLE.1);
+        assert_eq!(t.seen(&DEF, frames()), vec![Event::Picked(2), Event::Shown(DEF.to_vec())]);
+        assert_eq!(t.picks(), &[Pick::Known(2)]);
+        assert_eq!(t.slots(), Some(DEF.to_vec()));
+        t.missed();
+        assert_eq!(t.missed(), vec![Event::UnknownPick { clicks: 0 }], "clicks do not carry over");
+        assert_eq!(t.picks(), &[Pick::Known(2), Pick::Unknown]);
+    }
+
+    #[test]
+    fn a_screen_replaced_at_once_with_no_click_is_an_unknown_pick() {
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        assert_eq!(
+            t.seen(&DEF, frames()),
+            vec![Event::UnknownPick { clicks: 0 }, Event::Shown(DEF.to_vec())]
+        );
+        assert_eq!(t.picks(), &[Pick::Unknown]);
+    }
+
+    #[test]
+    fn a_reopen_after_a_known_pick_drops_that_pick() {
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.click(MIDDLE.0, MIDDLE.1);
+        t.missed();
+        assert_eq!(t.missed(), vec![Event::Picked(2)]);
+        assert_eq!(t.picks(), &[Pick::Known(2)]);
+        assert_eq!(t.seen(&ABC, frames()), vec![Event::Reopened, Event::Shown(ABC.to_vec())]);
+        assert_eq!(t.picks(), &[]);
+    }
+
     #[test]
     fn four_cards_have_four_frames_to_click() {
         let mut t = Tracker::default();
@@ -309,7 +366,7 @@ mod tests {
         let four = [Some(1), Some(2), Some(3), Some(4)];
         assert_eq!(t.seen(&four, card_frames(GAME, Layout::Four)), vec![Event::Shown(four.to_vec())]);
         t.missed();
-        assert_eq!(t.missed(), vec![Event::UnknownPick], "the click was on the old layout");
+        assert_eq!(t.missed(), vec![Event::UnknownPick { clicks: 1 }], "the click was on the old layout");
     }
 
     #[test]

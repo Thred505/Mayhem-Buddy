@@ -38,12 +38,13 @@ impl Env for WinEnv {
         capture::capture(r)
     }
 
-    fn listen_clicks(&mut self, on: bool) {
+    fn listen_clicks(&mut self, on: bool) -> bool {
         if !on {
             self.hook = None;
         } else if self.hook.is_none() {
             self.hook = MouseHook::start();
         }
+        self.hook.is_some()
     }
 
     fn clicks(&mut self) -> Vec<(i32, i32)> {

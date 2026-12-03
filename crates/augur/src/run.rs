@@ -21,7 +21,8 @@ const CLIENT_EVERY: Duration = Duration::from_secs(5);
 /// Ask the client's gameflow session, and the game's Live Client API, this often.
 const POLL_EVERY: Duration = Duration::from_secs(2);
 /// Waits before each try to read a finished game from the match history. The game can show up
-/// late, so the tries spread over about two minutes (Hexsight's numbers).
+/// late, so the tries spread over about two minutes (Hexsight's numbers). Adapted from Hexsight
+/// (github.com/bard58/hexsight, MIT; see THIRD-PARTY-NOTICES.md).
 const HISTORY_TRIES: [Duration; 5] = [
     Duration::from_secs(4),
     Duration::from_secs(10),
@@ -57,8 +58,9 @@ pub trait Env {
     fn game_window(&mut self) -> Option<Window>;
     /// The screen inside `r`, as BGRA rows.
     fn capture(&mut self, r: Rect) -> Option<Vec<u8>>;
-    /// Start or stop recording left clicks.
-    fn listen_clicks(&mut self, on: bool);
+    /// Start or stop recording left clicks. With `on`, says whether recording is running; with
+    /// `off`, `false`.
+    fn listen_clicks(&mut self, on: bool) -> bool;
     /// The left clicks since the last call, in screen pixels.
     fn clicks(&mut self) -> Vec<(i32, i32)>;
 }
@@ -96,6 +98,8 @@ pub struct Runner<'a> {
     /// `None` while the reader is off.
     next_scan: Option<Instant>,
     capture_failed: bool,
+    /// Said once per game that the mouse hook was refused.
+    hook_refused: bool,
     /// This game's looks without and with an OCR read: how many, and their time.
     plain_looks: (u32, Duration),
     read_looks: (u32, Duration),
@@ -131,6 +135,7 @@ impl<'a> Runner<'a> {
             last_slots: None,
             next_scan: None,
             capture_failed: false,
+            hook_refused: false,
             plain_looks: (0, Duration::ZERO),
             read_looks: (0, Duration::ZERO),
         })
@@ -290,6 +295,7 @@ impl<'a> Runner<'a> {
         self.say("Mayhem game started");
         self.tracker = Tracker::default();
         self.watch = Watch::default();
+        self.hook_refused = false;
         (self.last_slots, self.next_scan) = (None, None);
         (self.plain_looks, self.read_looks) = ((0, Duration::ZERO), (0, Duration::ZERO));
         let mode = self.lock.clone().and_then(|l| ok_text(env.lcu(&l, GAME_SETTINGS)));
@@ -336,9 +342,11 @@ impl<'a> Runner<'a> {
         if self.fullscreen {
             return;
         }
+        // Clicks first: they came before this look's picture. Clicks made while League isn't in
+        // front belong to other apps: drop them.
+        let clicks = env.clicks();
         let Some(window) = env.game_window().filter(|w| w.foreground) else { return };
-        // Clicks first: they came before this look's picture.
-        for (x, y) in env.clicks() {
+        for (x, y) in clicks {
             let events = self.tracker.click(x, y);
             self.report(events);
         }
@@ -387,8 +395,15 @@ impl<'a> Runner<'a> {
             None => self.tracker.missed(),
         };
         match (was_up, self.tracker.cards_up()) {
-            (false, true) => env.listen_clicks(true),
-            (true, false) => env.listen_clicks(false),
+            (false, true) => {
+                if !env.listen_clicks(true) && !self.hook_refused {
+                    self.hook_refused = true;
+                    self.say("The mouse hook was refused, so picks will be unknown");
+                }
+            }
+            (true, false) => {
+                env.listen_clicks(false);
+            }
             _ => {}
         }
         self.report(events);
@@ -425,7 +440,12 @@ impl<'a> Runner<'a> {
                     format!("Card {} changed after the click: it was a reroll", slot + 1)
                 }
                 Event::Picked(id) => format!("Picked {}", self.name(id)),
-                Event::UnknownPick => "Cards closed without a click on a card: unknown pick".into(),
+                Event::UnknownPick { clicks } => {
+                    let s = if clicks == 1 { "" } else { "s" };
+                    format!(
+                        "Cards closed without a click on a card ({clicks} click{s} elsewhere): unknown pick"
+                    )
+                }
                 Event::Reopened => "The same cards are back: that close wasn't a pick".into(),
             };
             self.say(&line);
@@ -460,8 +480,8 @@ impl<'a> Runner<'a> {
             return;
         }
         let Some(lock) = self.lock.clone() else {
-            let id = h.game_id;
-            self.finish_history(&format!("League closed before the match history had game {id}"));
+            // The client is restarting after the game: that try failed, so wait for the next.
+            self.history_try_failed(now);
             return;
         };
         if self.puuid.is_none() {
@@ -479,17 +499,19 @@ impl<'a> Runner<'a> {
                 self.report_check(game_id, &picks, &history);
                 self.finish_history("");
             }
+            None => self.history_try_failed(now),
+        }
+    }
+
+    /// Count a failed try; reschedule it, or give up after the last.
+    fn history_try_failed(&mut self, now: Instant) {
+        let Some(h) = self.history.as_mut() else { return };
+        h.tries += 1;
+        match HISTORY_TRIES.get(h.tries) {
+            Some(wait) => h.at = now + *wait,
             None => {
-                h.tries += 1;
-                match HISTORY_TRIES.get(h.tries) {
-                    Some(wait) => h.at = now + *wait,
-                    None => {
-                        let id = h.game_id;
-                        self.finish_history(&format!(
-                            "The match history didn't have game {id}; no pick check"
-                        ));
-                    }
-                }
+                let id = h.game_id;
+                self.finish_history(&format!("The match history didn't have game {id}; no pick check"));
             }
         }
     }
@@ -589,6 +611,8 @@ pub(crate) mod tests {
         pub screen: Option<Vec<u8>>,
         pub clicks: Vec<(i32, i32)>,
         pub listening: bool,
+        /// The mouse hook is refused.
+        pub refuse_hook: bool,
         /// Every request and capture, in order.
         pub asked: Vec<String>,
     }
@@ -618,8 +642,9 @@ pub(crate) mod tests {
             self.asked.push("capture".into());
             self.screen.clone()
         }
-        fn listen_clicks(&mut self, on: bool) {
+        fn listen_clicks(&mut self, on: bool) -> bool {
             self.listening = on;
+            on && !self.refuse_hook
         }
         fn clicks(&mut self) -> Vec<(i32, i32)> {
             std::mem::take(&mut self.clicks)
@@ -916,7 +941,7 @@ pub(crate) mod tests {
             "Clicked card 2",
             "Reroll, card 2: Sneakerhead -> Blade Waltz. Cards: S Mystic Punch | A Blade Waltz | few games Symphony of War",
             "Card 2 changed after the click: it was a reroll",
-            "Cards closed without a click on a card: unknown pick",
+            "Cards closed without a click on a card (1 click elsewhere): unknown pick",
         ] {
             assert!(game.contains(line), "{line:?} in\n{game}");
         }
@@ -971,6 +996,113 @@ pub(crate) mod tests {
         env.window = Some(Window { rect: Rect { x: 0, y: 0, w: 1920, h: 1080 }, foreground: false });
         r.tick(&mut env, ms(t0, 2000));
         assert!(!env.asked.iter().any(|a| a == "capture"), "League is in the background");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clicks_made_while_league_is_behind_are_dropped() {
+        let dir = logs_dir("background");
+        let ocr = three_cards();
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut env = FakeEnv::default();
+        in_mayhem_game(&mut env);
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        r.tick(&mut env, t0);
+        let front = env.window;
+        env.window = front.map(|w| Window { foreground: false, ..w });
+        env.clicks = vec![(960, 450)];
+        r.tick(&mut env, ms(t0, 500));
+        env.window = front;
+        env.screen = Some(capture_of(&screen_with_cards(false)).0);
+        r.tick(&mut env, ms(t0, 1000));
+        r.tick(&mut env, ms(t0, 1500));
+        let game = read_log(&dir, "game-");
+        assert!(game.contains("unknown pick"), "{game}");
+        assert!(!game.contains("Clicked card"), "{game}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn says_once_per_game_that_the_mouse_hook_was_refused() {
+        let dir = logs_dir("hook");
+        let ocr = three_cards();
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut env = FakeEnv { refuse_hook: true, ..FakeEnv::default() };
+        in_mayhem_game(&mut env);
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        r.tick(&mut env, t0);
+        env.screen = Some(capture_of(&screen_with_cards(false)).0);
+        r.tick(&mut env, ms(t0, 500));
+        r.tick(&mut env, ms(t0, 1000));
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        r.tick(&mut env, ms(t0, 1500));
+        let game = read_log(&dir, "game-");
+        let line = "The mouse hook was refused, so picks will be unknown";
+        assert_eq!(game.matches(line).count(), 1, "{game}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_unknown_pick_line_counts_the_clicks_outside_the_cards() {
+        let dir = logs_dir("clicks");
+        let ocr = three_cards();
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut env = FakeEnv::default();
+        in_mayhem_game(&mut env);
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        r.tick(&mut env, t0);
+        env.clicks = vec![(960, 760), (100, 100)];
+        r.tick(&mut env, ms(t0, 500));
+        env.screen = Some(capture_of(&screen_with_cards(false)).0);
+        r.tick(&mut env, ms(t0, 1000));
+        r.tick(&mut env, ms(t0, 1500));
+        let game = read_log(&dir, "game-");
+        assert!(
+            game.contains("Cards closed without a click on a card (2 clicks elsewhere): unknown pick"),
+            "{game}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_match_history_check_waits_out_a_client_that_is_restarting() {
+        let dir = logs_dir("restart");
+        let ocr = FakeOcr(None);
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+        env.session("InProgress", 2400, 77);
+        r.tick(&mut env, t0);
+        env.session("EndOfGame", 2400, 77);
+        r.tick(&mut env, ms(t0, 2000));
+        // The client goes away for the first try (at 6 s) and is back for the second (at 16 s).
+        env.lock = None;
+        env.lcu.clear();
+        let mut now = ms(t0, 3000);
+        while now < ms(t0, 12_000) {
+            now = r.tick(&mut env, now);
+        }
+        env.lock = Some(lock());
+        env.lcu.insert(CURRENT_SUMMONER.into(), (200, r#"{"puuid":"p-me"}"#.into()));
+        env.lcu.insert(
+            "/lol-match-history/v1/games/77".into(),
+            (
+                200,
+                r#"{"participantIdentities":[{"participantId":3,"player":{"puuid":"p-me"}}],
+                    "participants":[{"participantId":3,"stats":{"playerAugment1":2}}]}"#
+                    .into(),
+            ),
+        );
+        env.session("EndOfGame", 2400, 77);
+        while now < ms(t0, 30_000) {
+            now = r.tick(&mut env, now);
+        }
+        let game = read_log(&dir, "game-");
+        assert!(game.contains("Pick check, game 77"), "{game}");
+        assert!(!game.contains("didn't have game"), "{game}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

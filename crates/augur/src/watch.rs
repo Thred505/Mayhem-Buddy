@@ -1,5 +1,5 @@
-//! `augur --watch`: reads the cards whenever they're up and logs what it read. A debug tool for the
-//! first real game, until the game watcher (build step 3) exists. It captures nothing until a
+//! `augur --watch`: the raw card reader, for debugging, beside the game watcher that `augur.exe`
+//! runs. It reads the cards whenever they're up and logs what it read; it captures nothing until a
 //! League game window is open.
 
 use augur_core::band::band_signature;
