@@ -1,10 +1,12 @@
 //! Augur, the ARAM: Mayhem augment overlay for Windows.
 //!
-//!   augur                  load the built-in data, refresh it once, print a summary
-//!   augur --check [folder] is OCR ready, is a League game open, and read the screenshots in folder
+//!   augur                  follow League: read the cards at each pick and track the picks
+//!                          (elsewhere than Windows: the same as --data)
+//!   augur --data           load the built-in data, refresh it once, print a summary
+//!   augur --check [folder] is OCR ready, is League open, and read the screenshots in folder
 //!   augur --watch          read the cards whenever they're up in a real game, and log what it read
 //!
-//! The overlay and game watcher arrive in later build steps.
+//! The overlay arrives in build step 4.
 
 mod check;
 mod paths;
@@ -35,13 +37,20 @@ fn main() -> ExitCode {
     let starter = DataPack::from_json(STARTER).expect("the built-in data pack is valid");
     let pack = refresh::load(&paths::data_dir(), &starter);
     let result = match args.first().map(String::as_str) {
+        #[cfg(windows)]
+        None => run::run(pack, &paths::logs_dir()),
+        #[cfg(not(windows))]
         None => {
+            summary(pack);
+            Ok(())
+        }
+        Some("--data") => {
             summary(pack);
             Ok(())
         }
         Some("--check") => check::run(args.get(1).map(Path::new), &pack),
         Some("--watch") => watch::run(&pack, &paths::logs_dir()),
-        Some(_) => Err("usage: augur [--check [folder] | --watch]".into()),
+        Some(_) => Err("usage: augur [--data | --check [folder] | --watch]".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

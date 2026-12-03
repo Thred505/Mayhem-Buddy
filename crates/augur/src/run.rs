@@ -543,6 +543,34 @@ impl<'a> Runner<'a> {
     }
 }
 
+/// Follow League until Ctrl+C. The data refresh runs in the background and swaps in when done.
+#[cfg(windows)]
+pub fn run(pack: DataPack, logs: &Path) -> Result<(), String> {
+    use augur_core::fetch::Http;
+    use augur_core::refresh::{self, Sources};
+    let ocr = crate::win::ocr::WinOcr::english().ok_or(crate::check::NO_ENGLISH_OCR)?;
+    let (tx, refreshed) = std::sync::mpsc::channel();
+    let current = pack.clone();
+    std::thread::spawn(move || {
+        let _ =
+            tx.send(refresh::refresh(&Http::new(), &Sources::default(), &crate::paths::data_dir(), current));
+    });
+    let mut env = crate::win::env::WinEnv::new();
+    let mut runner = Runner::new(&ocr, pack, logs, Instant::now())?;
+    runner.say(&format!(
+        "Augur {}: following League. Logs go to {}. Ctrl+C stops.",
+        env!("CARGO_PKG_VERSION"),
+        logs.display()
+    ));
+    loop {
+        if let Ok((pack, outcome)) = refreshed.try_recv() {
+            runner.swap_pack(pack, &format!("{outcome:?}"));
+        }
+        let next = runner.tick(&mut env, Instant::now());
+        std::thread::sleep(next.saturating_duration_since(Instant::now()).max(Duration::from_millis(50)));
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

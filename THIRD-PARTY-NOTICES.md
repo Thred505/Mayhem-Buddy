@@ -15,8 +15,10 @@ Augment names, rarities, text and champion lists come from CommunityDragon
 
 The card geometry, the cards-on-screen pixel check, the name matcher, the title-band handling, the
 Windows OCR wrapper and the GDI capture are adapted from Hexsight (github.com/bard58/hexsight,
-version 7444e03). The test images in `crates/augur-core/tests/fixtures/card_band/` are Hexsight's.
-Used under the MIT License:
+version 7444e03). The game watcher's phase groups, pick levels and scan pauses, the pick screens'
+"two misses close the cards" and "two of the same cards mean the same screen" rules, the match
+history tries, and the League client lookup are adapted from Hexsight version 11e3e70. The test
+images in `crates/augur-core/tests/fixtures/card_band/` are Hexsight's. Used under the MIT License:
 
 ```
 MIT License
@@ -43,6 +45,9 @@ SOFTWARE.
 ```
 
 ## Riot Games
+
+`crates/augur-core/certs/riotgames.pem` is Riot's public root certificate for its local game APIs,
+from developer.riotgames.com/docs/lol. Augur uses it to check those APIs' certificates.
 
 Augur isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or
 anyone officially involved in producing or managing Riot Games properties. Riot Games and all
