@@ -39,7 +39,7 @@ pub enum Damage {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum Goal {
     /// Two spells refunding each other's cooldowns (Archmage). The target is ability haste.
     SpellLoop { loop_s: f64, refund: f64 },
@@ -330,6 +330,9 @@ fn check(s: &Style, pack: &StylePack) -> Result<(), String> {
 }
 
 /// The list to start with: the cache when it loads and is strictly newer than the built-in copy.
+///
+/// This does not call `retain_known`. The caller runs it on whichever list it ends up with
+/// (built-in, cached or refreshed), against the current `DataPack`.
 pub fn load(cache_dir: &Path, starter: &StylePack) -> StylePack {
     let cached = std::fs::read_to_string(cache_dir.join(STYLES_FILE))
         .ok()
@@ -362,6 +365,12 @@ pub struct Refreshed {
 /// Ask our repo once. A higher version replaces the list, and its icons come with it. Every
 /// failure keeps what Augur already has. A list whose icons fail is kept in memory but not
 /// cached, so the next start tries both again.
+///
+/// `Refreshed.styles` is always the list to use, even when `outcome` is `Failed` because of the
+/// icons (the new list is in memory then), so never gate on `Outcome::Updated`.
+///
+/// Like `load`, this does not call `retain_known`. The caller runs it on whichever list it ends
+/// up with (built-in, cached or refreshed), against the current `DataPack`.
 pub fn refresh(fetch: &dyn Fetch, base: &str, cache_dir: &Path, current: &StylePack) -> Refreshed {
     let keep = |outcome| Refreshed { styles: current.clone(), icons: None, outcome, warnings: Vec::new() };
     let (json, next, warnings) = match newer_list(fetch, base, current) {
@@ -553,6 +562,14 @@ mod tests {
         let style = pack.style("missile-loop").unwrap();
         assert!(style.goal.is_none() && style.targets.is_empty());
         assert!(warnings[0].contains("goal skipped"));
+    }
+
+    #[test]
+    fn a_goal_with_an_extra_field_still_loads() {
+        let json = with_style(|s| s["goal"]["future_knob"] = 1.into());
+        let (pack, warnings) = StylePack::from_json(&json).unwrap();
+        assert!(pack.style("missile-loop").unwrap().goal.is_some());
+        assert!(warnings.is_empty());
     }
 
     #[test]

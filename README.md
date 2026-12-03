@@ -40,7 +40,9 @@ Known tags: ap, ad, on-hit, crit, attack-speed, haste, tank, heal, shield, mobil
 Play styles are augment chains we pick by hand: which augments start and build one, who it suits,
 one line on how to play it, and the items that fit. Write them in `data/styles.edits.json`, by
 name. The build checks every name and writes `data/styles.json` and `data/icons.bin`; never edit
-those two. Their version goes up by one whenever anything in them changes.
+those two. Their version goes up by one whenever anything in them changes. Never delete
+`data/styles.json`; fix it instead, because a rebuilt list starts again at version 1, and every
+installed Augur with a higher version ignores it.
 
     {
       "odd_kits": { "Jayce": "transforms" },
@@ -106,3 +108,9 @@ On Windows, with League in Borderless or Windowed mode:
 `%LOCALAPPDATA%\Augur\logs\watch.log` and keeps the last 20 title bands it couldn't read as PNGs
 beside it. If `--check` says English OCR is missing, add English (United States) in Windows
 Settings > Time & language > Language & region.
+
+## Legal
+
+Augur isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games and all associated properties are trademarks or registered trademarks of Riot Games, Inc.
+
+See `THIRD-PARTY-NOTICES.md` for data and art credits.
