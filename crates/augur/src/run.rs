@@ -1,14 +1,16 @@
-//! `augur.exe` with no arguments: wait for League, follow each Mayhem game, and check the picks
-//! against the match history afterwards. Until the overlay exists (build step 4) it prints what it
-//! sees. The Windows calls sit behind `Env`, so the whole loop runs with fakes on Linux.
+//! `augur.exe` with no arguments: wait for League, follow each Mayhem game, read the cards when a
+//! pick is due, track the picks, and check them against the match history afterwards. Until the
+//! overlay exists (build step 4) it prints what the overlay would show. The Windows calls sit
+//! behind `Env`, so the whole loop runs with fakes on Linux.
 
-use crate::report::{Log, keep_newest, stamp};
-use augur_core::game::{Change, Status, Watcher};
-use augur_core::geometry::Rect;
+use crate::report::{Log, keep_newest, save_band, stamp};
+use crate::watch::{Seen, Watch};
+use augur_core::game::{Change, Status, Watcher, scan_pause};
+use augur_core::geometry::{Layout, Rect, capture_rect, card_frames};
 use augur_core::localapi::Response;
 use augur_core::matcher::Matcher;
-use augur_core::pack::DataPack;
-use augur_core::picks::{Check, Pick, Tracker, check};
+use augur_core::pack::{DataPack, Tier};
+use augur_core::picks::{Check, Event, Pick, Tracker, check};
 use augur_core::reader::Ocr;
 use augur_core::riot::{self, Lockfile, Session, WindowMode};
 use std::path::{Path, PathBuf};
@@ -27,8 +29,9 @@ const HISTORY_TRIES: [Duration; 5] = [
     Duration::from_secs(30),
     Duration::from_secs(60),
 ];
-/// Game logs kept in the logs folder.
+/// Game logs kept in the logs folder, and title bands kept as evidence.
 const GAME_LOGS: usize = 20;
+const BANDS_KEPT: usize = 20;
 
 const SESSION: &str = "/lol-gameflow/v1/session";
 const GAME_SETTINGS: &str = "/lol-game-settings/v1/game-settings";
@@ -69,10 +72,8 @@ struct HistoryCheck {
 }
 
 pub struct Runner<'a> {
-    #[allow(dead_code)]
     ocr: &'a dyn Ocr,
     pack: DataPack,
-    #[allow(dead_code)]
     matcher: Matcher,
     logs: PathBuf,
     /// `augur.log`: everything, started fresh at each run.
@@ -89,6 +90,15 @@ pub struct Runner<'a> {
     next_client: Instant,
     next_session: Instant,
     next_live: Instant,
+    watch: Watch,
+    /// The layout and slots of the last band read, for a look the memo answers.
+    last_slots: Option<(Layout, Vec<Option<i64>>)>,
+    /// `None` while the reader is off.
+    next_scan: Option<Instant>,
+    capture_failed: bool,
+    /// This game's looks without and with an OCR read: how many, and their time.
+    plain_looks: (u32, Duration),
+    read_looks: (u32, Duration),
 }
 
 /// The body of a 200 answer.
@@ -117,6 +127,12 @@ impl<'a> Runner<'a> {
             next_client: now,
             next_session: now,
             next_live: now,
+            watch: Watch::default(),
+            last_slots: None,
+            next_scan: None,
+            capture_failed: false,
+            plain_looks: (0, Duration::ZERO),
+            read_looks: (0, Duration::ZERO),
         })
     }
 
@@ -148,6 +164,7 @@ impl<'a> Runner<'a> {
             let changes = self.watcher.live(live.as_ref(), &self.pack);
             self.apply(env, changes, now);
         }
+        self.scan(env, now);
         self.check_history(env, now);
         let status = self.status();
         if self.shown != Some(status) {
@@ -164,6 +181,9 @@ impl<'a> Runner<'a> {
         }
         if let Some(h) = &self.history {
             next = next.min(h.at);
+        }
+        if let Some(scan) = self.next_scan {
+            next = next.min(scan);
         }
         next.max(now)
     }
@@ -269,6 +289,9 @@ impl<'a> Runner<'a> {
         }
         self.say("Mayhem game started");
         self.tracker = Tracker::default();
+        self.watch = Watch::default();
+        (self.last_slots, self.next_scan) = (None, None);
+        (self.plain_looks, self.read_looks) = ((0, Duration::ZERO), (0, Duration::ZERO));
         let mode = self.lock.clone().and_then(|l| ok_text(env.lcu(&l, GAME_SETTINGS)));
         self.fullscreen = mode.and_then(|m| riot::parse_window_mode(&m)) == Some(WindowMode::Fullscreen);
         if self.fullscreen {
@@ -281,7 +304,10 @@ impl<'a> Runner<'a> {
         let picks = self.tracker.picks().to_vec();
         let line = format!("Game over. Picks recorded: {}", self.pick_names(&picks));
         self.say(&line);
+        let cost = self.reader_cost();
+        self.say(&cost);
         self.tracker = Tracker::default();
+        self.next_scan = None;
         match id {
             Some(game_id) => {
                 self.history = Some(HistoryCheck { game_id, picks, tries: 0, at: now + HISTORY_TRIES[0] })
@@ -291,6 +317,141 @@ impl<'a> Runner<'a> {
                 self.game_log = None;
             }
         }
+    }
+
+    /// One look at the cards, when one is due.
+    fn scan(&mut self, env: &mut dyn Env, now: Instant) {
+        let Some(level) = self.watcher.game().map(|g| g.level) else {
+            self.next_scan = None;
+            return;
+        };
+        let Some(pause) = scan_pause(level, self.tracker.picks().len(), self.tracker.cards_up()) else {
+            self.next_scan = None;
+            return;
+        };
+        if self.next_scan.is_some_and(|at| now < at) {
+            return;
+        }
+        self.next_scan = Some(now + pause);
+        if self.fullscreen {
+            return;
+        }
+        let Some(window) = env.game_window().filter(|w| w.foreground) else { return };
+        // Clicks first: they came before this look's picture.
+        for (x, y) in env.clicks() {
+            let events = self.tracker.click(x, y);
+            self.report(events);
+        }
+        let cap = capture_rect(window.rect);
+        let started = std::time::Instant::now();
+        let Some(bgra) = env.capture(cap) else {
+            if !self.capture_failed {
+                self.say("Capture failed");
+                self.capture_failed = true;
+            }
+            return;
+        };
+        if self.capture_failed {
+            self.say("Capture working again");
+            self.capture_failed = false;
+        }
+        let (w, h) = (cap.w as u32, cap.h as u32);
+        let seen = self.watch.step(self.ocr, &self.matcher, &bgra, w, h, now);
+        let took = started.elapsed();
+        let looks = if matches!(seen, Seen::Read(_) | Seen::Unread { .. }) {
+            &mut self.read_looks
+        } else {
+            &mut self.plain_looks
+        };
+        (looks.0, looks.1) = (looks.0 + 1, looks.1 + took);
+        let slots = match seen {
+            Seen::Read(r) => Some((r.layout, r.slots)),
+            Seen::Same => self.last_slots.clone(),
+            Seen::Unread { reading, new_band } => {
+                if new_band {
+                    let what =
+                        if reading.engine_failed { "OCR engine failed" } else { "Cards up but unread" };
+                    match save_band(&self.logs, &bgra, w, h, BANDS_KEPT) {
+                        Ok(path) => self.say(&format!("{what}. Saved {}", path.display())),
+                        Err(e) => self.say(&format!("{what}. Couldn't save the title band: {e}")),
+                    }
+                }
+                None
+            }
+            Seen::NoCards => None,
+        };
+        self.last_slots = slots.clone();
+        let was_up = self.tracker.cards_up();
+        let events = match slots {
+            Some((layout, slots)) => self.tracker.seen(&slots, card_frames(window.rect, layout)),
+            None => self.tracker.missed(),
+        };
+        match (was_up, self.tracker.cards_up()) {
+            (false, true) => env.listen_clicks(true),
+            (true, false) => env.listen_clicks(false),
+            _ => {}
+        }
+        self.report(events);
+    }
+
+    /// "Card reader: 812 looks (3 ms on average), 9 of them read text (88 ms on average)".
+    fn reader_cost(&self) -> String {
+        let average = |(n, t): (u32, Duration)| if n == 0 { 0 } else { t.as_millis() / n as u128 };
+        let (plain, read) = (self.plain_looks, self.read_looks);
+        format!(
+            "Card reader: {} looks ({} ms on average), {} of them read text ({} ms on average)",
+            plain.0 + read.0,
+            average(plain),
+            read.0,
+            average(read)
+        )
+    }
+
+    fn report(&mut self, events: Vec<Event>) {
+        for event in events {
+            let line = match event {
+                Event::Shown(slots) => format!("Cards: {}", self.views(&slots)),
+                Event::Rerolled { slot, from, to } => {
+                    let now = self.tracker.slots().map(|s| self.views(&s)).unwrap_or_default();
+                    format!(
+                        "Reroll, card {}: {} -> {}. Cards: {now}",
+                        slot + 1,
+                        self.name(from),
+                        self.name(to)
+                    )
+                }
+                Event::Chose(slot) => format!("Clicked card {}", slot + 1),
+                Event::ChoiceCleared(slot) => {
+                    format!("Card {} changed after the click: it was a reroll", slot + 1)
+                }
+                Event::Picked(id) => format!("Picked {}", self.name(id)),
+                Event::UnknownPick => "Cards closed without a click on a card: unknown pick".into(),
+                Event::Reopened => "The same cards are back: that close wasn't a pick".into(),
+            };
+            self.say(&line);
+        }
+    }
+
+    /// What the overlay would show: "S Mystic Punch | B Sneakerhead, fits Magic Missile | few games ...".
+    fn views(&self, slots: &[Option<i64>]) -> String {
+        let champion = self.watcher.game().and_then(|g| g.champion);
+        let picked = self.tracker.known();
+        let cards: Vec<String> = slots
+            .iter()
+            .map(|slot| {
+                let Some(id) = *slot else { return "(unread)".to_string() };
+                let Some(view) = augur_core::score::score(&self.pack, champion, &[id], &picked).pop() else {
+                    return self.name(id);
+                };
+                let tier = match view.tier {
+                    Tier::FewGames | Tier::NoData => "few games".to_string(),
+                    t => t.to_char().to_string(),
+                };
+                let fits = view.fits.map(|f| format!(", fits {f}")).unwrap_or_default();
+                format!("{tier} {}{fits}", self.name(id))
+            })
+            .collect();
+        cards.join(" | ")
     }
 
     fn check_history(&mut self, env: &mut dyn Env, now: Instant) {
@@ -385,7 +546,7 @@ impl<'a> Runner<'a> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::watch::tests::FakeOcr;
+    use crate::watch::tests::{FakeOcr, capture_of, line, screen_with_cards};
     use augur_core::pack::{Augment, Champion, Rarity};
     use std::collections::HashMap;
 
@@ -631,6 +792,157 @@ pub(crate) mod tests {
         r.tick(&mut env, t0);
         assert_eq!(r.status(), Status::SetBorderless);
         assert!(read_log(&dir, "augur.log").contains("Status: Set League to Borderless"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn three_cards() -> FakeOcr {
+        FakeOcr(Some(vec![
+            line("Mystic Punch", 0.26),
+            line("Sneakerhead", 0.5),
+            line("Symphony of War", 0.74),
+        ]))
+    }
+
+    fn in_mayhem_game(env: &mut FakeEnv) {
+        env.lock = Some(lock());
+        env.session("InProgress", 2400, 77);
+        env.level(3);
+        env.window = Some(Window { rect: Rect { x: 0, y: 0, w: 1920, h: 1080 }, foreground: true });
+    }
+
+    #[test]
+    fn reads_the_cards_tracks_a_click_and_records_the_pick() {
+        let dir = logs_dir("pick");
+        let ocr = three_cards();
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut env = FakeEnv::default();
+        in_mayhem_game(&mut env);
+        let (cards, _, _) = capture_of(&screen_with_cards(true));
+        let (empty, _, _) = capture_of(&screen_with_cards(false));
+        env.screen = Some(cards);
+        // Level 3: a pick is due, so the reader looks right away and the cards are up.
+        assert_eq!(r.tick(&mut env, t0), ms(t0, 500));
+        assert_eq!(r.status(), Status::ReadingCards);
+        assert!(env.listening);
+        env.clicks = vec![(960, 450), (960, 760)];
+        r.tick(&mut env, ms(t0, 500));
+        env.screen = Some(empty);
+        r.tick(&mut env, ms(t0, 1000));
+        assert!(env.listening, "one look without cards can be a flicker");
+        r.tick(&mut env, ms(t0, 1500));
+        assert!(!env.listening);
+        assert_eq!(r.status(), Status::InGame);
+        let game = read_log(&dir, "game-");
+        for line in [
+            "Cards: S Mystic Punch | B Sneakerhead | few games Symphony of War",
+            "Clicked card 2",
+            "Picked Sneakerhead",
+        ] {
+            assert!(game.contains(line), "{line:?} in\n{game}");
+        }
+        assert_eq!(game.matches("Clicked card").count(), 1, "the reroll button is outside the frames");
+        // Picked: the reader slows to the heartbeat.
+        assert_eq!(r.tick(&mut env, ms(t0, 2000)), ms(t0, 3500));
+        env.session("EndOfGame", 2400, 77);
+        r.tick(&mut env, ms(t0, 4000));
+        let game = read_log(&dir, "game-");
+        assert!(game.contains("Card reader: 5 looks ("), "{game}");
+        assert!(game.contains("), 1 of them read text ("), "{game}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// OCR whose answer the test can change.
+    struct Script(std::cell::RefCell<Vec<augur_core::matcher::Line>>);
+
+    impl Ocr for Script {
+        fn recognize(&self, _bgra: &[u8], _w: u32, _h: u32) -> Option<Vec<augur_core::matcher::Line>> {
+            Some(self.0.borrow().clone())
+        }
+        fn max_side(&self) -> u32 {
+            2600
+        }
+    }
+
+    #[test]
+    fn a_reroll_clears_the_click_and_a_close_without_a_choice_is_unknown() {
+        let dir = logs_dir("reroll");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut env = FakeEnv::default();
+        in_mayhem_game(&mut env);
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        r.tick(&mut env, t0);
+        env.clicks = vec![(960, 450)];
+        r.tick(&mut env, ms(t0, 500));
+        // The middle card rerolls. The band memo trusts a read for 10 s, then reads again.
+        *ocr.0.borrow_mut() =
+            vec![line("Mystic Punch", 0.26), line("Blade Waltz", 0.5), line("Symphony of War", 0.74)];
+        r.tick(&mut env, ms(t0, 11_000));
+        env.screen = Some(capture_of(&screen_with_cards(false)).0);
+        r.tick(&mut env, ms(t0, 11_500));
+        r.tick(&mut env, ms(t0, 12_000));
+        let game = read_log(&dir, "game-");
+        for line in [
+            "Clicked card 2",
+            "Reroll, card 2: Sneakerhead -> Blade Waltz. Cards: S Mystic Punch | A Blade Waltz | few games Symphony of War",
+            "Card 2 changed after the click: it was a reroll",
+            "Cards closed without a click on a card: unknown pick",
+        ] {
+            assert!(game.contains(line), "{line:?} in\n{game}");
+        }
+        assert_eq!(r.tracker.picks(), &[Pick::Unknown]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn four_cards_are_shown_and_their_fourth_frame_takes_a_click() {
+        let dir = logs_dir("four");
+        let ocr = FakeOcr(Some(vec![
+            line("Mystic Punch", 0.141),
+            line("Sneakerhead", 0.38),
+            line("Symphony of War", 0.62),
+            line("Blade Waltz", 0.859),
+        ]));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut env = FakeEnv::default();
+        in_mayhem_game(&mut env);
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        r.tick(&mut env, t0);
+        env.clicks = vec![(1512, 450)];
+        r.tick(&mut env, ms(t0, 500));
+        env.screen = Some(capture_of(&screen_with_cards(false)).0);
+        r.tick(&mut env, ms(t0, 1000));
+        r.tick(&mut env, ms(t0, 1500));
+        let game = read_log(&dir, "game-");
+        for line in [
+            "Cards: S Mystic Punch | B Sneakerhead | few games Symphony of War | A Blade Waltz",
+            "Clicked card 4",
+            "Picked Blade Waltz",
+        ] {
+            assert!(game.contains(line), "{line:?} in\n{game}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nothing_is_captured_before_the_level_is_known_or_while_league_is_behind() {
+        let dir = logs_dir("idle");
+        let ocr = three_cards();
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut env = FakeEnv::default();
+        in_mayhem_game(&mut env);
+        env.live = None;
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        r.tick(&mut env, t0);
+        assert!(!env.asked.iter().any(|a| a == "capture"), "the game hasn't answered: no level");
+        env.level(3);
+        env.window = Some(Window { rect: Rect { x: 0, y: 0, w: 1920, h: 1080 }, foreground: false });
+        r.tick(&mut env, ms(t0, 2000));
+        assert!(!env.asked.iter().any(|a| a == "capture"), "League is in the background");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
