@@ -9,10 +9,12 @@ use augur_core::game::{Change, Status, Watcher, scan_pause};
 use augur_core::geometry::{Layout, Rect, capture_rect, card_frames};
 use augur_core::localapi::Response;
 use augur_core::matcher::Matcher;
+use augur_core::notes::Scene;
 use augur_core::pack::{DataPack, Tier};
 use augur_core::picks::{Check, Event, Pick, Tracker, check};
 use augur_core::reader::Ocr;
-use augur_core::riot::{self, Lockfile, Session, WindowMode};
+use augur_core::riot::{self, Build, Lockfile, Session, WindowMode};
+use augur_core::styles::StylePack;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -33,6 +35,8 @@ const HISTORY_TRIES: [Duration; 5] = [
 /// Game logs kept in the logs folder, and title bands kept as evidence.
 const GAME_LOGS: usize = 20;
 const BANDS_KEPT: usize = 20;
+/// Your build from the Live Client is used for this long; after that its numbers are left out.
+const BUILD_FRESH: Duration = Duration::from_secs(10);
 
 const SESSION: &str = "/lol-gameflow/v1/session";
 const GAME_SETTINGS: &str = "/lol-game-settings/v1/game-settings";
@@ -103,6 +107,22 @@ pub struct Runner<'a> {
     /// This game's looks without and with an OCR read: how many, and their time.
     plain_looks: (u32, Duration),
     read_looks: (u32, Duration),
+    /// The play-style list as loaded or refreshed, and the same list fitted to the data pack.
+    styles_all: Option<StylePack>,
+    styles: Option<StylePack>,
+    /// Your build from the last Live Client answer, and when it came.
+    build: Option<(Build, Instant)>,
+    /// When the current pass started: how old `build` is.
+    clock: Instant,
+    /// Said this game: which stats the game sends; said for this death: what to buy.
+    stats_said: bool,
+    dead_said: bool,
+}
+
+/// "Unlocks Punch loop" -> "unlocks Punch loop", to sit after a comma.
+fn lower_first(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map(|c| c.to_lowercase().chain(chars).collect()).unwrap_or_default()
 }
 
 /// The body of a 200 answer.
@@ -138,6 +158,12 @@ impl<'a> Runner<'a> {
             hook_refused: false,
             plain_looks: (0, Duration::ZERO),
             read_looks: (0, Duration::ZERO),
+            styles_all: None,
+            styles: None,
+            build: None,
+            clock: now,
+            stats_said: false,
+            dead_said: false,
         })
     }
 
@@ -149,6 +175,41 @@ impl<'a> Runner<'a> {
             "Data: patch {} (AramHex #{}); refresh: {outcome}",
             self.pack.patch, self.pack.aramhex_seq
         ));
+        self.fit_styles();
+    }
+
+    /// Use a play-style list: the built-in or cached one at startup, or the startup refresh's.
+    pub fn swap_styles(&mut self, styles: StylePack, outcome: &str, warnings: &[String]) {
+        self.say(&format!("Play styles: v{} ({} styles); {outcome}", styles.version, styles.styles.len()));
+        for w in warnings {
+            self.say(&format!("Play styles: {w}"));
+        }
+        self.styles_all = Some(styles);
+        self.fit_styles();
+    }
+
+    /// Fit the play-style list to the data pack's augments.
+    fn fit_styles(&mut self) {
+        let Some(all) = &self.styles_all else { return };
+        let mut fitted = all.clone();
+        let warnings = fitted.retain_known(&self.pack);
+        self.styles = Some(fitted);
+        for w in warnings {
+            self.say(&format!("Play styles: {w}"));
+        }
+    }
+
+    /// The play styles' view of this moment. `None` without a list.
+    fn with_scene<T>(&self, f: impl FnOnce(&Scene) -> T) -> Option<T> {
+        let styles = self.styles.as_ref()?;
+        let picks = self.tracker.known();
+        let build = self
+            .build
+            .as_ref()
+            .filter(|(_, at)| self.clock.saturating_duration_since(*at) <= BUILD_FRESH)
+            .map(|(b, _)| b);
+        let champion = self.watcher.game().and_then(|g| g.champion);
+        Some(f(&Scene { pack: &self.pack, styles, champion, picks: &picks, build }))
     }
 
     /// What the tray would say now.
@@ -162,12 +223,18 @@ impl<'a> Runner<'a> {
 
     /// One pass: does what is due at `now`, and says when the next pass is due.
     pub fn tick(&mut self, env: &mut dyn Env, now: Instant) -> Instant {
+        self.clock = now;
         self.poll_client(env, now);
         if self.watcher.wants_live() && now >= self.next_live {
             self.next_live = now + POLL_EVERY;
             let live = ok_text(env.live(LIVE_DATA)).and_then(|t| riot::parse_live(&t));
             let changes = self.watcher.live(live.as_ref(), &self.pack);
             self.apply(env, changes, now);
+            if let Some(live) = live
+                && self.watcher.game().is_some()
+            {
+                self.got_build(live.build, now);
+            }
         }
         self.scan(env, now);
         self.check_history(env, now);
@@ -277,6 +344,36 @@ impl<'a> Runner<'a> {
         }
     }
 
+    /// A fresh build from the game: once a game, say which stats it sends; once a death, say
+    /// what the play style suggests buying.
+    fn got_build(&mut self, build: Build, now: Instant) {
+        if !self.stats_said {
+            self.stats_said = true;
+            let names: Vec<&str> = build.stats.keys().map(String::as_str).collect();
+            let names = if names.is_empty() { "none".to_string() } else { names.join(", ") };
+            self.say(&format!("Live stats: {names}"));
+        }
+        let dead = build.dead;
+        self.build = Some((build, now));
+        if !dead {
+            self.dead_said = false;
+            return;
+        }
+        if self.dead_said {
+            return;
+        }
+        if let Some(Some(d)) = self.with_scene(|s| s.dead()) {
+            self.dead_said = true;
+            let items: Vec<String> = d.items.iter().map(|id| self.item_name(*id)).collect();
+            let buy = if items.is_empty() { String::new() } else { format!("; buy {}", items.join(", ")) };
+            self.say(&format!("Dead: {}{buy}", d.title));
+        }
+    }
+
+    fn item_name(&self, id: i64) -> String {
+        self.styles.as_ref().and_then(|s| s.items.get(&id)).cloned().unwrap_or_else(|| format!("item {id}"))
+    }
+
     fn game_started(&mut self, env: &mut dyn Env) {
         if let Some(h) = self.history.take() {
             self.say(&format!("A new game started before the match history had game {}", h.game_id));
@@ -293,6 +390,7 @@ impl<'a> Runner<'a> {
             }
         }
         self.say("Mayhem game started");
+        (self.build, self.stats_said, self.dead_said) = (None, false, false);
         self.tracker = Tracker::default();
         self.watch = Watch::default();
         self.hook_refused = false;
@@ -452,11 +550,16 @@ impl<'a> Runner<'a> {
                 }
                 Event::Reopened => "The same cards are back: that close wasn't a pick".into(),
             };
+            let shown = line.starts_with("Cards: ");
             self.say(&line);
+            if shown && let Some(under) = self.with_scene(|s| s.under()).filter(|u| !u.is_empty()) {
+                self.say(&format!("Under the cards: {}", under.join(" / ")));
+            }
         }
     }
 
-    /// What the overlay would show: "S Mystic Punch | B Sneakerhead, fits Magic Missile | few games ...".
+    /// What the overlay would show: "S Mystic Punch, unlocks Punch loop | B Sneakerhead, fits Magic
+    /// Missile | few games ...". With a play-style list the note comes from it; without, from tags.
     fn views(&self, slots: &[Option<i64>]) -> String {
         let champion = self.watcher.game().and_then(|g| g.champion);
         let picked = self.tracker.known();
@@ -471,8 +574,12 @@ impl<'a> Runner<'a> {
                     Tier::FewGames | Tier::NoData => "few games".to_string(),
                     t => t.to_char().to_string(),
                 };
-                let fits = view.fits.map(|f| format!(", fits {f}")).unwrap_or_default();
-                format!("{tier} {}{fits}", self.name(id))
+                let note = match self.with_scene(|s| s.note(id)) {
+                    Some(note) => note.map(|n| lower_first(&n.text())),
+                    None => view.fits.map(|f| format!("fits {f}")),
+                };
+                let note = note.map(|n| format!(", {n}")).unwrap_or_default();
+                format!("{tier} {}{note}", self.name(id))
             })
             .collect();
         cards.join(" | ")
@@ -571,15 +678,22 @@ impl<'a> Runner<'a> {
 
 /// Follow League until Ctrl+C. The data refresh runs in the background and swaps in when done.
 #[cfg(windows)]
-pub fn run(pack: DataPack, logs: &Path) -> Result<(), String> {
+pub fn run(pack: DataPack, styles: StylePack, logs: &Path) -> Result<(), String> {
     use augur_core::fetch::Http;
     use augur_core::refresh::{self, Sources};
     let ocr = crate::win::ocr::WinOcr::english().ok_or(crate::check::NO_ENGLISH_OCR)?;
     let (tx, refreshed) = std::sync::mpsc::channel();
-    let current = pack.clone();
+    let (styles_tx, styles_refreshed) = std::sync::mpsc::channel();
+    let (current, current_styles) = (pack.clone(), styles.clone());
     std::thread::spawn(move || {
-        let _ =
-            tx.send(refresh::refresh(&Http::new(), &Sources::default(), &crate::paths::data_dir(), current));
+        let data = crate::paths::data_dir();
+        let _ = tx.send(refresh::refresh(&Http::new(), &Sources::default(), &data, current));
+        let _ = styles_tx.send(augur_core::styles::refresh(
+            &Http::new(),
+            augur_core::styles::BASE,
+            &data,
+            &current_styles,
+        ));
     });
     let mut env = crate::win::env::WinEnv::new();
     let mut runner = Runner::new(&ocr, pack, logs, Instant::now())?;
@@ -588,9 +702,14 @@ pub fn run(pack: DataPack, logs: &Path) -> Result<(), String> {
         env!("CARGO_PKG_VERSION"),
         logs.display()
     ));
+    runner.swap_styles(styles, "built in or cached", &[]);
     loop {
         if let Ok((pack, outcome)) = refreshed.try_recv() {
             runner.swap_pack(pack, &format!("{outcome:?}"));
+        }
+        if let Ok(r) = styles_refreshed.try_recv() {
+            // The list to use even when the outcome is Failed (its icons didn't arrive).
+            runner.swap_styles(r.styles, &format!("refresh: {:?}", r.outcome), &r.warnings);
         }
         let next = runner.tick(&mut env, Instant::now());
         std::thread::sleep(next.saturating_duration_since(Instant::now()).max(Duration::from_millis(50)));
@@ -670,6 +789,37 @@ pub(crate) mod tests {
             );
             self.live = Some((200, body));
         }
+        /// Like `level`, with 85 ability haste, Q at rank 3 and W at rank 1, no items, and
+        /// whether you're dead.
+        pub fn build(&mut self, level: i64, dead: bool) {
+            let body = format!(
+                r#"{{"activePlayer":{{"level":{level},"riotId":"Me#1",
+                    "championStats":{{"abilityHaste":85.0,"critChance":0.0}},
+                    "abilities":{{"Q":{{"abilityLevel":3}},"W":{{"abilityLevel":1}},
+                                  "E":{{"abilityLevel":0}},"R":{{"abilityLevel":0}}}}}},
+                    "allPlayers":[{{"riotId":"Me#1","championName":"Annie","isDead":{dead},"items":[],
+                                    "rawChampionName":"game_character_displayname_Annie"}}],
+                    "gameData":{{"gameMode":"KIWI"}}}}"#
+            );
+            self.live = Some((200, body));
+        }
+    }
+
+    /// One style on `pack()`: "Punch loop" starts with Mystic Punch (1), Sneakerhead (2) builds
+    /// it and adds 60 haste; Annie's target is Q + W at 135.
+    pub fn styles() -> StylePack {
+        let json = r#"{"schema": 1, "version": 3, "patch": "16.23",
+          "styles": [{"id": "punch-loop", "name": "Punch loop", "kind": "generic", "roles": ["mage"],
+                      "core": [1], "support": [2], "full": 2, "play": "Weave autos between spells.",
+                      "items": {"ap": [3118]},
+                      "goal": {"type": "spell_loop", "loop_s": 0.75, "refund": 0.3},
+                      "targets": {"1": {"spells": ["Q", "W"], "value": 135}}}],
+          "champions": {"1": {"roles": ["mage"], "damage": "ap", "core_items": [3118],
+                              "cooldowns": {"q": [4, 4, 4, 4, 4], "w": [14, 13, 12, 11, 10],
+                                            "e": [14, 14, 14, 14, 14], "r": [130, 115, 100]}}},
+          "grants": {"2": {"haste": 60}},
+          "items": {"3118": "Malignance"}}"#;
+        StylePack::from_json(json).unwrap().0
     }
 
     /// Mystic Punch (1), Sneakerhead (2), Symphony of War (3), Blade Waltz (4); for Annie (1) they
@@ -963,6 +1113,53 @@ pub(crate) mod tests {
             assert!(game.contains(line), "{line:?} in\n{game}");
         }
         assert_eq!(r.tracker.picks(), &[Pick::Unknown]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn play_styles_add_notes_the_lines_under_the_cards_and_what_to_buy_while_dead() {
+        let dir = logs_dir("styles");
+        let ocr = Script(std::cell::RefCell::new(vec![
+            line("Mystic Punch", 0.26),
+            line("Sneakerhead", 0.5),
+            line("Symphony of War", 0.74),
+        ]));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        r.swap_styles(styles(), "built in", &[]);
+        let mut env = FakeEnv::default();
+        in_mayhem_game(&mut env);
+        env.build(3, false);
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        r.tick(&mut env, t0);
+        env.clicks = vec![(500, 450)];
+        r.tick(&mut env, ms(t0, 200));
+        let at = close_cards(&mut r, &mut env, t0, 200);
+        // Level 7: new cards (only Sneakerhead was on the last screen, so it's a new one), and
+        // Mystic Punch has started the loop.
+        *ocr.0.borrow_mut() = vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5)];
+        env.build(7, false);
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        let level7 = 2000.max(at + 200);
+        for step in 0..3 {
+            r.tick(&mut env, ms(t0, level7 + step * 200));
+        }
+        env.build(7, true);
+        r.tick(&mut env, ms(t0, level7 + 2000));
+        r.tick(&mut env, ms(t0, level7 + 4000)); // still dead: said once
+        let game = read_log(&dir, "game-");
+        for line in [
+            "Live stats: abilityHaste, critChance",
+            "Cards: S Mystic Punch, unlocks Punch loop | B Sneakerhead | few games Symphony of War",
+            "Picked Mystic Punch",
+            "Cards: B Sneakerhead, +60 haste → 145 / 135 | A Blade Waltz | (unread)",
+            "Under the cards: Punch loop: Weave autos between spells. / haste 85 / 135 · Q 2.2 s, W 7.6 s",
+            "Dead: Punch loop · haste 85 / 135; buy Malignance",
+        ] {
+            assert!(game.contains(line), "{line:?} in\n{game}");
+        }
+        assert_eq!(game.matches("Live stats:").count(), 1);
+        assert_eq!(game.matches("Dead:").count(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -87,6 +87,17 @@ At each pick it prints what the overlay will show, for example:
 
     Cards: S Mystic Punch | B Sneakerhead, fits Magic Missile | few games Symphony of War
 
+With the play-style list (see "Play styles" above) each card gets the list's note instead, and the
+lines under the cards and what to buy while you're dead are printed too:
+
+    Cards: S Mystic Punch, unlocks Archmage loop | B Sneakerhead | few games Symphony of War
+    Cards: B Recursion, +60 haste → 145 / 230 | A Blade Waltz | C Spin To Win
+    Under the cards: Archmage loop: Alternate your two loop spells; … / haste 85 / 230 · Q 2.2 s, W 7.6 s
+    Dead: Archmage loop · haste 85 / 230; buy Cosmic Drive, Malignance
+
+Once a game it also prints `Live stats:`, the names of the stats the game sends; ability haste
+must be among them for goal numbers to show. At startup it fetches a newer list from this repo.
+
 It records each pick from your click on a card, and after the game it checks its picks against the
 match history. Everything goes to `%LOCALAPPDATA%\Augur\logs`: `augur.log` for the run, and one
 `game-<time>.log` per game (the last 20 are kept). `augur.exe --check` also says whether the League

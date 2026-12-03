@@ -21,13 +21,18 @@ mod watch;
 mod win;
 
 use augur_core::fetch::Http;
+use augur_core::icons::Icons;
 use augur_core::pack::DataPack;
 use augur_core::refresh::{self, Sources};
+use augur_core::styles::{self, StylePack};
 use std::path::Path;
 use std::process::ExitCode;
 
 /// Built by `augur-data build`; compiled in so Augur always starts, even offline.
 const STARTER: &str = include_str!("../../../data/starter.json");
+/// The play-style list and its item icons, also from `augur-data build`.
+const STYLES: &str = include_str!("../../../data/styles.json");
+const ICONS: &[u8] = include_bytes!("../../../data/icons.bin");
 const CREDIT: &str = "Augment stats: AramHex (github.com/czgreat/aramhex-data), CC BY-NC 4.0";
 
 fn main() -> ExitCode {
@@ -36,16 +41,17 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let starter = DataPack::from_json(STARTER).expect("the built-in data pack is valid");
     let pack = refresh::load(&paths::data_dir(), &starter);
+    let list = styles::load(&paths::data_dir(), &built_in_styles());
     let result = match args.first().map(String::as_str) {
         #[cfg(windows)]
-        None => run::run(pack, &paths::logs_dir()),
+        None => run::run(pack, list, &paths::logs_dir()),
         #[cfg(not(windows))]
         None => {
-            summary(pack);
+            summary(pack, list);
             Ok(())
         }
         Some("--data") => {
-            summary(pack);
+            summary(pack, list);
             Ok(())
         }
         Some("--check") => check::run(args.get(1).map(Path::new), &pack),
@@ -61,8 +67,17 @@ fn main() -> ExitCode {
     }
 }
 
-fn summary(current: DataPack) {
-    let (pack, outcome) = refresh::refresh(&Http::new(), &Sources::default(), &paths::data_dir(), current);
+fn built_in_styles() -> StylePack {
+    StylePack::from_json(STYLES).expect("the built-in play-style list is valid").0
+}
+
+fn built_in_icons() -> Icons {
+    Icons::decode(ICONS).expect("the built-in icons are valid")
+}
+
+fn summary(current: DataPack, current_list: StylePack) {
+    let data = paths::data_dir();
+    let (pack, outcome) = refresh::refresh(&Http::new(), &Sources::default(), &data, current);
     println!(
         "Augur {}: data from patch {} (AramHex #{}), {} augments, {} champions. Refresh: {:?}",
         env!("CARGO_PKG_VERSION"),
@@ -72,6 +87,23 @@ fn summary(current: DataPack) {
         pack.champions.len(),
         outcome
     );
+    let r = styles::refresh(&Http::new(), styles::BASE, &data, &current_list);
+    let icons = r.icons.unwrap_or_else(|| styles::load_icons(&data, &built_in_icons()));
+    let mut list = r.styles;
+    let mut warnings = r.warnings;
+    warnings.extend(list.retain_known(&pack));
+    let targets: usize = list.styles.iter().map(|s| s.targets.len()).sum();
+    println!(
+        "Play styles: v{} (patch {}), {} styles, {targets} champion targets, {} item icons. Refresh: {:?}",
+        list.version,
+        list.patch,
+        list.styles.len(),
+        icons.png.len(),
+        r.outcome
+    );
+    for w in warnings {
+        println!("  {w}");
+    }
     println!("{CREDIT}");
 }
 
@@ -85,5 +117,17 @@ mod tests {
         assert!(pack.augments.len() >= 200, "{} augments", pack.augments.len());
         assert!(pack.champions.len() >= 150, "{} champions", pack.champions.len());
         assert!(pack.tiers.len() >= 150, "{} champions with tiers", pack.tiers.len());
+    }
+
+    #[test]
+    fn the_built_in_play_styles_load_with_an_icon_for_every_item() {
+        let (list, warnings) = StylePack::from_json(STYLES).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let icons = built_in_icons();
+        assert_eq!(icons.version, list.version);
+        assert!(list.items.keys().all(|id| icons.png.contains_key(id)), "an item without an icon");
+        let mut fitted = list.clone();
+        let trimmed = fitted.retain_known(&DataPack::from_json(STARTER).unwrap());
+        assert!(trimmed.is_empty(), "{trimmed:?}");
     }
 }
