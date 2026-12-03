@@ -85,6 +85,11 @@ fn amount(stat: &str, x: f64) -> String {
     }
 }
 
+/// "haste 85 / 135": your value now and your target, in the stat's on-screen form.
+fn progress(stat: &str, now: f64, target: f64) -> String {
+    format!("{} {} / {}", label(stat), amount(stat, now), amount(stat, target))
+}
+
 fn goal_stat(goal: &Goal) -> &str {
     match goal {
         Goal::SpellLoop { .. } => "haste",
@@ -200,7 +205,7 @@ impl Scene<'_> {
         let Some(style) = self.active() else { return Vec::new() };
         let mut lines = vec![format!("{}: {}", style.name, style.play)];
         if let Some((_, stat, now, target)) = self.goal() {
-            let mut line = format!("{} {} / {}", label(stat), amount(stat, now), amount(stat, target));
+            let mut line = progress(stat, now, target);
             if matches!(style.goal, Some(Goal::SpellLoop { .. })) {
                 let spells = self.loop_cooldowns(style, now);
                 if !spells.is_empty() {
@@ -235,7 +240,7 @@ impl Scene<'_> {
         let style = self.active()?;
         let title = match self.goal() {
             Some((_, stat, now, target)) => {
-                format!("{} · {} {} / {}", style.name, label(stat), amount(stat, now), amount(stat, target))
+                format!("{} · {}", style.name, progress(stat, now, target))
             }
             None => style.name.clone(),
         };
@@ -306,6 +311,10 @@ mod tests {
     fn a_weak_tier_hides_the_unlock_unless_the_style_names_you() {
         let pack = sample_pack();
         let mut styles = sample_styles(1);
+        styles.styles[0].core.push(1003);
+        styles.styles[0].support.clear();
+        let a = scene(&pack, &styles, 1, &[], None);
+        assert_eq!(a.note(1003).unwrap().text(), "Unlocks Missile loop", "few games passes the gate");
         styles.styles[0].roles = vec!["fighter".into()]; // now it suits Wukong too
         let w = scene(&pack, &styles, 62, &[], None);
         assert_eq!(w.note(1001), None, "Magic Missile is D for Wukong");
@@ -396,5 +405,45 @@ mod tests {
         assert_eq!(live_stat("haste"), Some("abilityHaste"));
         assert_eq!(live_stat("mana"), None);
         assert_eq!((base_item(773115), base_item(3115)), (3115, 3115));
+    }
+
+    #[test]
+    fn while_dead_an_ad_champion_gets_the_ad_list_then_core_items_up_to_three() {
+        let pack = sample_pack();
+        let mut styles = sample_styles(1);
+        for (id, name) in [
+            (3161, "Spear of Shojin"),
+            (6694, "Serylda's Grudge"),
+            (3078, "Trinity Force"),
+            (6610, "Sundered Sky"),
+            (3071, "Black Cleaver"),
+        ] {
+            styles.items.insert(id, name.into());
+        }
+        // Missile loop now names Wukong: AD, and no item override of his own.
+        styles.styles[0].champions = vec![62];
+        styles.styles[0].items.ad = vec![3161, 6694];
+        styles.champions.get_mut(&62).unwrap().core_items = vec![3078, 6610, 3071];
+        let mut b = Build { dead: true, ..build(0.0) };
+        let w = scene(&pack, &styles, 62, &[1001], Some(&b));
+        assert_eq!(
+            w.dead().unwrap().items,
+            vec![3161, 6694, 3078],
+            "style's AD items, then core, three at most"
+        );
+        b.items = vec![776694]; // a mode copy of Serylda's Grudge
+        let w = scene(&pack, &styles, 62, &[1001], Some(&b));
+        assert_eq!(w.dead().unwrap().items, vec![3161, 3078, 6610]);
+    }
+
+    #[test]
+    fn builds_names_the_active_style_when_the_offer_is_in_two() {
+        let pack = sample_pack();
+        let mut styles = sample_styles(1);
+        styles.styles[1].support = vec![1003]; // Upgrade Immolate is in both styles now
+        // Wukong holds two of Waltz Wukong and one of Missile loop: Waltz Wukong is his.
+        let w = scene(&pack, &styles, 62, &[1002, 1004, 1001], None);
+        assert_eq!(w.active().unwrap().id, "waltz-wukong");
+        assert_eq!(w.note(1003).unwrap().text(), "Builds Waltz Wukong");
     }
 }
