@@ -11,6 +11,7 @@ pub mod goals;
 pub mod icons;
 pub mod localapi;
 pub mod matcher;
+pub mod notes;
 pub mod pack;
 pub mod picks;
 pub mod presence;
