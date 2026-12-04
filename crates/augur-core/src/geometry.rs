@@ -111,7 +111,8 @@ pub fn pitch(w: u32, h: u32) -> f32 {
 /// The titles sit inside it; outside it is the screen's background art.
 pub fn card_span(w: u32, h: u32) -> (u32, u32) {
     let unit = (h as f32 / CAPTURE_HEIGHT) / 1080.0;
-    let half = (Layout::Four.offset(0).abs() * CARD_PITCH + CARD_RIM) * unit;
+    // A few pixels of margin for the rounding in `capture_rect` and `card_frames`.
+    let half = (Layout::Four.offset(0).abs() * CARD_PITCH + CARD_RIM + 6.0) * unit;
     let middle = w as f32 / 2.0;
     let x0 = (middle - half).floor().clamp(0.0, w as f32) as u32;
     let x1 = (middle + half).ceil().clamp(0.0, w as f32) as u32;
@@ -158,13 +159,19 @@ mod tests {
     fn the_card_span_holds_every_frame_of_both_layouts() {
         // A 1080p capture is 1536 x 712: four cards reach 1.5 pitches plus a frame half from the middle.
         let (x0, x1) = card_span(1536, 712);
-        assert!((66..=70).contains(&x0) && (1466..=1470).contains(&x1), "{x0}..{x1}");
-        let game = Rect { x: 0, y: 0, w: 1920, h: 1080 };
-        let cap = capture_rect(game);
-        for layout in [Layout::Three, Layout::Four] {
-            for f in card_frames(game, layout) {
-                let (l, r) = ((f.x - cap.x) as u32, (f.x + f.w - cap.x) as u32);
-                assert!(x0 <= l && r <= x1, "{layout:?} frame {l}..{r} inside {x0}..{x1}");
+        assert!((60..=64).contains(&x0) && (1472..=1476).contains(&x1), "{x0}..{x1}");
+        for (gw, gh) in
+            [(1920, 1080), (1280, 720), (2560, 1440), (3440, 1440), (5120, 1440), (1366, 768), (2560, 1080)]
+        {
+            let game = Rect { x: 0, y: 0, w: gw, h: gh };
+            let cap = capture_rect(game);
+            let (x0, x1) = card_span(cap.w as u32, cap.h as u32);
+            for layout in [Layout::Three, Layout::Four] {
+                for f in card_frames(game, layout) {
+                    let (l, r) =
+                        ((f.x - cap.x).max(0) as u32, ((f.x + f.w - cap.x) as u32).min(cap.w as u32));
+                    assert!(x0 <= l && r <= x1, "{gw}x{gh} {layout:?} frame {l}..{r} inside {x0}..{x1}");
+                }
             }
         }
         // On 32:9 the span is the same width, so most of the much wider capture is left out.

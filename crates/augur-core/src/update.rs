@@ -76,7 +76,7 @@ pub fn run(
     if let Ok(Some(newer)) = &found {
         planned.push(newer.step());
     }
-    let mut steps = Steps { planned, started: Vec::new(), unplanned: 0, report };
+    let mut steps = Steps { planned, started: Vec::new(), unplanned: 0, last: 0, report };
     let (pack, pack_outcome) = match data {
         Ok(None) => (pack, Outcome::Unchanged),
         Err(e) => (pack, Outcome::Failed(e)),
@@ -100,6 +100,8 @@ struct Steps<'a> {
     planned: Vec<Step>,
     started: Vec<Step>,
     unplanned: u32,
+    /// The last number given, so numbers only go up.
+    last: u32,
     report: &'a mut dyn FnMut(Progress),
 }
 
@@ -113,8 +115,9 @@ impl Steps<'_> {
             }
         };
         self.started.push(step.clone());
-        let n = self.started.len() as u32 + skipped;
-        let m = self.planned.len() as u32 + self.unplanned;
+        let n = (self.started.len() as u32 + skipped).max(self.last + 1);
+        self.last = n;
+        let m = (self.planned.len() as u32 + self.unplanned).max(n);
         (self.report)(Progress::Step { what: step.what(), n, m });
     }
 }
@@ -194,6 +197,30 @@ mod tests {
         );
         assert!(matches!(u.pack_outcome, Outcome::Failed(_)));
         assert_eq!(u.styles.outcome, Outcome::Updated);
+    }
+
+    #[test]
+    fn numbers_only_go_up_when_an_unplanned_step_follows_a_skipped_one() {
+        let mut heard = Vec::new();
+        let (a, b) = (Step::Tiers { patch: "1".into() }, Step::Styles { version: 2 });
+        let mut steps = Steps {
+            planned: vec![a, Step::Lists, b.clone()],
+            started: vec![],
+            unplanned: 0,
+            last: 0,
+            report: &mut |p| heard.push(p),
+        };
+        steps.start(Step::Lists); // the first planned step never started
+        steps.start(Step::Tiers { patch: "9".into() }); // not planned
+        steps.start(b);
+        assert_eq!(
+            heard,
+            vec![
+                step("the augment and champion lists", 2, 3),
+                step("tier stats for patch 9", 3, 4),
+                step("play styles v2", 4, 4)
+            ]
+        );
     }
 
     /// Fails every request, but only after waiting (up to 5 s) for a second request to arrive, and

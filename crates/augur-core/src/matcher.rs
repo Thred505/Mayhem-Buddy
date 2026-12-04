@@ -93,12 +93,12 @@ const THIRD_CARD_BAR: f32 = 0.6;
 /// one `find` assumes. Column distances below are in pitches, so `find_in` with the real pitch
 /// works on 21:9 and 32:9 screens too.
 pub const PITCH_16_9: f32 = 0.2393;
-/// A wrapped title's second line sits within this many pitches of its first.
-const WRAP_PITCHES: f32 = 1.0 / 3.0;
-/// Two names closer than this many pitches are one card column.
-const COLUMN_PITCHES: f32 = 0.42;
-/// The third card sits at least this many pitches from each of the other two.
-const THIRD_CARD_PITCHES: f32 = 0.5;
+/// A wrapped title's second line sits within this many pitches of its first: 0.08 of a 16:9 capture.
+const WRAP_PITCHES: f32 = 0.08 / PITCH_16_9;
+/// Two names closer than this many pitches are one card column: 0.1 of a 16:9 capture.
+const COLUMN_PITCHES: f32 = 0.1 / PITCH_16_9;
+/// The third card sits at least this many pitches from each of the other two: 0.12 of a 16:9 capture.
+const THIRD_CARD_PITCHES: f32 = 0.12 / PITCH_16_9;
 
 pub struct Matcher {
     /// (shaped name, augment id).

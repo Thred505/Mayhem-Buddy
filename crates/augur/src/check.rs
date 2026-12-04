@@ -79,10 +79,17 @@ impl Tally {
         format!("{total} screenshot(s): {}", parts.join(", "))
     }
 
-    /// `Err` (so the exit code is 1) when a screenshot failed or couldn't be used.
+    /// `Err` (so the exit code is 1) when a screenshot failed or couldn't be used, and when none
+    /// was read at all (an empty folder, or no OCR), so a script never takes that for a pass.
     pub fn result(&self) -> Result<(), String> {
         let bad = self.fail + self.unreadable;
-        if bad == 0 { Ok(()) } else { Err(format!("{bad} screenshot(s) didn't pass")) }
+        if bad > 0 {
+            Err(format!("{bad} screenshot(s) didn't pass"))
+        } else if self.pass == 0 {
+            Err("no screenshot was read".into())
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -318,6 +325,9 @@ mod tests {
         }
         assert_eq!(t.line(), "3 screenshot(s): 2 passed, 0 failed, 1 not read (no OCR)");
         assert_eq!(t.result(), Ok(()));
+        assert_eq!(Tally::default().result(), Err("no screenshot was read".to_string()), "an empty folder");
+        let only_pixels = Tally { not_read: 2, ..Tally::default() };
+        assert_eq!(only_pixels.result(), Err("no screenshot was read".to_string()), "no OCR");
         t.add(Verdict::Fail);
         t.add(Verdict::Unreadable);
         assert_eq!(t.line(), "5 screenshot(s): 2 passed, 1 failed, 1 unreadable, 1 not read (no OCR)");
@@ -330,7 +340,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         screen_with_cards(true).save(dir.join("a.png")).unwrap();
-        assert_eq!(check_folder(&dir, None, &pack()), Ok(()), "no OCR: read nothing, failed nothing");
+        assert_eq!(check_folder(&dir, None, &pack()), Err("no screenshot was read".to_string()), "no OCR");
         std::fs::write(dir.join("b.png"), b"not an image").unwrap();
         assert_eq!(check_folder(&dir, None, &pack()), Err("1 screenshot(s) didn't pass".to_string()));
         let _ = std::fs::remove_dir_all(&dir);
