@@ -23,7 +23,8 @@ stands in. Its `icon-256.png` is the one in `crates/augur/assets/`.
 ## Data
 
 `data/starter.json` is compiled into augur.exe so it always starts, even offline. At startup
-Augur fetches newer AramHex stats into `%LOCALAPPDATA%\Augur\data`.
+Augur checks AramHex and this repo for newer data, shows what it downloads, and keeps it in
+`%LOCALAPPDATA%\Augur\data`.
 
     cargo run -p augur-data -- build      # re-download everything, rewrite data/ (about 50 MB)
     cargo run -p augur-data -- score Annie "Magic Missile" "Giant Slayer" --picked "Hand of Baron"
@@ -98,24 +99,30 @@ To publish a release, tag a commit on main and push the tag:
 The same workflow then creates the release `v0.1.0` on the Releases page, with `augur.exe` to
 download.
 
-## Following a game (build step 3)
+## Running Augur
 
-On Windows, with League in Borderless or Windowed mode, run `augur.exe` with no arguments and leave
-it open. It waits for the League client, then for a Mayhem game, and only then looks at the screen.
-At each pick it prints what the overlay will show, for example:
+On Windows, with League in Borderless or Windowed mode, start `augur.exe` and leave it open. A small
+window checks for new game data and shows what it downloads; "Use saved data" skips that, and the
+download finishes in the background. Then the Augur window says what it's doing: waiting for
+League, League open, in lobby, in game, or reading cards. If League is in Fullscreen it asks for
+Borderless instead, because it can't see the cards then. "Open logs" opens the logs folder.
+Closing the window stops Augur.
+
+It waits for the League client, then for a Mayhem game, and only then looks at the screen. At each
+pick its log records what the overlay will show, for example:
 
     Cards: S Mystic Punch | B Sneakerhead, fits Magic Missile | few games Symphony of War
 
 With the play-style list (see "Play styles" above) each card gets the list's note instead, and the
-lines under the cards and what to buy while you're dead are printed too:
+lines under the cards and what to buy while you're dead are logged too:
 
     Cards: S Archmage, unlocks Archmage loop | B Sneakerhead | few games Symphony of War
     Cards: B Recursion, +60 haste → 145 / 230 | A Blade Waltz | C Spin To Win
     Under the cards: Archmage loop: Alternate your two loop spells; … / haste 85 / 230 · Q 2.2 s, W 7.6 s
     Dead: Archmage loop · haste 85 / 230; buy Cosmic Drive, Malignance
 
-Once a game it also prints `Live stats:`, the names of the stats the game sends; ability haste
-must be among them for goal numbers to show. At startup it fetches a newer list from this repo.
+Once a game it also logs `Live stats:`, the names of the stats the game sends; ability haste
+must be among them for goal numbers to show.
 
 It records each pick from your click on a card, and after the game it checks its picks against the
 match history. Everything goes to `%LOCALAPPDATA%\Augur\logs`: `augur.log` for the run, and one
@@ -124,6 +131,10 @@ title band as `band-<time>.png` in the same folder; those images are deleted whe
 and any left over from an earlier run are deleted at startup. `augur.exe --check` also says
 whether the League client is running and answering, and its window mode. `augur.exe --data`
 prints the data summary.
+
+`--check`, `--watch` and `--data` print to the terminal they're started from. `augur.exe` has no
+console of its own, so cmd shows its prompt before the output; `start /wait augur.exe --check`
+waits for it.
 
 Augur talks only to Riot's local APIs on 127.0.0.1, and checks their certificates against Riot's
 root (`crates/augur-core/certs/riotgames.pem`). While the cards are up it records where you click,

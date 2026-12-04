@@ -1,13 +1,18 @@
 //! Augur, the ARAM: Mayhem augment overlay for Windows.
 //!
-//!   augur                  follow League: read the cards at each pick and track the picks
+//!   augur                  the app: check for new data, then follow League in its window
 //!                          (elsewhere than Windows: the same as --data)
 //!   augur --data           load the built-in data, refresh it once, print a summary
 //!   augur --check [folder] is OCR ready, is League open, and read the screenshots in folder
 //!   augur --watch          read the cards whenever they're up in a real game, and log what it read
 //!
-//! The overlay arrives in build step 4.
+//! The exe has no console; the three flags print to the terminal they're started from.
 
+// No console window for a double-click run; `win::attach_console` serves the flags.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+#[cfg(windows)]
+mod app;
 mod check;
 mod paths;
 // `--watch` runs on Windows only, so on Linux its parts are used by tests alone.
@@ -40,12 +45,17 @@ fn main() -> ExitCode {
     #[cfg(windows)]
     win::init();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    if !args.is_empty() {
+        win::attach_console();
+        win::init_winrt();
+    }
     let starter = DataPack::from_json(STARTER).expect("the built-in data pack is valid");
     let pack = refresh::load(&paths::data_dir(), &starter);
     let list = styles::load(&paths::data_dir(), &built_in_styles());
     let result = match args.first().map(String::as_str) {
         #[cfg(windows)]
-        None => run::run(pack, list, &paths::logs_dir()),
+        None => app::run(pack, list, &paths::logs_dir()),
         #[cfg(not(windows))]
         None => {
             summary(pack, list);
@@ -63,6 +73,11 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e}");
+            // A double-click run has no terminal to read that in.
+            #[cfg(windows)]
+            if args.is_empty() {
+                win::error_box(&e);
+            }
             ExitCode::FAILURE
         }
     }

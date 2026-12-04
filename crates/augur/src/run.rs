@@ -1,7 +1,7 @@
 //! `augur.exe` with no arguments: wait for League, follow each Mayhem game, read the cards when a
-//! pick is due, track the picks, and check them against the match history afterwards. Until the
-//! overlay exists (build step 4) it prints what the overlay would show. The Windows calls sit
-//! behind `Env`, so the whole loop runs with fakes on Linux.
+//! pick is due, track the picks, and check them against the match history afterwards. It runs on
+//! its own thread and publishes what the main window shows; the game logs carry the rest. The
+//! Windows calls sit behind `Env`, so the whole loop runs with fakes on Linux.
 
 use crate::report::{Log, clear_bands, keep_newest, save_band, stamp};
 use crate::watch::{Seen, Watch};
@@ -15,6 +15,7 @@ use augur_core::picks::{Check, Event, Pick, Tracker, check};
 use augur_core::reader::Ocr;
 use augur_core::riot::{self, Build, Lockfile, Session, WindowMode};
 use augur_core::styles::StylePack;
+use augur_ui::status::{View, data_line};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -226,7 +227,19 @@ impl<'a> Runner<'a> {
         Some(f(&Scene { pack: &self.pack, styles, champion, picks: &picks, build }))
     }
 
-    /// What the tray would say now.
+    /// What the main window shows now.
+    pub fn view(&self) -> View {
+        let champion = self.watcher.game().and_then(|g| g.champion);
+        View {
+            status: self.status(),
+            champion: champion
+                .and_then(|id| self.pack.champions.iter().find(|c| c.id == id))
+                .map(|c| c.name.clone()),
+            data: data_line(&self.pack.patch, self.styles_all.as_ref().map(|s| s.version)),
+        }
+    }
+
+    /// What Augur is doing now.
     pub fn status(&self) -> Status {
         match self.watcher.status() {
             Status::InGame if self.fullscreen => Status::SetBorderless,
@@ -698,34 +711,27 @@ impl<'a> Runner<'a> {
     }
 }
 
-/// Follow League until Ctrl+C. The data refresh runs in the background and swaps in when done.
+/// Follow League for as long as the app runs. The startup update arrives on `updated` and swaps
+/// in; every change to the main window's view goes to `publish`. Returns only when it can't start.
 #[cfg(windows)]
-pub fn run(pack: DataPack, styles: StylePack, logs: &Path) -> Result<(), String> {
-    use augur_core::fetch::Http;
-    use augur_core::refresh::Sources;
+pub fn run(
+    pack: DataPack,
+    styles: StylePack,
+    logs: &Path,
+    updated: std::sync::mpsc::Receiver<augur_core::update::Updated>,
+    mut publish: impl FnMut(&View),
+) -> Result<(), String> {
+    crate::win::init_winrt();
     let ocr = crate::win::ocr::WinOcr::english().ok_or(crate::check::NO_ENGLISH_OCR)?;
-    let (tx, updated) = std::sync::mpsc::channel();
-    let (current, current_styles) = (pack.clone(), styles.clone());
-    std::thread::spawn(move || {
-        let data = crate::paths::data_dir();
-        let u = augur_core::update::run(
-            &Http::new(),
-            &Sources::default(),
-            &data,
-            current,
-            &current_styles,
-            &mut |_| {},
-        );
-        let _ = tx.send(u);
-    });
     let mut env = crate::win::env::WinEnv::new();
     let mut runner = Runner::new(&ocr, pack, logs, Instant::now())?;
     runner.say(&format!(
-        "Augur {}: following League. Logs go to {}. Ctrl+C stops.",
+        "Augur {}: following League. Logs go to {}.",
         env!("CARGO_PKG_VERSION"),
         logs.display()
     ));
     runner.swap_styles(styles, "built in or cached", &[]);
+    let mut shown = None;
     loop {
         if let Ok(u) = updated.try_recv() {
             runner.swap_pack(u.pack, &format!("{:?}", u.pack_outcome));
@@ -737,6 +743,11 @@ pub fn run(pack: DataPack, styles: StylePack, logs: &Path) -> Result<(), String>
             );
         }
         let next = runner.tick(&mut env, Instant::now());
+        let view = runner.view();
+        if shown.as_ref() != Some(&view) {
+            publish(&view);
+            shown = Some(view);
+        }
         std::thread::sleep(next.saturating_duration_since(Instant::now()).max(Duration::from_millis(50)));
     }
 }
@@ -923,6 +934,27 @@ pub(crate) mod tests {
             assert!(log.contains(line), "{line:?} in\n{log}");
         }
         assert!(!log.contains("pw"), "the password is never logged");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_view_names_your_champion_and_the_data() {
+        let dir = logs_dir("view");
+        let ocr = FakeOcr(None);
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let v = r.view();
+        assert_eq!((v.status, v.champion, v.data.as_str()), (Status::WaitingForLeague, None, "Data 16.22"));
+        r.swap_styles(styles(), "built in", &[]);
+        let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+        env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));
+        env.session("InProgress", 2400, 77);
+        env.level(3);
+        r.tick(&mut env, t0);
+        let v = r.view();
+        assert_eq!(v.status, Status::InGame);
+        assert_eq!(v.champion.as_deref(), Some("Annie"));
+        assert_eq!(v.data, "Data 16.22 · Play styles v3");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
