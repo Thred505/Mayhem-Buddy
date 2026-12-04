@@ -3,7 +3,7 @@
 //! overlay exists (build step 4) it prints what the overlay would show. The Windows calls sit
 //! behind `Env`, so the whole loop runs with fakes on Linux.
 
-use crate::report::{Log, keep_newest, save_band, stamp};
+use crate::report::{Log, clear_bands, keep_newest, save_band, stamp};
 use crate::watch::{Seen, Watch};
 use augur_core::game::{Change, Status, Watcher, scan_pause};
 use augur_core::geometry::{Layout, Rect, capture_rect, card_frames};
@@ -135,7 +135,7 @@ impl<'a> Runner<'a> {
     pub fn new(ocr: &'a dyn Ocr, pack: DataPack, logs: &Path, now: Instant) -> Result<Runner<'a>, String> {
         std::fs::create_dir_all(logs).map_err(|e| format!("{}: {e}", logs.display()))?;
         let log = Log::at(&logs.join("augur.log"), false, true)?;
-        Ok(Runner {
+        let mut runner = Runner {
             ocr,
             matcher: Matcher::from_pack(&pack),
             pack,
@@ -166,7 +166,19 @@ impl<'a> Runner<'a> {
             stats_said: false,
             stats_none_said: false,
             dead_said: false,
-        })
+        };
+        // Images kept from a run that didn't end its game (a crash, or Augur closed mid-game).
+        runner.cleared_bands();
+        Ok(runner)
+    }
+
+    /// Delete the title bands saved as evidence of unread cards, and say how many went.
+    fn cleared_bands(&mut self) {
+        let n = clear_bands(&self.logs);
+        if n > 0 {
+            let s = if n == 1 { "" } else { "s" };
+            self.say(&format!("Removed {n} saved card image{s}"));
+        }
     }
 
     /// Use newer data (from the startup refresh).
@@ -419,6 +431,7 @@ impl<'a> Runner<'a> {
         self.say(&line);
         let cost = self.reader_cost();
         self.say(&cost);
+        self.cleared_bands();
         self.tracker = Tracker::default();
         self.next_scan = None;
         match id {
@@ -1224,6 +1237,31 @@ pub(crate) mod tests {
         for l in game.lines().filter(|l| l.contains("Under the cards:")) {
             assert!(!l.contains("haste"), "{l}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saved_card_images_are_removed_at_startup_and_when_a_game_ends() {
+        let dir = logs_dir("clear-bands");
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["band-001.png", "band-002.png"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        let ocr = FakeOcr(None);
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        assert!(!dir.join("band-001.png").exists(), "leftovers from an earlier run go at startup");
+        assert!(read_log(&dir, "augur.log").contains("Removed 2 saved card images"));
+        let mut env = FakeEnv::default();
+        in_mayhem_game(&mut env);
+        r.tick(&mut env, t0);
+        std::fs::write(dir.join("band-003.png"), "x").unwrap();
+        env.session("EndOfGame", 2400, 77);
+        r.tick(&mut env, ms(t0, 2000));
+        assert!(!dir.join("band-003.png").exists(), "this game's images go when it ends");
+        let game = read_log(&dir, "game-");
+        assert!(game.contains("Removed 1 saved card image"), "{game}");
+        assert!(!game.contains("Removed 1 saved card images"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

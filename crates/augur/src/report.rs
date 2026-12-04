@@ -49,6 +49,21 @@ pub fn keep_newest(dir: &Path, prefix: &str, suffix: &str, keep: usize) -> Resul
     Ok(())
 }
 
+/// Delete every saved title band (`band-*.png`) in `dir`. Returns how many went. A missing folder
+/// has none.
+pub fn clear_bands(dir: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("band-") && n.ends_with(".png"))
+        })
+        .filter(|p| std::fs::remove_file(p).is_ok())
+        .count()
+}
+
 /// Milliseconds since 1970, zero-padded, for file names that sort by time.
 pub fn stamp() -> String {
     let millis =
@@ -122,6 +137,24 @@ mod tests {
         assert!(!saved[0].exists() && saved[3].exists());
         let img = image::open(&saved[3]).unwrap();
         assert_eq!((img.width(), img.height()), (w, band_rows(h).1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clears_every_band_and_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("augur-test-clear-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["band-001.png", "band-002.png", "game-001.log", "augur.log", "band-notes.txt"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        assert_eq!(clear_bands(&dir), 2);
+        let mut left: Vec<String> =
+            std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["augur.log", "band-notes.txt", "game-001.log"]);
+        assert_eq!(clear_bands(&dir), 0);
+        assert_eq!(clear_bands(&dir.join("missing")), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

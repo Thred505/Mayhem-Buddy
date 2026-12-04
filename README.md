@@ -114,8 +114,11 @@ must be among them for goal numbers to show. At startup it fetches a newer list 
 
 It records each pick from your click on a card, and after the game it checks its picks against the
 match history. Everything goes to `%LOCALAPPDATA%\Augur\logs`: `augur.log` for the run, and one
-`game-<time>.log` per game (the last 20 are kept). `augur.exe --check` also says whether the League
-client is running and answering, and its window mode. `augur.exe --data` prints the data summary.
+`game-<time>.log` per game (the last 20 are kept). When it sees cards it can't read, it saves that
+title band as `band-<time>.png` in the same folder; those images are deleted when the game ends,
+and any left over from an earlier run are deleted at startup. `augur.exe --check` also says
+whether the League client is running and answering, and its window mode. `augur.exe --data`
+prints the data summary.
 
 Augur talks only to Riot's local APIs on 127.0.0.1, and checks their certificates against Riot's
 root (`crates/augur-core/certs/riotgames.pem`). While the cards are up it records where you click,
