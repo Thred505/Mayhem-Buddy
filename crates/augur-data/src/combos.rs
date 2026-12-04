@@ -103,6 +103,8 @@ mod tests {
     fn refuses_a_changed_license_or_a_huge_file() {
         let other = COMBOS_SAMPLE.replace("CC BY 4.0:", "All rights reserved:");
         assert!(parse(other.as_bytes()).unwrap_err().contains("check its terms"));
+        let non_commercial = COMBOS_SAMPLE.replace("licenses/by/4.0", "licenses/by-nc/4.0");
+        assert!(parse(non_commercial.as_bytes()).unwrap_err().contains("check its terms"));
         assert!(parse(&vec![b' '; MAX_BYTES + 1]).unwrap_err().contains("cap"));
         assert!(parse(b"{}").unwrap_err().starts_with("arammayhem combos.json"));
     }

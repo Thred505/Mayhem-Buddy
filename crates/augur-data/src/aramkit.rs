@@ -1,6 +1,7 @@
 //! ARAMKit (aramkit.com) public data. Its terms allow republishing its data with credit ("Data:
 //! aramkit.com") and ask for no heavy load, so champion files are fetched one a second and only
-//! when ARAMKit publishes a new data set. Rates are compared here and never leave this module.
+//! when ARAMKit publishes a new data set; a download that stops part way resumes where it stopped.
+//! Rates are compared here and never leave this module.
 
 use augur_core::fetch::{Fetch, text};
 use serde::{Deserialize, Serialize};
@@ -10,11 +11,11 @@ use std::time::Duration;
 pub const BASE: &str = "https://data.aramkit.com";
 /// Where the digest is kept between builds, under `data/`.
 pub const DIGEST_FILE: &str = "sources/aramkit.json";
-/// A pair needs this many games.
+/// A pair needs this many games to be judged at all.
 pub const MIN_GAMES: u64 = 2000;
 /// A pair's lift is its result over the better of its two augments alone. Holding any two
 /// augments already goes with winning (it comes later in a game, and more to winning teams), so a
-/// pair must beat its champion's median pair lift by this much (3 points of win rate).
+/// pair must beat its champion's median lift, over the judged pairs, by this much (3 points).
 pub const MIN_LIFT_OVER_MEDIAN: f64 = 0.03;
 /// The fewest judged pairs a champion needs for a median to mean anything.
 pub const MIN_PAIRS_TO_JUDGE: usize = 5;
@@ -22,8 +23,8 @@ pub const MIN_PAIRS_TO_JUDGE: usize = 5;
 pub const MAX_PAIRS: usize = 3;
 /// Goes up whenever the pair rule above changes, so a saved digest made by an older rule is
 /// read again instead of reused.
-pub const RULE: u32 = 1;
-const MAX_FILE: usize = 4 * 1024 * 1024;
+pub const RULE: u32 = 2;
+const MAX_FILE: usize = 2 * 1024 * 1024;
 
 /// What the build keeps from one ARAMKit data set: no rates, only the pairs that passed.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -33,8 +34,21 @@ pub struct Digest {
     pub rule: u32,
     /// ARAMKit's data set, e.g. "data/16.23-20261202-0210df8b018f".
     pub data_path: String,
-    /// Champion id -> augment pairs that do better together than either alone, sorted.
+    /// Every champion file was read. A digest that isn't complete is resumed, not reused.
+    #[serde(default)]
+    pub complete: bool,
+    /// While not complete: the champions already read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub done: Vec<i64>,
+    /// Champion id -> augment pairs that do much better together than the champion's other pairs.
     pub pairs: BTreeMap<i64, Vec<[i64; 2]>>,
+}
+
+/// A download that stopped part way: what was read so far, to save and resume from, and why.
+#[derive(Debug)]
+pub struct Stopped {
+    pub partial: Option<Digest>,
+    pub error: String,
 }
 
 impl Digest {
@@ -79,6 +93,7 @@ pub fn data_path(versions_json: &str) -> Result<String, String> {
         .data_path;
     let plain = path.strip_prefix("data/").is_some_and(|rest| {
         !rest.is_empty()
+            && !rest.starts_with('.')
             && !rest.contains("..")
             && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
     });
@@ -102,8 +117,9 @@ pub fn champion_ids(rankings_json: &str) -> Result<Vec<i64>, String> {
     Ok(r.rows.into_iter().map(|row| row.id).collect())
 }
 
-/// The pairs in one champion file whose lift beats the champion's median pair lift by
-/// `MIN_LIFT_OVER_MEDIAN`, with `MIN_GAMES` or more: at most `MAX_PAIRS`, each sorted by id.
+/// The pairs in one champion file with `MIN_GAMES` or more ("judged") whose lift beats the
+/// median lift of the judged pairs by `MIN_LIFT_OVER_MEDIAN`: at most `MAX_PAIRS`, best first,
+/// then each sorted by id. A champion with fewer than `MIN_PAIRS_TO_JUDGE` judged pairs gets none.
 pub fn synergy_pairs(details_json: &str) -> Result<Vec<[i64; 2]>, String> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -131,62 +147,85 @@ pub fn synergy_pairs(details_json: &str) -> Result<Vec<[i64; 2]>, String> {
     }
     let d: Details = parse(details_json, "champion file")?;
     let alone: HashMap<i64, f64> = d.augments.all.iter().map(|a| (a.id, a.win_rate)).collect();
-    let mut judged: Vec<([i64; 2], u64, f64)> = Vec::new();
-    for p in &d.augment_combinations {
+    let mut judged: Vec<([i64; 2], f64)> = Vec::new();
+    for p in d.augment_combinations.iter().filter(|p| p.sample_count >= MIN_GAMES) {
         let [a, b] = p.augment_ids[..] else { continue };
         let (Some(wa), Some(wb)) = (alone.get(&a), alone.get(&b)) else { continue };
-        if a != b {
-            judged.push(([a.min(b), a.max(b)], p.sample_count, p.win_rate - wa.max(*wb)));
+        let key = [a.min(b), a.max(b)];
+        if a != b && !judged.iter().any(|(k, _)| *k == key) {
+            judged.push((key, p.win_rate - wa.max(*wb)));
         }
     }
     if judged.len() < MIN_PAIRS_TO_JUDGE {
         return Ok(Vec::new());
     }
-    let mut lifts: Vec<f64> = judged.iter().map(|j| j.2).collect();
+    let mut lifts: Vec<f64> = judged.iter().map(|j| j.1).collect();
     lifts.sort_by(f64::total_cmp);
     let n = lifts.len();
     let median = if n % 2 == 1 { lifts[n / 2] } else { (lifts[n / 2 - 1] + lifts[n / 2]) / 2.0 };
-    judged.retain(|(_, games, lift)| *games >= MIN_GAMES && *lift >= median + MIN_LIFT_OVER_MEDIAN);
-    judged.sort_by(|x, y| y.2.total_cmp(&x.2));
-    let mut out: Vec<[i64; 2]> = judged.into_iter().map(|j| j.0).collect();
-    out.dedup();
-    out.truncate(MAX_PAIRS);
+    judged.retain(|(_, lift)| *lift >= median + MIN_LIFT_OVER_MEDIAN);
+    judged.sort_by(|x, y| y.1.total_cmp(&x.1));
+    let mut out: Vec<[i64; 2]> = judged.into_iter().map(|j| j.0).take(MAX_PAIRS).collect();
     out.sort();
     Ok(out)
 }
 
-/// The digest for ARAMKit's current data set. When `previous` is for the same set and rule, it's
-/// reused and only `versions.json` is downloaded. Otherwise every champion file is read, `pause`
-/// apart.
+/// The digest for ARAMKit's current data set. A complete `previous` for the same set and rule is
+/// reused, so only `versions.json` is downloaded; an incomplete one is resumed. Otherwise every
+/// champion file is read, `pause` apart. When a champion file fails, what was read so far comes
+/// back in `Stopped::partial` so the caller can save it.
 pub fn fetch_digest(
     fetch: &dyn Fetch,
     base: &str,
     previous: Option<&Digest>,
     pause: Duration,
-) -> Result<Digest, String> {
-    let data_path = data_path(&text(fetch.get(&format!("{base}/data/versions.json"))?)?)?;
-    if let Some(p) = previous.filter(|p| p.data_path == data_path && p.rule == RULE) {
+) -> Result<Digest, Stopped> {
+    let stop = |error: String| Stopped { partial: None, error };
+    let versions = fetch.get(&format!("{base}/data/versions.json")).and_then(text).map_err(stop)?;
+    let data_path = data_path(&versions).map_err(stop)?;
+    let same = previous.filter(|p| p.data_path == data_path && p.rule == RULE);
+    if let Some(p) = same.filter(|p| p.complete) {
         return Ok(p.clone());
     }
-    let rankings = text(fetch.get(&format!("{base}/{data_path}/stats/all/champion-rankings.json"))?)?;
-    let mut pairs = BTreeMap::new();
-    for (i, id) in champion_ids(&rankings)?.into_iter().enumerate() {
-        if i > 0 {
+    let mut digest = same.cloned().unwrap_or(Digest {
+        rule: RULE,
+        data_path: data_path.clone(),
+        complete: false,
+        done: Vec::new(),
+        pairs: BTreeMap::new(),
+    });
+    let rankings = format!("{base}/{data_path}/stats/all/champion-rankings.json");
+    let ids = fetch.get(&rankings).and_then(text).and_then(|t| champion_ids(&t)).map_err(stop)?;
+    let todo: Vec<i64> = ids.into_iter().filter(|id| !digest.done.contains(id)).collect();
+    let mut first = true;
+    for id in todo {
+        if !first {
             std::thread::sleep(pause);
         }
-        let bytes = fetch.get(&champion_url(base, &data_path, id))?;
-        if bytes.len() > MAX_FILE {
-            return Err(format!(
-                "ARAMKit champion {id}: {} bytes, over the {MAX_FILE}-byte cap",
-                bytes.len()
-            ));
-        }
-        let found = synergy_pairs(&text(bytes)?).map_err(|e| format!("champion {id}: {e}"))?;
-        if !found.is_empty() {
-            pairs.insert(id, found);
+        first = false;
+        match read_champion(fetch, base, &data_path, id) {
+            Ok(found) => {
+                if !found.is_empty() {
+                    digest.pairs.insert(id, found);
+                }
+                digest.done.push(id);
+            }
+            Err(e) => {
+                return Err(Stopped { partial: Some(digest), error: format!("ARAMKit champion {id}: {e}") });
+            }
         }
     }
-    Ok(Digest { rule: RULE, data_path, pairs })
+    digest.complete = true;
+    digest.done.clear();
+    Ok(digest)
+}
+
+fn read_champion(fetch: &dyn Fetch, base: &str, data_path: &str, id: i64) -> Result<Vec<[i64; 2]>, String> {
+    let bytes = fetch.get(&champion_url(base, data_path, id))?;
+    if bytes.len() > MAX_FILE {
+        return Err(format!("{} bytes, over the {MAX_FILE}-byte cap", bytes.len()));
+    }
+    synergy_pairs(&text(bytes)?)
 }
 
 #[cfg(test)]
@@ -199,8 +238,8 @@ mod tests {
       {"version": "16.22", "dataPath": "data/16.22-20261115-1574a0cb06d7"}]}"#;
     const RANKINGS: &str = r#"{"rows": [{"id": 22, "tier": "S"}, {"id": 1, "tier": "A"}]}"#;
     // Ashe alone: Archmage (2087) 55%, Infinite Recursion (1388) 50%, Shrink Engine (1420) 54%,
-    // 3001 and 3002 50%. Pair lifts: 25.7, 0.5, 16 (too few games), 5, 6, 6 points; the median
-    // is 6, so a pair needs 9.
+    // 3001 and 3002 50%. Judged lifts: 25.7, 0.5, 5, 6, 6 points (1388+1420 has too few games and
+    // 9999 no single result); the median of the five is 6, so a pair needs 9.
     const ASHE: &str = r#"{"champion": {"id": 22},
       "augments": {"all": [{"id": 2087, "winRate": 0.55}, {"id": 1388, "winRate": 0.50},
                            {"id": 1420, "winRate": 0.54}, {"id": 3001, "winRate": 0.50},
@@ -255,7 +294,7 @@ mod tests {
             .replace(r#"{"rank": 7, "augmentIds": [3001, 3002], "sampleCount": 5000, "winRate": 0.56}"#, "")
             .replace(r#"{"rank": 6, "augmentIds": [1420, 3002], "sampleCount": 5000, "winRate": 0.60},"#, "")
             .replace("0.60},\n        ", "0.60}\n        ");
-        assert_eq!(synergy_pairs(&four).unwrap(), Vec::<[i64; 2]>::new(), "4 judged pairs");
+        assert_eq!(synergy_pairs(&four).unwrap(), Vec::<[i64; 2]>::new(), "3 judged pairs");
         // Five strong pairs over seven weak ones: all five clear the median, the best three stay.
         let combos: Vec<String> = (0..12)
             .map(|i| {
@@ -280,9 +319,19 @@ mod tests {
     }
 
     #[test]
+    fn a_pair_listed_twice_counts_once() {
+        // Listed again the other way round with a far better rate: the first listing is the one judged.
+        let twice = ASHE.replace(
+            r#"{"rank": 7,"#,
+            r#"{"rank": 8, "augmentIds": [3001, 2087], "sampleCount": 5000, "winRate": 0.85}, {"rank": 7,"#,
+        );
+        assert_eq!(synergy_pairs(&twice).unwrap(), vec![[1388, 2087]]);
+    }
+
+    #[test]
     fn reads_the_latest_data_set_and_refuses_odd_paths() {
         assert_eq!(data_path(VERSIONS).unwrap(), "data/16.23-20261202-0210df8b018f");
-        for bad in ["../x", "data/../x", "data/a/b", "https://x/y", "data/"] {
+        for bad in ["../x", "data/../x", "data/a/b", "https://x/y", "data/", "data/.", "data/.x"] {
             let v = VERSIONS.replace("data/16.23-20261202-0210df8b018f", bad);
             assert!(data_path(&v).unwrap_err().contains("unsafe path"), "{bad:?}");
         }
@@ -304,12 +353,28 @@ mod tests {
         let third = fake();
         assert_eq!(fetch_digest(&third, "B", Some(&old_rule), Duration::ZERO).unwrap(), d);
         assert_eq!(third.asked.borrow().len(), 4, "an older rule reads everything again");
+        let old_set = Digest { data_path: "data/16.22-20261115-1574a0cb06d7".into(), ..d.clone() };
+        let fourth = fake();
+        assert_eq!(fetch_digest(&fourth, "B", Some(&old_set), Duration::ZERO).unwrap(), d);
+        assert_eq!(fourth.asked.borrow().len(), 4, "a new data set reads everything again");
     }
 
     #[test]
-    fn a_missing_champion_file_stops_the_download() {
+    fn a_stopped_download_hands_back_what_it_read_and_resumes_from_it() {
         let mut f = fake();
         f.bodies.retain(|u, _| !u.ends_with("/1.json"));
-        assert!(fetch_digest(&f, "B", None, Duration::ZERO).unwrap_err().contains("1.json: 404"));
+        let stopped = fetch_digest(&f, "B", None, Duration::ZERO).unwrap_err();
+        assert!(stopped.error.contains("ARAMKit champion 1") && stopped.error.contains("1.json: 404"));
+        let partial = stopped.partial.unwrap();
+        assert_eq!((partial.complete, partial.done.clone()), (false, vec![22]));
+        let partial = Digest::from_json(&partial.to_json()).unwrap(); // saved and read back
+        let resume = fake();
+        let d = fetch_digest(&resume, "B", Some(&partial), Duration::ZERO).unwrap();
+        assert!(resume.asked.borrow().last().unwrap().ends_with("/1.json"));
+        assert_eq!(resume.asked.borrow().len(), 3, "versions, rankings and the one missing champion");
+        assert_eq!((d.complete, d.done.len()), (true, 0));
+        assert_eq!(d.pairs, BTreeMap::from([(22, vec![[1388, 2087]])]));
+        let none = Fake { bodies: HashMap::new(), asked: RefCell::new(vec![]) };
+        assert!(fetch_digest(&none, "B", None, Duration::ZERO).unwrap_err().partial.is_none());
     }
 }

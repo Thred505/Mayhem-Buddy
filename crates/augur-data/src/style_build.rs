@@ -188,6 +188,19 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
     for e in edits.styles.iter().filter(|e| e.id.starts_with("auto-") && !is_auto(&e.id)) {
         log.push(format!("hand entry {}: no auto entry has this id any more; check it still applies", e.id));
     }
+    // An id names a chain by its first two members, which can change as sources change: a hand fix
+    // should still share at least two augments with the entry it replaces.
+    for h in styles.iter().filter(|h| h.id.starts_with("auto-")) {
+        if let Some(a) = game.auto.styles.iter().find(|a| a.id == h.id) {
+            let shared = h.core.iter().chain(&h.support).filter(|m| a.core.contains(m)).count();
+            if shared < 2 {
+                log.push(format!(
+                    "hand entry {}: shares {shared} augment(s) with the auto entry it replaces; check it still applies",
+                    h.id
+                ));
+            }
+        }
+    }
     let hand: BTreeSet<String> = styles.iter().map(|s| s.id.clone()).collect();
     styles.extend(
         game.auto
@@ -503,6 +516,19 @@ mod tests {
             targets: BTreeMap::new(),
             source: Source::Auto,
         }
+    }
+
+    #[test]
+    fn a_hand_fix_that_no_longer_matches_its_auto_entry_is_logged() {
+        let auto =
+            Auto { styles: vec![auto_entry("auto-annie-recursion", 1, vec![1068, 1388])], ..Auto::default() };
+        let edits = r#"{"styles": [{"id": "auto-annie-recursion", "name": "Recursion chain", "kind": "champion",
+            "champions": ["Annie"], "core": ["Recursion", "Archmage"], "play": "Stack haste early."}]}"#;
+        let built = run_auto(edits, None, &auto).unwrap();
+        assert_eq!(built.log.len(), 1, "{:?}", built.log);
+        assert!(built.log[0].contains("shares 1 augment(s)"), "{:?}", built.log);
+        let matching = edits.replace(r#""Archmage""#, r#""Infinite Recursion""#);
+        assert!(run_auto(&matching, None, &auto).unwrap().log.is_empty());
     }
 
     #[test]

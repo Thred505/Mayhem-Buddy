@@ -116,11 +116,27 @@ fn build_styles(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("{}: {e}", digest_path.display())),
     };
+    // Saved at once, and also when the download stops part way: it only reflects ARAMKit's data,
+    // so a later failure needn't download it again, and a stopped one resumes.
+    let save_digest = |d: &aramkit::Digest| -> Result<(), String> {
+        std::fs::create_dir_all(dir.join("sources")).map_err(|e| format!("data/sources: {e}"))?;
+        write(&digest_path, &d.to_json())
+    };
     let digest =
-        aramkit::fetch_digest(http, aramkit::BASE, previous_digest.as_ref(), Duration::from_secs(1))?;
-    // Saved at once: it only reflects ARAMKit's data, so a later failure needn't download it again.
-    std::fs::create_dir_all(dir.join("sources")).map_err(|e| format!("data/sources: {e}"))?;
-    write(&digest_path, &digest.to_json())?;
+        match aramkit::fetch_digest(http, aramkit::BASE, previous_digest.as_ref(), Duration::from_secs(1)) {
+            Ok(d) => d,
+            Err(stopped) => {
+                if let Some(partial) = &stopped.partial {
+                    save_digest(partial)?;
+                    return Err(format!(
+                        "{} (what was read is saved; the next build resumes)",
+                        stopped.error
+                    ));
+                }
+                return Err(stopped.error);
+            }
+        };
+    save_digest(&digest)?;
     let aramkit_ref = |id| aramkit::champion_url(aramkit::BASE, &digest.data_path, id);
     let auto = chains::build(&chains::Inputs {
         pack,
@@ -132,6 +148,12 @@ fn build_styles(
     for line in &auto.log {
         println!("{line}");
     }
+    // Review files first, so a failure here leaves data/ as it was.
+    std::fs::create_dir_all(review_file("")).map_err(|e| format!("target/: {e}"))?;
+    let candidates = serde_json::to_string_pretty(&auto.candidates).expect("candidates serialize") + "\n";
+    write(&review_file("style-candidates.json"), &candidates)?;
+    let sources = serde_json::to_string_pretty(&auto.review).expect("review serializes") + "\n";
+    write(&review_file("style-auto-sources.json"), &sources)?;
 
     let patch: String = version.split('.').take(2).collect::<Vec<_>>().join(".");
     let previous = match std::fs::read_to_string(dir.join(styles::STYLES_FILE)) {
@@ -169,10 +191,6 @@ fn build_styles(
     Icons::decode(&icon_bytes)?; // what Augur will load must load
     write(&dir.join(styles::STYLES_FILE), &json)?;
     std::fs::write(dir.join(styles::ICONS_FILE), &icon_bytes).map_err(|e| format!("icons.bin: {e}"))?;
-    let candidates = serde_json::to_string_pretty(&auto.candidates).expect("candidates serialize") + "\n";
-    write(&review_file("style-candidates.json"), &candidates)?;
-    let sources = serde_json::to_string_pretty(&auto.review).expect("review serializes") + "\n";
-    write(&review_file("style-auto-sources.json"), &sources)?;
 
     let targets: usize = built.styles.styles.iter().map(|s| s.targets.len()).sum();
     println!(

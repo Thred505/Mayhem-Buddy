@@ -46,6 +46,8 @@ pub struct Auto {
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Review {
     pub id: String,
+    /// The entry's augments by name, so an id kept in `styles.edits.json` can be checked again.
+    pub core: Vec<String>,
     pub sources: Vec<String>,
     pub refs: Vec<String>,
 }
@@ -68,15 +70,19 @@ struct Found {
     members: Vec<i64>,
     source: &'static str,
     reference: String,
+    /// Its place among every chain found, for "first seen".
+    order: usize,
 }
 
-/// A combined chain: members in first-seen order, and which sources and how many chains back each.
+/// A combined chain: its members, which sources and how many chains back each, and the first
+/// chain each was seen in.
 #[derive(Default)]
 struct Group {
     members: Vec<i64>,
     sources: BTreeSet<&'static str>,
     member_sources: BTreeMap<i64, BTreeSet<&'static str>>,
     member_chains: BTreeMap<i64, usize>,
+    first_seen: BTreeMap<i64, usize>,
     refs: Vec<String>,
 }
 
@@ -88,6 +94,8 @@ impl Group {
             }
             self.member_sources.entry(*m).or_default().insert(f.source);
             *self.member_chains.entry(*m).or_default() += 1;
+            let seen = self.first_seen.entry(*m).or_insert(f.order);
+            *seen = (*seen).min(f.order);
         }
         self.sources.insert(f.source);
         if !self.refs.contains(&f.reference) {
@@ -107,6 +115,10 @@ impl Group {
         for (m, n) in other.member_chains {
             *self.member_chains.entry(m).or_default() += n;
         }
+        for (m, order) in other.first_seen {
+            let seen = self.first_seen.entry(m).or_insert(order);
+            *seen = (*seen).min(order);
+        }
         self.sources.extend(other.sources);
         for r in other.refs {
             if !self.refs.contains(&r) {
@@ -119,14 +131,15 @@ impl Group {
         members.iter().filter(|m| self.members.contains(m)).count()
     }
 
-    /// Members backed by more sources first, then by more chains, then first seen; at most
-    /// `MAX_MEMBERS`.
+    /// Members backed by more sources first, then by more chains, then seen in an earlier chain,
+    /// then by id; at most `MAX_MEMBERS`.
     fn ranked(&self) -> Vec<i64> {
-        let mut ranked: Vec<(usize, i64)> = self.members.iter().copied().enumerate().collect();
-        ranked.sort_by_key(|(seen, m)| {
-            (std::cmp::Reverse((self.member_sources[m].len(), self.member_chains[m])), *seen)
+        let mut ranked = self.members.clone();
+        ranked.sort_by_key(|m| {
+            (std::cmp::Reverse((self.member_sources[m].len(), self.member_chains[m])), self.first_seen[m], *m)
         });
-        ranked.into_iter().map(|(_, m)| m).take(MAX_MEMBERS).collect()
+        ranked.truncate(MAX_MEMBERS);
+        ranked
     }
 }
 
@@ -189,7 +202,8 @@ pub fn build(input: &Inputs) -> Auto {
             too_short += 1;
             continue;
         }
-        found.push(Found { champion, members, source: ARAMMAYHEM, reference: c.url.clone() });
+        let order = found.len();
+        found.push(Found { champion, members, source: ARAMMAYHEM, reference: c.url.clone(), order });
     }
     for (champion, pairs) in input.aramkit {
         if pack.champions.binary_search_by_key(champion, |c| c.id).is_err() {
@@ -199,12 +213,31 @@ pub fn build(input: &Inputs) -> Auto {
         for pair in pairs {
             if pair.iter().all(|id| pack.augment(*id).is_some()) {
                 let reference = (input.aramkit_ref)(*champion);
-                found.push(Found { champion: *champion, members: pair.to_vec(), source: ARAMKIT, reference });
+                let order = found.len();
+                found.push(Found {
+                    champion: *champion,
+                    members: pair.to_vec(),
+                    source: ARAMKIT,
+                    reference,
+                    order,
+                });
             } else {
                 trimmed += 1;
             }
         }
     }
+    // A champion's traps never sit in its own chains.
+    let mut trap_members = 0;
+    for f in &mut found {
+        if let Some(t) = traps.get(&f.champion) {
+            let before = f.members.len();
+            f.members.retain(|m| !t.contains(m));
+            trap_members += before - f.members.len();
+        }
+    }
+    let before = found.len();
+    found.retain(|f| f.members.len() >= 2);
+    too_short += before - found.len();
     auto.candidates = candidates(input, &found);
 
     let before = found.len();
@@ -239,14 +272,18 @@ pub fn build(input: &Inputs) -> Auto {
             .into_iter()
             .map(|g| {
                 let members = g.ranked();
-                let first = &pack.augment(members[0]).expect("members are known augments").name;
+                let name = |id: i64| pack.augment(id).expect("members are known augments").name.clone();
+                let first = name(members[0]);
                 let review = Review {
                     id: String::new(),
+                    core: members.iter().map(|m| name(*m)).collect(),
                     sources: g.sources.iter().map(|s| s.to_string()).collect(),
                     refs: g.refs,
                 };
                 let style = Style {
-                    id: format!("auto-{alias}-{}", slug(first)),
+                    // The first two members name it: chains that share two members are combined, so
+                    // two of one champion's entries never share both.
+                    id: format!("auto-{alias}-{}-{}", slug(&first), slug(&name(members[1]))),
                     name: format!("{first} chain"),
                     kind: Kind::Champion,
                     roles: Vec::new(),
@@ -296,7 +333,8 @@ pub fn build(input: &Inputs) -> Auto {
         ),
         format!(
             "Dropped: {gated} chains by the tier gate, {too_short} with under 2 known augments; \
-             {trimmed} augment names not in Mayhem; {unknown_champions} unknown champions."
+             {trimmed} augment names not in Mayhem; {unknown_champions} unknown champions; \
+             {trap_members} trap augments kept out of their champion's chains."
         ),
     ];
     auto
@@ -390,14 +428,15 @@ mod tests {
             run(&[combo(591, "Pantheon", &["Quest: Steel Your Heart", "Tank Engine", "Goliath"], &[])], &[]);
         assert_eq!(a.styles.len(), 1);
         let s = &a.styles[0];
-        assert_eq!(s.id, "auto-pantheon-steel-your-heart");
+        assert_eq!(s.id, "auto-pantheon-steel-your-heart-tank-engine");
         assert_eq!(s.name, "Steel Your Heart chain");
         assert_eq!((members(s), s.full, s.champions.clone()), (vec![1, 2, 3], 3, vec![80]));
         assert_eq!((s.kind, s.source, s.play.as_str()), (Kind::Champion, Source::Auto, ""));
         let r = &a.review[0];
+        assert_eq!(r.core, vec!["Steel Your Heart", "Tank Engine", "Goliath"]);
         assert_eq!(
             (r.id.as_str(), r.sources.clone()),
-            ("auto-pantheon-steel-your-heart", vec!["arammayhem".to_string()])
+            ("auto-pantheon-steel-your-heart-tank-engine", vec!["arammayhem".to_string()])
         );
         assert_eq!(r.refs, vec!["https://arammayhem.com/combo/591/"]);
     }
@@ -446,11 +485,11 @@ mod tests {
         let tank = &a.styles[0];
         // Tank Engine: both sources, 3 chains. Goliath: both, 2. Steel Your Heart: one source, 2.
         assert_eq!(members(tank), vec![2, 3, 1]);
-        assert_eq!(tank.id, "auto-pantheon-tank-engine");
+        assert_eq!(tank.id, "auto-pantheon-tank-engine-goliath");
         assert_eq!(a.review[0].sources, vec!["aramkit", "arammayhem"]);
         assert_eq!(a.review[0].refs.len(), 3);
         assert_eq!(members(&a.styles[1]), vec![2, 6], "one source sorts after two");
-        assert_eq!(a.styles[1].id, "auto-pantheon-tank-engine-2");
+        assert_eq!(a.styles[1].id, "auto-pantheon-tank-engine-shrink-engine");
         assert!(a.log[0].contains("2 with arammayhem, 1 with ARAMKit, 1 with both"), "{:?}", a.log);
     }
 
@@ -493,7 +532,7 @@ mod tests {
         let a = run(&[], &[(22, vec![[5, 6], [5, 77]]), (999, vec![[1, 2]])]);
         assert_eq!(a.styles.len(), 1, "77 isn't a Mayhem augment, 999 isn't a champion");
         let s = &a.styles[0];
-        assert_eq!((s.id.as_str(), members(s)), ("auto-ashe-archmage", vec![5, 6]));
+        assert_eq!((s.id.as_str(), members(s)), ("auto-ashe-archmage-shrink-engine", vec![5, 6]));
         assert_eq!(a.review[0].sources, vec!["aramkit"]);
         assert_eq!(a.review[0].refs, vec!["ak/22.json"]);
     }
@@ -526,11 +565,13 @@ mod tests {
         let champions = [1, 2, 3, 4, 5, 6, 7, 22];
         let found: Vec<Found> = champions
             .iter()
-            .map(|c| Found {
+            .enumerate()
+            .map(|(order, c)| Found {
                 champion: *c,
                 members: vec![2, 3],
                 source: ARAMMAYHEM,
                 reference: format!("r{c}"),
+                order,
             })
             .collect();
         let aramkit = BTreeMap::from([(22, vec![[2, 3]])]);
@@ -547,6 +588,40 @@ mod tests {
         assert_eq!(c[0].pair, ["Tank Engine".to_string(), "Goliath".to_string()]);
         assert_eq!((c[0].champions.len(), c[0].refs.len(), c[0].aramkit_confirmed), (8, 5, 1));
         assert_eq!(c[0].roles, BTreeMap::from([("marksman".to_string(), 1)]));
+    }
+
+    #[test]
+    fn ties_go_to_the_member_seen_in_the_earliest_chain() {
+        // [SYH, TE], then [GOL, HH, SYH], then [GOL, HH, TE]: the third joins the second, then takes
+        // in the first. Every member is in two chains of one source, so the earliest chain decides.
+        let a = run(
+            &[
+                combo(1, "Ashe", &["Steel Your Heart", "Tank Engine"], &[]),
+                combo(2, "Ashe", &["Goliath", "Heavy Hitter", "Steel Your Heart"], &[]),
+                combo(3, "Ashe", &["Goliath", "Heavy Hitter", "Tank Engine"], &[]),
+            ],
+            &[],
+        );
+        assert_eq!(a.styles.len(), 1);
+        assert_eq!(members(&a.styles[0]), vec![1, 2, 3, 4]);
+        assert_eq!(a.styles[0].id, "auto-ashe-steel-your-heart-tank-engine");
+    }
+
+    #[test]
+    fn a_champions_traps_stay_out_of_its_chains() {
+        let a = run(
+            &[
+                combo(1, "Ashe", &["Goliath"], &["trap"]),
+                combo(2, "Ashe", &["Steel Your Heart", "Tank Engine", "Goliath"], &[]),
+                combo(3, "Ashe", &["Goliath", "Heavy Hitter"], &[]),
+                combo(4, "Pantheon", &["Tank Engine", "Goliath"], &[]), // not a trap for Pantheon
+            ],
+            &[(22, vec![[3, 6]])],
+        );
+        let chains: Vec<(i64, Vec<i64>)> = a.styles.iter().map(|s| (s.champions[0], members(s))).collect();
+        assert_eq!(chains, vec![(22, vec![1, 2]), (80, vec![2, 3])]);
+        assert!(a.log[1].contains("3 trap augments kept out"), "{:?}", a.log);
+        assert!(a.log[1].contains("2 with under 2 known augments"), "{:?}", a.log);
     }
 
     #[test]
