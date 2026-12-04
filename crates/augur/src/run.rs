@@ -458,6 +458,8 @@ impl<'a> Runner<'a> {
         if let Some(h) = self.history.take() {
             self.say(&format!("A new game started before the match history had game {}", h.game_id));
         }
+        // The folder may have been deleted while Augur ran; a failure shows as the log's.
+        let _ = std::fs::create_dir_all(&self.logs);
         let path = self.logs.join(format!("game-{}.log", stamp()));
         match Log::at(&path, false, false) {
             Ok(log) => {

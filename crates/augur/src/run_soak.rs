@@ -337,3 +337,19 @@ fn no_good_look_drops_the_hook() {
     });
     assert_eq!(behind, 0);
 }
+
+#[test]
+fn deleted_logs_folder_gets_game_logs() {
+    let dir = logs_dir("deleted");
+    let ocr = Lines(RefCell::new(three_names()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let mut e = Counted::default();
+    in_game(&mut e.env, 77);
+    let mut at = 0;
+    run_until(&mut r, &mut e, t0, &mut at, 1_000);
+    assert_eq!(count(&dir, "game-"), 1);
+    assert!(read_log(&dir, "game-").contains("Mayhem game started"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
