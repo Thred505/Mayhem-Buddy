@@ -6,7 +6,7 @@ use super::tests::{FakeEnv, logs_dir, ms, pack, read_log};
 use super::*;
 use crate::watch::tests::{capture_of, line, screen_with_cards};
 use augur_core::matcher::Line;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 /// OCR whose answer the test can change.
 struct Lines(RefCell<Vec<Line>>);
@@ -226,5 +226,76 @@ fn borderless_mid_game_starts_reading() {
     assert_eq!(settings_reads(&e), 2);
     let game = read_log(&dir, "game-");
     assert_eq!(game.matches("League is in Borderless now").count(), 1, "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// OCR that never finds an augment name, counting its calls. It takes small images, so the band
+/// it is given is quick to make in a debug build.
+struct Blind(Cell<usize>);
+
+impl Ocr for Blind {
+    fn recognize(&self, _bgra: &[u8], _w: u32, _h: u32) -> Option<Vec<Line>> {
+        self.0.set(self.0.get() + 1);
+        Some(vec![line("Shop", 0.5)])
+    }
+    fn max_side(&self) -> u32 {
+        64
+    }
+}
+
+/// Cards up for `millis` at level 3, unread. At each look the title band shows the next of
+/// `shades`, as a 60x40 block. Returns the OCR calls.
+fn unread_cards_for(dir: &Path, millis: u64, shades: &[u8]) -> usize {
+    let ocr = Blind(Cell::new(0));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), dir, t0).unwrap();
+    let mut e = Counted::default();
+    in_game(&mut e.env, 77);
+    let (base, w, _) = capture_of(&screen_with_cards(true));
+    let screens: Vec<Vec<u8>> = shades
+        .iter()
+        .map(|&v| {
+            let mut screen = base.clone();
+            for y in 300..340usize {
+                for x in 0..60usize {
+                    let i = (y * w as usize + x) * 4;
+                    screen[i..i + 3].copy_from_slice(&[v, v, v]);
+                }
+            }
+            screen
+        })
+        .collect();
+    let (mut at, mut looks) = (0, 0);
+    while at < millis {
+        e.env.screen = Some(screens[looks % screens.len()].clone());
+        let next = r.tick(&mut e, ms(t0, at));
+        looks += 1;
+        at = (next.saturating_duration_since(t0).as_millis() as u64).max(at + 50);
+    }
+    ocr.0.get()
+}
+
+#[test]
+fn changing_unread_band_backs_off() {
+    let dir = logs_dir("unread");
+    let ocr_calls = unread_cards_for(&dir, 60_000, &[0, 255]);
+    let unread = read_log(&dir, "augur.log").matches("Cards up but unread").count();
+    assert!(ocr_calls <= 60, "{ocr_calls} OCR calls in a minute");
+    assert!(unread <= 5, "{unread} lines");
+    assert!(count(&dir, "band-") <= 5);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_game_saves_five_unread_bands_then_says_so_once_a_minute() {
+    let dir = logs_dir("unread-cap");
+    // A band unlike the one before at every look, and at every look that reads.
+    unread_cards_for(&dir, 120_000, &[0, 128, 255]);
+    let augur = read_log(&dir, "augur.log");
+    let lines: Vec<&str> = augur.lines().filter(|l| l.contains("Cards up but unread")).collect();
+    assert_eq!(count(&dir, "band-"), 5);
+    assert_eq!(lines.len(), 6, "five saved, then one a minute:\n{augur}");
+    assert_eq!(lines.iter().filter(|l| l.contains(". Saved ")).count(), 5);
+    assert!(lines[5].contains("Not saved"), "{}", lines[5]);
     let _ = std::fs::remove_dir_all(&dir);
 }

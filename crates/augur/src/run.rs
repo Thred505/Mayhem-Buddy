@@ -36,6 +36,9 @@ const HISTORY_TRIES: [Duration; 5] = [
 /// Game logs kept in the logs folder, and title bands kept as evidence.
 const GAME_LOGS: usize = 20;
 const BANDS_KEPT: usize = 20;
+/// Title bands saved per game; past them, an unread look is said at most this often, unsaved.
+const BANDS_PER_GAME: u32 = 5;
+const UNREAD_SAY_EVERY: Duration = Duration::from_secs(60);
 /// Your build from the Live Client is used for this long; after that its numbers are left out.
 const BUILD_FRESH: Duration = Duration::from_secs(10);
 /// While League is in Fullscreen, its window mode is read again this often: the player may follow
@@ -110,6 +113,9 @@ pub struct Runner<'a> {
     capture_failed: bool,
     /// Said once per game that the mouse hook was refused.
     hook_refused: bool,
+    /// This game's saved title bands, and when an unread look was last said.
+    bands_saved: u32,
+    unread_said: Option<Instant>,
     /// This game's looks without and with an OCR read: how many, and their time.
     plain_looks: (u32, Duration),
     read_looks: (u32, Duration),
@@ -164,6 +170,8 @@ impl<'a> Runner<'a> {
             next_scan: None,
             capture_failed: false,
             hook_refused: false,
+            bands_saved: 0,
+            unread_said: None,
             plain_looks: (0, Duration::ZERO),
             read_looks: (0, Duration::ZERO),
             styles_all: None,
@@ -457,6 +465,7 @@ impl<'a> Runner<'a> {
         self.tracker = Tracker::default();
         self.watch = Watch::default();
         self.hook_refused = false;
+        (self.bands_saved, self.unread_said) = (0, None);
         (self.last_slots, self.next_scan) = (None, None);
         (self.plain_looks, self.read_looks) = ((0, Duration::ZERO), (0, Duration::ZERO));
         self.fullscreen = self.window_mode(env) == Some(WindowMode::Fullscreen);
@@ -539,12 +548,7 @@ impl<'a> Runner<'a> {
             Seen::Same => self.last_slots.clone(),
             Seen::Unread { reading, new_band } => {
                 if new_band {
-                    let what =
-                        if reading.engine_failed { "OCR engine failed" } else { "Cards up but unread" };
-                    match save_band(&self.logs, &bgra, w, h, BANDS_KEPT) {
-                        Ok(path) => self.say(&format!("{what}. Saved {}", path.display())),
-                        Err(e) => self.say(&format!("{what}. Couldn't save the title band: {e}")),
-                    }
+                    self.unread_band(&bgra, w, h, reading.engine_failed, now);
                 }
                 None
             }
@@ -573,6 +577,24 @@ impl<'a> Runner<'a> {
             self.next_scan = Some(now + pause);
         }
         self.report(events);
+    }
+
+    /// Say that the cards are up but unread, saving the title band as evidence: `BANDS_PER_GAME` a
+    /// game, then the line alone, at most once every `UNREAD_SAY_EVERY`.
+    fn unread_band(&mut self, bgra: &[u8], w: u32, h: u32, engine_failed: bool, now: Instant) {
+        let what = if engine_failed { "OCR engine failed" } else { "Cards up but unread" };
+        if self.bands_saved < BANDS_PER_GAME {
+            self.bands_saved += 1;
+            match save_band(&self.logs, bgra, w, h, BANDS_KEPT) {
+                Ok(path) => self.say(&format!("{what}. Saved {}", path.display())),
+                Err(e) => self.say(&format!("{what}. Couldn't save the title band: {e}")),
+            }
+        } else if self.unread_said.is_none_or(|at| now.saturating_duration_since(at) >= UNREAD_SAY_EVERY) {
+            self.say(&format!("{what}. Not saved: this game has {BANDS_PER_GAME} card images already"));
+        } else {
+            return;
+        }
+        self.unread_said = Some(now);
     }
 
     /// "Card reader: 812 looks (3 ms on average), 9 of them read text (88 ms on average)".

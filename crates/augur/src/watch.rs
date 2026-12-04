@@ -11,13 +11,13 @@ use std::time::{Duration, Instant};
 /// A band read well is trusted for this long, then read again. The memo is Hexsight's idea
 /// (github.com/bard58/hexsight, MIT; see THIRD-PARTY-NOTICES.md).
 const REUSE_MAX: Duration = Duration::from_secs(10);
-/// A band that gave no cards (or an engine failure) is tried again this often.
+/// After a look that gave no cards (or an engine failure), OCR waits this long, whatever the band.
 const UNREAD_RETRY: Duration = Duration::from_secs(2);
 
 #[derive(Debug, PartialEq)]
 pub enum Seen {
     NoCards,
-    /// Nothing to do: the same band as a recent read, or an unread band tried a moment ago.
+    /// Nothing to do: the same band as a recent read, or an unread look a moment ago.
     Same,
     Read(Reading),
     /// The pixel check says cards are up, but OCR didn't find two names. `new_band` is true the
@@ -47,10 +47,11 @@ impl Watch {
         }
         let sig = band_signature(bgra, w, h);
         let key = (sig, w, h);
-        let fresh = |memo: Option<(Key, Instant)>, max: Duration| {
-            memo.is_some_and(|(k, at)| k == key && now.saturating_duration_since(at) < max)
-        };
-        if sig.is_some() && fresh(self.read, REUSE_MAX) || fresh(self.unread, UNREAD_RETRY) {
+        let since = |at: Instant| now.saturating_duration_since(at);
+        let read_fresh = sig.is_some() && self.read.is_some_and(|(k, at)| k == key && since(at) < REUSE_MAX);
+        // Any band: one that keeps changing (the scene behind moving) would be read at every look.
+        let unread_recent = self.unread.is_some_and(|(_, at)| since(at) < UNREAD_RETRY);
+        if read_fresh || unread_recent {
             return Seen::Same;
         }
         let r = read_cards(ocr, m, bgra, w, h);
@@ -254,6 +255,23 @@ pub(crate) mod tests {
         assert_eq!(watch.step(&ocr, &m, &cards, w, h, secs(t0, 1)), Seen::Same);
         let again = watch.step(&ocr, &m, &cards, w, h, secs(t0, 2));
         assert!(matches!(again, Seen::Unread { new_band: false, .. }), "{again:?}");
+    }
+
+    #[test]
+    fn a_changed_unread_band_waits_for_the_retry_too() {
+        let ocr = FakeOcr(Some(vec![line("Shop", 0.5)]));
+        let (cards, w, h) = capture_of(&screen_with_cards(true));
+        // The same cards with a block of the title band lit: another band.
+        let mut other = cards.clone();
+        for y in 300..340usize {
+            other[(y * w as usize) * 4..(y * w as usize + 60) * 4].fill(255);
+        }
+        let (m, t0) = (matcher(), Instant::now());
+        let mut watch = Watch::default();
+        assert!(matches!(watch.step(&ocr, &m, &cards, w, h, t0), Seen::Unread { new_band: true, .. }));
+        assert_eq!(watch.step(&ocr, &m, &other, w, h, t0 + Duration::from_millis(500)), Seen::Same);
+        let again = watch.step(&ocr, &m, &other, w, h, secs(t0, 2));
+        assert!(matches!(again, Seen::Unread { new_band: true, .. }), "{again:?}");
     }
 
     #[test]
