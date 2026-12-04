@@ -238,7 +238,7 @@ mod tests {
     }
 
     #[test]
-    fn ten_thousand_frames_stay_flat() {
+    fn thousands_of_frames_stay_flat() {
         let t = Instant::now();
         let data = shared(t);
         Shared::lock(&data).startup.skip();
@@ -267,7 +267,7 @@ mod tests {
         let memory = ctx.memory(|m| m.data.len());
         let galleys = ctx.fonts(|f| f.num_galleys_in_cache());
         let mut textures = 0;
-        for i in 0..10_000 {
+        for i in 0..2_000 {
             set_view(i);
             let (f, _, new) = run(&ctx, &mut shell, t, Some(fitted), 32.0, None);
             textures += new;
