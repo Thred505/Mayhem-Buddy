@@ -35,27 +35,89 @@ pub fn capture_from_image(img: &image::RgbaImage) -> (Vec<u8>, u32, u32) {
     (bgra, c.w as u32, c.h as u32)
 }
 
+/// What one screenshot came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// Two or more cards read.
+    Pass,
+    /// Read, but no two cards, or the OCR engine failed.
+    Fail,
+    /// Not a usable screenshot: it didn't open, or it's too small.
+    Unreadable,
+    /// No OCR on this computer: only the pixel check ran.
+    NotRead,
+}
+
+/// Screenshots by verdict, for the last line of `--check`.
+#[derive(Debug, Default, PartialEq)]
+pub struct Tally {
+    pub pass: usize,
+    pub fail: usize,
+    pub unreadable: usize,
+    pub not_read: usize,
+}
+
+impl Tally {
+    pub fn add(&mut self, v: Verdict) {
+        match v {
+            Verdict::Pass => self.pass += 1,
+            Verdict::Fail => self.fail += 1,
+            Verdict::Unreadable => self.unreadable += 1,
+            Verdict::NotRead => self.not_read += 1,
+        }
+    }
+
+    pub fn line(&self) -> String {
+        let total = self.pass + self.fail + self.unreadable + self.not_read;
+        let mut parts = vec![format!("{} passed", self.pass), format!("{} failed", self.fail)];
+        if self.unreadable > 0 {
+            parts.push(format!("{} unreadable", self.unreadable));
+        }
+        if self.not_read > 0 {
+            parts.push(format!("{} not read (no OCR)", self.not_read));
+        }
+        format!("{total} screenshot(s): {}", parts.join(", "))
+    }
+
+    /// `Err` (so the exit code is 1) when a screenshot failed or couldn't be used.
+    pub fn result(&self) -> Result<(), String> {
+        let bad = self.fail + self.unreadable;
+        if bad == 0 { Ok(()) } else { Err(format!("{bad} screenshot(s) didn't pass")) }
+    }
+}
+
 /// One line about one screenshot: what OCR read, and what the pixel check said. With OCR the
 /// screenshot is always read, so a pixel check that is wrong shows up here.
-pub fn check_image(img: &image::RgbaImage, ocr: Option<&dyn Ocr>, m: &Matcher, pack: &DataPack) -> String {
+pub fn check_image(
+    img: &image::RgbaImage,
+    ocr: Option<&dyn Ocr>,
+    m: &Matcher,
+    pack: &DataPack,
+) -> (Verdict, String) {
     if img.width() < 640 || img.height() < 360 {
-        return format!("too small for a game screenshot ({}x{})", img.width(), img.height());
+        return (
+            Verdict::Unreadable,
+            format!("too small for a game screenshot ({}x{})", img.width(), img.height()),
+        );
     }
     let (bgra, w, h) = capture_from_image(img);
     let pixels = if cards_visible(&bgra, w, h) { "yes" } else { "no" };
     let Some(ocr) = ocr else {
-        return format!("pixel check: {pixels} (no OCR on this computer)");
+        return (Verdict::NotRead, format!("pixel check: {pixels} (no OCR on this computer)"));
     };
     let t = std::time::Instant::now();
     let r = read_cards(ocr, m, &bgra, w, h);
     let ms = t.elapsed().as_millis();
     if r.cards_up() {
-        format!("PASS {} in {ms} ms (pixel check: {pixels})", describe(&r, pack))
+        (Verdict::Pass, format!("PASS {} in {ms} ms (pixel check: {pixels})", describe(&r, pack)))
     } else if r.engine_failed {
-        format!("FAIL the OCR engine failed in {ms} ms (pixel check: {pixels})")
+        (Verdict::Fail, format!("FAIL the OCR engine failed in {ms} ms (pixel check: {pixels})"))
     } else {
         let texts: Vec<&str> = r.lines.iter().map(|l| l.text.as_str()).take(6).collect();
-        format!("FAIL no two names read; OCR saw {texts:?} in {ms} ms (pixel check: {pixels})")
+        (
+            Verdict::Fail,
+            format!("FAIL no two names read; OCR saw {texts:?} in {ms} ms (pixel check: {pixels})"),
+        )
     }
 }
 
@@ -140,6 +202,11 @@ pub fn run(folder: Option<&Path>, pack: &DataPack) -> Result<(), String> {
         None
     };
     let Some(folder) = folder else { return Ok(()) };
+    check_folder(folder, ocr, pack)
+}
+
+/// Every screenshot in `folder`, one line each, then the tally. `Err` when any didn't pass.
+fn check_folder(folder: &Path, ocr: Option<&dyn Ocr>, pack: &DataPack) -> Result<(), String> {
     let mut files: Vec<_> = std::fs::read_dir(folder)
         .map_err(|e| format!("{}: {e}", folder.display()))?
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -151,17 +218,20 @@ pub fn run(folder: Option<&Path>, pack: &DataPack) -> Result<(), String> {
         .collect();
     files.sort();
     let m = Matcher::from_pack(pack);
+    let mut tally = Tally::default();
     for f in files {
-        let line = match load_screenshot(&f) {
+        let (verdict, line) = match load_screenshot(&f) {
             Ok(img) => check_image(&img, ocr, &m, pack),
-            Err(e) => e,
+            Err(e) => (Verdict::Unreadable, e),
         };
+        tally.add(verdict);
         println!(
             "{}: {line}",
             f.file_name().map_or_else(|| f.display().to_string(), |n| n.to_string_lossy().into_owned())
         );
     }
-    Ok(())
+    println!("{}", tally.line());
+    tally.result()
 }
 
 #[cfg(test)]
@@ -190,30 +260,36 @@ mod tests {
             line("Sneakerhead", 0.5),
             line("Symphony of War", 0.74),
         ]));
-        let up = check_image(&screen_with_cards(true), Some(&ok), &m, &p);
+        let (v, up) = check_image(&screen_with_cards(true), Some(&ok), &m, &p);
+        assert_eq!(v, Verdict::Pass);
         assert!(up.starts_with("PASS Mystic Punch · Sneakerhead · Symphony of War (title band) in "), "{up}");
         assert!(up.ends_with(" ms (pixel check: yes)"), "{up}");
         // The pixel check says no, but OCR is available, so the screenshot is read anyway.
-        let down = check_image(&screen_with_cards(false), Some(&ok), &m, &p);
+        let (_, down) = check_image(&screen_with_cards(false), Some(&ok), &m, &p);
         assert!(down.starts_with("PASS Mystic Punch"), "{down}");
         assert!(down.ends_with(" ms (pixel check: no)"), "{down}");
         assert_eq!(
             check_image(&screen_with_cards(true), None, &m, &p),
-            "pixel check: yes (no OCR on this computer)"
+            (Verdict::NotRead, "pixel check: yes (no OCR on this computer)".to_string())
         );
         assert_eq!(
-            check_image(&screen_with_cards(false), None, &m, &p),
+            check_image(&screen_with_cards(false), None, &m, &p).1,
             "pixel check: no (no OCR on this computer)"
         );
         let blank = FakeOcr(Some(vec![line("Shop", 0.5)]));
-        let fail = check_image(&screen_with_cards(true), Some(&blank), &m, &p);
+        let (v, fail) = check_image(&screen_with_cards(true), Some(&blank), &m, &p);
+        assert_eq!(v, Verdict::Fail);
         assert!(fail.starts_with("FAIL no two names read; OCR saw [\"Shop\"] in "), "{fail}");
         assert!(fail.ends_with(" ms (pixel check: yes)"), "{fail}");
-        let broken = check_image(&screen_with_cards(false), Some(&FakeOcr(None)), &m, &p);
+        let (v, broken) = check_image(&screen_with_cards(false), Some(&FakeOcr(None)), &m, &p);
+        assert_eq!(v, Verdict::Fail);
         assert!(broken.starts_with("FAIL the OCR engine failed in "), "{broken}");
         assert!(broken.ends_with(" ms (pixel check: no)"), "{broken}");
         let tiny = image::RgbaImage::new(272, 90);
-        assert_eq!(check_image(&tiny, Some(&ok), &m, &p), "too small for a game screenshot (272x90)");
+        assert_eq!(
+            check_image(&tiny, Some(&ok), &m, &p),
+            (Verdict::Unreadable, "too small for a game screenshot (272x90)".to_string())
+        );
     }
 
     #[test]
@@ -231,6 +307,32 @@ mod tests {
         }
         let err = load_screenshot(&dir.join("bad.png")).unwrap_err();
         assert!(err.starts_with("can't open"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_tally_counts_each_verdict_and_fails_on_a_failed_or_unusable_shot() {
+        let mut t = Tally::default();
+        for v in [Verdict::Pass, Verdict::Pass, Verdict::NotRead] {
+            t.add(v);
+        }
+        assert_eq!(t.line(), "3 screenshot(s): 2 passed, 0 failed, 1 not read (no OCR)");
+        assert_eq!(t.result(), Ok(()));
+        t.add(Verdict::Fail);
+        t.add(Verdict::Unreadable);
+        assert_eq!(t.line(), "5 screenshot(s): 2 passed, 1 failed, 1 unreadable, 1 not read (no OCR)");
+        assert_eq!(t.result(), Err("2 screenshot(s) didn't pass".to_string()));
+    }
+
+    #[test]
+    fn a_folder_with_a_broken_file_gives_an_error_for_the_exit_code() {
+        let dir = std::env::temp_dir().join(format!("augur-test-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        screen_with_cards(true).save(dir.join("a.png")).unwrap();
+        assert_eq!(check_folder(&dir, None, &pack()), Ok(()), "no OCR: read nothing, failed nothing");
+        std::fs::write(dir.join("b.png"), b"not an image").unwrap();
+        assert_eq!(check_folder(&dir, None, &pack()), Err("1 screenshot(s) didn't pass".to_string()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
