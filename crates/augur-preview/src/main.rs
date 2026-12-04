@@ -16,13 +16,17 @@ use egui::Color32;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// The first of `name` under the DejaVu folders of Fedora and of Debian/Ubuntu that reads.
+fn dejavu(name: &str) -> Option<Vec<u8>> {
+    ["/usr/share/fonts/dejavu", "/usr/share/fonts/truetype/dejavu"]
+        .iter()
+        .find_map(|dir| std::fs::read(Path::new(dir).join(name)).ok())
+}
+
 fn faces(dir: Option<&Path>) -> UiFaces {
     match dir {
         Some(d) => UiFaces::segoe(d),
-        None => UiFaces {
-            regular: std::fs::read("/usr/share/fonts/dejavu/DejaVuSans.ttf").ok(),
-            semibold: std::fs::read("/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf").ok(),
-        },
+        None => UiFaces { regular: dejavu("DejaVuSans.ttf"), semibold: dejavu("DejaVuSans-Bold.ttf") },
     }
 }
 
