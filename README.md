@@ -14,6 +14,11 @@ took. It never shows win rates and never says which card to pick.
 
     cargo test                                   # all logic tests, on Linux
     scripts/build-windows.sh                     # target/x86_64-pc-windows-gnu/release/augur.exe
+    cargo run -p augur-preview -- <folder> [<fonts folder>]   # the windows and the app icon as PNGs
+
+`augur-preview` draws the windows exactly as the app lays them out, without a display. Give it a
+folder holding `segoeui.ttf` and `seguisb.ttf` to preview them in Segoe UI; otherwise DejaVu Sans
+stands in. Its `icon-256.png` is the one in `crates/augur/assets/`.
 
 ## Data
 

@@ -1,25 +1,81 @@
-//! Renders Augur's windows and its app icon to PNG without a display, on Linux. egui lays out and
-//! tessellates exactly as it does in the app, and a small software rasterizer fills the triangles.
-//! Use it to check the windows against the design mocks.
+//! Renders Augur's windows to PNG without a display, on Linux. egui lays out and tessellates exactly
+//! as it does in the app, and a small software rasterizer fills the triangles. Use it to check the
+//! windows against the design mocks.
 //!
-//!   cargo run -p augur-preview -- <out dir>
+//!   cargo run -p augur-preview -- <out dir> [<fonts dir with segoeui.ttf and seguisb.ttf>]
+//!
+//! Without Segoe UI (Linux), DejaVu Sans stands in for it.
 
 mod raster;
 
+use augur_core::game::Status;
+use augur_ui::fonts::UiFaces;
+use augur_ui::startup::{Finish, Progress, Startup};
+use augur_ui::{startup, status, theme};
 use egui::Color32;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+fn faces(dir: Option<&Path>) -> UiFaces {
+    match dir {
+        Some(d) => UiFaces::segoe(d),
+        None => UiFaces {
+            regular: std::fs::read("/usr/share/fonts/dejavu/DejaVuSans.ttf").ok(),
+            semibold: std::fs::read("/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf").ok(),
+        },
+    }
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let out = PathBuf::from(args.first().map(String::as_str).unwrap_or("preview"));
+    let fonts_dir = args.get(1).map(PathBuf::from);
     std::fs::create_dir_all(&out).expect("create the output folder");
-    let no_faces = || augur_ui::fonts::UiFaces { regular: None, semibold: None };
+    let scale = 2.0;
+    let t = Instant::now();
+
+    let mut checking = Startup::new(t);
+    let mut updating = Startup::new(t);
+    updating.progress(Progress::Step { what: "tier stats for patch 16.24".into(), n: 1, m: 2 });
+    let mut offline = Startup::new(t);
+    offline.finish(Finish::Offline { saved_patch: "16.23".into() }, t);
+    checking.progress(Progress::Checking);
+    for (name, s) in
+        [("startup-checking", &checking), ("startup-updating", &updating), ("startup-offline", &offline)]
+    {
+        let lines = s.lines(t + Duration::from_millis(10));
+        let img = raster::render_window(
+            theme::STARTUP_WIDTH,
+            scale,
+            theme::BG,
+            faces(fonts_dir.as_deref()),
+            |ui| {
+                startup::draw(ui, &lines);
+            },
+        );
+        img.save(out.join(format!("{name}.png"))).expect("save the PNG");
+    }
+
+    let data = status::data_line("16.23", Some(1));
+    for (name, st) in [
+        ("main-waiting", Status::WaitingForLeague),
+        ("main-league-open", Status::LeagueOpen),
+        ("main-in-game", Status::InGame),
+        ("main-borderless", Status::SetBorderless),
+    ] {
+        let view = status::View { status: st, champion: Some("Senna".into()), data: data.clone() };
+        let img =
+            raster::render_window(theme::MAIN_WIDTH, scale, theme::BG, faces(fonts_dir.as_deref()), |ui| {
+                status::draw(ui, &view);
+            });
+        img.save(out.join(format!("{name}.png"))).expect("save the PNG");
+    }
     for px in [256u32, 48, 32, 16] {
-        let img = raster::render_window(100.0, px as f32 / 100.0, Color32::TRANSPARENT, no_faces(), |ui| {
+        let img = raster::render_window(100.0, px as f32 / 100.0, Color32::TRANSPARENT, faces(None), |ui| {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(100.0, 100.0), egui::Sense::hover());
             augur_ui::brand::app_icon(ui.painter(), rect);
         });
         img.save(out.join(format!("icon-{px}.png"))).expect("save the PNG");
     }
-    println!("wrote 4 icon sizes to {}", out.display());
+    println!("wrote 7 previews and 4 icon sizes to {}", out.display());
 }
