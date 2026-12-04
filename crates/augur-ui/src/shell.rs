@@ -190,7 +190,9 @@ mod tests {
         let mut heights = Vec::new();
         for status in [Status::WaitingForLeague, Status::InGame, Status::SetBorderless] {
             Shared::lock(&data).view.status = status;
-            heights.push(size_asked(&frame(&ctx, &mut shell, t, None, 0.0)).unwrap().y);
+            let size = size_asked(&frame(&ctx, &mut shell, t, None, 0.0)).unwrap();
+            assert!(shell.screen() == Screen::Main && size.x == MAIN_WIDTH, "{status:?}: {size:?}");
+            heights.push(size.y);
         }
         assert!(heights.windows(2).all(|w| w[0] == w[1]), "{heights:?}");
     }

@@ -711,6 +711,15 @@ impl<'a> Runner<'a> {
     }
 }
 
+/// Publish `view` unless it's the one already shown.
+#[cfg(any(windows, test))]
+fn publish_changed(shown: &mut Option<View>, view: View, publish: &mut impl FnMut(&View)) {
+    if shown.as_ref() != Some(&view) {
+        publish(&view);
+        *shown = Some(view);
+    }
+}
+
 /// Follow League for as long as the app runs. The startup update arrives on `updated` and swaps
 /// in; every change to the main window's view goes to `publish`. Returns only when it can't start.
 #[cfg(windows)]
@@ -744,10 +753,7 @@ pub fn run(
         }
         let next = runner.tick(&mut env, Instant::now());
         let view = runner.view();
-        if shown.as_ref() != Some(&view) {
-            publish(&view);
-            shown = Some(view);
-        }
+        publish_changed(&mut shown, view, &mut publish);
         std::thread::sleep(next.saturating_duration_since(Instant::now()).max(Duration::from_millis(50)));
     }
 }
@@ -758,6 +764,24 @@ pub(crate) mod tests {
     use crate::watch::tests::{FakeOcr, capture_of, line, screen_with_cards};
     use augur_core::pack::{Augment, Champion, Rarity};
     use std::collections::HashMap;
+
+    #[test]
+    fn the_game_loop_publishes_only_changes() {
+        let view = |champion: &str| View {
+            status: Status::WaitingForLeague,
+            champion: Some(champion.to_string()),
+            data: String::new(),
+        };
+        let mut shown = None;
+        let published = std::cell::RefCell::new(Vec::new());
+        let mut publish = |v: &View| published.borrow_mut().push(v.clone());
+        publish_changed(&mut shown, view("Ahri"), &mut publish);
+        publish_changed(&mut shown, view("Ahri"), &mut publish);
+        assert_eq!(published.borrow().len(), 1);
+        publish_changed(&mut shown, view("Zed"), &mut publish);
+        assert_eq!(published.borrow().len(), 2);
+        assert_eq!(published.borrow()[1].champion.as_deref(), Some("Zed"));
+    }
 
     /// A League client and game made of canned answers.
     #[derive(Default)]
