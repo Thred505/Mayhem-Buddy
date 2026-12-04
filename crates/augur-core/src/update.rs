@@ -51,10 +51,10 @@ pub struct Updated {
     pub offline: bool,
 }
 
-/// Check both sources, then fetch what they have that's newer. `report` hears `Checking` first,
-/// then each download as it starts.
+/// Check both sources at once (so being offline costs one timeout, not two), then fetch what they
+/// have that's newer. `report` hears `Checking` first, then each download as it starts.
 pub fn run(
-    fetch: &dyn Fetch,
+    fetch: &(dyn Fetch + Sync),
     sources: &Sources,
     cache_dir: &Path,
     pack: DataPack,
@@ -62,8 +62,12 @@ pub fn run(
     report: &mut dyn FnMut(Progress),
 ) -> Updated {
     report(Progress::Checking);
-    let data = refresh::find_newer(fetch, sources, &pack);
-    let found = styles::find_newer(fetch, &sources.styles, list);
+    let (data, found) = std::thread::scope(|s| {
+        let found = s.spawn(|| styles::find_newer(fetch, &sources.styles, list));
+        let data = refresh::find_newer(fetch, sources, &pack);
+        let found = found.join().unwrap_or_else(|_| Err("the play-style check stopped".into()));
+        (data, found)
+    });
     let offline = data.is_err() && found.is_err();
     let mut planned = Vec::new();
     if let Ok(Some(newer)) = &data {
@@ -72,7 +76,7 @@ pub fn run(
     if let Ok(Some(newer)) = &found {
         planned.push(newer.step());
     }
-    let mut steps = Steps { planned, started: 0, unplanned: 0, report };
+    let mut steps = Steps { planned, started: Vec::new(), unplanned: 0, report };
     let (pack, pack_outcome) = match data {
         Ok(None) => (pack, Outcome::Unchanged),
         Err(e) => (pack, Outcome::Failed(e)),
@@ -90,22 +94,28 @@ pub fn run(
 }
 
 /// Numbers the downloads. A step the check didn't foresee (the lists, for an augment the stats
-/// brought) adds one to the total.
+/// brought) adds one to the total. A planned step that never started (its source failed first)
+/// still takes its number, so the steps after it keep theirs and the last one reads "m of m".
 struct Steps<'a> {
     planned: Vec<Step>,
-    started: u32,
+    started: Vec<Step>,
     unplanned: u32,
     report: &'a mut dyn FnMut(Progress),
 }
 
 impl Steps<'_> {
     fn start(&mut self, step: Step) {
-        self.started += 1;
-        if !self.planned.contains(&step) {
-            self.unplanned += 1;
-        }
+        let skipped = match self.planned.iter().position(|p| *p == step) {
+            Some(i) => self.planned[..i].iter().filter(|p| !self.started.contains(p)).count() as u32,
+            None => {
+                self.unplanned += 1;
+                0
+            }
+        };
+        self.started.push(step.clone());
+        let n = self.started.len() as u32 + skipped;
         let m = self.planned.len() as u32 + self.unplanned;
-        (self.report)(Progress::Step { what: step.what(), n: self.started, m });
+        (self.report)(Progress::Step { what: step.what(), n, m });
     }
 }
 
@@ -165,6 +175,60 @@ mod tests {
         );
         assert_eq!(u.pack.patch, "16.23");
         assert_eq!(u.styles.styles.version, 5);
+    }
+
+    #[test]
+    fn a_step_whose_source_failed_first_keeps_the_later_numbers() {
+        let dir = temp_dir("update-skipped");
+        let mut current = sample_pack();
+        current.tiers.clear();
+        // A new patch plans the stats and the lists; the stats download fails, so the lists never start.
+        let net = network(19, "16.23")
+            .without("HX/data-v19/p/hero_augments.json")
+            .with("GH/styles.json", &sample_styles(5).to_json())
+            .with_bytes("GH/icons.bin", sample_icons(5).encode());
+        let (u, heard) = heard(&net, current, &sample_styles(4), &dir);
+        assert_eq!(
+            heard,
+            vec![Progress::Checking, step("tier stats for patch 16.23", 1, 3), step("play styles v5", 3, 3)]
+        );
+        assert!(matches!(u.pack_outcome, Outcome::Failed(_)));
+        assert_eq!(u.styles.outcome, Outcome::Updated);
+    }
+
+    /// Fails every request, but only after waiting (up to 5 s) for a second request to arrive, and
+    /// notes whether one did: two checks made one after the other never meet.
+    struct Rendezvous {
+        arrived: std::sync::Mutex<u32>,
+        both: std::sync::Condvar,
+        met: std::sync::Mutex<Vec<bool>>,
+    }
+
+    impl Fetch for Rendezvous {
+        fn get(&self, url: &str) -> Result<Vec<u8>, String> {
+            let mut n = self.arrived.lock().unwrap();
+            *n += 1;
+            self.both.notify_all();
+            let (_n, wait) =
+                self.both.wait_timeout_while(n, std::time::Duration::from_secs(5), |n| *n < 2).unwrap();
+            self.met.lock().unwrap().push(!wait.timed_out());
+            Err(format!("{url}: offline"))
+        }
+    }
+
+    #[test]
+    fn the_two_checks_run_at_the_same_time() {
+        let dir = temp_dir("update-parallel");
+        let net = Rendezvous {
+            arrived: std::sync::Mutex::new(0),
+            both: std::sync::Condvar::new(),
+            met: std::sync::Mutex::new(Vec::new()),
+        };
+        let started = std::time::Instant::now();
+        let u = run(&net, &sources(), &dir, sample_pack(), &sample_styles(4), &mut |_| {});
+        assert!(u.offline);
+        assert_eq!(*net.met.lock().unwrap(), vec![true, true], "each check met the other");
+        assert!(started.elapsed() < std::time::Duration::from_secs(4));
     }
 
     #[test]

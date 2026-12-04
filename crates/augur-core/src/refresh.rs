@@ -222,7 +222,7 @@ pub(crate) mod tests {
         let (pack, outcome) = refresh(&net, &sources(), &dir, sample_pack());
         assert_eq!(outcome, Outcome::Unchanged);
         assert_eq!(pack, sample_pack());
-        assert_eq!(net.asked.borrow().len(), 1);
+        assert_eq!(net.asked.lock().unwrap().len(), 1);
         assert!(!dir.join(CACHE_FILE).exists());
     }
 

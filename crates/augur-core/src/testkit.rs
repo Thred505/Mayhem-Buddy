@@ -1,19 +1,26 @@
 //! Test helpers: a fake network and throwaway folders.
 
 use crate::fetch::Fetch;
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
-/// Serves fixed bodies by URL and records every URL asked for. Unknown URLs fail like a 404.
+/// Serves fixed bodies by URL and records every URL asked for. Unknown URLs fail like a 404. It
+/// can be shared between threads, as the startup update's two checks do.
 pub struct FakeFetch {
     bodies: HashMap<String, Vec<u8>>,
-    pub asked: RefCell<Vec<String>>,
+    pub asked: Mutex<Vec<String>>,
 }
 
 impl FakeFetch {
     pub fn new() -> FakeFetch {
-        FakeFetch { bodies: HashMap::new(), asked: RefCell::new(Vec::new()) }
+        FakeFetch { bodies: HashMap::new(), asked: Mutex::new(Vec::new()) }
+    }
+
+    /// The same, without `url`: asking for it fails like a 404.
+    pub fn without(mut self, url: &str) -> FakeFetch {
+        self.bodies.remove(url);
+        self
     }
 
     pub fn with(mut self, url: &str, body: &str) -> FakeFetch {
@@ -27,13 +34,13 @@ impl FakeFetch {
     }
 
     pub fn was_asked(&self, url: &str) -> bool {
-        self.asked.borrow().iter().any(|u| u == url)
+        self.asked.lock().unwrap().iter().any(|u| u == url)
     }
 }
 
 impl Fetch for FakeFetch {
     fn get(&self, url: &str) -> Result<Vec<u8>, String> {
-        self.asked.borrow_mut().push(url.to_string());
+        self.asked.lock().unwrap().push(url.to_string());
         self.bodies.get(url).cloned().ok_or_else(|| format!("{url}: 404"))
     }
 }
