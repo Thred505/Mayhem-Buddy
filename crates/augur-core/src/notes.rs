@@ -118,6 +118,7 @@ impl Scene<'_> {
         self.styles
             .styles
             .iter()
+            .filter(|s| s.source == Source::Hand || self.suits(s))
             .filter(|s| self.picks.iter().any(|p| s.core.contains(p)))
             .filter_map(|s| {
                 let held = self.picks.iter().filter(|p| Self::is_member(s, **p)).count() as u32;
@@ -511,5 +512,29 @@ mod tests {
         let w = scene(&pack, &styles, 62, &[1002, 1004, 1001], None);
         assert_eq!(w.active().unwrap().id, "waltz-wukong");
         assert_eq!(w.note(1003).unwrap().text(), "Builds Waltz Wukong");
+    }
+
+    #[test]
+    fn another_champions_auto_chain_stays_out() {
+        let pack = sample_pack();
+        let styles = auto_waltz();
+        // Annie picks Blade Waltz: Wukong's chain is not hers.
+        let a = scene(&pack, &styles, 1, &[1002], None);
+        assert!(a.active().is_none());
+        assert!(a.under().is_empty());
+        assert_eq!(a.note(1004), None, "no Builds note on the other member");
+        let w = scene(&pack, &styles, 62, &[1002], None);
+        assert_eq!(w.note(1004).unwrap().text(), "Builds Waltz Wukong (2 of 2)");
+    }
+
+    #[test]
+    fn a_trap_blocks_the_builds_note() {
+        let pack = sample_pack();
+        let mut styles = sample_styles(1);
+        let w = scene(&pack, &styles, 62, &[1002], None);
+        assert_eq!(w.note(1004).unwrap().text(), "Builds Waltz Wukong (2 of 2)");
+        styles.traps.insert(62, vec![1004]);
+        let w = scene(&pack, &styles, 62, &[1002], None);
+        assert!(!matches!(w.note(1004), Some(Note::Builds { .. })), "{:?}", w.note(1004));
     }
 }

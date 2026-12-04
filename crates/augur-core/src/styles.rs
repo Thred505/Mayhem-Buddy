@@ -714,6 +714,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_auto_chain_that_shrinks_but_survives_keeps_a_smaller_full() {
+        let mut styles = sample_styles(1);
+        let waltz = &mut styles.styles[1];
+        waltz.source = Source::Auto;
+        waltz.support = vec![1003];
+        waltz.full = 3;
+        let mut data = sample_pack();
+        data.augments.retain(|a| a.id != 1003);
+        styles.retain_known(&data);
+        let waltz = styles.style("waltz-wukong").unwrap();
+        assert_eq!((waltz.core.len() + waltz.support.len(), waltz.full), (2, 2));
+    }
+
+    #[test]
     fn cooldowns_by_slot() {
         let c = &sample_styles(1).champions[&1].cooldowns;
         assert_eq!(c.slot("W").unwrap()[4], 10.0);
