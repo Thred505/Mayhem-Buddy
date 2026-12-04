@@ -44,9 +44,8 @@ const BUILD_FRESH: Duration = Duration::from_secs(10);
 /// While League is in Fullscreen, its window mode is read again this often: the player may follow
 /// the advice mid-game.
 const SETTINGS_EVERY: Duration = Duration::from_secs(10);
-/// Looks that see nothing (League behind, or the capture failing) for this long slow the reader
-/// to the heartbeat until one works.
-const BLIND_SLOW: Duration = Duration::from_secs(5);
+/// Captures failing for this long slow the reader to the heartbeat until one works.
+const FAILING_SLOW: Duration = Duration::from_secs(5);
 
 const SESSION: &str = "/lol-gameflow/v1/session";
 const GAME_SETTINGS: &str = "/lol-game-settings/v1/game-settings";
@@ -114,8 +113,8 @@ pub struct Runner<'a> {
     /// `None` while the reader is off.
     next_scan: Option<Instant>,
     capture_failed: bool,
-    /// Since when the looks have seen nothing: League behind, or the capture failing.
-    blind_since: Option<Instant>,
+    /// Since when the captures have been failing.
+    failing_since: Option<Instant>,
     /// The mouse hook was asked for, and not stopped since.
     listening: bool,
     /// Said once per game that the mouse hook was refused.
@@ -176,7 +175,7 @@ impl<'a> Runner<'a> {
             last_slots: None,
             next_scan: None,
             capture_failed: false,
-            blind_since: None,
+            failing_since: None,
             listening: false,
             hook_refused: false,
             bands_saved: 0,
@@ -475,7 +474,7 @@ impl<'a> Runner<'a> {
         (self.build, self.stats_said, self.stats_none_said, self.dead_said) = (None, false, false, false);
         self.tracker = Tracker::default();
         self.watch = Watch::default();
-        (self.hook_refused, self.blind_since) = (false, None);
+        (self.hook_refused, self.failing_since) = (false, None);
         (self.bands_saved, self.unread_said) = (0, None);
         (self.last_slots, self.next_scan) = (None, None);
         (self.plain_looks, self.read_looks) = ((0, Duration::ZERO), (0, Duration::ZERO));
@@ -496,7 +495,7 @@ impl<'a> Runner<'a> {
         self.say(&cost);
         self.cleared_bands();
         self.tracker = Tracker::default();
-        (self.next_scan, self.fullscreen, self.blind_since) = (None, false, None);
+        (self.next_scan, self.fullscreen, self.failing_since) = (None, false, None);
         match id {
             Some(game_id) => {
                 self.history = Some(HistoryCheck { game_id, picks, tries: 0, at: now + HISTORY_TRIES[0] })
@@ -529,7 +528,10 @@ impl<'a> Runner<'a> {
         // front belong to other apps: drop them.
         let clicks = env.clicks();
         let Some(window) = env.game_window().filter(|w| w.foreground) else {
-            self.blind_look(env, now, pause);
+            // The next look in front turns the hook back on; the pace stays, so that comes quickly.
+            if self.listening {
+                self.listen(env, false);
+            }
             return;
         };
         for (x, y) in clicks {
@@ -543,14 +545,14 @@ impl<'a> Runner<'a> {
                 self.say("Capture failed");
                 self.capture_failed = true;
             }
-            self.blind_look(env, now, pause);
+            self.failed_capture(env, now, pause);
             return;
         };
         if self.capture_failed {
             self.say("Capture working again");
             self.capture_failed = false;
         }
-        self.blind_since = None;
+        self.failing_since = None;
         let (w, h) = (cap.w as u32, cap.h as u32);
         let seen = self.watch.step(self.ocr, &self.matcher, &bgra, w, h, now);
         let took = started.elapsed();
@@ -586,15 +588,14 @@ impl<'a> Runner<'a> {
         self.report(events);
     }
 
-    /// A look that saw nothing: League isn't in front, or the capture failed. The mouse hook goes
-    /// off until a look finds the cards again; after `BLIND_SLOW` of these, the reader looks at the
-    /// heartbeat's pace.
-    fn blind_look(&mut self, env: &mut dyn Env, now: Instant, pause: Duration) {
+    /// A failed capture. The mouse hook goes off until a look finds the cards again; after
+    /// `FAILING_SLOW` of these, the reader looks at the heartbeat's pace.
+    fn failed_capture(&mut self, env: &mut dyn Env, now: Instant, pause: Duration) {
         if self.listening {
             self.listen(env, false);
         }
-        let since = *self.blind_since.get_or_insert(now);
-        if now.saturating_duration_since(since) >= BLIND_SLOW {
+        let since = *self.failing_since.get_or_insert(now);
+        if now.saturating_duration_since(since) >= FAILING_SLOW {
             self.next_scan = Some(now + pause.max(HEARTBEAT));
         }
     }
