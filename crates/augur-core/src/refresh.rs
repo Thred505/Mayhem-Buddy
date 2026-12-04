@@ -134,11 +134,17 @@ fn newer_pack(
     Ok(pack)
 }
 
+/// Write the cache through a temporary file, so a crash never leaves half a pack. The temporary
+/// file is removed when the write or the rename fails.
 fn save(dir: &Path, pack: &DataPack) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let tmp = dir.join(format!("{CACHE_FILE}.tmp"));
-    std::fs::write(&tmp, pack.to_json()).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, dir.join(CACHE_FILE)).map_err(|e| e.to_string())
+    let saved =
+        std::fs::write(&tmp, pack.to_json()).and_then(|()| std::fs::rename(&tmp, dir.join(CACHE_FILE)));
+    if saved.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    saved.map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -264,6 +270,39 @@ pub(crate) mod tests {
         assert!(matches!(outcome, Outcome::Failed(ref e) if e.contains("SHA-256")));
         assert_eq!(pack, sample_pack());
         assert!(!dir.join(CACHE_FILE).exists());
+    }
+
+    #[test]
+    fn a_cdragon_failure_on_a_new_patch_keeps_the_current_pack() {
+        let dir = temp_dir("refresh-no-cdragon");
+        let mut current = sample_pack();
+        current.tiers.clear();
+        let net = FakeFetch::new()
+            .with("HX/main/latest.json", &latest(19, "16.23", &sha256_hex(TOTAL.as_bytes())))
+            .with("HX/data-v19/p/hero_augments.json", TOTAL)
+            .with("HX/data-v19/p/bands/casual/hero_augments.json", CASUAL);
+        let (pack, outcome) = refresh(&net, &sources(), &dir, current.clone());
+        assert_eq!(pack, current);
+        assert!(
+            matches!(&outcome, Outcome::Failed(e) if e.contains("cherry-augments.json: 404")),
+            "{outcome:?}"
+        );
+        assert!(!dir.join(CACHE_FILE).exists());
+    }
+
+    #[test]
+    fn a_cache_that_cannot_be_written_still_updates_and_leaves_no_temporary_file() {
+        let dir = temp_dir("refresh-cache-blocked");
+        std::fs::create_dir_all(dir.join(CACHE_FILE)).unwrap(); // a folder where the file goes
+        let mut current = sample_pack();
+        current.aramhex_seq = 18;
+        let (pack, outcome) = refresh(&network(19, "16.22"), &sources(), &dir, current);
+        assert_eq!(pack.aramhex_seq, 19, "the new data is used anyway");
+        assert!(
+            matches!(&outcome, Outcome::Failed(e) if e.contains("saving the cache failed")),
+            "{outcome:?}"
+        );
+        assert!(!dir.join(format!("{CACHE_FILE}.tmp")).exists());
     }
 
     #[test]

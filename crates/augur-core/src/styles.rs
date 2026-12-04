@@ -477,8 +477,11 @@ fn fetch_icons(fetch: &dyn Fetch, base: &str, version: u64) -> Result<Icons, Str
 fn save_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let tmp = dir.join(format!("{name}.tmp"));
-    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, dir.join(name)).map_err(|e| e.to_string())
+    let saved = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, dir.join(name)));
+    if saved.is_err() {
+        let _ = std::fs::remove_file(&tmp); // never leave a half-written file behind
+    }
+    saved.map_err(|e| e.to_string())
 }
 
 /// A small list for tests: one loop style with a target for Annie (1), one champion style for
@@ -725,6 +728,16 @@ pub(crate) mod tests {
         styles.retain_known(&data);
         let waltz = styles.style("waltz-wukong").unwrap();
         assert_eq!((waltz.core.len() + waltz.support.len(), waltz.full), (2, 2));
+    }
+
+    #[test]
+    fn a_failed_save_leaves_no_temporary_file() {
+        let dir = temp_dir("styles-save-blocked");
+        std::fs::create_dir_all(dir.join(STYLES_FILE)).unwrap(); // a folder where the file goes
+        assert!(save_file(&dir, STYLES_FILE, b"{}").is_err());
+        assert!(!dir.join(format!("{STYLES_FILE}.tmp")).exists());
+        save_file(&dir, ICONS_FILE, b"x").unwrap();
+        assert_eq!(std::fs::read(dir.join(ICONS_FILE)).unwrap(), b"x");
     }
 
     #[test]
