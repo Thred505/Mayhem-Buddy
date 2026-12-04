@@ -4,6 +4,7 @@
 
 pub mod brand;
 pub mod fonts;
+pub mod shell;
 pub mod startup;
 pub mod status;
 pub mod theme;

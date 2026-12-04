@@ -1,0 +1,197 @@
+//! The one native window: the startup view first, then the main view. Worker threads write
+//! `Shared`; each frame reads it, paints, and says what the window has to do: fit its content,
+//! gain its title bar when the main view takes over, and keep its place on screen.
+
+use crate::startup::{self, Startup};
+use crate::status::{self, Action, View};
+use crate::theme::{MAIN_WIDTH, STARTUP_WIDTH};
+use egui::{Pos2, Ui, ViewportCommand, vec2};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+/// While the startup view is up, it redraws this often, for its countdown and its minimum time.
+pub const STARTUP_TICK: Duration = Duration::from_millis(250);
+
+/// What the workers publish.
+pub struct Shared {
+    pub startup: Startup,
+    pub view: View,
+}
+
+impl Shared {
+    /// The lock, even after a worker panicked while holding it: the data is still worth showing.
+    pub fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
+        shared.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    Startup,
+    Main,
+}
+
+/// One frame's result.
+#[derive(Debug, PartialEq)]
+pub struct Frame {
+    pub commands: Vec<ViewportCommand>,
+    pub action: Action,
+    /// Draw again after this long, without waiting for a worker.
+    pub repaint_after: Option<Duration>,
+}
+
+pub struct Shell {
+    shared: Arc<Mutex<Shared>>,
+    screen: Screen,
+    /// The startup window's center, kept for the main window once it has its size.
+    recenter: Option<Pos2>,
+}
+
+impl Shell {
+    pub fn new(shared: Arc<Mutex<Shared>>) -> Shell {
+        Shell { shared, screen: Screen::Startup, recenter: None }
+    }
+
+    pub fn screen(&self) -> Screen {
+        self.screen
+    }
+
+    pub fn frame(&mut self, ui: &mut Ui, now: Instant) -> Frame {
+        let mut commands = Vec::new();
+        let mut action = Action::None;
+        let mut skipped = false;
+        let viewport = ui.ctx().input(|i| (i.viewport().inner_rect, i.viewport().outer_rect));
+        {
+            let mut shared = Shared::lock(&self.shared);
+            if self.screen == Screen::Startup && shared.startup.done(now) {
+                self.screen = Screen::Main;
+                self.recenter = viewport.1.map(|r| r.center());
+                commands.push(ViewportCommand::Decorations(true));
+            }
+            match self.screen {
+                Screen::Startup => {
+                    let lines = shared.startup.lines(now);
+                    if startup::draw(ui, &lines) {
+                        shared.startup.skip();
+                        skipped = true;
+                    }
+                }
+                Screen::Main => action = status::draw(ui, &shared.view),
+            }
+        }
+        let width = if self.screen == Screen::Startup { STARTUP_WIDTH } else { MAIN_WIDTH };
+        let want = vec2(width, ui.min_rect().max.y.ceil());
+        match viewport {
+            (Some(inner), _) if (inner.size() - want).length() <= 0.5 => {
+                if let (Some(center), Some(outer)) = (self.recenter, viewport.1) {
+                    commands.push(ViewportCommand::OuterPosition(center - outer.size() / 2.0));
+                    self.recenter = None;
+                }
+            }
+            _ => commands.push(ViewportCommand::InnerSize(want)),
+        }
+        let repaint_after = match self.screen {
+            Screen::Startup if skipped => Some(Duration::ZERO),
+            Screen::Startup => Some(STARTUP_TICK),
+            Screen::Main => None,
+        };
+        Frame { commands, action, repaint_after }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fonts::{self, UiFaces};
+    use crate::startup::{Finish, MIN_SHOWN};
+    use augur_core::game::Status;
+    use egui::{Context, RawInput, Rect, ViewportId};
+
+    fn shared(now: Instant) -> Arc<Mutex<Shared>> {
+        let view = View {
+            status: Status::WaitingForLeague,
+            champion: None,
+            data: status::data_line("16.23", Some(1)),
+        };
+        Arc::new(Mutex::new(Shared { startup: Startup::new(now), view }))
+    }
+
+    /// One frame with the window at `inner` (and a 32-point title bar above it once decorated).
+    fn frame(ctx: &Context, shell: &mut Shell, now: Instant, inner: Option<Rect>, bar: f32) -> Frame {
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 600.0))),
+            ..Default::default()
+        };
+        let vp = input.viewports.entry(ViewportId::ROOT).or_default();
+        vp.inner_rect = inner;
+        vp.outer_rect = inner.map(|r| Rect::from_min_max(r.min - vec2(0.0, bar), r.max));
+        let mut out = None;
+        ctx.run_ui(input, |ui| out = Some(shell.frame(ui, now))).textures_delta.clear();
+        out.expect("the frame ran")
+    }
+
+    fn ctx() -> Context {
+        let ctx = Context::default();
+        fonts::install(&ctx, UiFaces { regular: None, semibold: None });
+        ctx
+    }
+
+    fn size_asked(f: &Frame) -> Option<egui::Vec2> {
+        f.commands.iter().find_map(|c| match c {
+            ViewportCommand::InnerSize(s) => Some(*s),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn the_startup_view_fits_its_content_and_keeps_ticking() {
+        let t = Instant::now();
+        let (ctx, mut shell) = (ctx(), Shell::new(shared(t)));
+        let f = frame(&ctx, &mut shell, t, None, 0.0);
+        let size = size_asked(&f).expect("asks for its size");
+        assert_eq!(size.x, STARTUP_WIDTH);
+        assert!((200.0..320.0).contains(&size.y), "{size:?}");
+        assert_eq!(f.repaint_after, Some(STARTUP_TICK));
+        let fitted = Rect::from_min_size(Pos2::new(800.0, 400.0), size);
+        let f = frame(&ctx, &mut shell, t, Some(fitted), 0.0);
+        assert!(f.commands.is_empty(), "{:?}", f.commands);
+        assert_eq!(shell.screen(), Screen::Startup);
+    }
+
+    #[test]
+    fn the_main_view_takes_over_with_a_title_bar_on_the_same_center() {
+        let t = Instant::now();
+        let data = shared(t);
+        let (ctx, mut shell) = (ctx(), Shell::new(data.clone()));
+        let size = size_asked(&frame(&ctx, &mut shell, t, None, 0.0)).unwrap();
+        let startup = Rect::from_min_size(Pos2::new(800.0, 400.0), size);
+        Shared::lock(&data).startup.finish(Finish::Done, t);
+        let f = frame(&ctx, &mut shell, t + MIN_SHOWN, Some(startup), 0.0);
+        assert_eq!(shell.screen(), Screen::Main);
+        assert_eq!(f.commands[0], ViewportCommand::Decorations(true));
+        let size = size_asked(&f).expect("asks for the main size");
+        assert_eq!(size.x, MAIN_WIDTH);
+        assert_eq!(f.repaint_after, None);
+        // The new size landed, with a title bar: move so the window keeps the startup's center.
+        let main = Rect::from_min_size(Pos2::new(780.0, 420.0), size);
+        let f = frame(&ctx, &mut shell, t + MIN_SHOWN, Some(main), 32.0);
+        let outer = vec2(size.x, size.y + 32.0);
+        assert_eq!(f.commands, vec![ViewportCommand::OuterPosition(startup.center() - outer / 2.0)]);
+        let f = frame(&ctx, &mut shell, t + MIN_SHOWN, Some(main), 32.0);
+        assert!(f.commands.is_empty(), "moved once: {:?}", f.commands);
+    }
+
+    #[test]
+    fn every_status_keeps_the_main_window_height() {
+        let t = Instant::now();
+        let data = shared(t);
+        Shared::lock(&data).startup.skip();
+        let (ctx, mut shell) = (ctx(), Shell::new(data.clone()));
+        let mut heights = Vec::new();
+        for status in [Status::WaitingForLeague, Status::InGame, Status::SetBorderless] {
+            Shared::lock(&data).view.status = status;
+            heights.push(size_asked(&frame(&ctx, &mut shell, t, None, 0.0)).unwrap().y);
+        }
+        assert!(heights.windows(2).all(|w| w[0] == w[1]), "{heights:?}");
+    }
+}
