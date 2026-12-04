@@ -5,7 +5,7 @@ use crate::goals::{base_at_rank, cooldown_now};
 use crate::pack::{DataPack, Tier};
 use crate::riot::Build;
 use crate::score;
-use crate::styles::{Damage, Goal, Kind, SLOTS, Style, StylePack};
+use crate::styles::{Damage, Goal, Kind, SLOTS, Source, Style, StylePack};
 
 /// The most item suggestions shown while you're dead.
 pub const DEAD_ITEMS: usize = 3;
@@ -162,18 +162,26 @@ impl Scene<'_> {
         Some((style, stat, now, target))
     }
 
+    /// The offer is a trap on your champion: no style note offers it.
+    fn is_trap(&self, offer: i64) -> bool {
+        self.champion.and_then(|c| self.styles.traps.get(&c)).is_some_and(|t| t.contains(&offer))
+    }
+
     /// One note for an offered augment, the first that applies: goal progress, then a chain you've
-    /// started, then a style it unlocks, then a tag match with a pick.
+    /// started, then a style it unlocks, then a tag match with a pick. A trap on your champion
+    /// gets no chain or unlock note.
     pub fn note(&self, offer: i64) -> Option<Note> {
         if let Some((_, stat, now, target)) = self.goal()
             && let Some(add) = self.styles.grants.get(&offer).and_then(|g| g.get(stat)).filter(|a| **a > 0.0)
         {
             return Some(Note::Goal { stat: stat.to_string(), add: *add, now, target });
         }
+        let trap = self.is_trap(offer);
         let started = self.started();
         let active = self.active().map(|s| s.id.as_str());
         let builds = started
             .iter()
+            .filter(|_| !trap)
             .filter(|(s, _, _)| Self::is_member(s, offer) && !self.picks.contains(&offer))
             .min_by_key(|(s, _, _)| Some(s.id.as_str()) != active);
         if let Some((s, held, _)) = builds {
@@ -183,6 +191,7 @@ impl Scene<'_> {
             .styles
             .styles
             .iter()
+            .filter(|_| !trap)
             .filter(|s| s.core.contains(&offer) && !started.iter().any(|(t, _, _)| t.id == s.id))
             .filter(|s| self.suits(s) && self.passes_gate(s, offer))
             .min_by_key(|s| s.kind != Kind::Champion);
@@ -193,17 +202,31 @@ impl Scene<'_> {
         view.fits.map(|augment| Note::Fits { augment })
     }
 
-    /// A style that names your champion always passes; otherwise the offer's tier for your
-    /// champion must be C or better (or "few games").
+    /// A hand style that names your champion always passes; otherwise the offer's tier for your
+    /// champion must be C or better (or "few games"). Auto entries never skip it, so a chain
+    /// whose augment has gone bad since the list was built goes quiet.
     fn passes_gate(&self, s: &Style, offer: i64) -> bool {
         let Some(c) = self.champion else { return false };
-        s.champions.contains(&c) || self.pack.tier(c, offer) != Tier::D
+        (s.champions.contains(&c) && s.source == Source::Hand) || self.pack.tier(c, offer) != Tier::D
     }
 
     /// The lines under the cards: "<style>: <play>", then the goal's numbers when there's a goal.
+    /// With no play line yet: "<style>: <members not picked yet>", or just the name once all are.
     pub fn under(&self) -> Vec<String> {
         let Some(style) = self.active() else { return Vec::new() };
-        let mut lines = vec![format!("{}: {}", style.name, style.play)];
+        let first = if style.play.trim().is_empty() {
+            let left: Vec<&str> = style
+                .core
+                .iter()
+                .chain(&style.support)
+                .filter(|id| !self.picks.contains(id))
+                .filter_map(|id| self.pack.augment(*id).map(|a| a.name.as_str()))
+                .collect();
+            if left.is_empty() { style.name.clone() } else { format!("{}: {}", style.name, left.join(", ")) }
+        } else {
+            format!("{}: {}", style.name, style.play)
+        };
+        let mut lines = vec![first];
         if let Some((_, stat, now, target)) = self.goal() {
             let mut line = progress(stat, now, target);
             if matches!(style.goal, Some(Goal::SpellLoop { .. })) {
@@ -434,6 +457,49 @@ mod tests {
         b.items = vec![776694]; // a mode copy of Serylda's Grudge
         let w = scene(&pack, &styles, 62, &[1001], Some(&b));
         assert_eq!(w.dead().unwrap().items, vec![3161, 3078, 6610]);
+    }
+
+    /// Waltz Wukong as an auto chain: no play line, made from data.
+    fn auto_waltz() -> StylePack {
+        let mut styles = sample_styles(1);
+        styles.styles[1].play = String::new();
+        styles.styles[1].source = Source::Auto;
+        styles
+    }
+
+    #[test]
+    fn an_auto_chain_without_a_play_line_lists_what_is_left() {
+        let (pack, styles) = (sample_pack(), auto_waltz());
+        let w = scene(&pack, &styles, 62, &[1002], None);
+        assert_eq!(w.under(), vec!["Waltz Wukong: Shield Bash"]);
+        let w = scene(&pack, &styles, 62, &[1002, 1004], None);
+        assert_eq!(w.under(), vec!["Waltz Wukong"], "every member picked");
+    }
+
+    #[test]
+    fn an_auto_chain_does_not_skip_the_tier_gate() {
+        let pack = sample_pack();
+        let mut styles = auto_waltz();
+        styles.styles[1].core = vec![1001, 1002]; // Magic Missile is D for Wukong
+        let w = scene(&pack, &styles, 62, &[], None);
+        assert_eq!(w.note(1001), None);
+        assert_eq!(w.note(1002).unwrap().text(), "Unlocks Waltz Wukong", "Blade Waltz is A");
+        styles.styles[1].source = Source::Hand;
+        let w = scene(&pack, &styles, 62, &[], None);
+        assert_eq!(w.note(1001).unwrap().text(), "Unlocks Waltz Wukong", "a hand entry naming you passes");
+    }
+
+    #[test]
+    fn a_trap_gets_no_chain_or_unlock_note() {
+        let pack = sample_pack();
+        let mut styles = sample_styles(1);
+        styles.traps.insert(62, vec![1002, 1004]);
+        let w = scene(&pack, &styles, 62, &[], None);
+        assert_eq!(w.note(1002), None, "no unlock");
+        let w = scene(&pack, &styles, 62, &[1003], None);
+        assert_eq!(w.note(1004).unwrap().text(), "Fits Upgrade Immolate", "falls through to the tag match");
+        let a = scene(&pack, &styles, 1, &[], None);
+        assert_eq!(a.note(1001).unwrap().text(), "Unlocks Missile loop", "traps are per champion");
     }
 
     #[test]
