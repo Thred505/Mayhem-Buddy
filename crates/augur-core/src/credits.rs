@@ -12,9 +12,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_every_data_source() {
-        for source in ["AramHex", "arammayhem.com", "aramkit.com"] {
-            assert!(CREDITS.iter().any(|c| c.contains(source)), "{source} is credited");
+    fn names_every_data_source_with_its_license() {
+        for (source, license) in
+            [("AramHex", Some("CC BY-NC 4.0")), ("arammayhem.com", Some("CC BY 4.0")), ("aramkit.com", None)]
+        {
+            let line =
+                CREDITS.iter().find(|c| c.contains(source)).unwrap_or_else(|| panic!("{source} is credited"));
+            if let Some(license) = license {
+                assert!(line.contains(license), "{line:?} names {license}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_readme_carries_every_credit_line() {
+        let readme = include_str!("../../../README.md");
+        for line in CREDITS {
+            assert!(readme.contains(line), "README.md lacks the credit line {line:?}");
         }
     }
 }

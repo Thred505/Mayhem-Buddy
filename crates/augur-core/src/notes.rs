@@ -220,7 +220,7 @@ impl Scene<'_> {
                 .core
                 .iter()
                 .chain(&style.support)
-                .filter(|id| !self.picks.contains(id))
+                .filter(|id| !self.picks.contains(id) && !self.is_trap(**id))
                 .filter_map(|id| self.pack.augment(*id).map(|a| a.name.as_str()))
                 .collect();
             if left.is_empty() { style.name.clone() } else { format!("{}: {}", style.name, left.join(", ")) }
@@ -475,6 +475,23 @@ mod tests {
         assert_eq!(w.under(), vec!["Waltz Wukong: Shield Bash"]);
         let w = scene(&pack, &styles, 62, &[1002, 1004], None);
         assert_eq!(w.under(), vec!["Waltz Wukong"], "every member picked");
+    }
+
+    #[test]
+    fn an_auto_chain_with_a_play_line_shows_it() {
+        let (pack, mut styles) = (sample_pack(), auto_waltz());
+        styles.styles[1].play = "Dash in, waltz out.".into();
+        let w = scene(&pack, &styles, 62, &[1002], None);
+        assert_eq!(w.under(), vec!["Waltz Wukong: Dash in, waltz out."]);
+    }
+
+    #[test]
+    fn the_chain_line_leaves_out_your_traps() {
+        let (pack, mut styles) = (sample_pack(), auto_waltz());
+        styles.styles[1].support = vec![1003];
+        styles.traps.insert(62, vec![1004]);
+        let w = scene(&pack, &styles, 62, &[1002], None);
+        assert_eq!(w.under(), vec!["Waltz Wukong: Upgrade Immolate"], "Shield Bash is a trap for Wukong");
     }
 
     #[test]
