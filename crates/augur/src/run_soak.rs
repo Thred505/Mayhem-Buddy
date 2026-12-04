@@ -374,37 +374,9 @@ fn a_game_saves_five_unread_bands_then_says_so_once_a_minute() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Cards up with the hook on, then ten minutes of looks that see nothing because of `lose`, then
-/// League in front again with the cards. Returns the captures asked for in the ten minutes.
-fn ten_minutes_without_a_good_look(name: &str, lose: fn(&mut FakeEnv)) -> usize {
-    let dir = logs_dir(name);
-    let ocr = Lines(RefCell::new(three_names()));
-    let t0 = Instant::now();
-    let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
-    let mut e = Counted::default();
-    in_game(&mut e.env, 77);
-    e.env.screen = Some(cards());
-    let mut at = 0;
-    run_until(&mut r, &mut e, t0, &mut at, 1_000);
-    assert!(e.hooked && r.tracker.cards_up(), "{name}");
-    lose(&mut e.env);
-    let before = e.captures;
-    run_for(&mut r, &mut e, t0, &mut at, 5_000);
-    assert!(!e.hooked, "{name}: the hook is off within 5 s");
-    run_for(&mut r, &mut e, t0, &mut at, 595_000);
-    let captures = e.captures - before;
-    assert!(!e.hooked, "{name}");
-    // The next look that finds the cards turns the hook back on.
-    (e.env.screen, e.env.window) = (Some(cards()), Some(FRONT));
-    run_for(&mut r, &mut e, t0, &mut at, 2_000);
-    assert!(e.hooked && e.starts == 2, "{name}: back on");
-    let _ = std::fs::remove_dir_all(&dir);
-    captures
-}
-
 #[test]
-fn league_back_in_front_gets_the_hook_back_at_once() {
-    let dir = logs_dir("back-in-front");
+fn failing_captures_keep_the_hook_and_slow_the_reader() {
+    let dir = logs_dir("no-look-capture");
     let ocr = Lines(RefCell::new(three_names()));
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
@@ -413,15 +385,17 @@ fn league_back_in_front_gets_the_hook_back_at_once() {
     e.env.screen = Some(cards());
     let mut at = 0;
     run_until(&mut r, &mut e, t0, &mut at, 1_000);
-    // Behind for 6.6 s: past the 5 s of the capture-failure backoff, between two of its looks.
-    e.env.window = Some(Window { foreground: false, ..FRONT });
-    run_until(&mut r, &mut e, t0, &mut at, 7_600);
-    assert!(!e.hooked);
-    e.env.window = Some(FRONT);
-    run_for(&mut r, &mut e, t0, &mut at, 200);
-    assert!(e.hooked, "the hook is back within 200 ms");
+    assert!(e.hooked && r.tracker.cards_up());
+    // League stays in front; every capture fails for ten minutes.
+    e.env.screen = None;
+    let before = e.captures;
+    run_for(&mut r, &mut e, t0, &mut at, 600_000);
+    let captures = e.captures - before;
+    assert!(captures < 500, "{captures} captures in 10 minutes");
+    assert!(e.hooked && e.starts == 1, "the hook stays on");
+    // A click still counts against the cards' frames; then the cards close.
     e.env.clicks = vec![(960, 450)];
-    run_for(&mut r, &mut e, t0, &mut at, 400);
+    run_for(&mut r, &mut e, t0, &mut at, 2_000);
     e.env.screen = Some(no_cards());
     run_for(&mut r, &mut e, t0, &mut at, 2_000);
     assert_eq!(r.tracker.picks(), &[Pick::Known(2)]);
@@ -429,13 +403,28 @@ fn league_back_in_front_gets_the_hook_back_at_once() {
 }
 
 #[test]
-fn no_good_look_drops_the_hook() {
-    let failed = ten_minutes_without_a_good_look("no-look-capture", |env| env.screen = None);
-    assert!(failed < 500, "{failed} captures in 10 minutes");
-    let behind = ten_minutes_without_a_good_look("no-look-behind", |env| {
-        env.window = Some(Window { foreground: false, ..FRONT })
-    });
-    assert_eq!(behind, 0);
+fn league_behind_drops_the_hook() {
+    let dir = logs_dir("no-look-behind");
+    let ocr = Lines(RefCell::new(three_names()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+    let mut e = Counted::default();
+    in_game(&mut e.env, 77);
+    e.env.screen = Some(cards());
+    let mut at = 0;
+    run_until(&mut r, &mut e, t0, &mut at, 1_000);
+    assert!(e.hooked && r.tracker.cards_up());
+    e.env.window = Some(Window { foreground: false, ..FRONT });
+    let before = e.captures;
+    run_for(&mut r, &mut e, t0, &mut at, 5_000);
+    assert!(!e.hooked, "the hook is off within 5 s");
+    run_for(&mut r, &mut e, t0, &mut at, 595_000);
+    assert_eq!(e.captures, before, "nothing captured while League is behind");
+    assert!(!e.hooked);
+    e.env.window = Some(FRONT);
+    run_for(&mut r, &mut e, t0, &mut at, 400);
+    assert!(e.hooked && e.starts == 2, "back on");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

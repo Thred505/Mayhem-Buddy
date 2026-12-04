@@ -545,7 +545,7 @@ impl<'a> Runner<'a> {
                 self.say("Capture failed");
                 self.capture_failed = true;
             }
-            self.failed_capture(env, now, pause);
+            self.failed_capture(now, pause);
             return;
         };
         if self.capture_failed {
@@ -588,12 +588,9 @@ impl<'a> Runner<'a> {
         self.report(events);
     }
 
-    /// A failed capture. The mouse hook goes off until a look finds the cards again; after
-    /// `FAILING_SLOW` of these, the reader looks at the heartbeat's pace.
-    fn failed_capture(&mut self, env: &mut dyn Env, now: Instant, pause: Duration) {
-        if self.listening {
-            self.listen(env, false);
-        }
+    /// A failed capture with League in front. The hook stays: clicks still count against the cards'
+    /// last frames. After `FAILING_SLOW` of these, the reader looks at the heartbeat's pace.
+    fn failed_capture(&mut self, now: Instant, pause: Duration) {
         let since = *self.failing_since.get_or_insert(now);
         if now.saturating_duration_since(since) >= FAILING_SLOW {
             self.next_scan = Some(now + pause.max(HEARTBEAT));
