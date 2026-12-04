@@ -1,0 +1,38 @@
+//! The windows' colors and sizes, from the design mocks.
+
+use egui::text::{LayoutJob, TextWrapping};
+use egui::{Color32, FontId, Galley, Ui};
+use std::sync::Arc;
+
+/// The red brush ink, the same as the overlay's.
+pub const INK: Color32 = Color32::from_rgb(0xff, 0x4a, 0x3d);
+/// Dark outline under the pen stroke.
+pub const OUTLINE: Color32 = Color32::from_rgb(0x05, 0x09, 0x0c);
+/// Window body.
+pub const BG: Color32 = Color32::from_rgb(0x0c, 0x11, 0x16);
+/// Status line.
+pub const TEXT: Color32 = Color32::from_rgb(0xf2, 0xed, 0xe8);
+/// Sub-line and detail line.
+pub const SUB: Color32 = Color32::from_rgb(0x9a, 0xa5, 0xab);
+/// The data line.
+pub const DATA: Color32 = Color32::from_rgb(0x6e, 0x7a, 0x81);
+/// Quiet button fill, its text, and the empty part of the step bar.
+pub const BUTTON: Color32 = Color32::from_rgb(0x18, 0x21, 0x28);
+pub const BUTTON_TEXT: Color32 = Color32::from_rgb(0xdf, 0xe4, 0xe7);
+
+/// Window widths in points.
+pub const STARTUP_WIDTH: f32 = 340.0;
+pub const MAIN_WIDTH: f32 = 400.0;
+
+/// `text` laid out in at most `rows` lines of `width`, cut with "…" after the last. Status and
+/// detail lines never grow the window: every state keeps the same height.
+pub fn lines(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32, rows: usize) -> Arc<Galley> {
+    let mut job = LayoutJob::simple(text.to_string(), font, color, width);
+    job.wrap = TextWrapping {
+        max_width: width,
+        max_rows: rows,
+        break_anywhere: false,
+        overflow_character: Some('…'),
+    };
+    ui.painter().layout_job(job)
+}

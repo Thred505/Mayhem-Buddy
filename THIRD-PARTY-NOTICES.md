@@ -11,6 +11,12 @@ into tier letters and doesn't show the win rates. Augur is free and non-commerci
 Augment names, rarities, text and champion lists come from CommunityDragon
 (https://www.communitydragon.org/), a mirror of League of Legends game data.
 
+## Caveat Brush
+
+The brush lettering in Augur's windows and its app icon is Caveat Brush by Pablo Impallari, from
+Google Fonts, bundled as `crates/augur-ui/fonts/CaveatBrush-Regular.ttf`. Copyright 2015 Google
+Inc. Used under the SIL Open Font License 1.1, in `crates/augur-ui/fonts/OFL-CaveatBrush.txt`.
+
 ## Data Dragon
 
 Item names, item stats, item icons, and champion roles and cooldowns come from Riot Games' Data
