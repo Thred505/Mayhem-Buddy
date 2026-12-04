@@ -16,7 +16,8 @@ const SESSION_MISSES: u32 = 3;
 /// counts as over: the same grace as the session's.
 const LIVE_MISSES: u32 = SESSION_MISSES;
 /// The same before the game's first answer, while the client is closed ("Close client during
-/// game"): the loading screen can take minutes. About five minutes at the game loop's 2 s pace.
+/// game"): the loading screen can take minutes. Counted from the game's start: about five minutes
+/// from it at the game loop's 2 s pace.
 const LOADING_MISSES: u32 = 150;
 /// How often the card reader looks while the cards are up: a reroll shows within a fifth of a
 /// second. A look at an unchanged title band costs a capture and a hash, no OCR.
@@ -115,11 +116,12 @@ impl Watcher {
         }
     }
 
-    /// The League client isn't running. A game the Live Client still answers for goes on.
+    /// The League client isn't running. A game the Live Client still answers for goes on, and a
+    /// client that comes back gets its full grace of session reads.
     pub fn no_client(&mut self) -> Vec<Change> {
         self.client = false;
         if self.game.is_some() && self.live_holds() {
-            self.held = true;
+            (self.held, self.misses) = (true, 0);
             return vec![];
         }
         let ended = self.end();
@@ -334,7 +336,7 @@ mod tests {
     }
 
     #[test]
-    fn the_client_closing_ends_the_game() {
+    fn the_client_closing_after_the_game_quiet_ends_it() {
         let pack = sample_pack();
         let mut w = Watcher::default();
         w.session(session(Phase::InGame, Some(2400), Some(77)));
@@ -429,6 +431,21 @@ mod tests {
         // The client comes back after the game.
         assert_eq!(w.session(session(Phase::PostGame, Some(2400), Some(77))), vec![]);
         assert_eq!(w.status(), Status::LeagueOpen);
+    }
+
+    #[test]
+    fn a_client_back_from_closing_gets_the_full_session_grace() {
+        let pack = sample_pack();
+        let mut w = Watcher::default();
+        w.session(session(Phase::InGame, Some(2400), Some(77)));
+        w.live(None, &pack);
+        w.session(None);
+        w.session(None);
+        // Closed at the loading screen, then back while it loads, with no session yet.
+        assert_eq!(w.no_client(), vec![]);
+        assert_eq!(w.session(Some(Session::default())), vec![]);
+        assert_eq!(w.session(Some(Session::default())), vec![]);
+        assert_eq!(w.session(Some(Session::default())), vec![Change::Ended { id: Some(77) }]);
     }
 
     #[test]
