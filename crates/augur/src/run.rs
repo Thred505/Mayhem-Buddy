@@ -38,6 +38,9 @@ const GAME_LOGS: usize = 20;
 const BANDS_KEPT: usize = 20;
 /// Your build from the Live Client is used for this long; after that its numbers are left out.
 const BUILD_FRESH: Duration = Duration::from_secs(10);
+/// While League is in Fullscreen, its window mode is read again this often: the player may follow
+/// the advice mid-game.
+const SETTINGS_EVERY: Duration = Duration::from_secs(10);
 
 const SESSION: &str = "/lol-gameflow/v1/session";
 const GAME_SETTINGS: &str = "/lol-game-settings/v1/game-settings";
@@ -92,6 +95,8 @@ pub struct Runner<'a> {
     puuid: Option<String>,
     shown: Option<Status>,
     fullscreen: bool,
+    /// When to read the window mode again while `fullscreen`.
+    next_settings: Instant,
     tracker: Tracker,
     history: Option<HistoryCheck>,
     next_client: Instant,
@@ -148,6 +153,7 @@ impl<'a> Runner<'a> {
             puuid: None,
             shown: None,
             fullscreen: false,
+            next_settings: now,
             tracker: Tracker::default(),
             history: None,
             next_client: now,
@@ -343,6 +349,29 @@ impl<'a> Runner<'a> {
         }
         let changes = self.watcher.session(read);
         self.apply(env, changes, now);
+        self.recheck_window_mode(env, now);
+    }
+
+    /// League's window mode from the client's game settings.
+    fn window_mode(&mut self, env: &mut dyn Env) -> Option<WindowMode> {
+        let lock = self.lock.clone()?;
+        ok_text(env.lcu(&lock, GAME_SETTINGS)).and_then(|m| riot::parse_window_mode(&m))
+    }
+
+    /// While League is in Fullscreen, read its window mode again every `SETTINGS_EVERY`; once it is
+    /// Windowed or Borderless, the cards can be read.
+    fn recheck_window_mode(&mut self, env: &mut dyn Env, now: Instant) {
+        if !self.fullscreen || now < self.next_settings {
+            return;
+        }
+        self.next_settings = now + SETTINGS_EVERY;
+        let mode = match self.window_mode(env) {
+            Some(WindowMode::Windowed) => "Windowed",
+            Some(WindowMode::Borderless) => "Borderless",
+            Some(WindowMode::Fullscreen) | None => return,
+        };
+        self.fullscreen = false;
+        self.say(&format!("League is in {mode} now, so Augur can read the cards"));
     }
 
     /// Say so once when the game's patch is newer than the data's.
@@ -358,7 +387,7 @@ impl<'a> Runner<'a> {
     fn apply(&mut self, env: &mut dyn Env, changes: Vec<Change>, now: Instant) {
         for change in changes {
             match change {
-                Change::Started => self.game_started(env),
+                Change::Started => self.game_started(env, now),
                 Change::Ended { id } => self.game_ended(env, id, now),
                 Change::Champion(id) => {
                     let name =
@@ -408,7 +437,7 @@ impl<'a> Runner<'a> {
         self.styles.as_ref().and_then(|s| s.items.get(&id)).cloned().unwrap_or_else(|| format!("item {id}"))
     }
 
-    fn game_started(&mut self, env: &mut dyn Env) {
+    fn game_started(&mut self, env: &mut dyn Env, now: Instant) {
         if let Some(h) = self.history.take() {
             self.say(&format!("A new game started before the match history had game {}", h.game_id));
         }
@@ -430,8 +459,8 @@ impl<'a> Runner<'a> {
         self.hook_refused = false;
         (self.last_slots, self.next_scan) = (None, None);
         (self.plain_looks, self.read_looks) = ((0, Duration::ZERO), (0, Duration::ZERO));
-        let mode = self.lock.clone().and_then(|l| ok_text(env.lcu(&l, GAME_SETTINGS)));
-        self.fullscreen = mode.and_then(|m| riot::parse_window_mode(&m)) == Some(WindowMode::Fullscreen);
+        self.fullscreen = self.window_mode(env) == Some(WindowMode::Fullscreen);
+        self.next_settings = now + SETTINGS_EVERY;
         if self.fullscreen {
             self.say("League is in Fullscreen. Set it to Borderless (Settings > Video > Window Mode) so Augur can read the cards");
         }
@@ -446,7 +475,7 @@ impl<'a> Runner<'a> {
         self.say(&cost);
         self.cleared_bands();
         self.tracker = Tracker::default();
-        self.next_scan = None;
+        (self.next_scan, self.fullscreen) = (None, false);
         match id {
             Some(game_id) => {
                 self.history = Some(HistoryCheck { game_id, picks, tries: 0, at: now + HISTORY_TRIES[0] })

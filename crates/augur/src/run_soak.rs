@@ -200,3 +200,31 @@ fn a_closed_client_leaves_the_game_to_the_live_client() {
     assert!(!e.hooked);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn borderless_mid_game_starts_reading() {
+    let dir = logs_dir("borderless");
+    let ocr = Lines(RefCell::new(three_names()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+    let mut e = Counted::default();
+    in_game(&mut e.env, 77);
+    e.env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":0}}"#.into()));
+    e.env.screen = Some(no_cards());
+    let mut at = 0;
+    let settings_reads = |e: &Counted| e.env.asked.iter().filter(|a| *a == GAME_SETTINGS).count();
+    run_until(&mut r, &mut e, t0, &mut at, 10_000);
+    assert_eq!(r.status(), Status::SetBorderless);
+    assert_eq!((e.captures, settings_reads(&e)), (0, 1), "read once at the start; nothing captured");
+    // The player follows the advice.
+    e.env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));
+    run_until(&mut r, &mut e, t0, &mut at, 12_000);
+    assert_eq!(r.status(), Status::InGame);
+    assert!(e.captures > 0);
+    // Read every 10 s only while in Fullscreen.
+    run_until(&mut r, &mut e, t0, &mut at, 60_000);
+    assert_eq!(settings_reads(&e), 2);
+    let game = read_log(&dir, "game-");
+    assert_eq!(game.matches("League is in Borderless now").count(), 1, "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
