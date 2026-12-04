@@ -3,7 +3,9 @@
 //!   augur-data build                      download every source, rewrite data/
 //!   augur-data score <champion> <augment>... [--picked <augment>...]
 
+mod aramkit;
 mod champdata;
+mod combos;
 mod items;
 mod kiwi;
 mod style_build;
