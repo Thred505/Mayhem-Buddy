@@ -193,14 +193,20 @@ pub(crate) mod tests {
     /// A 1920x1080 game screen (RGBA) with three cards: teal bodies and light frames over a busy
     /// background, drawn where the pixel check looks.
     pub fn screen_with_cards(cards: bool) -> image::RgbaImage {
-        image::RgbaImage::from_fn(1920, 1080, |x, y| {
+        screen_sized(1920, 1080, cards)
+    }
+
+    /// The same screen at `w` x `h`, the cards scaled to the height.
+    pub fn screen_sized(w: u32, h: u32, cards: bool) -> image::RgbaImage {
+        let s = h as f32 / 1080.0;
+        image::RgbaImage::from_fn(w, h, |x, y| {
             let n = ((x * 7 + y * 13) % 40) as u8;
             let mut px = [60 + n, 100 + n, 90 + n, 255];
             if cards {
                 for k in 0..3 {
-                    let dx = (x as f32 - (960.0 + (k as f32 - 1.0) * 368.0)).abs();
-                    if dx <= 160.0 && (193..=718).contains(&y) {
-                        px = if dx >= 138.0 { [190, 190, 190, 255] } else { [1, 15, 16, 255] };
+                    let dx = (x as f32 - (w as f32 / 2.0 + (k as f32 - 1.0) * 368.0 * s)).abs();
+                    if dx <= 160.0 * s && (193.0 * s..=718.0 * s).contains(&(y as f32)) {
+                        px = if dx >= 138.0 * s { [190, 190, 190, 255] } else { [1, 15, 16, 255] };
                     }
                 }
             }

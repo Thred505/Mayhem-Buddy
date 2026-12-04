@@ -4,11 +4,14 @@
 
 use super::tests::{FakeEnv, logs_dir, ms, pack, read_log};
 use super::*;
-use crate::watch::tests::{capture_of, line, screen_with_cards};
+use crate::watch::tests::{capture_of, line, screen_sized, screen_with_cards};
 use augur_core::matcher::Line;
 use std::cell::{Cell, RefCell};
+use std::ops::Range;
+use std::sync::OnceLock;
 
-/// OCR whose answer the test can change.
+/// OCR whose answer the test can change. It answers the same whatever the image, so it takes
+/// small ones: the band it is given is quick to make in a debug build.
 struct Lines(RefCell<Vec<Line>>);
 
 impl Ocr for Lines {
@@ -16,7 +19,7 @@ impl Ocr for Lines {
         Some(self.0.borrow().clone())
     }
     fn max_side(&self) -> u32 {
-        2600
+        64
     }
 }
 
@@ -66,6 +69,12 @@ impl Env for Counted {
 }
 
 const FRONT: Window = Window { rect: Rect { x: 0, y: 0, w: 1920, h: 1080 }, foreground: true };
+/// A 480x270 game: a look costs a tenth of a 1080p one in a debug build, so fifty games stay quick.
+const SMALL: Window = Window { rect: Rect { x: 0, y: 0, w: 480, h: 270 }, foreground: true };
+/// Clicks on SMALL: the left and middle cards, and the corner.
+const LEFT_CARD: (i32, i32) = (148, 112);
+const MIDDLE_CARD: (i32, i32) = (240, 112);
+const CORNER: (i32, i32) = (25, 25);
 
 fn lockfile(port: u16) -> Lockfile {
     Lockfile { port, password: "pw".into() }
@@ -93,21 +102,24 @@ fn history(env: &mut FakeEnv, id: i64, picks: &[i64]) {
     env.lcu.insert(format!("/lol-match-history/v1/games/{id}"), (200, body));
 }
 
+/// The capture of a 1080p screen with or without the cards, made once.
 fn cards() -> Vec<u8> {
-    capture_of(&screen_with_cards(true)).0
+    static CARDS: OnceLock<Vec<u8>> = OnceLock::new();
+    CARDS.get_or_init(|| capture_of(&screen_with_cards(true)).0).clone()
 }
 
 fn no_cards() -> Vec<u8> {
-    capture_of(&screen_with_cards(false)).0
+    static NO_CARDS: OnceLock<Vec<u8>> = OnceLock::new();
+    NO_CARDS.get_or_init(|| capture_of(&screen_with_cards(false)).0).clone()
 }
 
 /// Tick at the times the runner asks for (at least 50 ms apart, as `run` sleeps), up to `until`
-/// milliseconds after `t0`.
+/// milliseconds after `t0`; the last stop is `until` itself.
 fn run_until(r: &mut Runner, e: &mut Counted, t0: Instant, at: &mut u64, until: u64) {
     while *at < until {
         let next = r.tick(e, ms(t0, *at));
         let next = next.saturating_duration_since(t0).as_millis() as u64;
-        *at = next.max(*at + 50);
+        *at = next.clamp(*at + 50, until.max(*at + 50));
     }
 }
 
@@ -243,28 +255,28 @@ impl Ocr for Blind {
     }
 }
 
-/// Cards up for `millis` at level 3, unread. At each look the title band shows the next of
-/// `shades`, as a 60x40 block. Returns the OCR calls.
-fn unread_cards_for(dir: &Path, millis: u64, shades: &[u8]) -> usize {
+/// `capture`, of a game window `w` pixels wide, with a block of its title band (rows `ys`,
+/// columns `xs`) set to the shade `v`.
+fn lit(capture: &[u8], w: u32, ys: Range<usize>, xs: Range<usize>, v: u8) -> Vec<u8> {
+    let mut out = capture.to_vec();
+    for y in ys {
+        for x in xs.clone() {
+            let i = (y * w as usize + x) * 4;
+            out[i..i + 3].copy_from_slice(&[v, v, v]);
+        }
+    }
+    out
+}
+
+/// Cards up in `window` for `millis` at level 3, unread, each look showing the next of `screens`.
+/// Returns the OCR calls.
+fn unread_cards_for(dir: &Path, millis: u64, window: Window, screens: &[Vec<u8>]) -> usize {
     let ocr = Blind(Cell::new(0));
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), dir, t0).unwrap();
     let mut e = Counted::default();
     in_game(&mut e.env, 77);
-    let (base, w, _) = capture_of(&screen_with_cards(true));
-    let screens: Vec<Vec<u8>> = shades
-        .iter()
-        .map(|&v| {
-            let mut screen = base.clone();
-            for y in 300..340usize {
-                for x in 0..60usize {
-                    let i = (y * w as usize + x) * 4;
-                    screen[i..i + 3].copy_from_slice(&[v, v, v]);
-                }
-            }
-            screen
-        })
-        .collect();
+    e.env.window = Some(window);
     let (mut at, mut looks) = (0, 0);
     while at < millis {
         e.env.screen = Some(screens[looks % screens.len()].clone());
@@ -278,7 +290,10 @@ fn unread_cards_for(dir: &Path, millis: u64, shades: &[u8]) -> usize {
 #[test]
 fn changing_unread_band_backs_off() {
     let dir = logs_dir("unread");
-    let ocr_calls = unread_cards_for(&dir, 60_000, &[0, 255]);
+    // The band toggles a 60x40 block between black and white at each look.
+    let (base, w, _) = capture_of(&screen_with_cards(true));
+    let screens = [0, 255].map(|v| lit(&base, w, 300..340, 0..60, v));
+    let ocr_calls = unread_cards_for(&dir, 60_000, FRONT, &screens);
     let unread = read_log(&dir, "augur.log").matches("Cards up but unread").count();
     assert!(ocr_calls <= 60, "{ocr_calls} OCR calls in a minute");
     assert!(unread <= 5, "{unread} lines");
@@ -290,7 +305,9 @@ fn changing_unread_band_backs_off() {
 fn a_game_saves_five_unread_bands_then_says_so_once_a_minute() {
     let dir = logs_dir("unread-cap");
     // A band unlike the one before at every look, and at every look that reads.
-    unread_cards_for(&dir, 120_000, &[0, 128, 255]);
+    let (base, w, _) = capture_of(&screen_sized(480, 270, true));
+    let screens = [0, 128, 255].map(|v| lit(&base, w, 70..90, 0..30, v));
+    unread_cards_for(&dir, 120_000, SMALL, &screens);
     let augur = read_log(&dir, "augur.log");
     let lines: Vec<&str> = augur.lines().filter(|l| l.contains("Cards up but unread")).collect();
     assert_eq!(count(&dir, "band-"), 5);
@@ -351,5 +368,103 @@ fn deleted_logs_folder_gets_game_logs() {
     run_until(&mut r, &mut e, t0, &mut at, 1_000);
     assert_eq!(count(&dir, "game-"), 1);
     assert!(read_log(&dir, "game-").contains("Mayhem game started"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fifty_games_with_restarts_stay_bounded() {
+    let dir = logs_dir("soak");
+    let ocr = Lines(RefCell::new(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+    r.swap_styles(super::tests::styles(), "built in", &[]);
+    let mut e = Counted::default();
+    let (cards, w, _) = capture_of(&screen_sized(480, 270, true));
+    let empty = capture_of(&screen_sized(480, 270, false)).0;
+    // A reroll changes a title: a block of the band lit.
+    let rerolled = lit(&cards, w, 70..90, 0..30, 255);
+    let mut at = 0;
+    let mut sizes = vec![];
+    for g in 0..50u64 {
+        if g % 10 == 0 {
+            // The client closes and comes back on a new port.
+            e.env.lock = None;
+            e.env.lcu.clear();
+            run_for(&mut r, &mut e, t0, &mut at, 12_000);
+            assert_eq!(r.status(), Status::WaitingForLeague);
+        }
+        e.env.lock = Some(lockfile(50_000 + g as u16));
+        e.env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));
+        let id = 1000 + g as i64;
+        e.env.session("InProgress", 2400, id);
+        e.env.build(3, false);
+        e.env.window = Some(SMALL);
+        e.env.screen = Some(empty.clone());
+        run_for(&mut r, &mut e, t0, &mut at, 4_000);
+        // Screen 1: read, click the middle card, close.
+        *ocr.0.borrow_mut() = three_names();
+        e.env.screen = Some(cards.clone());
+        run_for(&mut r, &mut e, t0, &mut at, 1_000);
+        e.env.clicks = vec![MIDDLE_CARD];
+        run_for(&mut r, &mut e, t0, &mut at, 1_000);
+        e.env.screen = Some(empty.clone());
+        run_for(&mut r, &mut e, t0, &mut at, 3_000);
+        // Screen 2 at level 7: a reroll, then a click.
+        e.env.build(7, false);
+        *ocr.0.borrow_mut() =
+            vec![line("Blade Waltz", 0.26), line("Sneakerhead", 0.5), line("Symphony of War", 0.74)];
+        e.env.screen = Some(cards.clone());
+        run_for(&mut r, &mut e, t0, &mut at, 1_000);
+        *ocr.0.borrow_mut() =
+            vec![line("Blade Waltz", 0.26), line("Mystic Punch", 0.5), line("Symphony of War", 0.74)];
+        e.env.screen = Some(rerolled.clone());
+        run_for(&mut r, &mut e, t0, &mut at, 1_000);
+        e.env.clicks = vec![LEFT_CARD, CORNER];
+        run_for(&mut r, &mut e, t0, &mut at, 1_000);
+        e.env.screen = Some(empty.clone());
+        run_for(&mut r, &mut e, t0, &mut at, 3_000);
+        // Screen 3 at level 11: cards up but unread (a band is saved), while dead.
+        e.env.build(11, true);
+        *ocr.0.borrow_mut() = vec![line("Shop", 0.5)];
+        e.env.screen = Some(cards.clone());
+        run_for(&mut r, &mut e, t0, &mut at, 5_000);
+        assert!(count(&dir, "band-") >= 1, "game {g}: an unread band was saved");
+        e.env.screen = Some(empty.clone());
+        e.env.build(11, false);
+        run_for(&mut r, &mut e, t0, &mut at, 20_000);
+        // The game ends; the history has it on a later try.
+        e.env.session("EndOfGame", 2400, id);
+        run_for(&mut r, &mut e, t0, &mut at, 2_100);
+        assert!(!e.hooked, "game {g}: the hook is off once the game ends");
+        assert_eq!(count(&dir, "band-"), 0, "game {g}: bands cleared at the end");
+        assert!(r.tracker.picks().is_empty() && !r.tracker.cards_up(), "game {g}");
+        run_for(&mut r, &mut e, t0, &mut at, 5_000);
+        history(&mut e.env, id, &[2, 1]);
+        run_for(&mut r, &mut e, t0, &mut at, 15_000);
+        assert!(
+            r.history.is_none() && r.game_log.is_none(),
+            "game {g}: the check finished and closed its log"
+        );
+        e.env.session("Lobby", 2400, 0);
+        run_for(&mut r, &mut e, t0, &mut at, 4_000);
+        sizes.push(std::fs::metadata(dir.join("augur.log")).unwrap().len());
+        e.env.asked.clear();
+    }
+    let last = read_log(&dir, "game-");
+    for line in ["Reroll, card 2: Sneakerhead -> Mystic Punch", "Clicked card 1", "Pick check, game 1049"] {
+        assert!(last.contains(line), "{line:?} in\n{last}");
+    }
+    assert_eq!(count(&dir, "game-"), 20);
+    assert_eq!(e.starts, e.stops);
+    assert!(e.starts >= 100 && !e.hooked, "{} hook starts", e.starts);
+    let growth: Vec<u64> = sizes.windows(2).map(|w| w[1] - w[0]).collect();
+    let mean = growth.iter().sum::<u64>() / growth.len() as u64;
+    for (g, &bytes) in growth.iter().enumerate() {
+        assert!(
+            bytes < 2048 && bytes.abs_diff(mean) * 10 <= mean,
+            "game {}: {bytes} bytes of augur.log, mean {mean}",
+            g + 1
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
