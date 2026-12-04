@@ -66,7 +66,8 @@ fn build(dir: &Path) -> Result<(), String> {
     let kiwi_bin = get(kiwi::KIWI_BIN_URL)?;
     let texts = kiwi::augment_texts(&kiwi_bin, &get(kiwi::STRINGTABLE_URL)?)?;
     let auto = tags::draft_all(&augments, &texts);
-    write(&dir.join("tags.auto.json"), &tags::auto_json(&augments, &auto))?;
+    // Written with starter.json once every download has worked, so a failed build changes nothing.
+    let auto_json = tags::auto_json(&augments, &auto);
     let edits_json = read_or_empty(&dir.join("tags.edits.json"))?;
     let warnings = tags::apply(&mut augments, &auto, &tags::load_edits(&edits_json)?);
 
@@ -84,6 +85,7 @@ fn build(dir: &Path) -> Result<(), String> {
     }
     let json = pack.to_json();
     DataPack::from_json(&json)?; // what Augur will load must load
+    write(&dir.join("tags.auto.json"), &auto_json)?;
     write(&dir.join("starter.json"), &(json + "\n"))?;
     report(&pack, &texts, &total, &warnings);
     build_styles(dir, &http, &pack, &latest, &kiwi_bin)
