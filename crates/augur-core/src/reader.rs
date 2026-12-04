@@ -3,7 +3,7 @@
 //! Hexsight (github.com/bard58/hexsight, MIT; see THIRD-PARTY-NOTICES.md).
 
 use crate::band::{band_to_capture, title_band};
-use crate::geometry::{Layout, layout_of, slot_center, slot_of};
+use crate::geometry::{Layout, layout_of, pitch, slot_center, slot_of};
 use crate::matcher::{Card, Line, Matcher};
 
 pub trait Ocr {
@@ -64,7 +64,8 @@ pub fn read_cards(ocr: &dyn Ocr, matcher: &Matcher, bgra: &[u8], w: u32, h: u32)
     });
     let band_failed = band_lines.is_none();
     let band_lines = band_lines.unwrap_or_default();
-    let band = matcher.find(&band_lines);
+    let pitch = pitch(w, h);
+    let band = matcher.find_in(&band_lines, pitch);
     if band.len() >= 2 {
         let (layout, slots) = fill_slots(&band, w, h);
         return Reading {
@@ -79,7 +80,7 @@ pub fn read_cards(ocr: &dyn Ocr, matcher: &Matcher, bgra: &[u8], w: u32, h: u32)
     let whole_lines = ocr.recognize(bgra, w, h);
     let whole_failed = whole_lines.is_none();
     let whole_lines = whole_lines.unwrap_or_default();
-    let whole = matcher.find(&whole_lines);
+    let whole = matcher.find_in(&whole_lines, pitch);
     if whole.len() >= band.len() && !whole_failed {
         let (layout, slots) = fill_slots(&whole, w, h);
         Reading { lines: whole_lines, cards: whole, layout, slots, engine_failed: false, from_band: false }
@@ -209,6 +210,53 @@ mod tests {
         let r = band_reading(vec![line("Sneakerhead", 0.38, 0.5), line("Titan's Resolve", 0.86, 0.5)]);
         assert_eq!(r.slots, vec![None, Some(2), None, Some(4)]);
         assert!(r.cards_up());
+    }
+
+    fn read(band: Option<Vec<Line>>, whole: Option<Vec<Line>>) -> Reading {
+        let ocr = FakeOcr { band, whole, sizes: RefCell::new(vec![]) };
+        read_cards(&ocr, &matcher(), &capture(), 1536, 712)
+    }
+
+    #[test]
+    fn the_band_wins_when_the_whole_capture_finds_less() {
+        let r = read(Some(vec![line("Mystic Punch", 0.26, 0.5)]), Some(vec![line("Shop", 0.5, 0.5)]));
+        assert!(r.from_band && !r.engine_failed);
+        assert_eq!(r.cards.iter().map(|c| c.id).collect::<Vec<_>>(), vec![1]);
+        assert_eq!(r.lines.len(), 1, "the band's lines are kept");
+    }
+
+    #[test]
+    fn the_band_wins_when_the_whole_capture_fails_and_that_is_no_engine_failure() {
+        let r = read(Some(vec![line("Mystic Punch", 0.26, 0.5)]), None);
+        assert!(r.from_band && !r.engine_failed);
+        assert_eq!(r.cards.len(), 1);
+    }
+
+    #[test]
+    fn the_whole_capture_wins_a_tie_and_when_the_band_fails() {
+        let one = |x| Some(vec![line("Sneakerhead", x, 0.42)]);
+        let r = read(Some(vec![line("Mystic Punch", 0.26, 0.5)]), one(0.5));
+        assert!(!r.from_band, "the same count: the whole capture's reading");
+        assert_eq!(r.cards[0].id, 2);
+        let r = read(None, one(0.5));
+        assert!(!r.from_band && !r.engine_failed);
+    }
+
+    #[test]
+    fn a_32_by_9_capture_reads_three_cards_a_narrow_pitch_apart() {
+        let (w, h) = (3072, 712);
+        let ocr = FakeOcr {
+            band: Some(vec![
+                line("Mystic Punch", 0.385, 0.5),
+                line("Sneakerhead", 0.5, 0.5),
+                line("Titan Rsv", 0.615, 0.5), // only the third-card path reads this as Titan's Resolve
+            ]),
+            whole: None,
+            sizes: RefCell::new(vec![]),
+        };
+        let r = read_cards(&ocr, &matcher(), &vec![30u8; (w * h * 4) as usize], w, h);
+        assert_eq!(r.layout, Layout::Three);
+        assert_eq!(r.slots, vec![Some(1), Some(2), Some(4)]);
     }
 
     #[test]

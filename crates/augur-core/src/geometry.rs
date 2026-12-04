@@ -100,10 +100,22 @@ pub fn band_rows(crop_h: u32) -> (u32, u32) {
     (top, bottom.saturating_sub(top))
 }
 
-/// One card pitch as a fraction of a capture `w` by `h` pixels.
-fn pitch(w: u32, h: u32) -> f32 {
+/// One card pitch as a fraction of a capture `w` by `h` pixels: 0.24 on a 16:9 screen, 0.12 on 32:9.
+pub fn pitch(w: u32, h: u32) -> f32 {
     let unit = (h as f32 / CAPTURE_HEIGHT) / 1080.0;
     CARD_PITCH * unit / w.max(1) as f32
+}
+
+/// The columns of a capture `w` by `h` that a card's frame can cover, three cards or four: from
+/// the left edge of the leftmost Maestro card to the right edge of the rightmost, as a pixel range.
+/// The titles sit inside it; outside it is the screen's background art.
+pub fn card_span(w: u32, h: u32) -> (u32, u32) {
+    let unit = (h as f32 / CAPTURE_HEIGHT) / 1080.0;
+    let half = (Layout::Four.offset(0).abs() * CARD_PITCH + CARD_RIM) * unit;
+    let middle = w as f32 / 2.0;
+    let x0 = (middle - half).floor().clamp(0.0, w as f32) as u32;
+    let x1 = (middle + half).ceil().clamp(0.0, w as f32) as u32;
+    (x0, x1)
 }
 
 /// Which card slot (0 is the left card) has its center nearest `x`, a place as a fraction of a
@@ -141,6 +153,27 @@ pub fn layout_of(xs: &[f32], w: u32, h: u32) -> Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_card_span_holds_every_frame_of_both_layouts() {
+        // A 1080p capture is 1536 x 712: four cards reach 1.5 pitches plus a frame half from the middle.
+        let (x0, x1) = card_span(1536, 712);
+        assert!((66..=70).contains(&x0) && (1466..=1470).contains(&x1), "{x0}..{x1}");
+        let game = Rect { x: 0, y: 0, w: 1920, h: 1080 };
+        let cap = capture_rect(game);
+        for layout in [Layout::Three, Layout::Four] {
+            for f in card_frames(game, layout) {
+                let (l, r) = ((f.x - cap.x) as u32, (f.x + f.w - cap.x) as u32);
+                assert!(x0 <= l && r <= x1, "{layout:?} frame {l}..{r} inside {x0}..{x1}");
+            }
+        }
+        // On 32:9 the span is the same width, so most of the much wider capture is left out.
+        let (w0, w1) = card_span(3072, 712);
+        assert_eq!(w1 - w0, x1 - x0);
+        assert!(w0 > 800);
+        assert_eq!(card_span(100, 712), (0, 100), "a capture narrower than the cards is all span");
+        assert!((pitch(1536, 712) - 0.2393).abs() < 1e-3 && (pitch(3072, 712) - 0.1197).abs() < 1e-3);
+    }
 
     #[test]
     fn a_place_belongs_to_the_nearest_card_slot() {

@@ -1,7 +1,7 @@
 //! Pixel work on a capture: the title band, its signature, and shrinking for the OCR engine.
 //! Adapted from Hexsight (github.com/bard58/hexsight, MIT; see THIRD-PARTY-NOTICES.md).
 
-use crate::geometry::{BAND_HEIGHT, band_rows};
+use crate::geometry::{BAND_HEIGHT, band_rows, card_span};
 use crate::matcher::Line;
 
 /// Grid the signature averages the band to, and the low bits each cell mean drops. A slow glow
@@ -10,20 +10,22 @@ const SIG_COLS: usize = 128;
 const SIG_ROWS: usize = 24;
 const SIG_SHIFT: u32 = 3;
 
-/// A short hash of a small copy of the title band. Two captures of the same pick screen give the
-/// same signature, so the reader can skip OCR; a reroll or a pick changes it. `None` for a capture
-/// too small to judge.
+/// A short hash of a small copy of the title band, over the columns the cards can cover
+/// (`card_span`). Two captures of the same pick screen give the same signature, so the reader can
+/// skip OCR; a reroll or a pick changes it. Art moving beside the cards doesn't. `None` for a
+/// capture too small to judge.
 pub fn band_signature(bgra: &[u8], w: u32, h: u32) -> Option<u64> {
     let (top, rows) = band_rows(h);
-    let (w, top, rows) = (w as usize, top as usize, rows as usize);
-    if w < SIG_COLS * 2 || rows < SIG_ROWS * 2 || bgra.len() < (top + rows) * w * 4 {
+    let (x0, x1) = card_span(w, h);
+    let (w, top, rows, x0, span) = (w as usize, top as usize, rows as usize, x0 as usize, (x1 - x0) as usize);
+    if span < SIG_COLS * 2 || rows < SIG_ROWS * 2 || bgra.len() < (top + rows) * w * 4 {
         return None;
     }
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for gy in 0..SIG_ROWS {
         let (y0, y1) = (top + rows * gy / SIG_ROWS, top + rows * (gy + 1) / SIG_ROWS);
         for gx in 0..SIG_COLS {
-            let (x0, x1) = (w * gx / SIG_COLS, w * (gx + 1) / SIG_COLS);
+            let (x0, x1) = (x0 + span * gx / SIG_COLS, x0 + span * (gx + 1) / SIG_COLS);
             let (mut sum, mut n) = (0u32, 0u32);
             for y in (y0..y1).step_by(2) {
                 for px in bgra[(y * w + x0) * 4..(y * w + x1) * 4].as_chunks::<4>().0.iter().step_by(2) {
@@ -107,7 +109,13 @@ mod tests {
 
     /// A 1080p capture (1536x712): dark, with light "title" blocks in the band when `title` is set.
     fn capture(title: Option<usize>) -> Vec<u8> {
-        let (w, h) = (1536usize, 712usize);
+        capture_at(1536, title, None)
+    }
+
+    /// A capture `w` wide and 712 high, with a light title block at `title` and a bright patch of
+    /// "art" at `art`, both in the band rows.
+    fn capture_at(w: usize, title: Option<usize>, art: Option<(usize, usize)>) -> Vec<u8> {
+        let h = 712usize;
         let mut px = vec![[20u8, 30, 30, 255]; w * h];
         if let Some(x0) = title {
             for y in 305..325 {
@@ -116,7 +124,26 @@ mod tests {
                 }
             }
         }
+        if let Some((a0, a1)) = art {
+            for y in 250..380 {
+                for x in a0..a1 {
+                    px[y * w + x] = [200, 120, 250, 255];
+                }
+            }
+        }
         px.concat()
+    }
+
+    #[test]
+    fn art_beside_the_cards_leaves_the_signature_alone() {
+        let still = band_signature(&capture_at(1536, Some(600), None), 1536, 712).unwrap();
+        assert_eq!(Some(still), band_signature(&capture_at(1536, Some(600), Some((0, 60))), 1536, 712));
+        assert_eq!(Some(still), band_signature(&capture_at(1536, Some(600), Some((1475, 1536))), 1536, 712));
+        assert_ne!(Some(still), band_signature(&capture_at(1536, Some(600), Some((700, 760))), 1536, 712));
+        // 32:9: the capture is twice as wide, and the sides are all art.
+        let wide = band_signature(&capture_at(3072, Some(1430), None), 3072, 712).unwrap();
+        assert_eq!(Some(wide), band_signature(&capture_at(3072, Some(1430), Some((100, 700))), 3072, 712));
+        assert_ne!(Some(wide), band_signature(&capture_at(3072, Some(1200), None), 3072, 712));
     }
 
     #[test]

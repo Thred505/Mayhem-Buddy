@@ -89,6 +89,17 @@ pub fn similarity(a: &str, b: &str) -> f32 {
 /// The similarity a line in the free column of the title row needs to be the third card.
 const THIRD_CARD_BAR: f32 = 0.6;
 
+/// One card pitch as a fraction of the width of a 16:9 capture (368 of 1536 pixels at 1080p), the
+/// one `find` assumes. Column distances below are in pitches, so `find_in` with the real pitch
+/// works on 21:9 and 32:9 screens too.
+pub const PITCH_16_9: f32 = 0.2393;
+/// A wrapped title's second line sits within this many pitches of its first.
+const WRAP_PITCHES: f32 = 1.0 / 3.0;
+/// Two names closer than this many pitches are one card column.
+const COLUMN_PITCHES: f32 = 0.42;
+/// The third card sits at least this many pitches from each of the other two.
+const THIRD_CARD_PITCHES: f32 = 0.5;
+
 pub struct Matcher {
     /// (shaped name, augment id).
     names: Vec<(String, i64)>,
@@ -141,7 +152,7 @@ impl Matcher {
 
     /// With two cards found, the third title sits in the same row, in the free column. OCR often
     /// garbles a short title, so a line there gets the lower `THIRD_CARD_BAR`.
-    fn third_card(&self, lines: &[Line], two: &[Card]) -> Option<Card> {
+    fn third_card(&self, lines: &[Line], two: &[Card], pitch: f32) -> Option<Card> {
         let (a, b) = (two[0], two[1]);
         lines
             .iter()
@@ -149,8 +160,8 @@ impl Matcher {
             .filter(|(c, _)| {
                 on_one_row(c, &a)
                     && on_one_row(c, &b)
-                    && (c.x - a.x).abs() >= 0.12
-                    && (c.x - b.x).abs() >= 0.12
+                    && (c.x - a.x).abs() >= THIRD_CARD_PITCHES * pitch
+                    && (c.x - b.x).abs() >= THIRD_CARD_PITCHES * pitch
             })
             .filter_map(|(c, l)| {
                 self.best_with(&l.text, Some(THIRD_CARD_BAR), &[a.id, b.id])
@@ -162,15 +173,20 @@ impl Matcher {
 
     /// Offered augments, left to right, at most 4 (the Maestro Headliner shows four), each with the
     /// place of its title line. Only names that share one row count, so a name in the chat never
-    /// joins the cards.
+    /// joins the cards. Assumes a 16:9 screen; `find_in` takes the capture's card pitch.
     pub fn find(&self, lines: &[Line]) -> Vec<Card> {
+        self.find_in(lines, PITCH_16_9)
+    }
+
+    /// `find` for a capture whose card pitch is `pitch` of its width (`geometry::pitch`).
+    pub fn find_in(&self, lines: &[Line], pitch: f32) -> Vec<Card> {
         let mut hits: Vec<(Card, f32)> = Vec::new();
         for (i, l) in lines.iter().enumerate() {
             let one = self.best(&l.text).map(|(id, s)| (Card { id, x: l.x, y: l.y, h: l.h }, s));
             // A long title can wrap to two lines on its card: keep the better reading.
             let two = lines
                 .get(i + 1)
-                .filter(|n| (n.x - l.x).abs() < 0.08 && (n.y - l.y).abs() < l.h * 2.5)
+                .filter(|n| (n.x - l.x).abs() < WRAP_PITCHES * pitch && (n.y - l.y).abs() < l.h * 2.5)
                 .and_then(|n| {
                     self.best(&format!("{} {}", l.text, n.text))
                         .map(|(id, s)| (Card { id, x: (l.x + n.x) / 2.0, y: l.y, h: l.h }, s))
@@ -192,7 +208,7 @@ impl Matcher {
         let mut cols: Vec<(Card, f32)> = Vec::new();
         for h in v {
             match cols.last_mut() {
-                Some(last) if (h.0.x - last.0.x).abs() < 0.1 => {
+                Some(last) if (h.0.x - last.0.x).abs() < COLUMN_PITCHES * pitch => {
                     if h.1 > last.1 {
                         *last = h;
                     }
@@ -202,7 +218,7 @@ impl Matcher {
         }
         let mut row: Vec<Card> = same_row(cols).into_iter().take(4).map(|h| h.0).collect();
         if row.len() == 2
-            && let Some(third) = self.third_card(lines, &row)
+            && let Some(third) = self.third_card(lines, &row, pitch)
         {
             row.push(third);
             row.sort_by(|a, b| a.x.total_cmp(&b.x));
@@ -288,6 +304,37 @@ mod tests {
         assert_eq!(shape("Apex lnventor"), shape("Apex Inventor"));
         assert_eq!(shape("Critica1 Hea1ing"), shape("Critical Healing"));
         assert_eq!(fold("Café Crème!"), "cafecreme");
+    }
+
+    #[test]
+    fn every_merged_letter_pair_reads_the_same() {
+        // l/1/j -> i, m -> n, q -> c, 0 -> o, 5 -> s, on both sides of a match.
+        for (ocr, name) in [
+            ("jinx", "Iinx"),
+            ("Mystic Punch", "Nystic Punch"),
+            ("Qu1ck", "Cuick"),
+            ("B0ard", "Board"),
+            ("5hield", "Shield"),
+            ("Ti|t", "Tilt"),
+        ] {
+            assert_eq!(shape(ocr), shape(name), "{ocr} vs {name}");
+        }
+        assert_eq!(fold("îïíì üûúù öôóò ç âáàä éèêë"), "iiiiuuuuooooc".to_string() + "aaaaeeee");
+        assert_ne!(shape("Rush"), shape("Push"), "letters outside the pairs stay apart");
+    }
+
+    #[test]
+    fn on_a_32_by_9_screen_the_third_card_is_one_narrow_pitch_away() {
+        // A 32:9 capture is twice as wide, so one pitch is 0.12 of it, not 0.24. "Typhoon" read as
+        // "Tyhon" needs the third-card path, and sits 0.115 from its neighbour.
+        let m = Matcher::new([(1, "Mystic Punch"), (2, "Sneakerhead"), (3, "Typhoon")].into_iter());
+        let lines = vec![
+            line("Mystic Punch", 0.385, 0.44),
+            line("Sneakerhead", 0.50, 0.44),
+            line("Tyhon", 0.615, 0.44),
+        ];
+        assert_eq!(ids(m.find(&lines)), vec![1, 2], "a 16:9 pitch thinks it's too close");
+        assert_eq!(ids(m.find_in(&lines, 0.1197)), vec![1, 2, 3]);
     }
 
     #[test]
