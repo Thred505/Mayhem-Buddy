@@ -36,9 +36,14 @@ pub fn attach_console() {
 
 /// A plain error box, for a failure that stops Augur before or outside its window.
 pub fn error_box(text: &str) {
-    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW};
     use windows::core::HSTRING;
     unsafe {
-        MessageBoxW(None, &HSTRING::from(text), &HSTRING::from("Augur"), MB_OK | MB_ICONERROR);
+        MessageBoxW(
+            None,
+            &HSTRING::from(text),
+            &HSTRING::from("Augur"),
+            MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
+        );
     }
 }

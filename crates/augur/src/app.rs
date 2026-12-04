@@ -15,6 +15,7 @@ use augur_ui::startup::{Finish, Startup};
 use augur_ui::status::{Action, View, data_line};
 use augur_ui::theme;
 use eframe::egui::{self, SystemTheme, ViewportCommand};
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
@@ -46,6 +47,8 @@ pub fn run(pack: DataPack, styles: StylePack, logs: &Path) -> Result<(), String>
         options,
         Box::new(move |cc| {
             let ctx = cc.egui_ctx.clone();
+            // The minimum shown time counts from here, not from before the window existed.
+            Shared::lock(&shared).startup = Startup::new(Instant::now());
             fonts::install(&ctx, UiFaces::segoe(&windows_fonts()));
             ctx.send_viewport_cmd(ViewportCommand::SetTheme(SystemTheme::Dark));
             start_workers(&ctx, &shared, pack, styles, &logs);
@@ -93,29 +96,58 @@ fn start_workers(
     logs: &Path,
 ) {
     let (tx, updated) = mpsc::channel();
-    let (c, s, p, l) = (ctx.clone(), shared.clone(), pack.clone(), styles.clone());
-    std::thread::spawn(move || {
-        let saved_patch = p.patch.clone();
-        let mut report = |progress| {
-            Shared::lock(&s).startup.progress(progress);
-            c.request_repaint();
-        };
-        let u = update::run(&Http::new(), &Sources::default(), &paths::data_dir(), p, &l, &mut report);
-        let finish = if u.offline { Finish::Offline { saved_patch } } else { Finish::Done };
-        Shared::lock(&s).startup.finish(finish, Instant::now());
-        c.request_repaint();
-        let _ = tx.send(u);
-    });
-    let (c, s, logs) = (ctx.clone(), shared.clone(), logs.to_path_buf());
+    {
+        let (ctx, shared, pack) = (ctx.clone(), shared.clone(), pack.clone());
+        let styles = styles.clone();
+        std::thread::spawn(move || {
+            let saved_patch = pack.patch.clone();
+            let ran = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                let mut report = |progress| {
+                    Shared::lock(&shared).startup.progress(progress);
+                    ctx.request_repaint();
+                };
+                update::run(&Http::new(), &Sources::default(), &paths::data_dir(), pack, &styles, &mut report)
+            }));
+            match ran {
+                Ok(u) => {
+                    let finish = if u.offline { Finish::Offline { saved_patch } } else { Finish::Done };
+                    Shared::lock(&shared).startup.finish(finish, Instant::now());
+                    ctx.request_repaint();
+                    let _ = tx.send(u);
+                }
+                // The window moves on as if offline; the game loop keeps the data it has.
+                Err(_) => {
+                    Shared::lock(&shared).startup.finish(Finish::Offline { saved_patch }, Instant::now());
+                    ctx.request_repaint();
+                }
+            }
+        });
+    }
+    let (ctx, shared, logs) = (ctx.clone(), shared.clone(), logs.to_path_buf());
     std::thread::spawn(move || {
         let publish = |view: &View| {
-            Shared::lock(&s).view = view.clone();
-            c.request_repaint();
+            Shared::lock(&shared).view = view.clone();
+            ctx.request_repaint();
         };
-        if let Err(e) = crate::run::run(pack, styles, &logs, updated, publish) {
+        let ran = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            crate::run::run(pack, styles, &logs, updated, publish)
+        }));
+        let failure = match ran {
+            Ok(Ok(())) => None,
+            Ok(Err(e)) => Some(e),
+            Err(payload) => {
+                let message = payload
+                    .downcast_ref::<&str>()
+                    .map(|m| m.to_string())
+                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "unknown error".to_string());
+                Some(format!("Augur stopped following League: {message}"))
+            }
+        };
+        if let Some(e) = failure {
             crate::win::error_box(&e);
-            c.send_viewport_cmd(ViewportCommand::Close);
-            c.request_repaint();
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            ctx.request_repaint();
         }
     });
 }
