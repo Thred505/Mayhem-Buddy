@@ -6,6 +6,7 @@ use crate::fetch::{Fetch, text};
 use crate::icons::Icons;
 use crate::pack::DataPack;
 use crate::refresh::Outcome;
+use crate::update::Step;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
@@ -362,8 +363,33 @@ pub struct Refreshed {
     pub warnings: Vec<String>,
 }
 
-/// Ask our repo once. A higher version replaces the list, and its icons come with it. Every
-/// failure keeps what Augur already has. A list whose icons fail is kept in memory but not
+/// A higher-version list from our repo, found by `find_newer`; `apply` fetches its icons.
+#[derive(Clone, Debug)]
+pub struct Newer {
+    json: String,
+    list: StylePack,
+    warnings: Vec<String>,
+}
+
+impl Newer {
+    /// The step that fetches the rest: the list itself came with the check, its icons are left.
+    pub fn step(&self) -> Step {
+        Step::Styles { version: self.list.version }
+    }
+}
+
+/// Ask our repo once whether its list is newer than `current`.
+pub fn find_newer(fetch: &dyn Fetch, base: &str, current: &StylePack) -> Result<Option<Newer>, String> {
+    let bytes = fetch.get(&format!("{base}/{STYLES_FILE}"))?;
+    if bytes.len() > MAX_STYLES_BYTES {
+        return Err(format!("{STYLES_FILE} is {} bytes, over the {MAX_STYLES_BYTES}-byte cap", bytes.len()));
+    }
+    let json = text(bytes)?;
+    let (list, warnings) = StylePack::from_json(&json)?;
+    Ok((list.version > current.version).then_some(Newer { json, list, warnings }))
+}
+
+/// Fetch the new list's icons and cache both. A list whose icons fail is kept in memory but not
 /// cached, so the next start tries both again.
 ///
 /// `Refreshed.styles` is always the list to use, even when `outcome` is `Failed` because of the
@@ -371,13 +397,8 @@ pub struct Refreshed {
 ///
 /// Like `load`, this does not call `retain_known`. The caller runs it on whichever list it ends
 /// up with (built-in, cached or refreshed), against the current `DataPack`.
-pub fn refresh(fetch: &dyn Fetch, base: &str, cache_dir: &Path, current: &StylePack) -> Refreshed {
-    let keep = |outcome| Refreshed { styles: current.clone(), icons: None, outcome, warnings: Vec::new() };
-    let (json, next, warnings) = match newer_list(fetch, base, current) {
-        Ok(Some(found)) => found,
-        Ok(None) => return keep(Outcome::Unchanged),
-        Err(e) => return keep(Outcome::Failed(e)),
-    };
+pub fn apply(fetch: &dyn Fetch, base: &str, cache_dir: &Path, newer: Newer) -> Refreshed {
+    let Newer { json, list: next, warnings } = newer;
     let icons = fetch_icons(fetch, base, next.version);
     // Nothing is cached unless the icons arrived, so a failed icons fetch is retried at next start.
     let saved = match &icons {
@@ -393,18 +414,9 @@ pub fn refresh(fetch: &dyn Fetch, base: &str, cache_dir: &Path, current: &StyleP
     Refreshed { styles: next, icons: icons.ok(), outcome, warnings }
 }
 
-fn newer_list(
-    fetch: &dyn Fetch,
-    base: &str,
-    current: &StylePack,
-) -> Result<Option<(String, StylePack, Vec<String>)>, String> {
-    let bytes = fetch.get(&format!("{base}/{STYLES_FILE}"))?;
-    if bytes.len() > MAX_STYLES_BYTES {
-        return Err(format!("{STYLES_FILE} is {} bytes, over the {MAX_STYLES_BYTES}-byte cap", bytes.len()));
-    }
-    let json = text(bytes)?;
-    let (next, warnings) = StylePack::from_json(&json)?;
-    Ok((next.version > current.version).then_some((json, next, warnings)))
+/// The current list kept as it is.
+pub fn keep(current: &StylePack, outcome: Outcome) -> Refreshed {
+    Refreshed { styles: current.clone(), icons: None, outcome, warnings: Vec::new() }
 }
 
 fn fetch_icons(fetch: &dyn Fetch, base: &str, version: u64) -> Result<Icons, String> {
@@ -500,7 +512,7 @@ pub(crate) fn sample_styles(version: u64) -> StylePack {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::icons::sample_icons;
     use crate::pack::sample_pack;
@@ -613,7 +625,19 @@ mod tests {
         assert!(c.slot("P").is_none());
     }
 
-    fn network(styles: &StylePack, icons: &Icons) -> FakeFetch {
+    /// `find_newer` then `apply`, as `update::run` does.
+    fn refresh(fetch: &FakeFetch, base: &str, dir: &Path, current: &StylePack) -> Refreshed {
+        match find_newer(fetch, base, current) {
+            Ok(None) => keep(current, Outcome::Unchanged),
+            Err(e) => keep(current, Outcome::Failed(e)),
+            Ok(Some(newer)) => {
+                assert_eq!(newer.step(), Step::Styles { version: newer.list.version });
+                apply(fetch, base, dir, newer)
+            }
+        }
+    }
+
+    pub(crate) fn network(styles: &StylePack, icons: &Icons) -> FakeFetch {
         let fake = FakeFetch::new().with("GH/styles.json", &styles.to_json());
         fake.with_bytes("GH/icons.bin", icons.encode())
     }

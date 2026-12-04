@@ -702,20 +702,21 @@ impl<'a> Runner<'a> {
 #[cfg(windows)]
 pub fn run(pack: DataPack, styles: StylePack, logs: &Path) -> Result<(), String> {
     use augur_core::fetch::Http;
-    use augur_core::refresh::{self, Sources};
+    use augur_core::refresh::Sources;
     let ocr = crate::win::ocr::WinOcr::english().ok_or(crate::check::NO_ENGLISH_OCR)?;
-    let (tx, refreshed) = std::sync::mpsc::channel();
-    let (styles_tx, styles_refreshed) = std::sync::mpsc::channel();
+    let (tx, updated) = std::sync::mpsc::channel();
     let (current, current_styles) = (pack.clone(), styles.clone());
     std::thread::spawn(move || {
         let data = crate::paths::data_dir();
-        let _ = tx.send(refresh::refresh(&Http::new(), &Sources::default(), &data, current));
-        let _ = styles_tx.send(augur_core::styles::refresh(
+        let u = augur_core::update::run(
             &Http::new(),
-            augur_core::styles::BASE,
+            &Sources::default(),
             &data,
+            current,
             &current_styles,
-        ));
+            &mut |_| {},
+        );
+        let _ = tx.send(u);
     });
     let mut env = crate::win::env::WinEnv::new();
     let mut runner = Runner::new(&ocr, pack, logs, Instant::now())?;
@@ -726,12 +727,14 @@ pub fn run(pack: DataPack, styles: StylePack, logs: &Path) -> Result<(), String>
     ));
     runner.swap_styles(styles, "built in or cached", &[]);
     loop {
-        if let Ok((pack, outcome)) = refreshed.try_recv() {
-            runner.swap_pack(pack, &format!("{outcome:?}"));
-        }
-        if let Ok(r) = styles_refreshed.try_recv() {
+        if let Ok(u) = updated.try_recv() {
+            runner.swap_pack(u.pack, &format!("{:?}", u.pack_outcome));
             // The list to use even when the outcome is Failed (its icons didn't arrive).
-            runner.swap_styles(r.styles, &format!("refresh: {:?}", r.outcome), &r.warnings);
+            runner.swap_styles(
+                u.styles.styles,
+                &format!("refresh: {:?}", u.styles.outcome),
+                &u.styles.warnings,
+            );
         }
         let next = runner.tick(&mut env, Instant::now());
         std::thread::sleep(next.saturating_duration_since(Instant::now()).max(Duration::from_millis(50)));

@@ -25,6 +25,7 @@ use augur_core::icons::Icons;
 use augur_core::pack::DataPack;
 use augur_core::refresh::{self, Sources};
 use augur_core::styles::{self, StylePack};
+use augur_core::update::{self, Progress};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -77,7 +78,12 @@ fn built_in_icons() -> Icons {
 
 fn summary(current: DataPack, current_list: StylePack) {
     let data = paths::data_dir();
-    let (pack, outcome) = refresh::refresh(&Http::new(), &Sources::default(), &data, current);
+    let mut report = |p| match p {
+        Progress::Checking => println!("Checking for new game data..."),
+        Progress::Step { what, n, m } => println!("Downloading {what} ({n} of {m})."),
+    };
+    let u = update::run(&Http::new(), &Sources::default(), &data, current, &current_list, &mut report);
+    let pack = u.pack;
     println!(
         "Augur {}: data from patch {} (AramHex #{}), {} augments, {} champions. Refresh: {:?}",
         env!("CARGO_PKG_VERSION"),
@@ -85,9 +91,9 @@ fn summary(current: DataPack, current_list: StylePack) {
         pack.aramhex_seq,
         pack.augments.len(),
         pack.champions.len(),
-        outcome
+        u.pack_outcome
     );
-    let r = styles::refresh(&Http::new(), styles::BASE, &data, &current_list);
+    let r = u.styles;
     let icons = r.icons.unwrap_or_else(|| styles::load_icons(&data, &built_in_icons()));
     let mut list = r.styles;
     let mut warnings = r.warnings;

@@ -1,9 +1,11 @@
-//! Startup refresh. Newer AramHex stats become new tiers in the cache. On a new patch, the
-//! CommunityDragon lists are fetched too. Any failure keeps the pack Augur already has.
+//! The data part of the startup update. Newer AramHex stats become new tiers in the cache. On a
+//! new patch, the CommunityDragon lists are fetched too. Any failure keeps the pack Augur already
+//! has. `update::run` drives `find_newer` and `apply`.
 
 use crate::fetch::{Fetch, text};
 use crate::pack::DataPack;
-use crate::{aramhex, cdragon, tiers};
+use crate::update::Step;
+use crate::{aramhex, cdragon, styles, tiers};
 use std::path::Path;
 
 pub const CACHE_FILE: &str = "pack.json";
@@ -11,11 +13,13 @@ pub const CACHE_FILE: &str = "pack.json";
 pub struct Sources {
     pub aramhex: String,
     pub cdragon: String,
+    /// Our repo's data folder, for the play-style list.
+    pub styles: String,
 }
 
 impl Default for Sources {
     fn default() -> Self {
-        Sources { aramhex: aramhex::BASE.into(), cdragon: cdragon::BASE.into() }
+        Sources { aramhex: aramhex::BASE.into(), cdragon: cdragon::BASE.into(), styles: styles::BASE.into() }
     }
 }
 
@@ -46,16 +50,42 @@ pub fn load(cache_dir: &Path, starter: &DataPack) -> DataPack {
     }
 }
 
-/// Ask AramHex once. On newer data, build a new pack and save it to `cache_dir`.
-pub fn refresh(
+/// Newer AramHex data, found by `find_newer` and fetched by `apply`.
+#[derive(Clone, Debug)]
+pub struct Newer {
+    latest: aramhex::Latest,
+}
+
+impl Newer {
+    /// The downloads `apply` will make: the tier stats, and on a new patch the lists. A same-patch
+    /// update can still meet an augment it doesn't know once the stats are in, and add the lists.
+    pub fn steps(&self, current: &DataPack) -> Vec<Step> {
+        let mut steps = vec![Step::Tiers { patch: self.latest.patch.clone() }];
+        if self.latest.patch != current.patch {
+            steps.push(Step::Lists);
+        }
+        steps
+    }
+}
+
+/// Ask AramHex once whether it has data newer than `current`.
+pub fn find_newer(fetch: &dyn Fetch, sources: &Sources, current: &DataPack) -> Result<Option<Newer>, String> {
+    let latest = aramhex::fetch_latest(fetch, &sources.aramhex)?;
+    Ok((latest.seq > current.aramhex_seq).then_some(Newer { latest }))
+}
+
+/// Fetch what `find_newer` found, build the new pack and save it to `cache_dir`. `step` hears each
+/// download as it starts. Any failure keeps `current`.
+pub fn apply(
     fetch: &dyn Fetch,
     sources: &Sources,
     cache_dir: &Path,
     current: DataPack,
+    newer: Newer,
+    step: &mut dyn FnMut(Step),
 ) -> (DataPack, Outcome) {
-    match newer_pack(fetch, sources, &current) {
-        Ok(None) => (current, Outcome::Unchanged),
-        Ok(Some(next)) => match save(cache_dir, &next) {
+    match newer_pack(fetch, sources, &current, newer.latest, step) {
+        Ok(next) => match save(cache_dir, &next) {
             Ok(()) => (next, Outcome::Updated),
             Err(e) => (next, Outcome::Failed(format!("updated, but saving the cache failed: {e}"))),
         },
@@ -63,11 +93,14 @@ pub fn refresh(
     }
 }
 
-fn newer_pack(fetch: &dyn Fetch, s: &Sources, current: &DataPack) -> Result<Option<DataPack>, String> {
-    let latest = aramhex::fetch_latest(fetch, &s.aramhex)?;
-    if latest.seq <= current.aramhex_seq {
-        return Ok(None);
-    }
+fn newer_pack(
+    fetch: &dyn Fetch,
+    s: &Sources,
+    current: &DataPack,
+    latest: aramhex::Latest,
+    step: &mut dyn FnMut(Step),
+) -> Result<DataPack, String> {
+    step(Step::Tiers { patch: latest.patch.clone() });
     let total = aramhex::download(fetch, &s.aramhex, &latest, aramhex::TOTAL_FILE)?;
     let casual = aramhex::download(fetch, &s.aramhex, &latest, aramhex::CASUAL_FILE)?;
     // A new patch, or an augment the current pack has never heard of, means the lists are out of date.
@@ -75,6 +108,7 @@ fn newer_pack(fetch: &dyn Fetch, s: &Sources, current: &DataPack) -> Result<Opti
     let (augments, champions) = if latest.patch == current.patch && !unknown_augment {
         (current.augments.clone(), current.champions.clone())
     } else {
+        step(Step::Lists);
         let get = |file| -> Result<String, String> { text(fetch.get(&cdragon::url(&s.cdragon, file))?) };
         let mut augments = cdragon::mayhem_augments(&get(cdragon::CHERRY)?, &get(cdragon::LISTS)?)?;
         // Tags are drafted at build time; keep them for augments that still exist.
@@ -95,7 +129,7 @@ fn newer_pack(fetch: &dyn Fetch, s: &Sources, current: &DataPack) -> Result<Opti
             current.tiers.len()
         ));
     }
-    Ok(Some(DataPack { patch: latest.patch, aramhex_seq: latest.seq, augments, champions, tiers }))
+    Ok(DataPack { patch: latest.patch, aramhex_seq: latest.seq, augments, champions, tiers })
 }
 
 fn save(dir: &Path, pack: &DataPack) -> Result<(), String> {
@@ -106,7 +140,7 @@ fn save(dir: &Path, pack: &DataPack) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::aramhex::sha256_hex;
     use crate::cdragon::{CHAMPIONS_SAMPLE, CHERRY_SAMPLE, LISTS_SAMPLE};
@@ -122,8 +156,28 @@ mod tests {
                            "62": {"1001": {"games": 9000, "wins": 4500, "win_rate": 0.50, "low_sample": false}}}"#;
     const CASUAL: &str = r#"{}"#;
 
-    fn sources() -> Sources {
-        Sources { aramhex: "HX".into(), cdragon: "CD".into() }
+    /// `find_newer` then `apply`, as `update::run` does, with the steps heard.
+    fn refresh(fetch: &FakeFetch, s: &Sources, dir: &Path, current: DataPack) -> (DataPack, Outcome) {
+        refresh_steps(fetch, s, dir, current).0
+    }
+
+    fn refresh_steps(
+        fetch: &FakeFetch,
+        s: &Sources,
+        dir: &Path,
+        current: DataPack,
+    ) -> ((DataPack, Outcome), Vec<Step>) {
+        let mut steps = Vec::new();
+        let out = match find_newer(fetch, s, &current) {
+            Ok(None) => (current, Outcome::Unchanged),
+            Err(e) => (current, Outcome::Failed(e)),
+            Ok(Some(newer)) => apply(fetch, s, dir, current, newer, &mut |step| steps.push(step)),
+        };
+        (out, steps)
+    }
+
+    pub(crate) fn sources() -> Sources {
+        Sources { aramhex: "HX".into(), cdragon: "CD".into(), styles: "GH".into() }
     }
 
     fn latest(seq: u64, patch: &str, total_sha: &str) -> String {
@@ -135,10 +189,15 @@ mod tests {
         )
     }
 
-    fn network(seq: u64, patch: &str) -> FakeFetch {
+    pub(crate) fn network(seq: u64, patch: &str) -> FakeFetch {
+        network_with_total(seq, patch, TOTAL)
+    }
+
+    /// AramHex at `seq` with these stats, and CommunityDragon's lists.
+    pub(crate) fn network_with_total(seq: u64, patch: &str, total: &str) -> FakeFetch {
         FakeFetch::new()
-            .with("HX/main/latest.json", &latest(seq, patch, &sha256_hex(TOTAL.as_bytes())))
-            .with(&format!("HX/data-v{seq}/p/hero_augments.json"), TOTAL)
+            .with("HX/main/latest.json", &latest(seq, patch, &sha256_hex(total.as_bytes())))
+            .with(&format!("HX/data-v{seq}/p/hero_augments.json"), total)
             .with(&format!("HX/data-v{seq}/p/bands/casual/hero_augments.json"), CASUAL)
             .with("CD/cherry-augments.json", CHERRY_SAMPLE)
             .with("CD/augment-lists.json", LISTS_SAMPLE)
@@ -160,7 +219,10 @@ mod tests {
     fn same_patch_recomputes_tiers_without_cdragon() {
         let dir = temp_dir("refresh-same-patch");
         let net = network(19, "16.22");
-        let (pack, outcome) = refresh(&net, &sources(), &dir, sample_pack());
+        let newer = find_newer(&net, &sources(), &sample_pack()).unwrap().unwrap();
+        assert_eq!(newer.steps(&sample_pack()), vec![Step::Tiers { patch: "16.22".into() }]);
+        let ((pack, outcome), steps) = refresh_steps(&net, &sources(), &dir, sample_pack());
+        assert_eq!(steps, newer.steps(&sample_pack()));
         assert_eq!(outcome, Outcome::Updated);
         assert_eq!(pack.aramhex_seq, 19);
         assert_eq!(pack.augments, sample_pack().augments);
@@ -176,7 +238,10 @@ mod tests {
         let mut current = sample_pack();
         current.tiers.clear(); // no champion-count guard to trip
         let net = network(19, "16.23");
-        let (pack, outcome) = refresh(&net, &sources(), &dir, current);
+        let planned = find_newer(&net, &sources(), &current).unwrap().unwrap().steps(&current);
+        assert_eq!(planned, vec![Step::Tiers { patch: "16.23".into() }, Step::Lists]);
+        let ((pack, outcome), steps) = refresh_steps(&net, &sources(), &dir, current);
+        assert_eq!(steps, planned);
         assert_eq!(outcome, Outcome::Updated);
         assert_eq!(pack.patch, "16.23");
         let ids: Vec<i64> = pack.augments.iter().map(|a| a.id).collect();
@@ -274,7 +339,10 @@ mod tests {
             .with("CD/champion-summary.json", CHAMPIONS_SAMPLE);
         let mut current = sample_pack();
         current.tiers.clear();
-        let (pack, outcome) = refresh(&net, &sources(), &dir, current);
+        let planned = find_newer(&net, &sources(), &current).unwrap().unwrap().steps(&current);
+        assert_eq!(planned, vec![Step::Tiers { patch: "16.22".into() }]);
+        let ((pack, outcome), steps) = refresh_steps(&net, &sources(), &dir, current);
+        assert_eq!(steps, vec![Step::Tiers { patch: "16.22".into() }, Step::Lists], "found on the way");
         assert_eq!(outcome, Outcome::Updated);
         assert!(net.was_asked("CD/cherry-augments.json"));
         assert!(pack.augment(1205).is_some());

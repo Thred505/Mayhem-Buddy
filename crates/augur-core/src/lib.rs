@@ -1,4 +1,4 @@
-//! Augur's shared logic: the data pack, tiers, scoring and the startup refresh.
+//! Augur's shared logic: the data pack, tiers, scoring and the startup update.
 //! Nothing here calls Windows, so `cargo test` runs on Linux.
 
 pub mod aramhex;
@@ -23,3 +23,4 @@ pub mod styles;
 #[cfg(test)]
 pub(crate) mod testkit;
 pub mod tiers;
+pub mod update;
