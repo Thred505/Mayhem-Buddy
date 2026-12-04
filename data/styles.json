@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 1,
+  "version": 3,
   "patch": "16.23",
   "styles": [
     {
@@ -12,8 +12,6 @@
         "support",
         "tank"
       ],
-      "champions": [],
-      "skip": [],
       "core": [
         2087
       ],
@@ -714,6 +712,3949 @@
           "value": 295.0
         }
       }
+    },
+    {
+      "id": "auto-annie-eureka-it-s-killing-time",
+      "name": "Eureka chain",
+      "kind": "champion",
+      "champions": [
+        1
+      ],
+      "core": [
+        1030,
+        1211,
+        1388,
+        1390
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-galio-goliath-slap-around",
+      "name": "Goliath chain",
+      "kind": "champion",
+      "champions": [
+        3
+      ],
+      "core": [
+        1041,
+        1136,
+        1152,
+        1353,
+        1375
+      ],
+      "full": 5,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-galio-wooglet-s-witchcap-clown-college",
+      "name": "Wooglet's Witchcap chain",
+      "kind": "champion",
+      "champions": [
+        3
+      ],
+      "core": [
+        1156,
+        1310,
+        1323
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-twistedfate-jeweled-gauntlet-magic-missile",
+      "name": "Jeweled Gauntlet chain",
+      "kind": "champion",
+      "champions": [
+        4
+      ],
+      "core": [
+        1048,
+        1133,
+        1195
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-xinzhao-back-to-basics-mad-scientist",
+      "name": "Back To Basics chain",
+      "kind": "champion",
+      "champions": [
+        5
+      ],
+      "core": [
+        1004,
+        1053,
+        1054,
+        1225
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-xinzhao-ethereal-weapon-third-times-the-harm",
+      "name": "Ethereal Weapon chain",
+      "kind": "champion",
+      "champions": [
+        5
+      ],
+      "core": [
+        1029,
+        3016
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-xinzhao-third-times-the-harm-bees",
+      "name": "Third Times the Harm chain",
+      "kind": "champion",
+      "champions": [
+        5
+      ],
+      "core": [
+        3016,
+        3086
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-urgot-blade-waltz-jeweled-gauntlet",
+      "name": "Blade Waltz chain",
+      "kind": "champion",
+      "champions": [
+        6
+      ],
+      "core": [
+        1006,
+        1048,
+        1134
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-leblanc-mind-to-matter-ocean-soul",
+      "name": "Mind to Matter chain",
+      "kind": "champion",
+      "champions": [
+        7
+      ],
+      "core": [
+        1056,
+        1060,
+        1311
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-vladimir-eureka-infernal-conduit",
+      "name": "Eureka chain",
+      "kind": "champion",
+      "champions": [
+        8
+      ],
+      "core": [
+        1030,
+        1045,
+        1068,
+        1150
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-vladimir-goliath-steel-your-heart",
+      "name": "Goliath chain",
+      "kind": "champion",
+      "champions": [
+        8
+      ],
+      "core": [
+        1041,
+        1152,
+        1205,
+        1353
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-vladimir-circle-of-death-goliath",
+      "name": "Circle of Death chain",
+      "kind": "champion",
+      "champions": [
+        8
+      ],
+      "core": [
+        1015,
+        1041
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-vladimir-don-t-blink-recursion",
+      "name": "Don't Blink chain",
+      "kind": "champion",
+      "champions": [
+        8
+      ],
+      "core": [
+        1026,
+        1068
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-vladimir-ethereal-weapon-mystic-punch",
+      "name": "Ethereal Weapon chain",
+      "kind": "champion",
+      "champions": [
+        8
+      ],
+      "core": [
+        1029,
+        1058
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-fiddlesticks-from-beginning-to-end-goliath",
+      "name": "From Beginning To End chain",
+      "kind": "champion",
+      "champions": [
+        9
+      ],
+      "core": [
+        1038,
+        1041,
+        1053,
+        1205
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-fiddlesticks-wooglet-s-witchcap-giant-slayer",
+      "name": "Wooglet's Witchcap chain",
+      "kind": "champion",
+      "champions": [
+        9
+      ],
+      "core": [
+        1156,
+        1195,
+        1311,
+        1390
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-kayle-master-of-duality-marksmage",
+      "name": "Master of Duality chain",
+      "kind": "champion",
+      "champions": [
+        10
+      ],
+      "core": [
+        1054,
+        1129,
+        1225,
+        1390,
+        2009
+      ],
+      "full": 5,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-masteryi-dashing-mystic-punch",
+      "name": "Dashing chain",
+      "kind": "champion",
+      "champions": [
+        11
+      ],
+      "core": [
+        1019,
+        1058,
+        1068,
+        1103
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-masteryi-symphony-of-war-dual-wield",
+      "name": "Symphony of War chain",
+      "kind": "champion",
+      "champions": [
+        11
+      ],
+      "core": [
+        1079,
+        1225,
+        1344
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-masteryi-upgrade-collector-upgrade-infinity-edge",
+      "name": "Upgrade Collector chain",
+      "kind": "champion",
+      "champions": [
+        11
+      ],
+      "core": [
+        1320,
+        1336,
+        2010
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-masteryi-mystic-punch-infinite-recursion",
+      "name": "Mystic Punch chain",
+      "kind": "champion",
+      "champions": [
+        11
+      ],
+      "core": [
+        1058,
+        1388
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-masteryi-third-times-the-harm-bees",
+      "name": "Third Times the Harm chain",
+      "kind": "champion",
+      "champions": [
+        11
+      ],
+      "core": [
+        3016,
+        3086
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-alistar-steel-your-heart-tank-engine",
+      "name": "Steel Your Heart chain",
+      "kind": "champion",
+      "champions": [
+        12
+      ],
+      "core": [
+        1152,
+        1353,
+        1018,
+        1041,
+        1324
+      ],
+      "full": 5,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-alistar-shrink-engine-infinite-recursion",
+      "name": "Shrink Engine chain",
+      "kind": "champion",
+      "champions": [
+        12
+      ],
+      "core": [
+        1373,
+        1388,
+        1056,
+        1060,
+        1030
+      ],
+      "full": 5,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-ryze-eureka-mind-to-matter",
+      "name": "Eureka chain",
+      "kind": "champion",
+      "champions": [
+        13
+      ],
+      "core": [
+        1030,
+        1056,
+        1311,
+        1388
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-ryze-mind-to-matter-lich-brain",
+      "name": "Mind to Matter chain",
+      "kind": "champion",
+      "champions": [
+        13
+      ],
+      "core": [
+        1056,
+        3094
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-ryze-overflow-blue-barrier",
+      "name": "Overflow chain",
+      "kind": "champion",
+      "champions": [
+        13
+      ],
+      "core": [
+        1311,
+        3051
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-sion-apex-inventor-celestial-body",
+      "name": "Apex Inventor chain",
+      "kind": "champion",
+      "champions": [
+        14
+      ],
+      "core": [
+        1002,
+        1013,
+        1041,
+        1053,
+        1152
+      ],
+      "full": 5,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-sion-steel-your-heart-icathia-s-fall",
+      "name": "Steel Your Heart chain",
+      "kind": "champion",
+      "champions": [
+        14
+      ],
+      "core": [
+        1152,
+        1361
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-sion-steel-your-heart-pressure-cooker",
+      "name": "Steel Your Heart chain",
+      "kind": "champion",
+      "champions": [
+        14
+      ],
+      "core": [
+        1152,
+        2102
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-sivir-erosion-firebrand",
+      "name": "Erosion chain",
+      "kind": "champion",
+      "champions": [
+        15
+      ],
+      "core": [
+        1028,
+        1036
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-soraka-critical-healing-all-for-you",
+      "name": "Critical Healing chain",
+      "kind": "champion",
+      "champions": [
+        16
+      ],
+      "core": [
+        1118,
+        1141,
+        1324
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-soraka-first-aid-kit-tank-engine",
+      "name": "First-Aid Kit chain",
+      "kind": "champion",
+      "champions": [
+        16
+      ],
+      "core": [
+        1037,
+        1353
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-soraka-protein-shake-empowered-by-the-faithful",
+      "name": "Protein Shake chain",
+      "kind": "champion",
+      "champions": [
+        16
+      ],
+      "core": [
+        1324,
+        2004
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-soraka-spirit-bomb-blue-barrier",
+      "name": "Spirit Bomb chain",
+      "kind": "champion",
+      "champions": [
+        16
+      ],
+      "core": [
+        2104,
+        3051
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-teemo-eureka-mad-scientist",
+      "name": "Eureka chain",
+      "kind": "champion",
+      "champions": [
+        17
+      ],
+      "core": [
+        1030,
+        1053,
+        1211,
+        1373,
+        1388
+      ],
+      "full": 5,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-teemo-deft-mystic-punch",
+      "name": "Deft chain",
+      "kind": "champion",
+      "champions": [
+        17
+      ],
+      "core": [
+        1022,
+        1058,
+        1225
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-teemo-eureka-one-hit-wonder",
+      "name": "Eureka chain",
+      "kind": "champion",
+      "champions": [
+        17
+      ],
+      "core": [
+        1030,
+        3060
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-teemo-infinite-recursion-one-hit-wonder",
+      "name": "Infinite Recursion chain",
+      "kind": "champion",
+      "champions": [
+        17
+      ],
+      "core": [
+        1388,
+        3060
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-tristana-urf-s-champion-escapade",
+      "name": "Urf's Champion chain",
+      "kind": "champion",
+      "champions": [
+        18
+      ],
+      "core": [
+        1154,
+        1206
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-missfortune-eureka-ice-cold",
+      "name": "Eureka chain",
+      "kind": "champion",
+      "champions": [
+        21
+      ],
+      "core": [
+        1030,
+        1044,
+        1056,
+        1060,
+        1373
+      ],
+      "full": 5,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-missfortune-eureka-overflow",
+      "name": "Eureka chain",
+      "kind": "champion",
+      "champions": [
+        21
+      ],
+      "core": [
+        1030,
+        1311
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-ashe-shrink-engine-infinite-recursion",
+      "name": "Shrink Engine chain",
+      "kind": "champion",
+      "champions": [
+        22
+      ],
+      "core": [
+        1373,
+        1388,
+        2018,
+        1038,
+        1048
+      ],
+      "full": 5,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-ashe-eureka-archmage",
+      "name": "Eureka chain",
+      "kind": "champion",
+      "champions": [
+        22
+      ],
+      "core": [
+        1030,
+        2087
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-ashe-infinite-recursion-archmage",
+      "name": "Infinite Recursion chain",
+      "kind": "champion",
+      "champions": [
+        22
+      ],
+      "core": [
+        1388,
+        2087
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-ashe-purist-caster-archmage",
+      "name": "Purist - Caster chain",
+      "kind": "champion",
+      "champions": [
+        22
+      ],
+      "core": [
+        2018,
+        2087
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-tryndamere-scopier-weapons-upgrade-infinity-edge",
+      "name": "Scopier Weapons chain",
+      "kind": "champion",
+      "champions": [
+        23
+      ],
+      "core": [
+        1071,
+        1336,
+        1058,
+        1322,
+        1328
+      ],
+      "full": 5,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-tryndamere-dual-wield-clown-college",
+      "name": "Dual Wield chain",
+      "kind": "champion",
+      "champions": [
+        23
+      ],
+      "core": [
+        1225,
+        1310,
+        1195,
+        1349,
+        1388
+      ],
+      "full": 5,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-jax-slap-around-tank-engine",
+      "name": "Slap Around chain",
+      "kind": "champion",
+      "champions": [
+        24
+      ],
+      "core": [
+        1136,
+        1353,
+        1375,
+        1388
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-jax-mystic-punch-adapt",
+      "name": "Mystic Punch chain",
+      "kind": "champion",
+      "champions": [
+        24
+      ],
+      "core": [
+        1058,
+        1205,
+        1996
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-jax-ethereal-weapon-mystic-punch",
+      "name": "Ethereal Weapon chain",
+      "kind": "champion",
+      "champions": [
+        24
+      ],
+      "core": [
+        1029,
+        1058
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-jax-shadow-runner-upgrade-sheen",
+      "name": "Shadow Runner chain",
+      "kind": "champion",
+      "champions": [
+        24
+      ],
+      "core": [
+        1073,
+        1996
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-morgana-mind-to-matter-ocean-soul",
+      "name": "Mind to Matter chain",
+      "kind": "champion",
+      "champions": [
+        25
+      ],
+      "core": [
+        1056,
+        1060,
+        1311,
+        1373,
+        1388
+      ],
+      "full": 5,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-morgana-erosion-ice-cold",
+      "name": "Erosion chain",
+      "kind": "champion",
+      "champions": [
+        25
+      ],
+      "core": [
+        1028,
+        1044
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-zilean-eureka-mind-to-matter",
+      "name": "Eureka chain",
+      "kind": "champion",
+      "champions": [
+        26
+      ],
+      "core": [
+        1030,
+        1056,
+        1060,
+        1388
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-zilean-eureka-one-hit-wonder",
+      "name": "Eureka chain",
+      "kind": "champion",
+      "champions": [
+        26
+      ],
+      "core": [
+        1030,
+        3060
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-zilean-infinite-recursion-one-hit-wonder",
+      "name": "Infinite Recursion chain",
+      "kind": "champion",
+      "champions": [
+        26
+      ],
+      "core": [
+        1388,
+        3060
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-zilean-archmage-blue-barrier",
+      "name": "Archmage chain",
+      "kind": "champion",
+      "champions": [
+        26
+      ],
+      "core": [
+        2087,
+        3051
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-singed-slap-around-tank-engine",
+      "name": "Slap Around chain",
+      "kind": "champion",
+      "champions": [
+        27
+      ],
+      "core": [
+        1136,
+        1353,
+        1375,
+        1388
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-singed-courage-of-the-colossus-shrink-engine",
+      "name": "Courage of the Colossus chain",
+      "kind": "champion",
+      "champions": [
+        27
+      ],
+      "core": [
+        1018,
+        1373
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-singed-ethereal-weapon-tap-dancer",
+      "name": "Ethereal Weapon chain",
+      "kind": "champion",
+      "champions": [
+        27
+      ],
+      "core": [
+        1029,
+        1081
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-evelynn-recursion-shadow-runner",
+      "name": "Recursion chain",
+      "kind": "champion",
+      "champions": [
+        28
+      ],
+      "core": [
+        1068,
+        1073
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-twitch-tap-dancer-scopiest-weapons",
+      "name": "Tap Dancer chain",
+      "kind": "champion",
+      "champions": [
+        29
+      ],
+      "core": [
+        1081,
+        1115,
+        1195,
+        1225
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-karthus-dive-bomber-clown-college",
+      "name": "Dive Bomber chain",
+      "kind": "champion",
+      "champions": [
+        30
+      ],
+      "core": [
+        1025,
+        1310,
+        1325,
+        1088
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-karthus-mind-to-matter-ocean-soul",
+      "name": "Mind to Matter chain",
+      "kind": "champion",
+      "champions": [
+        30
+      ],
+      "core": [
+        1056,
+        1060
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-chogath-goliath-steel-your-heart",
+      "name": "Goliath chain",
+      "kind": "champion",
+      "champions": [
+        31
+      ],
+      "core": [
+        1041,
+        1152,
+        1353,
+        1205
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-chogath-shrink-engine-soul-eater",
+      "name": "Shrink Engine chain",
+      "kind": "champion",
+      "champions": [
+        31
+      ],
+      "core": [
+        1373,
+        1375,
+        1388
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-amumu-master-of-duality-steel-your-heart",
+      "name": "Master of Duality chain",
+      "kind": "champion",
+      "champions": [
+        32
+      ],
+      "core": [
+        1054,
+        1152,
+        1353,
+        1390
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-amumu-goliath-transmute-prismatic",
+      "name": "Goliath chain",
+      "kind": "champion",
+      "champions": [
+        32
+      ],
+      "core": [
+        1041,
+        1238,
+        1404
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-rammus-ethereal-weapon-steel-your-heart",
+      "name": "Ethereal Weapon chain",
+      "kind": "champion",
+      "champions": [
+        33
+      ],
+      "core": [
+        1029,
+        1152,
+        1375
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-anivia-eureka-recursion",
+      "name": "Eureka chain",
+      "kind": "champion",
+      "champions": [
+        34
+      ],
+      "core": [
+        1030,
+        1068,
+        1113,
+        1388,
+        1390
+      ],
+      "full": 5,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-anivia-magic-missile-fey-magic",
+      "name": "Magic Missile chain",
+      "kind": "champion",
+      "champions": [
+        34
+      ],
+      "core": [
+        1133,
+        1194,
+        1211
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-shaco-eureka-infernal-conduit",
+      "name": "Eureka chain",
+      "kind": "champion",
+      "champions": [
+        35
+      ],
+      "core": [
+        1030,
+        1045,
+        1068,
+        1150
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-shaco-shadow-runner-clown-college",
+      "name": "Shadow Runner chain",
+      "kind": "champion",
+      "champions": [
+        35
+      ],
+      "core": [
+        1073,
+        1310,
+        1388
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-shaco-dive-bomber-clown-college",
+      "name": "Dive Bomber chain",
+      "kind": "champion",
+      "champions": [
+        35
+      ],
+      "core": [
+        1025,
+        1310
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-drmundo-goliath-steel-your-heart",
+      "name": "Goliath chain",
+      "kind": "champion",
+      "champions": [
+        36
+      ],
+      "core": [
+        1041,
+        1152,
+        1181,
+        1353
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-kassadin-can-t-touch-this-dashing",
+      "name": "Can't Touch This chain",
+      "kind": "champion",
+      "champions": [
+        38
+      ],
+      "core": [
+        1011,
+        1019,
+        1063,
+        1073
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-irelia-dashing-ethereal-weapon",
+      "name": "Dashing chain",
+      "kind": "champion",
+      "champions": [
+        39
+      ],
+      "core": [
+        1019,
+        1029,
+        1058,
+        1068
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-janna-circle-of-death-first-aid-kit",
+      "name": "Circle of Death chain",
+      "kind": "champion",
+      "champions": [
+        40
+      ],
+      "core": [
+        1015,
+        1037,
+        1088,
+        1136,
+        1311
+      ],
+      "full": 5,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-gangplank-back-to-basics-soul-siphon",
+      "name": "Back To Basics chain",
+      "kind": "champion",
+      "champions": [
+        41
+      ],
+      "core": [
+        1004,
+        1077,
+        1195,
+        1311,
+        1320
+      ],
+      "full": 5,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-gangplank-back-to-basics-bouncing-bees",
+      "name": "Back To Basics chain",
+      "kind": "champion",
+      "champions": [
+        41
+      ],
+      "core": [
+        1004,
+        3048
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-corki-jeweled-gauntlet-vulnerability",
+      "name": "Jeweled Gauntlet chain",
+      "kind": "champion",
+      "champions": [
+        42
+      ],
+      "core": [
+        1048,
+        1092
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-corki-vulnerability-twin-fire",
+      "name": "Vulnerability chain",
+      "kind": "champion",
+      "champions": [
+        42
+      ],
+      "core": [
+        1092,
+        1415
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-karma-eureka-from-beginning-to-end",
+      "name": "Eureka chain",
+      "kind": "champion",
+      "champions": [
+        43
+      ],
+      "core": [
+        1030,
+        1038,
+        1048,
+        1156,
+        1211
+      ],
+      "full": 5,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-karma-first-aid-kit-all-for-you",
+      "name": "First-Aid Kit chain",
+      "kind": "champion",
+      "champions": [
+        43
+      ],
+      "core": [
+        1037,
+        1141,
+        1331
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-veigar-eureka-recursion",
+      "name": "Eureka chain",
+      "kind": "champion",
+      "champions": [
+        45
+      ],
+      "core": [
+        1030,
+        1068,
+        1373,
+        1388
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-veigar-jeweled-gauntlet-slap-around",
+      "name": "Jeweled Gauntlet chain",
+      "kind": "champion",
+      "champions": [
+        45
+      ],
+      "core": [
+        1048,
+        1136,
+        1311,
+        1390
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-trundle-cruelty-infinite-recursion",
+      "name": "Cruelty chain",
+      "kind": "champion",
+      "champions": [
+        48
+      ],
+      "core": [
+        1323,
+        1388,
+        2016
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-swain-steel-your-heart-tank-engine",
+      "name": "Steel Your Heart chain",
+      "kind": "champion",
+      "champions": [
+        50
+      ],
+      "core": [
+        1152,
+        1353,
+        1375
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-swain-circle-of-death-ravenous-bind",
+      "name": "Circle of Death chain",
+      "kind": "champion",
+      "champions": [
+        50
+      ],
+      "core": [
+        1015,
+        2077
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-caitlyn-blunt-force-from-beginning-to-end",
+      "name": "Blunt Force chain",
+      "kind": "champion",
+      "champions": [
+        51
+      ],
+      "core": [
+        1007,
+        1038,
+        1048,
+        1195,
+        1206
+      ],
+      "full": 5,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-caitlyn-scopier-weapons-scopiest-weapons",
+      "name": "Scopier Weapons chain",
+      "kind": "champion",
+      "champions": [
+        51
+      ],
+      "core": [
+        1071,
+        1115,
+        1170
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-caitlyn-light-em-up-dual-wield",
+      "name": "Light 'Em Up! chain",
+      "kind": "champion",
+      "champions": [
+        51
+      ],
+      "core": [
+        1051,
+        1225
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-blitzcrank-eureka-mind-to-matter",
+      "name": "Eureka chain",
+      "kind": "champion",
+      "champions": [
+        53
+      ],
+      "core": [
+        1030,
+        1056,
+        1060
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-blitzcrank-eureka-mystic-punch",
+      "name": "Eureka chain",
+      "kind": "champion",
+      "champions": [
+        53
+      ],
+      "core": [
+        1030,
+        1058,
+        1375
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-blitzcrank-it-s-killing-time-clown-college",
+      "name": "It's Killing Time chain",
+      "kind": "champion",
+      "champions": [
+        53
+      ],
+      "core": [
+        1211,
+        1310,
+        1048
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-blitzcrank-recursion-bread-and-butter",
+      "name": "Recursion chain",
+      "kind": "champion",
+      "champions": [
+        53
+      ],
+      "core": [
+        1068,
+        1103
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-malphite-dashing-eureka",
+      "name": "Dashing chain",
+      "kind": "champion",
+      "champions": [
+        54
+      ],
+      "core": [
+        1019,
+        1030,
+        1088,
+        1156
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-katarina-ethereal-weapon-third-times-the-harm",
+      "name": "Ethereal Weapon chain",
+      "kind": "champion",
+      "champions": [
+        55
+      ],
+      "core": [
+        1029,
+        3016
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-katarina-jeweled-gauntlet-vulnerability",
+      "name": "Jeweled Gauntlet chain",
+      "kind": "champion",
+      "champions": [
+        55
+      ],
+      "core": [
+        1048,
+        1092
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-katarina-third-times-the-harm-bees",
+      "name": "Third Times the Harm chain",
+      "kind": "champion",
+      "champions": [
+        55
+      ],
+      "core": [
+        3016,
+        3086
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-nocturne-dive-bomber-clown-college",
+      "name": "Dive Bomber chain",
+      "kind": "champion",
+      "champions": [
+        56
+      ],
+      "core": [
+        1025,
+        1310
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-maokai-soul-eater-pressure-cooker",
+      "name": "Soul Eater chain",
+      "kind": "champion",
+      "champions": [
+        57
+      ],
+      "core": [
+        1375,
+        2102
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-renekton-ethereal-weapon-mystic-punch",
+      "name": "Ethereal Weapon chain",
+      "kind": "champion",
+      "champions": [
+        58
+      ],
+      "core": [
+        1029,
+        1058
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-jarvaniv-apex-inventor-steel-your-heart",
+      "name": "Apex Inventor chain",
+      "kind": "champion",
+      "champions": [
+        59
+      ],
+      "core": [
+        1002,
+        1152,
+        1181,
+        1353
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-jarvaniv-dive-bomber-from-beginning-to-end",
+      "name": "Dive Bomber chain",
+      "kind": "champion",
+      "champions": [
+        59
+      ],
+      "core": [
+        1025,
+        1038,
+        1310,
+        1384
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-elise-jeweled-gauntlet-phenomenal-evil",
+      "name": "Jeweled Gauntlet chain",
+      "kind": "champion",
+      "champions": [
+        60
+      ],
+      "core": [
+        1048,
+        1390
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-brand-jeweled-gauntlet-vulnerability",
+      "name": "Jeweled Gauntlet chain",
+      "kind": "champion",
+      "champions": [
+        63
+      ],
+      "core": [
+        1048,
+        1092,
+        1133
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-brand-transmute-prismatic-transmute-chaos",
+      "name": "Transmute: Prismatic chain",
+      "kind": "champion",
+      "champions": [
+        63
+      ],
+      "core": [
+        1238,
+        1243
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-vayne-soul-siphon-tank-it-or-leave-it",
+      "name": "Soul Siphon chain",
+      "kind": "champion",
+      "champions": [
+        67
+      ],
+      "core": [
+        1077,
+        1080,
+        1336
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-vayne-shadow-runner-upgrade-infinity-edge",
+      "name": "Shadow Runner chain",
+      "kind": "champion",
+      "champions": [
+        67
+      ],
+      "core": [
+        1073,
+        1336
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-vayne-dual-wield-double-tap",
+      "name": "Dual Wield chain",
+      "kind": "champion",
+      "champions": [
+        67
+      ],
+      "core": [
+        1225,
+        2010
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-rumble-eureka-one-hit-wonder",
+      "name": "Eureka chain",
+      "kind": "champion",
+      "champions": [
+        68
+      ],
+      "core": [
+        1030,
+        3060
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-rumble-infinite-recursion-one-hit-wonder",
+      "name": "Infinite Recursion chain",
+      "kind": "champion",
+      "champions": [
+        68
+      ],
+      "core": [
+        1388,
+        3060
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-skarner-ethereal-weapon-crimson-cobalt",
+      "name": "Ethereal Weapon chain",
+      "kind": "champion",
+      "champions": [
+        72
+      ],
+      "core": [
+        1029,
+        3088
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-heimerdinger-don-t-blink-minionmancer",
+      "name": "Don't Blink chain",
+      "kind": "champion",
+      "champions": [
+        74
+      ],
+      "core": [
+        1026,
+        1104
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-nidalee-biggest-snowball-ever-pinball",
+      "name": "Biggest Snowball Ever chain",
+      "kind": "champion",
+      "champions": [
+        76
+      ],
+      "core": [
+        1329,
+        1358
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-udyr-ethereal-weapon-from-beginning-to-end",
+      "name": "Ethereal Weapon chain",
+      "kind": "champion",
+      "champions": [
+        77
+      ],
+      "core": [
+        1029,
+        1038,
+        1195,
+        1310
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-udyr-goliath-steel-your-heart",
+      "name": "Goliath chain",
+      "kind": "champion",
+      "champions": [
+        77
+      ],
+      "core": [
+        1041,
+        1152,
+        1353
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-gragas-goliath-mad-scientist",
+      "name": "Goliath chain",
+      "kind": "champion",
+      "champions": [
+        79
+      ],
+      "core": [
+        1041,
+        1053,
+        1136,
+        1205,
+        1390
+      ],
+      "full": 5,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-pantheon-goliath-steel-your-heart",
+      "name": "Goliath chain",
+      "kind": "champion",
+      "champions": [
+        80
+      ],
+      "core": [
+        1041,
+        1152,
+        1353
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-pantheon-ethereal-weapon-mystic-punch",
+      "name": "Ethereal Weapon chain",
+      "kind": "champion",
+      "champions": [
+        80
+      ],
+      "core": [
+        1029,
+        1058
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-ezreal-back-to-basics-from-beginning-to-end",
+      "name": "Back To Basics chain",
+      "kind": "champion",
+      "champions": [
+        81
+      ],
+      "core": [
+        1004,
+        1038,
+        1134,
+        1996
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-ezreal-mystic-punch-recursion",
+      "name": "Mystic Punch chain",
+      "kind": "champion",
+      "champions": [
+        81
+      ],
+      "core": [
+        1058,
+        1068,
+        1388,
+        2018
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-ezreal-tap-dancer-draw-your-sword",
+      "name": "Tap Dancer chain",
+      "kind": "champion",
+      "champions": [
+        81
+      ],
+      "core": [
+        1081,
+        1134,
+        1195,
+        1225
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-ezreal-jeweled-gauntlet-upgrade-infinity-edge",
+      "name": "Jeweled Gauntlet chain",
+      "kind": "champion",
+      "champions": [
+        81
+      ],
+      "core": [
+        1048,
+        1336,
+        2016
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-ezreal-draw-your-sword-bouncing-bees",
+      "name": "Draw Your Sword chain",
+      "kind": "champion",
+      "champions": [
+        81
+      ],
+      "core": [
+        1134,
+        3048
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-yorick-recursion-heavy-hitter",
+      "name": "Recursion chain",
+      "kind": "champion",
+      "champions": [
+        83
+      ],
+      "core": [
+        1068,
+        1181
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-garen-back-to-basics-blade-waltz",
+      "name": "Back To Basics chain",
+      "kind": "champion",
+      "champions": [
+        86
+      ],
+      "core": [
+        1004,
+        1006,
+        1214,
+        1336,
+        2005
+      ],
+      "full": 5,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-garen-back-to-basics-weapon-of-destiny",
+      "name": "Back To Basics chain",
+      "kind": "champion",
+      "champions": [
+        86
+      ],
+      "core": [
+        1004,
+        3081
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-garen-blunt-force-spin-to-win",
+      "name": "Blunt Force chain",
+      "kind": "champion",
+      "champions": [
+        86
+      ],
+      "core": [
+        1007,
+        1214
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-garen-transmute-prismatic-stats-on-stats-on-stats",
+      "name": "Transmute: Prismatic chain",
+      "kind": "champion",
+      "champions": [
+        86
+      ],
+      "core": [
+        1238,
+        1402
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-leona-apex-inventor-goliath",
+      "name": "Apex Inventor chain",
+      "kind": "champion",
+      "champions": [
+        89
+      ],
+      "core": [
+        1002,
+        1041,
+        1068,
+        1152,
+        1181
+      ],
+      "full": 5,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-talon-from-beginning-to-end-shadow-runner",
+      "name": "From Beginning To End chain",
+      "kind": "champion",
+      "champions": [
+        91
+      ],
+      "core": [
+        1038,
+        1073,
+        1243
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-talon-mad-scientist-weapon-of-destiny",
+      "name": "Mad Scientist chain",
+      "kind": "champion",
+      "champions": [
+        91
+      ],
+      "core": [
+        1053,
+        3081
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-shen-back-to-basics-goliath",
+      "name": "Back To Basics chain",
+      "kind": "champion",
+      "champions": [
+        98
+      ],
+      "core": [
+        1004,
+        1041,
+        1053,
+        1181,
+        1206
+      ],
+      "full": 5,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-lux-eureka-magic-missile",
+      "name": "Eureka chain",
+      "kind": "champion",
+      "champions": [
+        99
+      ],
+      "core": [
+        1030,
+        1133,
+        1136,
+        1373,
+        1375
+      ],
+      "full": 5,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-lux-eureka-jeweled-gauntlet",
+      "name": "Eureka chain",
+      "kind": "champion",
+      "champions": [
+        99
+      ],
+      "core": [
+        1030,
+        1048,
+        1156
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-shyvana-ethereal-weapon-mystic-punch",
+      "name": "Ethereal Weapon chain",
+      "kind": "champion",
+      "champions": [
+        102
+      ],
+      "core": [
+        1029,
+        1058
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-graves-back-to-basics-draw-your-sword",
+      "name": "Back To Basics chain",
+      "kind": "champion",
+      "champions": [
+        104
+      ],
+      "core": [
+        1004,
+        1134
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-graves-scopier-weapons-draw-your-sword",
+      "name": "Scopier Weapons chain",
+      "kind": "champion",
+      "champions": [
+        104
+      ],
+      "core": [
+        1071,
+        1134
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-graves-shrink-engine-infinite-recursion",
+      "name": "Shrink Engine chain",
+      "kind": "champion",
+      "champions": [
+        104
+      ],
+      "core": [
+        1373,
+        1388
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-fizz-eureka-recursion",
+      "name": "Eureka chain",
+      "kind": "champion",
+      "champions": [
+        105
+      ],
+      "core": [
+        1030,
+        1068,
+        1103,
+        1388
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-fizz-eureka-bread-and-cheese",
+      "name": "Eureka chain",
+      "kind": "champion",
+      "champions": [
+        105
+      ],
+      "core": [
+        1030,
+        1151,
+        1156
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-volibear-deft-master-of-duality",
+      "name": "Deft chain",
+      "kind": "champion",
+      "champions": [
+        106
+      ],
+      "core": [
+        1022,
+        1054,
+        1058,
+        2009
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-volibear-mystic-punch-steel-your-heart",
+      "name": "Mystic Punch chain",
+      "kind": "champion",
+      "champions": [
+        106
+      ],
+      "core": [
+        1058,
+        1152,
+        1353
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-volibear-back-to-basics-mystic-punch",
+      "name": "Back To Basics chain",
+      "kind": "champion",
+      "champions": [
+        106
+      ],
+      "core": [
+        1004,
+        1058
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-volibear-master-of-duality-adapt",
+      "name": "Master of Duality chain",
+      "kind": "champion",
+      "champions": [
+        106
+      ],
+      "core": [
+        1054,
+        1205
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-rengar-scopier-weapons-scopiest-weapons",
+      "name": "Scopier Weapons chain",
+      "kind": "champion",
+      "champions": [
+        107
+      ],
+      "core": [
+        1071,
+        1115,
+        1170
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-varus-ethereal-weapon-shrink-engine",
+      "name": "Ethereal Weapon chain",
+      "kind": "champion",
+      "champions": [
+        110
+      ],
+      "core": [
+        1029,
+        1373,
+        1388,
+        1390
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-varus-draw-your-sword-bees",
+      "name": "Draw Your Sword chain",
+      "kind": "champion",
+      "champions": [
+        110
+      ],
+      "core": [
+        1134,
+        3086
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-nautilus-icathia-s-fall-soul-eater",
+      "name": "Icathia's Fall chain",
+      "kind": "champion",
+      "champions": [
+        111
+      ],
+      "core": [
+        1361,
+        1375
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-nautilus-soul-eater-pressure-cooker",
+      "name": "Soul Eater chain",
+      "kind": "champion",
+      "champions": [
+        111
+      ],
+      "core": [
+        1375,
+        2102
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-fiora-goliath-mad-scientist",
+      "name": "Goliath chain",
+      "kind": "champion",
+      "champions": [
+        114
+      ],
+      "core": [
+        1041,
+        1053,
+        1152,
+        1353,
+        1389
+      ],
+      "full": 5,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-fiora-ethereal-weapon-mystic-punch",
+      "name": "Ethereal Weapon chain",
+      "kind": "champion",
+      "champions": [
+        114
+      ],
+      "core": [
+        1029,
+        1058
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-ziggs-eureka-recursion",
+      "name": "Eureka chain",
+      "kind": "champion",
+      "champions": [
+        115
+      ],
+      "core": [
+        1030,
+        1068,
+        1098,
+        1105,
+        1373
+      ],
+      "full": 5,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-ziggs-slap-around-adapt",
+      "name": "Slap Around chain",
+      "kind": "champion",
+      "champions": [
+        115
+      ],
+      "core": [
+        1136,
+        1205,
+        1373
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-ziggs-eureka-one-hit-wonder",
+      "name": "Eureka chain",
+      "kind": "champion",
+      "champions": [
+        115
+      ],
+      "core": [
+        1030,
+        3060
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-draven-jeweled-gauntlet-draw-your-sword",
+      "name": "Jeweled Gauntlet chain",
+      "kind": "champion",
+      "champions": [
+        119
+      ],
+      "core": [
+        1048,
+        1134,
+        1007,
+        1195,
+        1214
+      ],
+      "full": 5,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-hecarim-ethereal-weapon-mystic-punch",
+      "name": "Ethereal Weapon chain",
+      "kind": "champion",
+      "champions": [
+        120
+      ],
+      "core": [
+        1029,
+        1058,
+        1349
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-hecarim-mind-to-matter-ocean-soul",
+      "name": "Mind to Matter chain",
+      "kind": "champion",
+      "champions": [
+        120
+      ],
+      "core": [
+        1056,
+        1060,
+        1311
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-hecarim-back-to-basics-spin-to-win",
+      "name": "Back To Basics chain",
+      "kind": "champion",
+      "champions": [
+        120
+      ],
+      "core": [
+        1004,
+        1214
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-hecarim-mystic-punch-the-boom-and-the-bass",
+      "name": "Mystic Punch chain",
+      "kind": "champion",
+      "champions": [
+        120
+      ],
+      "core": [
+        1058,
+        3078
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-khazix-get-excited-final-form",
+      "name": "Get Excited! chain",
+      "kind": "champion",
+      "champions": [
+        121
+      ],
+      "core": [
+        1322,
+        1344,
+        1373
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-darius-back-to-basics-scopier-weapons",
+      "name": "Back To Basics chain",
+      "kind": "champion",
+      "champions": [
+        122
+      ],
+      "core": [
+        1004,
+        1071,
+        1322
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-jayce-jeweled-gauntlet-skilled-sniper",
+      "name": "Jeweled Gauntlet chain",
+      "kind": "champion",
+      "champions": [
+        126
+      ],
+      "core": [
+        1048,
+        1113,
+        2018
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-jayce-infinite-recursion-one-hit-wonder",
+      "name": "Infinite Recursion chain",
+      "kind": "champion",
+      "champions": [
+        126
+      ],
+      "core": [
+        1388,
+        3060
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-lissandra-ice-cold-thread-the-needle",
+      "name": "Ice Cold chain",
+      "kind": "champion",
+      "champions": [
+        127
+      ],
+      "core": [
+        1044,
+        1084,
+        1105
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-quinn-giant-slayer-dual-wield",
+      "name": "Giant Slayer chain",
+      "kind": "champion",
+      "champions": [
+        133
+      ],
+      "core": [
+        1195,
+        1225,
+        2010
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-aurelionsol-recursion-shrink-engine",
+      "name": "Recursion chain",
+      "kind": "champion",
+      "champions": [
+        136
+      ],
+      "core": [
+        1068,
+        1373,
+        1388,
+        1390
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-aurelionsol-don-t-blink-ice-cold",
+      "name": "Don't Blink chain",
+      "kind": "champion",
+      "champions": [
+        136
+      ],
+      "core": [
+        1026,
+        1044
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-aurelionsol-infernal-conduit-bread-and-cheese",
+      "name": "Infernal Conduit chain",
+      "kind": "champion",
+      "champions": [
+        136
+      ],
+      "core": [
+        1045,
+        1151
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-aurelionsol-mind-to-matter-ocean-soul",
+      "name": "Mind to Matter chain",
+      "kind": "champion",
+      "champions": [
+        136
+      ],
+      "core": [
+        1056,
+        1060
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-kayn-jeweled-gauntlet-shadow-runner",
+      "name": "Jeweled Gauntlet chain",
+      "kind": "champion",
+      "champions": [
+        141
+      ],
+      "core": [
+        1048,
+        1073,
+        1103
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-zoe-biggest-snowball-ever-holy-snowball",
+      "name": "Biggest Snowball Ever chain",
+      "kind": "champion",
+      "champions": [
+        142
+      ],
+      "core": [
+        1329,
+        1392
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-zyra-don-t-blink-slap-around",
+      "name": "Don't Blink chain",
+      "kind": "champion",
+      "champions": [
+        143
+      ],
+      "core": [
+        1026,
+        1136,
+        1390
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-kaisa-ethereal-weapon-master-of-duality",
+      "name": "Ethereal Weapon chain",
+      "kind": "champion",
+      "champions": [
+        145
+      ],
+      "core": [
+        1029,
+        1054,
+        1129,
+        2009
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-kaisa-ethereal-weapon-wooglet-s-witchcap",
+      "name": "Ethereal Weapon chain",
+      "kind": "champion",
+      "champions": [
+        145
+      ],
+      "core": [
+        1029,
+        1156,
+        1205
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-seraphine-recursion-slap-around",
+      "name": "Recursion chain",
+      "kind": "champion",
+      "champions": [
+        147
+      ],
+      "core": [
+        1068,
+        1136,
+        1373,
+        1388,
+        1390
+      ],
+      "full": 5,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-yasuo-back-to-basics-mystic-punch",
+      "name": "Back To Basics chain",
+      "kind": "champion",
+      "champions": [
+        157
+      ],
+      "core": [
+        1004,
+        1058,
+        1336
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-yasuo-mystic-punch-tank-it-or-leave-it",
+      "name": "Mystic Punch chain",
+      "kind": "champion",
+      "champions": [
+        157
+      ],
+      "core": [
+        1058,
+        1080,
+        1118
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-yasuo-courage-of-the-colossus-critical-healing",
+      "name": "Courage of the Colossus chain",
+      "kind": "champion",
+      "champions": [
+        157
+      ],
+      "core": [
+        1018,
+        1118
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-yasuo-mystic-punch-bouncing-bees",
+      "name": "Mystic Punch chain",
+      "kind": "champion",
+      "champions": [
+        157
+      ],
+      "core": [
+        1058,
+        3048
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-yasuo-mystic-punch-the-boom-and-the-bass",
+      "name": "Mystic Punch chain",
+      "kind": "champion",
+      "champions": [
+        157
+      ],
+      "core": [
+        1058,
+        3078
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-yasuo-shadow-runner-critical-healing",
+      "name": "Shadow Runner chain",
+      "kind": "champion",
+      "champions": [
+        157
+      ],
+      "core": [
+        1073,
+        1118
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-yasuo-critical-healing-upgrade-infinity-edge",
+      "name": "Critical Healing chain",
+      "kind": "champion",
+      "champions": [
+        157
+      ],
+      "core": [
+        1118,
+        1336
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-belveth-blunt-force-deft",
+      "name": "Blunt Force chain",
+      "kind": "champion",
+      "champions": [
+        200
+      ],
+      "core": [
+        1007,
+        1022,
+        1081,
+        1373
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-jinx-urf-s-champion-escapade",
+      "name": "Urf's Champion chain",
+      "kind": "champion",
+      "champions": [
+        222
+      ],
+      "core": [
+        1154,
+        1206
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-tahmkench-steel-your-heart-tank-engine",
+      "name": "Steel Your Heart chain",
+      "kind": "champion",
+      "champions": [
+        223
+      ],
+      "core": [
+        1152,
+        1353,
+        1041,
+        1205
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-tahmkench-eureka-goliath",
+      "name": "Eureka chain",
+      "kind": "champion",
+      "champions": [
+        223
+      ],
+      "core": [
+        1030,
+        1041,
+        1053
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-tahmkench-tank-engine-bees",
+      "name": "Tank Engine chain",
+      "kind": "champion",
+      "champions": [
+        223
+      ],
+      "core": [
+        1353,
+        3086
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-briar-upgrade-collector-get-excited",
+      "name": "Upgrade Collector chain",
+      "kind": "champion",
+      "champions": [
+        233
+      ],
+      "core": [
+        1320,
+        1322,
+        1336
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-viego-jeweled-gauntlet-scopier-weapons",
+      "name": "Jeweled Gauntlet chain",
+      "kind": "champion",
+      "champions": [
+        234
+      ],
+      "core": [
+        1048,
+        1071,
+        1336
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-viego-tooth-fairy-bees",
+      "name": "Tooth Fairy chain",
+      "kind": "champion",
+      "champions": [
+        234
+      ],
+      "core": [
+        2083,
+        3086
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-senna-scopier-weapons-homeguard",
+      "name": "Scopier Weapons chain",
+      "kind": "champion",
+      "champions": [
+        235
+      ],
+      "core": [
+        1071,
+        1105,
+        1115,
+        1170
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-senna-master-of-duality-giant-slayer",
+      "name": "Master of Duality chain",
+      "kind": "champion",
+      "champions": [
+        235
+      ],
+      "core": [
+        1054,
+        1195,
+        1402
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-senna-protein-shake-enchanting-butterflies",
+      "name": "Protein Shake chain",
+      "kind": "champion",
+      "champions": [
+        235
+      ],
+      "core": [
+        1324,
+        3163
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-lucian-dashing-mystic-punch",
+      "name": "Dashing chain",
+      "kind": "champion",
+      "champions": [
+        236
+      ],
+      "core": [
+        1019,
+        1058,
+        1068,
+        1225
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-lucian-jeweled-gauntlet-vulnerability",
+      "name": "Jeweled Gauntlet chain",
+      "kind": "champion",
+      "champions": [
+        236
+      ],
+      "core": [
+        1048,
+        1092,
+        1195,
+        1336
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-lucian-jeweled-gauntlet-big-shot",
+      "name": "Jeweled Gauntlet chain",
+      "kind": "champion",
+      "champions": [
+        236
+      ],
+      "core": [
+        1048,
+        3018
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-lucian-big-shot-jeweled-bracelet",
+      "name": "Big Shot chain",
+      "kind": "champion",
+      "champions": [
+        236
+      ],
+      "core": [
+        3018,
+        3123
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-zed-jeweled-gauntlet-upgrade-collector",
+      "name": "Jeweled Gauntlet chain",
+      "kind": "champion",
+      "champions": [
+        238
+      ],
+      "core": [
+        1048,
+        1320
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-kled-goliath-steel-your-heart",
+      "name": "Goliath chain",
+      "kind": "champion",
+      "champions": [
+        240
+      ],
+      "core": [
+        1041,
+        1152,
+        1181,
+        1353
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-ekko-ethereal-weapon-marksmage",
+      "name": "Ethereal Weapon chain",
+      "kind": "champion",
+      "champions": [
+        245
+      ],
+      "core": [
+        1029,
+        1129,
+        1195,
+        2018
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-ekko-eureka-shrink-engine",
+      "name": "Eureka chain",
+      "kind": "champion",
+      "champions": [
+        245
+      ],
+      "core": [
+        1030,
+        1373,
+        1388,
+        1390
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-ekko-dashing-eureka",
+      "name": "Dashing chain",
+      "kind": "champion",
+      "champions": [
+        245
+      ],
+      "core": [
+        1019,
+        1030,
+        1088
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-qiyana-dashing-ocean-soul",
+      "name": "Dashing chain",
+      "kind": "champion",
+      "champions": [
+        246
+      ],
+      "core": [
+        1019,
+        1060,
+        1373,
+        2016
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-qiyana-overloaded-blue-barrier",
+      "name": "Overloaded chain",
+      "kind": "champion",
+      "champions": [
+        246
+      ],
+      "core": [
+        2123,
+        3051
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-vi-dashing-ethereal-weapon",
+      "name": "Dashing chain",
+      "kind": "champion",
+      "champions": [
+        254
+      ],
+      "core": [
+        1019,
+        1029,
+        2010
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-aatrox-infinite-recursion-one-hit-wonder",
+      "name": "Infinite Recursion chain",
+      "kind": "champion",
+      "champions": [
+        266
+      ],
+      "core": [
+        1388,
+        3060
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-nami-slap-around-cruelty",
+      "name": "Slap Around chain",
+      "kind": "champion",
+      "champions": [
+        267
+      ],
+      "core": [
+        1136,
+        1323,
+        1373
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-yuumi-circle-of-death-critical-healing",
+      "name": "Circle of Death chain",
+      "kind": "champion",
+      "champions": [
+        350
+      ],
+      "core": [
+        1015,
+        1118
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-yuumi-circle-of-death-tank-engine",
+      "name": "Circle of Death chain",
+      "kind": "champion",
+      "champions": [
+        350
+      ],
+      "core": [
+        1015,
+        1353
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-yuumi-infinite-recursion-enchanting-butterflies",
+      "name": "Infinite Recursion chain",
+      "kind": "champion",
+      "champions": [
+        350
+      ],
+      "core": [
+        1388,
+        3163
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-thresh-steel-your-heart-shrink-engine",
+      "name": "Steel Your Heart chain",
+      "kind": "champion",
+      "champions": [
+        412
+      ],
+      "core": [
+        1152,
+        1373,
+        1375
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-illaoi-blade-waltz-ethereal-weapon",
+      "name": "Blade Waltz chain",
+      "kind": "champion",
+      "champions": [
+        420
+      ],
+      "core": [
+        1006,
+        1029,
+        1152
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-ivern-first-aid-kit-all-for-you",
+      "name": "First-Aid Kit chain",
+      "kind": "champion",
+      "champions": [
+        427
+      ],
+      "core": [
+        1037,
+        1141,
+        1324
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-kalista-back-to-basics-jeweled-gauntlet",
+      "name": "Back To Basics chain",
+      "kind": "champion",
+      "champions": [
+        429
+      ],
+      "core": [
+        1004,
+        1048,
+        1129,
+        1225
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-aphelios-draw-your-sword-upgrade-collector",
+      "name": "Draw Your Sword chain",
+      "kind": "champion",
+      "champions": [
+        523
+      ],
+      "core": [
+        1134,
+        1320
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-rell-goliath-steel-your-heart",
+      "name": "Goliath chain",
+      "kind": "champion",
+      "champions": [
+        526
+      ],
+      "core": [
+        1041,
+        1152,
+        1323,
+        1018,
+        1353
+      ],
+      "full": 5,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-pyke-goliath-mad-scientist",
+      "name": "Goliath chain",
+      "kind": "champion",
+      "champions": [
+        555
+      ],
+      "core": [
+        1041,
+        1053
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-yone-blunt-force-mystic-punch",
+      "name": "Blunt Force chain",
+      "kind": "champion",
+      "champions": [
+        777
+      ],
+      "core": [
+        1007,
+        1058,
+        1336
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-yone-mystic-punch-critical-healing",
+      "name": "Mystic Punch chain",
+      "kind": "champion",
+      "champions": [
+        777
+      ],
+      "core": [
+        1058,
+        1118
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-yone-mystic-punch-bouncing-bees",
+      "name": "Mystic Punch chain",
+      "kind": "champion",
+      "champions": [
+        777
+      ],
+      "core": [
+        1058,
+        3048
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-ambessa-dive-bomber-giant-slayer",
+      "name": "Dive Bomber chain",
+      "kind": "champion",
+      "champions": [
+        799
+      ],
+      "core": [
+        1025,
+        1195,
+        1310
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-mel-bread-and-butter-infinite-recursion",
+      "name": "Bread And Butter chain",
+      "kind": "champion",
+      "champions": [
+        800
+      ],
+      "core": [
+        1103,
+        1388
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-yunara-master-of-duality-marksmage",
+      "name": "Master of Duality chain",
+      "kind": "champion",
+      "champions": [
+        804
+      ],
+      "core": [
+        1054,
+        1129,
+        1225,
+        2009
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-yunara-scopiest-weapons-draw-your-sword",
+      "name": "Scopiest Weapons chain",
+      "kind": "champion",
+      "champions": [
+        804
+      ],
+      "core": [
+        1115,
+        1134
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-yunara-dual-wield-upgrade-infinity-edge",
+      "name": "Dual Wield chain",
+      "kind": "champion",
+      "champions": [
+        804
+      ],
+      "core": [
+        1225,
+        1336
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-yunara-upgrade-infinity-edge-juiced",
+      "name": "Upgrade Infinity Edge chain",
+      "kind": "champion",
+      "champions": [
+        804
+      ],
+      "core": [
+        1336,
+        2016
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-sett-goliath-steel-your-heart",
+      "name": "Goliath chain",
+      "kind": "champion",
+      "champions": [
+        875
+      ],
+      "core": [
+        1041,
+        1152,
+        1181,
+        1353,
+        1053
+      ],
+      "full": 5,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-sett-jeweled-gauntlet-scopier-weapons",
+      "name": "Jeweled Gauntlet chain",
+      "kind": "champion",
+      "champions": [
+        875
+      ],
+      "core": [
+        1048,
+        1071,
+        1115
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-lillia-don-t-blink-ice-cold",
+      "name": "Don't Blink chain",
+      "kind": "champion",
+      "champions": [
+        876
+      ],
+      "core": [
+        1026,
+        1044
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-lillia-infinite-recursion-one-hit-wonder",
+      "name": "Infinite Recursion chain",
+      "kind": "champion",
+      "champions": [
+        876
+      ],
+      "core": [
+        1388,
+        3060
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-gwen-ethereal-weapon-mystic-punch",
+      "name": "Ethereal Weapon chain",
+      "kind": "champion",
+      "champions": [
+        887
+      ],
+      "core": [
+        1029,
+        1058,
+        1129,
+        1195
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-aurora-back-to-basics-dashing",
+      "name": "Back To Basics chain",
+      "kind": "champion",
+      "champions": [
+        893
+      ],
+      "core": [
+        1004,
+        1019,
+        1029,
+        1030,
+        1073
+      ],
+      "full": 5,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-aurora-ethereal-weapon-biggest-snowball-ever",
+      "name": "Ethereal Weapon chain",
+      "kind": "champion",
+      "champions": [
+        893
+      ],
+      "core": [
+        1029,
+        1329
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-ksante-dashing-outlaw-s-grit",
+      "name": "Dashing chain",
+      "kind": "champion",
+      "champions": [
+        897
+      ],
+      "core": [
+        1019,
+        1063,
+        1152,
+        1353
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-ksante-forged-by-the-master-armored-impact",
+      "name": "Forged By The Master chain",
+      "kind": "champion",
+      "champions": [
+        897
+      ],
+      "core": [
+        2127,
+        3049
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-smolder-back-to-basics-mad-scientist",
+      "name": "Back To Basics chain",
+      "kind": "champion",
+      "champions": [
+        901
+      ],
+      "core": [
+        1004,
+        1053,
+        1058,
+        1071
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-smolder-jeweled-gauntlet-scopier-weapons",
+      "name": "Jeweled Gauntlet chain",
+      "kind": "champion",
+      "champions": [
+        901
+      ],
+      "core": [
+        1048,
+        1071,
+        1336
+      ],
+      "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-smolder-jeweled-gauntlet-big-shot",
+      "name": "Jeweled Gauntlet chain",
+      "kind": "champion",
+      "champions": [
+        901
+      ],
+      "core": [
+        1048,
+        3018
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-zaahen-scopier-weapons-scopiest-weapons",
+      "name": "Scopier Weapons chain",
+      "kind": "champion",
+      "champions": [
+        904
+      ],
+      "core": [
+        1071,
+        1115
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-hwei-giant-slayer-shrink-engine",
+      "name": "Giant Slayer chain",
+      "kind": "champion",
+      "champions": [
+        910
+      ],
+      "core": [
+        1195,
+        1373,
+        1390,
+        1323
+      ],
+      "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-naafiri-blade-waltz-triggered-inferno",
+      "name": "Blade Waltz chain",
+      "kind": "champion",
+      "champions": [
+        950
+      ],
+      "core": [
+        1006,
+        2005
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-naafiri-ethereal-weapon-vulnerability",
+      "name": "Ethereal Weapon chain",
+      "kind": "champion",
+      "champions": [
+        950
+      ],
+      "core": [
+        1029,
+        1092
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-naafiri-ethereal-weapon-ultra-hydra",
+      "name": "Ethereal Weapon chain",
+      "kind": "champion",
+      "champions": [
+        950
+      ],
+      "core": [
+        1029,
+        2141
+      ],
+      "full": 2,
+      "play": "",
+      "source": "auto"
     }
   ],
   "champions": {
@@ -7498,5 +11439,78 @@
     "6696": "Axiom Arc",
     "6698": "Profane Hydra",
     "6699": "Voltaic Cyclosword"
+  },
+  "traps": {
+    "4": [
+      1029
+    ],
+    "9": [
+      1051
+    ],
+    "10": [
+      1134
+    ],
+    "15": [
+      1029,
+      1092
+    ],
+    "20": [
+      1311
+    ],
+    "29": [
+      1029,
+      1045
+    ],
+    "36": [
+      1324
+    ],
+    "74": [
+      1211
+    ],
+    "86": [
+      1022,
+      1048
+    ],
+    "92": [
+      1029
+    ],
+    "102": [
+      1129
+    ],
+    "112": [
+      1029
+    ],
+    "122": [
+      1006
+    ],
+    "268": [
+      1104,
+      1115
+    ],
+    "360": [
+      1092
+    ],
+    "412": [
+      1323
+    ],
+    "432": [
+      1029
+    ],
+    "518": [
+      1038
+    ],
+    "555": [
+      1019
+    ],
+    "799": [
+      1019,
+      1029
+    ],
+    "800": [
+      1045
+    ],
+    "901": [
+      1134
+    ]
   }
 }
