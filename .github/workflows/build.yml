@@ -1,0 +1,72 @@
+# Tests every push to main and every pull request, and builds augur.exe the same way
+# scripts/build-windows.sh does. A version tag (v0.1.0, ...) also publishes a release with the exe.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Test and build augur.exe
+    runs-on: ubuntu-24.04
+    env:
+      # mise only uses a project's mise.toml once it is trusted.
+      MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: 1.97.1
+          targets: x86_64-pc-windows-gnu
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # zig, the Windows linker, at the version mise.toml names.
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      - name: Install cargo-zigbuild
+        run: cargo install cargo-zigbuild --version 0.24.1 --locked
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Lint
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --workspace
+      - name: Lint for Windows
+        run: mise exec -- cargo-zigbuild clippy --target x86_64-pc-windows-gnu -p augur -p augur-core -- -D warnings
+      - name: Build augur.exe
+        run: bash scripts/build-windows.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: augur-exe
+          path: target/x86_64-pc-windows-gnu/release/augur.exe
+          if-no-files-found: error
+          retention-days: 90
+
+  release:
+    name: Publish the release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: augur-exe
+      - name: Create the release with augur.exe
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" augur.exe --repo "$GITHUB_REPOSITORY" --title "Augur $TAG" --generate-notes

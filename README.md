@@ -79,6 +79,20 @@ installed Augur with a higher version ignores it.
 After a build, push `data/` to main: Augur fetches `data/styles.json` and `data/icons.bin` from
 this repo at startup and takes them when their version is higher than the copy it has.
 
+## Builds on GitHub
+
+Every push to main and every pull request runs the format check, both lints and the tests, then
+builds `augur.exe` the same way `scripts/build-windows.sh` does. The exe is attached to the run as
+the artifact `augur-exe` (Actions tab, kept 90 days).
+
+To publish a release, tag a commit on main and push the tag:
+
+    git tag v0.1.0
+    git push origin v0.1.0
+
+The same workflow then creates the release `v0.1.0` on the Releases page, with `augur.exe` to
+download.
+
 ## Following a game (build step 3)
 
 On Windows, with League in Borderless or Windowed mode, run `augur.exe` with no arguments and leave
