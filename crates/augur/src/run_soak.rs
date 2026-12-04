@@ -299,3 +299,41 @@ fn a_game_saves_five_unread_bands_then_says_so_once_a_minute() {
     assert!(lines[5].contains("Not saved"), "{}", lines[5]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Cards up with the hook on, then ten minutes of looks that see nothing because of `lose`, then
+/// League in front again with the cards. Returns the captures asked for in the ten minutes.
+fn ten_minutes_without_a_good_look(name: &str, lose: fn(&mut FakeEnv)) -> usize {
+    let dir = logs_dir(name);
+    let ocr = Lines(RefCell::new(three_names()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+    let mut e = Counted::default();
+    in_game(&mut e.env, 77);
+    e.env.screen = Some(cards());
+    let mut at = 0;
+    run_until(&mut r, &mut e, t0, &mut at, 1_000);
+    assert!(e.hooked && r.tracker.cards_up(), "{name}");
+    lose(&mut e.env);
+    let before = e.captures;
+    run_for(&mut r, &mut e, t0, &mut at, 5_000);
+    assert!(!e.hooked, "{name}: the hook is off within 5 s");
+    run_for(&mut r, &mut e, t0, &mut at, 595_000);
+    let captures = e.captures - before;
+    assert!(!e.hooked, "{name}");
+    // The next look that finds the cards turns the hook back on.
+    (e.env.screen, e.env.window) = (Some(cards()), Some(FRONT));
+    run_for(&mut r, &mut e, t0, &mut at, 2_000);
+    assert!(e.hooked && e.starts == 2, "{name}: back on");
+    let _ = std::fs::remove_dir_all(&dir);
+    captures
+}
+
+#[test]
+fn no_good_look_drops_the_hook() {
+    let failed = ten_minutes_without_a_good_look("no-look-capture", |env| env.screen = None);
+    assert!(failed < 500, "{failed} captures in 10 minutes");
+    let behind = ten_minutes_without_a_good_look("no-look-behind", |env| {
+        env.window = Some(Window { foreground: false, ..FRONT })
+    });
+    assert_eq!(behind, 0);
+}

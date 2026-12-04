@@ -5,7 +5,7 @@
 
 use crate::report::{Log, clear_bands, keep_newest, save_band, stamp};
 use crate::watch::{Seen, Watch};
-use augur_core::game::{Change, Status, Watcher, scan_pause};
+use augur_core::game::{Change, HEARTBEAT, Status, Watcher, scan_pause};
 use augur_core::geometry::{Layout, Rect, capture_rect, card_frames};
 use augur_core::localapi::Response;
 use augur_core::matcher::Matcher;
@@ -44,6 +44,9 @@ const BUILD_FRESH: Duration = Duration::from_secs(10);
 /// While League is in Fullscreen, its window mode is read again this often: the player may follow
 /// the advice mid-game.
 const SETTINGS_EVERY: Duration = Duration::from_secs(10);
+/// Looks that see nothing (League behind, or the capture failing) for this long slow the reader
+/// to the heartbeat until one works.
+const BLIND_SLOW: Duration = Duration::from_secs(5);
 
 const SESSION: &str = "/lol-gameflow/v1/session";
 const GAME_SETTINGS: &str = "/lol-game-settings/v1/game-settings";
@@ -111,6 +114,10 @@ pub struct Runner<'a> {
     /// `None` while the reader is off.
     next_scan: Option<Instant>,
     capture_failed: bool,
+    /// Since when the looks have seen nothing: League behind, or the capture failing.
+    blind_since: Option<Instant>,
+    /// The mouse hook was asked for, and not stopped since.
+    listening: bool,
     /// Said once per game that the mouse hook was refused.
     hook_refused: bool,
     /// This game's saved title bands, and when an unread look was last said.
@@ -169,6 +176,8 @@ impl<'a> Runner<'a> {
             last_slots: None,
             next_scan: None,
             capture_failed: false,
+            blind_since: None,
+            listening: false,
             hook_refused: false,
             bands_saved: 0,
             unread_said: None,
@@ -464,7 +473,7 @@ impl<'a> Runner<'a> {
         (self.build, self.stats_said, self.stats_none_said, self.dead_said) = (None, false, false, false);
         self.tracker = Tracker::default();
         self.watch = Watch::default();
-        self.hook_refused = false;
+        (self.hook_refused, self.blind_since) = (false, None);
         (self.bands_saved, self.unread_said) = (0, None);
         (self.last_slots, self.next_scan) = (None, None);
         (self.plain_looks, self.read_looks) = ((0, Duration::ZERO), (0, Duration::ZERO));
@@ -476,6 +485,7 @@ impl<'a> Runner<'a> {
     }
 
     fn game_ended(&mut self, env: &mut dyn Env, id: Option<i64>, now: Instant) {
+        self.listening = false;
         env.listen_clicks(false);
         let picks = self.tracker.picks().to_vec();
         let line = format!("Game over. Picks recorded: {}", self.pick_names(&picks));
@@ -484,7 +494,7 @@ impl<'a> Runner<'a> {
         self.say(&cost);
         self.cleared_bands();
         self.tracker = Tracker::default();
-        (self.next_scan, self.fullscreen) = (None, false);
+        (self.next_scan, self.fullscreen, self.blind_since) = (None, false, None);
         match id {
             Some(game_id) => {
                 self.history = Some(HistoryCheck { game_id, picks, tries: 0, at: now + HISTORY_TRIES[0] })
@@ -516,7 +526,10 @@ impl<'a> Runner<'a> {
         // Clicks first: they came before this look's picture. Clicks made while League isn't in
         // front belong to other apps: drop them.
         let clicks = env.clicks();
-        let Some(window) = env.game_window().filter(|w| w.foreground) else { return };
+        let Some(window) = env.game_window().filter(|w| w.foreground) else {
+            self.blind_look(env, now, pause);
+            return;
+        };
         for (x, y) in clicks {
             let events = self.tracker.click(x, y);
             self.report(events);
@@ -528,12 +541,14 @@ impl<'a> Runner<'a> {
                 self.say("Capture failed");
                 self.capture_failed = true;
             }
+            self.blind_look(env, now, pause);
             return;
         };
         if self.capture_failed {
             self.say("Capture working again");
             self.capture_failed = false;
         }
+        self.blind_since = None;
         let (w, h) = (cap.w as u32, cap.h as u32);
         let seen = self.watch.step(self.ocr, &self.matcher, &bgra, w, h, now);
         let took = started.elapsed();
@@ -555,28 +570,40 @@ impl<'a> Runner<'a> {
             Seen::NoCards => None,
         };
         self.last_slots = slots.clone();
-        let was_up = self.tracker.cards_up();
         let events = match slots {
             Some((layout, slots)) => self.tracker.seen(&slots, card_frames(window.rect, layout)),
             None => self.tracker.missed(),
         };
-        match (was_up, self.tracker.cards_up()) {
-            (false, true) => {
-                if !env.listen_clicks(true) && !self.hook_refused {
-                    self.hook_refused = true;
-                    self.say("The mouse hook was refused, so picks will be unknown");
-                }
-            }
-            (true, false) => {
-                env.listen_clicks(false);
-            }
-            _ => {}
+        if self.tracker.cards_up() != self.listening {
+            self.listen(env, self.tracker.cards_up());
         }
         // The next look follows what this one found: cards that just came up get the cards-up pace.
         if let Some(pause) = scan_pause(level, self.tracker.picks().len(), self.tracker.cards_up()) {
             self.next_scan = Some(now + pause);
         }
         self.report(events);
+    }
+
+    /// A look that saw nothing: League isn't in front, or the capture failed. The mouse hook goes
+    /// off until a look finds the cards again; after `BLIND_SLOW` of these, the reader looks at the
+    /// heartbeat's pace.
+    fn blind_look(&mut self, env: &mut dyn Env, now: Instant, pause: Duration) {
+        if self.listening {
+            self.listen(env, false);
+        }
+        let since = *self.blind_since.get_or_insert(now);
+        if now.saturating_duration_since(since) >= BLIND_SLOW {
+            self.next_scan = Some(now + pause.max(HEARTBEAT));
+        }
+    }
+
+    /// Start or stop recording clicks; say once a game when Windows refuses.
+    fn listen(&mut self, env: &mut dyn Env, on: bool) {
+        self.listening = on;
+        if !env.listen_clicks(on) && on && !self.hook_refused {
+            self.hook_refused = true;
+            self.say("The mouse hook was refused, so picks will be unknown");
+        }
     }
 
     /// Say that the cards are up but unread, saving the title band as evidence: `BANDS_PER_GAME` a
