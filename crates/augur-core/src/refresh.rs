@@ -129,7 +129,9 @@ fn newer_pack(
             current.tiers.len()
         ));
     }
-    Ok(DataPack { patch: latest.patch, aramhex_seq: latest.seq, augments, champions, tiers })
+    let mut pack = DataPack { patch: latest.patch, aramhex_seq: latest.seq, augments, champions, tiers };
+    pack.drop_unknown_tiers();
+    Ok(pack)
 }
 
 fn save(dir: &Path, pack: &DataPack) -> Result<(), String> {

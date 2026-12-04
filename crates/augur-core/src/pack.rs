@@ -65,6 +65,9 @@ impl Tier {
     }
 }
 
+/// The letters a tier string may hold: S A B C D, "?" for few games, "-" for no data.
+const TIER_CHARS: &[u8] = b"SABCD?-";
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DataPack {
     /// AramHex patch the tiers come from, e.g. "16.22".
@@ -98,10 +101,27 @@ impl DataPack {
             return Err("data pack: champions are not sorted by id".into());
         }
         let n = self.augments.len();
-        if let Some((id, _)) = self.tiers.iter().find(|(_, t)| t.chars().count() != n) {
-            return Err(format!("data pack: champion {id} has the wrong number of tiers"));
+        for (id, t) in &self.tiers {
+            if self.champions.binary_search_by_key(id, |c| c.id).is_err() {
+                return Err(format!("data pack: tiers for champion {id}, which isn't in the champion list"));
+            }
+            // One ASCII letter per augment, so `tier` can index bytes.
+            if t.len() != n || !t.bytes().all(|b| TIER_CHARS.contains(&b)) {
+                return Err(format!(
+                    "data pack: champion {id} has the wrong number of tiers or a bad tier letter"
+                ));
+            }
         }
         Ok(())
+    }
+
+    /// Drops tier rows for champions the champion list doesn't have (AramHex can list a champion
+    /// before CommunityDragon does). Whoever builds a pack calls this, so it always loads.
+    pub fn drop_unknown_tiers(&mut self) -> usize {
+        let before = self.tiers.len();
+        let champions = &self.champions;
+        self.tiers.retain(|id, _| champions.binary_search_by_key(id, |c| c.id).is_ok());
+        before - self.tiers.len()
     }
 
     pub fn augment(&self, id: i64) -> Option<&Augment> {
@@ -129,7 +149,11 @@ impl DataPack {
         let Some(i) = self.augment_index(augment_id) else {
             return Tier::NoData;
         };
-        self.tiers.get(&champion_id).and_then(|t| t.chars().nth(i)).map_or(Tier::NoData, Tier::from_char)
+        // `validate` keeps tier strings ASCII, one byte per augment.
+        self.tiers
+            .get(&champion_id)
+            .and_then(|t| t.as_bytes().get(i))
+            .map_or(Tier::NoData, |b| Tier::from_char(*b as char))
     }
 }
 
@@ -193,6 +217,20 @@ mod tests {
         let mut pack = sample_pack();
         pack.tiers.insert(1, "SB".into());
         assert!(DataPack::from_json(&pack.to_json()).unwrap_err().contains("champion 1"));
+    }
+
+    #[test]
+    fn rejects_bad_tier_letters_and_unknown_champions() {
+        let mut pack = sample_pack();
+        pack.tiers.insert(1, "SBX-".into());
+        assert!(DataPack::from_json(&pack.to_json()).unwrap_err().contains("bad tier letter"));
+        pack.tiers.insert(1, "SBé".into()); // 4 bytes, 3 chars: not one letter per augment
+        assert!(DataPack::from_json(&pack.to_json()).unwrap_err().contains("champion 1"));
+        let mut pack = sample_pack();
+        pack.tiers.insert(7, "SSSS".into());
+        assert!(DataPack::from_json(&pack.to_json()).unwrap_err().contains("champion 7, which isn't"));
+        assert_eq!(pack.drop_unknown_tiers(), 1);
+        assert_eq!(DataPack::from_json(&pack.to_json()).unwrap(), sample_pack());
     }
 
     #[test]

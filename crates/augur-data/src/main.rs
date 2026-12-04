@@ -76,7 +76,12 @@ fn build(dir: &Path) -> Result<(), String> {
     let casual = aramhex::download(&http, aramhex::BASE, &latest, aramhex::CASUAL_FILE)?;
     let tiers = tiers::compute(&augments, &total, &casual);
 
-    let pack = DataPack { patch: latest.patch.clone(), aramhex_seq: latest.seq, augments, champions, tiers };
+    let mut pack =
+        DataPack { patch: latest.patch.clone(), aramhex_seq: latest.seq, augments, champions, tiers };
+    let unlisted = pack.drop_unknown_tiers();
+    if unlisted > 0 {
+        println!("AramHex champions missing from CommunityDragon's list (tiers dropped): {unlisted}");
+    }
     let json = pack.to_json();
     DataPack::from_json(&json)?; // what Augur will load must load
     write(&dir.join("starter.json"), &(json + "\n"))?;
