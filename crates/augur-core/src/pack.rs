@@ -93,7 +93,7 @@ impl DataPack {
         serde_json::to_string_pretty(self).expect("a data pack always serializes")
     }
 
-    fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self) -> Result<(), String> {
         if !self.augments.windows(2).all(|w| w[0].id < w[1].id) {
             return Err("data pack: augments are not sorted by id".into());
         }
@@ -224,7 +224,7 @@ mod tests {
         let mut pack = sample_pack();
         pack.tiers.insert(1, "SBX-".into());
         assert!(DataPack::from_json(&pack.to_json()).unwrap_err().contains("bad tier letter"));
-        pack.tiers.insert(1, "SBé".into()); // 4 bytes, 3 chars: not one letter per augment
+        pack.tiers.insert(1, "SBé-".into()); // 4 chars but 5 bytes: not one ASCII letter per augment
         assert!(DataPack::from_json(&pack.to_json()).unwrap_err().contains("champion 1"));
         let mut pack = sample_pack();
         pack.tiers.insert(7, "SSSS".into());

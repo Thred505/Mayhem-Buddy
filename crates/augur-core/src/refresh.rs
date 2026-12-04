@@ -120,17 +120,20 @@ fn newer_pack(
         (augments, cdragon::champions(&get(cdragon::CHAMPIONS)?)?)
     };
     let tiers = tiers::compute(&augments, &total, &casual);
-    // A source that suddenly covers far fewer champions is broken, not news.
-    if tiers.len() * 10 < current.tiers.len() * 9 {
+    let seq = latest.seq;
+    let mut pack = DataPack { patch: latest.patch, aramhex_seq: seq, augments, champions, tiers };
+    pack.drop_unknown_tiers();
+    // A source that suddenly covers far fewer champions is broken, not news. Counted after the
+    // drop, so a cut-short champion list counts as fewer champions too.
+    if pack.tiers.len() * 10 < current.tiers.len() * 9 {
         return Err(format!(
-            "AramHex seq {} has stats for {} champions, down from {}; keeping the old data",
-            latest.seq,
-            tiers.len(),
+            "AramHex seq {seq} has stats for {} listed champions, down from {}; keeping the old data",
+            pack.tiers.len(),
             current.tiers.len()
         ));
     }
-    let mut pack = DataPack { patch: latest.patch, aramhex_seq: latest.seq, augments, champions, tiers };
-    pack.drop_unknown_tiers();
+    // What gets cached must load again at the next start.
+    pack.validate()?;
     Ok(pack)
 }
 
@@ -303,6 +306,23 @@ pub(crate) mod tests {
             "{outcome:?}"
         );
         assert!(!dir.join(format!("{CACHE_FILE}.tmp")).exists());
+    }
+
+    #[test]
+    fn stats_for_an_unlisted_champion_are_dropped_and_the_cache_loads() {
+        let dir = temp_dir("refresh-unlisted-champion");
+        let with_seven = TOTAL.replacen(
+            r#""62": {"#,
+            r#""7": {"1001": {"games": 9000, "wins": 4500, "win_rate": 0.50, "low_sample": false}}, "62": {"#,
+            1,
+        );
+        let mut current = sample_pack();
+        current.aramhex_seq = 18;
+        let (pack, outcome) =
+            refresh(&network_with_total(19, "16.22", &with_seven), &sources(), &dir, current);
+        assert_eq!(outcome, Outcome::Updated);
+        assert!(!pack.tiers.contains_key(&7), "champion 7 isn't in the champion list");
+        assert_eq!(load(&dir, &sample_pack()), pack, "the saved cache loads at the next start");
     }
 
     #[test]

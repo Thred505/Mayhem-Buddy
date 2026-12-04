@@ -98,10 +98,9 @@ pub fn auto_json(augments: &[Augment], auto: &BTreeMap<i64, Vec<String>>) -> Str
 /// drafted tags; `[]` removes them all. Unknown tags, a tag listed twice, and two names that differ
 /// only in case are errors.
 pub fn load_edits(json: &str) -> Result<BTreeMap<String, Vec<String>>, String> {
-    let edits: BTreeMap<String, Vec<String>> =
-        serde_json::from_str(json).map_err(|e| format!("tags.edits.json: {e}"))?;
+    let Entries(entries) = serde_json::from_str(json).map_err(|e| format!("tags.edits.json: {e}"))?;
     let mut seen: BTreeMap<String, &str> = BTreeMap::new();
-    for (name, tags) in &edits {
+    for (name, tags) in &entries {
         if let Some(bad) = tags.iter().find(|t| !VOCABULARY.contains(&t.as_str())) {
             return Err(format!(
                 "tags.edits.json: \"{name}\" has unknown tag \"{bad}\" (known: {})",
@@ -112,10 +111,38 @@ pub fn load_edits(json: &str) -> Result<BTreeMap<String, Vec<String>>, String> {
             return Err(format!("tags.edits.json: \"{name}\" lists \"{twice}\" twice"));
         }
         if let Some(other) = seen.insert(name.to_lowercase(), name) {
-            return Err(format!("tags.edits.json: \"{other}\" and \"{name}\" are the same augment"));
+            return Err(if other == name {
+                format!("tags.edits.json: \"{name}\" is listed twice")
+            } else {
+                format!("tags.edits.json: \"{other}\" and \"{name}\" are the same augment")
+            });
         }
     }
-    Ok(edits)
+    Ok(entries.into_iter().collect())
+}
+
+/// The edits in file order with repeated names kept; reading straight into a map would quietly
+/// keep only the last of two entries with the same name.
+struct Entries(Vec<(String, Vec<String>)>);
+
+impl<'de> serde::Deserialize<'de> for Entries {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Entries, D::Error> {
+        struct InOrder;
+        impl<'de> serde::de::Visitor<'de> for InOrder {
+            type Value = Entries;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an object of augment names to tag lists")
+            }
+            fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Entries, M::Error> {
+                let mut out = Vec::new();
+                while let Some(entry) = map.next_entry::<String, Vec<String>>()? {
+                    out.push(entry);
+                }
+                Ok(Entries(out))
+            }
+        }
+        d.deserialize_map(InOrder)
+    }
 }
 
 /// Sets each augment's tags: its edit if there is one (by name, ignoring case), else its draft.
@@ -190,6 +217,9 @@ mod tests {
     fn edits_naming_an_augment_twice_or_a_tag_twice_are_refused() {
         let err = load_edits(r#"{"Magic Missile": ["ap"], "magic missile": ["ad"]}"#).unwrap_err();
         assert!(err.contains("are the same augment"), "{err}");
+        let err = load_edits(r#"{"Magic Missile": ["ap"], "Magic Missile": ["ad"]}"#).unwrap_err();
+        assert!(err.contains("\"Magic Missile\" is listed twice"), "{err}");
+        assert!(load_edits("[]").unwrap_err().starts_with("tags.edits.json"));
         let err = load_edits(r#"{"Magic Missile": ["ap", "burn", "ap"]}"#).unwrap_err();
         assert!(err.contains("lists \"ap\" twice"), "{err}");
     }

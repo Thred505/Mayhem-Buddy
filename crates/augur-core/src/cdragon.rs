@@ -87,6 +87,7 @@ pub fn champions(summary_json: &str) -> Result<Vec<Champion>, String> {
         .map(|c| Champion { id: c.id, name: c.name, alias: c.alias })
         .collect();
     out.sort_by_key(|c| c.id);
+    out.dedup_by_key(|c| c.id);
     if out.is_empty() {
         return Err("no champions found".into());
     }
@@ -163,6 +164,13 @@ mod tests {
             r#"[{"augmentList": ["A/DoubleTime", "B/DoubleTime", "A/VeilOfWarding"], "modeName": "KIWI"}]"#;
         let ids: Vec<i64> = mayhem_augments(CHERRY_SAMPLE, lists).unwrap().iter().map(|a| a.id).collect();
         assert_eq!(ids, vec![1001, 3036]);
+    }
+
+    #[test]
+    fn a_champion_listed_twice_appears_once() {
+        let twice =
+            r#"[{"id": 1, "name": "Annie", "alias": "Annie"}, {"id": 1, "name": "Annie", "alias": "Annie"}]"#;
+        assert_eq!(champions(twice).unwrap().len(), 1);
     }
 
     #[test]
