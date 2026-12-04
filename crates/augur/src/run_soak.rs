@@ -295,9 +295,64 @@ fn changing_unread_band_backs_off() {
     let screens = [0, 255].map(|v| lit(&base, w, 300..340, 0..60, v));
     let ocr_calls = unread_cards_for(&dir, 60_000, FRONT, &screens);
     let unread = read_log(&dir, "augur.log").matches("Cards up but unread").count();
-    assert!(ocr_calls <= 60, "{ocr_calls} OCR calls in a minute");
+    assert!(ocr_calls <= 64, "{ocr_calls} OCR calls in a minute");
     assert!(unread <= 5, "{unread} lines");
     assert!(count(&dir, "band-") <= 5);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The 1080p cards with a block of the title band dark: a look the OCR can't read (the cards fading
+/// in, or a hover).
+fn cards_unreadable() -> Vec<u8> {
+    lit(&cards(), capture_rect(FRONT.rect).w as u32, 300..340, 0..60, 0)
+}
+
+#[test]
+fn an_unreadable_first_look_is_read_again_at_the_next_look() {
+    let dir = logs_dir("fade-in");
+    let ocr = Lines(RefCell::new(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+    let mut e = Counted::default();
+    in_game(&mut e.env, 77);
+    e.env.screen = Some(cards_unreadable());
+    let mut at = 0;
+    run_until(&mut r, &mut e, t0, &mut at, 1);
+    // The cards have faded in.
+    *ocr.0.borrow_mut() = three_names();
+    e.env.screen = Some(cards());
+    run_until(&mut r, &mut e, t0, &mut at, 600);
+    assert!(r.tracker.cards_up() && e.hooked, "read at the next look, 0.5 s later");
+    e.env.clicks = vec![(960, 450)];
+    run_until(&mut r, &mut e, t0, &mut at, 1_000);
+    e.env.screen = Some(no_cards());
+    run_until(&mut r, &mut e, t0, &mut at, 3_000);
+    assert_eq!(r.tracker.picks(), &[Pick::Known(2)]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn one_unreadable_look_keeps_the_cards_up() {
+    let dir = logs_dir("hover");
+    let ocr = Lines(RefCell::new(three_names()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+    let mut e = Counted::default();
+    in_game(&mut e.env, 77);
+    e.env.screen = Some(cards());
+    let mut at = 0;
+    run_until(&mut r, &mut e, t0, &mut at, 1_000);
+    assert!(r.tracker.cards_up() && e.hooked);
+    // One look the OCR can't read.
+    ocr.0.borrow_mut().clear();
+    e.env.screen = Some(cards_unreadable());
+    run_until(&mut r, &mut e, t0, &mut at, 1_200);
+    *ocr.0.borrow_mut() = three_names();
+    e.env.screen = Some(cards());
+    run_until(&mut r, &mut e, t0, &mut at, 4_000);
+    let game = read_log(&dir, "game-");
+    assert!(r.tracker.cards_up() && e.hooked && e.stops == 0, "{game}");
+    assert!(r.tracker.picks().is_empty() && !game.contains("Cards closed"), "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

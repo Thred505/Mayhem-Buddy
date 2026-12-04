@@ -11,13 +11,15 @@ use std::time::{Duration, Instant};
 /// A band read well is trusted for this long, then read again. The memo is Hexsight's idea
 /// (github.com/bard58/hexsight, MIT; see THIRD-PARTY-NOTICES.md).
 const REUSE_MAX: Duration = Duration::from_secs(10);
-/// After a look that gave no cards (or an engine failure), OCR waits this long, whatever the band.
+/// A band that gave no cards (or an engine failure) is tried again this often. After two such
+/// looks in a row, any band waits this long: one unread look can be the cards fading in or a hover.
 const UNREAD_RETRY: Duration = Duration::from_secs(2);
 
 #[derive(Debug, PartialEq)]
 pub enum Seen {
     NoCards,
-    /// Nothing to do: the same band as a recent read, or an unread look a moment ago.
+    /// Nothing to do: the same band as a recent read, an unread band tried a moment ago, or any
+    /// band shortly after two unread looks in a row.
     Same,
     Read(Reading),
     /// The pixel check says cards are up, but OCR didn't find two names. `new_band` is true the
@@ -35,8 +37,9 @@ type Key = (Option<u64>, u32, u32);
 pub struct Watch {
     /// The last band read from the title band alone with a working engine.
     read: Option<(Key, Instant)>,
-    /// The last band that came back unread.
+    /// The last band that came back unread, and the unread looks in a row.
     unread: Option<(Key, Instant)>,
+    unread_streak: u8,
 }
 
 impl Watch {
@@ -49,20 +52,24 @@ impl Watch {
         let key = (sig, w, h);
         let since = |at: Instant| now.saturating_duration_since(at);
         let read_fresh = sig.is_some() && self.read.is_some_and(|(k, at)| k == key && since(at) < REUSE_MAX);
-        // Any band: one that keeps changing (the scene behind moving) would be read at every look.
-        let unread_recent = self.unread.is_some_and(|(_, at)| since(at) < UNREAD_RETRY);
+        // From the second unread look, any band: one that keeps changing (the scene behind moving)
+        // would be read at every look.
+        let unread_recent = self
+            .unread
+            .is_some_and(|(k, at)| since(at) < UNREAD_RETRY && (k == key || self.unread_streak >= 2));
         if read_fresh || unread_recent {
             return Seen::Same;
         }
         let r = read_cards(ocr, m, bgra, w, h);
         if r.cards_up() {
-            self.unread = None;
+            (self.unread, self.unread_streak) = (None, 0);
             self.read = (sig.is_some() && r.from_band && !r.engine_failed).then_some((key, now));
             Seen::Read(r)
         } else {
             let new_band = self.unread.is_none_or(|(k, _)| k != key);
             self.read = None;
             self.unread = Some((key, now));
+            self.unread_streak = self.unread_streak.saturating_add(1);
             Seen::Unread { reading: r, new_band }
         }
     }
@@ -273,10 +280,15 @@ pub(crate) mod tests {
             other[(y * w as usize) * 4..(y * w as usize + 60) * 4].fill(255);
         }
         let (m, t0) = (matcher(), Instant::now());
+        let at = |millis| t0 + Duration::from_millis(millis);
         let mut watch = Watch::default();
         assert!(matches!(watch.step(&ocr, &m, &cards, w, h, t0), Seen::Unread { new_band: true, .. }));
-        assert_eq!(watch.step(&ocr, &m, &other, w, h, t0 + Duration::from_millis(500)), Seen::Same);
-        let again = watch.step(&ocr, &m, &other, w, h, secs(t0, 2));
+        // One unread look doesn't hold back another band: the cards may have finished fading in.
+        let second = watch.step(&ocr, &m, &other, w, h, at(500));
+        assert!(matches!(second, Seen::Unread { new_band: true, .. }), "{second:?}");
+        // Two in a row: any band waits for the retry.
+        assert_eq!(watch.step(&ocr, &m, &cards, w, h, at(1000)), Seen::Same);
+        let again = watch.step(&ocr, &m, &cards, w, h, at(2500));
         assert!(matches!(again, Seen::Unread { new_band: true, .. }), "{again:?}");
     }
 
