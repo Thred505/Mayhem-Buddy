@@ -6,6 +6,20 @@ Augment stats: AramHex (github.com/czgreat/aramhex-data), CC BY-NC 4.0
 (https://creativecommons.org/licenses/by-nc/4.0/). Augur turns its champion × augment win rates
 into tier letters and doesn't show the win rates. Augur is free and non-commercial.
 
+## arammayhem.com
+
+Champion and augment chains ("combos") and trap labels: arammayhem.com
+(https://arammayhem.com/data/), licensed CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/).
+Data: arammayhem.com. Augur reads the augment names, labels and page links only, filters the chains
+against AramHex tiers and combines them with ARAMKit's pairs; that is a change to the material.
+
+## ARAMKit
+
+Augment pairs per champion: ARAMKit (https://aramkit.com). Its terms
+(https://aramkit.com/en-US/terms) allow republishing its data with credit: Data: aramkit.com.
+Augur keeps only which pairs do much better together than its other pairs for that champion; no
+rates are stored or shown.
+
 ## CommunityDragon
 
 Augment names, rarities, text and champion lists come from CommunityDragon

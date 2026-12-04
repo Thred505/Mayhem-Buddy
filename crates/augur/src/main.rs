@@ -39,7 +39,6 @@ const STARTER: &str = include_str!("../../../data/starter.json");
 /// The play-style list and its item icons, also from `augur-data build`.
 const STYLES: &str = include_str!("../../../data/styles.json");
 const ICONS: &[u8] = include_bytes!("../../../data/icons.bin");
-const CREDIT: &str = "Augment stats: AramHex (github.com/czgreat/aramhex-data), CC BY-NC 4.0";
 
 fn main() -> ExitCode {
     #[cfg(windows)]
@@ -125,7 +124,9 @@ fn summary(current: DataPack, current_list: StylePack) {
     for w in warnings {
         println!("  {w}");
     }
-    println!("{CREDIT}");
+    for line in augur_core::credits::CREDITS {
+        println!("{line}");
+    }
 }
 
 #[cfg(test)]

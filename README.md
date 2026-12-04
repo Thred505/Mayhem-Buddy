@@ -157,4 +157,8 @@ Settings > Time & language > Language & region.
 
 Augur isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games and all associated properties are trademarks or registered trademarks of Riot Games, Inc.
 
+Augment stats: AramHex (github.com/czgreat/aramhex-data), CC BY-NC 4.0. Augment chains:
+[Data: arammayhem.com](https://arammayhem.com/data/) (CC BY 4.0) and
+[Data: aramkit.com](https://aramkit.com).
+
 See `THIRD-PARTY-NOTICES.md` for data and art credits.

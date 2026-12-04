@@ -4,6 +4,7 @@
 pub mod aramhex;
 pub mod band;
 pub mod cdragon;
+pub mod credits;
 pub mod fetch;
 pub mod game;
 pub mod geometry;
