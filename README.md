@@ -43,10 +43,22 @@ Known tags: ap, ad, on-hit, crit, attack-speed, haste, tank, heal, shield, mobil
 
 ### Play styles
 
-Play styles are augment chains we pick by hand: which augments start and build one, who it suits,
-one line on how to play it, and the items that fit. Write them in `data/styles.edits.json`, by
-name. The build checks every name and writes `data/styles.json` and `data/icons.bin`; never edit
-those two. Their version goes up by one whenever anything in them changes. Never delete
+Play styles are augment chains: which augments start and build one, who it suits, one line on how
+to play it, and the items that fit. There are two kinds in `data/styles.json`:
+
+- **Hand entries**, written in `data/styles.edits.json` by name and reviewed.
+- **Auto entries** (`"source": "auto"`), made by every build from published data:
+  - [arammayhem.com](https://arammayhem.com/data/)'s curated champion chains;
+  - [ARAMKit](https://aramkit.com) augment pairs that do much better together than the champion's
+    other pairs.
+
+  Each augment in a chain must be C tier or better for that champion in AramHex (or have too few
+  games to tell). Chains of one champion that share two augments are combined. An auto entry has
+  no play line yet, so the line under the cards lists the augments still to pick. Its id names the
+  champion and its first two augments, e.g. `auto-pantheon-steel-your-heart-tank-engine`.
+
+The build checks every name and writes `data/styles.json` and `data/icons.bin`; never edit those
+two. Their version goes up by one whenever anything in them changes. Never delete
 `data/styles.json`; fix it instead, because a rebuilt list starts again at version 1, and every
 installed Augur with a higher version ignores it.
 
@@ -81,6 +93,18 @@ installed Augur with a higher version ignores it.
   spell are flagged by themselves. The build prints every flagged champion as `review:`.
 - `grants`: which data value of an augment counts toward a goal's stat, e.g. Recursion's
   `AbilityHaste` (60) counts as haste.
+- **To fix an auto entry**, write a hand entry with the same `id`, e.g. to give it a play line or
+  items. It replaces the auto one. `"skip_auto": ["<id>", …]` at the top leaves auto entries out.
+  The build warns when a hand entry's `auto-` id no longer exists, or when it no longer shares two
+  augments with the auto entry it replaces.
+- **Traps:** arammayhem's single-augment "trap" labels become `traps` in the list. A trap gets no
+  chain note on that champion's cards and never sits in that champion's auto chains.
+
+The build also reads ARAMKit's champion files, one a second and only when ARAMKit publishes a new
+data set. It keeps what passed in `data/sources/aramkit.json`, without rates, and a stopped download
+resumes from there. Review files go to `target/` and aren't committed:
+`style-candidates.json` (augment pairs on eight or more champions' chains, ideas for hand entries)
+and `style-auto-sources.json` (where each auto entry came from).
 
 After a build, push `data/` to main: Augur fetches `data/styles.json` and `data/icons.bin` from
 this repo at startup and takes them when their version is higher than the copy it has.
