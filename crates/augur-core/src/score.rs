@@ -30,7 +30,11 @@ fn fits(pack: &DataPack, offer: i64, picks: &[i64]) -> Option<String> {
             continue;
         }
         let Some(picked) = pack.augment(p) else { continue };
-        let shared = picked.tags.iter().filter(|t| offer_tags.contains(t)).count();
+        // Each tag counts once, even if a list names it twice.
+        let mut shared: Vec<&String> = picked.tags.iter().filter(|t| offer_tags.contains(t)).collect();
+        shared.sort();
+        shared.dedup();
+        let shared = shared.len();
         if shared > 0 && best.is_none_or(|(most, _)| shared >= most) {
             best = Some((shared, &picked.name));
         }
@@ -77,6 +81,29 @@ mod tests {
         pack.augments[2].tags = vec!["tank".into(), "shield".into()]; // Immolate shares 2 now
         let views = score(&pack, Some(1), &[1004], &[1003, 1001]);
         assert_eq!(views[0].fits.as_deref(), Some("Upgrade Immolate"));
+    }
+
+    #[test]
+    fn a_tag_listed_twice_counts_once() {
+        let mut pack = sample_pack();
+        pack.augments[0].tags = vec!["tank".into(), "tank".into()]; // Magic Missile [tank, tank]
+        // Shield Bash [tank, shield]: Magic Missile shares one tag, Immolate [tank, burn] one too and
+        // is later, so Immolate wins; the doubled tank mustn't make Magic Missile look closer.
+        let views = score(&pack, Some(1), &[1004], &[1001, 1003]);
+        assert_eq!(views[0].fits.as_deref(), Some("Upgrade Immolate"));
+    }
+
+    #[test]
+    fn unknown_offers_and_picks_are_skipped() {
+        let pack = sample_pack();
+        let views = score(&pack, Some(1), &[4242, 1004], &[9999, 1003]);
+        assert_eq!(views.len(), 2);
+        assert_eq!(
+            (views[0].tier, views[0].fits.clone()),
+            (Tier::NoData, None),
+            "an unknown offer has nothing"
+        );
+        assert_eq!(views[1].fits.as_deref(), Some("Upgrade Immolate"), "an unknown pick is ignored");
     }
 
     #[test]

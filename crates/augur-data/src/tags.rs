@@ -95,16 +95,24 @@ pub fn auto_json(augments: &[Augment], auto: &BTreeMap<i64, Vec<String>>) -> Str
 }
 
 /// data/tags.edits.json: `{"<augment name>": ["tag", …]}`. An entry replaces that augment's
-/// drafted tags; `[]` removes them all. Unknown tags are an error.
+/// drafted tags; `[]` removes them all. Unknown tags, a tag listed twice, and two names that differ
+/// only in case are errors.
 pub fn load_edits(json: &str) -> Result<BTreeMap<String, Vec<String>>, String> {
     let edits: BTreeMap<String, Vec<String>> =
         serde_json::from_str(json).map_err(|e| format!("tags.edits.json: {e}"))?;
+    let mut seen: BTreeMap<String, &str> = BTreeMap::new();
     for (name, tags) in &edits {
         if let Some(bad) = tags.iter().find(|t| !VOCABULARY.contains(&t.as_str())) {
             return Err(format!(
                 "tags.edits.json: \"{name}\" has unknown tag \"{bad}\" (known: {})",
                 VOCABULARY.join(", ")
             ));
+        }
+        if let Some((_, twice)) = tags.iter().enumerate().find(|(i, t)| tags[..*i].contains(t)) {
+            return Err(format!("tags.edits.json: \"{name}\" lists \"{twice}\" twice"));
+        }
+        if let Some(other) = seen.insert(name.to_lowercase(), name) {
+            return Err(format!("tags.edits.json: \"{other}\" and \"{name}\" are the same augment"));
         }
     }
     Ok(edits)
@@ -176,6 +184,14 @@ mod tests {
         assert_eq!(augs[0].tags, vec!["ap"]);
         assert_eq!(augs[1].tags, vec!["ad", "mobility"]);
         assert_eq!(warnings, vec!["tags.edits.json: no augment is called \"Gone Augment\""]);
+    }
+
+    #[test]
+    fn edits_naming_an_augment_twice_or_a_tag_twice_are_refused() {
+        let err = load_edits(r#"{"Magic Missile": ["ap"], "magic missile": ["ad"]}"#).unwrap_err();
+        assert!(err.contains("are the same augment"), "{err}");
+        let err = load_edits(r#"{"Magic Missile": ["ap", "burn", "ap"]}"#).unwrap_err();
+        assert!(err.contains("lists \"ap\" twice"), "{err}");
     }
 
     #[test]
