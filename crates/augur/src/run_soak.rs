@@ -6,6 +6,7 @@ use super::tests::{FakeEnv, logs_dir, ms, pack, read_log};
 use super::*;
 use crate::watch::tests::{capture_of, line, screen_sized, screen_with_cards};
 use augur_core::matcher::Line;
+use augur_core::pack::{Augment, Rarity};
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::sync::OnceLock;
@@ -443,12 +444,22 @@ fn deleted_logs_folder_gets_game_logs() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `pack()` and two more augments, Goliath (5) and Firebrand (6), so a game's second screen can share
+/// no card with its first.
+fn soak_pack() -> DataPack {
+    let mut pack = pack();
+    for (id, name) in [(5, "Goliath"), (6, "Firebrand")] {
+        pack.augments.push(Augment { id, name: name.into(), rarity: Rarity::Gold, tags: vec![] });
+    }
+    pack
+}
+
 #[test]
 fn fifty_games_with_restarts_stay_bounded() {
     let dir = logs_dir("soak");
     let ocr = Lines(RefCell::new(vec![]));
     let t0 = Instant::now();
-    let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+    let mut r = Runner::new(&ocr, soak_pack(), &dir, t0).unwrap();
     r.swap_styles(super::tests::styles(), "built in", &[]);
     let mut e = Counted::default();
     let (cards, w, _) = capture_of(&screen_sized(480, 270, true));
@@ -481,14 +492,13 @@ fn fifty_games_with_restarts_stay_bounded() {
         run_for(&mut r, &mut e, t0, &mut at, 1_000);
         e.env.screen = Some(empty.clone());
         run_for(&mut r, &mut e, t0, &mut at, 3_000);
-        // Screen 2 at level 7: a reroll, then a click.
+        // Screen 2 at level 7, all new cards: a reroll, then a click on the left card.
         e.env.build(7, false);
-        *ocr.0.borrow_mut() =
-            vec![line("Blade Waltz", 0.26), line("Sneakerhead", 0.5), line("Symphony of War", 0.74)];
+        *ocr.0.borrow_mut() = vec![line("Blade Waltz", 0.26), line("Goliath", 0.5), line("Firebrand", 0.74)];
         e.env.screen = Some(cards.clone());
         run_for(&mut r, &mut e, t0, &mut at, 1_000);
         *ocr.0.borrow_mut() =
-            vec![line("Blade Waltz", 0.26), line("Mystic Punch", 0.5), line("Symphony of War", 0.74)];
+            vec![line("Blade Waltz", 0.26), line("Mystic Punch", 0.5), line("Firebrand", 0.74)];
         e.env.screen = Some(rerolled.clone());
         run_for(&mut r, &mut e, t0, &mut at, 1_000);
         e.env.clicks = vec![LEFT_CARD, CORNER];
@@ -511,32 +521,39 @@ fn fifty_games_with_restarts_stay_bounded() {
         assert_eq!(count(&dir, "band-"), 0, "game {g}: bands cleared at the end");
         assert!(r.tracker.picks().is_empty() && !r.tracker.cards_up(), "game {g}");
         run_for(&mut r, &mut e, t0, &mut at, 5_000);
-        history(&mut e.env, id, &[2, 1]);
+        history(&mut e.env, id, &[2, 4]);
         run_for(&mut r, &mut e, t0, &mut at, 15_000);
         assert!(
             r.history.is_none() && r.game_log.is_none(),
             "game {g}: the check finished and closed its log"
         );
+        let game = read_log(&dir, "game-");
+        assert!(game.contains(&format!("Pick check, game {id}: 2 of 2 picks match")), "game {g}:\n{game}");
         e.env.session("Lobby", 2400, 0);
         run_for(&mut r, &mut e, t0, &mut at, 4_000);
         sizes.push(std::fs::metadata(dir.join("augur.log")).unwrap().len());
         e.env.asked.clear();
     }
     let last = read_log(&dir, "game-");
-    for line in ["Reroll, card 2: Sneakerhead -> Mystic Punch", "Clicked card 1", "Pick check, game 1049"] {
+    for line in ["Reroll, card 2: Goliath -> Mystic Punch", "Clicked card 1", "Pick check, game 1049"] {
         assert!(last.contains(line), "{line:?} in\n{last}");
     }
     assert_eq!(count(&dir, "game-"), 20);
     assert_eq!(e.starts, e.stops);
     assert!(e.starts >= 100 && !e.hooked, "{} hook starts", e.starts);
-    let growth: Vec<u64> = sizes.windows(2).map(|w| w[1] - w[0]).collect();
-    let mean = growth.iter().sum::<u64>() / growth.len() as u64;
-    for (g, &bytes) in growth.iter().enumerate() {
-        assert!(
-            bytes < 2048 && bytes.abs_diff(mean) * 10 <= mean,
-            "game {}: {bytes} bytes of augur.log, mean {mean}",
-            g + 1
-        );
+    // augur.log's growth for games 1 to 49, each within 10 % of its kind's mean: the games that
+    // start with a client restart log a few more lines.
+    let growth: Vec<(u64, u64)> = sizes.windows(2).zip(1..).map(|(w, g)| (g, w[1] - w[0])).collect();
+    for restart in [false, true] {
+        let kind: Vec<(u64, u64)> =
+            growth.iter().copied().filter(|(g, _)| (g % 10 == 0) == restart).collect();
+        let mean = kind.iter().map(|(_, bytes)| bytes).sum::<u64>() / kind.len() as u64;
+        for (g, bytes) in kind {
+            assert!(
+                bytes < 2048 && bytes.abs_diff(mean) * 10 <= mean,
+                "game {g}: {bytes} bytes of augur.log, mean {mean} (restart: {restart})"
+            );
+        }
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
