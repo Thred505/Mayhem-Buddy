@@ -60,7 +60,10 @@ impl Shell {
         let mut commands = Vec::new();
         let mut action = Action::None;
         let mut skipped = false;
-        let viewport = ui.ctx().input(|i| (i.viewport().inner_rect, i.viewport().outer_rect));
+        let (viewport, minimized) = ui.ctx().input(|i| {
+            let v = i.viewport();
+            ((v.inner_rect, v.outer_rect), v.minimized == Some(true))
+        });
         {
             let mut shared = Shared::lock(&self.shared);
             if self.screen == Screen::Startup && shared.startup.done(now) {
@@ -82,6 +85,9 @@ impl Shell {
         let width = if self.screen == Screen::Startup { STARTUP_WIDTH } else { MAIN_WIDTH };
         let want = vec2(width, ui.min_rect().max.y.ceil());
         match viewport {
+            // Minimized, the window has no size to fit and the OS ignores the ask, so every frame
+            // would ask again and redraw forever.
+            _ if minimized => {}
             (Some(inner), _) if (inner.size() - want).length() <= 0.5 => {
                 if let (Some(center), Some(outer)) = (self.recenter, viewport.1) {
                     commands.push(ViewportCommand::OuterPosition(center - outer.size() / 2.0));
@@ -118,16 +124,31 @@ mod tests {
 
     /// One frame with the window at `inner` (and a 32-point title bar above it once decorated).
     fn frame(ctx: &Context, shell: &mut Shell, now: Instant, inner: Option<Rect>, bar: f32) -> Frame {
-        let mut input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 600.0))),
-            ..Default::default()
-        };
+        run(ctx, shell, now, inner, bar, None).0
+    }
+
+    /// Like `frame`, with the window's minimized state, and the full output as well.
+    fn run(
+        ctx: &Context,
+        shell: &mut Shell,
+        now: Instant,
+        inner: Option<Rect>,
+        bar: f32,
+        minimized: Option<bool>,
+    ) -> (Frame, egui::FullOutput, usize) {
+        // A minimized window has no screen rect either.
+        let screen = (minimized != Some(true)).then(|| Rect::from_min_size(Pos2::ZERO, vec2(400.0, 600.0)));
+        let mut input = RawInput { screen_rect: screen, ..Default::default() };
         let vp = input.viewports.entry(ViewportId::ROOT).or_default();
         vp.inner_rect = inner;
         vp.outer_rect = inner.map(|r| Rect::from_min_max(r.min - vec2(0.0, bar), r.max));
+        vp.minimized = minimized;
         let mut out = None;
-        ctx.run_ui(input, |ui| out = Some(shell.frame(ui, now))).textures_delta.clear();
-        out.expect("the frame ran")
+        let mut full = ctx.run_ui(input, |ui| out = Some(shell.frame(ui, now)));
+        // The count of new textures, which the tests then drop (egui panics on unapplied ones).
+        let textures = full.textures_delta.set.len();
+        full.textures_delta.clear();
+        (out.expect("the frame ran"), full, textures)
     }
 
     fn ctx() -> Context {
@@ -195,5 +216,65 @@ mod tests {
             heights.push(size.y);
         }
         assert!(heights.windows(2).all(|w| w[0] == w[1]), "{heights:?}");
+    }
+
+    #[test]
+    fn minimized_main_window_asks_nothing() {
+        let t = Instant::now();
+        let data = shared(t);
+        Shared::lock(&data).startup.skip();
+        let (ctx, mut shell) = (ctx(), Shell::new(data));
+        let size = size_asked(&frame(&ctx, &mut shell, t, None, 0.0)).unwrap();
+        let fitted = Rect::from_min_size(Pos2::new(800.0, 400.0), size);
+        assert!(frame(&ctx, &mut shell, t, Some(fitted), 32.0).commands.is_empty());
+        for _ in 0..5 {
+            let (f, full, _) = run(&ctx, &mut shell, t, None, 0.0, Some(true));
+            for c in &f.commands {
+                ctx.send_viewport_cmd(c.clone());
+            }
+            assert!(f.commands.is_empty(), "{:?}", f.commands);
+            assert_eq!(full.viewport_output[&ViewportId::ROOT].repaint_delay, Duration::MAX);
+        }
+    }
+
+    #[test]
+    fn ten_thousand_frames_stay_flat() {
+        let t = Instant::now();
+        let data = shared(t);
+        Shared::lock(&data).startup.skip();
+        let (ctx, mut shell) = (ctx(), Shell::new(data.clone()));
+        let size = size_asked(&frame(&ctx, &mut shell, t, None, 0.0)).unwrap();
+        let fitted = Rect::from_min_size(Pos2::new(800.0, 400.0), size);
+        let statuses = [
+            Status::WaitingForLeague,
+            Status::LeagueOpen,
+            Status::InLobby,
+            Status::InGame,
+            Status::ReadingCards,
+            Status::SetBorderless,
+        ];
+        let names =
+            ["Ahri", "Nunu & Willump", "Renata Glasc", "Jinx", "Kai'Sa", "Lee Sin", "Zed", "Tahm Kench"];
+        let set_view = |i: usize| {
+            let mut shared = Shared::lock(&data);
+            shared.view.status = statuses[i % 6];
+            shared.view.champion = Some(names[(i / 6) % 8].to_string());
+        };
+        for i in 0..48 {
+            set_view(i);
+            frame(&ctx, &mut shell, t, Some(fitted), 32.0);
+        }
+        let memory = ctx.memory(|m| m.data.len());
+        let galleys = ctx.fonts(|f| f.num_galleys_in_cache());
+        let mut textures = 0;
+        for i in 0..10_000 {
+            set_view(i);
+            let (f, _, new) = run(&ctx, &mut shell, t, Some(fitted), 32.0, None);
+            textures += new;
+            assert!(f.commands.is_empty(), "frame {i}: {:?}", f.commands);
+        }
+        assert_eq!(textures, 0);
+        assert_eq!(ctx.memory(|m| m.data.len()), memory);
+        assert!(ctx.fonts(|f| f.num_galleys_in_cache()) <= galleys * 2 + 10);
     }
 }

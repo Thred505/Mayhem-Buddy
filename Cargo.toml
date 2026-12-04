@@ -21,3 +21,6 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 lto = "thin"
 codegen-units = 1
 strip = true
+
+[profile.dev.package."*"]
+opt-level = 2
