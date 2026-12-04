@@ -1,0 +1,557 @@
+//! Auto chains: every source's champion + augment chains, checked against AramHex tiers and
+//! combined where they overlap, so each route shows once and agreement adds up. Pure: the build
+//! downloads, this decides.
+
+use crate::combos::Combo;
+use augur_core::pack::{DataPack, Tier};
+use augur_core::styles::{Kind, Source, Style, StyleItems};
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const ARAMMAYHEM: &str = "arammayhem";
+pub const ARAMKIT: &str = "aramkit";
+/// The most members a combined chain keeps.
+pub const MAX_MEMBERS: usize = 5;
+/// Two chains of one champion sharing this many members are one chain.
+pub const SHARED_TO_COMBINE: usize = 2;
+/// An augment pair in this many champions' chains is a generic candidate.
+pub const CANDIDATE_CHAMPIONS: usize = 8;
+
+pub struct Inputs<'a> {
+    pub pack: &'a DataPack,
+    /// Champion id -> CommunityDragon roles, for the candidates file.
+    pub roles: &'a BTreeMap<i64, Vec<String>>,
+    pub combos: &'a [Combo],
+    /// Champion id -> ARAMKit synergy pairs (`aramkit::Digest::pairs`).
+    pub aramkit: &'a BTreeMap<i64, Vec<[i64; 2]>>,
+    /// The ARAMKit file a champion's pairs came from, kept as a ref.
+    pub aramkit_ref: &'a dyn Fn(i64) -> String,
+}
+
+#[derive(Debug, Default)]
+pub struct Auto {
+    /// Sorted by champion, then more sources, then more members, then members.
+    pub styles: Vec<Style>,
+    /// Champion id -> augment ids labelled "trap", sorted.
+    pub traps: BTreeMap<i64, Vec<i64>>,
+    /// Most champions first.
+    pub candidates: Vec<Candidate>,
+    /// Where each auto entry came from, by id, for review. Never shipped.
+    pub review: Vec<Review>,
+    /// Counts for the build log.
+    pub log: Vec<String>,
+}
+
+/// An auto entry's sources and the pages and files behind it.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Review {
+    pub id: String,
+    pub sources: Vec<String>,
+    pub refs: Vec<String>,
+}
+
+/// An augment pair many champions' chains share: a generic entry to consider. Never shipped.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Candidate {
+    pub pair: [String; 2],
+    pub champions: Vec<String>,
+    /// Role -> how many of those champions have it.
+    pub roles: BTreeMap<String, usize>,
+    /// On how many of those champions ARAMKit measures the pair as better together.
+    pub aramkit_confirmed: usize,
+    pub refs: Vec<String>,
+}
+
+/// One chain from one source, before combining.
+struct Found {
+    champion: i64,
+    members: Vec<i64>,
+    source: &'static str,
+    reference: String,
+}
+
+/// A combined chain: members in first-seen order, and which sources and how many chains back each.
+#[derive(Default)]
+struct Group {
+    members: Vec<i64>,
+    sources: BTreeSet<&'static str>,
+    member_sources: BTreeMap<i64, BTreeSet<&'static str>>,
+    member_chains: BTreeMap<i64, usize>,
+    refs: Vec<String>,
+}
+
+impl Group {
+    fn add(&mut self, f: &Found) {
+        for m in &f.members {
+            if !self.members.contains(m) {
+                self.members.push(*m);
+            }
+            self.member_sources.entry(*m).or_default().insert(f.source);
+            *self.member_chains.entry(*m).or_default() += 1;
+        }
+        self.sources.insert(f.source);
+        if !self.refs.contains(&f.reference) {
+            self.refs.push(f.reference.clone());
+        }
+    }
+
+    fn absorb(&mut self, other: Group) {
+        for m in other.members {
+            if !self.members.contains(&m) {
+                self.members.push(m);
+            }
+        }
+        for (m, s) in other.member_sources {
+            self.member_sources.entry(m).or_default().extend(s);
+        }
+        for (m, n) in other.member_chains {
+            *self.member_chains.entry(m).or_default() += n;
+        }
+        self.sources.extend(other.sources);
+        for r in other.refs {
+            if !self.refs.contains(&r) {
+                self.refs.push(r);
+            }
+        }
+    }
+
+    fn shared(&self, members: &[i64]) -> usize {
+        members.iter().filter(|m| self.members.contains(m)).count()
+    }
+
+    /// Members backed by more sources first, then by more chains, then first seen; at most
+    /// `MAX_MEMBERS`.
+    fn ranked(&self) -> Vec<i64> {
+        let mut ranked: Vec<(usize, i64)> = self.members.iter().copied().enumerate().collect();
+        ranked.sort_by_key(|(seen, m)| {
+            (std::cmp::Reverse((self.member_sources[m].len(), self.member_chains[m])), *seen)
+        });
+        ranked.into_iter().map(|(_, m)| m).take(MAX_MEMBERS).collect()
+    }
+}
+
+/// Our augment for a source's English name. Sources write "Quest: Steel Your Heart" where the
+/// game data says "Steel Your Heart".
+fn augment(pack: &DataPack, name: &str) -> Option<i64> {
+    let found =
+        pack.augment_by_name(name).or_else(|| pack.augment_by_name(name.trim().strip_prefix("Quest: ")?));
+    found.map(|a| a.id)
+}
+
+/// C or better, or "few games". No data means the champion has no games with the augment: it
+/// isn't offered to them, so a chain holding it can't happen.
+fn passes(pack: &DataPack, champion: i64, augment: i64) -> bool {
+    matches!(pack.tier(champion, augment), Tier::S | Tier::A | Tier::B | Tier::C | Tier::FewGames)
+}
+
+fn slug(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+    }
+    out.trim_end_matches('-').to_string()
+}
+
+pub fn build(input: &Inputs) -> Auto {
+    let pack = input.pack;
+    let mut auto = Auto::default();
+    let mut found: Vec<Found> = Vec::new();
+    let (mut unknown_champions, mut trimmed, mut too_short) = (0, 0, 0);
+    let mut traps: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
+    let mut combos: Vec<&Combo> = input.combos.iter().collect();
+    combos.sort_by_key(|c| c.id);
+    for c in combos {
+        let Some(champion) = pack.champion_by_name(&c.champion).map(|ch| ch.id) else {
+            unknown_champions += 1;
+            continue;
+        };
+        let mut members = Vec::new();
+        for name in &c.augments {
+            match augment(pack, name) {
+                Some(id) if !members.contains(&id) => members.push(id),
+                Some(_) => {}
+                None => trimmed += 1,
+            }
+        }
+        if c.augments.len() == 1 {
+            if c.types.iter().any(|t| t == "trap")
+                && let Some(id) = members.first()
+            {
+                traps.entry(champion).or_default().insert(*id);
+            }
+            continue;
+        }
+        if members.len() < 2 {
+            too_short += 1;
+            continue;
+        }
+        found.push(Found { champion, members, source: ARAMMAYHEM, reference: c.url.clone() });
+    }
+    for (champion, pairs) in input.aramkit {
+        if pack.champions.binary_search_by_key(champion, |c| c.id).is_err() {
+            unknown_champions += 1;
+            continue;
+        }
+        for pair in pairs {
+            if pair.iter().all(|id| pack.augment(*id).is_some()) {
+                let reference = (input.aramkit_ref)(*champion);
+                found.push(Found { champion: *champion, members: pair.to_vec(), source: ARAMKIT, reference });
+            } else {
+                trimmed += 1;
+            }
+        }
+    }
+    auto.candidates = candidates(input, &found);
+
+    let before = found.len();
+    found.retain(|f| f.members.iter().all(|m| passes(pack, f.champion, *m)));
+    let gated = before - found.len();
+
+    let mut groups: BTreeMap<i64, Vec<Group>> = BTreeMap::new();
+    for f in &found {
+        let list = groups.entry(f.champion).or_default();
+        // The earliest group it shares enough with takes it in, so first-seen order holds; the
+        // grown group may then reach later groups it now shares enough with.
+        let mut merged = match list.iter().position(|g| g.shared(&f.members) >= SHARED_TO_COMBINE) {
+            Some(i) => list.remove(i),
+            None => Group::default(),
+        };
+        merged.add(f);
+        while let Some(i) = list.iter().position(|g| g.shared(&merged.members) >= SHARED_TO_COMBINE) {
+            let later = list.remove(i);
+            merged.absorb(later);
+        }
+        list.push(merged);
+    }
+
+    let mut ids = BTreeSet::new();
+    for (champion, list) in groups {
+        let alias = pack
+            .champions
+            .iter()
+            .find(|c| c.id == champion)
+            .map_or(String::new(), |c| c.alias.to_lowercase());
+        let mut entries: Vec<(Style, Review)> = list
+            .into_iter()
+            .map(|g| {
+                let members = g.ranked();
+                let first = &pack.augment(members[0]).expect("members are known augments").name;
+                let review = Review {
+                    id: String::new(),
+                    sources: g.sources.iter().map(|s| s.to_string()).collect(),
+                    refs: g.refs,
+                };
+                let style = Style {
+                    id: format!("auto-{alias}-{}", slug(first)),
+                    name: format!("{first} chain"),
+                    kind: Kind::Champion,
+                    roles: Vec::new(),
+                    champions: vec![champion],
+                    skip: Vec::new(),
+                    full: members.len() as u32,
+                    core: members,
+                    support: Vec::new(),
+                    play: String::new(),
+                    items: StyleItems::default(),
+                    champion_items: BTreeMap::new(),
+                    goal: None,
+                    targets: BTreeMap::new(),
+                    source: Source::Auto,
+                };
+                (style, review)
+            })
+            .collect();
+        entries.sort_by(|(a, ra), (b, rb)| {
+            (rb.sources.len(), b.core.len())
+                .cmp(&(ra.sources.len(), a.core.len()))
+                .then_with(|| a.core.cmp(&b.core))
+        });
+        for (mut e, mut r) in entries {
+            let base = e.id.clone();
+            let mut n = 2;
+            while !ids.insert(e.id.clone()) {
+                e.id = format!("{base}-{n}");
+                n += 1;
+            }
+            r.id = e.id.clone();
+            auto.styles.push(e);
+            auto.review.push(r);
+        }
+    }
+    auto.traps = traps.into_iter().map(|(c, t)| (c, t.into_iter().collect())).collect();
+    let by_source = |s: &str| auto.review.iter().filter(|r| r.sources.iter().any(|x| x == s)).count();
+    auto.log = vec![
+        format!(
+            "Auto chains: {} ({} with arammayhem, {} with ARAMKit, {} with both), {} traps, {} candidates.",
+            auto.styles.len(),
+            by_source(ARAMMAYHEM),
+            by_source(ARAMKIT),
+            auto.review.iter().filter(|r| r.sources.len() > 1).count(),
+            auto.traps.values().map(Vec::len).sum::<usize>(),
+            auto.candidates.len()
+        ),
+        format!(
+            "Dropped: {gated} chains by the tier gate, {too_short} with under 2 known augments; \
+             {trimmed} augment names not in Mayhem; {unknown_champions} unknown champions."
+        ),
+    ];
+    auto
+}
+
+/// Pairs that many champions' chains share, counted over every chain found (gated or not).
+fn candidates(input: &Inputs, found: &[Found]) -> Vec<Candidate> {
+    let pack = input.pack;
+    let mut by_pair: BTreeMap<[i64; 2], (BTreeSet<i64>, Vec<String>)> = BTreeMap::new();
+    for f in found {
+        for (i, a) in f.members.iter().enumerate() {
+            for b in &f.members[i + 1..] {
+                let entry = by_pair.entry([*a.min(b), *a.max(b)]).or_default();
+                entry.0.insert(f.champion);
+                if f.source == ARAMMAYHEM && entry.1.len() < 5 && !entry.1.contains(&f.reference) {
+                    entry.1.push(f.reference.clone());
+                }
+            }
+        }
+    }
+    let name = |id: i64| pack.augment(id).map_or(id.to_string(), |a| a.name.clone());
+    let champ =
+        |id: i64| pack.champions.iter().find(|c| c.id == id).map_or(id.to_string(), |c| c.name.clone());
+    let mut out: Vec<Candidate> = by_pair
+        .into_iter()
+        .filter(|(_, (champions, _))| champions.len() >= CANDIDATE_CHAMPIONS)
+        .map(|(pair, (champions, refs))| {
+            let mut roles = BTreeMap::new();
+            for r in champions.iter().flat_map(|c| input.roles.get(c).into_iter().flatten()) {
+                *roles.entry(r.clone()).or_default() += 1;
+            }
+            let aramkit_confirmed =
+                champions.iter().filter(|c| input.aramkit.get(c).is_some_and(|p| p.contains(&pair))).count();
+            Candidate {
+                pair: [name(pair[0]), name(pair[1])],
+                champions: champions.iter().map(|c| champ(*c)).collect(),
+                roles,
+                aramkit_confirmed,
+                refs,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| b.champions.len().cmp(&a.champions.len()).then_with(|| a.pair.cmp(&b.pair)));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Augments: 1 Steel Your Heart, 2 Tank Engine, 3 Goliath, 4 Heavy Hitter, 5 Archmage,
+    // 6 Shrink Engine. Champions: 1 Annie, 22 Ashe, 80 Pantheon.
+    // Tiers by augment 1..6 — Pantheon: S A B C D ?   Ashe: B B B B S ?   Annie: A A - - - -
+    const PACK: &str = r#"{"patch": "16.23", "aramhex_seq": 24,
+      "augments": [{"id": 1, "name": "Steel Your Heart", "rarity": "prismatic"},
+                   {"id": 2, "name": "Tank Engine", "rarity": "prismatic"},
+                   {"id": 3, "name": "Goliath", "rarity": "gold"},
+                   {"id": 4, "name": "Heavy Hitter", "rarity": "silver"},
+                   {"id": 5, "name": "Archmage", "rarity": "prismatic"},
+                   {"id": 6, "name": "Shrink Engine", "rarity": "gold"}],
+      "champions": [{"id": 1, "name": "Annie", "alias": "Annie"},
+                    {"id": 22, "name": "Ashe", "alias": "Ashe"},
+                    {"id": 80, "name": "Pantheon", "alias": "Pantheon"}],
+      "tiers": {"80": "SABCD?", "22": "BBBBS?", "1": "AA----"}}"#;
+
+    fn combo(id: i64, champion: &str, augments: &[&str], types: &[&str]) -> Combo {
+        Combo {
+            id,
+            champion: champion.into(),
+            augments: augments.iter().map(|a| a.to_string()).collect(),
+            types: types.iter().map(|t| t.to_string()).collect(),
+            url: format!("https://arammayhem.com/combo/{id}/"),
+        }
+    }
+
+    fn run(combos: &[Combo], aramkit: &[(i64, Vec<[i64; 2]>)]) -> Auto {
+        let pack = DataPack::from_json(PACK).unwrap();
+        let roles = BTreeMap::from([(80, vec!["fighter".to_string()]), (22, vec!["marksman".to_string()])]);
+        let aramkit: BTreeMap<i64, Vec<[i64; 2]>> = aramkit.iter().cloned().collect();
+        let refs = |id: i64| format!("ak/{id}.json");
+        build(&Inputs { pack: &pack, roles: &roles, combos, aramkit: &aramkit, aramkit_ref: &refs })
+    }
+
+    fn members(s: &Style) -> Vec<i64> {
+        s.core.clone()
+    }
+
+    #[test]
+    fn a_curated_chain_becomes_an_auto_entry() {
+        let a =
+            run(&[combo(591, "Pantheon", &["Quest: Steel Your Heart", "Tank Engine", "Goliath"], &[])], &[]);
+        assert_eq!(a.styles.len(), 1);
+        let s = &a.styles[0];
+        assert_eq!(s.id, "auto-pantheon-steel-your-heart");
+        assert_eq!(s.name, "Steel Your Heart chain");
+        assert_eq!((members(s), s.full, s.champions.clone()), (vec![1, 2, 3], 3, vec![80]));
+        assert_eq!((s.kind, s.source, s.play.as_str()), (Kind::Champion, Source::Auto, ""));
+        let r = &a.review[0];
+        assert_eq!(
+            (r.id.as_str(), r.sources.clone()),
+            ("auto-pantheon-steel-your-heart", vec!["arammayhem".to_string()])
+        );
+        assert_eq!(r.refs, vec!["https://arammayhem.com/combo/591/"]);
+    }
+
+    #[test]
+    fn the_gate_drops_a_chain_with_a_weak_or_unoffered_augment() {
+        // Archmage (5) is D on Pantheon and has no data on Annie: not offered to her.
+        let a = run(
+            &[
+                combo(1, "Pantheon", &["Tank Engine", "Archmage"], &[]),
+                combo(2, "Annie", &["Steel Your Heart", "Archmage"], &[]),
+                combo(3, "Pantheon", &["Tank Engine", "Shrink Engine"], &[]), // few games passes
+            ],
+            &[],
+        );
+        assert_eq!(a.styles.iter().map(members).collect::<Vec<_>>(), vec![vec![2, 6]]);
+        assert!(a.log[1].contains("2 chains by the tier gate"), "{:?}", a.log);
+    }
+
+    #[test]
+    fn unknown_names_are_trimmed_and_short_chains_dropped() {
+        let a = run(
+            &[
+                combo(1, "Pantheon", &["Tank Engine", "Void Rift", "Goliath"], &[]),
+                combo(2, "Pantheon", &["Executioner", "Steel Your Heart"], &[]),
+                combo(3, "Nobody", &["Tank Engine", "Goliath"], &[]),
+            ],
+            &[],
+        );
+        assert_eq!(a.styles.iter().map(members).collect::<Vec<_>>(), vec![vec![2, 3]]);
+        assert!(a.log[1].contains("1 with under 2 known augments"), "{:?}", a.log);
+        assert!(a.log[1].contains("2 augment names not in Mayhem; 1 unknown champions"), "{:?}", a.log);
+    }
+
+    #[test]
+    fn chains_sharing_two_members_combine_and_one_member_does_not() {
+        let a = run(
+            &[
+                combo(1, "Pantheon", &["Steel Your Heart", "Tank Engine"], &[]),
+                combo(2, "Pantheon", &["Tank Engine", "Steel Your Heart", "Goliath"], &[]),
+                combo(3, "Pantheon", &["Tank Engine", "Shrink Engine"], &[]), // shares only Tank Engine
+            ],
+            &[(80, vec![[2, 3]])], // ARAMKit: Tank Engine + Goliath on Pantheon
+        );
+        assert_eq!(a.styles.len(), 2);
+        let tank = &a.styles[0];
+        // Tank Engine: both sources, 3 chains. Goliath: both, 2. Steel Your Heart: one source, 2.
+        assert_eq!(members(tank), vec![2, 3, 1]);
+        assert_eq!(tank.id, "auto-pantheon-tank-engine");
+        assert_eq!(a.review[0].sources, vec!["aramkit", "arammayhem"]);
+        assert_eq!(a.review[0].refs.len(), 3);
+        assert_eq!(members(&a.styles[1]), vec![2, 6], "one source sorts after two");
+        assert_eq!(a.styles[1].id, "auto-pantheon-tank-engine-2");
+        assert!(a.log[0].contains("2 with arammayhem, 1 with ARAMKit, 1 with both"), "{:?}", a.log);
+    }
+
+    #[test]
+    fn a_later_chain_can_join_two_groups() {
+        let a = run(
+            &[
+                combo(1, "Ashe", &["Steel Your Heart", "Tank Engine"], &[]),
+                combo(2, "Ashe", &["Goliath", "Heavy Hitter"], &[]),
+                combo(3, "Ashe", &["Tank Engine", "Steel Your Heart", "Goliath", "Heavy Hitter"], &[]),
+            ],
+            &[],
+        );
+        assert_eq!(a.styles.len(), 1);
+        assert_eq!(members(&a.styles[0]).len(), 4);
+    }
+
+    #[test]
+    fn a_combined_chain_keeps_at_most_five_members() {
+        let a = run(
+            &[
+                combo(1, "Ashe", &["Steel Your Heart", "Tank Engine", "Goliath"], &[]),
+                combo(
+                    2,
+                    "Ashe",
+                    &["Steel Your Heart", "Tank Engine", "Heavy Hitter", "Archmage", "Shrink Engine"],
+                    &[],
+                ),
+            ],
+            &[],
+        );
+        // Steel Your Heart and Tank Engine are in both chains, so they lead; Shrink Engine, seen
+        // last with one chain, is the one left out.
+        assert_eq!(members(&a.styles[0]), vec![1, 2, 3, 4, 5]);
+        assert_eq!(a.styles[0].full, 5);
+    }
+
+    #[test]
+    fn aramkit_pairs_add_chains_for_champions_curated_lists_miss() {
+        let a = run(&[], &[(22, vec![[5, 6], [5, 77]]), (999, vec![[1, 2]])]);
+        assert_eq!(a.styles.len(), 1, "77 isn't a Mayhem augment, 999 isn't a champion");
+        let s = &a.styles[0];
+        assert_eq!((s.id.as_str(), members(s)), ("auto-ashe-archmage", vec![5, 6]));
+        assert_eq!(a.review[0].sources, vec!["aramkit"]);
+        assert_eq!(a.review[0].refs, vec!["ak/22.json"]);
+    }
+
+    #[test]
+    fn single_augment_traps_become_a_block_list_and_other_labels_are_unused() {
+        let a = run(
+            &[
+                combo(1, "Pantheon", &["Archmage"], &["trap"]),
+                combo(2, "Pantheon", &["Goliath"], &["god"]),
+                combo(3, "Ashe", &["Quest: Steel Your Heart"], &["trap", "entertainment"]),
+            ],
+            &[],
+        );
+        assert!(a.styles.is_empty());
+        assert_eq!(a.traps, BTreeMap::from([(22, vec![1]), (80, vec![5])]));
+    }
+
+    #[test]
+    fn pairs_on_many_champions_become_candidates() {
+        let few = run(
+            &[
+                combo(1, "Pantheon", &["Tank Engine", "Goliath"], &[]),
+                combo(2, "Ashe", &["Tank Engine", "Goliath"], &[]),
+            ],
+            &[],
+        );
+        assert!(few.candidates.is_empty(), "2 champions are too few");
+        let pack = DataPack::from_json(PACK).unwrap();
+        let champions = [1, 2, 3, 4, 5, 6, 7, 22];
+        let found: Vec<Found> = champions
+            .iter()
+            .map(|c| Found {
+                champion: *c,
+                members: vec![2, 3],
+                source: ARAMMAYHEM,
+                reference: format!("r{c}"),
+            })
+            .collect();
+        let aramkit = BTreeMap::from([(22, vec![[2, 3]])]);
+        let roles = BTreeMap::from([(22, vec!["marksman".to_string()])]);
+        let input = Inputs {
+            pack: &pack,
+            roles: &roles,
+            combos: &[],
+            aramkit: &aramkit,
+            aramkit_ref: &|_| String::new(),
+        };
+        let c = candidates(&input, &found);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].pair, ["Tank Engine".to_string(), "Goliath".to_string()]);
+        assert_eq!((c[0].champions.len(), c[0].refs.len(), c[0].aramkit_confirmed), (8, 5, 1));
+        assert_eq!(c[0].roles, BTreeMap::from([("marksman".to_string(), 1)]));
+    }
+
+    #[test]
+    fn slugs_are_plain() {
+        assert_eq!(slug("Quest: Wooglet's Witchcap"), "quest-wooglet-s-witchcap");
+        assert_eq!(slug("BEES!!!"), "bees");
+    }
+}

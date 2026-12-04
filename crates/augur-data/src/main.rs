@@ -4,6 +4,7 @@
 //!   augur-data score <champion> <augment>... [--picked <augment>...]
 
 mod aramkit;
+mod chains;
 mod champdata;
 mod combos;
 mod items;
