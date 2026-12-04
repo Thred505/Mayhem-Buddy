@@ -158,7 +158,7 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
                 .values
                 .get(&id)
                 .and_then(|v| v.get(key))
-                .ok_or(format!("grants: {name} has no data value {key}"))?;
+                .ok_or_else(|| format!("grants: {name} has no data value {key}"))?;
             grants.entry(id).or_default().insert(stat.clone(), *value);
         }
     }
@@ -247,11 +247,11 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
 }
 
 fn augment_id(pack: &DataPack, name: &str) -> Result<i64, String> {
-    pack.augment_by_name(name).map(|a| a.id).ok_or(format!("no Mayhem augment called \"{name}\""))
+    pack.augment_by_name(name).map(|a| a.id).ok_or_else(|| format!("no Mayhem augment called \"{name}\""))
 }
 
 fn champion_id(pack: &DataPack, name: &str) -> Result<i64, String> {
-    pack.champion_by_name(name).map(|c| c.id).ok_or(format!("no champion called \"{name}\""))
+    pack.champion_by_name(name).map(|c| c.id).ok_or_else(|| format!("no champion called \"{name}\""))
 }
 
 fn build_style(
@@ -323,7 +323,7 @@ fn build_style(
                     .get(&core[0])
                     .and_then(|v| v.get("RefundPercent"))
                     .copied()
-                    .ok_or(format!("{} has no RefundPercent; set goal.refund", e.core[0]))?,
+                    .ok_or_else(|| format!("{} has no RefundPercent; set goal.refund", e.core[0]))?,
             };
             for (&id, data) in champions.iter().filter(|(id, data)| suits(**id, data)) {
                 let o = overrides.get(&id);

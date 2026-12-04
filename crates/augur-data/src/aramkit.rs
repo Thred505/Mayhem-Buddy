@@ -262,7 +262,7 @@ mod tests {
     impl Fetch for Fake {
         fn get(&self, url: &str) -> Result<Vec<u8>, String> {
             self.asked.borrow_mut().push(url.to_string());
-            self.bodies.get(url).map(|b| b.as_bytes().to_vec()).ok_or(format!("{url}: 404"))
+            self.bodies.get(url).map(|b| b.as_bytes().to_vec()).ok_or_else(|| format!("{url}: 404"))
         }
     }
 

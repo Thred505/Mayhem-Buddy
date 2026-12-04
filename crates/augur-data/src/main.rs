@@ -283,10 +283,11 @@ fn score_cmd(dir: &Path, args: &[String]) -> Result<(), String> {
         std::fs::read_to_string(dir.join("starter.json")).map_err(|e| format!("data/starter.json: {e}"))?;
     let pack = DataPack::from_json(&json)?;
     let (champion, rest) = args.split_first().ok_or("score needs a champion name")?;
-    let champion = pack.champion_by_name(champion).ok_or(format!("no champion called \"{champion}\""))?;
+    let champion =
+        pack.champion_by_name(champion).ok_or_else(|| format!("no champion called \"{champion}\""))?;
     let split = rest.iter().position(|a| a == "--picked").unwrap_or(rest.len());
     let find = |name: &String| {
-        pack.augment_by_name(name).map(|a| a.id).ok_or(format!("no augment called \"{name}\""))
+        pack.augment_by_name(name).map(|a| a.id).ok_or_else(|| format!("no augment called \"{name}\""))
     };
     let offers = rest[..split].iter().map(find).collect::<Result<Vec<_>, _>>()?;
     let picks = rest.get(split + 1..).unwrap_or(&[]).iter().map(find).collect::<Result<Vec<_>, _>>()?;

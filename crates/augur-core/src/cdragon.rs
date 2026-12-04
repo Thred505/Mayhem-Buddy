@@ -42,7 +42,7 @@ pub fn mayhem_augments(cherry_json: &str, lists_json: &str) -> Result<Vec<Augmen
     let list = lists
         .iter()
         .find(|l| l.mode_name == MAYHEM_MODE)
-        .ok_or(format!("{LISTS} has no {MAYHEM_MODE} list"))?;
+        .ok_or_else(|| format!("{LISTS} has no {MAYHEM_MODE} list"))?;
     let by_name: HashMap<&str, &CherryAugment> =
         cherry.iter().map(|c| (c.augment_name_id.as_str(), c)).collect();
     let mut out = Vec::new();

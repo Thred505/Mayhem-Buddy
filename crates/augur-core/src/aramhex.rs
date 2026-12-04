@@ -73,7 +73,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 
 /// Checks a downloaded file against the SHA-256 that `latest.json` lists for it.
 pub fn verify(latest: &Latest, file: &str, bytes: &[u8]) -> Result<(), String> {
-    let want = latest.files.get(file).ok_or(format!("AramHex latest.json does not list {file}"))?;
+    let want = latest.files.get(file).ok_or_else(|| format!("AramHex latest.json does not list {file}"))?;
     let got = sha256_hex(bytes);
     if got.eq_ignore_ascii_case(&want.sha256) {
         Ok(())

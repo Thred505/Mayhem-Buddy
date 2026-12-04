@@ -34,7 +34,7 @@ impl FakeFetch {
 impl Fetch for FakeFetch {
     fn get(&self, url: &str) -> Result<Vec<u8>, String> {
         self.asked.borrow_mut().push(url.to_string());
-        self.bodies.get(url).cloned().ok_or(format!("{url}: 404"))
+        self.bodies.get(url).cloned().ok_or_else(|| format!("{url}: 404"))
     }
 }
 
