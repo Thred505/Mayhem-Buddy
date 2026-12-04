@@ -19,9 +19,19 @@ use augur_core::{aramhex, cdragon, score, styles, tiers};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
+
+/// The list's size limit. Augur refuses lists over 512 KB; staying well under keeps room.
+const MAX_LIST_BYTES: usize = 300 * 1024;
 
 fn data_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data")
+}
+
+/// Review files (generic candidates, where each auto entry came from). In `target/`, so they're
+/// never committed.
+fn review_file(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(name)
 }
 
 fn main() -> ExitCode {
@@ -97,6 +107,32 @@ fn build_styles(
     let unread: Vec<&str> =
         pack.champions.iter().filter(|c| !facts.contains_key(&c.id)).map(|c| c.name.as_str()).collect();
 
+    println!("arammayhem combos…");
+    let combos = combos::parse(&http.get(combos::URL)?)?;
+    println!("ARAMKit pairs (each champion file a second apart, only for a new ARAMKit data set)…");
+    let digest_path = dir.join(aramkit::DIGEST_FILE);
+    let previous_digest = match std::fs::read_to_string(&digest_path) {
+        Ok(s) => Some(aramkit::Digest::from_json(&s)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{}: {e}", digest_path.display())),
+    };
+    let digest =
+        aramkit::fetch_digest(http, aramkit::BASE, previous_digest.as_ref(), Duration::from_secs(1))?;
+    // Saved at once: it only reflects ARAMKit's data, so a later failure needn't download it again.
+    std::fs::create_dir_all(dir.join("sources")).map_err(|e| format!("data/sources: {e}"))?;
+    write(&digest_path, &digest.to_json())?;
+    let aramkit_ref = |id| aramkit::champion_url(aramkit::BASE, &digest.data_path, id);
+    let auto = chains::build(&chains::Inputs {
+        pack,
+        roles: &roles,
+        combos: &combos,
+        aramkit: &digest.pairs,
+        aramkit_ref: &aramkit_ref,
+    });
+    for line in &auto.log {
+        println!("{line}");
+    }
+
     let patch: String = version.split('.').take(2).collect::<Vec<_>>().join(".");
     let previous = match std::fs::read_to_string(dir.join(styles::STYLES_FILE)) {
         Ok(s) => Some(s),
@@ -111,8 +147,17 @@ fn build_styles(
         values: &values,
         items: &items,
         core_builds: &core_builds,
+        auto: &auto,
     };
     let built = style_build::build(&edits, &game, previous.as_deref())?;
+    let json = built.styles.to_json() + "\n";
+    if json.len() > MAX_LIST_BYTES {
+        return Err(format!(
+            "styles.json would be {} KB, over {} KB",
+            json.len() / 1024,
+            MAX_LIST_BYTES / 1024
+        ));
+    }
 
     println!("Icons for {} items…", built.styles.items.len());
     let mut icons = Icons { version: built.styles.version, png: BTreeMap::new() };
@@ -120,11 +165,14 @@ fn build_styles(
         let png = http.get(&items::icon_url(&version, *id))?;
         icons.png.insert(*id, items::small_icon(&png).map_err(|e| format!("item {id}'s icon: {e}"))?);
     }
-    let json = built.styles.to_json() + "\n";
     let icon_bytes = icons.encode();
     Icons::decode(&icon_bytes)?; // what Augur will load must load
     write(&dir.join(styles::STYLES_FILE), &json)?;
     std::fs::write(dir.join(styles::ICONS_FILE), &icon_bytes).map_err(|e| format!("icons.bin: {e}"))?;
+    let candidates = serde_json::to_string_pretty(&auto.candidates).expect("candidates serialize") + "\n";
+    write(&review_file("style-candidates.json"), &candidates)?;
+    let sources = serde_json::to_string_pretty(&auto.review).expect("review serializes") + "\n";
+    write(&review_file("style-auto-sources.json"), &sources)?;
 
     let targets: usize = built.styles.styles.iter().map(|s| s.targets.len()).sum();
     println!(
@@ -136,6 +184,14 @@ fn build_styles(
         built.styles.grants.len()
     );
     println!("Wrote data/icons.bin ({} KB).", icon_bytes.len() / 1024);
+    for line in &built.log {
+        println!("{line}");
+    }
+    println!(
+        "Wrote target/style-candidates.json ({} generic candidates) and target/style-auto-sources.json \
+         (not committed).",
+        auto.candidates.len()
+    );
     for line in &built.review {
         println!("review: {line}");
     }

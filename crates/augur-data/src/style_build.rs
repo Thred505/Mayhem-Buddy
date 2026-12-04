@@ -2,6 +2,7 @@
 //! `data/styles.json`. Every name is resolved to an id here, and every goal is worked out per
 //! champion, so Augur only looks things up during a game.
 
+use crate::chains::Auto;
 use crate::champdata::ROLES;
 use crate::items::{self, Items};
 use augur_core::goals::loop_target;
@@ -25,6 +26,9 @@ pub struct Edits {
     pub grants: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(default)]
     pub styles: Vec<EditStyle>,
+    /// Ids of auto entries to leave out of the list.
+    #[serde(default)]
+    pub skip_auto: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -111,6 +115,8 @@ pub struct GameData<'a> {
     pub values: &'a HashMap<i64, BTreeMap<String, f64>>,
     pub items: &'a Items,
     pub core_builds: &'a BTreeMap<i64, Vec<i64>>,
+    /// Chains made from published data (`chains::build`), and their traps.
+    pub auto: &'a Auto,
 }
 
 pub struct Built {
@@ -118,10 +124,13 @@ pub struct Built {
     /// "style: Champion (why)" for every champion a loop suits but got no target. An override
     /// with `spells` or `target` fixes one.
     pub review: Vec<String>,
+    /// Hand edits that no longer match an auto entry, for the build log.
+    pub log: Vec<String>,
 }
 
-/// Build the list. `previous` is the current `styles.json`: the version stays when nothing
-/// changed and goes up by one when anything did. `None` starts at version 1; a `previous` that
+/// Build the list: the hand entries, then the auto entries a hand entry doesn't replace (same
+/// id) and `skip_auto` doesn't drop. `previous` is the current `styles.json`: the version stays
+/// when nothing changed and goes up by one when anything did. `None` starts at version 1; a `previous` that
 /// doesn't parse is an error, so a damaged file can't silently reset the version.
 pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<Built, String> {
     let pack = game.pack;
@@ -171,6 +180,23 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
         styles.push(style);
     }
 
+    let mut log = Vec::new();
+    let is_auto = |id: &str| game.auto.styles.iter().any(|a| a.id == id);
+    for id in edits.skip_auto.iter().filter(|id| !is_auto(id)) {
+        log.push(format!("skip_auto: no auto entry is called {id} any more"));
+    }
+    for e in edits.styles.iter().filter(|e| e.id.starts_with("auto-") && !is_auto(&e.id)) {
+        log.push(format!("hand entry {}: no auto entry has this id any more; check it still applies", e.id));
+    }
+    let hand: BTreeSet<String> = styles.iter().map(|s| s.id.clone()).collect();
+    styles.extend(
+        game.auto
+            .styles
+            .iter()
+            .filter(|a| !hand.contains(&a.id) && !edits.skip_auto.contains(&a.id))
+            .cloned(),
+    );
+
     let used: BTreeSet<i64> = styles
         .iter()
         .flat_map(|s| s.items.ap.iter().chain(&s.items.ad).chain(s.champion_items.values().flatten()))
@@ -187,7 +213,7 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
         champions,
         grants,
         items,
-        traps: BTreeMap::new(),
+        traps: game.auto.traps.clone(),
     };
     let prev =
         previous.map(StylePack::from_json).transpose().map_err(|e| format!("previous styles.json: {e}"))?;
@@ -204,7 +230,7 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
     if let Some(w) = warnings.iter().chain(&trimmed).next() {
         return Err(format!("the built list doesn't load cleanly: {w}"));
     }
-    Ok(Built { styles: next, review })
+    Ok(Built { styles: next, review, log })
 }
 
 fn augment_id(pack: &DataPack, name: &str) -> Result<i64, String> {
@@ -441,6 +467,10 @@ mod tests {
     }
 
     fn run(edits: &str, previous: Option<&str>) -> Result<Built, String> {
+        run_auto(edits, previous, &Auto::default())
+    }
+
+    fn run_auto(edits: &str, previous: Option<&str>, auto: &Auto) -> Result<Built, String> {
         let f = fixture();
         let game = GameData {
             pack: &f.pack,
@@ -450,8 +480,64 @@ mod tests {
             values: &f.values,
             items: &f.items,
             core_builds: &f.core_builds,
+            auto,
         };
         build(&load_edits(edits)?, &game, previous)
+    }
+
+    fn auto_entry(id: &str, champion: i64, core: Vec<i64>) -> Style {
+        Style {
+            id: id.into(),
+            name: "Archmage chain".into(),
+            kind: Kind::Champion,
+            roles: vec![],
+            champions: vec![champion],
+            skip: vec![],
+            full: core.len() as u32,
+            core,
+            support: vec![],
+            play: String::new(),
+            items: StyleItems::default(),
+            champion_items: BTreeMap::new(),
+            goal: None,
+            targets: BTreeMap::new(),
+            source: Source::Auto,
+        }
+    }
+
+    #[test]
+    fn auto_entries_follow_the_hand_entries_and_hand_edits_win() {
+        let auto = Auto {
+            styles: vec![
+                auto_entry("auto-annie-archmage", 1, vec![2087, 1068]),
+                auto_entry("auto-annie-recursion", 1, vec![1068, 1388]),
+                auto_entry("auto-alistar-archmage", 12, vec![2087, 1388]),
+            ],
+            traps: BTreeMap::from([(12, vec![2087])]),
+            ..Auto::default()
+        };
+        let edits = EDITS
+            .replacen("{\n", "{\"skip_auto\": [\"auto-alistar-archmage\", \"auto-gone\"],\n", 1)
+            .replace(
+                r#""styles": [{"#,
+                r#""styles": [{"id": "auto-annie-recursion", "name": "Recursion chain", "kind": "champion",
+                  "champions": ["Annie"], "core": ["Recursion", "Infinite Recursion"], "full": 2,
+                  "play": "Stack haste early."},
+                 {"id": "auto-annie-old", "name": "Old", "kind": "champion", "champions": ["Annie"],
+                  "core": ["Recursion"], "play": "x"}, {"#,
+            );
+        let built = run_auto(&edits, None, &auto).unwrap();
+        let ids: Vec<&str> = built.styles.styles.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["auto-annie-recursion", "auto-annie-old", "archmage-loop", "auto-annie-archmage"]
+        );
+        let fixed = built.styles.style("auto-annie-recursion").unwrap();
+        assert_eq!((fixed.play.as_str(), fixed.source), ("Stack haste early.", Source::Hand));
+        assert_eq!(built.styles.style("auto-annie-archmage").unwrap().source, Source::Auto);
+        assert_eq!(built.styles.traps, auto.traps);
+        assert_eq!(built.log.len(), 2, "{:?}", built.log);
+        assert!(built.log[0].contains("auto-gone") && built.log[1].contains("auto-annie-old"));
     }
 
     #[test]
