@@ -141,6 +141,33 @@ mod tests {
     }
 
     #[test]
+    fn under_a_hundred_games_is_few_games_even_without_the_low_sample_flag() {
+        let augs = vec![aug(1, Rarity::Silver), aug(2, Rarity::Silver)];
+        let thin = Stat { games: 99, wins: 90, win_rate: 0.9, low_sample: false };
+        let total = table(1, &[(1, stat(5000, 0.5)), (2, thin)]);
+        assert_eq!(compute(&augs, &total, &HashMap::new())[&1], "B?");
+    }
+
+    #[test]
+    fn a_casual_row_of_exactly_a_hundred_games_is_used() {
+        let augs = vec![aug(1, Rarity::Silver), aug(2, Rarity::Silver), aug(3, Rarity::Silver)];
+        let total = table(1, &[(1, stat(5000, 0.50)), (2, stat(5000, 0.50)), (3, stat(5000, 0.50))]);
+        let casual = table(1, &[(3, Stat { games: MIN_GAMES, wins: 55, win_rate: 0.55, low_sample: true })]);
+        assert_eq!(compute(&augs, &total, &casual)[&1], "BBS");
+    }
+
+    #[test]
+    fn an_even_number_of_augments_takes_the_middle_two_for_the_median() {
+        // Silver win rates 50, 52, 48, 54: the median is 51, so the deltas are -1, +1, -3, +3.
+        let augs: Vec<Augment> = (1..=4).map(|id| aug(id, Rarity::Silver)).collect();
+        let total = table(
+            1,
+            &[(1, stat(5000, 0.50)), (2, stat(5000, 0.52)), (3, stat(5000, 0.48)), (4, stat(5000, 0.54))],
+        );
+        assert_eq!(compute(&augs, &total, &HashMap::new())[&1], "BBCA");
+    }
+
+    #[test]
     fn prefers_the_casual_band_when_it_has_enough_games() {
         let augs = vec![aug(1, Rarity::Silver), aug(2, Rarity::Silver), aug(3, Rarity::Silver)];
         let total = table(1, &[(1, stat(5000, 0.50)), (2, stat(5000, 0.50)), (3, stat(5000, 0.50))]);

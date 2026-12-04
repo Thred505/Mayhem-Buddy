@@ -152,6 +152,29 @@ mod tests {
     }
 
     #[test]
+    fn urls_join_the_base_and_the_file() {
+        assert_eq!(url("B", CHERRY), "B/cherry-augments.json");
+        assert!(url(BASE, CHAMPIONS).starts_with("https://raw.communitydragon.org/"));
+    }
+
+    #[test]
+    fn an_augment_listed_twice_appears_once() {
+        let lists =
+            r#"[{"augmentList": ["A/DoubleTime", "B/DoubleTime", "A/VeilOfWarding"], "modeName": "KIWI"}]"#;
+        let ids: Vec<i64> = mayhem_augments(CHERRY_SAMPLE, lists).unwrap().iter().map(|a| a.id).collect();
+        assert_eq!(ids, vec![1001, 3036]);
+    }
+
+    #[test]
+    fn empty_results_are_errors() {
+        let lists =
+            r#"[{"augmentList": ["A/NotInCherry", "A/EventThing", "A/GoH_Generic"], "modeName": "KIWI"}]"#;
+        assert_eq!(mayhem_augments(CHERRY_SAMPLE, lists).unwrap_err(), "no Mayhem augments found");
+        let only_variants = r#"[{"id": -1, "name": "None", "alias": "None"}, {"id": 60001, "name": "Annie", "alias": "Jade_Annie"}]"#;
+        assert_eq!(champions(only_variants).unwrap_err(), "no champions found");
+    }
+
+    #[test]
     fn reports_bad_json_with_the_file_name() {
         assert!(champions("not json").unwrap_err().contains(CHAMPIONS));
     }
