@@ -759,6 +759,10 @@ pub fn run(
 }
 
 #[cfg(test)]
+#[path = "run_soak.rs"]
+mod soak;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::watch::tests::{FakeOcr, capture_of, line, screen_with_cards};

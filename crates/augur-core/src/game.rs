@@ -12,6 +12,12 @@ use std::time::Duration;
 pub const PICK_LEVELS: [i64; 4] = [3, 7, 11, 15];
 /// Failed session reads in a row before the phase counts as lost. One slow reply doesn't end a game.
 const SESSION_MISSES: u32 = 3;
+/// Live Client reads in a row without an answer before a game the session no longer vouches for
+/// counts as over: the same grace as the session's.
+const LIVE_MISSES: u32 = SESSION_MISSES;
+/// The same before the game's first answer, while the client is closed ("Close client during
+/// game"): the loading screen can take minutes. About five minutes at the game loop's 2 s pace.
+const LOADING_MISSES: u32 = 150;
 /// How often the card reader looks while the cards are up: a reroll shows within a fifth of a
 /// second. A look at an unchanged title band costs a capture and a hash, no OCR.
 pub const SCAN_CARDS: Duration = Duration::from_millis(200);
@@ -78,6 +84,12 @@ pub struct Watcher {
     /// The game's mode from the Live Client, for a session that names no queue.
     mode: Option<String>,
     game: Option<Game>,
+    /// The session no longer vouches for the game (failed reads, no session, or no client): the
+    /// Live Client keeps it going while it answers.
+    held: bool,
+    /// This game's Live Client reads in a row without an answer, and whether it has answered.
+    live_misses: u32,
+    live_seen: bool,
 }
 
 impl Watcher {
@@ -91,18 +103,25 @@ impl Watcher {
     }
 
     pub fn status(&self) -> Status {
+        if self.game.is_some() {
+            return Status::InGame;
+        }
         if !self.client {
             return Status::WaitingForLeague;
         }
         match self.phase {
             Phase::Lobby | Phase::ChampSelect => Status::InLobby,
-            Phase::InGame if self.game.is_some() => Status::InGame,
             _ => Status::LeagueOpen,
         }
     }
 
-    /// The League client isn't running.
+    /// The League client isn't running. A game the Live Client still answers for goes on.
     pub fn no_client(&mut self) -> Vec<Change> {
+        self.client = false;
+        if self.game.is_some() && self.live_holds() {
+            self.held = true;
+            return vec![];
+        }
         let ended = self.end();
         *self = Watcher::default();
         ended
@@ -111,15 +130,19 @@ impl Watcher {
     /// One read of the client's gameflow session; `None` when the request failed.
     pub fn session(&mut self, read: Option<Session>) -> Vec<Change> {
         self.client = true;
-        let Some(s) = read else {
-            self.misses += 1;
-            if self.misses >= SESSION_MISSES {
-                self.phase = Phase::None;
-                (self.queue, self.game_id, self.mode) = (None, None, None);
+        // No session during a game counts as a failed read: only a phase ends a game at once.
+        let Some(s) = read.filter(|s| s.phase != Phase::None || self.game.is_none()) else {
+            self.misses = self.misses.saturating_add(1);
+            if self.misses < SESSION_MISSES {
+                return vec![];
             }
-            return self.update();
+            if self.game.is_some() && self.live_holds() {
+                self.held = true;
+                return vec![];
+            }
+            return self.lose_phase();
         };
-        self.misses = 0;
+        (self.misses, self.held) = (0, false);
         let in_game = s.phase == Phase::InGame;
         // In game, a read without a queue or id keeps the last one.
         self.queue = s.queue.or(if in_game { self.queue } else { None });
@@ -138,9 +161,17 @@ impl Watcher {
 
     /// One read of the Live Client; `None` when it didn't answer.
     pub fn live(&mut self, read: Option<&Live>, pack: &DataPack) -> Vec<Change> {
-        let Some(live) = read else { return vec![] };
+        let Some(live) = read else {
+            self.live_misses = self.live_misses.saturating_add(1);
+            if !self.held || self.live_holds() {
+                return vec![];
+            }
+            // The game went quiet too: it is over.
+            return if self.client { self.lose_phase() } else { self.no_client() };
+        };
         self.mode = live.mode.clone();
         let mut out = self.update();
+        (self.live_misses, self.live_seen) = (0, true);
         if let Some(g) = self.game.as_mut() {
             if g.champion.is_none()
                 && let Some(c) = champion_of(pack, live)
@@ -164,11 +195,29 @@ impl Watcher {
         }
     }
 
+    /// The Live Client still answers for the game: it answered within the last few reads. Before
+    /// its first answer, a closed client waits out the loading screen; an open one has its session.
+    fn live_holds(&self) -> bool {
+        match (self.live_seen, self.client) {
+            (true, _) => self.live_misses < LIVE_MISSES,
+            (false, false) => self.live_misses < LOADING_MISSES,
+            (false, true) => false,
+        }
+    }
+
+    /// The session is lost: no phase, so no game.
+    fn lose_phase(&mut self) -> Vec<Change> {
+        self.phase = Phase::None;
+        (self.queue, self.game_id, self.mode, self.held) = (None, None, None, false);
+        self.update()
+    }
+
     fn update(&mut self) -> Vec<Change> {
         let on = self.phase == Phase::InGame && self.mayhem();
         match (on, self.game.is_some()) {
             (true, false) => {
                 self.game = Some(Game { id: self.game_id, ..Game::default() });
+                (self.live_misses, self.live_seen) = (0, false);
                 vec![Change::Started]
             }
             (false, true) => self.end(),
@@ -286,11 +335,121 @@ mod tests {
 
     #[test]
     fn the_client_closing_ends_the_game() {
+        let pack = sample_pack();
         let mut w = Watcher::default();
         w.session(session(Phase::InGame, Some(2400), Some(77)));
+        // The game answered once and has gone quiet.
+        w.live(Some(&live(3, "KIWI")), &pack);
+        for _ in 0..LIVE_MISSES {
+            w.live(None, &pack);
+        }
         assert_eq!(w.no_client(), vec![Change::Ended { id: Some(77) }]);
         assert_eq!(w.status(), Status::WaitingForLeague);
         assert_eq!(w.no_client(), vec![]);
+    }
+
+    /// In game 77 at level 3, the game answering.
+    fn in_game_77(pack: &DataPack) -> Watcher {
+        let mut w = Watcher::default();
+        w.session(session(Phase::InGame, Some(2400), Some(77)));
+        w.live(Some(&live(3, "KIWI")), pack);
+        w
+    }
+
+    #[test]
+    fn failed_reads_and_no_session_keep_a_game_the_live_client_answers() {
+        let pack = sample_pack();
+        let mut w = in_game_77(&pack);
+        for _ in 0..5 {
+            assert_eq!(w.session(None), vec![]);
+            assert_eq!(w.live(Some(&live(3, "KIWI")), &pack), vec![]);
+        }
+        // A 404 (no session) is no answer either.
+        for _ in 0..5 {
+            assert_eq!(w.session(Some(Session::default())), vec![]);
+            assert_eq!(w.live(Some(&live(3, "KIWI")), &pack), vec![]);
+        }
+        assert_eq!(w.status(), Status::InGame);
+        assert!(w.wants_live());
+        // The session comes back: the same game goes on.
+        assert_eq!(w.session(session(Phase::InGame, Some(2400), Some(77))), vec![]);
+        assert_eq!(w.game().unwrap().level, 3);
+    }
+
+    #[test]
+    fn a_game_ends_once_its_session_and_the_live_client_are_both_lost() {
+        let pack = sample_pack();
+        let mut w = in_game_77(&pack);
+        for _ in 0..SESSION_MISSES {
+            assert_eq!(w.session(None), vec![]);
+        }
+        for _ in 1..LIVE_MISSES {
+            assert_eq!(w.live(None, &pack), vec![]);
+        }
+        assert_eq!(w.live(None, &pack), vec![Change::Ended { id: Some(77) }]);
+        assert_eq!(w.status(), Status::LeagueOpen);
+        // The other way round: the game went quiet first, then the session is lost.
+        let mut w = in_game_77(&pack);
+        for _ in 0..LIVE_MISSES {
+            assert_eq!(w.live(None, &pack), vec![]);
+        }
+        assert_eq!(w.session(None), vec![]);
+        assert_eq!(w.session(None), vec![]);
+        assert_eq!(w.session(None), vec![Change::Ended { id: Some(77) }]);
+    }
+
+    #[test]
+    fn the_session_ending_the_game_still_ends_it_at_once() {
+        let pack = sample_pack();
+        let mut w = in_game_77(&pack);
+        w.session(None);
+        assert_eq!(
+            w.session(session(Phase::PostGame, Some(2400), Some(77))),
+            vec![Change::Ended { id: Some(77) }]
+        );
+        let mut w = in_game_77(&pack);
+        assert_eq!(w.session(session(Phase::Lobby, Some(2400), None)), vec![Change::Ended { id: Some(77) }]);
+    }
+
+    #[test]
+    fn a_closed_client_leaves_the_game_to_the_live_client() {
+        let pack = sample_pack();
+        let mut w = in_game_77(&pack);
+        assert_eq!(w.no_client(), vec![]);
+        assert_eq!(w.status(), Status::InGame);
+        assert!(w.wants_live());
+        assert_eq!(w.live(Some(&live(7, "KIWI")), &pack), vec![Change::Level(7)]);
+        assert_eq!(w.no_client(), vec![], "the client is looked for again");
+        for _ in 1..LIVE_MISSES {
+            assert_eq!(w.live(None, &pack), vec![]);
+        }
+        assert_eq!(w.live(None, &pack), vec![Change::Ended { id: Some(77) }]);
+        assert_eq!(w.status(), Status::WaitingForLeague);
+        assert!(!w.wants_live());
+        // The client comes back after the game.
+        assert_eq!(w.session(session(Phase::PostGame, Some(2400), Some(77))), vec![]);
+        assert_eq!(w.status(), Status::LeagueOpen);
+    }
+
+    #[test]
+    fn a_client_closed_at_the_loading_screen_waits_for_the_game() {
+        let pack = sample_pack();
+        let mut w = Watcher::default();
+        w.session(session(Phase::InGame, Some(2400), Some(77)));
+        w.live(None, &pack);
+        assert_eq!(w.no_client(), vec![]);
+        for _ in 2..LOADING_MISSES {
+            assert_eq!(w.live(None, &pack), vec![]);
+        }
+        assert_eq!(w.live(Some(&live(1, "KIWI")), &pack), vec![Change::Champion(62), Change::Level(1)]);
+        // A game that never loads ends after the wait.
+        let mut w = Watcher::default();
+        w.session(session(Phase::InGame, Some(2400), Some(78)));
+        assert_eq!(w.no_client(), vec![]);
+        for _ in 1..LOADING_MISSES {
+            assert_eq!(w.live(None, &pack), vec![]);
+        }
+        assert_eq!(w.live(None, &pack), vec![Change::Ended { id: Some(78) }]);
     }
 
     #[test]
