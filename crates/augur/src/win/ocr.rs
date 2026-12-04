@@ -4,14 +4,22 @@
 use augur_core::band::shrink_to_fit;
 use augur_core::matcher::Line;
 use augur_core::reader::Ocr;
+use std::time::{Duration, Instant};
 use windows::Globalization::Language;
 use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap};
-use windows::Media::Ocr::OcrEngine;
+use windows::Media::Ocr::{OcrEngine, OcrResult};
 use windows::Storage::Streams::DataWriter;
 use windows::core::HSTRING;
 
 /// The engine refuses a bitmap with a longer side than this when it can't say.
 const FALLBACK_MAX_DIMENSION: u32 = 2600;
+/// `AsyncStatus` values (the type itself lives in a crate Augur doesn't depend on directly).
+const STATUS_STARTED: i32 = 0;
+const STATUS_COMPLETED: i32 = 1;
+/// How long one recognition may take before it is given up.
+const OCR_TIMEOUT: Duration = Duration::from_secs(3);
+/// How often a running recognition is looked at.
+const OCR_POLL: Duration = Duration::from_millis(10);
 
 pub struct WinOcr {
     engine: OcrEngine,
@@ -48,6 +56,27 @@ impl WinOcr {
     }
 }
 
+impl WinOcr {
+    /// The engine's reading of `bmp`, or `None` when it fails, is cancelled, or isn't done within
+    /// `OCR_TIMEOUT` (then it is asked to cancel).
+    fn read(&self, bmp: &SoftwareBitmap) -> Option<OcrResult> {
+        let op = self.engine.RecognizeAsync(bmp).ok()?;
+        let start = Instant::now();
+        loop {
+            match op.Status().ok()?.0 {
+                STATUS_STARTED => {}
+                STATUS_COMPLETED => return op.GetResults().ok(),
+                _ => return None, // Canceled or Error
+            }
+            if start.elapsed() >= OCR_TIMEOUT {
+                let _ = op.Cancel();
+                return None;
+            }
+            std::thread::sleep(OCR_POLL);
+        }
+    }
+}
+
 impl Ocr for WinOcr {
     fn max_side(&self) -> u32 {
         self.max_side
@@ -70,7 +99,7 @@ impl Ocr for WinOcr {
             BitmapAlphaMode::Ignore,
         )
         .ok()?;
-        let res = self.engine.RecognizeAsync(&bmp).ok()?.join().ok()?;
+        let res = self.read(&bmp)?;
         let mut out = Vec::new();
         for line in res.Lines().ok()? {
             let text = line.Text().map(|t| t.to_string_lossy()).unwrap_or_default();
