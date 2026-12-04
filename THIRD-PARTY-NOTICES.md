@@ -24,6 +24,20 @@ Dragon (https://developer.riotgames.com/docs/lol#data-dragon). `data/icons.bin` 
 scaled down from Data Dragon; they are Riot Games' art, used under Riot's Legal Jibber Jabber
 policy (https://www.riotgames.com/en/legal).
 
+## egui's built-in fonts
+
+Augur's windows use Segoe UI where Windows has it. When it's missing, egui's own fonts, which
+are built into augur.exe, take its place. They come with egui's `epaint_default_fonts` crate
+(github.com/emilk/egui), and the build includes these:
+
+- Hack Regular, Copyright 2018 Source Foundry Authors, under the MIT License. Hack builds on
+  DejaVu (public domain) and Bitstream Vera Sans Mono (Copyright 2003 Bitstream, Inc., under the
+  Bitstream Vera License).
+- Ubuntu Light, by Canonical Ltd and Dalton Maag, under the Ubuntu Font Licence 1.0
+  (https://ubuntu.com/legal/font-licence).
+- A five-glyph subset of Emoji Icon Font (the Android, Windows, GitHub, git and Apple logos),
+  Copyright 2014 John Slegers, under the MIT License.
+
 ## Hexsight
 
 The card geometry, the cards-on-screen pixel check, the name matcher, the title-band handling, the
