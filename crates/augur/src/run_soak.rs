@@ -404,6 +404,32 @@ fn failing_captures_keep_the_hook_and_slow_the_reader() {
 }
 
 #[test]
+fn league_back_in_front_gets_the_hook_back_at_once() {
+    let dir = logs_dir("back-in-front");
+    let ocr = Lines(RefCell::new(three_names()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+    let mut e = Counted::default();
+    in_game(&mut e.env, 77);
+    e.env.screen = Some(cards());
+    let mut at = 0;
+    run_until(&mut r, &mut e, t0, &mut at, 1_000);
+    // Behind for 6.6 s: past the 5 s of the capture-failure backoff, between two of its looks.
+    e.env.window = Some(Window { foreground: false, ..FRONT });
+    run_until(&mut r, &mut e, t0, &mut at, 7_600);
+    assert!(!e.hooked);
+    e.env.window = Some(FRONT);
+    run_for(&mut r, &mut e, t0, &mut at, 200);
+    assert!(e.hooked, "the hook is back within 200 ms");
+    e.env.clicks = vec![(960, 450)];
+    run_for(&mut r, &mut e, t0, &mut at, 400);
+    e.env.screen = Some(no_cards());
+    run_for(&mut r, &mut e, t0, &mut at, 2_000);
+    assert_eq!(r.tracker.picks(), &[Pick::Known(2)]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn league_behind_drops_the_hook() {
     let dir = logs_dir("no-look-behind");
     let ocr = Lines(RefCell::new(three_names()));
