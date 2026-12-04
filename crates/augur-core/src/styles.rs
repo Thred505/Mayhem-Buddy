@@ -31,6 +31,22 @@ pub enum Kind {
     Champion,
 }
 
+/// Where an entry comes from. Hand entries are written and reviewed in `styles.edits.json`; auto
+/// entries are made from published data by every `augur-data build`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    #[default]
+    Hand,
+    Auto,
+}
+
+impl Source {
+    fn is_hand(&self) -> bool {
+        *self == Source::Hand
+    }
+}
+
 /// Which item list a champion gets: ability power or attack damage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -56,6 +72,12 @@ pub struct StyleItems {
     pub ad: Vec<i64>,
 }
 
+impl StyleItems {
+    fn is_empty(&self) -> bool {
+        self.ap.is_empty() && self.ad.is_empty()
+    }
+}
+
 /// A goal worked out for one champion.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Target {
@@ -73,24 +95,24 @@ pub struct Style {
     /// What the screen says, e.g. "Archmage loop".
     pub name: String,
     pub kind: Kind,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<String>,
     /// Champion ids this style names (all of them for a champion style).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub champions: Vec<i64>,
     /// Champion ids it never suits.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skip: Vec<i64>,
     /// Augment ids. Taking any one starts the style.
     pub core: Vec<i64>,
     /// Augment ids that build the style once it has started.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub support: Vec<i64>,
     /// How many picked members (core + support) complete it: "Builds X (n of full)".
     pub full: u32,
-    /// One line on how to play it.
+    /// One line on how to play it. Blank on an auto entry until a reviewed line replaces it.
     pub play: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "StyleItems::is_empty")]
     pub items: StyleItems,
     /// Champion id -> items that replace `items` for that champion.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -100,6 +122,10 @@ pub struct Style {
     /// Champion id -> the goal for that champion. A champion without a row gets no goal numbers.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub targets: BTreeMap<i64, Target>,
+    /// `auto` for entries made from data. Those may have a blank `play` and never skip the
+    /// in-game tier gate.
+    #[serde(default, skip_serializing_if = "Source::is_hand")]
+    pub source: Source,
 }
 
 /// Base cooldowns in seconds, indexed by rank − 1 (Q/W/E five ranks, R three).
@@ -156,6 +182,9 @@ pub struct StylePack {
     /// Item id -> name. Every item a style or core build uses is here.
     #[serde(default)]
     pub items: BTreeMap<i64, String>,
+    /// Champion id -> augment ids that are traps on that champion: no chain note offers them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub traps: BTreeMap<i64, Vec<i64>>,
 }
 
 /// The file as it arrives: entries stay loose so one bad entry can't sink the rest.
@@ -173,6 +202,8 @@ struct Loose {
     grants: BTreeMap<i64, BTreeMap<String, f64>>,
     #[serde(default)]
     items: BTreeMap<i64, String>,
+    #[serde(default)]
+    traps: BTreeMap<i64, Vec<i64>>,
 }
 
 impl StylePack {
@@ -191,6 +222,7 @@ impl StylePack {
             champions: loose.champions,
             grants: loose.grants,
             items: loose.items,
+            traps: loose.traps,
         };
         let mut warnings = Vec::new();
         for (id, champion) in pack.champions.iter_mut() {
@@ -226,7 +258,8 @@ impl StylePack {
     }
 
     /// Fit the list to the augments this patch has. Unknown augment ids are taken out of
-    /// `core` and `support`; a style left with no core is dropped. Returns what changed.
+    /// `core` and `support`; a style left with no core is dropped, and so is an auto chain left
+    /// with fewer than two members (its `full` shrinks with it). Returns what changed.
     pub fn retain_known(&mut self, data: &DataPack) -> Vec<String> {
         let mut warnings = Vec::new();
         for s in &mut self.styles {
@@ -242,13 +275,20 @@ impl StylePack {
                 }
             }
         }
+        for s in self.styles.iter_mut().filter(|s| s.source == Source::Auto) {
+            s.full = s.full.min((s.core.len() + s.support.len()) as u32);
+        }
         self.styles.retain(|s| {
-            let keep = !s.core.is_empty();
+            let keep = !s.core.is_empty() && (s.source == Source::Hand || s.full >= 2);
             if !keep {
-                warnings.push(format!("style {}: no core augment left, dropped", s.id));
+                warnings.push(format!("style {}: too few augments left, dropped", s.id));
             }
             keep
         });
+        for traps in self.traps.values_mut() {
+            traps.retain(|id| data.augment(*id).is_some());
+        }
+        self.traps.retain(|_, t| !t.is_empty());
         warnings
     }
 }
@@ -279,8 +319,11 @@ fn parse_style(mut value: Value, pack: &StylePack) -> Result<(Style, Vec<String>
 }
 
 fn check(s: &Style, pack: &StylePack) -> Result<(), String> {
-    if s.id.trim().is_empty() || s.name.trim().is_empty() || s.play.trim().is_empty() {
-        return Err("id, name and play can't be blank".into());
+    if s.id.trim().is_empty() || s.name.trim().is_empty() {
+        return Err("id and name can't be blank".into());
+    }
+    if s.play.trim().is_empty() && s.source == Source::Hand {
+        return Err("play can't be blank on a hand entry".into());
     }
     if s.core.is_empty() {
         return Err("no core augments".into());
@@ -468,6 +511,7 @@ pub(crate) fn sample_styles(version: u64) -> StylePack {
                 champion_items: BTreeMap::new(),
                 goal: Some(Goal::SpellLoop { loop_s: 0.75, refund: 0.3 }),
                 targets: BTreeMap::from([(1, Target { spells: vec!["Q".into(), "W".into()], value: 135.0 })]),
+                source: Source::Hand,
             },
             Style {
                 id: "waltz-wukong".into(),
@@ -484,6 +528,7 @@ pub(crate) fn sample_styles(version: u64) -> StylePack {
                 champion_items: BTreeMap::from([(62, vec![4629])]),
                 goal: None,
                 targets: BTreeMap::new(),
+                source: Source::Hand,
             },
         ],
         champions: BTreeMap::from([
@@ -508,6 +553,7 @@ pub(crate) fn sample_styles(version: u64) -> StylePack {
         ]),
         grants: BTreeMap::from([(1003, BTreeMap::from([("haste".to_string(), 60.0)]))]),
         items: BTreeMap::from([(3118, "Malignance".into()), (4629, "Cosmic Drive".into())]),
+        traps: BTreeMap::new(),
     }
 }
 
@@ -615,6 +661,56 @@ pub(crate) mod tests {
         data.augments.retain(|a| a.id != 1004);
         styles.retain_known(&data);
         assert!(styles.style("waltz-wukong").is_none());
+    }
+
+    #[test]
+    fn a_blank_play_line_is_fine_only_on_an_auto_entry() {
+        let blank = with_style(|s| s["play"] = "".into());
+        let (pack, warnings) = StylePack::from_json(&blank).unwrap();
+        assert!(pack.style("missile-loop").is_none());
+        assert!(warnings[0].contains("play can't be blank on a hand entry"), "{warnings:?}");
+        let auto = with_style(|s| {
+            s["play"] = "".into();
+            s["source"] = "auto".into();
+        });
+        let (pack, warnings) = StylePack::from_json(&auto).unwrap();
+        assert_eq!(pack.style("missile-loop").unwrap().source, Source::Auto);
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn new_fields_round_trip_and_unknown_fields_are_skipped() {
+        // Older Augurs read newer lists the same way: fields they don't know are skipped.
+        let mut v: Value = serde_json::from_str(&sample_styles(1).to_json()).unwrap();
+        v["traps"] = serde_json::json!({"62": [1001]});
+        v["later"] = true.into();
+        v["styles"][0]["later"] = true.into();
+        let (pack, warnings) = StylePack::from_json(&v.to_string()).unwrap();
+        assert_eq!(pack.traps[&62], vec![1001]);
+        assert!(warnings.is_empty());
+        let json = sample_styles(1).to_json();
+        assert!(
+            !json.contains("\"source\"") && !json.contains("\"traps\""),
+            "a hand-only list names neither"
+        );
+        assert!(
+            !json.contains("\"skip\"") && !json.contains("\"support\": []"),
+            "empty fields aren't written"
+        );
+        assert_eq!(StylePack::from_json(&json).unwrap().0, sample_styles(1), "and still read back the same");
+    }
+
+    #[test]
+    fn retain_known_shrinks_auto_chains_and_traps() {
+        let mut styles = sample_styles(1);
+        styles.styles[1].source = Source::Auto; // Waltz Wukong: core 1002 and 1004, full 2
+        styles.traps.insert(62, vec![1001, 1002]);
+        let mut data = sample_pack();
+        data.augments.retain(|a| a.id != 1002);
+        let warnings = styles.retain_known(&data);
+        assert!(styles.style("waltz-wukong").is_none(), "one member left isn't a chain");
+        assert!(warnings.iter().any(|w| w.contains("waltz-wukong: too few augments left")), "{warnings:?}");
+        assert_eq!(styles.traps[&62], vec![1001]);
     }
 
     #[test]

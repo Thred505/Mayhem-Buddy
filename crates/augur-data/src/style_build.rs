@@ -7,7 +7,7 @@ use crate::items::{self, Items};
 use augur_core::goals::loop_target;
 use augur_core::pack::DataPack;
 use augur_core::styles::{
-    ChampionData, Cooldowns, Goal, Kind, SCHEMA, SLOTS, Style, StyleItems, StylePack, Target,
+    ChampionData, Cooldowns, Goal, Kind, SCHEMA, SLOTS, Source, Style, StyleItems, StylePack, Target,
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -187,6 +187,7 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
         champions,
         grants,
         items,
+        traps: BTreeMap::new(),
     };
     let prev =
         previous.map(StylePack::from_json).transpose().map_err(|e| format!("previous styles.json: {e}"))?;
@@ -342,6 +343,7 @@ fn build_style(
         champion_items,
         goal,
         targets,
+        source: Source::Hand,
     })
 }
 
