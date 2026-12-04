@@ -221,6 +221,28 @@ pub(crate) mod tests {
         })
     }
 
+    /// `capture` (`w` x `h`) with a block of the middle card's title set to the shade `v`: another
+    /// title band, inside the columns the band signature covers and clear of the pixel check's points.
+    pub fn retitled(capture: &[u8], w: u32, h: u32, v: u8) -> Vec<u8> {
+        let (top, rows) = augur_core::geometry::band_rows(h);
+        let (top, rows, w) = (top as usize, rows as usize, w as usize);
+        let half = w / 25;
+        let mut out = capture.to_vec();
+        for y in top + rows / 3..top + rows * 2 / 3 {
+            for x in w / 2 - half..w / 2 + half {
+                let i = (y * w + x) * 4;
+                out[i..i + 3].copy_from_slice(&[v, v, v]);
+            }
+        }
+        out
+    }
+
+    /// Both captures still show the cards, and their title bands differ: a test that changes the
+    /// band really changes it.
+    pub fn bands_differ(a: &[u8], b: &[u8], w: u32, h: u32) -> bool {
+        cards_visible(a, w, h) && cards_visible(b, w, h) && band_signature(a, w, h) != band_signature(b, w, h)
+    }
+
     /// The capture rect of a screen image, as BGRA.
     pub fn capture_of(img: &image::RgbaImage) -> (Vec<u8>, u32, u32) {
         crate::check::capture_from_image(img)
@@ -274,11 +296,9 @@ pub(crate) mod tests {
     fn a_changed_unread_band_waits_for_the_retry_too() {
         let ocr = FakeOcr(Some(vec![line("Shop", 0.5)]));
         let (cards, w, h) = capture_of(&screen_with_cards(true));
-        // The same cards with a block of the title band lit: another band.
-        let mut other = cards.clone();
-        for y in 300..340usize {
-            other[(y * w as usize) * 4..(y * w as usize + 60) * 4].fill(255);
-        }
+        // The same cards with the middle title changed: another band.
+        let other = retitled(&cards, w, h, 255);
+        assert!(bands_differ(&cards, &other, w, h));
         let (m, t0) = (matcher(), Instant::now());
         let at = |millis| t0 + Duration::from_millis(millis);
         let mut watch = Watch::default();

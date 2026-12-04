@@ -4,11 +4,10 @@
 
 use super::tests::{FakeEnv, logs_dir, ms, pack, read_log};
 use super::*;
-use crate::watch::tests::{capture_of, line, screen_sized, screen_with_cards};
+use crate::watch::tests::{bands_differ, capture_of, line, retitled, screen_sized, screen_with_cards};
 use augur_core::matcher::Line;
 use augur_core::pack::{Augment, Rarity};
 use std::cell::{Cell, RefCell};
-use std::ops::Range;
 use std::sync::OnceLock;
 
 /// OCR whose answer the test can change. It answers the same whatever the image, so it takes
@@ -258,19 +257,6 @@ impl Ocr for Blind {
     }
 }
 
-/// `capture`, of a game window `w` pixels wide, with a block of its title band (rows `ys`,
-/// columns `xs`) set to the shade `v`.
-fn lit(capture: &[u8], w: u32, ys: Range<usize>, xs: Range<usize>, v: u8) -> Vec<u8> {
-    let mut out = capture.to_vec();
-    for y in ys {
-        for x in xs.clone() {
-            let i = (y * w as usize + x) * 4;
-            out[i..i + 3].copy_from_slice(&[v, v, v]);
-        }
-    }
-    out
-}
-
 /// Cards up in `window` for `millis` at level 3, unread, each look showing the next of `screens`.
 /// Returns the OCR calls.
 fn unread_cards_for(dir: &Path, millis: u64, window: Window, screens: &[Vec<u8>]) -> usize {
@@ -293,11 +279,13 @@ fn unread_cards_for(dir: &Path, millis: u64, window: Window, screens: &[Vec<u8>]
 #[test]
 fn changing_unread_band_backs_off() {
     let dir = logs_dir("unread");
-    // The band toggles a 60x40 block between black and white at each look.
-    let (base, w, _) = capture_of(&screen_with_cards(true));
-    let screens = [0, 255].map(|v| lit(&base, w, 300..340, 0..60, v));
+    // The middle title toggles a block between black and white at each look.
+    let (base, w, h) = capture_of(&screen_with_cards(true));
+    let screens = [0, 255].map(|v| retitled(&base, w, h, v));
+    assert!(bands_differ(&screens[0], &screens[1], w, h));
     let ocr_calls = unread_cards_for(&dir, 60_000, FRONT, &screens);
     let unread = read_log(&dir, "augur.log").matches("Cards up but unread").count();
+    assert!(unread >= 2, "the second look's other band was read as new: {unread} lines");
     assert!(ocr_calls <= 64, "{ocr_calls} OCR calls in a minute");
     assert!(unread <= 5, "{unread} lines");
     assert!(count(&dir, "band-") <= 5);
@@ -307,7 +295,11 @@ fn changing_unread_band_backs_off() {
 /// The 1080p cards with a block of the title band dark: a look the OCR can't read (the cards fading
 /// in, or a hover).
 fn cards_unreadable() -> Vec<u8> {
-    lit(&cards(), capture_rect(FRONT.rect).w as u32, 300..340, 0..60, 0)
+    let cap = capture_rect(FRONT.rect);
+    let (w, h) = (cap.w as u32, cap.h as u32);
+    let unreadable = retitled(&cards(), w, h, 255);
+    assert!(bands_differ(&cards(), &unreadable, w, h));
+    unreadable
 }
 
 #[test]
@@ -321,6 +313,7 @@ fn an_unreadable_first_look_is_read_again_at_the_next_look() {
     e.env.screen = Some(cards_unreadable());
     let mut at = 0;
     run_until(&mut r, &mut e, t0, &mut at, 1);
+    assert!(read_log(&dir, "game-").contains("Cards up but unread"), "the first look was read, and failed");
     // The cards have faded in.
     *ocr.0.borrow_mut() = three_names();
     e.env.screen = Some(cards());
@@ -356,6 +349,7 @@ fn one_unreadable_look_keeps_the_cards_up() {
     let game = read_log(&dir, "game-");
     assert!(r.tracker.cards_up() && e.hooked && e.stops == 0, "{game}");
     assert!(r.tracker.picks().is_empty() && !game.contains("Cards closed"), "{game}");
+    assert!(game.contains("Cards up but unread"), "the hover look was read, and failed:\n{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -363,8 +357,11 @@ fn one_unreadable_look_keeps_the_cards_up() {
 fn a_game_saves_five_unread_bands_then_says_so_once_a_minute() {
     let dir = logs_dir("unread-cap");
     // A band unlike the one before at every look, and at every look that reads.
-    let (base, w, _) = capture_of(&screen_sized(480, 270, true));
-    let screens = [0, 128, 255].map(|v| lit(&base, w, 70..90, 0..30, v));
+    let (base, w, h) = capture_of(&screen_sized(480, 270, true));
+    let screens = [0, 128, 255].map(|v| retitled(&base, w, h, v));
+    for k in 0..3 {
+        assert!(bands_differ(&screens[k], &screens[(k + 1) % 3], w, h));
+    }
     unread_cards_for(&dir, 120_000, SMALL, &screens);
     let augur = read_log(&dir, "augur.log");
     let lines: Vec<&str> = augur.lines().filter(|l| l.contains("Cards up but unread")).collect();
@@ -488,10 +485,11 @@ fn fifty_games_with_restarts_stay_bounded() {
     let mut r = Runner::new(&ocr, soak_pack(), &dir, t0).unwrap();
     r.swap_styles(super::tests::styles(), "built in", &[]);
     let mut e = Counted::default();
-    let (cards, w, _) = capture_of(&screen_sized(480, 270, true));
+    let (cards, w, h) = capture_of(&screen_sized(480, 270, true));
     let empty = capture_of(&screen_sized(480, 270, false)).0;
-    // A reroll changes a title: a block of the band lit.
-    let rerolled = lit(&cards, w, 70..90, 0..30, 255);
+    // A reroll changes the middle title.
+    let rerolled = retitled(&cards, w, h, 255);
+    assert!(bands_differ(&cards, &rerolled, w, h));
     let mut at = 0;
     let mut sizes = vec![];
     for g in 0..50u64 {
