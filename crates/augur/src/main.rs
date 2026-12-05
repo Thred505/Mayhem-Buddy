@@ -15,6 +15,9 @@
 mod app;
 mod check;
 mod paths;
+// Used by the Windows capture; on Linux its test only.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod pixels;
 // `--watch` runs on Windows only, so on Linux its parts are used by tests alone.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod report;
