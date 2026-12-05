@@ -45,6 +45,8 @@ pub fn run(pack: DataPack, styles: StylePack, logs: &Path) -> Result<(), String>
     }
     let options = eframe::NativeOptions { viewport, centered: true, ..Default::default() };
     let logs = logs.to_path_buf();
+    // Lines for augur.log from the window's own code, which has no log; the game loop says them.
+    let (_window_log, said) = mpsc::channel::<String>();
     eframe::run_native(
         "Augur",
         options,
@@ -54,7 +56,7 @@ pub fn run(pack: DataPack, styles: StylePack, logs: &Path) -> Result<(), String>
             Shared::lock(&shared).startup = Startup::new(Instant::now());
             fonts::install(&ctx, UiFaces::segoe(&windows_fonts()));
             ctx.send_viewport_cmd(ViewportCommand::SetTheme(SystemTheme::Dark));
-            start_workers(&ctx, &shared, pack, styles, &logs);
+            start_workers(&ctx, &shared, pack, styles, &logs, said);
             Ok(Box::new(App { shell: Shell::new(shared), logs }))
         }),
     )
@@ -94,13 +96,14 @@ impl eframe::App for App {
 }
 
 /// The update, then the game loop it hands its result to. Each asks the window to redraw when
-/// it publishes.
+/// it publishes. The game loop also says the lines on `said`.
 fn start_workers(
     ctx: &egui::Context,
     shared: &Arc<Mutex<Shared>>,
     pack: DataPack,
     styles: StylePack,
     logs: &Path,
+    said: mpsc::Receiver<String>,
 ) {
     let (tx, updated) = mpsc::channel();
     {
@@ -137,7 +140,7 @@ fn start_workers(
             ctx.request_repaint();
         };
         let ran = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            crate::run::run(pack, styles, &logs, updated, publish)
+            crate::run::run(pack, styles, &logs, updated, said, publish)
         }));
         let failure = match ran {
             Ok(Ok(())) => None,

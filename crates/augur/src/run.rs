@@ -317,6 +317,13 @@ impl<'a> Runner<'a> {
         }
     }
 
+    /// Say the lines another thread sent: the window's failures, which have no log of their own.
+    pub fn say_sent(&mut self, lines: &std::sync::mpsc::Receiver<String>) {
+        while let Ok(line) = lines.try_recv() {
+            self.say(&line);
+        }
+    }
+
     fn poll_client(&mut self, env: &mut dyn Env, now: Instant) {
         if self.lock.is_none() {
             if now < self.next_client {
@@ -800,13 +807,15 @@ fn publish_changed(shown: &mut Option<View>, view: View, publish: &mut impl FnMu
 }
 
 /// Follow League for as long as the app runs. The startup update arrives on `updated` and swaps
-/// in; every change to the main window's view goes to `publish`. Returns only when it can't start.
+/// in; the lines on `said` go to the logs; every change to the main window's view goes to
+/// `publish`. Returns only when it can't start.
 #[cfg(windows)]
 pub fn run(
     pack: DataPack,
     styles: StylePack,
     logs: &Path,
     updated: std::sync::mpsc::Receiver<augur_core::update::Updated>,
+    said: std::sync::mpsc::Receiver<String>,
     mut publish: impl FnMut(&View),
 ) -> Result<(), String> {
     crate::win::init_winrt();
@@ -830,6 +839,7 @@ pub fn run(
                 &u.styles.warnings,
             );
         }
+        runner.say_sent(&said);
         let next = runner.tick(&mut env, Instant::now());
         let view = runner.view();
         publish_changed(&mut shown, view, &mut publish);
@@ -1496,6 +1506,25 @@ pub(crate) mod tests {
         let game = read_log(&dir, "game-");
         let line = "The mouse hook was refused, so picks will be unknown";
         assert_eq!(game.matches(line).count(), 1, "{game}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lines_from_the_window_thread_go_to_augur_log_once() {
+        let dir = logs_dir("window-lines");
+        let ocr = FakeOcr(None);
+        let mut r = Runner::new(&ocr, pack(), &dir, Instant::now()).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send("The overlay window couldn't be created".to_string()).unwrap();
+        tx.send("The overlay couldn't be placed over League".to_string()).unwrap();
+        r.say_sent(&rx);
+        r.say_sent(&rx);
+        // The window closed first: nothing more, and no fuss.
+        drop(tx);
+        r.say_sent(&rx);
+        let log = read_log(&dir, "augur.log");
+        assert_eq!(log.matches("The overlay window couldn't be created").count(), 1, "{log}");
+        assert_eq!(log.matches("The overlay couldn't be placed over League").count(), 1, "{log}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
