@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 3,
+  "version": 4,
   "patch": "16.23",
   "styles": [
     {
@@ -51,7 +51,13 @@
             "E",
             "Q"
           ],
-          "value": 220.0
+          "value": 220.0,
+          "hold": {
+            "ranks": {
+              "E": 3
+            },
+            "value": 165.0
+          }
         },
         "3": {
           "spells": [
@@ -65,7 +71,13 @@
             "Q",
             "W"
           ],
-          "value": 260.0
+          "value": 260.0,
+          "hold": {
+            "ranks": {
+              "Q": 1
+            },
+            "value": 185.0
+          }
         },
         "7": {
           "spells": [
@@ -86,14 +98,26 @@
             "E",
             "W"
           ],
-          "value": 215.0
+          "value": 215.0,
+          "hold": {
+            "ranks": {
+              "E": 3
+            },
+            "value": 155.0
+          }
         },
         "10": {
           "spells": [
             "E",
             "Q"
           ],
-          "value": 215.0
+          "value": 215.0,
+          "hold": {
+            "ranks": {
+              "E": 1
+            },
+            "value": 155.0
+          }
         },
         "12": {
           "spells": [
@@ -107,21 +131,39 @@
             "Q",
             "E"
           ],
-          "value": 215.0
+          "value": 215.0,
+          "hold": {
+            "ranks": {
+              "Q": 3
+            },
+            "value": 155.0
+          }
         },
         "16": {
           "spells": [
             "W",
             "Q"
           ],
-          "value": 200.0
+          "value": 200.0,
+          "hold": {
+            "ranks": {
+              "W": 3
+            },
+            "value": 110.0
+          }
         },
         "20": {
           "spells": [
             "Q",
             "E"
           ],
-          "value": 190.0
+          "value": 190.0,
+          "hold": {
+            "ranks": {
+              "Q": 4
+            },
+            "value": 170.0
+          }
         },
         "21": {
           "spells": [
@@ -142,7 +184,13 @@
             "W",
             "Q"
           ],
-          "value": 215.0
+          "value": 215.0,
+          "hold": {
+            "ranks": {
+              "W": 4
+            },
+            "value": 155.0
+          }
         },
         "28": {
           "spells": [
@@ -156,14 +204,26 @@
             "E",
             "Q"
           ],
-          "value": 210.0
+          "value": 210.0,
+          "hold": {
+            "ranks": {
+              "E": 3
+            },
+            "value": 140.0
+          }
         },
         "33": {
           "spells": [
             "Q",
             "W"
           ],
-          "value": 175.0
+          "value": 175.0,
+          "hold": {
+            "ranks": {
+              "Q": 4
+            },
+            "value": 165.0
+          }
         },
         "34": {
           "spells": [
@@ -198,21 +258,39 @@
             "W",
             "E"
           ],
-          "value": 375.0
+          "value": 375.0,
+          "hold": {
+            "ranks": {
+              "W": 1
+            },
+            "value": 285.0
+          }
         },
         "42": {
           "spells": [
             "Q",
             "W"
           ],
-          "value": 325.0
+          "value": 325.0,
+          "hold": {
+            "ranks": {
+              "Q": 1
+            },
+            "value": 250.0
+          }
         },
         "43": {
           "spells": [
             "Q",
             "E"
           ],
-          "value": 260.0
+          "value": 260.0,
+          "hold": {
+            "ranks": {
+              "Q": 2
+            },
+            "value": 155.0
+          }
         },
         "44": {
           "spells": [
@@ -233,14 +311,26 @@
             "Q",
             "E"
           ],
-          "value": 510.0
+          "value": 510.0,
+          "hold": {
+            "ranks": {
+              "Q": 1
+            },
+            "value": 255.0
+          }
         },
         "53": {
           "spells": [
             "E",
             "W"
           ],
-          "value": 570.0
+          "value": 570.0,
+          "hold": {
+            "ranks": {
+              "E": 1
+            },
+            "value": 430.0
+          }
         },
         "54": {
           "spells": [
@@ -254,14 +344,26 @@
             "Q",
             "E"
           ],
-          "value": 185.0
+          "value": 185.0,
+          "hold": {
+            "ranks": {
+              "Q": 4
+            },
+            "value": 155.0
+          }
         },
         "57": {
           "spells": [
             "Q",
             "W"
           ],
-          "value": 345.0
+          "value": 345.0,
+          "hold": {
+            "ranks": {
+              "Q": 1
+            },
+            "value": 255.0
+          }
         },
         "58": {
           "spells": [
@@ -275,28 +377,52 @@
             "Q",
             "W"
           ],
-          "value": 255.0
+          "value": 255.0,
+          "hold": {
+            "ranks": {
+              "Q": 2
+            },
+            "value": 165.0
+          }
         },
         "61": {
           "spells": [
             "Q",
             "W"
           ],
-          "value": 325.0
+          "value": 325.0,
+          "hold": {
+            "ranks": {
+              "Q": 1
+            },
+            "value": 150.0
+          }
         },
         "62": {
           "spells": [
             "Q",
             "E"
           ],
-          "value": 175.0
+          "value": 175.0,
+          "hold": {
+            "ranks": {
+              "Q": 3
+            },
+            "value": 150.0
+          }
         },
         "63": {
           "spells": [
             "Q",
             "W"
           ],
-          "value": 215.0
+          "value": 215.0,
+          "hold": {
+            "ranks": {
+              "Q": 1
+            },
+            "value": 155.0
+          }
         },
         "69": {
           "spells": [
@@ -310,14 +436,26 @@
             "Q",
             "W"
           ],
-          "value": 265.0
+          "value": 265.0,
+          "hold": {
+            "ranks": {
+              "Q": 3
+            },
+            "value": 150.0
+          }
         },
         "75": {
           "spells": [
             "Q",
             "W"
           ],
-          "value": 515.0
+          "value": 515.0,
+          "hold": {
+            "ranks": {
+              "Q": 1
+            },
+            "value": 270.0
+          }
         },
         "77": {
           "spells": [
@@ -331,7 +469,13 @@
             "Q",
             "E"
           ],
-          "value": 415.0
+          "value": 415.0,
+          "hold": {
+            "ranks": {
+              "Q": 1
+            },
+            "value": 220.0
+          }
         },
         "79": {
           "spells": [
@@ -345,35 +489,65 @@
             "Q",
             "W"
           ],
-          "value": 285.0
+          "value": 285.0,
+          "hold": {
+            "ranks": {
+              "Q": 1
+            },
+            "value": 235.0
+          }
         },
         "82": {
           "spells": [
             "Q",
             "W"
           ],
-          "value": 315.0
+          "value": 315.0,
+          "hold": {
+            "ranks": {
+              "Q": 1
+            },
+            "value": 155.0
+          }
         },
         "83": {
           "spells": [
             "Q",
             "E"
           ],
-          "value": 315.0
+          "value": 315.0,
+          "hold": {
+            "ranks": {
+              "Q": 1
+            },
+            "value": 215.0
+          }
         },
         "85": {
           "spells": [
             "Q",
             "W"
           ],
-          "value": 210.0
+          "value": 210.0,
+          "hold": {
+            "ranks": {
+              "Q": 3
+            },
+            "value": 150.0
+          }
         },
         "86": {
           "spells": [
             "E",
             "Q"
           ],
-          "value": 215.0
+          "value": 215.0,
+          "hold": {
+            "ranks": {
+              "E": 2
+            },
+            "value": 165.0
+          }
         },
         "89": {
           "spells": [
@@ -401,35 +575,65 @@
             "Q",
             "W"
           ],
-          "value": 345.0
+          "value": 345.0,
+          "hold": {
+            "ranks": {
+              "Q": 1
+            },
+            "value": 220.0
+          }
         },
         "99": {
           "spells": [
             "E",
             "Q"
           ],
-          "value": 220.0
+          "value": 220.0,
+          "hold": {
+            "ranks": {
+              "E": 1
+            },
+            "value": 170.0
+          }
         },
         "101": {
           "spells": [
             "Q",
             "W"
           ],
-          "value": 345.0
+          "value": 345.0,
+          "hold": {
+            "ranks": {
+              "Q": 1
+            },
+            "value": 190.0
+          }
         },
         "102": {
           "spells": [
             "Q",
             "E"
           ],
-          "value": 215.0
+          "value": 215.0,
+          "hold": {
+            "ranks": {
+              "Q": 3
+            },
+            "value": 155.0
+          }
         },
         "103": {
           "spells": [
             "W",
             "Q"
           ],
-          "value": 215.0
+          "value": 215.0,
+          "hold": {
+            "ranks": {
+              "W": 3
+            },
+            "value": 150.0
+          }
         },
         "106": {
           "spells": [
@@ -443,21 +647,39 @@
             "E",
             "Q"
           ],
-          "value": 220.0
+          "value": 220.0,
+          "hold": {
+            "ranks": {
+              "E": 4
+            },
+            "value": 180.0
+          }
         },
         "111": {
           "spells": [
             "E",
             "Q"
           ],
-          "value": 345.0
+          "value": 345.0,
+          "hold": {
+            "ranks": {
+              "E": 1
+            },
+            "value": 255.0
+          }
         },
         "112": {
           "spells": [
             "Q",
             "E"
           ],
-          "value": 260.0
+          "value": 260.0,
+          "hold": {
+            "ranks": {
+              "Q": 2
+            },
+            "value": 155.0
+          }
         },
         "113": {
           "spells": [
@@ -471,7 +693,13 @@
             "Q",
             "W"
           ],
-          "value": 520.0
+          "value": 520.0,
+          "hold": {
+            "ranks": {
+              "Q": 1
+            },
+            "value": 375.0
+          }
         },
         "117": {
           "spells": [
@@ -492,14 +720,26 @@
             "Q",
             "W"
           ],
-          "value": 160.0
+          "value": 160.0,
+          "hold": {
+            "ranks": {
+              "Q": 4
+            },
+            "value": 135.0
+          }
         },
         "127": {
           "spells": [
             "Q",
             "W"
           ],
-          "value": 385.0
+          "value": 385.0,
+          "hold": {
+            "ranks": {
+              "Q": 1
+            },
+            "value": 185.0
+          }
         },
         "134": {
           "spells": [
@@ -527,14 +767,26 @@
             "Q",
             "E"
           ],
-          "value": 295.0
+          "value": 295.0,
+          "hold": {
+            "ranks": {
+              "Q": 1
+            },
+            "value": 170.0
+          }
         },
         "147": {
           "spells": [
             "Q",
             "E"
           ],
-          "value": 335.0
+          "value": 335.0,
+          "hold": {
+            "ranks": {
+              "Q": 1
+            },
+            "value": 250.0
+          }
         },
         "154": {
           "spells": [
@@ -548,14 +800,26 @@
             "Q",
             "W"
           ],
-          "value": 385.0
+          "value": 385.0,
+          "hold": {
+            "ranks": {
+              "Q": 1
+            },
+            "value": 185.0
+          }
         },
         "201": {
           "spells": [
             "Q",
             "W"
           ],
-          "value": 215.0
+          "value": 215.0,
+          "hold": {
+            "ranks": {
+              "Q": 1
+            },
+            "value": 155.0
+          }
         },
         "223": {
           "spells": [
@@ -583,14 +847,27 @@
             "Q",
             "W"
           ],
-          "value": 220.0
+          "value": 220.0,
+          "hold": {
+            "ranks": {
+              "Q": 3
+            },
+            "value": 170.0
+          }
         },
         "412": {
           "spells": [
             "Q",
             "E"
           ],
-          "value": 190.0
+          "value": 190.0,
+          "hold": {
+            "ranks": {
+              "E": 3,
+              "Q": 4
+            },
+            "value": 175.0
+          }
         },
         "420": {
           "spells": [
@@ -604,14 +881,26 @@
             "Q",
             "W"
           ],
-          "value": 200.0
+          "value": 200.0,
+          "hold": {
+            "ranks": {
+              "Q": 1
+            },
+            "value": 110.0
+          }
         },
         "516": {
           "spells": [
             "Q",
             "W"
           ],
-          "value": 255.0
+          "value": 255.0,
+          "hold": {
+            "ranks": {
+              "Q": 1
+            },
+            "value": 190.0
+          }
         },
         "517": {
           "spells": [
@@ -625,70 +914,130 @@
             "Q",
             "E"
           ],
-          "value": 255.0
+          "value": 255.0,
+          "hold": {
+            "ranks": {
+              "Q": 1
+            },
+            "value": 190.0
+          }
         },
         "526": {
           "spells": [
             "Q",
             "W"
           ],
-          "value": 190.0
+          "value": 190.0,
+          "hold": {
+            "ranks": {
+              "Q": 3
+            },
+            "value": 170.0
+          }
         },
         "555": {
           "spells": [
             "Q",
             "W"
           ],
-          "value": 220.0
+          "value": 220.0,
+          "hold": {
+            "ranks": {
+              "Q": 1
+            },
+            "value": 170.0
+          }
         },
         "711": {
           "spells": [
             "Q",
             "W"
           ],
-          "value": 520.0
+          "value": 520.0,
+          "hold": {
+            "ranks": {
+              "Q": 1
+            },
+            "value": 285.0
+          }
         },
         "800": {
           "spells": [
             "Q",
             "E"
           ],
-          "value": 255.0
+          "value": 255.0,
+          "hold": {
+            "ranks": {
+              "Q": 2
+            },
+            "value": 165.0
+          }
         },
         "805": {
           "spells": [
             "Q",
             "E"
           ],
-          "value": 295.0
+          "value": 295.0,
+          "hold": {
+            "ranks": {
+              "Q": 1
+            },
+            "value": 170.0
+          }
         },
         "875": {
           "spells": [
             "Q",
             "E"
           ],
-          "value": 345.0
+          "value": 345.0,
+          "hold": {
+            "ranks": {
+              "Q": 1
+            },
+            "value": 190.0
+          }
         },
         "876": {
           "spells": [
             "Q",
             "W"
           ],
-          "value": 415.0
+          "value": 415.0,
+          "hold": {
+            "ranks": {
+              "Q": 1
+            },
+            "value": 295.0
+          }
         },
         "888": {
           "spells": [
             "E",
             "Q"
           ],
-          "value": 330.0
+          "value": 330.0,
+          "hold": {
+            "ranks": {
+              "E": 1
+            },
+            "value": 225.0
+          }
         },
         "893": {
           "spells": [
             "Q",
             "E"
           ],
-          "value": 290.0
+          "value": 290.0,
+          "hold": {
+            "ranks": {
+              "Q": 1
+            },
+            "value": 220.0
+          }
         },
         "897": {
           "spells": [
@@ -702,14 +1051,26 @@
             "Q",
             "W"
           ],
-          "value": 460.0
+          "value": 460.0,
+          "hold": {
+            "ranks": {
+              "Q": 1
+            },
+            "value": 320.0
+          }
         },
         "910": {
           "spells": [
             "Q",
             "E"
           ],
-          "value": 295.0
+          "value": 295.0,
+          "hold": {
+            "ranks": {
+              "Q": 1
+            },
+            "value": 170.0
+          }
         }
       }
     },
