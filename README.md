@@ -159,7 +159,8 @@ running and answering, and its window mode. `augur.exe --data` prints the data s
 
 `--check`, `--watch` and `--data` print to the terminal they're started from. `augur.exe` has no
 console of its own, so cmd shows its prompt before the output; `start /wait augur.exe --check`
-waits for it.
+waits for it, and in PowerShell so does
+`Start-Process augur.exe -ArgumentList '--check' -Wait -NoNewWindow`.
 
 Augur talks only to Riot's local APIs on 127.0.0.1, and checks their certificates against Riot's
 root (`crates/augur-core/certs/riotgames.pem`). While the cards are up it records where you click,

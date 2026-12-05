@@ -103,3 +103,9 @@ from developer.riotgames.com/docs/lol. Augur uses it to check those APIs' certif
 Augur isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or
 anyone officially involved in producing or managing Riot Games properties. Riot Games and all
 associated properties are trademarks or registered trademarks of Riot Games, Inc.
+
+## Rust crates
+
+augur.exe is built from open-source Rust crates under MIT, Apache-2.0 and other permissive
+licences. RUST-CRATES.md lists each one with its licence, copyright notices and the licence texts;
+`scripts/crate-notices.py` regenerates it.
