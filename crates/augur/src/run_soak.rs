@@ -402,10 +402,12 @@ fn failing_captures_keep_the_hook_and_slow_the_reader() {
     let captures = e.captures - before;
     assert!(captures < 500, "{captures} captures in 10 minutes");
     assert!(e.hooked && e.starts == 1, "the hook stays on");
-    // A click still counts against the cards' frames; then the cards close.
+    // A click still counts against the cards' frames; then the cards close. Ten minutes on, the
+    // first look without them is a full read too, which finds no names.
     e.env.clicks = vec![(960, 450)];
     run_for(&mut r, &mut e, t0, &mut at, 2_000);
     e.env.screen = Some(no_cards());
+    ocr.0.borrow_mut().clear();
     run_for(&mut r, &mut e, t0, &mut at, 2_000);
     assert_eq!(r.tracker.picks(), &[Pick::Known(2)]);
     let _ = std::fs::remove_dir_all(&dir);

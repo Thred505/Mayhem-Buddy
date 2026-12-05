@@ -124,6 +124,8 @@ pub struct Runner<'a> {
     listening: bool,
     /// Said once per game that the mouse hook was refused.
     hook_refused: bool,
+    /// Said once per game that a full read found cards the pixel check missed.
+    pixel_missed: bool,
     /// This game's saved title bands, and when an unread look was last said.
     bands_saved: u32,
     unread_said: Option<Instant>,
@@ -186,6 +188,7 @@ impl<'a> Runner<'a> {
             window_read: false,
             listening: false,
             hook_refused: false,
+            pixel_missed: false,
             bands_saved: 0,
             unread_said: None,
             plain_looks: (0, Duration::ZERO),
@@ -514,7 +517,7 @@ impl<'a> Runner<'a> {
         (self.build, self.stats_said, self.stats_none_said, self.dead_said) = (None, false, false, false);
         self.tracker = Tracker::default();
         self.watch = Watch::default();
-        (self.hook_refused, self.failing_since) = (false, None);
+        (self.hook_refused, self.pixel_missed, self.failing_since) = (false, false, None);
         (self.bands_saved, self.unread_said) = (0, None);
         (self.last_slots, self.next_scan) = (None, None);
         (self.plain_looks, self.read_looks) = ((0, Duration::ZERO), (0, Duration::ZERO));
@@ -597,14 +600,20 @@ impl<'a> Runner<'a> {
         let (w, h) = (cap.w as u32, cap.h as u32);
         let seen = self.watch.step(self.ocr, &self.matcher, &bgra, w, h, now);
         let took = started.elapsed();
-        let looks = if matches!(seen, Seen::Read(_) | Seen::Unread { .. }) {
+        let looks = if matches!(seen, Seen::Read { .. } | Seen::Unread { .. }) {
             &mut self.read_looks
         } else {
             &mut self.plain_looks
         };
         (looks.0, looks.1) = (looks.0 + 1, looks.1 + took);
         let slots = match seen {
-            Seen::Read(r) => Some((r.layout, r.slots)),
+            Seen::Read { reading: r, overruled } => {
+                if overruled && !self.pixel_missed {
+                    self.pixel_missed = true;
+                    self.say("Cards read though the pixel check missed them");
+                }
+                Some((r.layout, r.slots))
+            }
             Seen::Same => self.last_slots.clone(),
             Seen::Unread { reading, evidence } => {
                 if evidence {
@@ -1712,6 +1721,41 @@ pub(crate) mod tests {
         }
         assert_eq!(published.borrow().len(), 1);
         assert_eq!(published.borrow()[0].cards.len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn says_once_per_game_that_a_full_read_found_cards_the_pixel_check_missed() {
+        let dir = logs_dir("pixel-missed");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut env = FakeEnv::default();
+        in_mayhem_game(&mut env);
+        // Cards up that the pixel check doesn't see.
+        env.screen = Some(capture_of(&screen_with_cards(false)).0);
+        let mut now = t0;
+        while now < ms(t0, 29_000) {
+            now = r.tick(&mut env, now);
+        }
+        assert!(!r.tracker.cards_up());
+        while now < ms(t0, 31_000) {
+            now = r.tick(&mut env, now);
+        }
+        assert!(r.tracker.cards_up(), "the full read at 30 s found them");
+        // They close; then another screen the pixel check misses.
+        ocr.0.borrow_mut().clear();
+        while now < ms(t0, 50_000) {
+            now = r.tick(&mut env, now);
+        }
+        assert!(!r.tracker.cards_up());
+        *ocr.0.borrow_mut() = three_cards().0.unwrap();
+        while now < ms(t0, 70_000) {
+            now = r.tick(&mut env, now);
+        }
+        assert!(r.tracker.cards_up(), "the next full read found them too");
+        let game = read_log(&dir, "game-");
+        assert_eq!(game.matches("Cards read though the pixel check missed them").count(), 1, "{game}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

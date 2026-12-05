@@ -14,6 +14,10 @@ const REUSE_MAX: Duration = Duration::from_secs(10);
 /// A band that gave no cards (or an engine failure) is tried again this often. After two such
 /// looks in a row, any band waits this long: one unread look can be the cards fading in or a hover.
 const UNREAD_RETRY: Duration = Duration::from_secs(2);
+/// While the pixel check says no, the cards are read anyway this often, in case it misses them on
+/// some screen (a resolution, HDR or colour setting nobody has tried). The full read is Hexsight's
+/// idea, its FULL_READ_EVERY (github.com/bard58/hexsight, MIT; see THIRD-PARTY-NOTICES.md).
+const FULL_READ_EVERY: Duration = Duration::from_secs(30);
 
 #[derive(Debug, PartialEq)]
 pub enum Seen {
@@ -21,7 +25,13 @@ pub enum Seen {
     /// Nothing to do: the same band as a recent read, an unread band tried a moment ago, or any
     /// band shortly after two unread looks in a row.
     Same,
-    Read(Reading),
+    /// The cards read. `overruled` is true when a full read found them though the pixel check said
+    /// no: from then on the pixel check is skipped, and the cards count as up until a read finds
+    /// none.
+    Read {
+        reading: Reading,
+        overruled: bool,
+    },
     /// The pixel check says cards are up, but OCR didn't find two names. `evidence` is true when
     /// this band came back unread on two reads in a row, once for the band: the first unread look
     /// is often the cards still fading in, so its image tells nothing.
@@ -43,17 +53,28 @@ pub struct Watch {
     unread_reads: u8,
     /// The unread looks in a row, of any band.
     unread_streak: u8,
+    /// When the last full read ran (the first look, before any): they come `FULL_READ_EVERY`
+    /// apart. Kept when the cards go.
+    full_read: Option<Instant>,
+    /// A full read found cards the pixel check missed: it is skipped until a read finds none.
+    overruled: bool,
 }
 
 impl Watch {
     pub fn step(&mut self, ocr: &dyn Ocr, m: &Matcher, bgra: &[u8], w: u32, h: u32, now: Instant) -> Seen {
-        if !cards_visible(bgra, w, h) {
-            *self = Watch::default();
-            return Seen::NoCards;
+        let since = |at: Instant| now.saturating_duration_since(at);
+        let last_full = *self.full_read.get_or_insert(now);
+        // The pixel check says no: no cards, unless a full read is due and finds them.
+        let full = !self.overruled && !cards_visible(bgra, w, h);
+        if full {
+            self.forget();
+            if since(last_full) < FULL_READ_EVERY {
+                return Seen::NoCards;
+            }
+            self.full_read = Some(now);
         }
         let sig = band_signature(bgra, w, h);
         let key = (sig, w, h);
-        let since = |at: Instant| now.saturating_duration_since(at);
         let read_fresh = sig.is_some() && self.read.is_some_and(|(k, at)| k == key && since(at) < REUSE_MAX);
         // From the second unread look, any band: one that keeps changing (the scene behind moving)
         // would be read at every look.
@@ -67,7 +88,12 @@ impl Watch {
         if r.cards_up() {
             (self.unread, self.unread_reads, self.unread_streak) = (None, 0, 0);
             self.read = (sig.is_some() && !r.engine_failed).then_some((key, now));
-            Seen::Read(r)
+            self.overruled |= full;
+            Seen::Read { reading: r, overruled: full }
+        } else if full || self.overruled {
+            // A full read that found nothing, or the cards the pixel check missed are gone.
+            self.forget();
+            Seen::NoCards
         } else {
             let again = self.unread.is_some_and(|(k, _)| k == key);
             self.unread_reads = if again { self.unread_reads.saturating_add(1) } else { 1 };
@@ -76,6 +102,11 @@ impl Watch {
             self.unread_streak = self.unread_streak.saturating_add(1);
             Seen::Unread { reading: r, evidence: self.unread_reads == 2 }
         }
+    }
+
+    /// Forget the cards, as when they go. The full reads keep their pace.
+    fn forget(&mut self) {
+        *self = Watch { full_read: self.full_read, ..Watch::default() };
     }
 }
 
@@ -143,12 +174,15 @@ pub fn run(pack: &augur_core::pack::DataPack, logs: &std::path::Path) -> Result<
                 match (&seen, cards_up) {
                     (Seen::NoCards, true) => log.say("Cards gone"),
                     (Seen::NoCards, false) => {}
+                    (Seen::Read { overruled: true, .. }, _) => {
+                        log.say("Cards read though the pixel check missed them")
+                    }
                     (_, false) => log.say("Cards up (pixel check)"),
                     (_, true) => {}
                 }
                 cards_up = !matches!(seen, Seen::NoCards);
                 match seen {
-                    Seen::Read(r) => {
+                    Seen::Read { reading: r, .. } => {
                         log.say(&format!("Cards: {} in {} ms", describe(&r, pack), t.elapsed().as_millis()))
                     }
                     Seen::Unread { reading, evidence } => {
@@ -184,6 +218,7 @@ pub fn run(_pack: &augur_core::pack::DataPack, _logs: &std::path::Path) -> Resul
 pub(crate) mod tests {
     use super::*;
     use augur_core::matcher::Line;
+    use std::cell::{Cell, RefCell};
 
     /// Answers every image with the same lines (or fails when `None`).
     pub struct FakeOcr(pub Option<Vec<Line>>);
@@ -275,12 +310,14 @@ pub(crate) mod tests {
         let (empty, _, _) = capture_of(&screen_with_cards(false));
         let (m, t0) = (matcher(), Instant::now());
         let mut watch = Watch::default();
-        assert!(matches!(watch.step(&ocr, &m, &cards, w, h, t0), Seen::Read(ref r) if r.cards.len() == 3));
+        assert!(
+            matches!(watch.step(&ocr, &m, &cards, w, h, t0), Seen::Read { reading: ref r, .. } if r.cards.len() == 3)
+        );
         assert_eq!(watch.step(&ocr, &m, &cards, w, h, secs(t0, 9)), Seen::Same);
-        assert!(matches!(watch.step(&ocr, &m, &cards, w, h, secs(t0, 11)), Seen::Read(_)), "10 s is up");
+        assert!(matches!(watch.step(&ocr, &m, &cards, w, h, secs(t0, 11)), Seen::Read { .. }), "10 s is up");
         assert_eq!(watch.step(&ocr, &m, &cards, w, h, secs(t0, 12)), Seen::Same);
         assert_eq!(watch.step(&ocr, &m, &empty, w, h, secs(t0, 13)), Seen::NoCards);
-        assert!(matches!(watch.step(&ocr, &m, &cards, w, h, secs(t0, 14)), Seen::Read(_)));
+        assert!(matches!(watch.step(&ocr, &m, &cards, w, h, secs(t0, 14)), Seen::Read { .. }));
     }
 
     #[test]
@@ -336,7 +373,7 @@ pub(crate) mod tests {
         assert!(matches!(first, Seen::Unread { ref reading, .. } if reading.engine_failed), "{first:?}");
         // The engine comes back: the same band reads at the next retry, not after ten seconds.
         let next = watch.step(&three(), &m, &cards, w, h, secs(t0, 2));
-        assert!(matches!(next, Seen::Read(_)), "{next:?}");
+        assert!(matches!(next, Seen::Read { .. }), "{next:?}");
     }
 
     #[test]
@@ -359,9 +396,104 @@ pub(crate) mod tests {
         let (m, t0) = (matcher(), Instant::now());
         let mut watch = Watch::default();
         let first = watch.step(&BandThenWhole, &m, &cards, w, h, t0);
-        assert!(matches!(first, Seen::Read(ref r) if !r.from_band && r.cards.len() == 3), "{first:?}");
+        assert!(
+            matches!(first, Seen::Read { reading: ref r, .. } if !r.from_band && r.cards.len() == 3),
+            "{first:?}"
+        );
         assert_eq!(watch.step(&BandThenWhole, &m, &cards, w, h, secs(t0, 1)), Seen::Same);
         let again = watch.step(&BandThenWhole, &m, &cards, w, h, secs(t0, 11));
-        assert!(matches!(again, Seen::Read(_)), "10 s is up: {again:?}");
+        assert!(matches!(again, Seen::Read { .. }), "10 s is up: {again:?}");
+    }
+
+    /// Answers every image with the lines it is set to (or fails when `None`), counting the images.
+    struct Counted {
+        lines: RefCell<Option<Vec<Line>>>,
+        calls: Cell<u32>,
+    }
+
+    impl Counted {
+        fn new(ocr: FakeOcr) -> Counted {
+            Counted { lines: RefCell::new(ocr.0), calls: Cell::new(0) }
+        }
+        fn answer(&self, ocr: FakeOcr) {
+            *self.lines.borrow_mut() = ocr.0;
+        }
+    }
+
+    impl Ocr for Counted {
+        fn recognize(&self, _bgra: &[u8], _w: u32, _h: u32) -> Option<Vec<Line>> {
+            self.calls.set(self.calls.get() + 1);
+            self.lines.borrow().clone()
+        }
+        fn max_side(&self) -> u32 {
+            2600
+        }
+    }
+
+    fn shop() -> FakeOcr {
+        FakeOcr(Some(vec![line("Shop", 0.5)]))
+    }
+
+    #[test]
+    fn without_cards_a_full_read_comes_every_thirty_seconds() {
+        let ocr = Counted::new(shop());
+        let (empty, w, h) = capture_of(&screen_with_cards(false));
+        let (m, t0) = (matcher(), Instant::now());
+        let mut watch = Watch::default();
+        for s in [0, 1, 29] {
+            assert_eq!(watch.step(&ocr, &m, &empty, w, h, secs(t0, s)), Seen::NoCards);
+        }
+        assert_eq!(ocr.calls.get(), 0, "no full read before 30 s");
+        assert_eq!(watch.step(&ocr, &m, &empty, w, h, secs(t0, 30)), Seen::NoCards);
+        let first = ocr.calls.get();
+        assert!(first > 0, "a full read at 30 s");
+        for s in [31, 59] {
+            assert_eq!(watch.step(&ocr, &m, &empty, w, h, secs(t0, s)), Seen::NoCards);
+        }
+        assert_eq!(ocr.calls.get(), first, "the next one waits another 30 s");
+        assert_eq!(watch.step(&ocr, &m, &empty, w, h, secs(t0, 60)), Seen::NoCards);
+        assert!(ocr.calls.get() > first, "a full read at 60 s");
+    }
+
+    #[test]
+    fn a_full_read_that_finds_cards_overrules_the_pixel_check_until_a_read_finds_none() {
+        let ocr = Counted::new(three());
+        // Cards up that the pixel check doesn't see.
+        let (missed, w, h) = capture_of(&screen_with_cards(false));
+        let (m, t0) = (matcher(), Instant::now());
+        let mut watch = Watch::default();
+        assert_eq!(watch.step(&ocr, &m, &missed, w, h, t0), Seen::NoCards);
+        let full = watch.step(&ocr, &m, &missed, w, h, secs(t0, 30));
+        assert!(
+            matches!(full, Seen::Read { ref reading, overruled: true } if reading.cards.len() == 3),
+            "{full:?}"
+        );
+        // The pixel check still says no; the cards stay up, on the usual memo.
+        assert_eq!(watch.step(&ocr, &m, &missed, w, h, secs(t0, 31)), Seen::Same);
+        let again = watch.step(&ocr, &m, &missed, w, h, secs(t0, 41));
+        assert!(matches!(again, Seen::Read { overruled: false, .. }), "10 s is up: {again:?}");
+        // The cards go: the next read finds nothing.
+        ocr.answer(shop());
+        assert_eq!(watch.step(&ocr, &m, &missed, w, h, secs(t0, 45)), Seen::Same);
+        assert_eq!(watch.step(&ocr, &m, &missed, w, h, secs(t0, 51)), Seen::NoCards);
+        // The pixel check rules again, and the next full read is 30 s after the last.
+        let calls = ocr.calls.get();
+        assert_eq!(watch.step(&ocr, &m, &missed, w, h, secs(t0, 52)), Seen::NoCards);
+        assert_eq!(ocr.calls.get(), calls, "no read at 52 s");
+    }
+
+    #[test]
+    fn an_engine_failure_on_a_full_read_is_no_cards() {
+        let ocr = Counted::new(FakeOcr(None));
+        let (missed, w, h) = capture_of(&screen_with_cards(false));
+        let (m, t0) = (matcher(), Instant::now());
+        let mut watch = Watch::default();
+        assert_eq!(watch.step(&ocr, &m, &missed, w, h, t0), Seen::NoCards);
+        assert_eq!(watch.step(&ocr, &m, &missed, w, h, secs(t0, 30)), Seen::NoCards);
+        let calls = ocr.calls.get();
+        assert!(calls > 0, "the full read ran");
+        // Not overruled: the next look is the pixel check's alone.
+        assert_eq!(watch.step(&ocr, &m, &missed, w, h, secs(t0, 31)), Seen::NoCards);
+        assert_eq!(ocr.calls.get(), calls);
     }
 }
