@@ -161,16 +161,25 @@ struct OverlayState {
     since: Option<Instant>,
     /// It has to stay hidden for good: Windows can't keep it out of captures, or from the focus.
     unfit: bool,
-    /// Said already: the window never came; a placement failed.
+    /// Said already: the window never came; a placement failed; it lost its styles.
     missing_said: bool,
     place_said: bool,
+    styles_said: bool,
     /// To augur.log, through the game loop.
     log: mpsc::Sender<String>,
 }
 
 impl OverlayState {
     fn new(log: mpsc::Sender<String>) -> OverlayState {
-        OverlayState { window: None, since: None, unfit: false, missing_said: false, place_said: false, log }
+        OverlayState {
+            window: None,
+            since: None,
+            unfit: false,
+            missing_said: false,
+            place_said: false,
+            styles_said: false,
+            log,
+        }
     }
 
     /// Until the window is found: look for it, and make it safe to show.
@@ -217,8 +226,15 @@ impl OverlayState {
                     }
                     ctx.request_repaint_of(overlay_id());
                 }
-                // Without its styles it stays hidden, and isn't painted.
-                OverlayStep::Show if !window.show() => return false,
+                // Without its styles it stays hidden, and isn't painted; the next publish tries
+                // again.
+                OverlayStep::Show if !window.show() => {
+                    if !self.styles_said {
+                        self.styles_said = true;
+                        let _ = self.log.send("The overlay window lost its settings; it stays hidden".into());
+                    }
+                    return false;
+                }
                 OverlayStep::Show => {}
                 OverlayStep::Paint => paint = true,
             }
