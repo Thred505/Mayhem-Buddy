@@ -95,7 +95,7 @@ impl Startup {
             },
             Progress::Step { what, n, m } => Lines {
                 status: "Updating game data…".into(),
-                detail: format!("Downloading {what} ({n} of {m})."),
+                detail: format!("Downloading {what}\u{a0}({n}\u{a0}of\u{a0}{m})."),
                 bar: Some(*n as f32 / (*m).max(1) as f32),
                 button: "Use saved data",
                 quiet: true,
@@ -166,7 +166,7 @@ mod tests {
         s.progress(Progress::Step { what: "tier stats for patch 16.24".into(), n: 1, m: 2 });
         let l = s.lines(t);
         assert_eq!(l.status, "Updating game data…");
-        assert_eq!(l.detail, "Downloading tier stats for patch 16.24 (1 of 2).");
+        assert_eq!(l.detail, "Downloading tier stats for patch 16.24\u{a0}(1\u{a0}of\u{a0}2).");
         assert_eq!(l.bar, Some(0.5));
         assert_eq!((l.button, l.quiet), ("Use saved data", true));
         s.finish(Finish::Done, t + Duration::from_millis(300));
@@ -251,6 +251,16 @@ mod tests {
             }
         });
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn the_step_count_stays_in_one_piece() {
+        let mut s = Startup::new(t0());
+        s.progress(Progress::Step { what: "the augment and champion lists".into(), n: 2, m: 3 });
+        assert_eq!(
+            s.lines(t0()).detail,
+            "Downloading the augment and champion lists\u{a0}(2\u{a0}of\u{a0}3)."
+        );
     }
 
     #[test]
