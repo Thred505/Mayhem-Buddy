@@ -2,5 +2,7 @@
 //! strong; D: why it's weak), the pairs measured strong for that champion, and the cards that feed
 //! each other. All worked out here; Augur only looks them up (`augur_core::reasons`).
 
+pub mod facts;
 pub mod kit;
+pub mod tables;
 pub mod text;
