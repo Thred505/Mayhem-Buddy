@@ -8,6 +8,9 @@ use egui::epaint::TextShape;
 use egui::{Align, Color32, Galley, Layout, Pos2, RichText, Sense, Shape, Ui, vec2};
 use std::sync::Arc;
 
+/// The sub-line wraps at this width, 14 points inside the 344-point column, as in the window's mock.
+const SUB_WIDTH: f32 = 330.0;
+
 /// Everything the main window shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct View {
@@ -109,7 +112,7 @@ pub fn draw(ui: &mut Ui, view: &View) -> Action {
         ui.add_space(4.0);
         // The sub-line: your champion brush-lettered in ink, then the rest on the same baseline.
         let (area, _) = ui.allocate_exact_size(vec2(width, 39.0), Sense::hover());
-        let max = width.min(330.0);
+        let max = width.min(SUB_WIDTH);
         let (mut x, mut top) = (area.min.x, area.min.y);
         if let Some(name) = &text.name {
             let galley = theme::lines(ui, name, fonts::brush(22.0), INK, max * 0.6, 1);
