@@ -1,16 +1,22 @@
 //! The overlay, marked in ink: on each card a scrim rising from its bottom edge, a pen stroke, the
-//! grade at −3° and a margin note; under the cards, two lines on an edgeless shade. Every effect is
-//! plain egui: meshes with vertex colors, triangle strips and offset copies of the text, no blur.
+//! grade at −3° and a margin note; under the cards, two lines on an edgeless shade; while dead, the
+//! style, its goal and up to three items with their icons at the left edge. Every effect is plain
+//! egui: meshes with vertex colors, triangle strips and offset copies of the text, no blur.
 //! `paint` draws an `Overlay` on the overlay window's painter.
 
 use crate::place::{self, NOTE_ROW, Scale};
 use crate::theme::{FADED, INK, OUTLINE, SCRIM};
 use crate::{brand, fonts};
 use augur_core::geometry;
-use augur_core::overlay::{Card, Grade, Overlay};
-use egui::epaint::{Mesh, TextShape};
+use augur_core::icons::Icons;
+use augur_core::overlay::{Card, DeadPanel, Grade, Overlay};
+use egui::epaint::{Mesh, RectShape, TextShape};
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Align2, Color32, Galley, Painter, Pos2, Rect, Shape, Vec2, pos2, vec2};
+use egui::{
+    Align2, Color32, ColorImage, Context, Galley, Painter, Pos2, Rect, Shape, TextureHandle, TextureId,
+    TextureOptions, Vec2, pos2, vec2,
+};
+use std::collections::BTreeMap;
 use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
 
@@ -52,8 +58,43 @@ impl Outline {
     }
 }
 
-/// Paint `overlay` on `painter`, the overlay window's, which covers League's client area.
-pub fn paint(painter: &Painter, overlay: &Overlay) {
+/// An icon's largest side: anything bigger isn't one of ours, and isn't decoded.
+const MAX_ICON_SIDE: u32 = 256;
+
+/// The item icons as textures, each decoded from its PNG the first time it shows, then kept.
+#[derive(Default)]
+pub struct ItemIcons {
+    png: BTreeMap<i64, Vec<u8>>,
+    /// `None`: no icon, or one that doesn't decode. Either way the name shows alone.
+    loaded: BTreeMap<i64, Option<TextureHandle>>,
+}
+
+impl ItemIcons {
+    pub fn new(icons: Icons) -> ItemIcons {
+        ItemIcons { png: icons.png, loaded: BTreeMap::new() }
+    }
+
+    /// Item `id`'s texture on `ctx`, decoded on first use.
+    fn texture(&mut self, ctx: &Context, id: i64) -> Option<TextureId> {
+        let png = &self.png;
+        let handle = self.loaded.entry(id).or_insert_with(|| {
+            let mut reader =
+                image::ImageReader::with_format(std::io::Cursor::new(png.get(&id)?), image::ImageFormat::Png);
+            let mut limits = image::Limits::default();
+            (limits.max_image_width, limits.max_image_height) = (Some(MAX_ICON_SIDE), Some(MAX_ICON_SIDE));
+            reader.limits(limits);
+            let img = reader.decode().ok()?.to_rgba8();
+            let size = [img.width() as usize, img.height() as usize];
+            let image = ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+            Some(ctx.load_texture(format!("item-{id}"), image, TextureOptions::LINEAR))
+        });
+        handle.as_ref().map(TextureHandle::id)
+    }
+}
+
+/// Paint `overlay` on `painter`, the overlay window's, which covers League's client area. The
+/// cards win: with card marks up, the panel while dead isn't drawn.
+pub fn paint(painter: &Painter, overlay: &Overlay, icons: &mut ItemIcons) {
     let s = Scale::new(overlay.client.h, painter.pixels_per_point());
     for card in &overlay.cards {
         paint_card(painter, card, s);
@@ -63,6 +104,11 @@ pub fn paint(painter: &Painter, overlay: &Overlay) {
         && !overlay.under.is_empty()
     {
         paint_under(painter, row, &overlay.under, s);
+    }
+    if overlay.cards.is_empty()
+        && let Some(panel) = &overlay.dead
+    {
+        paint_dead(painter, panel, s, icons);
     }
 }
 
@@ -183,6 +229,42 @@ fn paint_under(painter: &Painter, row: geometry::Rect, lines: &[String], s: Scal
     }
 }
 
+fn paint_dead(painter: &Painter, panel: &DeadPanel, s: Scale, icons: &mut ItemIcons) {
+    let column = place::dead(panel.goal.is_some(), panel.items.len(), s);
+    painter.add(Shape::mesh(shade(column.shade)));
+    let line = |text: &str, size: f32, rect: Rect| {
+        let text = cut(text, rect.width(), measure(painter, s.len(size)));
+        let galley = hand(painter, &text, s.len(size), rect.height(), INK);
+        outlined(painter, &galley, rect.min, INK, HAND_OUTLINE, 0.0, s);
+    };
+    line(&panel.title, 26.0, column.title);
+    if let (Some(goal), Some(rect)) = (&panel.goal, column.goal) {
+        line(goal, 23.0, rect);
+    }
+    for (item, row) in panel.items.iter().zip(&column.items) {
+        let name = match icons.texture(painter.ctx(), item.id) {
+            Some(texture) => {
+                icon(painter, row.icon, texture, s);
+                row.name
+            }
+            // No icon: the name alone, at the column's edge.
+            None => Rect::from_min_max(pos2(row.icon.left(), row.name.top()), row.name.max),
+        };
+        line(&item.name, 23.0, name);
+    }
+}
+
+/// An item icon in `rect`: its 4 px corners, a 2 px dark outline and a 3 px drop below.
+fn icon(painter: &Painter, rect: Rect, texture: TextureId, s: Scale) {
+    let (corner, ring) = (s.len(4.0), s.len(2.0));
+    let around = rect.expand(ring);
+    let drop = Color32::from_black_alpha(128);
+    painter.add(RectShape::filled(around.translate(vec2(0.0, s.len(3.0))), corner + ring, drop));
+    painter.add(RectShape::filled(around, corner + ring, OUTLINE));
+    let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+    painter.add(RectShape::filled(rect, corner, Color32::WHITE).with_texture(texture, whole));
+}
+
 fn scrim_color(alpha: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(SCRIM.r(), SCRIM.g(), SCRIM.b(), (alpha * 255.0).round() as u8)
 }
@@ -255,6 +337,7 @@ mod tests {
     use super::*;
     use crate::fonts::UiFaces;
     use augur_core::geometry::{Layout, card_frames};
+    use augur_core::overlay::Item;
     use egui::{Context, RawInput, ViewportId};
 
     const CLIENT: geometry::Rect = geometry::Rect { x: 0, y: 0, w: 1920, h: 1080 };
@@ -273,8 +356,24 @@ mod tests {
         }
     }
 
+    /// A `side` × `side` PNG of one color.
+    fn png(side: u32) -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(side, side, image::Rgba([200, 120, 40, 255]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    fn icons() -> ItemIcons {
+        ItemIcons::new(Icons { version: 1, png: BTreeMap::from([(4629, png(48)), (3118, png(48))]) })
+    }
+
     /// What `paint` adds, at `ppp` pixels per point, on a 1920 × 1080 client.
     fn painted(overlay: &Overlay, ppp: f32) -> Vec<Shape> {
+        painted_with(overlay, ppp, &mut icons())
+    }
+
+    fn painted_with(overlay: &Overlay, ppp: f32, icons: &mut ItemIcons) -> Vec<Shape> {
         let ctx = Context::default();
         fonts::install(&ctx, UiFaces::default());
         let mut input = RawInput {
@@ -284,7 +383,7 @@ mod tests {
         input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
         let mut shapes = Vec::new();
         for _ in 0..2 {
-            let mut out = ctx.run_ui(input.clone(), |ui| paint(ui.painter(), overlay));
+            let mut out = ctx.run_ui(input.clone(), |ui| paint(ui.painter(), overlay, icons));
             out.textures_delta.clear();
             shapes = out.shapes.into_iter().map(|c| c.shape).collect();
         }
@@ -467,6 +566,84 @@ mod tests {
         assert!((one.pos.y - 770.0).abs() < 0.01 && (two.pos.y - 799.9).abs() < 0.01);
         o.cards.clear();
         assert!(painted(&o, 1.0).is_empty(), "no marks, no lines");
+    }
+
+    fn panel(items: &[(i64, &str)]) -> Overlay {
+        let items = items.iter().map(|(id, name)| Item { id: *id, name: name.to_string() }).collect();
+        let dead = DeadPanel { title: "Archmage loop".into(), goal: Some("haste 85 / 220".into()), items };
+        Overlay { client: CLIENT, dead: Some(dead), ..Overlay::default() }
+    }
+
+    fn rects(shapes: &[Shape]) -> Vec<&RectShape> {
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Rect(r) => Some(r),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn while_dead_the_panel_paints_its_lines_then_each_icon_and_name() {
+        let o = panel(&[(4629, "Cosmic Drive"), (3118, "Malignance"), (6655, "Luden's Echo")]);
+        let shapes = painted(&o, 1.0);
+        assert!(matches!(shapes[0], Shape::Mesh(_)), "the shade first");
+        let lines: Vec<String> = inked(&shapes).into_iter().map(|(t, _)| t).collect();
+        assert_eq!(
+            lines,
+            vec!["Archmage loop", "haste 85 / 220", "Cosmic Drive", "Malignance", "Luden's Echo"]
+        );
+        let t = texts(&shapes);
+        assert!((t[9].pos - pos2(34.0, 300.0)).length() < 0.01 && (t[19].pos.y - 330.6).abs() < 0.01);
+        // Two icons, each a drop, a dark outline and the picture with its 4 px corners.
+        let r = rects(&shapes);
+        assert_eq!(r.len(), 6);
+        let icon = Rect::from_min_size(pos2(34.0, 369.9), vec2(48.0, 48.0));
+        assert!((r[2].rect.min - icon.min).length() < 0.01 && r[2].corner_radius.nw == 4);
+        assert!(r[2].brush.is_some() && r[0].brush.is_none() && r[1].fill == OUTLINE);
+        assert!((r[1].rect.min - icon.expand(2.0).min).length() < 0.01);
+        assert!((r[0].rect.min - (icon.expand(2.0).min + vec2(0.0, 3.0))).length() < 0.01);
+        assert_eq!(r[0].fill, Color32::from_black_alpha(128));
+        // Names sit 14 px right of their icon; Luden's Echo has none, so its name starts the row.
+        assert!((t[29].pos.x - 96.0).abs() < 0.01 && (t[49].pos.x - 34.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_panel_without_a_goal_or_items_is_just_its_title() {
+        let mut o = panel(&[]);
+        o.dead.as_mut().unwrap().goal = None;
+        let shapes = painted(&o, 1.0);
+        assert_eq!(inked(&shapes), vec![("Archmage loop".into(), INK)]);
+        assert!(rects(&shapes).is_empty());
+    }
+
+    #[test]
+    fn the_cards_win_over_the_dead_panel() {
+        let mut o = one_card(Grade::Letter('S'), None);
+        o.dead = panel(&[(4629, "Cosmic Drive")]).dead;
+        let lines: Vec<String> = inked(&painted(&o, 1.0)).into_iter().map(|(t, _)| t).collect();
+        assert_eq!(lines, vec!["S"]);
+    }
+
+    #[test]
+    fn an_icon_is_decoded_once_and_a_bad_or_huge_one_not_at_all() {
+        let ctx = Context::default();
+        let mut bad = png(48);
+        bad.truncate(40);
+        let icons = Icons { version: 1, png: BTreeMap::from([(1, png(48)), (2, bad), (3, png(300))]) };
+        let mut icons = ItemIcons::new(icons);
+        let first = icons.texture(&ctx, 1).expect("a 48 px icon decodes");
+        assert_eq!(icons.texture(&ctx, 1), Some(first), "the same texture the next time");
+        assert_eq!(ctx.tex_manager().read().num_allocated(), 2, "the font atlas and the one icon");
+        assert_eq!(
+            (icons.texture(&ctx, 2), icons.texture(&ctx, 3), icons.texture(&ctx, 9)),
+            (None, None, None)
+        );
+        assert_eq!(icons.loaded.len(), 4, "the misses are kept too, so they're not tried again");
+        let o = panel(&[(1, "Cosmic Drive")]);
+        let shapes = painted_with(&o, 1.0, &mut icons);
+        assert!(rects(&shapes).iter().any(|r| r.brush.as_ref().is_some_and(|b| b.fill_texture_id == first)));
     }
 
     #[test]

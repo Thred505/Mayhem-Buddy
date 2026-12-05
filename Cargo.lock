@@ -130,6 +130,7 @@ version = "0.2.0"
 dependencies = [
  "augur-core",
  "egui",
+ "image",
 ]
 
 [[package]]
