@@ -1,13 +1,15 @@
 //! The app: the main window on the main thread, showing the startup view and then the main view
 //! (`augur_ui::shell`), and the overlay window, which exists from the start and stays hidden while
-//! it has nothing to show. The startup update and the game-following loop run on their own
-//! threads and publish into `Shared`.
+//! it has nothing to show: the game's marks over League in a game, the spells panel beside the
+//! League client in champion select. The startup update and the game-following loop run on their
+//! own threads and publish into `Shared`.
 
 use crate::paths;
 use crate::run::{AppWindows, FromUpdate};
 use crate::win::overlay::OverlayWindow;
 use augur_core::fetch::Http;
 use augur_core::game::Status;
+use augur_core::geometry::Rect;
 use augur_core::icons::Icons;
 use augur_core::overlay::Overlay;
 use augur_core::pack::DataPack;
@@ -17,7 +19,9 @@ use augur_core::styles::StylePack;
 use augur_core::update;
 use augur_ui::fonts::{self, UiFaces};
 use augur_ui::overlay::ItemIcons;
-use augur_ui::shell::{Lobby, OverlayStep, Shared, Shell, overlay_id, overlay_steps, overlay_viewport};
+use augur_ui::shell::{
+    Cover, Lobby, OverlayStep, Shared, Shell, overlay_cover, overlay_id, overlay_steps, overlay_viewport,
+};
 use augur_ui::startup::{Finish, Startup};
 use augur_ui::status::{Action, View, data_line};
 use augur_ui::theme;
@@ -151,8 +155,9 @@ impl App {
 }
 
 /// One pass of the overlay window, on the UI thread: take what the workers left, then hide, or
-/// place, show and paint. It asks for another pass only after a placement, so a hidden overlay
-/// costs nothing.
+/// place, show and paint: the game's marks when there are any, else the spells panel when it docks
+/// beside the client. It asks for another pass only after a placement, so a hidden overlay costs
+/// nothing.
 fn overlay_pass(
     ui: &mut egui::Ui,
     shared: &Mutex<Shared>,
@@ -160,10 +165,10 @@ fn overlay_pass(
     icons: &Mutex<ItemIcons>,
 ) {
     // The lock goes before any Win32 call or painting.
-    let (drawn, new_icons) = {
+    let (drawn, lobby, new_icons) = {
         let mut shared = Shared::lock(shared);
         shared.overlay_pass = Some(Instant::now());
-        (shared.overlay.clone(), shared.icons.take())
+        (shared.overlay.clone(), shared.lobby.clone(), shared.icons.take())
     };
     if let Some(new_icons) = new_icons {
         *lock(icons) = ItemIcons::new(new_icons);
@@ -174,9 +179,17 @@ fn overlay_pass(
     // gets it only because winit 0.30 never reports occlusion on Windows: that leaves it unknown,
     // which eframe takes as visible. If occlusion starts being reported, the overlay stays hidden
     // for good, with only "couldn't be drawn" in augur.log; then try sending the overlay
-    // `ViewportCommand::RequestPaintWhileHidden` when the game loop publishes (`Windows::overlay`).
-    if lock(overlay).show(&drawn, Instant::now(), ui.ctx()) {
-        augur_ui::overlay::paint(ui.painter(), &drawn, &mut lock(icons));
+    // `ViewportCommand::RequestPaintWhileHidden` when the game loop publishes (`Windows::overlay`,
+    // `Windows::lobby`).
+    let cover = overlay_cover(&drawn, lobby.as_ref());
+    if !lock(overlay).show(cover.rect(), Instant::now(), ui.ctx()) {
+        return;
+    }
+    match (cover, &lobby) {
+        (Cover::Marks(_), _) => augur_ui::overlay::paint(ui.painter(), &drawn, &mut lock(icons)),
+        // The window covers the panel's rect, so the pass's `ui` is the panel's size.
+        (Cover::Panel(_), Some(lobby)) => augur_ui::lobby::paint(ui, &lobby.spells, &mut lock(icons)),
+        _ => {}
     }
 }
 
@@ -232,18 +245,17 @@ impl OverlayState {
         }
     }
 
-    /// Hide, or cover League's client area, show and say to paint, as `overlay` needs. After a
-    /// placement, `ctx` is asked for one more pass, at the new size. Whether to paint.
-    fn show(&mut self, overlay: &Overlay, now: Instant, ctx: &egui::Context) -> bool {
+    /// Hide (`None`), or cover `target`, show and say to paint. After a placement, `ctx` is asked
+    /// for one more pass, at the new size. Whether to paint.
+    fn show(&mut self, target: Option<Rect>, now: Instant, ctx: &egui::Context) -> bool {
         self.look(now);
         let Some(window) = self.window.as_mut() else { return false };
         let mut paint = false;
-        let target = (!overlay.is_empty()).then_some(overlay.client);
         for step in overlay_steps(target, window.at(now)) {
             match step {
                 OverlayStep::Hide => window.hide(),
-                OverlayStep::Place(client) => {
-                    if let Err(code) = window.place(client) {
+                OverlayStep::Place(rect) => {
+                    if let Err(code) = window.place(rect) {
                         window.hide();
                         if !self.place_said {
                             self.place_said = true;

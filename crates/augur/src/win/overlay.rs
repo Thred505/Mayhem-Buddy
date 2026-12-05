@@ -32,7 +32,8 @@ const LOOK_AT: usize = 16;
 pub struct OverlayWindow {
     /// The HWND, as a number: egui's callback that holds this has to be `Send`.
     hwnd: isize,
-    /// League's client area it was last placed over, in screen pixels. Forgotten when it hides.
+    /// The rect it was last placed over, in screen pixels: League's client area, or the spells
+    /// panel's. Forgotten when it hides.
     placed: Option<Rect>,
     /// When a drift from that place last had it placed again.
     placed_again: Option<Instant>,
@@ -152,8 +153,9 @@ impl OverlayWindow {
         style.contains(KEPT).then_some(style)
     }
 
-    /// Cover `client`, in screen pixels (the process is per-monitor DPI aware), on top of every
-    /// window that isn't topmost. Nothing to do when it's already there.
+    /// Cover `client` (League's client area, or the spells panel's rect), in screen pixels (the
+    /// process is per-monitor DPI aware), on top of every window that isn't topmost. Nothing to do
+    /// when it's already there.
     pub fn place(&mut self, client: Rect) -> Result<(), String> {
         if self.placed == Some(client) {
             return Ok(());
