@@ -1,11 +1,12 @@
 //! Windows-only parts: process setup, the League window and client, screen capture, Windows OCR,
-//! the mouse hook, and the console and error box.
+//! the mouse hook, the overlay window's HWND, and the console and error box.
 
 pub mod capture;
 pub mod client;
 pub mod env;
 pub mod hook;
 pub mod ocr;
+pub mod overlay;
 
 /// Take the one-Augur-at-a-time lock, named `Local\Augur-MayhemBuddy` (per login session). `false` when
 /// another Augur holds it (even one running with more rights). The lock is held until the process

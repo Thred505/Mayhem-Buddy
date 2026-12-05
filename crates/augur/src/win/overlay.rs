@@ -1,0 +1,156 @@
+//! The overlay window's HWND. eframe makes the window (`augur_ui::shell::overlay_viewport`); this
+//! finds it, keeps it out of screen captures and from ever taking the focus, and places, shows
+//! and hides it. It remembers what it did last, so asking again for the same costs nothing. Use it
+//! on the UI thread only.
+
+use augur_core::geometry::Rect;
+use windows::Win32::Foundation::{COLORREF, HWND, RECT};
+use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowExW, GWL_EXSTYLE, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible, LWA_ALPHA, SW_HIDE, SW_SHOWNOACTIVATE,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetLayeredWindowAttributes,
+    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE,
+    WINDOW_EX_STYLE, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+};
+use windows::core::{HSTRING, w};
+
+/// Never activated by a click or by showing it, and no taskbar button or Alt+Tab entry. winit's
+/// `WS_EX_TRANSPARENT | WS_EX_LAYERED` (mouse passthrough) stay as they are.
+const KEPT: WINDOW_EX_STYLE = WINDOW_EX_STYLE(WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0);
+/// At most this many windows with the overlay's class and title are looked through.
+const LOOK_AT: usize = 16;
+
+pub struct OverlayWindow {
+    /// The HWND, as a number: egui's callback that holds this has to be `Send`.
+    hwnd: isize,
+    /// Where it was last placed, in screen pixels.
+    placed: Option<Rect>,
+    shown: bool,
+}
+
+impl OverlayWindow {
+    /// This process's overlay window, once eframe has made it.
+    pub fn find() -> Option<OverlayWindow> {
+        let title = HSTRING::from(augur_ui::shell::OVERLAY_TITLE);
+        let pid = unsafe { GetCurrentProcessId() };
+        let mut after = None;
+        for _ in 0..LOOK_AT {
+            // winit gives every window it makes the class "Window Class".
+            let hwnd = unsafe { FindWindowExW(None, after, w!("Window Class"), &title) }.ok()?;
+            let mut owner = 0u32;
+            unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut owner)) };
+            if owner == pid {
+                let shown = unsafe { IsWindowVisible(hwnd) }.as_bool();
+                return Some(OverlayWindow { hwnd: hwnd.0 as isize, placed: None, shown });
+            }
+            after = Some(hwnd);
+        }
+        None
+    }
+
+    fn hwnd(&self) -> HWND {
+        HWND(self.hwnd as *mut _)
+    }
+
+    /// Keep the window out of every screen capture (Augur's own reader included), and from ever
+    /// taking League's focus. On an error, the line to log: the window must then stay hidden.
+    pub fn protect(&self) -> Result<(), String> {
+        let hwnd = self.hwnd();
+        let captured = |detail: String| {
+            format!("Windows can't keep the overlay out of screen captures; it stays hidden ({detail})")
+        };
+        unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) }.map_err(|e| captured(code(&e)))?;
+        // Before Windows 10 version 2004 the call works but acts as WDA_MONITOR, which shows the
+        // window black in captures: the reader would see black cards. Read back, in case that
+        // Windows says so.
+        let mut affinity = 0u32;
+        unsafe { GetWindowDisplayAffinity(hwnd, &raw mut affinity) }.map_err(|e| captured(code(&e)))?;
+        if affinity != WDA_EXCLUDEFROMCAPTURE.0 {
+            return Err(captured(format!("affinity {affinity:#x}")));
+        }
+        let Some(style) = self.keep_styles() else {
+            return Err("The overlay window can't be kept from taking the focus; it stays hidden".into());
+        };
+        // A layered window draws nothing until its layered attributes are set, and winit makes it
+        // layered for mouse passthrough without setting them (egui issue 2537). Fully opaque: the
+        // see-through comes from the window's own alpha.
+        if style.contains(WS_EX_LAYERED) {
+            unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA) }.map_err(|e| {
+                format!("The overlay window can't be made see-through; it stays hidden ({})", code(&e))
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Add `KEPT` to the window's extended styles, and take winit's WS_EX_APPWINDOW off, which
+    /// would put the tool window back on the taskbar. The styles after, or `None` when `KEPT`
+    /// didn't take.
+    fn keep_styles(&self) -> Option<WINDOW_EX_STYLE> {
+        let hwnd = self.hwnd();
+        let style = WINDOW_EX_STYLE(unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32);
+        let want = WINDOW_EX_STYLE((style.0 | KEPT.0) & !WS_EX_APPWINDOW.0);
+        if want == style {
+            return Some(style);
+        }
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want.0 as isize);
+            // Windows caches some styles until the frame is recalculated.
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED;
+            let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, flags);
+        }
+        let style = WINDOW_EX_STYLE(unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32);
+        style.contains(KEPT).then_some(style)
+    }
+
+    /// Cover `client`, in screen pixels (the process is per-monitor DPI aware), on top of every
+    /// window that isn't topmost. Nothing to do when it's already there.
+    pub fn place(&mut self, client: Rect) -> Result<(), String> {
+        if self.placed == Some(client) {
+            return Ok(());
+        }
+        let hwnd = self.hwnd();
+        let Rect { x, y, w, h } = client;
+        let want = RECT { left: x, top: y, right: x.saturating_add(w), bottom: y.saturating_add(h) };
+        let mut got = RECT::default();
+        // Onto a monitor with another scale, winit resizes the window to keep its size in points.
+        // The second try starts on that monitor, so it keeps.
+        for _ in 0..2 {
+            unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE) }
+                .map_err(|e| code(&e))?;
+            unsafe { GetWindowRect(hwnd, &raw mut got) }.map_err(|e| code(&e))?;
+            if got == want {
+                self.placed = Some(client);
+                return Ok(());
+            }
+        }
+        let (gw, gh) = (got.right - got.left, got.bottom - got.top);
+        Err(format!("it went to {gw}x{gh} at {},{}", got.left, got.top))
+    }
+
+    /// Show it without activating it, and say whether it's shown. winit writes the styles whole
+    /// whenever it changes one of its own, so they're checked first; without them it stays hidden.
+    pub fn show(&mut self) -> bool {
+        if !self.shown && self.keep_styles().is_some() {
+            unsafe {
+                let _ = ShowWindow(self.hwnd(), SW_SHOWNOACTIVATE);
+            }
+            self.shown = true;
+        }
+        self.shown
+    }
+
+    pub fn hide(&mut self) {
+        if self.shown {
+            unsafe {
+                let _ = ShowWindow(self.hwnd(), SW_HIDE);
+            }
+            self.shown = false;
+        }
+    }
+}
+
+/// The error's code, like 0x80070005.
+fn code(e: &windows::core::Error) -> String {
+    format!("{:#010x}", e.code().0)
+}

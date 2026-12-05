@@ -1,27 +1,32 @@
-//! The app: one native window on the main thread, showing the startup view and then the main view
-//! (`augur_ui::shell`). The startup update and the game-following loop run on their own threads
-//! and publish into `Shared`.
+//! The app: the main window on the main thread, showing the startup view and then the main view
+//! (`augur_ui::shell`), and the overlay window, which exists from the start and stays hidden while
+//! it has nothing to show. The startup update and the game-following loop run on their own
+//! threads and publish into `Shared`.
 
 use crate::paths;
+use crate::win::overlay::OverlayWindow;
 use augur_core::fetch::Http;
 use augur_core::game::Status;
+use augur_core::geometry::Rect;
 use augur_core::pack::DataPack;
 use augur_core::refresh::Sources;
 use augur_core::styles::StylePack;
 use augur_core::update;
 use augur_ui::fonts::{self, UiFaces};
-use augur_ui::shell::{Shared, Shell};
+use augur_ui::shell::{Shared, Shell, overlay_id, overlay_viewport};
 use augur_ui::startup::{Finish, Startup};
 use augur_ui::status::{Action, View, data_line};
 use augur_ui::theme;
 use eframe::egui::{self, SystemTheme, ViewportCommand};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, mpsc};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::time::{Duration, Instant};
 
 /// The Grade logo, drawn by `augur_ui::brand::app_icon` and rendered by `augur-preview`.
 const ICON: &[u8] = include_bytes!("../assets/icon-256.png");
+/// How long eframe has to make the overlay window, from the first look for it.
+const OVERLAY_WAIT: Duration = Duration::from_secs(5);
 
 pub fn run(pack: DataPack, styles: StylePack, logs: &Path) -> Result<(), String> {
     let view = View {
@@ -46,7 +51,8 @@ pub fn run(pack: DataPack, styles: StylePack, logs: &Path) -> Result<(), String>
     let options = eframe::NativeOptions { viewport, centered: true, ..Default::default() };
     let logs = logs.to_path_buf();
     // Lines for augur.log from the window's own code, which has no log; the game loop says them.
-    let (_window_log, said) = mpsc::channel::<String>();
+    let (window_log, said) = mpsc::channel::<String>();
+    let overlay = Arc::new(Mutex::new(OverlayState::new(window_log)));
     eframe::run_native(
         "Augur",
         options,
@@ -57,7 +63,7 @@ pub fn run(pack: DataPack, styles: StylePack, logs: &Path) -> Result<(), String>
             fonts::install(&ctx, UiFaces::segoe(&windows_fonts()));
             ctx.send_viewport_cmd(ViewportCommand::SetTheme(SystemTheme::Dark));
             start_workers(&ctx, &shared, pack, styles, &logs, said);
-            Ok(Box::new(App { shell: Shell::new(shared), logs }))
+            Ok(Box::new(App { shell: Shell::new(shared.clone()), shared, overlay, logs }))
         }),
     )
     .map_err(|e| format!("Augur couldn't open its window: {e}"))
@@ -65,6 +71,8 @@ pub fn run(pack: DataPack, styles: StylePack, logs: &Path) -> Result<(), String>
 
 struct App {
     shell: Shell,
+    shared: Arc<Mutex<Shared>>,
+    overlay: Arc<Mutex<OverlayState>>,
     logs: PathBuf,
 }
 
@@ -87,12 +95,112 @@ impl eframe::App for App {
         if let Some(after) = frame.repaint_after {
             ui.ctx().request_repaint_after(after);
         }
+        self.keep_overlay(ui.ctx());
     }
 
     /// Every window's clear: see-through, for the overlay.
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0; 4]
     }
+}
+
+impl App {
+    /// The overlay window, on every pass from the first: egui makes a window during its parent's
+    /// pass and closes one that a pass leaves out. Its own passes run `overlay_pass`.
+    fn keep_overlay(&self, ctx: &egui::Context) {
+        // Found, and made safe, while it's still hidden; and a window that never came gets said.
+        lock(&self.overlay).look(Instant::now());
+        let (shared, overlay) = (self.shared.clone(), self.overlay.clone());
+        ctx.show_viewport_deferred(overlay_id(), overlay_viewport(), move |ui, _| {
+            overlay_pass(ui, &shared, &overlay);
+        });
+    }
+}
+
+/// One pass of the overlay window, on the UI thread. It never asks for another, so a hidden
+/// overlay costs nothing.
+fn overlay_pass(ui: &mut egui::Ui, shared: &Mutex<Shared>, overlay: &Mutex<OverlayState>) {
+    let client = overlay_client(&Shared::lock(shared));
+    if lock(overlay).show(client, Instant::now()) {
+        paint_overlay(ui);
+    }
+}
+
+/// Where the overlay goes: League's client area in screen pixels, or `None` to hide it. Nothing is
+/// published for it yet, so it stays hidden.
+fn overlay_client(_shared: &Shared) -> Option<Rect> {
+    None
+}
+
+/// What the overlay draws over League. Nothing yet.
+fn paint_overlay(_ui: &mut egui::Ui) {}
+
+/// The overlay window as the UI thread knows it: its HWND once found, and what went wrong. Each
+/// failure is said once, and leaves the overlay hidden.
+struct OverlayState {
+    window: Option<OverlayWindow>,
+    /// The first look for the window.
+    since: Option<Instant>,
+    /// It has to stay hidden for good: Windows can't keep it out of captures, or from the focus.
+    unfit: bool,
+    /// Said already: the window never came; a placement failed.
+    missing_said: bool,
+    place_said: bool,
+    /// To augur.log, through the game loop.
+    log: mpsc::Sender<String>,
+}
+
+impl OverlayState {
+    fn new(log: mpsc::Sender<String>) -> OverlayState {
+        OverlayState { window: None, since: None, unfit: false, missing_said: false, place_said: false, log }
+    }
+
+    /// Until the window is found: look for it, and make it safe to show.
+    fn look(&mut self, now: Instant) {
+        if self.window.is_some() || self.unfit {
+            return;
+        }
+        let since = *self.since.get_or_insert(now);
+        match OverlayWindow::find() {
+            Some(mut window) => match window.protect() {
+                Ok(()) => self.window = Some(window),
+                Err(line) => {
+                    window.hide();
+                    self.unfit = true;
+                    let _ = self.log.send(line);
+                }
+            },
+            None if !self.missing_said && now.saturating_duration_since(since) >= OVERLAY_WAIT => {
+                self.missing_said = true;
+                let _ = self.log.send("The overlay window couldn't be created".into());
+            }
+            None => {}
+        }
+    }
+
+    /// Cover `client` and show the overlay, or hide it on `None`. Whether it's shown.
+    fn show(&mut self, client: Option<Rect>, now: Instant) -> bool {
+        self.look(now);
+        let Some(window) = self.window.as_mut() else { return false };
+        let Some(client) = client else {
+            window.hide();
+            return false;
+        };
+        if let Err(code) = window.place(client) {
+            window.hide();
+            if !self.place_said {
+                self.place_said = true;
+                let _ = self.log.send(format!("The overlay couldn't be placed over League ({code})"));
+            }
+            return false;
+        }
+        window.show()
+    }
+}
+
+/// The lock, even after a panic while it was held: the state is still good.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The update, then the game loop it hands its result to. Each asks the window to redraw when
