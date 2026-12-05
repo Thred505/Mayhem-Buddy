@@ -70,6 +70,7 @@ pub fn run(
     let logs = logs.to_path_buf();
     // Lines for augur.log from the window's own code, which has no log; the game loop says them.
     let (window_log, said) = mpsc::channel::<String>();
+    let log = window_log.clone();
     let overlay = Arc::new(Mutex::new(OverlayState::new(window_log)));
     // Filled from `Shared.icons` on the overlay's first pass.
     let icons = Arc::new(Mutex::new(ItemIcons::default()));
@@ -83,7 +84,7 @@ pub fn run(
             fonts::install(&ctx, UiFaces::segoe(&windows_fonts()));
             ctx.send_viewport_cmd(ViewportCommand::SetTheme(SystemTheme::Dark));
             start_workers(&ctx, &shared, pack, styles, &logs, said, loop_failed);
-            Ok(Box::new(App { shell: Shell::new(shared.clone()), shared, overlay, icons, logs }))
+            Ok(Box::new(App { shell: Shell::new(shared.clone()), shared, overlay, icons, logs, log }))
         }),
     )
     .map_err(|e| format!("Augur couldn't open its window: {e}"))
@@ -96,6 +97,8 @@ struct App {
     /// The item icons' textures, owned by the overlay window's passes.
     icons: Arc<Mutex<ItemIcons>>,
     logs: PathBuf,
+    /// To augur.log, through the game loop.
+    log: mpsc::Sender<String>,
 }
 
 impl eframe::App for App {
@@ -109,7 +112,9 @@ impl eframe::App for App {
         }
         match frame.action {
             Action::OpenLogs => {
-                let _ = std::process::Command::new("explorer").arg(&self.logs).spawn();
+                if let Err(e) = std::process::Command::new("explorer").arg(&self.logs).spawn() {
+                    let _ = self.log.send(format!("Couldn't open the logs folder: {e}"));
+                }
             }
             Action::Quit => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
             Action::None => {}
