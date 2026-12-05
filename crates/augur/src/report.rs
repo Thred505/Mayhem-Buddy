@@ -124,6 +124,9 @@ pub const LOG_CAP: u64 = 5 * 1024 * 1024;
 /// gone or a line couldn't be written.
 const LOG_LOOK_EVERY: Duration = Duration::from_secs(5);
 
+/// The first line of a full log that couldn't be moved to `<name>.old.log`.
+const CLEARED: &str = "The previous log couldn't be moved aside, so it was cleared";
+
 /// Writes timestamped lines to a log file, and echoes them to the terminal when asked.
 pub struct Log {
     path: PathBuf,
@@ -166,7 +169,7 @@ impl Log {
     }
 
     /// Once the file passes `cap` bytes, the next line moves it to `<name>.old.log` (replacing an
-    /// older one) and starts a fresh file.
+    /// older one) and starts a fresh file. A file that can't be moved is cleared instead.
     pub fn capped(mut self, cap: u64) -> Log {
         self.cap = Some(cap);
         self
@@ -183,7 +186,7 @@ impl Log {
             let _ = writeln!(std::io::stdout(), "{line}");
         }
         if self.cap.is_some_and(|cap| self.size >= cap) {
-            self.roll_over();
+            self.roll_over(&when);
         }
         if self.file.is_none() {
             self.reopen();
@@ -225,13 +228,21 @@ impl Log {
         true
     }
 
-    /// Move the full file aside and start a new one. Without a new file, lines are dropped until one
-    /// can be opened.
-    fn roll_over(&mut self) {
+    /// Move the full file aside and start a new one. A file that can't be moved (another program
+    /// holds it open) is cleared instead, its first line saying so at `when`, so it stays near the
+    /// cap. Without a new file, lines are dropped until one can be opened.
+    fn roll_over(&mut self, when: &str) {
         // Closed first: Windows won't move a file that is open without sharing.
         self.file = None;
-        let _ = std::fs::rename(&self.path, old_path(&self.path));
+        let moved = std::fs::rename(&self.path, old_path(&self.path)).is_ok();
+        // Cleared through a handle of its own: on Windows, one that only appends can't change the
+        // file's length.
+        let cleared = !moved
+            && std::fs::OpenOptions::new().write(true).open(&self.path).and_then(|f| f.set_len(0)).is_ok();
         self.reopen();
+        if cleared {
+            self.write(&format!("{when} {CLEARED}\n"));
+        }
     }
 
     /// Open the file again (a failed rollover leaves it closed), counting what is already in it.
@@ -373,6 +384,37 @@ mod tests {
         let old = std::fs::read_to_string(dir.join("a.old.log")).unwrap();
         assert_eq!(old.len(), 500);
         assert!(std::fs::read_to_string(&path).unwrap().ends_with(" fresh\n"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Say 1,000 lines into a log capped at `cap` in `dir`, where a folder named `a.old.log` keeps
+    /// the full file from moving. The file's largest size, how often it was cleared, and its text.
+    fn say_with_the_old_file_blocked(dir: &Path, cap: u64) -> (u64, usize, String) {
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir.join("a.old.log")).unwrap();
+        let path = dir.join("a.log");
+        let mut log = Log::at(&path, false, false).unwrap().capped(cap);
+        let (mut most, mut clears, mut last) = (0, 0, 0);
+        for i in 0..1000 {
+            log.say(&format!("line number {i:03}"));
+            let size = std::fs::metadata(&path).unwrap().len();
+            (most, clears, last) = (most.max(size), clears + usize::from(size < last), size);
+        }
+        (most, clears, std::fs::read_to_string(&path).unwrap())
+    }
+
+    #[test]
+    fn a_full_log_that_cant_be_moved_aside_is_cleared_in_place() {
+        let dir = std::env::temp_dir().join(format!("augur-test-cant-move-{}", std::process::id()));
+        let one_line = "2026-12-05 21:04:09 line number 999\n".len() as u64;
+        let (most, _, text) = say_with_the_old_file_blocked(&dir, 100);
+        assert!(most <= 2 * 100 + one_line, "{most} bytes");
+        assert!(text.ends_with(" line number 999\n"), "{text}");
+        assert_eq!(text.matches(&format!(" {CLEARED}\n")).count(), 1, "{text}");
+        assert!(dir.join("a.old.log").is_dir());
+        // With room for about 25 lines after its first, it's cleared about once in 25 lines.
+        let (most, clears, _) = say_with_the_old_file_blocked(&dir, 1000);
+        assert!(most <= 2 * 1000 + one_line && clears <= 50, "{most} bytes, cleared {clears} times");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
