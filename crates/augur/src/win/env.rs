@@ -1,7 +1,7 @@
 //! The real `Env`: the League client and game on this PC, the screen, and the mouse hook.
 
-use super::{capture, client, hook::MouseHook};
-use crate::run::{Env, Window};
+use super::{capture, client, client_window, hook::MouseHook};
+use crate::run::{ClientWindow, Env, Window};
 use augur_core::geometry::Rect;
 use augur_core::localapi::{LIVE_PORT, LocalApi, QUICK, Response, SLOW};
 use augur_core::riot::Lockfile;
@@ -35,6 +35,10 @@ impl Env for WinEnv {
 
     fn game_window(&mut self) -> Option<Window> {
         capture::game_window().map(|g| Window { rect: g.rect, foreground: g.foreground })
+    }
+
+    fn client_window(&mut self) -> Option<ClientWindow> {
+        client_window::client_window()
     }
 
     fn capture(&mut self, r: Rect) -> Option<Vec<u8>> {

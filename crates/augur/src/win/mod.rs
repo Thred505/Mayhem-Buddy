@@ -3,6 +3,7 @@
 
 pub mod capture;
 pub mod client;
+pub mod client_window;
 pub mod env;
 pub mod hook;
 pub mod ocr;

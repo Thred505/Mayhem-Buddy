@@ -69,6 +69,18 @@ pub struct Window {
     pub foreground: bool,
 }
 
+/// The League client window (not the game): where it is on screen, the work area of its monitor,
+/// its scale (1.5 at 150 %), and whether it is minimized or in front. All in physical pixels.
+#[allow(dead_code, reason = "nothing draws the panel yet")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClientWindow {
+    pub rect: Rect,
+    pub work: Rect,
+    pub scale: f32,
+    pub minimized: bool,
+    pub foreground: bool,
+}
+
 /// What the loop needs from Windows and from Riot's local APIs.
 pub trait Env {
     /// The League client's lockfile, or `None` while the client isn't running.
@@ -78,6 +90,9 @@ pub trait Env {
     /// GET on the game's Live Client Data API.
     fn live(&mut self, path: &str) -> Result<Response, String>;
     fn game_window(&mut self) -> Option<Window>;
+    /// The League client's window, or `None` while there is none or it isn't visible.
+    #[allow(dead_code, reason = "nothing draws the panel yet")]
+    fn client_window(&mut self) -> Option<ClientWindow>;
     /// The screen inside `r`, as BGRA rows.
     fn capture(&mut self, r: Rect) -> Option<Vec<u8>>;
     /// Start or stop recording left clicks. With `on`, says whether recording is running; with
@@ -1126,6 +1141,7 @@ pub(crate) mod tests {
         pub lcu: HashMap<String, (u16, String)>,
         pub live: Option<(u16, String)>,
         pub window: Option<Window>,
+        pub client: Option<ClientWindow>,
         pub screen: Option<Vec<u8>>,
         pub clicks: Vec<(i32, i32)>,
         pub listening: bool,
@@ -1171,6 +1187,9 @@ pub(crate) mod tests {
         }
         fn game_window(&mut self) -> Option<Window> {
             self.window
+        }
+        fn client_window(&mut self) -> Option<ClientWindow> {
+            self.client
         }
         fn capture(&mut self, _r: Rect) -> Option<Vec<u8>> {
             self.asked.push("capture".into());
@@ -1525,6 +1544,21 @@ pub(crate) mod tests {
             line("Sneakerhead", 0.5),
             line("Symphony of War", 0.74),
         ]))
+    }
+
+    #[test]
+    fn the_fake_env_gives_the_client_window_it_was_given() {
+        let mut env = FakeEnv::default();
+        assert_eq!(env.client_window(), None);
+        let win = ClientWindow {
+            rect: Rect { x: 100, y: 50, w: 1280, h: 720 },
+            work: Rect { x: 0, y: 0, w: 1920, h: 1040 },
+            scale: 1.5,
+            minimized: false,
+            foreground: true,
+        };
+        env.client = Some(win);
+        assert_eq!(env.client_window(), Some(win));
     }
 
     fn in_mayhem_game(env: &mut FakeEnv) {

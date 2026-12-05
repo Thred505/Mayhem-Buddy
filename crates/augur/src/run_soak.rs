@@ -61,6 +61,9 @@ impl Env for Counted {
     fn game_window(&mut self) -> Option<Window> {
         self.env.game_window()
     }
+    fn client_window(&mut self) -> Option<ClientWindow> {
+        self.env.client_window()
+    }
     fn capture(&mut self, r: Rect) -> Option<Vec<u8>> {
         self.captures += 1;
         self.env.capture(r)
