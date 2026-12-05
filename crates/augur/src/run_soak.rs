@@ -466,6 +466,42 @@ fn league_behind_drops_the_hook() {
 }
 
 #[test]
+fn fullscreen_with_the_cards_up_stops_the_hook_and_drops_its_clicks() {
+    let dir = logs_dir("fullscreen-cards-up");
+    let ocr = Lines(RefCell::new(three_names()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+    let mut e = Counted::default();
+    in_game(&mut e.env, 77);
+    e.env.screen = Some(cards());
+    let mut at = 0;
+    run_until(&mut r, &mut e, t0, &mut at, 1_000);
+    assert!(e.hooked && r.tracker.cards_up());
+    // The player switches to Fullscreen with the cards up; the window mode is read again 10 s after
+    // the start.
+    e.env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":0}}"#.into()));
+    run_until(&mut r, &mut e, t0, &mut at, 10_100);
+    assert_eq!(r.status(), Status::SetBorderless);
+    // A click in the middle of the screen, playing in Fullscreen.
+    e.env.clicks = vec![(960, 450)];
+    let captures = e.captures;
+    run_until(&mut r, &mut e, t0, &mut at, 15_000);
+    assert!(!e.hooked && e.stops == 1, "the hook is off in Fullscreen");
+    assert!(e.env.clicks.is_empty(), "the Fullscreen click was dropped");
+    assert_eq!(e.captures, captures, "nothing captured in Fullscreen");
+    // Back to Borderless, read at 20 s, with the same cards up; then they close.
+    e.env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));
+    run_until(&mut r, &mut e, t0, &mut at, 21_000);
+    assert!(e.hooked && e.starts == 2, "the hook is back with the cards");
+    e.env.screen = Some(no_cards());
+    run_until(&mut r, &mut e, t0, &mut at, 23_000);
+    let game = read_log(&dir, "game-");
+    assert!(!game.contains("Clicked card") && !game.contains("Picked"), "{game}");
+    assert!(game.contains("unknown pick"), "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn deleted_logs_folder_gets_game_logs() {
     let dir = logs_dir("deleted");
     let ocr = Lines(RefCell::new(three_names()));

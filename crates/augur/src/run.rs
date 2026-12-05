@@ -591,6 +591,12 @@ impl<'a> Runner<'a> {
         }
         self.next_scan = Some(now + pause);
         if self.fullscreen {
+            // Clicks in Fullscreen can't be placed on the cards: drop them, and stop the hook until
+            // League is in Borderless again.
+            let _ = env.clicks();
+            if self.listening {
+                self.listen(env, false);
+            }
             return;
         }
         // Clicks first: they came before this look's picture. Clicks made while League isn't in
