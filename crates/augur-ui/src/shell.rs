@@ -7,6 +7,7 @@ use crate::startup::{self, Startup};
 use crate::status::{self, Action, View};
 use crate::theme::{MAIN_WIDTH, STARTUP_WIDTH};
 use augur_core::icons::Icons;
+use augur_core::lobby::LobbySpells;
 use augur_core::overlay::Overlay;
 use egui::{Pos2, Ui, ViewportBuilder, ViewportCommand, ViewportId, WindowLevel, vec2};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -82,12 +83,34 @@ pub fn overlay_steps(overlay: &Overlay, at: OverlayAt) -> Vec<OverlayStep> {
     steps
 }
 
+/// The League client window (not the game): where it is on screen, the work area of its monitor,
+/// its scale (1.5 at 150 %), and whether it is minimized or in front. All in physical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClientAt {
+    pub rect: augur_core::geometry::Rect,
+    pub work: augur_core::geometry::Rect,
+    pub scale: f32,
+    pub minimized: bool,
+    pub foreground: bool,
+}
+
+/// What a Mayhem champion select shows: the spells for the champion you hold, and the client
+/// window the panel docks beside.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lobby {
+    pub spells: LobbySpells,
+    /// `None` while the client window isn't there or isn't visible.
+    pub client: Option<ClientAt>,
+}
+
 /// What the workers publish.
 pub struct Shared {
     pub startup: Startup,
     pub view: View,
     /// What the overlay window draws. Only the game loop writes it; it starts empty.
     pub overlay: Overlay,
+    /// The spells panel, in a Mayhem champion select. Only the game loop writes it.
+    pub lobby: Option<Lobby>,
     /// When the overlay window's last pass ran. When none follows something to draw, the game loop
     /// says the window couldn't be drawn.
     pub overlay_pass: Option<Instant>,
@@ -217,6 +240,7 @@ mod tests {
             startup: Startup::new(now),
             view,
             overlay: Overlay::default(),
+            lobby: None,
             overlay_pass: None,
             icons: None,
         }))

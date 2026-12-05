@@ -7,6 +7,7 @@ use crate::report::{LOG_CAP, Log, clear_bands, keep_newest, save_band, stamp_aft
 use crate::watch::{Seen, Watch};
 use augur_core::game::{Change, HEARTBEAT, Status, Watcher, scan_pause};
 use augur_core::geometry::{Layout, Rect, capture_rect, card_frames};
+use augur_core::lobby::LobbySpells;
 use augur_core::localapi::{QUICK, Response};
 use augur_core::matcher::Matcher;
 use augur_core::notes::{Note, Scene};
@@ -16,9 +17,10 @@ use augur_core::picks::{Check, Event, Pick, Tracker, check};
 use augur_core::reader::Ocr;
 use augur_core::reasons::Reasons;
 use augur_core::refresh::Outcome;
-use augur_core::riot::{self, Build, Lockfile, Session, WindowMode};
+use augur_core::riot::{self, Build, Lockfile, Phase, Session, WindowMode};
 use augur_core::styles::StylePack;
 use augur_core::update::Updated;
+use augur_ui::shell::{ClientAt, Lobby};
 use augur_ui::status::{View, data_line};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -55,6 +57,9 @@ const SET_BORDERLESS: &str =
     "Set it to Borderless (Settings > Video > Window Mode) so Augur can read the cards";
 /// Captures failing for this long slow the reader to the heartbeat until one works.
 const FAILING_SLOW: Duration = Duration::from_secs(5);
+/// In a Mayhem champion select, read the champion you hold this often: a reroll or a swap shows
+/// within about this long.
+const LOBBY_EVERY: Duration = Duration::from_secs(1);
 
 const SESSION: &str = "/lol-gameflow/v1/session";
 const GAME_SETTINGS: &str = "/lol-game-settings/v1/game-settings";
@@ -69,17 +74,8 @@ pub struct Window {
     pub foreground: bool,
 }
 
-/// The League client window (not the game): where it is on screen, the work area of its monitor,
-/// its scale (1.5 at 150 %), and whether it is minimized or in front. All in physical pixels.
-#[allow(dead_code, reason = "nothing draws the panel yet")]
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ClientWindow {
-    pub rect: Rect,
-    pub work: Rect,
-    pub scale: f32,
-    pub minimized: bool,
-    pub foreground: bool,
-}
+/// The League client window (not the game): the type the windows get in a `Lobby`.
+pub type ClientWindow = ClientAt;
 
 /// What the loop needs from Windows and from Riot's local APIs.
 pub trait Env {
@@ -91,7 +87,6 @@ pub trait Env {
     fn live(&mut self, path: &str) -> Result<Response, String>;
     fn game_window(&mut self) -> Option<Window>;
     /// The League client's window, or `None` while there is none or it isn't visible.
-    #[allow(dead_code, reason = "nothing draws the panel yet")]
     fn client_window(&mut self) -> Option<ClientWindow>;
     /// The screen inside `r`, as BGRA rows.
     fn capture(&mut self, r: Rect) -> Option<Vec<u8>>;
@@ -185,6 +180,17 @@ pub struct Runner<'a> {
     stats_said: bool,
     stats_none_said: bool,
     dead_said: bool,
+    /// The last gameflow read was a Mayhem champion select. A failed read keeps it; the client
+    /// closing ends it.
+    champ_select: bool,
+    /// When to read the champion-select session again, while in one.
+    next_lobby: Instant,
+    /// The spells for the champion you hold, from the last champion-select read.
+    spells: Option<LobbySpells>,
+    /// The League client window, read on every pass while there are spells to show.
+    client: Option<ClientWindow>,
+    /// The spells for a champion: `LobbySpells::new`, or the tests' own.
+    spells_for: fn(&DataPack, &StylePack, i64) -> Option<LobbySpells>,
 }
 
 /// "Unlocks Punch loop" -> "unlocks Punch loop", to sit after a comma.
@@ -261,6 +267,11 @@ impl<'a> Runner<'a> {
             stats_said: false,
             stats_none_said: false,
             dead_said: false,
+            champ_select: false,
+            next_lobby: now,
+            spells: None,
+            client: None,
+            spells_for: LobbySpells::new,
         };
         // Images kept from a run that didn't end its game (a crash, or Augur closed mid-game).
         runner.cleared_bands();
@@ -272,6 +283,16 @@ impl<'a> Runner<'a> {
     fn with_log_cap(mut self, cap: u64) -> Runner<'a> {
         self.log = self.log.map(|log| log.capped(cap));
         self.log_cap = cap;
+        self
+    }
+
+    /// Give each champion `spells_for`'s spells, in place of the data pack's.
+    #[cfg(test)]
+    fn with_spells(
+        mut self,
+        spells_for: fn(&DataPack, &StylePack, i64) -> Option<LobbySpells>,
+    ) -> Runner<'a> {
+        self.spells_for = spells_for;
         self
     }
 
@@ -379,6 +400,13 @@ impl<'a> Runner<'a> {
             .unwrap_or_default()
     }
 
+    /// What a Mayhem champion select shows now: `None` outside one, before you hold a champion, and
+    /// without spell data for it.
+    pub fn lobby(&self) -> Option<Lobby> {
+        let spells = self.spells.clone()?;
+        Some(Lobby { spells, client: self.client })
+    }
+
     /// What Augur is doing now.
     pub fn status(&self) -> Status {
         match self.watcher.status() {
@@ -393,6 +421,7 @@ impl<'a> Runner<'a> {
         self.clock = now;
         self.window_read = false;
         self.poll_client(env, now);
+        self.poll_lobby(env, now);
         if self.watcher.wants_live() && now >= self.next_live {
             let live = ok_text(self.live(env, LIVE_DATA)).and_then(|t| riot::parse_live(&t));
             let dead = live.as_ref().is_some_and(|l| l.build.dead);
@@ -429,6 +458,9 @@ impl<'a> Runner<'a> {
         }
         if let Some(scan) = self.next_scan {
             next = next.min(scan);
+        }
+        if self.champ_select {
+            next = next.min(self.next_lobby);
         }
         next.max(now)
     }
@@ -494,6 +526,7 @@ impl<'a> Runner<'a> {
                 }
                 None => {
                     self.say("League client closed");
+                    self.champ_select_is(false, now);
                     self.lock = None;
                     self.next_client = now + CLIENT_EVERY;
                     let changes = self.watcher.no_client();
@@ -502,9 +535,45 @@ impl<'a> Runner<'a> {
                 }
             }
         }
+        if let Some(s) = &read {
+            self.champ_select_is(s.phase == Phase::ChampSelect && s.queue == Some(riot::MAYHEM_QUEUE), now);
+        }
         let changes = self.watcher.session(read);
         self.apply(env, changes, now);
         self.recheck_window_mode(env, now);
+    }
+
+    /// Whether the client is in a Mayhem champion select, from a gameflow read at `now`. Going in,
+    /// the champion is read at once; going out (the game loads, a dodge, the lobby) the spells go.
+    fn champ_select_is(&mut self, on: bool, now: Instant) {
+        if on == self.champ_select {
+            return;
+        }
+        self.champ_select = on;
+        self.next_lobby = now;
+        if !on {
+            (self.spells, self.client) = (None, None);
+        }
+    }
+
+    /// In a Mayhem champion select: read the champion you hold every `LOBBY_EVERY`, and the client
+    /// window on every pass while there are spells for it, so the panel follows a moved client.
+    fn poll_lobby(&mut self, env: &mut dyn Env, now: Instant) {
+        if !self.champ_select {
+            return;
+        }
+        if now >= self.next_lobby {
+            self.next_lobby = now + LOBBY_EVERY;
+            let champion = match self.lock.clone() {
+                Some(lock) => ok_text(self.lcu(env, &lock, riot::CHAMP_SELECT))
+                    .and_then(|t| riot::champ_select_champion(&t)),
+                None => None,
+            };
+            self.spells = champion
+                .zip(self.styles.as_ref())
+                .and_then(|(id, styles)| (self.spells_for)(&self.pack, styles, id));
+        }
+        self.client = if self.spells.is_some() { env.client_window() } else { None };
     }
 
     /// League's window mode from the client's game settings.
@@ -989,8 +1058,9 @@ fn publish_changed<T: PartialEq>(shown: &mut Option<T>, value: T, publish: &mut 
     true
 }
 
-/// While the overlay shows something, the loop wakes at least this often, so the overlay follows
-/// League's window (alt-tab, minimizing, a move) within this long.
+/// While the overlay shows something or a lobby is published, the loop wakes at least this often,
+/// so the overlay and the spells panel follow League's windows (alt-tab, minimizing, a move)
+/// within this long.
 #[cfg(any(windows, test))]
 const OVERLAY_TICK: Duration = Duration::from_millis(100);
 /// The loop's shortest sleep between two passes.
@@ -998,7 +1068,8 @@ const OVERLAY_TICK: Duration = Duration::from_millis(100);
 const LOOP_REST: Duration = Duration::from_millis(50);
 
 /// How long the loop sleeps after a pass at `now`: until the next pass is due at `next`, but at
-/// least `LOOP_REST`, and at most `OVERLAY_TICK` while the overlay shows something (`drawn`).
+/// least `LOOP_REST`, and at most `OVERLAY_TICK` while the overlay shows something or a lobby is
+/// published (`drawn`).
 #[cfg(any(windows, test))]
 fn sleep_for(next: Instant, now: Instant, drawn: bool) -> Duration {
     let wait = next.saturating_duration_since(now);
@@ -1027,13 +1098,16 @@ pub trait AppWindows {
     fn view(&mut self, view: &View);
     /// Draw `overlay` in the overlay window.
     fn overlay(&mut self, overlay: &Overlay);
+    /// Show `lobby`'s spells panel, beside the League client or in the main window; `None` takes
+    /// it away.
+    fn lobby(&mut self, lobby: Option<&Lobby>);
     /// When the overlay window last ran a pass; `None` before its first.
     fn overlay_pass(&self) -> Option<Instant>;
 }
 
 /// Follow League for as long as the app runs. The startup update's pack, then the rest, arrive on
 /// `updated` and swap in; the lines on `said` go to the logs; every change to the main window's
-/// view and to the overlay goes to `windows`. Returns only when it can't start.
+/// view, to the overlay and to the lobby goes to `windows`. Returns only when it can't start.
 #[cfg(windows)]
 pub fn run(
     pack: DataPack,
@@ -1058,9 +1132,11 @@ pub fn run(
     runner.swap_styles(styles, "built in or cached", &[]);
     runner.swap_reasons(reasons, "built in or cached");
     let mut shown = None;
-    // The overlay window starts with nothing to show.
+    // The overlay window starts with nothing to show, and no lobby.
     let mut overlay_shown = Some(Overlay::default());
+    let mut lobby_shown = Some(None);
     // When something to draw was last published, and whether the window not drawing it was said.
+    // A lobby counts: its publish asks the overlay window for a pass too, wherever the panel goes.
     let (mut drawn_at, mut undrawn_said) = (None, false);
     loop {
         for msg in updated.try_iter() {
@@ -1076,14 +1152,18 @@ pub fn run(
         let published =
             publish_changed(&mut overlay_shown, runner.overlay(), &mut |o: &Overlay| windows.overlay(o));
         let drawn = overlay_shown.as_ref().is_some_and(|o| !o.is_empty());
-        if published && drawn {
+        let lobby_published = publish_changed(&mut lobby_shown, runner.lobby(), &mut |l: &Option<Lobby>| {
+            windows.lobby(l.as_ref())
+        });
+        let lobby = lobby_shown.as_ref().is_some_and(Option::is_some);
+        if (published && drawn) || (lobby_published && lobby) {
             drawn_at = Some(at);
         }
         if !undrawn_said && overlay_undrawn(drawn_at, windows.overlay_pass(), Instant::now()) {
             undrawn_said = true;
             runner.say("The overlay window couldn't be drawn");
         }
-        std::thread::sleep(sleep_for(next, Instant::now(), drawn));
+        std::thread::sleep(sleep_for(next, Instant::now(), drawn || lobby));
     }
 }
 
@@ -1095,6 +1175,7 @@ mod soak;
 pub(crate) mod tests {
     use super::*;
     use crate::watch::tests::{FakeOcr, capture_of, line, screen_with_cards};
+    use augur_core::lobby::SpellPair;
     use augur_core::overlay::{DeadPanel, Grade, Item};
     use augur_core::pack::{Augment, Champion, Rarity};
     use augur_core::styles::Refreshed;
@@ -1232,6 +1313,14 @@ pub(crate) mod tests {
                     "gameData":{{"gameMode":"KIWI"}}}}"#
             );
             self.live = Some((200, body));
+        }
+        /// The champion-select session, with `champion` in your cell (0 before you have one).
+        pub fn champion(&mut self, champion: i64) {
+            let body = format!(
+                r#"{{"localPlayerCellId":2,"myTeam":[{{"cellId":1,"championId":99}},
+                    {{"cellId":2,"championId":{champion}}}]}}"#
+            );
+            self.lcu.insert(riot::CHAMP_SELECT.into(), (200, body));
         }
     }
 
@@ -1559,6 +1648,230 @@ pub(crate) mod tests {
         };
         env.client = Some(win);
         assert_eq!(env.client_window(), Some(win));
+    }
+
+    /// The spells the tests' champions get: Annie (1) and Zed (2) have three pairs; any other
+    /// champion has no spell data.
+    fn spells_of(_pack: &DataPack, _styles: &StylePack, id: i64) -> Option<LobbySpells> {
+        let pair = |spells: [i64; 2], names: [&str; 2], win_rate| SpellPair {
+            spells,
+            names: names.map(String::from),
+            win_rate,
+        };
+        let (champion, rate) = match id {
+            1 => ("Annie", 52.14),
+            2 => ("Zed", 53.0),
+            _ => return None,
+        };
+        Some(LobbySpells {
+            champion: champion.into(),
+            pairs: vec![
+                pair([4, 32], ["Flash", "Mark"], rate),
+                pair([4, 7], ["Flash", "Heal"], 51.0),
+                pair([6, 32], ["Ghost", "Mark"], 49.5),
+            ],
+        })
+    }
+
+    const CLIENT_WINDOW: ClientWindow = ClientWindow {
+        rect: Rect { x: 500, y: 100, w: 1280, h: 720 },
+        work: Rect { x: 0, y: 0, w: 1920, h: 1040 },
+        scale: 1.0,
+        minimized: false,
+        foreground: true,
+    };
+
+    /// A Runner with the play styles and the tests' spells, and a client in a champion select of
+    /// `queue` with `champion` in your cell.
+    fn in_champ_select<'a>(
+        ocr: &'a FakeOcr,
+        dir: &Path,
+        t0: Instant,
+        queue: i64,
+        champion: i64,
+    ) -> (Runner<'a>, FakeEnv) {
+        let mut r = Runner::new(ocr, pack(), dir, t0).with_spells(spells_of);
+        r.swap_styles(styles(), "built in", &[]);
+        let mut env = FakeEnv { lock: Some(lock()), client: Some(CLIENT_WINDOW), ..FakeEnv::default() };
+        env.session("ChampSelect", queue, 0);
+        env.champion(champion);
+        (r, env)
+    }
+
+    fn champion_of(r: &Runner) -> Option<String> {
+        r.lobby().map(|l| l.spells.champion)
+    }
+
+    #[test]
+    fn the_spells_show_in_a_mayhem_champion_select_only() {
+        let dir = logs_dir("lobby-mayhem");
+        let ocr = FakeOcr(None);
+        let t0 = Instant::now();
+        let (mut r, mut env) = in_champ_select(&ocr, &dir, t0, 2400, 1);
+        assert_eq!(r.lobby(), None, "nothing before the first pass");
+        r.tick(&mut env, t0);
+        let lobby = r.lobby().expect("spells in a Mayhem champion select");
+        assert_eq!(lobby.spells, spells_of(&pack(), &styles(), 1).unwrap());
+        assert_eq!(lobby.client, Some(CLIENT_WINDOW));
+        // Another queue's champion select: no spells, and the session isn't asked for.
+        for queue in [450, 420] {
+            let (mut r, mut env) = in_champ_select(&ocr, &dir, t0, queue, 1);
+            for at in [0, 1000, 2000] {
+                r.tick(&mut env, ms(t0, at));
+            }
+            assert_eq!(r.lobby(), None, "queue {queue}");
+            assert!(!env.asked.iter().any(|a| a == riot::CHAMP_SELECT), "queue {queue}: {:?}", env.asked);
+        }
+        // The lobby before champion select: none either.
+        let (mut r, mut env) = in_champ_select(&ocr, &dir, t0, 2400, 1);
+        env.session("Lobby", 2400, 0);
+        r.tick(&mut env, t0);
+        assert_eq!(r.lobby(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_champion_is_read_about_once_a_second() {
+        let dir = logs_dir("lobby-pace");
+        let ocr = FakeOcr(None);
+        let t0 = Instant::now();
+        let (mut r, mut env) = in_champ_select(&ocr, &dir, t0, 2400, 1);
+        assert_eq!(r.tick(&mut env, t0), ms(t0, 1000), "the next read is due in a second");
+        let mut at = 0;
+        while at < 4000 {
+            at += 100;
+            r.tick(&mut env, ms(t0, at));
+        }
+        let reads = env.asked.iter().filter(|a| *a == riot::CHAMP_SELECT).count();
+        assert_eq!(reads, 5, "at 0, 1, 2, 3 and 4 s");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_reroll_changes_the_spells_within_a_second() {
+        let dir = logs_dir("lobby-reroll");
+        let ocr = FakeOcr(None);
+        let t0 = Instant::now();
+        let (mut r, mut env) = in_champ_select(&ocr, &dir, t0, 2400, 1);
+        r.tick(&mut env, t0);
+        assert_eq!(champion_of(&r).as_deref(), Some("Annie"));
+        env.champion(2);
+        r.tick(&mut env, ms(t0, 500));
+        assert_eq!(champion_of(&r).as_deref(), Some("Annie"), "not read again yet");
+        r.tick(&mut env, ms(t0, 1000));
+        assert_eq!(champion_of(&r).as_deref(), Some("Zed"));
+        // A champion without spell data: nothing to show.
+        env.champion(3);
+        r.tick(&mut env, ms(t0, 2000));
+        assert_eq!(r.lobby(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_champion_yet_shows_nothing() {
+        let dir = logs_dir("lobby-no-champion");
+        let ocr = FakeOcr(None);
+        let t0 = Instant::now();
+        let (mut r, mut env) = in_champ_select(&ocr, &dir, t0, 2400, 0);
+        r.tick(&mut env, t0);
+        assert_eq!(r.lobby(), None, "the client sends 0 before you have one");
+        env.champion(1);
+        r.tick(&mut env, ms(t0, 1000));
+        assert_eq!(champion_of(&r).as_deref(), Some("Annie"));
+        // A session that doesn't read shows nothing.
+        env.lcu.insert(riot::CHAMP_SELECT.into(), (404, r#"{"message":"No active delegate"}"#.into()));
+        r.tick(&mut env, ms(t0, 2000));
+        assert_eq!(r.lobby(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_spells_go_when_the_game_loads_on_a_dodge_and_with_the_client() {
+        let dir = logs_dir("lobby-clears");
+        let ocr = FakeOcr(None);
+        let t0 = Instant::now();
+        let leave = |env: &mut FakeEnv, how: &str| match how {
+            "closed" => {
+                (env.lock, env.client) = (None, None);
+                env.lcu.clear();
+            }
+            "no session" => {
+                env.lcu.insert(SESSION.into(), (404, r#"{"message":"No gameflow session"}"#.into()));
+            }
+            phase => env.session(phase, 2400, if phase == "InProgress" { 77 } else { 0 }),
+        };
+        for how in ["InProgress", "Lobby", "no session", "closed"] {
+            let (mut r, mut env) = in_champ_select(&ocr, &dir, t0, 2400, 1);
+            r.tick(&mut env, t0);
+            assert!(r.lobby().is_some(), "{how}");
+            // On a phase change the champion-select session still answers: the phase decides.
+            leave(&mut env, how);
+            r.tick(&mut env, ms(t0, 2000));
+            assert_eq!(r.lobby(), None, "{how}");
+            r.tick(&mut env, ms(t0, 3000));
+            assert_eq!(r.lobby(), None, "{how}: and stays gone");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_gameflow_read_keeps_the_spells() {
+        let dir = logs_dir("lobby-failed-read");
+        let ocr = FakeOcr(None);
+        let t0 = Instant::now();
+        let (mut r, mut env) = in_champ_select(&ocr, &dir, t0, 2400, 1);
+        r.tick(&mut env, t0);
+        env.timed_out.push(SESSION.into());
+        r.tick(&mut env, ms(t0, 2000));
+        assert_eq!(champion_of(&r).as_deref(), Some("Annie"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_equal_ticks_publish_the_lobby_once() {
+        let dir = logs_dir("lobby-once");
+        let ocr = FakeOcr(None);
+        let t0 = Instant::now();
+        let (mut r, mut env) = in_champ_select(&ocr, &dir, t0, 2400, 1);
+        // Nothing is shown to start with.
+        let mut shown = Some(None);
+        let published = std::cell::RefCell::new(Vec::new());
+        let mut publish = |l: &Option<Lobby>| published.borrow_mut().push(l.clone());
+        for at in [0, 100, 200, 1000, 1100] {
+            r.tick(&mut env, ms(t0, at));
+            publish_changed(&mut shown, r.lobby(), &mut publish);
+        }
+        assert_eq!(published.borrow().len(), 1);
+        assert_eq!(published.borrow()[0].as_ref().map(|l| l.spells.champion.as_str()), Some("Annie"));
+        env.session("InProgress", 2400, 77);
+        r.tick(&mut env, ms(t0, 2000));
+        publish_changed(&mut shown, r.lobby(), &mut publish);
+        assert_eq!(published.borrow().len(), 2);
+        assert_eq!(published.borrow()[1], None, "cleared when the game loads");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_client_window_is_followed_at_every_tick_while_the_spells_show() {
+        let dir = logs_dir("lobby-follows");
+        let ocr = FakeOcr(None);
+        let t0 = Instant::now();
+        let (mut r, mut env) = in_champ_select(&ocr, &dir, t0, 2400, 1);
+        r.tick(&mut env, t0);
+        let moved = ClientWindow { rect: Rect { x: 640, y: 180, w: 1280, h: 720 }, ..CLIENT_WINDOW };
+        env.client = Some(moved);
+        r.tick(&mut env, ms(t0, 100));
+        assert_eq!(r.lobby().and_then(|l| l.client), Some(moved));
+        let behind = ClientWindow { foreground: false, ..moved };
+        env.client = Some(behind);
+        r.tick(&mut env, ms(t0, 200));
+        assert_eq!(r.lobby().and_then(|l| l.client), Some(behind));
+        env.client = None;
+        r.tick(&mut env, ms(t0, 300));
+        let lobby = r.lobby().expect("the spells stay without a client window");
+        assert_eq!(lobby.client, None);
+        assert_eq!(env.asked.iter().filter(|a| *a == riot::CHAMP_SELECT).count(), 1, "read once meanwhile");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn in_mayhem_game(env: &mut FakeEnv) {

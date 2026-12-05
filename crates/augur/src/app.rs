@@ -17,7 +17,7 @@ use augur_core::styles::StylePack;
 use augur_core::update;
 use augur_ui::fonts::{self, UiFaces};
 use augur_ui::overlay::ItemIcons;
-use augur_ui::shell::{OverlayStep, Shared, Shell, overlay_id, overlay_steps, overlay_viewport};
+use augur_ui::shell::{Lobby, OverlayStep, Shared, Shell, overlay_id, overlay_steps, overlay_viewport};
 use augur_ui::startup::{Finish, Startup};
 use augur_ui::status::{Action, View, data_line};
 use augur_ui::theme;
@@ -52,6 +52,7 @@ pub fn run(
         startup: Startup::new(Instant::now()),
         view,
         overlay: Overlay::default(),
+        lobby: None,
         overlay_pass: None,
         icons: Some(icons),
     }));
@@ -356,8 +357,9 @@ fn start_workers(
         if let Some(e) = failure {
             // Set before the box, which waits for a click: the window can be closed meanwhile.
             loop_failed.store(true, Ordering::SeqCst);
-            // The error box waits for a click: no marks stay over the game meanwhile.
+            // The error box waits for a click: no marks or panel stay up meanwhile.
             windows.overlay(&Overlay::default());
+            windows.lobby(None);
             crate::win::error_box(&e);
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
             ctx.request_repaint_of(ViewportId::ROOT);
@@ -381,6 +383,14 @@ impl AppWindows for Windows {
     fn overlay(&mut self, overlay: &Overlay) {
         Shared::lock(&self.shared).overlay = overlay.clone();
         self.ctx.request_repaint_of(overlay_id());
+    }
+
+    /// The panel goes in the overlay window, or in the main window when there's no room beside
+    /// the client: both redraw.
+    fn lobby(&mut self, lobby: Option<&Lobby>) {
+        Shared::lock(&self.shared).lobby = lobby.cloned();
+        self.ctx.request_repaint_of(overlay_id());
+        self.ctx.request_repaint_of(ViewportId::ROOT);
     }
 
     fn overlay_pass(&self) -> Option<Instant> {

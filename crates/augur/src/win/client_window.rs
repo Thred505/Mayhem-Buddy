@@ -1,7 +1,5 @@
 //! The League client's window: where it is, which monitor's work area it is on, and its scale.
 
-#![allow(dead_code, reason = "nothing draws the panel yet")]
-
 use crate::run::ClientWindow;
 use augur_core::geometry::Rect;
 use windows::Win32::Foundation::RECT;
