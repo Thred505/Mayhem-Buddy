@@ -5,6 +5,7 @@ use augur_core::pack::DataPack;
 use augur_core::reader::Reading;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// "BEES!!! · Critical Healing · Overextender (title band)".
 pub fn describe(r: &Reading, pack: &DataPack) -> String {
@@ -119,6 +120,10 @@ fn civil_from_days(days: i64) -> (u32, u32, u32) {
 /// The size at which `augur.log` and `watch.log` are rolled over.
 pub const LOG_CAP: u64 = 5 * 1024 * 1024;
 
+/// A log looks for its file at most this often, and makes it and its folder again when they're
+/// gone or a line couldn't be written.
+const LOG_LOOK_EVERY: Duration = Duration::from_secs(5);
+
 /// Writes timestamped lines to a log file, and echoes them to the terminal when asked.
 pub struct Log {
     path: PathBuf,
@@ -129,6 +134,8 @@ pub struct Log {
     size: u64,
     /// The size past which the file moves to `<name>.old.log`; `None` for no limit.
     cap: Option<u64>,
+    /// When the file was last looked for; `None` before the first line.
+    looked: Option<Instant>,
 }
 
 impl Log {
@@ -148,7 +155,7 @@ impl Log {
             .open(path)
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let size = file.metadata().map_or(0, |m| m.len());
-        Ok(Log { path: path.to_path_buf(), file: Some(file), echo, size, cap: None })
+        Ok(Log { path: path.to_path_buf(), file: Some(file), echo, size, cap: None, looked: None })
     }
 
     /// Once the file passes `cap` bytes, the next line moves it to `<name>.old.log` (replacing an
@@ -159,6 +166,11 @@ impl Log {
     }
 
     pub fn say(&mut self, line: &str) {
+        self.say_at(line, Instant::now());
+    }
+
+    /// `say`, at `now`.
+    fn say_at(&mut self, line: &str, now: Instant) {
         let when = format_time(local_time());
         if self.echo {
             let _ = writeln!(std::io::stdout(), "{line}");
@@ -170,10 +182,38 @@ impl Log {
             self.reopen();
         }
         let text = format!("{when} {line}\n");
-        if let Some(file) = self.file.as_mut()
-            && file.write_all(text.as_bytes()).is_ok()
-        {
+        let wrote = self.write(&text);
+        if self.looked.is_some_and(|at| now.saturating_duration_since(at) < LOG_LOOK_EVERY) {
+            return;
+        }
+        self.looked = Some(now);
+        // A folder deleted while Augur runs (a user cleaning up) leaves the open file without a
+        // name, so its lines go nowhere. Then, or after a failed write, the folder and the file are
+        // made again, and the line goes to the new file.
+        if !wrote || !self.path.exists() {
+            self.remake();
+            self.write(&text);
+        }
+    }
+
+    /// Write `text` to the open file, counting it. Whether it was written.
+    fn write(&mut self, text: &str) -> bool {
+        let wrote = self.file.as_mut().is_some_and(|f| f.write_all(text.as_bytes()).is_ok());
+        if wrote {
             self.size += text.len() as u64;
+        }
+        wrote
+    }
+
+    /// Make the folder and the file again, appended to. Until that works, lines go to the file
+    /// already open, if any.
+    fn remake(&mut self) {
+        if let Some(dir) = self.path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(&self.path) {
+            self.size = file.metadata().map_or(0, |m| m.len());
+            self.file = Some(file);
         }
     }
 
@@ -336,6 +376,54 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.ends_with(" back again\n"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_log_whose_folder_was_deleted_makes_it_again() {
+        let root = std::env::temp_dir().join(format!("augur-test-remake-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("logs");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.log");
+        let mut log = Log::at(&path, true, false).unwrap().capped(LOG_CAP);
+        let t0 = Instant::now();
+        log.say_at("one", t0);
+        // A user cleaning up.
+        std::fs::remove_dir_all(&root).unwrap();
+        log.say_at("two", t0 + LOG_LOOK_EVERY);
+        log.say_at("three", t0 + LOG_LOOK_EVERY + Duration::from_millis(1));
+        let text = std::fs::read_to_string(&path).unwrap();
+        // Each line past its date and time.
+        let lines: Vec<&str> = text.lines().map(|l| &l[20..]).collect();
+        assert_eq!(lines, ["two", "three"], "{text}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_log_whose_folder_cant_be_made_again_tries_only_now_and_then() {
+        let root = std::env::temp_dir().join(format!("augur-test-remake-blocked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("logs");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.log");
+        let mut log = Log::at(&path, false, false).unwrap();
+        let t0 = Instant::now();
+        log.say_at("one", t0);
+        // A regular file where the folder was: the folder can't be made.
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(&dir, "not a folder").unwrap();
+        log.say_at("lost", t0 + LOG_LOOK_EVERY);
+        log.say_at("lost too", t0 + LOG_LOOK_EVERY + Duration::from_millis(1));
+        // The way is clear again, but a line before the next look leaves the folder unmade.
+        std::fs::remove_file(&dir).unwrap();
+        log.say_at("too soon", t0 + LOG_LOOK_EVERY * 2 - Duration::from_millis(1));
+        assert!(!dir.exists(), "made again before the next look");
+        log.say_at("back", t0 + LOG_LOOK_EVERY * 2);
+        let text = std::fs::read_to_string(&path).unwrap();
+        // Each line past its date and time.
+        let lines: Vec<&str> = text.lines().map(|l| &l[20..]).collect();
+        assert_eq!(lines, ["back"], "{text}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
