@@ -26,9 +26,9 @@ pub enum Seen {
     /// Nothing to do: the same band as a recent read, an unread band tried a moment ago, or any
     /// band shortly after two unread looks in a row.
     Same,
-    /// The cards read. `overruled` is true when a full read found them though the pixel check said
-    /// no: from then on the pixel check is skipped, and the cards count as up until a read finds
-    /// none.
+    /// The cards read. `overruled` is true when a full read found every card though the pixel check
+    /// said no: from then on the pixel check is skipped, and the cards count as up until a read
+    /// finds none.
     Read {
         reading: Reading,
         overruled: bool,
@@ -58,7 +58,7 @@ pub struct Watch {
     /// "yes" (or the Watch's first look), or the last full read. Kept when the cards go, so the
     /// first look after they go (maybe still fading out) is never a full read.
     unseen_since: Option<Instant>,
-    /// A full read found cards the pixel check missed: it is skipped until a read finds none.
+    /// A full read found every card the pixel check missed: it is skipped until a read finds none.
     overruled: bool,
 }
 
@@ -93,13 +93,16 @@ impl Watch {
             return Seen::Same;
         }
         let r = read_cards(ocr, m, bgra, w, h);
-        if r.cards_up() {
+        // A full read counts only with every card of its layout read: a false one would need a
+        // whole row of augment names on a screen without cards.
+        let up = if full_read { r.slots.iter().all(Option::is_some) } else { r.cards_up() };
+        if up {
             (self.unread, self.unread_reads, self.unread_streak) = (None, 0, 0);
             self.read = (sig.is_some() && !r.engine_failed).then_some((key, now));
             self.overruled |= full_read;
             Seen::Read { reading: r, overruled: full_read }
         } else if full_read || self.overruled {
-            // A full read that found nothing, or the cards the pixel check missed are gone.
+            // A full read that didn't find every card, or the cards the pixel check missed are gone.
             self.forget();
             Seen::NoCards
         } else {
@@ -512,6 +515,23 @@ pub(crate) mod tests {
         assert_eq!(ocr.calls.get(), calls, "no full read on the first looks after the cards go");
         assert_eq!(watch.step(&ocr, &m, &empty, w, h, secs(t0, 71)), Seen::NoCards);
         assert!(ocr.calls.get() > calls, "a full read after 30 s in a row of no");
+    }
+
+    #[test]
+    fn a_full_read_that_finds_two_names_of_three_is_no_cards() {
+        let ocr = Counted::new(FakeOcr(Some(vec![line("Mystic Punch", 0.26), line("Sneakerhead", 0.5)])));
+        let (missed, w, h) = capture_of(&screen_with_cards(false));
+        let (m, t0) = (matcher(), Instant::now());
+        let mut watch = Watch::default();
+        assert_eq!(watch.step(&ocr, &m, &missed, w, h, t0), Seen::NoCards);
+        assert_eq!(watch.step(&ocr, &m, &missed, w, h, secs(t0, 30)), Seen::NoCards);
+        let calls = ocr.calls.get();
+        assert!(calls > 0, "the full read ran");
+        // Not overruled: the next look is the pixel check's alone, and the next full read 30 s on.
+        assert_eq!(watch.step(&ocr, &m, &missed, w, h, secs(t0, 59)), Seen::NoCards);
+        assert_eq!(ocr.calls.get(), calls);
+        assert_eq!(watch.step(&ocr, &m, &missed, w, h, secs(t0, 60)), Seen::NoCards);
+        assert!(ocr.calls.get() > calls, "a full read at 60 s");
     }
 
     #[test]
