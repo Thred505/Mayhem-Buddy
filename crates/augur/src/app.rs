@@ -374,10 +374,18 @@ fn start_workers(
                     let finish = if u.offline { Finish::Offline { saved_patch } } else { Finish::Done };
                     Shared::lock(&shared).startup.finish(finish, Instant::now());
                     ctx.request_repaint_of(ViewportId::ROOT);
-                    // New icons go to the overlay window; the game loop has no use for them.
+                    // New icons go to the overlay window, and to the main window while it shows
+                    // the spells panel; the game loop has no use for them.
                     if let Some(icons) = u.styles.icons.take() {
-                        Shared::lock(&shared).icons = Some(icons);
+                        let main = {
+                            let mut shared = Shared::lock(&shared);
+                            shared.icons = Some(icons);
+                            main_spells(shared.lobby.as_ref(), shared.overlay_failed).is_some()
+                        };
                         ctx.request_repaint_of(overlay_id());
+                        if main {
+                            ctx.request_repaint_of(ViewportId::ROOT);
+                        }
                     }
                     let _ = tx.send(FromUpdate::Rest(u));
                 }

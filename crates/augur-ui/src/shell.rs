@@ -225,7 +225,7 @@ pub struct Shared {
     /// says the window couldn't be drawn.
     pub overlay_pass: Option<Instant>,
     /// Item icons for the overlay, new since its last pass: the startup ones, then the update's.
-    /// The overlay window takes them, or the main window while there's no overlay window.
+    /// The overlay window takes them, or the main window while it shows the spells panel.
     pub icons: Option<Icons>,
 }
 
@@ -275,10 +275,9 @@ impl Shell {
         Shell { shared, screen: Screen::Startup, center: None, recenter: None, icons: Arc::default() }
     }
 
-    /// The icons the main window's spells panel draws with. The overlay window fills them from
-    /// `Shared.icons` (the main window does, when there's no overlay window) and draws with them
-    /// too; both windows share one egui context, so a texture
-    /// either loads serves both.
+    /// The icons the main window's spells panel draws with, and the overlay window too. Either
+    /// window fills them from `Shared.icons`: the overlay window always, the main window while it
+    /// shows the panel. Both windows share one egui context, so a texture either loads serves both.
     pub fn icons(&self) -> Arc<Mutex<ItemIcons>> {
         self.icons.clone()
     }
@@ -301,8 +300,6 @@ impl Shell {
         // A copy of what this frame shows, so the workers can publish while it paints.
         let (content, new_icons) = {
             let mut shared = Shared::lock(&self.shared);
-            // With no overlay window, nobody else takes the icons the spells panel draws with.
-            let new_icons = if shared.overlay_failed { shared.icons.take() } else { None };
             if self.screen == Screen::Startup && shared.startup.done(now) {
                 self.screen = Screen::Main;
                 self.recenter = self.center;
@@ -315,7 +312,10 @@ impl Shell {
                     main_spells(shared.lobby.as_ref(), shared.overlay_failed).cloned(),
                 ),
             };
-            (content, new_icons)
+            // While it shows the spells panel, new icons are taken by whichever window's pass comes
+            // first: both draw with the same ones, and with no overlay window nobody else would.
+            let shows_panel = matches!(content, Content::Main(_, Some(_)));
+            (content, if shows_panel { shared.icons.take() } else { None })
         };
         if let Some(icons) = new_icons {
             *self.icons.lock().unwrap_or_else(|e| e.into_inner()) = ItemIcons::new(icons);
@@ -849,6 +849,28 @@ mod tests {
         assert_eq!(failed, docked + crate::lobby::panel_size(&spells(3)).y);
         assert!(ground.is_some());
         assert!(!left, "the main window takes the icons, which nobody else would");
+    }
+
+    #[test]
+    fn the_main_window_takes_new_icons_while_it_shows_the_spells_panel() {
+        let t = Instant::now();
+        let data = shared(t);
+        Shared::lock(&data).startup.skip();
+        let (ctx, mut shell) = (ctx(), Shell::new(data.clone()));
+        let mut taken = |client: Option<ClientAt>| {
+            let mut shared = Shared::lock(&data);
+            shared.icons = Some(Icons { version: 1, png: Default::default() });
+            shared.lobby = Some(lobby(client));
+            drop(shared);
+            run(&ctx, &mut shell, t, None, 0.0, None);
+            Shared::lock(&data).icons.is_none()
+        };
+        // In the main window, with the overlay window fine: it takes them, whichever window's pass
+        // comes first.
+        assert!(taken(None));
+        assert!(taken(Some(ClientAt { minimized: true, ..CLIENT })));
+        // Docked: the overlay window's.
+        assert!(!taken(Some(CLIENT)));
     }
 
     /// The full output of an overlay pass at `ppp` on a client area of `window` pixels that covers
