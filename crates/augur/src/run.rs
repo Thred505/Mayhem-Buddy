@@ -3,7 +3,7 @@
 //! its own thread and publishes what the main window shows; the game logs carry the rest. The
 //! Windows calls sit behind `Env`, so the whole loop runs with fakes on Linux.
 
-use crate::report::{Log, clear_bands, keep_newest, save_band, stamp};
+use crate::report::{LOG_CAP, Log, clear_bands, keep_newest, save_band, stamp};
 use crate::watch::{Seen, Watch};
 use augur_core::game::{Change, HEARTBEAT, Status, Watcher, scan_pause};
 use augur_core::geometry::{Layout, Rect, capture_rect, card_frames};
@@ -102,6 +102,8 @@ pub struct Runner<'a> {
     log: Log,
     /// `game-<time>.log`: one game, from its start to its pick check.
     game_log: Option<Log>,
+    /// The size at which augur.log and each game log roll over: `LOG_CAP`, smaller in tests.
+    log_cap: u64,
     watcher: Watcher,
     lock: Option<Lockfile>,
     puuid: Option<String>,
@@ -168,7 +170,7 @@ impl<'a> Runner<'a> {
     pub fn new(ocr: &'a dyn Ocr, pack: DataPack, logs: &Path, now: Instant) -> Result<Runner<'a>, String> {
         std::fs::create_dir_all(logs).map_err(|e| format!("{}: {e}", logs.display()))?;
         // Echoed to the terminal, except in tests, whose output stays readable.
-        let log = Log::at(&logs.join("augur.log"), false, !cfg!(test))?.capped(crate::report::LOG_CAP);
+        let log = Log::at(&logs.join("augur.log"), false, !cfg!(test))?.capped(LOG_CAP);
         let mut runner = Runner {
             ocr,
             matcher: Matcher::from_pack(&pack),
@@ -176,6 +178,7 @@ impl<'a> Runner<'a> {
             logs: logs.to_path_buf(),
             log,
             game_log: None,
+            log_cap: LOG_CAP,
             watcher: Watcher::default(),
             lock: None,
             puuid: None,
@@ -213,6 +216,14 @@ impl<'a> Runner<'a> {
         // Images kept from a run that didn't end its game (a crash, or Augur closed mid-game).
         runner.cleared_bands();
         Ok(runner)
+    }
+
+    /// Roll augur.log and the game logs over at `cap` bytes, so a test sees rollovers quickly.
+    #[cfg(test)]
+    fn with_log_cap(mut self, cap: u64) -> Runner<'a> {
+        self.log = self.log.capped(cap);
+        self.log_cap = cap;
+        self
     }
 
     /// Delete the title bands saved as evidence of unread cards, and say how many went.
@@ -530,7 +541,7 @@ impl<'a> Runner<'a> {
         let path = self.logs.join(format!("game-{}.log", stamp()));
         match Log::at(&path, false, false) {
             Ok(log) => {
-                self.game_log = Some(log);
+                self.game_log = Some(log.capped(self.log_cap));
                 let _ = keep_newest(&self.logs, "game-", ".log", GAME_LOGS);
             }
             Err(e) => {
@@ -2112,6 +2123,35 @@ pub(crate) mod tests {
             .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("game-"))
             .count();
         assert_eq!(games, 20);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The names of the files in `dir`, sorted.
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> =
+            std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_game_log_rolls_over_at_the_cap_like_augur_log() {
+        let dir = logs_dir("game-cap");
+        let ocr = FakeOcr(None);
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap().with_log_cap(300);
+        let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+        env.session("InProgress", 2400, 77);
+        r.tick(&mut env, t0);
+        for i in 0..40 {
+            r.say(&format!("a line in the game, number {i:02}"));
+        }
+        let games: Vec<String> = names(&dir).into_iter().filter(|n| n.starts_with("game-")).collect();
+        assert_eq!(games.len(), 2, "{games:?}");
+        assert!(games[1].ends_with(".old.log") && games[1].starts_with(games[0].trim_end_matches(".log")));
+        let text = std::fs::read_to_string(dir.join(&games[0])).unwrap();
+        assert!(text.len() < 300 + 60, "{} bytes", text.len());
+        assert!(text.ends_with(" a line in the game, number 39\n"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -117,7 +117,7 @@ fn civil_from_days(days: i64) -> (u32, u32, u32) {
     (year, month, day)
 }
 
-/// The size at which `augur.log` and `watch.log` are rolled over.
+/// The size at which `augur.log`, each game log and `watch.log` are rolled over.
 pub const LOG_CAP: u64 = 5 * 1024 * 1024;
 
 /// A log looks for its file at most this often, and makes it and its folder again when they're
@@ -271,6 +271,28 @@ mod tests {
         assert!(!saved[0].exists() && saved[3].exists());
         let img = image::open(&saved[3]).unwrap();
         assert_eq!((img.width(), img.height()), (w, band_rows(h).1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keeps_the_newest_game_logs_with_their_old_parts() {
+        let dir = std::env::temp_dir().join(format!("augur-test-keep-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Games 3 and 5 passed the cap: each has an old part too.
+        let games = ["001.log", "002.log", "003.old.log", "003.log", "004.log", "005.old.log", "005.log"];
+        for name in games.iter().map(|n| format!("game-{n}")) {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        for name in ["augur.log", "augur.old.log"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        keep_newest(&dir, "game-", ".log", 3).unwrap();
+        let mut left: Vec<String> =
+            std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        // An old part counts as a file: the folder holds at most `keep` game files, the newest.
+        assert_eq!(left, ["augur.log", "augur.old.log", "game-004.log", "game-005.log", "game-005.old.log"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
