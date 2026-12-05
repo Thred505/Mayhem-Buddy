@@ -130,7 +130,8 @@ window checks for new game data and shows what it downloads; "Use saved data" sk
 download finishes in the background. Then the Augur window says what it's doing: waiting for
 League, League open, in lobby, in game, or reading cards. If League is in Fullscreen it asks for
 Borderless instead, because it can't see the cards then. "Open logs" opens the logs folder.
-Closing the window stops Augur.
+Closing the window stops Augur. Starting `augur.exe` again while it runs brings its window
+forward instead of opening a second one.
 
 It waits for the League client, then for a Mayhem game, and only then looks at the screen. At each
 pick its log records what the overlay will show, for example:
@@ -149,12 +150,12 @@ Once a game it also logs `Live stats:`, the names of the stats the game sends; a
 must be among them for goal numbers to show.
 
 It records each pick from your click on a card, and after the game it checks its picks against the
-match history. Everything goes to `%LOCALAPPDATA%\Augur\logs`: `augur.log` for the run, and one
-`game-<time>.log` per game (the last 20 are kept). When it sees cards it can't read, it saves that
-title band as `band-<time>.png` in the same folder; those images are deleted when the game ends,
-and any left over from an earlier run are deleted at startup. `augur.exe --check` also says
-whether the League client is running and answering, and its window mode. `augur.exe --data`
-prints the data summary.
+match history. Everything goes to `%LOCALAPPDATA%\Augur\logs`: `augur.log` for the run (moved to
+`augur.old.log` once it passes 5 MB), and one `game-<time>.log` per game (the last 20 are kept).
+When it sees cards it can't read, it saves that title band as `band-<time>.png` in the same
+folder, at most 5 a game; those images are deleted when the game ends, and any left over from an
+earlier run are deleted at startup. `augur.exe --check` also says whether the League client is
+running and answering, and its window mode. `augur.exe --data` prints the data summary.
 
 `--check`, `--watch` and `--data` print to the terminal they're started from. `augur.exe` has no
 console of its own, so cmd shows its prompt before the output; `start /wait augur.exe --check`
@@ -173,9 +174,9 @@ On Windows, with League in Borderless or Windowed mode:
     augur.exe --watch            # read the cards whenever they're up in a real game (Ctrl+C stops)
 
 `--watch` captures nothing until a League game window is open and in front. It writes what it read to
-`%LOCALAPPDATA%\Augur\logs\watch.log` and keeps the last 20 title bands it couldn't read as PNGs
-beside it. If `--check` says English OCR is missing, add English (United States) in Windows
-Settings > Time & language > Language & region.
+`%LOCALAPPDATA%\Augur\logs\watch.log` (moved to `watch.old.log` past 5 MB) and keeps the
+last 20 title bands it couldn't read as PNGs beside it. If `--check` says English OCR is
+missing, add English (United States) in Windows Settings > Time & language > Language & region.
 
 ## Legal
 
