@@ -253,6 +253,24 @@ mod tests {
     }
 
     #[test]
+    fn the_data_line_with_logs_off_fits_one_row_beside_the_longest_name() {
+        // Segoe UI is wider or narrower than egui's font, so everything has to fit 40 points short.
+        let spare = 40.0;
+        let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
+        let longest = pack.champions.iter().map(|c| c.name.as_str()).max_by_key(|n| n.chars().count());
+        with_ui(|ui| {
+            let data = format!("{} · logs off", data_line("16.23", Some(1)));
+            assert_eq!(data, "Data 16.23 · Play styles v1 · logs off");
+            let row = theme::lines(ui, &data, fonts::ui(12.0), DATA, MAIN_WIDTH - 56.0 - spare, 1);
+            assert!(!row.elided && row.rows.len() == 1, "the data line is {} wide", row.size().x);
+            for status in STATUSES {
+                let sub = sub_line(ui, &lines(status, longest), SUB_WIDTH - spare);
+                assert!(!sub.name.as_ref().is_some_and(|n| n.elided) && !sub.rest.elided, "{status:?}");
+            }
+        });
+    }
+
+    #[test]
     fn the_data_line() {
         assert_eq!(data_line("16.23", Some(1)), "Data 16.23 · Play styles v1");
         assert_eq!(data_line("16.23", None), "Data 16.23");
