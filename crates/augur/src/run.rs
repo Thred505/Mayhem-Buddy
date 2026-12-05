@@ -7,7 +7,7 @@ use crate::report::{LOG_CAP, Log, clear_bands, keep_newest, save_band, stamp_aft
 use crate::watch::{Seen, Watch};
 use augur_core::game::{Change, HEARTBEAT, Status, Watcher, scan_pause};
 use augur_core::geometry::{Layout, Rect, capture_rect, card_frames};
-use augur_core::localapi::Response;
+use augur_core::localapi::{QUICK, Response};
 use augur_core::matcher::Matcher;
 use augur_core::notes::Scene;
 use augur_core::overlay::Overlay;
@@ -137,6 +137,8 @@ pub struct Runner<'a> {
     listening: bool,
     /// Said once per game that the mouse hook was refused.
     hook_refused: bool,
+    /// Said once per game that a request ran out the game loop's deadline.
+    slow_said: bool,
     /// Said once per game that a full read found cards the pixel check missed.
     pixel_missed: bool,
     /// This game's saved title bands, and when an unread look was last said.
@@ -208,6 +210,7 @@ impl<'a> Runner<'a> {
             window_read: false,
             listening: false,
             hook_refused: false,
+            slow_said: false,
             pixel_missed: false,
             bands_saved: 0,
             unread_said: None,
@@ -341,7 +344,7 @@ impl<'a> Runner<'a> {
         self.window_read = false;
         self.poll_client(env, now);
         if self.watcher.wants_live() && now >= self.next_live {
-            let live = ok_text(env.live(LIVE_DATA)).and_then(|t| riot::parse_live(&t));
+            let live = ok_text(self.live(env, LIVE_DATA)).and_then(|t| riot::parse_live(&t));
             let dead = live.as_ref().is_some_and(|l| l.build.dead);
             self.next_live = now + if dead { DEAD_POLL_EVERY } else { POLL_EVERY };
             let changes = self.watcher.live(live.as_ref(), &self.pack);
@@ -425,7 +428,7 @@ impl<'a> Runner<'a> {
         }
         self.next_session = now + POLL_EVERY;
         let Some(lock) = self.lock.clone() else { return };
-        let read = match env.lcu(&lock, SESSION) {
+        let read = match self.lcu(env, &lock, SESSION) {
             Ok(r) if r.status == 200 => riot::parse_session(&r.text()),
             // No gameflow session: the client is open and idle.
             Ok(r) if r.status == 404 => Some(Session::default()),
@@ -457,7 +460,7 @@ impl<'a> Runner<'a> {
     /// League's window mode from the client's game settings.
     fn window_mode(&mut self, env: &mut dyn Env) -> Option<WindowMode> {
         let lock = self.lock.clone()?;
-        ok_text(env.lcu(&lock, GAME_SETTINGS)).and_then(|m| riot::parse_window_mode(&m))
+        ok_text(self.lcu(env, &lock, GAME_SETTINGS)).and_then(|m| riot::parse_window_mode(&m))
     }
 
     /// In a game, read League's window mode again every `SETTINGS_EVERY`. Once it is Windowed or
@@ -484,12 +487,37 @@ impl<'a> Runner<'a> {
     /// The puuid of the account signed in to the client.
     fn read_puuid(&mut self, env: &mut dyn Env) -> Option<String> {
         let lock = self.lock.clone()?;
-        ok_text(env.lcu(&lock, CURRENT_SUMMONER)).and_then(|t| riot::parse_puuid(&t))
+        ok_text(self.lcu(env, &lock, CURRENT_SUMMONER)).and_then(|t| riot::parse_puuid(&t))
+    }
+
+    /// GET on the League Client API, saying so when it runs out its deadline.
+    fn lcu(&mut self, env: &mut dyn Env, lock: &Lockfile, path: &str) -> Result<Response, String> {
+        let answer = env.lcu(lock, path);
+        self.note_slow(&answer);
+        answer
+    }
+
+    /// GET on the Live Client Data API, saying so when it runs out its deadline.
+    fn live(&mut self, env: &mut dyn Env, path: &str) -> Result<Response, String> {
+        let answer = env.live(path);
+        self.note_slow(&answer);
+        answer
+    }
+
+    /// Say once a game that a request ran out the game loop's deadline: League is slow to answer,
+    /// and the loop waited that long for it.
+    fn note_slow(&mut self, answer: &Result<Response, String>) {
+        let timed_out = format!("timed out after {} ms", QUICK.as_millis());
+        if !self.slow_said && answer.as_ref().is_err_and(|e| e.contains(&timed_out)) {
+            self.slow_said = true;
+            let secs = QUICK.as_secs_f64();
+            self.say(&format!("The game's data took over {secs} s to answer; Augur keeps trying"));
+        }
     }
 
     /// Say so once when the game's patch is newer than the data's.
     fn note_version(&mut self, env: &mut dyn Env, lock: &Lockfile) {
-        if let Some(version) = ok_text(env.lcu(lock, GAME_VERSION))
+        if let Some(version) = ok_text(self.lcu(env, lock, GAME_VERSION))
             && riot::data_is_behind(&version, &self.pack.patch)
         {
             let game = version.trim().trim_matches('"').to_string();
@@ -568,15 +596,16 @@ impl<'a> Runner<'a> {
             }
         }
         self.say("Mayhem game started");
-        // Read for each game: the client can switch accounts between games.
-        self.puuid = self.read_puuid(env);
         (self.build, self.stats_said, self.stats_none_said, self.dead_said) = (None, false, false, false);
         self.tracker = Tracker::default();
         self.watch = Watch::default();
-        (self.hook_refused, self.pixel_missed, self.failing_since) = (false, false, None);
+        (self.hook_refused, self.pixel_missed, self.slow_said, self.failing_since) =
+            (false, false, false, None);
         (self.bands_saved, self.unread_said) = (0, None);
         (self.last_slots, self.cards_gone, self.next_scan) = (None, false, None);
         (self.plain_looks, self.read_looks) = ((0, Duration::ZERO), (0, Duration::ZERO));
+        // Read for each game: the client can switch accounts between games.
+        self.puuid = self.read_puuid(env);
         self.fullscreen = self.window_mode(env) == Some(WindowMode::Fullscreen);
         self.next_settings = now + SETTINGS_EVERY;
         if self.fullscreen {
@@ -824,6 +853,7 @@ impl<'a> Runner<'a> {
         }
         let Some(h) = self.history.as_mut() else { return };
         let path = format!("/lol-match-history/v1/games/{}", h.game_id);
+        // Not through `lcu`: the match history has the long deadline, not the game loop's.
         let found = self
             .puuid
             .as_deref()
@@ -1074,14 +1104,27 @@ pub(crate) mod tests {
         pub refuse_hook: bool,
         /// Every request and capture, in order.
         pub asked: Vec<String>,
+        /// Paths whose requests, on either API, run out the game loop's deadline.
+        pub timed_out: Vec<String>,
+    }
+
+    impl FakeEnv {
+        /// The local API's error for a request to `path` on `port` that ran out its deadline.
+        fn timed_out(&self, port: u16, path: &str) -> Option<String> {
+            let slow = self.timed_out.iter().any(|p| p == path);
+            slow.then(|| format!("127.0.0.1:{port}{path}: timed out after 750 ms"))
+        }
     }
 
     impl Env for FakeEnv {
         fn lockfile(&mut self) -> Option<Lockfile> {
             self.lock.clone()
         }
-        fn lcu(&mut self, _lock: &Lockfile, path: &str) -> Result<Response, String> {
+        fn lcu(&mut self, lock: &Lockfile, path: &str) -> Result<Response, String> {
             self.asked.push(path.to_string());
+            if let Some(e) = self.timed_out(lock.port, path) {
+                return Err(e);
+            }
             match self.lcu.get(path) {
                 Some((status, body)) => Ok(Response { status: *status, body: body.clone().into_bytes() }),
                 None => Err(format!("{path}: connection refused")),
@@ -1089,6 +1132,9 @@ pub(crate) mod tests {
         }
         fn live(&mut self, path: &str) -> Result<Response, String> {
             self.asked.push(path.to_string());
+            if let Some(e) = self.timed_out(augur_core::localapi::LIVE_PORT, path) {
+                return Err(e);
+            }
             match &self.live {
                 Some((status, body)) => Ok(Response { status: *status, body: body.clone().into_bytes() }),
                 None => Err("connection refused".into()),
@@ -2157,6 +2203,45 @@ pub(crate) mod tests {
         }
         let reads = env.asked.iter().filter(|a| *a == CURRENT_SUMMONER).count();
         assert_eq!(reads, 2, "the account is read once a game");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn says_once_a_game_that_league_took_too_long_to_answer() {
+        let dir = logs_dir("deadline");
+        let ocr = FakeOcr(None);
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+        env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));
+        let line = "The game's data took over 0.75 s to answer; Augur keeps trying";
+        let said = |dir: &Path| {
+            (read_log(dir, "game-").matches(line).count(), read_log(dir, "augur.log").matches(line).count())
+        };
+        // No game id, so each game's log closes at its end.
+        env.session("InProgress", 2400, 0);
+        r.tick(&mut env, t0);
+        // The Live Client refuses at first: that's no slow answer.
+        assert_eq!(said(&dir), (0, 0));
+        // Then it runs out its deadline at every poll, and so does the window mode read at 10 s.
+        env.timed_out = vec![LIVE_DATA.into(), GAME_SETTINGS.into()];
+        for s in 1..=5 {
+            r.tick(&mut env, ms(t0, s * 2000));
+        }
+        assert_eq!(env.asked.iter().filter(|a| *a == GAME_SETTINGS).count(), 2, "{:?}", env.asked);
+        assert_eq!(said(&dir), (1, 1), "once a game");
+        env.timed_out.clear();
+        env.session("EndOfGame", 2400, 0);
+        r.tick(&mut env, ms(t0, 12_000));
+        // The next game: the client's session read runs out its deadline once.
+        env.session("InProgress", 2400, 0);
+        r.tick(&mut env, ms(t0, 14_000));
+        env.timed_out = vec![SESSION.into()];
+        r.tick(&mut env, ms(t0, 16_000));
+        env.timed_out.clear();
+        r.tick(&mut env, ms(t0, 18_000));
+        assert_eq!(r.status(), Status::InGame);
+        assert_eq!(said(&dir), (1, 2), "said again in the next game");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
