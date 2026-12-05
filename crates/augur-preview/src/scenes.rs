@@ -1,0 +1,195 @@
+//! The overlay previews, after the design mocks: the three reference pick screens (gold, prismatic,
+//! and the stress screen with long notes over bright card art), the lines under the cards, a
+//! four-card screen at 1440p, and the panel while dead.
+
+use crate::raster;
+use crate::stand_in::{self, GOLD, PRISMATIC, StandIn};
+use augur_core::geometry::{self, Layout, card_frames};
+use augur_core::icons::Icons;
+use augur_core::overlay::{Card, DeadPanel, Grade, Item, Overlay};
+use augur_ui::fonts::UiFaces;
+use augur_ui::overlay::{self, ItemIcons};
+use egui::Color32;
+use std::path::Path;
+
+/// The item icons that ship with the play-style list.
+const ICONS: &[u8] = include_bytes!("../../../data/icons.bin");
+
+/// One pick screen: its stand-in cards and the overlay on them.
+struct Pick<'a> {
+    name: &'a str,
+    size: (i32, i32),
+    frame: Color32,
+    /// Bright art in the cards' base, under the marks.
+    art: bool,
+    cards: &'a [StandIn<'a>],
+    overlay: Overlay,
+}
+
+/// An overlay on a client `w` × `h` with these marks on the cards of `layout`, and these lines
+/// under them.
+fn on_cards(w: i32, h: i32, layout: Layout, marks: &[(Grade, Option<&str>)], under: &[&str]) -> Overlay {
+    let client = geometry::Rect { x: 0, y: 0, w, h };
+    let frames = card_frames(client, layout);
+    let last = frames[frames.len() - 1];
+    let row = geometry::Rect { w: last.x + last.w - frames[0].x, ..frames[0] };
+    let cards = frames
+        .iter()
+        .zip(marks)
+        .map(|(f, (grade, note))| Card { frame: *f, grade: *grade, note: note.map(String::from) })
+        .collect();
+    let under = under.iter().map(|l| l.to_string()).collect();
+    Overlay { client, cards, row: Some(row), under, dead: None }
+}
+
+/// Render every overlay preview into `out`; `faces` gives the UI fonts. Returns how many.
+pub fn overlays(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
+    use Grade::{FewGames, Letter};
+    let icons = Icons::decode(ICONS).expect("the built-in icons are valid");
+    let card = |title, description| StandIn { title, description };
+    let gold = [
+        card(
+            "BEES!!!",
+            "Periodically, your next Ability hit on an enemy champion launches a hive of Bees that \
+             explodes, Slowing and dealing magic damage over time.",
+        ),
+        card("Critical Healing", "Critical Strikes heal you for a portion of the damage they deal."),
+        card(
+            "Overextender",
+            "Recall to enter your Cannon Launcher. It has greatly increased range, travel speed and damage.",
+        ),
+    ];
+    let prismatic = [
+        card("Infinite Recursion", "Gain 20 Ability Haste, plus 2 Ability Haste per takedown."),
+        card(
+            "Titan's Resolve",
+            "Gain stacks when taking or dealing damage. At full stacks, gain Adaptive Force, Armor, Magic \
+             Resist, Size and Tenacity.",
+        ),
+        card(
+            "RISE",
+            "If your Ultimate kills an enemy champion, you may Recast it. Each Recast deals additional damage.",
+        ),
+    ];
+    let stress = [
+        card(
+            "Ominous Pact",
+            "Gain Ability Power, Movement Speed and Omnivamp based on missing Health, taking damage each \
+             time you cast.",
+        ),
+        card(
+            "Back To Basics",
+            "Your Ultimate is sealed. Gain bonus Ability Power, Attack Damage, Health and Ability Haste.",
+        ),
+        card("Hand of Baron", "Gain 15% Adaptive Force. Nearby allied minions are greatly empowered."),
+    ];
+    let haste = [
+        card("Recursion", "Gain 60 Ability Haste."),
+        card("Shrink Engine", "Gain Ability Haste and Movement Speed per takedown, and shrink a little."),
+        card("Bread And Butter", "Your Q gains 100 Ability Haste."),
+        card("Archmage", "Your Ability damage refunds part of your cooldowns."),
+    ];
+    let sword = Some("Fits Upgrade Sword of Blossoming Dawn");
+    let under = [
+        "Archmage loop: Alternate your two loop spells; keep the others ready so every refund lands on the loop.",
+        "haste 85 / 220 · E 4.9 s, Q 5.4 s",
+    ];
+    let haste_marks = [
+        (Letter('B'), Some("+60 haste → 145 / 220")),
+        (Letter('A'), Some("Builds Archmage loop (2 of 3)")),
+        (Letter('C'), None),
+        (FewGames, Some("Unlocks Archmage loop")),
+    ];
+    let three =
+        |marks: &[(Grade, Option<&str>)], under: &[&str]| on_cards(1920, 1080, Layout::Three, marks, under);
+    let picks = [
+        Pick {
+            name: "overlay-gold",
+            size: (1920, 1080),
+            frame: GOLD,
+            art: false,
+            cards: &gold,
+            overlay: three(
+                &[(Letter('S'), None), (Letter('C'), Some("Fits Back To Basics")), (FewGames, None)],
+                &[],
+            ),
+        },
+        Pick {
+            name: "overlay-prismatic",
+            size: (1920, 1080),
+            frame: PRISMATIC,
+            art: false,
+            cards: &prismatic,
+            overlay: three(
+                &[
+                    (Letter('A'), Some("Fits Biggest Snowball Ever")),
+                    (Letter('B'), Some("Fits Heavy Hitter")),
+                    (Letter('D'), None),
+                ],
+                &[],
+            ),
+        },
+        Pick {
+            name: "overlay-stress",
+            size: (1920, 1080),
+            frame: PRISMATIC,
+            art: true,
+            cards: &stress,
+            overlay: three(&[(Letter('B'), sword), (FewGames, sword), (Letter('S'), None)], &[]),
+        },
+        Pick {
+            name: "overlay-under",
+            size: (1920, 1080),
+            frame: GOLD,
+            art: false,
+            cards: &haste[..3],
+            overlay: three(&haste_marks[..3], &under),
+        },
+        Pick {
+            name: "overlay-four-1440",
+            size: (2560, 1440),
+            frame: GOLD,
+            art: false,
+            cards: &haste,
+            overlay: on_cards(2560, 1440, Layout::Four, &haste_marks, &under),
+        },
+    ];
+    for pick in &picks {
+        let (w, h) = pick.size;
+        let layout = if pick.cards.len() == 4 { Layout::Four } else { Layout::Three };
+        let mut icons = ItemIcons::new(icons.clone());
+        let img = raster::render_screen(w as u32, h as u32, Color32::BLACK, faces(), |ui| {
+            stand_in::backdrop(ui.painter(), w as f32, h as f32, false);
+            stand_in::cards(ui.painter(), w, h, layout, pick.frame, pick.art, pick.cards);
+            overlay::paint(ui.painter(), &pick.overlay, &mut icons);
+        });
+        img.save(out.join(format!("{}.png", pick.name))).expect("save the PNG");
+    }
+    let item = |id, name: &str| Item { id, name: name.into() };
+    let dead = |goal: Option<&str>, items: Vec<Item>| Overlay {
+        client: geometry::Rect { x: 0, y: 0, w: 1920, h: 1080 },
+        dead: Some(DeadPanel { title: "Archmage loop".into(), goal: goal.map(String::from), items }),
+        ..Overlay::default()
+    };
+    let panels = [
+        (
+            "overlay-dead",
+            dead(
+                Some("haste 85 / 220"),
+                vec![item(4629, "Cosmic Drive"), item(3118, "Malignance"), item(6655, "Luden's Echo")],
+            ),
+        ),
+        // No goal line, and an item without an icon: its name shows alone.
+        ("overlay-dead-plain", dead(None, vec![item(4629, "Cosmic Drive"), item(1, "Item without an icon")])),
+    ];
+    for (name, o) in &panels {
+        let mut icons = ItemIcons::new(icons.clone());
+        let img = raster::render_screen(1920, 1080, Color32::BLACK, faces(), |ui| {
+            stand_in::backdrop(ui.painter(), 1920.0, 1080.0, true);
+            stand_in::hud(ui.painter(), 1080.0);
+            overlay::paint(ui.painter(), o, &mut icons);
+        });
+        img.save(out.join(format!("{name}.png"))).expect("save the PNG");
+    }
+    picks.len() + panels.len()
+}

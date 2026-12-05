@@ -15,11 +15,34 @@ pub fn render_window(
     scale: f32,
     bg: Color32,
     faces: augur_ui::fonts::UiFaces,
+    draw: impl FnMut(&mut Ui),
+) -> RgbaImage {
+    render(width, 1200.0, scale, None, bg, faces, draw)
+}
+
+/// Render `draw` on a whole screen `w` × `h` pixels, one pixel per point, on `bg`: the overlay
+/// window over a game's client area.
+pub fn render_screen(
+    w: u32,
+    h: u32,
+    bg: Color32,
+    faces: augur_ui::fonts::UiFaces,
+    draw: impl FnMut(&mut Ui),
+) -> RgbaImage {
+    render(w as f32, h as f32, 1.0, Some(h as f32), bg, faces, draw)
+}
+
+fn render(
+    width: f32,
+    tall: f32,
+    scale: f32,
+    height: Option<f32>,
+    bg: Color32,
+    faces: augur_ui::fonts::UiFaces,
     mut draw: impl FnMut(&mut Ui),
 ) -> RgbaImage {
     let ctx = Context::default();
     augur_ui::fonts::install(&ctx, faces);
-    let tall = 1200.0;
     let mut input = RawInput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, tall))),
         ..Default::default()
@@ -60,7 +83,8 @@ pub fn render_window(
     }
     let out = last.expect("one pass ran");
     let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
-    let (w, h) = ((width * scale).round() as u32, (bottom.get() * scale).ceil().max(1.0) as u32);
+    let height = height.unwrap_or(bottom.get());
+    let (w, h) = ((width * scale).round() as u32, (height * scale).ceil().max(1.0) as u32);
     let mut px = vec![bg.to_array().map(f32::from); (w * h) as usize];
     for ClippedPrimitive { clip_rect, primitive } in &prims {
         let Primitive::Mesh(mesh) = primitive else { continue };
@@ -115,7 +139,8 @@ fn fill(
     let y1 = p.iter().map(|q| q.1).fold(f32::MIN, f32::max).min(clip[3]).min(h as f32).ceil() as i64;
     for y in y0..y1 {
         for x in x0..x1 {
-            let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+            // Just off the pixel's center, so a pixel on an edge two triangles share counts once.
+            let (cx, cy) = (x as f32 + 0.5 + 1.0 / 4096.0, y as f32 + 0.5 + 1.0 / 8192.0);
             let edge = |a: (f32, f32), b: (f32, f32)| (b.0 - a.0) * (cy - a.1) - (b.1 - a.1) * (cx - a.0);
             let w0 = edge(p[1], p[2]) / area;
             let w1 = edge(p[2], p[0]) / area;

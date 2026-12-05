@@ -1,12 +1,14 @@
-//! Renders Augur's windows to PNG without a display, on Linux. egui lays out and tessellates exactly
-//! as it does in the app, and a small software rasterizer fills the triangles. Use it to check the
-//! windows against the design mocks.
+//! Renders Augur's windows and its overlay to PNG without a display, on Linux. egui lays out and
+//! tessellates exactly as it does in the app, and a small software rasterizer fills the triangles.
+//! Use it to check the windows and the overlay against the design mocks.
 //!
 //!   cargo run -p augur-preview -- <out dir> [<fonts dir with segoeui.ttf and seguisb.ttf>]
 //!
 //! Without Segoe UI (Linux), DejaVu Sans stands in for it.
 
 mod raster;
+mod scenes;
+mod stand_in;
 
 use augur_core::game::Status;
 use augur_ui::fonts::UiFaces;
@@ -81,5 +83,6 @@ fn main() {
         });
         img.save(out.join(format!("icon-{px}.png"))).expect("save the PNG");
     }
-    println!("wrote 7 previews and 4 icon sizes to {}", out.display());
+    let shown = scenes::overlays(&out, || faces(fonts_dir.as_deref()));
+    println!("wrote 7 previews, {shown} overlay previews and 4 icon sizes to {}", out.display());
 }
