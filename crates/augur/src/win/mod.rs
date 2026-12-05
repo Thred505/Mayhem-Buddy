@@ -8,16 +8,18 @@ pub mod hook;
 pub mod ocr;
 
 /// Take the one-Augur-at-a-time lock, named `Local\Augur` (per login session). `false` when
-/// another Augur holds it. The lock is held until the process ends. If Windows can't make the lock
-/// at all, this says `true`: a second Augur is better than none.
+/// another Augur holds it (even one running with more rights). The lock is held until the process
+/// ends. If Windows can't make the lock at all, this says `true`: a second Augur is better than
+/// none.
 pub fn first_instance() -> bool {
-    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+    use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError};
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::core::w;
     unsafe {
         // The handle is never closed: it is the lock, and Windows frees it when the process ends.
-        if CreateMutexW(None, false, w!("Local\\Augur")).is_err() {
-            return true;
+        if let Err(e) = CreateMutexW(None, false, w!("Local\\Augur")) {
+            // An Augur running elevated owns the lock, and a normal one is refused it.
+            return e.code() != ERROR_ACCESS_DENIED.to_hresult();
         }
         GetLastError() != ERROR_ALREADY_EXISTS
     }
