@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
+use std::time::Duration;
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
@@ -14,6 +15,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
     SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_QUIT,
 };
+
+/// How many times the hook thread is asked to quit, this far apart, before it's let go.
+const POST_TRIES: u32 = 5;
+const POST_PAUSE: Duration = Duration::from_millis(20);
 
 thread_local! {
     /// Where the hook thread's callback sends clicks.
@@ -75,11 +80,21 @@ impl MouseHook {
 }
 
 impl Drop for MouseHook {
+    /// Ask the thread to quit, and wait for it to. A post Windows refuses (with a full queue, for
+    /// one) is tried a few more times. If it still fails, the thread is let go and not waited for:
+    /// it would never quit, and the wait would freeze the game loop that drops this for good. Its
+    /// hook then stays on, unheard, until Augur ends.
     fn drop(&mut self) {
-        unsafe {
-            let _ = PostThreadMessageW(self.thread, WM_QUIT, WPARAM(0), LPARAM(0));
-        }
-        if let Some(join) = self.join.take() {
+        let posted = (0..POST_TRIES).any(|n| {
+            if n > 0 {
+                std::thread::sleep(POST_PAUSE);
+            }
+            unsafe { PostThreadMessageW(self.thread, WM_QUIT, WPARAM(0), LPARAM(0)) }.is_ok()
+        });
+        // Without the post, the handle is dropped unjoined, which lets the thread go.
+        if let Some(join) = self.join.take()
+            && posted
+        {
             let _ = join.join();
         }
     }
