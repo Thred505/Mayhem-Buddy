@@ -1,11 +1,13 @@
 //! The data part of the startup update. Newer AramHex stats become new tiers and spell pairs in the
 //! cache. On a new patch, the CommunityDragon lists are fetched too. Any failure keeps the pack
-//! Augur already has. `update::run` drives `find_newer` and `apply`.
+//! Augur already has, except that spell pairs that can't be had keep the old pairs while the
+//! tiers update. `update::run` drives `find_newer` and `apply`.
 
 use crate::fetch::{Fetch, text};
 use crate::pack::DataPack;
 use crate::update::Step;
 use crate::{aramhex, cdragon, spell_pairs, styles, tiers};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 pub const CACHE_FILE: &str = "pack.json";
@@ -109,7 +111,8 @@ fn newer_pack(
     step(Step::Tiers { patch: latest.patch.clone() });
     let total = aramhex::download(fetch, &s.aramhex, &latest, aramhex::TOTAL_FILE)?;
     let casual = aramhex::download(fetch, &s.aramhex, &latest, aramhex::CASUAL_FILE)?;
-    let spell_stats = aramhex::download_spells(fetch, &s.aramhex, &latest)?;
+    // The spell pairs are a side dish: if they can't be had, the tiers still update.
+    let spell_stats = aramhex::download_spells(fetch, &s.aramhex, &latest);
     // A new patch, or an augment the current pack has never heard of, means the lists are out of date.
     let unknown_augment = total.values().flat_map(|m| m.keys()).any(|id| current.augment(*id).is_none());
     let (augments, champions) = if latest.patch == current.patch && !unknown_augment {
@@ -127,7 +130,10 @@ fn newer_pack(
         (augments, cdragon::champions(&get(cdragon::CHAMPIONS)?)?)
     };
     let tiers::Table { tiers, rates } = tiers::compute(&augments, &total, &casual);
-    let spells = spell_pairs::rank(&spell_stats);
+    let spells = match &spell_stats {
+        Ok(stats) => spell_pairs::rank(stats),
+        Err(_) => BTreeMap::new(),
+    };
     let seq = latest.seq;
     let mut pack =
         DataPack { patch: latest.patch, aramhex_seq: seq, augments, champions, tiers, rates, spells };
@@ -141,12 +147,22 @@ fn newer_pack(
             current.tiers.len()
         ));
     }
-    if pack.spells.len() * 10 < current.spells.len() * 9 {
-        return Err(format!(
-            "AramHex seq {seq} has spell pairs for {} listed champions, down from {}; keeping the old data",
+    // Spell pairs are best-effort. When they failed, or cover far fewer champions, the current ones
+    // stay (trimmed to the new champion list) and the tiers still update. Never an empty map: a
+    // cache without spells would lose to a starter that has them.
+    let spells_warning = match &spell_stats {
+        Err(e) => Some(format!("spell pairs not updated: {e}")),
+        Ok(_) if pack.spells.len() * 10 < current.spells.len() * 9 => Some(format!(
+            "AramHex seq {seq} has spell pairs for {} listed champions, down from {}; keeping the old pairs",
             pack.spells.len(),
             current.spells.len()
-        ));
+        )),
+        Ok(_) => None,
+    };
+    if let Some(warning) = spells_warning {
+        eprintln!("warning: {warning}");
+        pack.spells = current.spells.clone();
+        pack.drop_unknown_tiers();
     }
     // What gets cached must load again at the next start.
     pack.validate()?;
@@ -412,29 +428,50 @@ pub(crate) mod tests {
         assert_eq!(load(&dir, &sample_pack()), pack, "the saved cache loads at the next start");
     }
 
-    #[test]
-    fn missing_spell_pairs_keep_the_current_pack() {
-        let dir = temp_dir("refresh-no-spells");
-        let net = network(19, "16.22").without("HX/data-v19/p/bands/casual/hero_spells.json");
-        let (pack, outcome) = refresh(&net, &sources(), &dir, sample_pack());
-        assert!(matches!(&outcome, Outcome::Failed(e) if e.contains("hero_spells.json: 404")), "{outcome:?}");
-        assert_eq!(pack, sample_pack());
-        assert!(!dir.join(CACHE_FILE).exists());
+    /// The new tiers, with the spell pairs of the current pack.
+    fn assert_new_tiers_old_spells(pack: &DataPack, outcome: &Outcome, current: &DataPack, dir: &Path) {
+        assert_eq!(outcome, &Outcome::Updated);
+        assert_eq!(pack.aramhex_seq, 19);
+        assert_ne!(pack.tiers, current.tiers, "the new tiers arrived");
+        assert_eq!(pack.spells, current.spells, "the spell pairs stayed as they were");
+        assert!(!pack.spells.is_empty(), "never an empty spells map in the cache");
+        assert_eq!(load(dir, current), *pack, "the saved cache loads at the next start");
     }
 
     #[test]
-    fn spell_pairs_for_far_fewer_champions_are_treated_as_broken() {
+    fn missing_spell_pairs_update_the_tiers_and_keep_the_old_spell_pairs() {
+        let dir = temp_dir("refresh-no-spells");
+        let net = network(19, "16.22").without("HX/data-v19/p/bands/casual/hero_spells.json");
+        let (pack, outcome) = refresh(&net, &sources(), &dir, sample_pack());
+        assert_new_tiers_old_spells(&pack, &outcome, &sample_pack(), &dir);
+    }
+
+    #[test]
+    fn spell_pairs_that_do_not_parse_update_the_tiers_and_keep_the_old_spell_pairs() {
+        let dir = temp_dir("refresh-bad-spells");
+        let bad = "not json";
+        let index = latest(19, "16.22", &sha256_hex(TOTAL.as_bytes()))
+            .replace(&sha256_hex(SPELLS.as_bytes()), &sha256_hex(bad.as_bytes()));
+        let net = network(19, "16.22")
+            .with("HX/main/latest.json", &index)
+            .with("HX/data-v19/p/bands/casual/hero_spells.json", bad);
+        let (pack, outcome) = refresh(&net, &sources(), &dir, sample_pack());
+        assert_new_tiers_old_spells(&pack, &outcome, &sample_pack(), &dir);
+    }
+
+    #[test]
+    fn spell_pairs_for_far_fewer_champions_update_the_tiers_and_keep_the_old_spell_pairs() {
         let dir = temp_dir("refresh-spells-shrunk");
         let mut current = sample_pack();
         for id in 100..120 {
             current.spells.insert(id, current.spells[&1].clone());
         }
         let (pack, outcome) = refresh(&network(19, "16.22"), &sources(), &dir, current.clone());
-        assert!(
-            matches!(&outcome, Outcome::Failed(e) if e.contains("spell pairs for 1 listed champions, down from 21")),
-            "{outcome:?}"
-        );
-        assert_eq!(pack, current);
+        assert_eq!(outcome, Outcome::Updated);
+        assert_eq!(pack.aramhex_seq, 19);
+        // Rows for champions the list doesn't have are trimmed; Annie keeps her old pairs.
+        assert_eq!(pack.spells.get(&1), current.spells.get(&1));
+        assert_ne!(pack.spells[&1].iter().map(|p| p.rate).collect::<Vec<_>>(), vec![5222, 4778]);
     }
 
     #[test]
