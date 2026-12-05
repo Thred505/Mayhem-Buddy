@@ -1,4 +1,5 @@
-//! The data pack: every Mayhem augment, every champion, and a tier for each pair.
+//! The data pack: every Mayhem augment, every champion, and a tier for each pair with the win rate
+//! it came from.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -82,7 +83,7 @@ pub struct DataPack {
     pub tiers: BTreeMap<i64, String>,
     /// Champion id -> the win rate behind each tier letter, in basis points (5420 = 54.2 %), one
     /// per entry of `augments` in the same order; 0 where there's no number. Written as one string
-    /// of numbers per champion. Packs from before 0.4.0 have none.
+    /// of numbers per champion. Packs from before win rates have none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "rate_rows")]
     pub rates: BTreeMap<i64, Vec<u16>>,
 }
@@ -202,7 +203,7 @@ impl DataPack {
     }
 
     /// The win rate behind champion `champion_id`'s letter for `augment_id`, in percent (54.2).
-    /// None without a letter (few games, no data) or without a number (a pack from before 0.4.0).
+    /// None without a letter (few games, no data) or without a number (a pack from before win rates).
     pub fn win_rate(&self, champion_id: i64, augment_id: i64) -> Option<f32> {
         if !matches!(self.tier(champion_id, augment_id), Tier::S | Tier::A | Tier::B | Tier::C | Tier::D) {
             return None;
@@ -295,6 +296,21 @@ mod tests {
         let mut pack = sample_pack();
         pack.augments.swap(0, 1);
         assert!(DataPack::from_json(&pack.to_json()).unwrap_err().contains("not sorted"));
+    }
+
+    #[test]
+    fn the_built_in_starter_has_a_win_rate_behind_every_letter() {
+        let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
+        assert_eq!(pack.rates.len(), pack.tiers.len(), "a rate row for every tier row");
+        for (id, tiers) in &pack.tiers {
+            for (t, r) in tiers.bytes().zip(&pack.rates[id]) {
+                assert_eq!(
+                    b"SABCD".contains(&t),
+                    *r > 0,
+                    "champion {id}: a number exactly behind each letter"
+                );
+            }
+        }
     }
 
     #[test]

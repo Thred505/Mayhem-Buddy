@@ -14,7 +14,7 @@ mod tags;
 
 use augur_core::fetch::{Fetch, Http, text};
 use augur_core::icons::Icons;
-use augur_core::pack::{DataPack, Tier};
+use augur_core::pack::DataPack;
 use augur_core::{aramhex, cdragon, score, styles, tiers};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -295,10 +295,7 @@ fn score_cmd(dir: &Path, args: &[String]) -> Result<(), String> {
     let picks = rest.get(split + 1..).unwrap_or(&[]).iter().map(find).collect::<Result<Vec<_>, _>>()?;
     for view in score::score(&pack, Some(champion.id), &offers, &picks) {
         let name = &pack.augment(view.augment_id).expect("offers come from the pack").name;
-        let tier = match view.tier {
-            Tier::FewGames | Tier::NoData => "few games".to_string(),
-            t => t.to_char().to_string(),
-        };
+        let tier = view.label();
         match view.fits {
             Some(f) => println!("{tier:<9}  {name}  (fits {f})"),
             None => println!("{tier:<9}  {name}"),

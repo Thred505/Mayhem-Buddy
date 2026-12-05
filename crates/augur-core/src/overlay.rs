@@ -31,7 +31,7 @@ pub struct Card {
     pub frame: Rect,
     pub grade: Grade,
     /// The win rate the letter came from, in percent (54.2): none with few games or no data, or
-    /// with a pack from before 0.4.0.
+    /// with a pack from before win rates.
     pub win_rate: Option<f32>,
     /// The margin note: "Fits Magic Missile", "+60 haste → 145 / 220", …
     pub note: Option<String>,

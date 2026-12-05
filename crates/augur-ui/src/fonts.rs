@@ -10,7 +10,8 @@ static CAVEAT_BRUSH: &[u8] = include_bytes!("../fonts/CaveatBrush-Regular.ttf");
 static CAVEAT: &[u8] = include_bytes!("../fonts/Caveat-SemiBold.ttf");
 
 pub const BRUSH: &str = "caveat-brush";
-/// Caveat at weight 600: the notes, the lines under the cards and the panel while dead.
+/// Caveat at weight 600: the notes, the win rates, the lines under the cards and the panel while
+/// dead.
 pub const HAND: &str = "caveat";
 pub const UI: &str = "ui";
 pub const UI_STRONG: &str = "ui-strong";

@@ -1,4 +1,5 @@
-//! What each card shows: the tier for your champion, and which earlier pick it fits.
+//! What each card shows: the tier for your champion with the win rate behind it, and which earlier
+//! pick it fits.
 
 use crate::pack::{DataPack, Tier, percent};
 
