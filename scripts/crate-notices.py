@@ -292,7 +292,7 @@ def copyright_lines(text):
 def fence(text):
     longest = max([len(run) for run in re.findall(r"`+", text)] + [2])
     ticks = "`" * (longest + 1)
-    return ticks + "\n" + text + "\n" + ticks
+    return ticks + "text\n" + text + "\n" + ticks
 
 
 def strip_email(author):

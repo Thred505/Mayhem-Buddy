@@ -229,7 +229,7 @@ No copyright line in the crate's licence files. Authors named in its manifest: J
 
 `NOTICES.md`:
 
-```
+```text
 # 3rd Party Notices
 
 The `cfg_aliases!` macro uses a lot of the code from [`tectonic_cfg_support::target_cfg!`] macro which is under the following license:
@@ -299,7 +299,7 @@ No copyright line in the crate's licence files, and its manifest names no author
 
 `LICENSE-LIBM-MIT`:
 
-```
+```text
 rust-lang/libm as a whole is available for use under the MIT license:
 
 ------------------------------------------------------------------------------
@@ -554,7 +554,7 @@ No copyright line in the crate's licence files, and its manifest names no author
 
 `COPYING`:
 
-```
+```text
 This project is dual-licensed under the Unlicense and MIT licenses.
 
 You may use this code under the terms of either license.
@@ -652,7 +652,7 @@ No copyright line in the crate's licence files. Authors named in its manifest: D
 
 `LICENSE`:
 
-```
+```text
 *ring* uses an "ISC" license, like BoringSSL used to use, for new code
 files. See LICENSE-other-bits for the text of that license.
 
@@ -666,7 +666,7 @@ for the license to code that was sourced from the once_cell project.
 
 `LICENSE-BoringSSL`:
 
-```
+```text
                                  Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
@@ -942,7 +942,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 `LICENSE-other-bits`:
 
-```
+```text
 Copyright 2015-2025 Brian Smith.
 
 Permission to use, copy, modify, and/or distribute this software for any
@@ -1067,7 +1067,7 @@ No copyright line in the crate's licence files. Authors named in its manifest: D
 
 `LICENSE`:
 
-```
+```text
 MIT OR Apache-2.0
 ```
 
@@ -1247,7 +1247,7 @@ No copyright line in the crate's licence files. Authors named in its manifest: D
 
 Used by 12 crates.
 
-```
+```text
 Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
@@ -1455,7 +1455,7 @@ Apache License
 
 Used by 1 crate.
 
-```
+```text
 Copyright (c) the copyright holders listed under "Copyright notices" above
 
 Redistribution and use in source and binary forms, with or without
@@ -1490,7 +1490,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 Used by 1 crate.
 
-```
+```text
 # Community Data License Agreement - Permissive - Version 2.0
 
 This is the Community Data License Agreement - Permissive, Version
@@ -1558,7 +1558,7 @@ insights.
 
 Used by 4 crates.
 
-```
+```text
 Except as otherwise noted, this project is licensed under the following
 (ISC-style) terms:
 
@@ -1584,7 +1584,7 @@ third-party/chromium/LICENSE.
 
 Used by 132 crates.
 
-```
+```text
 Copyright (c) the copyright holders listed under "Copyright notices" above
 
 Permission is hereby granted, free of charge, to any
@@ -1616,7 +1616,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by 1 crate.
 
-```
+```text
 This Font Software is licensed under the SIL Open Font License,
 Version 1.1.
 
@@ -1715,7 +1715,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 Used by 1 crate.
 
-```
+```text
 -------------------------------
 UBUNTU FONT LICENCE Version 1.0
 -------------------------------
@@ -1818,7 +1818,7 @@ DEALINGS IN THE FONT SOFTWARE.
 
 Used by 6 crates.
 
-```
+```text
 UNICODE LICENSE V3
 
 COPYRIGHT AND PERMISSION NOTICE
@@ -1864,7 +1864,7 @@ authorization of the copyright holder.
 
 Used by 2 crates.
 
-```
+```text
 Copyright (c) the copyright holders listed under "Copyright notices" above
 
 This software is provided 'as-is', without any express or implied warranty. In
