@@ -32,7 +32,7 @@ const LOOK_AT: usize = 16;
 pub struct OverlayWindow {
     /// The HWND, as a number: egui's callback that holds this has to be `Send`.
     hwnd: isize,
-    /// League's client area it was last placed over, in screen pixels.
+    /// League's client area it was last placed over, in screen pixels. Forgotten when it hides.
     placed: Option<Rect>,
     /// When a drift from that place last had it placed again.
     placed_again: Option<Instant>,
@@ -214,12 +214,20 @@ impl OverlayWindow {
         self.shown
     }
 
+    /// Hide it, and shrink it to 1x1 where it is, so its GL and DWM surfaces give back their memory
+    /// while it's hidden. Its place is forgotten: the next show places it first, which sets its
+    /// size and region again. The resize makes eframe run the window's pass again, and that pass
+    /// finds it hidden and not placed: with nothing to draw, it does nothing. Only a shown window
+    /// is shrunk, so hiding can't feed itself a loop of resizes and passes.
     pub fn hide(&mut self) {
         if self.shown {
+            let hwnd = self.hwnd();
             unsafe {
-                let _ = ShowWindow(self.hwnd(), SW_HIDE);
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                let _ = SetWindowPos(hwnd, None, 0, 0, 1, 1, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
             }
             self.shown = false;
+            self.placed = None;
         }
     }
 }
