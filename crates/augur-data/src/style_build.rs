@@ -29,6 +29,11 @@ pub struct Edits {
     /// Ids of auto entries to leave out of the list.
     #[serde(default)]
     pub skip_auto: Vec<String>,
+    /// Champion name -> augment name -> a hand-written card reason (`card_reasons::hand`). It
+    /// replaces the computed line; "" removes it.
+    #[serde(default)]
+    #[allow(dead_code)] // `build` reads it once the card reasons are wired in
+    pub reasons: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -702,5 +707,14 @@ mod tests {
         ammo.w.clear();
         assert_eq!(two_fastest(&ammo), None);
         assert_eq!(odd_cooldowns(&cd(1.0, 2.0, 3.0)), None);
+    }
+
+    #[test]
+    fn hand_reasons_load_with_the_edits() {
+        let edits =
+            load_edits(r#"{"reasons": {"Tahm Kench": {"Goliath": "Big Tahm: size for the frontline"}}}"#)
+                .unwrap();
+        assert_eq!(edits.reasons["Tahm Kench"]["Goliath"], "Big Tahm: size for the frontline");
+        assert!(load_edits(r#"{"reason": {}}"#).unwrap_err().contains("unknown field `reason`"));
     }
 }

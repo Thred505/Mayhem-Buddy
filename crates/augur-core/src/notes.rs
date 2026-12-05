@@ -144,9 +144,7 @@ impl Scene<'_> {
     pub fn suits(&self, s: &Style) -> bool {
         let Some(c) = self.champion else { return false };
         let roles = self.styles.champions.get(&c).map(|d| d.roles.as_slice()).unwrap_or(&[]);
-        !s.skip.contains(&c)
-            && (s.champions.contains(&c)
-                || (s.kind == Kind::Generic && roles.iter().any(|r| s.roles.contains(r))))
+        s.suits(c, roles)
     }
 
     /// The running goal: its style, stat, your value now and your champion's target.

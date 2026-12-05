@@ -128,6 +128,16 @@ pub struct Style {
     pub source: Source,
 }
 
+impl Style {
+    /// It names `champion`, or is generic and shares one of the champion's `roles`; and doesn't
+    /// skip it.
+    pub fn suits(&self, champion: i64, roles: &[String]) -> bool {
+        !self.skip.contains(&champion)
+            && (self.champions.contains(&champion)
+                || (self.kind == Kind::Generic && roles.iter().any(|r| self.roles.contains(r))))
+    }
+}
+
 /// Base cooldowns in seconds, indexed by rank − 1 (Q/W/E five ranks, R three).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Cooldowns {
@@ -848,5 +858,17 @@ pub(crate) mod tests {
         assert_eq!(load(&dir, &starter), starter); // same version: the built-in copy wins
         std::fs::write(dir.join(ICONS_FILE), b"junk").unwrap();
         assert_eq!(load_icons(&dir, &sample_icons(3)), sample_icons(3));
+    }
+
+    #[test]
+    fn a_style_suits_the_champions_it_names_or_shares_a_role_with() {
+        let styles = sample_styles(1);
+        let (missile, waltz) = (&styles.styles[0], &styles.styles[1]);
+        let mage = ["mage".to_string()];
+        assert!(missile.suits(1, &mage) && !missile.suits(62, &["fighter".to_string()]));
+        assert!(waltz.suits(62, &[]) && !waltz.suits(1, &mage));
+        let mut skipped = missile.clone();
+        skipped.skip = vec![1];
+        assert!(!skipped.suits(1, &mage));
     }
 }

@@ -17,13 +17,16 @@ pub const MIN_GAMES: u64 = 2000;
 /// augments already goes with winning (it comes later in a game, and more to winning teams), so a
 /// pair must beat its champion's median lift, over the judged pairs, by this much (3 points).
 pub const MIN_LIFT_OVER_MEDIAN: f64 = 0.03;
+/// A card's "Strong with …" line (row 3) takes pairs that beat the median lift by this much
+/// (1.5 points): a lower bar than a chain's.
+pub const STRONG_LIFT_OVER_MEDIAN: f64 = 0.015;
 /// The fewest judged pairs a champion needs for a median to mean anything.
 pub const MIN_PAIRS_TO_JUDGE: usize = 5;
 /// The most pairs kept per champion, best lift first.
 pub const MAX_PAIRS: usize = 3;
 /// Goes up whenever the pair rule above changes, so a saved digest made by an older rule is
 /// read again instead of reused.
-pub const RULE: u32 = 2;
+pub const RULE: u32 = 3;
 const MAX_FILE: usize = 2 * 1024 * 1024;
 
 /// What the build keeps from one ARAMKit data set: no rates, only the pairs that passed.
@@ -42,12 +45,16 @@ pub struct Digest {
     pub done: Vec<i64>,
     /// Champion id -> augment pairs that do much better together than the champion's other pairs.
     pub pairs: BTreeMap<i64, Vec<[i64; 2]>>,
+    /// Champion id -> every pair over `STRONG_LIFT_OVER_MEDIAN`, best first (the chain pairs
+    /// among them). For the card reasons; no rates.
+    #[serde(default)]
+    pub strong: BTreeMap<i64, Vec<[i64; 2]>>,
 }
 
 /// A download that stopped part way: what was read so far, to save and resume from, and why.
 #[derive(Debug)]
 pub struct Stopped {
-    pub partial: Option<Digest>,
+    pub partial: Option<Box<Digest>>,
     pub error: String,
 }
 
@@ -117,10 +124,25 @@ pub fn champion_ids(rankings_json: &str) -> Result<Vec<i64>, String> {
     Ok(r.rows.into_iter().map(|row| row.id).collect())
 }
 
-/// The pairs in one champion file with `MIN_GAMES` or more ("judged") whose lift beats the
-/// median lift of the judged pairs by `MIN_LIFT_OVER_MEDIAN`: at most `MAX_PAIRS`, best first,
-/// then each sorted by id. A champion with fewer than `MIN_PAIRS_TO_JUDGE` judged pairs gets none.
+/// One champion file's verdicts.
+#[derive(Debug, Default, PartialEq)]
+pub struct Judged {
+    /// At most `MAX_PAIRS` over `MIN_LIFT_OVER_MEDIAN`, best first, then each sorted by id.
+    pub chains: Vec<[i64; 2]>,
+    /// Every pair over `STRONG_LIFT_OVER_MEDIAN`, best first.
+    pub strong: Vec<[i64; 2]>,
+}
+
+/// The chain pairs of one champion file (`judge`); only the tests read them alone now.
+#[cfg(test)]
 pub fn synergy_pairs(details_json: &str) -> Result<Vec<[i64; 2]>, String> {
+    Ok(judge(details_json)?.chains)
+}
+
+/// The pairs in one champion file with `MIN_GAMES` or more ("judged"), measured against the
+/// median lift of the judged pairs: those that clear the chain bar and those that clear the lower
+/// row-3 bar. A champion with fewer than `MIN_PAIRS_TO_JUDGE` judged pairs gets neither.
+pub fn judge(details_json: &str) -> Result<Judged, String> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Details {
@@ -157,17 +179,25 @@ pub fn synergy_pairs(details_json: &str) -> Result<Vec<[i64; 2]>, String> {
         }
     }
     if judged.len() < MIN_PAIRS_TO_JUDGE {
-        return Ok(Vec::new());
+        return Ok(Judged::default());
     }
     let mut lifts: Vec<f64> = judged.iter().map(|j| j.1).collect();
     lifts.sort_by(f64::total_cmp);
     let n = lifts.len();
     let median = if n % 2 == 1 { lifts[n / 2] } else { (lifts[n / 2 - 1] + lifts[n / 2]) / 2.0 };
-    judged.retain(|(_, lift)| *lift >= median + MIN_LIFT_OVER_MEDIAN);
+    // Best first. The sort is stable, so equal lifts keep their file order, as they did when the
+    // chain pairs were filtered before sorting.
     judged.sort_by(|x, y| y.1.total_cmp(&x.1));
-    let mut out: Vec<[i64; 2]> = judged.into_iter().map(|j| j.0).take(MAX_PAIRS).collect();
-    out.sort();
-    Ok(out)
+    let strong: Vec<[i64; 2]> =
+        judged.iter().filter(|(_, lift)| *lift >= median + STRONG_LIFT_OVER_MEDIAN).map(|j| j.0).collect();
+    let mut chains: Vec<[i64; 2]> = judged
+        .iter()
+        .filter(|(_, lift)| *lift >= median + MIN_LIFT_OVER_MEDIAN)
+        .map(|j| j.0)
+        .take(MAX_PAIRS)
+        .collect();
+    chains.sort();
+    Ok(Judged { chains, strong })
 }
 
 /// The digest for ARAMKit's current data set. A complete `previous` for the same set and rule is
@@ -193,6 +223,7 @@ pub fn fetch_digest(
         complete: false,
         done: Vec::new(),
         pairs: BTreeMap::new(),
+        strong: BTreeMap::new(),
     });
     let rankings = format!("{base}/{data_path}/stats/all/champion-rankings.json");
     let ids = fetch.get(&rankings).and_then(text).and_then(|t| champion_ids(&t)).map_err(stop)?;
@@ -205,13 +236,19 @@ pub fn fetch_digest(
         first = false;
         match read_champion(fetch, base, &data_path, id) {
             Ok(found) => {
-                if !found.is_empty() {
-                    digest.pairs.insert(id, found);
+                if !found.chains.is_empty() {
+                    digest.pairs.insert(id, found.chains);
+                }
+                if !found.strong.is_empty() {
+                    digest.strong.insert(id, found.strong);
                 }
                 digest.done.push(id);
             }
             Err(e) => {
-                return Err(Stopped { partial: Some(digest), error: format!("ARAMKit champion {id}: {e}") });
+                return Err(Stopped {
+                    partial: Some(Box::new(digest)),
+                    error: format!("ARAMKit champion {id}: {e}"),
+                });
             }
         }
     }
@@ -220,12 +257,12 @@ pub fn fetch_digest(
     Ok(digest)
 }
 
-fn read_champion(fetch: &dyn Fetch, base: &str, data_path: &str, id: i64) -> Result<Vec<[i64; 2]>, String> {
+fn read_champion(fetch: &dyn Fetch, base: &str, data_path: &str, id: i64) -> Result<Judged, String> {
     let bytes = fetch.get(&champion_url(base, data_path, id))?;
     if bytes.len() > MAX_FILE {
         return Err(format!("{} bytes, over the {MAX_FILE}-byte cap", bytes.len()));
     }
-    synergy_pairs(&text(bytes)?)
+    judge(&text(bytes)?)
 }
 
 #[cfg(test)]
@@ -344,6 +381,11 @@ mod tests {
         let d = fetch_digest(&f, "B", None, Duration::ZERO).unwrap();
         assert_eq!(d.data_path, "data/16.23-20261202-0210df8b018f");
         assert_eq!(d.pairs, BTreeMap::from([(22, vec![[1388, 2087]])]), "Annie has no pair");
+        assert_eq!(
+            d.strong,
+            BTreeMap::from([(22, vec![[1388, 2087]])]),
+            "the median is 6 points: only 25.7 clears 7.5"
+        );
         assert_eq!(f.asked.borrow().len(), 4);
         let again = fake();
         assert_eq!(fetch_digest(&again, "B", Some(&d), Duration::ZERO).unwrap(), d);
@@ -357,6 +399,43 @@ mod tests {
         let fourth = fake();
         assert_eq!(fetch_digest(&fourth, "B", Some(&old_set), Duration::ZERO).unwrap(), d);
         assert_eq!(fourth.asked.borrow().len(), 4, "a new data set reads everything again");
+    }
+
+    #[test]
+    fn row_three_keeps_every_pair_over_the_lower_bar_best_first() {
+        // Seven judged pairs with lifts 0, 1, 2, 2, 4, 6 and 10 points: the median is 2, so a
+        // chain needs 5 and a row-3 pair 3.5.
+        let lifts = [0.00, 0.01, 0.02, 0.02, 0.04, 0.06, 0.10];
+        let singles: Vec<String> = (0..7)
+            .flat_map(|i| [101 + i, 201 + i])
+            .map(|id| format!(r#"{{"id": {id}, "winRate": 0.5}}"#))
+            .collect();
+        let combos: Vec<String> = lifts
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                format!(
+                    r#"{{"augmentIds": [{}, {}], "sampleCount": 5000, "winRate": {}}}"#,
+                    101 + i,
+                    201 + i,
+                    0.5 + l
+                )
+            })
+            .collect();
+        let json = format!(
+            r#"{{"augments": {{"all": [{}]}}, "augmentCombinations": [{}]}}"#,
+            singles.join(","),
+            combos.join(",")
+        );
+        let j = judge(&json).unwrap();
+        assert_eq!(j.chains, vec![[106, 206], [107, 207]], "3 points over the median, sorted by id");
+        assert_eq!(
+            j.strong,
+            vec![[107, 207], [106, 206], [105, 205]],
+            "1.5 points over the median, best first"
+        );
+        assert_eq!(synergy_pairs(&json).unwrap(), j.chains);
+        assert_eq!(judge(ANNIE).unwrap(), Judged::default(), "too few judged pairs");
     }
 
     #[test]
