@@ -48,7 +48,8 @@ pub struct Item {
 pub struct DeadPanel {
     /// The style's name, or "Core build" with no style started.
     pub title: String,
-    /// "haste 85 / 220", when the style has a goal and the stats are fresh.
+    /// "haste 85 / 220", when the style has a goal and the stats are fresh. With held ranks:
+    /// "Keep Q at rank 1 · haste 85 / 255 (510 maxed)", and each " · " part is a row of its own.
     pub goal: Option<String>,
     /// Up to three items to buy, in order.
     pub items: Vec<Item>,
@@ -122,7 +123,7 @@ mod tests {
     use crate::pack::{DataPack, sample_pack};
     use crate::reasons::Reasons;
     use crate::riot::Build;
-    use crate::styles::{StylePack, sample_styles};
+    use crate::styles::{Hold, StylePack, sample_styles};
     use std::collections::BTreeMap;
     use std::sync::LazyLock;
 
@@ -252,6 +253,23 @@ mod tests {
         let panel = o.dead.expect("Waltz Wukong is started");
         assert_eq!((panel.title.as_str(), panel.goal), ("Waltz Wukong", None), "a style without a goal");
         assert_eq!(panel.items, vec![Item { id: 4629, name: "Cosmic Drive".into() }]);
+    }
+
+    #[test]
+    fn a_hold_reaches_the_lines_under_the_cards_and_the_panel() {
+        let pack = sample_pack();
+        let mut styles = sample_styles(1);
+        let hold = Hold { ranks: BTreeMap::from([("W".to_string(), 1)]), value: 75.0 };
+        styles.styles[0].targets.get_mut(&1).unwrap().hold = Some(hold);
+        let alive = build(false);
+        let s = scene(&pack, &styles, Some(1), &[1001], Some(&alive));
+        let o = Overlay::new(&s, Some(&[Some(1002), Some(1003), Some(1004)]), CLIENT);
+        assert_eq!(o.under[1], "Keep W at rank 1 · haste 85 / 75 (135 maxed) · Q 2.2 s, W 7.6 s");
+        let dead = build(true);
+        let s = scene(&pack, &styles, Some(1), &[1001], Some(&dead));
+        let panel = Overlay::new(&s, None, CLIENT).dead.unwrap();
+        assert_eq!(panel.title, "Missile loop");
+        assert_eq!(panel.goal.as_deref(), Some("Keep W at rank 1 · haste 85 / 75 (135 maxed)"));
     }
 
     #[test]
