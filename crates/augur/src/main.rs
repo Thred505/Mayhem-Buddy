@@ -39,6 +39,8 @@ use augur_core::styles::{self, StylePack};
 use augur_core::update::{self, Progress};
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Built by `augur-data build`; compiled in so Augur always starts, even offline.
 const STARTER: &str = include_str!("../../../data/starter.json");
@@ -64,6 +66,9 @@ fn main() -> ExitCode {
     let starter = DataPack::from_json(STARTER).expect("the built-in data pack is valid");
     let pack = refresh::load(&paths::data_dir(), &starter);
     let list = styles::load(&paths::data_dir(), &built_in_styles());
+    // Set by the app's game loop when it stops on an error or a panic, which it shows in its own
+    // box before it closes the window.
+    let loop_failed = Arc::new(AtomicBool::new(false));
     let result = match args.first().map(String::as_str) {
         #[cfg(windows)]
         None => app::run(
@@ -71,6 +76,7 @@ fn main() -> ExitCode {
             list,
             styles::load_icons(&paths::data_dir(), &built_in_icons()),
             &paths::logs_dir(),
+            loop_failed.clone(),
         ),
         #[cfg(not(windows))]
         None => {
@@ -86,6 +92,7 @@ fn main() -> ExitCode {
         Some(_) => Err("usage: augur [--data | --check [folder] | --watch]".into()),
     };
     match result {
+        Ok(()) if loop_failed.load(Ordering::SeqCst) => ExitCode::FAILURE,
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e}");

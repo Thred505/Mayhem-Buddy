@@ -23,6 +23,7 @@ use augur_ui::theme;
 use eframe::egui::{self, SystemTheme, ViewportCommand, ViewportId};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 
@@ -31,7 +32,15 @@ const ICON: &[u8] = include_bytes!("../assets/icon-256.png");
 /// How long eframe has to make the overlay window, from the first look for it.
 const OVERLAY_WAIT: Duration = Duration::from_secs(5);
 
-pub fn run(pack: DataPack, styles: StylePack, icons: Icons, logs: &Path) -> Result<(), String> {
+/// Shows the windows until they close. `loop_failed` is set when the game loop stops on an error
+/// or a panic: it shows that in a box and then closes the window.
+pub fn run(
+    pack: DataPack,
+    styles: StylePack,
+    icons: Icons,
+    logs: &Path,
+    loop_failed: Arc<AtomicBool>,
+) -> Result<(), String> {
     let view = View {
         status: Status::WaitingForLeague,
         champion: None,
@@ -73,7 +82,7 @@ pub fn run(pack: DataPack, styles: StylePack, icons: Icons, logs: &Path) -> Resu
             Shared::lock(&shared).startup = Startup::new(Instant::now());
             fonts::install(&ctx, UiFaces::segoe(&windows_fonts()));
             ctx.send_viewport_cmd(ViewportCommand::SetTheme(SystemTheme::Dark));
-            start_workers(&ctx, &shared, pack, styles, &logs, said);
+            start_workers(&ctx, &shared, pack, styles, &logs, said, loop_failed);
             Ok(Box::new(App { shell: Shell::new(shared.clone()), shared, overlay, icons, logs }))
         }),
     )
@@ -249,8 +258,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// The update, then the game loop it hands its result to. Each asks the window to redraw when
-/// it publishes. The game loop also says the lines on `said`. They name the main window: a bare
-/// `request_repaint` from here would go to whichever window's pass is running, maybe the overlay's.
+/// it publishes. The game loop also says the lines on `said`, and sets `loop_failed` when it
+/// stops on an error or a panic. They name the main window: a bare `request_repaint` from here
+/// would go to whichever window's pass is running, maybe the overlay's.
 fn start_workers(
     ctx: &egui::Context,
     shared: &Arc<Mutex<Shared>>,
@@ -258,6 +268,7 @@ fn start_workers(
     styles: StylePack,
     logs: &Path,
     said: mpsc::Receiver<String>,
+    loop_failed: Arc<AtomicBool>,
 ) {
     let (tx, updated) = mpsc::channel();
     {
@@ -311,6 +322,8 @@ fn start_workers(
             }
         };
         if let Some(e) = failure {
+            // Set before the box, which waits for a click: the window can be closed meanwhile.
+            loop_failed.store(true, Ordering::SeqCst);
             // The error box waits for a click: no marks stay over the game meanwhile.
             windows.overlay(&Overlay::default());
             crate::win::error_box(&e);
