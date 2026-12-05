@@ -111,6 +111,13 @@ pub fn overlays(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         "Archmage loop: Alternate your two loop spells; keep the others ready so every refund lands on the loop.",
         "haste 85 / 220 · E 4.9 s, Q 5.4 s",
     ];
+    // Swain holds Q at rank 1: 7 s and E's 10 s, at 85 haste.
+    let held_under = [under[0], "Keep Q at rank 1 · haste 85 / 255 (510 maxed) · Q 3.8 s, E 5.4 s"];
+    let held_marks = [
+        (Letter('B'), Some("+60 haste → 145 / 255")),
+        (Letter('A'), Some("Builds Archmage loop (2 of 3)")),
+        (Letter('C'), None),
+    ];
     let haste_marks = [
         (Letter('B'), Some("+60 haste → 145 / 220")),
         (Letter('A'), Some("Builds Archmage loop (2 of 3)")),
@@ -163,6 +170,14 @@ pub fn overlays(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
             overlay: three(&haste_marks[..3], &under),
         },
         Pick {
+            name: "overlay-under-held",
+            size: (1920, 1080),
+            frame: GOLD,
+            art: false,
+            cards: &haste[..3],
+            overlay: three(&held_marks, &held_under),
+        },
+        Pick {
             name: "overlay-four-1440",
             size: (2560, 1440),
             frame: GOLD,
@@ -194,6 +209,14 @@ pub fn overlays(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
             "overlay-dead",
             dead(
                 Some("haste 85 / 220"),
+                vec![item(4629, "Cosmic Drive"), item(3118, "Malignance"), item(6655, "Luden's Echo")],
+            ),
+        ),
+        // Held ranks: the hold and the numbers on a row each.
+        (
+            "overlay-dead-held",
+            dead(
+                Some("Keep Q at rank 1 · haste 85 / 255 (510 maxed)"),
                 vec![item(4629, "Cosmic Drive"), item(3118, "Malignance"), item(6655, "Luden's Echo")],
             ),
         ),

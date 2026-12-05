@@ -237,7 +237,9 @@ fn paint_under(painter: &Painter, row: geometry::Rect, lines: &[String], s: Scal
 }
 
 fn paint_dead(painter: &Painter, panel: &DeadPanel, s: Scale, icons: &mut ItemIcons) {
-    let column = place::dead(panel.goal.is_some(), panel.items.len(), s);
+    // Each " · " part of the goal is a row: "Keep Q at rank 1", then "haste 85 / 255 (510 maxed)".
+    let goal: Vec<&str> = panel.goal.iter().flat_map(|g| g.split(" · ")).collect();
+    let column = place::dead(goal.len(), panel.items.len(), s);
     painter.add(Shape::mesh(shade(column.shade)));
     let line = |text: &str, size: f32, rect: Rect| {
         let text = cut(text, rect.width(), measure(painter, s.len(size)));
@@ -245,8 +247,8 @@ fn paint_dead(painter: &Painter, panel: &DeadPanel, s: Scale, icons: &mut ItemIc
         outlined(painter, &galley, rect.min, INK, HAND_OUTLINE, 0.0, s);
     };
     line(&panel.title, 26.0, column.title);
-    if let (Some(goal), Some(rect)) = (&panel.goal, column.goal) {
-        line(goal, 23.0, rect);
+    for (text, rect) in goal.iter().zip(&column.goal) {
+        line(text, 23.0, *rect);
     }
     for (item, row) in panel.items.iter().zip(&column.items) {
         let name = match icons.texture(painter.ctx(), item.id) {
@@ -646,6 +648,21 @@ mod tests {
         assert_eq!(r[0].fill, Color32::from_black_alpha(128));
         // Names sit 14 px right of their icon; Luden's Echo has none, so its name starts the row.
         assert!((t[29].pos.x - 96.0).abs() < 0.01 && (t[49].pos.x - 34.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_goal_with_held_ranks_takes_a_row_for_each_part() {
+        let mut o = panel(&[(4629, "Cosmic Drive")]);
+        o.dead.as_mut().unwrap().goal = Some("Keep Q at rank 1 · haste 85 / 255 (510 maxed)".into());
+        let shapes = painted(&o, 1.0);
+        let lines: Vec<String> = inked(&shapes).into_iter().map(|(t, _)| t).collect();
+        assert_eq!(
+            lines,
+            vec!["Archmage loop", "Keep Q at rank 1", "haste 85 / 255 (510 maxed)", "Cosmic Drive"]
+        );
+        let t = texts(&shapes);
+        assert!((t[19].pos.y - 330.6).abs() < 0.01 && (t[29].pos.y - 355.9).abs() < 0.01);
+        assert!((rects(&shapes)[2].rect.top() - 395.2).abs() < 0.01, "the icon moves down a row");
     }
 
     #[test]

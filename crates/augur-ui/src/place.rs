@@ -139,24 +139,30 @@ pub struct ItemRow {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeadColumn {
     pub title: Rect,
-    pub goal: Option<Rect>,
+    /// One line box per goal row, top to bottom; none without a goal.
+    pub goal: Vec<Rect>,
     pub items: Vec<ItemRow>,
     pub shade: Rect,
 }
 
-/// The panel with its title, its goal line if `goal`, and `items` item rows (three at most).
-pub fn dead(goal: bool, items: usize, s: Scale) -> DeadColumn {
+/// The panel with its title, `goal_rows` goal rows, and `items` item rows (three at most).
+pub fn dead(goal_rows: usize, items: usize, s: Scale) -> DeadColumn {
     let left = s.len(DEAD_LEFT);
     let line = |top: f32, h: f32, inset: f32| {
         Rect::from_min_size(pos2(left + inset, top), vec2(s.len(DEAD_WIDTH) - inset, h))
     };
     let title = line(s.len(DEAD_TOP), s.len(DEAD_ROWS[0]), 0.0);
     let mut y = title.bottom();
-    let goal = goal.then(|| {
-        let r = line(y + s.len(2.0), s.len(DEAD_ROWS[1]), 0.0);
-        y = r.bottom();
-        r
-    });
+    if goal_rows > 0 {
+        y += s.len(2.0);
+    }
+    let goal: Vec<Rect> = (0..goal_rows)
+        .map(|_| {
+            let r = line(y, s.len(DEAD_ROWS[1]), 0.0);
+            y = r.bottom();
+            r
+        })
+        .collect();
     let items: Vec<ItemRow> = (0..items.min(3))
         .map(|_| {
             let icon = Rect::from_min_size(pos2(left, y + s.len(14.0)), Vec2::splat(s.len(ICON)));
@@ -273,10 +279,10 @@ mod tests {
     #[test]
     fn the_dead_panel_sits_at_the_left_edge_above_the_chat() {
         let s = Scale::new(1080, 1.0);
-        let d = dead(true, 3, s);
+        let d = dead(1, 3, s);
         assert_eq!(d.title.min, pos2(34.0, 300.0));
         assert!(near(d.title.height(), 28.6) && near(d.title.width(), 320.0));
-        let goal = d.goal.unwrap();
+        let goal = d.goal[0];
         assert!(near(goal.top(), 330.6) && near(goal.height(), 25.3));
         let tops: Vec<f32> = d.items.iter().map(|r| r.icon.top()).collect();
         assert!(near(tops[0], 369.9) && near(tops[1], 431.9) && near(tops[2], 493.9), "{tops:?}");
@@ -288,19 +294,30 @@ mod tests {
         assert!(near(d.shade.center().y, (300.0 + 541.9) / 2.0));
         // The chat starts at 820: the panel ends well above it.
         assert!(d.items[2].icon.bottom() < 560.0);
-        let short = dead(false, 1, s);
+        let short = dead(0, 1, s);
         assert!(
-            short.goal.is_none() && near(short.items[0].icon.top(), 342.6),
+            short.goal.is_empty() && near(short.items[0].icon.top(), 342.6),
             "no goal line: items move up"
         );
-        assert_eq!(dead(true, 7, s).items.len(), 3);
+        assert_eq!(dead(1, 7, s).items.len(), 3);
+    }
+
+    #[test]
+    fn a_second_goal_row_goes_under_the_first_and_moves_the_items_down() {
+        let d = dead(2, 3, Scale::new(1080, 1.0));
+        assert_eq!(d.goal.len(), 2);
+        assert!(
+            near(d.goal[0].top(), 330.6) && near(d.goal[1].top(), 355.9) && near(d.goal[1].height(), 25.3)
+        );
+        assert!(near(d.items[0].icon.top(), 395.2), "{:?}", d.items[0]);
+        assert!(d.items[2].icon.bottom() < 820.0, "still above the chat");
     }
 
     #[test]
     fn the_dead_panel_scales_with_the_height_from_the_left_edge() {
         for (_, h) in SCREENS {
             let u = h as f32 / 1080.0;
-            let d = dead(true, 3, Scale::new(h, 1.0));
+            let d = dead(1, 3, Scale::new(h, 1.0));
             assert!(near(d.title.left(), 34.0 * u) && near(d.title.top(), 300.0 * u), "{h}");
             assert!(near(d.items[2].icon.bottom(), 541.9 * u) && near(d.items[0].icon.width(), 48.0 * u));
         }
@@ -312,7 +329,7 @@ mod tests {
         let (px, pt) = (card(f, Scale::new(1080, 1.0)), card(f, Scale::new(1080, 1.5)));
         assert_eq!(pt.grade, px.grade / 1.5);
         assert!(near(pt.note.width(), 170.0 / 1.5) && near(pt.corner, 8.0 / 1.5));
-        let d = dead(true, 3, Scale::new(1440, 2.0));
+        let d = dead(1, 3, Scale::new(1440, 2.0));
         assert!(near(d.title.left(), 34.0 * 1440.0 / 1080.0 / 2.0));
     }
 }
