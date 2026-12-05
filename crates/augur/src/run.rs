@@ -24,6 +24,9 @@ use std::time::{Duration, Instant};
 const CLIENT_EVERY: Duration = Duration::from_secs(5);
 /// Ask the client's gameflow session, and the game's Live Client API, this often.
 const POLL_EVERY: Duration = Duration::from_secs(2);
+/// While you're dead, ask the Live Client API this often instead: the panel while dead goes within
+/// about this long of your respawn.
+const DEAD_POLL_EVERY: Duration = Duration::from_millis(500);
 /// Waits before each try to read a finished game from the match history. The game can show up
 /// late, so the tries spread over about two minutes (Hexsight's numbers). Adapted from Hexsight
 /// (github.com/bard58/hexsight, MIT; see THIRD-PARTY-NOTICES.md).
@@ -306,8 +309,9 @@ impl<'a> Runner<'a> {
         self.window_read = false;
         self.poll_client(env, now);
         if self.watcher.wants_live() && now >= self.next_live {
-            self.next_live = now + POLL_EVERY;
             let live = ok_text(env.live(LIVE_DATA)).and_then(|t| riot::parse_live(&t));
+            let dead = live.as_ref().is_some_and(|l| l.build.dead);
+            self.next_live = now + if dead { DEAD_POLL_EVERY } else { POLL_EVERY };
             let changes = self.watcher.live(live.as_ref(), &self.pack);
             self.apply(env, changes, now);
             if let Some(live) = live
@@ -1755,6 +1759,34 @@ pub(crate) mod tests {
         };
         let o = r.overlay();
         assert_eq!((o.dead, o.cards.len(), o.client), (Some(panel), 0, CLIENT));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_panel_while_dead_goes_within_half_a_second_of_respawning() {
+        let dir = logs_dir("overlay-respawn");
+        let ocr = three_cards();
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut env = FakeEnv::default();
+        overlay_game(&mut r, &mut env, false, true);
+        r.tick(&mut env, t0);
+        assert!(r.overlay().dead.is_some());
+        // Respawned just after that answer.
+        env.build(3, false);
+        r.tick(&mut env, ms(t0, 400));
+        assert!(r.overlay().dead.is_some(), "asked again half a second after the last answer");
+        r.tick(&mut env, ms(t0, 500));
+        assert_eq!(r.overlay(), Overlay::default());
+        // Alive: every 2 s again.
+        let asked = |env: &FakeEnv| env.asked.iter().filter(|a| *a == LIVE_DATA).count();
+        let before = asked(&env);
+        for at in (600..2500).step_by(100) {
+            r.tick(&mut env, ms(t0, at));
+        }
+        assert_eq!(asked(&env), before);
+        r.tick(&mut env, ms(t0, 2500));
+        assert_eq!(asked(&env), before + 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
