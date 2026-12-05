@@ -92,8 +92,8 @@ pub fn run(
             ctx.send_viewport_cmd(ViewportCommand::SetTheme(SystemTheme::Dark));
             start_workers(&ctx, &shared, pack, styles, reasons, &logs, said, loop_failed);
             let shell = Shell::new(shared.clone());
-            // Filled from `Shared.icons` on the overlay's first pass; the main window's spells
-            // panel draws with them too.
+            // Filled from `Shared.icons` by the overlay window's passes, and by the main window's
+            // while it shows the spells panel; both draw with them.
             let icons = shell.icons();
             Ok(Box::new(App { shell, shared, overlay, icons, logs, log }))
         }),

@@ -614,7 +614,7 @@ impl<'a> Runner<'a> {
             self.client_said = true;
             let (r, w) = (c.rect, c.work);
             self.say(&format!(
-                "Client window {}x{} at {},{}, work area {}x{} at {},{}, scale {:.0} %",
+                "Client window {}x{} at {},{}, work area {}x{} at {},{}, scale {:.0}%",
                 r.w,
                 r.h,
                 r.x,
@@ -2008,7 +2008,7 @@ pub(crate) mod tests {
         let (mut r, mut env) = in_champ_select(&ocr, &dir, t0, 2400, 1);
         let log = || read_log(&dir, "augur.log");
         let count = |line: &str| log().matches(line).count();
-        let client = "Client window 1280x720 at 500,100, work area 1920x1040 at 0,0, scale 100 %";
+        let client = "Client window 1280x720 at 500,100, work area 1920x1040 at 0,0, scale 100%";
         env.client = None;
         r.tick(&mut env, t0);
         assert_eq!(count("Spells panel: in the main window (no client window)"), 1, "{}", log());
@@ -2035,7 +2035,7 @@ pub(crate) mod tests {
         r.tick(&mut env, ms(t0, 2000));
         env.session("ChampSelect", 2400, 0);
         r.tick(&mut env, ms(t0, 4000));
-        let at_150 = "Client window 1920x1040 at 0,0, work area 1920x1040 at 0,0, scale 150 %";
+        let at_150 = "Client window 1920x1040 at 0,0, work area 1920x1040 at 0,0, scale 150%";
         assert_eq!(count(at_150), 1, "{}", log());
         let _ = std::fs::remove_dir_all(&dir);
     }
