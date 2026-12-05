@@ -849,8 +849,8 @@ impl<'a> Runner<'a> {
     }
 
     /// What the overlay would show: "S 54.2% Mystic Punch, unlocks Punch loop | B 49.8% Sneakerhead,
-    /// fits Magic Missile | few games ...". With a play-style list the note comes from it; without,
-    /// from tags.
+    /// Strong with Blade Waltz | few games ...". The notes come from the play styles and the card
+    /// reasons.
     fn views(&self, slots: &[Option<i64>]) -> String {
         let champion = self.watcher.game().and_then(|g| g.champion);
         let picked = self.tracker.known();
@@ -862,11 +862,8 @@ impl<'a> Runner<'a> {
                     return self.name(id);
                 };
                 let tier = view.label();
-                let note = match self.with_scene(|s| s.note(id)) {
-                    Some(note) => note.map(|n| after_comma(&n)),
-                    None => view.fits.map(|f| format!("fits {f}")),
-                };
-                let note = note.map(|n| format!(", {n}")).unwrap_or_default();
+                let note = self.with_scene(|s| s.note(id)).flatten();
+                let note = note.map(|n| format!(", {}", after_comma(&n))).unwrap_or_default();
                 format!("{tier} {}{note}", self.name(id))
             })
             .collect();
