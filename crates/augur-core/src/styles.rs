@@ -484,7 +484,7 @@ fn fetch_icons(fetch: &dyn Fetch, base: &str, version: u64) -> Result<Icons, Str
     Ok(icons)
 }
 
-fn save_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn save_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let tmp = dir.join(format!("{name}.tmp"));
     let saved = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, dir.join(name)));

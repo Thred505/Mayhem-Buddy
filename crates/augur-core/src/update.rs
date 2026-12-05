@@ -17,6 +17,8 @@ pub enum Step {
     Lists,
     /// A newer play-style list. The list came with the check; its item icons are what's left.
     Styles { version: u64 },
+    /// Newer card reasons. The file came with the check; caching it is what's left.
+    Reasons { version: u64 },
 }
 
 impl Step {
@@ -26,6 +28,7 @@ impl Step {
             Step::Tiers { patch } => format!("tier stats for patch {patch}"),
             Step::Lists => "the augment and champion lists".into(),
             Step::Styles { version } => format!("play styles v{version}"),
+            Step::Reasons { version } => format!("card reasons v{version}"),
         }
     }
 }

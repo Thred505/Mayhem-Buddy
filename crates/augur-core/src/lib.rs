@@ -18,6 +18,7 @@ pub mod pack;
 pub mod picks;
 pub mod presence;
 pub mod reader;
+pub mod reasons;
 pub mod refresh;
 pub mod riot;
 pub mod score;

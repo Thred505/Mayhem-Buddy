@@ -1,0 +1,302 @@
+//! Card reasons: the line under a card that says why it stands out for your champion, the pairs
+//! measured strong for it, and the cards that feed each other. `augur-data build` writes
+//! `data/reasons.json` with every line worked out; Augur takes a newer copy from our repo at
+//! startup and only looks lines up, in memory.
+
+use crate::fetch::{Fetch, text};
+use crate::refresh::Outcome;
+use crate::styles::save_file;
+use crate::update::Step;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+/// The newest file format this Augur reads. A file with a higher number is refused whole.
+pub const SCHEMA: u32 = 1;
+pub const REASONS_FILE: &str = "reasons.json";
+pub const MAX_REASONS_BYTES: usize = 1024 * 1024;
+
+/// Every line, once, and where each shows. Default is empty: no lines at all.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Reasons {
+    pub schema: u32,
+    /// Rises with every change. A refresh only takes a higher version.
+    pub version: u64,
+    /// The lines; everything below points into this list.
+    #[serde(default)]
+    pub strings: Vec<String>,
+    /// Champion id -> augment id -> why that S or A card is strong there.
+    #[serde(default)]
+    pub strong: BTreeMap<i64, BTreeMap<i64, u32>>,
+    /// Champion id -> augment id -> why that D card is weak there.
+    #[serde(default)]
+    pub weak: BTreeMap<i64, BTreeMap<i64, u32>>,
+    /// Champion id -> offered augment id -> `[picked augment id, line]`, for measured strong pairs.
+    #[serde(default)]
+    pub pairs: BTreeMap<i64, BTreeMap<i64, Vec<[i64; 2]>>>,
+    /// Offered augment id -> `[picked augment id, line]`, where one of the two feeds the other.
+    #[serde(default)]
+    pub feeds: BTreeMap<i64, Vec<[i64; 2]>>,
+}
+
+impl Reasons {
+    /// Parse a file. A newer schema, or a line that points past the string table, is an error.
+    pub fn from_json(json: &str) -> Result<Reasons, String> {
+        let r: Reasons = serde_json::from_str(json).map_err(|e| format!("reasons: {e}"))?;
+        if r.schema == 0 || r.schema > SCHEMA {
+            return Err(format!("reasons: schema {} (this Augur reads up to {SCHEMA})", r.schema));
+        }
+        let n = r.strings.len() as i64;
+        let in_table = |i: i64| (0..n).contains(&i);
+        let lines = r
+            .strong
+            .values()
+            .chain(r.weak.values())
+            .flat_map(|m| m.values())
+            .all(|i| in_table(i64::from(*i)));
+        let links = r
+            .pairs
+            .values()
+            .flat_map(|m| m.values())
+            .chain(r.feeds.values())
+            .flatten()
+            .all(|link| in_table(link[1]));
+        if !(lines && links) {
+            return Err("reasons: a line points past the string table".into());
+        }
+        Ok(r)
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).expect("reasons always serialize")
+    }
+
+    /// Why an S or A card is strong on this champion.
+    pub fn strong(&self, champion: i64, augment: i64) -> Option<&str> {
+        self.text(i64::from(*self.strong.get(&champion)?.get(&augment)?))
+    }
+
+    /// Why a D card is weak on this champion.
+    pub fn weak(&self, champion: i64, augment: i64) -> Option<&str> {
+        self.text(i64::from(*self.weak.get(&champion)?.get(&augment)?))
+    }
+
+    /// "Strong with <pick>": the offer and the pick are measured strong together on this champion.
+    pub fn pair(&self, champion: i64, offer: i64, pick: i64) -> Option<&str> {
+        self.link(self.pairs.get(&champion)?.get(&offer)?, pick)
+    }
+
+    /// "Feeds <pick>: …" or "<pick> feeds it: …".
+    pub fn feed(&self, offer: i64, pick: i64) -> Option<&str> {
+        self.link(self.feeds.get(&offer)?, pick)
+    }
+
+    fn link(&self, links: &[[i64; 2]], pick: i64) -> Option<&str> {
+        self.text(links.iter().find(|link| link[0] == pick)?[1])
+    }
+
+    fn text(&self, i: i64) -> Option<&str> {
+        self.strings.get(usize::try_from(i).ok()?).map(String::as_str)
+    }
+}
+
+/// The reasons to start with: the cache when it loads and is strictly newer than `built_in`.
+pub fn load(cache_dir: &Path, built_in: &Reasons) -> Reasons {
+    let cached =
+        std::fs::read_to_string(cache_dir.join(REASONS_FILE)).ok().and_then(|s| Reasons::from_json(&s).ok());
+    match cached {
+        Some(c) if c.version > built_in.version => c,
+        _ => built_in.clone(),
+    }
+}
+
+/// A higher-version file from our repo, found by `find_newer`; `apply` caches it.
+#[derive(Clone, Debug)]
+pub struct Newer {
+    json: String,
+    reasons: Reasons,
+}
+
+impl Newer {
+    /// The startup step for it. The file came with the check; caching it is what's left.
+    pub fn step(&self) -> Step {
+        Step::Reasons { version: self.reasons.version }
+    }
+}
+
+/// Ask our repo once whether its card reasons are newer than `current`.
+pub fn find_newer(fetch: &dyn Fetch, base: &str, current: &Reasons) -> Result<Option<Newer>, String> {
+    let bytes = fetch.get(&format!("{base}/{REASONS_FILE}"))?;
+    if bytes.len() > MAX_REASONS_BYTES {
+        return Err(format!(
+            "{REASONS_FILE} is {} bytes, over the {MAX_REASONS_BYTES}-byte cap",
+            bytes.len()
+        ));
+    }
+    let json = text(bytes)?;
+    let reasons = Reasons::from_json(&json)?;
+    Ok((reasons.version > current.version).then_some(Newer { json, reasons }))
+}
+
+/// Cache what `find_newer` found. The new reasons are the ones to use even when saving fails.
+pub fn apply(cache_dir: &Path, newer: Newer) -> (Reasons, Outcome) {
+    let Newer { json, reasons } = newer;
+    match save_file(cache_dir, REASONS_FILE, json.as_bytes()) {
+        Ok(()) => (reasons, Outcome::Updated),
+        Err(e) => {
+            let why =
+                format!("card reasons updated to v{}, but saving the cache failed: {e}", reasons.version);
+            (reasons, Outcome::Failed(why))
+        }
+    }
+}
+
+/// Lines for `pack::sample_pack`: Annie (1) has Magic Missile (S) and, never shown, a line on
+/// Blade Waltz (B); Wukong (62) has Blade Waltz (A) and a weak line on Magic Missile (D). Wukong's
+/// Upgrade Immolate and Blade Waltz are a strong pair both ways round, and so are Magic Missile
+/// and Blade Waltz. Shield Bash feeds Blade Waltz; Upgrade Immolate feeds Blade Waltz and is fed
+/// by Shield Bash.
+#[cfg(test)]
+pub(crate) fn sample_reasons(version: u64) -> Reasons {
+    let strings = [
+        "AP augment, you're AD",
+        "Feeds Blade Waltz: dashes",
+        "Missiles for your spells",
+        "Shield Bash feeds it: shields",
+        "Strong with Blade Waltz",
+        "Strong with Upgrade Immolate",
+        "Untargetable dashes for a diver",
+    ];
+    Reasons {
+        schema: SCHEMA,
+        version,
+        strings: strings.map(String::from).to_vec(),
+        strong: BTreeMap::from([
+            (1, BTreeMap::from([(1001, 2), (1002, 6)])),
+            (62, BTreeMap::from([(1002, 6)])),
+        ]),
+        weak: BTreeMap::from([(62, BTreeMap::from([(1001, 0)]))]),
+        pairs: BTreeMap::from([(
+            62,
+            BTreeMap::from([(1001, vec![[1002, 4]]), (1002, vec![[1003, 5]]), (1003, vec![[1002, 4]])]),
+        )]),
+        feeds: BTreeMap::from([(1003, vec![[1004, 3], [1002, 1]]), (1004, vec![[1002, 1]])]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testkit::{FakeFetch, temp_dir};
+
+    #[test]
+    fn looks_up_lines_pairs_and_feeds() {
+        let r = sample_reasons(1);
+        assert_eq!(r.strong(1, 1001), Some("Missiles for your spells"));
+        assert_eq!(r.weak(62, 1001), Some("AP augment, you're AD"));
+        assert_eq!(
+            (r.strong(62, 1001), r.weak(1, 1001)),
+            (None, None),
+            "strong and weak lines are kept apart"
+        );
+        assert_eq!(r.pair(62, 1003, 1002), Some("Strong with Blade Waltz"));
+        assert_eq!(r.pair(1, 1003, 1002), None, "pairs are per champion");
+        assert_eq!(r.feed(1003, 1004), Some("Shield Bash feeds it: shields"));
+        assert_eq!(r.feed(1004, 1003), None);
+        assert_eq!(Reasons::default().strong(1, 1001), None);
+    }
+
+    #[test]
+    fn round_trips_and_refuses_what_it_cannot_read() {
+        let r = sample_reasons(4);
+        assert_eq!(Reasons::from_json(&r.to_json()).unwrap(), r);
+        let mut newer = sample_reasons(4);
+        newer.schema = SCHEMA + 1;
+        assert!(Reasons::from_json(&newer.to_json()).unwrap_err().contains("schema 2"));
+        assert!(Reasons::from_json(r#"{"schema": 0, "version": 1}"#).unwrap_err().contains("schema 0"));
+        let mut past = sample_reasons(4);
+        past.feeds.insert(1001, vec![[1002, 99]]);
+        assert!(Reasons::from_json(&past.to_json()).unwrap_err().contains("past the string table"));
+        let mut negative = sample_reasons(4);
+        negative.pairs.get_mut(&62).unwrap().insert(1004, vec![[1002, -1]]);
+        assert!(Reasons::from_json(&negative.to_json()).is_err());
+        assert!(Reasons::from_json("[]").unwrap_err().starts_with("reasons:"));
+        let later = r#"{"schema": 1, "version": 2, "later": true}"#;
+        assert_eq!(Reasons::from_json(later).unwrap().version, 2, "fields it doesn't know are skipped");
+    }
+
+    #[test]
+    fn the_cache_is_used_only_when_strictly_newer() {
+        let dir = temp_dir("reasons-load");
+        let built_in = sample_reasons(3);
+        assert_eq!(load(&dir, &built_in), built_in, "no cache");
+        std::fs::write(dir.join(REASONS_FILE), "not json").unwrap();
+        assert_eq!(load(&dir, &built_in), built_in, "a broken cache");
+        std::fs::write(dir.join(REASONS_FILE), sample_reasons(3).to_json()).unwrap();
+        assert_eq!(load(&dir, &built_in).version, 3);
+        std::fs::write(dir.join(REASONS_FILE), sample_reasons(4).to_json()).unwrap();
+        assert_eq!(load(&dir, &built_in).version, 4);
+    }
+
+    /// `find_newer` then `apply`, as `update::run` does.
+    fn refresh(fetch: &FakeFetch, dir: &Path, current: &Reasons) -> (Reasons, Outcome) {
+        match find_newer(fetch, "GH", current) {
+            Ok(None) => (current.clone(), Outcome::Unchanged),
+            Err(e) => (current.clone(), Outcome::Failed(e)),
+            Ok(Some(newer)) => {
+                assert_eq!(newer.step(), Step::Reasons { version: newer.reasons.version });
+                apply(dir, newer)
+            }
+        }
+    }
+
+    #[test]
+    fn a_newer_file_is_taken_and_cached() {
+        let dir = temp_dir("reasons-newer");
+        let net = FakeFetch::new().with("GH/reasons.json", &sample_reasons(5).to_json());
+        let (r, outcome) = refresh(&net, &dir, &sample_reasons(4));
+        assert_eq!((r.version, outcome), (5, Outcome::Updated));
+        assert_eq!(load(&dir, &sample_reasons(4)).version, 5);
+    }
+
+    #[test]
+    fn the_same_version_a_big_file_or_a_broken_one_is_not_taken() {
+        let dir = temp_dir("reasons-not-taken");
+        let same = FakeFetch::new().with("GH/reasons.json", &sample_reasons(4).to_json());
+        assert_eq!(refresh(&same, &dir, &sample_reasons(4)).1, Outcome::Unchanged);
+        let big = FakeFetch::new().with("GH/reasons.json", &" ".repeat(MAX_REASONS_BYTES + 1));
+        assert!(
+            matches!(refresh(&big, &dir, &sample_reasons(4)).1, Outcome::Failed(ref e) if e.contains("cap"))
+        );
+        let broken = FakeFetch::new().with("GH/reasons.json", "{\"schema\": 1}");
+        assert!(
+            matches!(refresh(&broken, &dir, &sample_reasons(4)).1, Outcome::Failed(ref e) if e.contains("version"))
+        );
+        let offline = refresh(&FakeFetch::new(), &dir, &sample_reasons(4));
+        assert!(matches!(offline.1, Outcome::Failed(ref e) if e.contains("404")));
+        assert_eq!(offline.0, sample_reasons(4));
+        assert!(!dir.join(REASONS_FILE).exists());
+    }
+
+    #[test]
+    fn a_failed_save_still_uses_the_new_reasons() {
+        let dir = temp_dir("reasons-save-blocked");
+        std::fs::create_dir_all(dir.join(REASONS_FILE)).unwrap(); // a folder where the file goes
+        let net = FakeFetch::new().with("GH/reasons.json", &sample_reasons(5).to_json());
+        let (r, outcome) = refresh(&net, &dir, &sample_reasons(4));
+        assert_eq!(r.version, 5);
+        assert!(matches!(outcome, Outcome::Failed(ref e) if e.contains("saving the cache failed")));
+    }
+
+    #[test]
+    fn the_shipped_file_loads_and_stays_under_the_cap() {
+        let json = include_str!("../../../data/reasons.json");
+        assert!(json.len() <= MAX_REASONS_BYTES, "{} bytes", json.len());
+        Reasons::from_json(json).unwrap();
+    }
+
+    #[test]
+    fn its_startup_step_names_the_version() {
+        assert_eq!(Step::Reasons { version: 3 }.what(), "card reasons v3");
+    }
+}
