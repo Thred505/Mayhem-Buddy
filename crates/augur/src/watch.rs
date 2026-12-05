@@ -131,7 +131,9 @@ pub fn run(pack: &augur_core::pack::DataPack, logs: &std::path::Path) -> Result<
     use crate::win::capture::{capture, game_window};
     use augur_core::geometry::{Rect, capture_rect};
 
-    let ocr = crate::win::ocr::WinOcr::english().ok_or(crate::check::NO_ENGLISH_OCR)?;
+    // The engine's own lines: when it's stuck, and when it answers again.
+    let (ocr_log, ocr_said) = std::sync::mpsc::channel();
+    let ocr = crate::win::ocr::WinOcr::english(ocr_log).ok_or(crate::check::NO_ENGLISH_OCR)?;
     let m = Matcher::from_pack(pack);
     let mut log = Log::open(logs)?;
     log.say(&format!("Watching. Logs and unread title bands go to {}. Ctrl+C stops.", logs.display()));
@@ -186,6 +188,9 @@ pub fn run(pack: &augur_core::pack::DataPack, logs: &std::path::Path) -> Result<
                 let (w, h) = (cap.w as u32, cap.h as u32);
                 let t = Instant::now();
                 let seen = watch.step(&ocr, &m, &bgra, w, h, t);
+                for line in ocr_said.try_iter() {
+                    log.say(&line);
+                }
                 match (&seen, cards_up) {
                     (Seen::NoCards, true) => log.say("Cards gone"),
                     (Seen::NoCards, false) => {}

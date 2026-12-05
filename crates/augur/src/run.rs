@@ -362,7 +362,8 @@ impl<'a> Runner<'a> {
         }
     }
 
-    /// Say the lines another thread sent: the window's failures, which have no log of their own.
+    /// Say the lines sent from elsewhere: the window's failures and the OCR engine's, which have no
+    /// log of their own.
     pub fn say_sent(&mut self, lines: &std::sync::mpsc::Receiver<String>) {
         while let Ok(line) = lines.try_recv() {
             self.say(&line);
@@ -920,7 +921,9 @@ pub fn run(
     windows: &mut impl AppWindows,
 ) -> Result<(), String> {
     crate::win::init_winrt();
-    let ocr = crate::win::ocr::WinOcr::english().ok_or(crate::check::NO_ENGLISH_OCR)?;
+    // The engine's own lines: when it's stuck, and when it answers again.
+    let (ocr_log, ocr_said) = std::sync::mpsc::channel();
+    let ocr = crate::win::ocr::WinOcr::english(ocr_log).ok_or(crate::check::NO_ENGLISH_OCR)?;
     let mut env = crate::win::env::WinEnv::new();
     let mut runner = Runner::new(&ocr, pack, logs, Instant::now())?;
     runner.say(&format!(
@@ -945,6 +948,7 @@ pub fn run(
             );
         }
         runner.say_sent(&said);
+        runner.say_sent(&ocr_said);
         let next = runner.tick(&mut env, Instant::now());
         let view = runner.view();
         publish_changed(&mut shown, view, &mut |v: &View| windows.view(v));

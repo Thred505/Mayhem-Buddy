@@ -180,8 +180,10 @@ fn report_league() {
 }
 
 pub fn run(folder: Option<&Path>, pack: &DataPack) -> Result<(), String> {
+    // The engine's own lines (stuck, answering again) go nowhere: each screenshot's line says
+    // what it gave.
     #[cfg(windows)]
-    let engine = crate::win::ocr::WinOcr::english();
+    let engine = crate::win::ocr::WinOcr::english(std::sync::mpsc::channel().0);
     #[cfg(windows)]
     {
         match &engine {

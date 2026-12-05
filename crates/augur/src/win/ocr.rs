@@ -5,6 +5,7 @@ use augur_core::band::shrink_to_fit;
 use augur_core::matcher::Line;
 use augur_core::reader::Ocr;
 use std::cell::RefCell;
+use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 use windows::Globalization::Language;
 use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap};
@@ -26,12 +27,15 @@ pub struct WinOcr {
     language: String,
     /// The recognition that timed out and was asked to cancel, kept until the engine lets go of it.
     stranded: RefCell<Option<IAsyncOperation<OcrResult>>>,
+    /// Lines for the log: when a recognition is stranded, and when it ends.
+    log: Sender<String>,
 }
 
 impl WinOcr {
     /// The English OCR engine: en-US when installed, else the first installed English language
-    /// (en-GB and so on). `None` when no English OCR language is installed.
-    pub fn english() -> Option<WinOcr> {
+    /// (en-GB and so on). `None` when no English OCR language is installed. It says on `log` when
+    /// it's stuck, and when it answers again.
+    pub fn english(log: Sender<String>) -> Option<WinOcr> {
         let us = Language::CreateLanguage(&HSTRING::from("en-US"))
             .ok()
             .and_then(|lang| OcrEngine::TryCreateFromLanguage(&lang).ok());
@@ -49,7 +53,7 @@ impl WinOcr {
             .and_then(|l| l.LanguageTag())
             .map(|t| t.to_string_lossy())
             .unwrap_or_else(|_| "unknown".into());
-        Some(WinOcr { engine, max_side, language, stranded: RefCell::new(None) })
+        Some(WinOcr { engine, max_side, language, stranded: RefCell::new(None), log })
     }
 
     pub fn language(&self) -> &str {
@@ -59,13 +63,14 @@ impl WinOcr {
 
 impl WinOcr {
     /// Whether an earlier recognition is still running after its timeout. Then no new one is
-    /// started, so a stuck engine can't pile up work and bitmaps. One that has ended is let go.
+    /// started, so a stuck engine can't pile up work and bitmaps. One that has ended is let go,
+    /// and said.
     fn still_stuck(&self) -> bool {
         let mut stranded = self.stranded.borrow_mut();
         let running =
             stranded.as_ref().is_some_and(|op| op.Status().is_ok_and(|s| s == AsyncStatus::Started));
-        if !running {
-            *stranded = None;
+        if !running && stranded.take().is_some() {
+            let _ = self.log.send("Windows OCR is answering again".into());
         }
         running
     }
@@ -87,6 +92,10 @@ impl WinOcr {
             if start.elapsed() >= OCR_TIMEOUT {
                 let _ = op.Cancel();
                 *self.stranded.borrow_mut() = Some(op);
+                let _ = self.log.send(format!(
+                    "Windows OCR took over {} s; card reading waits until it answers",
+                    OCR_TIMEOUT.as_secs()
+                ));
                 return None;
             }
             std::thread::sleep(OCR_POLL);
