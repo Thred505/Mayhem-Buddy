@@ -257,15 +257,19 @@ impl Scene<'_> {
             .collect()
     }
 
+    /// "haste 85 / 220": the running goal's stat, your value now and your target. `None` without
+    /// a goal or without fresh stats.
+    pub fn goal_line(&self) -> Option<String> {
+        self.goal().map(|(_, stat, now, target)| progress(stat, now, target))
+    }
+
     /// While you're dead with a style started: the style (and goal), and items for it you don't
     /// own yet, topped up from your champion's core build.
     pub fn dead(&self) -> Option<Dead> {
         let build = self.build.filter(|b| b.dead)?;
         let style = self.active()?;
-        let title = match self.goal() {
-            Some((_, stat, now, target)) => {
-                format!("{} · {}", style.name, progress(stat, now, target))
-            }
+        let title = match self.goal_line() {
+            Some(goal) => format!("{} · {goal}", style.name),
             None => style.name.clone(),
         };
         let data = self.champion.and_then(|c| self.styles.champions.get(&c));
@@ -418,6 +422,18 @@ mod tests {
         let alive = build(85.0);
         assert_eq!(scene(&pack, &styles, 1, &[1001], Some(&alive)).dead(), None);
         assert_eq!(scene(&pack, &styles, 1, &[], Some(&b)).dead(), None, "no style started");
+    }
+
+    #[test]
+    fn the_goal_line_is_the_numbers_alone() {
+        let (pack, styles) = (sample_pack(), sample_styles(1));
+        let b = build(85.0);
+        assert_eq!(
+            scene(&pack, &styles, 1, &[1001], Some(&b)).goal_line().as_deref(),
+            Some("haste 85 / 135")
+        );
+        assert_eq!(scene(&pack, &styles, 1, &[1001], None).goal_line(), None, "no fresh stats");
+        assert_eq!(scene(&pack, &styles, 62, &[1002], Some(&b)).goal_line(), None, "a style without a goal");
     }
 
     #[test]
