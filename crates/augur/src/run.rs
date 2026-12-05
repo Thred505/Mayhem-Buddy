@@ -592,7 +592,7 @@ impl<'a> Runner<'a> {
     }
 
     /// Say a champion's spells once per champion select ("Spells: Annie — Flash + Mark 52.1% /
-    /// ..."), the client window once (where it is, its monitor's work area and scale), and where
+    /// ...", or "few games" for a pair without a win rate), the client window once (where it is, its monitor's work area and scale), and where
     /// the panel goes whenever that changes, with why when it's in the main window. Behind another
     /// window it is still beside the client, only hidden.
     fn say_lobby(&mut self) {
@@ -602,7 +602,12 @@ impl<'a> Runner<'a> {
                 .spells
                 .pairs
                 .iter()
-                .map(|p| format!("{} + {} {:.1}%", p.names[0], p.names[1], p.win_rate))
+                .map(|p| {
+                    // As on the panel: a win rate of 0 is a pair with too few games for a number.
+                    let rate =
+                        if p.win_rate > 0.0 { format!("{:.1}%", p.win_rate) } else { "few games".into() };
+                    format!("{} + {} {rate}", p.names[0], p.names[1])
+                })
                 .collect();
             self.say(&format!("Spells: {} — {}", lobby.spells.champion, pairs.join(" / ")));
             self.spells_said = Some(lobby.spells.clone());
@@ -1713,8 +1718,8 @@ pub(crate) mod tests {
         assert_eq!(env.client_window(), Some(win));
     }
 
-    /// The spells the tests' champions get: Annie (1) and Zed (2) have three pairs; any other
-    /// champion has no spell data.
+    /// The spells the tests' champions get: Annie (1) and Zed (2) have three pairs, Kayle (5) only
+    /// a pair with too few games for a win rate (0); any other champion has no spell data.
     fn spells_of(_pack: &DataPack, _styles: &StylePack, id: i64) -> Option<LobbySpells> {
         let pair = |spells: [i64; 2], names: [&str; 2], win_rate| SpellPair {
             spells,
@@ -1724,6 +1729,10 @@ pub(crate) mod tests {
         let (champion, rate) = match id {
             1 => ("Annie", 52.14),
             2 => ("Zed", 53.0),
+            5 => {
+                let pairs = vec![pair([4, 32], ["Flash", "Mark"], 0.0)];
+                return Some(LobbySpells { champion: "Kayle".into(), pairs });
+            }
             _ => return None,
         };
         Some(LobbySpells {
@@ -1997,6 +2006,19 @@ pub(crate) mod tests {
         env.champion(1);
         run_to(&mut r, &mut env, 12_000);
         assert_eq!((count(annie), count(left)), (2, 3), "{}", read_log(&dir, "augur.log"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pair_with_too_few_games_reads_few_games_in_the_log_like_on_the_panel() {
+        let dir = logs_dir("lobby-log-few");
+        let ocr = FakeOcr(None);
+        let t0 = Instant::now();
+        let (mut r, mut env) = in_champ_select(&ocr, &dir, t0, 2400, 5);
+        r.tick(&mut env, t0);
+        let log = read_log(&dir, "augur.log");
+        assert!(log.contains("Spells: Kayle — Flash + Mark few games\n"), "{log}");
+        assert!(!log.contains("0.0%"), "{log}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
