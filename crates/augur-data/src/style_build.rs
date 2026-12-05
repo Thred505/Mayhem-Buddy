@@ -2,13 +2,15 @@
 //! `data/styles.json`. Every name is resolved to an id here, and every goal is worked out per
 //! champion, so Augur only looks things up during a game.
 
+use crate::aramkit::Family;
 use crate::chains::Auto;
 use crate::champdata::ROLES;
 use crate::items::{self, Items};
 use augur_core::goals::{best_ranks, loop_target};
 use augur_core::pack::DataPack;
 use augur_core::styles::{
-    ChampionData, Cooldowns, Goal, Hold, Kind, SCHEMA, SLOTS, Source, Style, StyleItems, StylePack, Target,
+    ChampionData, Cooldowns, Damage, Goal, Hold, Kind, SCHEMA, SLOTS, Source, Style, StyleItems, StylePack,
+    Target,
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -119,6 +121,8 @@ pub struct GameData<'a> {
     pub values: &'a HashMap<i64, BTreeMap<String, f64>>,
     pub items: &'a Items,
     pub core_builds: &'a BTreeMap<i64, Vec<i64>>,
+    /// Champion id -> the family of its most-played ARAMKit build (`aramkit::Digest::main_build`).
+    pub main_build: &'a BTreeMap<i64, Family>,
     /// Chains made from published data (`chains::build`), and their traps.
     pub auto: &'a Auto,
 }
@@ -149,7 +153,13 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
             .copied()
             .filter(|id| game.items.by_id.contains_key(id))
             .collect();
-        let damage = items::damage(&core_items, game.items, &roles);
+        // AP or AD from the champion's most-played build; a tank or mixed build says nothing, so
+        // the core build's items (then the role) decide.
+        let damage = match game.main_build.get(&c.id) {
+            Some(Family::Ap) => Damage::Ap,
+            Some(Family::Ad) => Damage::Ad,
+            _ => items::damage(&core_items, game.items, &roles),
+        };
         let cooldowns = game.cooldowns.get(&c.id).cloned().unwrap_or_default();
         champions.insert(c.id, ChampionData { roles, damage, core_items, cooldowns });
     }
@@ -462,6 +472,7 @@ mod tests {
         values: HashMap<i64, BTreeMap<String, f64>>,
         items: Items,
         core_builds: BTreeMap<i64, Vec<i64>>,
+        main_build: BTreeMap<i64, Family>,
     }
 
     fn cd(q: f64, w: f64, e: f64) -> Cooldowns {
@@ -511,6 +522,7 @@ mod tests {
             ]),
             items: Items::parse(ITEMS_SAMPLE).unwrap(),
             core_builds: BTreeMap::from([(1, vec![3118, 4629, 3161, 9999])]),
+            main_build: BTreeMap::new(),
         }
     }
 
@@ -519,7 +531,16 @@ mod tests {
     }
 
     fn run_auto(edits: &str, previous: Option<&str>, auto: &Auto) -> Result<Built, String> {
-        let f = fixture();
+        run_with(edits, previous, auto, BTreeMap::new())
+    }
+
+    fn run_with(
+        edits: &str,
+        previous: Option<&str>,
+        auto: &Auto,
+        main_build: BTreeMap<i64, Family>,
+    ) -> Result<Built, String> {
+        let f = Fixture { main_build, ..fixture() };
         let game = GameData {
             pack: &f.pack,
             patch: "16.23",
@@ -528,6 +549,7 @@ mod tests {
             values: &f.values,
             items: &f.items,
             core_builds: &f.core_builds,
+            main_build: &f.main_build,
             auto,
         };
         build(&load_edits(edits)?, &game, previous)
@@ -550,6 +572,20 @@ mod tests {
             goal: None,
             targets: BTreeMap::new(),
             source: Source::Auto,
+        }
+    }
+
+    #[test]
+    fn damage_follows_the_main_build_then_the_core_build() {
+        let damage = |main: &[(i64, Family)]| {
+            let built = run_with(EDITS, None, &Auto::default(), main.iter().copied().collect()).unwrap();
+            (built.styles.champions[&1].damage, built.styles.champions[&122].damage)
+        };
+        // Annie's core items are mostly AP and Darius has no core build (a fighter: AD).
+        assert_eq!(damage(&[]), (Damage::Ap, Damage::Ad));
+        assert_eq!(damage(&[(1, Family::Ad), (122, Family::Ap)]), (Damage::Ad, Damage::Ap));
+        for unsure in [Family::Tank, Family::Mix] {
+            assert_eq!(damage(&[(1, unsure), (122, unsure)]), (Damage::Ap, Damage::Ad), "{unsure:?}");
         }
     }
 

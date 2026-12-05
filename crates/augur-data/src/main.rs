@@ -135,20 +135,22 @@ fn build_styles(
         std::fs::create_dir_all(dir.join("sources")).map_err(|e| format!("data/sources: {e}"))?;
         write(&digest_path, &d.to_json())
     };
-    let digest =
-        match aramkit::fetch_digest(http, aramkit::BASE, previous_digest.as_ref(), Duration::from_secs(1)) {
-            Ok(d) => d,
-            Err(stopped) => {
-                if let Some(partial) = &stopped.partial {
-                    save_digest(partial)?;
-                    return Err(format!(
-                        "{} (what was read is saved; the next build resumes)",
-                        stopped.error
-                    ));
-                }
-                return Err(stopped.error);
+    let digest = match aramkit::fetch_digest(
+        http,
+        aramkit::BASE,
+        previous_digest.as_ref(),
+        Duration::from_secs(1),
+        &items,
+    ) {
+        Ok(d) => d,
+        Err(stopped) => {
+            if let Some(partial) = &stopped.partial {
+                save_digest(partial)?;
+                return Err(format!("{} (what was read is saved; the next build resumes)", stopped.error));
             }
-        };
+            return Err(stopped.error);
+        }
+    };
     save_digest(&digest)?;
     let aramkit_ref = |id| aramkit::champion_url(aramkit::BASE, &digest.data_path, id);
     let auto = chains::build(&chains::Inputs {
@@ -182,6 +184,7 @@ fn build_styles(
         values: &values,
         items: &items,
         core_builds: &core_builds,
+        main_build: &digest.main_build,
         auto: &auto,
     };
     let built = style_build::build(&edits, &game, previous.as_deref())?;

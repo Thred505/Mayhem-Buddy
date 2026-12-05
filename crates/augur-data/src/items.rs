@@ -68,6 +68,19 @@ impl Items {
         Ok(Items { by_id })
     }
 
+    /// How much an item counts toward AP and AD: half each when it gives both, otherwise a whole
+    /// point to the one it gives, none for neither. Mode copies (id 10000 and up) weigh like their
+    /// base item; an item not on the Abyss weighs nothing.
+    pub fn damage_weight(&self, id: i64) -> (f64, f64) {
+        let base = if id >= 10000 { id % 10000 } else { id };
+        match self.by_id.get(&base) {
+            Some(Item { ap: true, ad: true, .. }) => (0.5, 0.5),
+            Some(Item { ap: true, .. }) => (1.0, 0.0),
+            Some(Item { ad: true, .. }) => (0.0, 1.0),
+            _ => (0.0, 0.0),
+        }
+    }
+
     /// Exact name, ignoring case. Two items with one name is an error, so a list can't silently
     /// get the wrong one.
     pub fn resolve(&self, name: &str) -> Result<i64, String> {
@@ -158,6 +171,25 @@ mod tests {
         assert_eq!(ids, vec![3118, 3158, 3161, 4629, 7050, 7051]);
         assert!(items.by_id[&3118].ap && !items.by_id[&3118].ad);
         assert!(items.by_id[&3161].ad);
+    }
+
+    #[test]
+    fn items_weigh_toward_ap_and_ad_by_base_id() {
+        let items = Items::parse(
+            r#"{"data": {
+              "3089": {"name": "A", "maps": {"12": true}, "gold": {"purchasable": true}, "stats": {"FlatMagicDamageMod": 120}},
+              "3031": {"name": "B", "maps": {"12": true}, "gold": {"purchasable": true}, "stats": {"FlatPhysicalDamageMod": 65}},
+              "3124": {"name": "C", "maps": {"12": true}, "gold": {"purchasable": true},
+                       "stats": {"FlatPhysicalDamageMod": 30, "FlatMagicDamageMod": 30}},
+              "3047": {"name": "D", "maps": {"12": true}, "gold": {"purchasable": true}, "stats": {"FlatArmorMod": 20}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(items.damage_weight(3089), (1.0, 0.0));
+        assert_eq!(items.damage_weight(3031), (0.0, 1.0));
+        assert_eq!(items.damage_weight(3124), (0.5, 0.5));
+        assert_eq!(items.damage_weight(3047), (0.0, 0.0));
+        assert_eq!(items.damage_weight(223031), (0.0, 1.0), "a mode copy weighs like its base item");
+        assert_eq!(items.damage_weight(777), (0.0, 0.0), "unknown items weigh nothing");
     }
 
     #[test]

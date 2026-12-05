@@ -3,6 +3,7 @@
 //! when ARAMKit publishes a new data set; a download that stops part way resumes where it stopped.
 //! Rates are compared here and never leave this module.
 
+use crate::items::Items;
 use augur_core::fetch::{Fetch, text};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -26,7 +27,7 @@ pub const MIN_PAIRS_TO_JUDGE: usize = 5;
 pub const MAX_PAIRS: usize = 3;
 /// Goes up whenever the pair rule above changes, so a saved digest made by an older rule is
 /// read again instead of reused.
-pub const RULE: u32 = 3;
+pub const RULE: u32 = 4;
 const MAX_FILE: usize = 2 * 1024 * 1024;
 
 /// What the build keeps from one ARAMKit data set: no rates, only the pairs that passed.
@@ -49,6 +50,21 @@ pub struct Digest {
     /// among them). For the card reasons; no rates.
     #[serde(default)]
     pub strong: BTreeMap<i64, Vec<[i64; 2]>>,
+    /// Champion id -> the kind of build most of its games use. One word, no counts or rates;
+    /// champions without a readable build are left out.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub main_build: BTreeMap<i64, Family>,
+}
+
+/// What a build's items add up to, judged from the items and not from ARAMKit's own build names
+/// (its "on_hit" can be AP or AD).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Family {
+    Ap,
+    Ad,
+    Tank,
+    Mix,
 }
 
 /// A download that stopped part way: what was read so far, to save and resume from, and why.
@@ -131,24 +147,60 @@ pub struct Judged {
     pub chains: Vec<[i64; 2]>,
     /// Every pair over `STRONG_LIFT_OVER_MEDIAN`, best first.
     pub strong: Vec<[i64; 2]>,
+    /// The family of the champion's most-played build kind; `None` when the file lists no builds.
+    pub main_build: Option<Family>,
 }
 
 /// The chain pairs of one champion file (`judge`); only the tests read them alone now.
 #[cfg(test)]
 pub fn synergy_pairs(details_json: &str) -> Result<Vec<[i64; 2]>, String> {
-    Ok(judge(details_json)?.chains)
+    Ok(judge(details_json, &Items::default())?.chains)
 }
 
 /// The pairs in one champion file with `MIN_GAMES` or more ("judged"), measured against the
 /// median lift of the judged pairs: those that clear the chain bar and those that clear the lower
 /// row-3 bar. A champion with fewer than `MIN_PAIRS_TO_JUDGE` judged pairs gets neither.
-pub fn judge(details_json: &str) -> Result<Judged, String> {
+pub fn judge(details_json: &str, items: &Items) -> Result<Judged, String> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Details {
         augments: Augments,
         #[serde(default)]
         augment_combinations: Vec<Pair>,
+        #[serde(default)]
+        builds: Builds,
+    }
+    #[derive(Default, Deserialize)]
+    struct Builds {
+        #[serde(default)]
+        unfiltered: Scope,
+    }
+    #[derive(Default, Deserialize)]
+    struct Scope {
+        #[serde(default)]
+        archetypes: Vec<Archetype>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Archetype {
+        #[serde(default)]
+        key: String,
+        #[serde(default)]
+        sample_count: u64,
+        #[serde(default)]
+        profiles: Vec<Profile>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Profile {
+        #[serde(default)]
+        sample_count: u64,
+        #[serde(default)]
+        item_set: Vec<Piece>,
+    }
+    #[derive(Deserialize)]
+    struct Piece {
+        id: i64,
     }
     #[derive(Deserialize)]
     struct Augments {
@@ -168,6 +220,17 @@ pub fn judge(details_json: &str) -> Result<Judged, String> {
         win_rate: f64,
     }
     let d: Details = parse(details_json, "champion file")?;
+    let main_build = main_family(
+        d.builds
+            .unfiltered
+            .archetypes
+            .iter()
+            .map(|a| {
+                let sets = a.profiles.iter().map(|p| (p.sample_count, p.item_set.iter().map(|i| i.id)));
+                (archetype_family(&a.key, sets, items), a.sample_count)
+            })
+            .collect(),
+    );
     let alone: HashMap<i64, f64> = d.augments.all.iter().map(|a| (a.id, a.win_rate)).collect();
     let mut judged: Vec<([i64; 2], f64)> = Vec::new();
     for p in d.augment_combinations.iter().filter(|p| p.sample_count >= MIN_GAMES) {
@@ -179,7 +242,7 @@ pub fn judge(details_json: &str) -> Result<Judged, String> {
         }
     }
     if judged.len() < MIN_PAIRS_TO_JUDGE {
-        return Ok(Judged::default());
+        return Ok(Judged { main_build, ..Judged::default() });
     }
     let mut lifts: Vec<f64> = judged.iter().map(|j| j.1).collect();
     lifts.sort_by(f64::total_cmp);
@@ -197,7 +260,54 @@ pub fn judge(details_json: &str) -> Result<Judged, String> {
         .take(MAX_PAIRS)
         .collect();
     chains.sort();
-    Ok(Judged { chains, strong })
+    Ok(Judged { chains, strong, main_build })
+}
+
+/// One archetype's family from its items, not its key. `sets` are its profiles: games and item
+/// ids. Each item counts for AP or AD (`Items::damage_weight`) as many times as its profile was
+/// played. The `tank` key, or items that give neither, make a tank build; one side must reach 1.5
+/// times the other to win, else the build is a mix.
+fn archetype_family(
+    key: &str,
+    sets: impl Iterator<Item = (u64, impl Iterator<Item = i64>)>,
+    items: &Items,
+) -> Family {
+    if key == "tank" {
+        return Family::Tank;
+    }
+    let (mut ap, mut ad) = (0.0, 0.0);
+    for (games, ids) in sets {
+        for id in ids {
+            let (a, d) = items.damage_weight(id);
+            ap += a * games as f64;
+            ad += d * games as f64;
+        }
+    }
+    if ap == 0.0 && ad == 0.0 {
+        Family::Tank
+    } else if ap >= 1.5 * ad {
+        Family::Ap
+    } else if ad >= 1.5 * ap {
+        Family::Ad
+    } else {
+        Family::Mix
+    }
+}
+
+/// The family with the most games over a champion's archetypes `(family, games)`. A tie goes to
+/// the family of the most-played archetype; no archetypes give `None`.
+fn main_family(archetypes: Vec<(Family, u64)>) -> Option<Family> {
+    let mut by_games = archetypes;
+    by_games.sort_by_key(|a| std::cmp::Reverse(a.1)); // stable: equal games keep file order
+    let mut totals: Vec<(Family, u64)> = Vec::new();
+    for (family, games) in by_games {
+        match totals.iter_mut().find(|(f, _)| *f == family) {
+            Some(t) => t.1 += games,
+            None => totals.push((family, games)),
+        }
+    }
+    // `max_by_key` keeps the last of equal maxima; reverse so the first (the most played) wins.
+    totals.into_iter().rev().max_by_key(|t| t.1).map(|t| t.0)
 }
 
 /// The digest for ARAMKit's current data set. A complete `previous` for the same set and rule is
@@ -209,6 +319,7 @@ pub fn fetch_digest(
     base: &str,
     previous: Option<&Digest>,
     pause: Duration,
+    items: &Items,
 ) -> Result<Digest, Stopped> {
     let stop = |error: String| Stopped { partial: None, error };
     let versions = fetch.get(&format!("{base}/data/versions.json")).and_then(text).map_err(stop)?;
@@ -224,6 +335,7 @@ pub fn fetch_digest(
         done: Vec::new(),
         pairs: BTreeMap::new(),
         strong: BTreeMap::new(),
+        main_build: BTreeMap::new(),
     });
     let rankings = format!("{base}/{data_path}/stats/all/champion-rankings.json");
     let ids = fetch.get(&rankings).and_then(text).and_then(|t| champion_ids(&t)).map_err(stop)?;
@@ -234,13 +346,16 @@ pub fn fetch_digest(
             std::thread::sleep(pause);
         }
         first = false;
-        match read_champion(fetch, base, &data_path, id) {
+        match read_champion(fetch, base, &data_path, id, items) {
             Ok(found) => {
                 if !found.chains.is_empty() {
                     digest.pairs.insert(id, found.chains);
                 }
                 if !found.strong.is_empty() {
                     digest.strong.insert(id, found.strong);
+                }
+                if let Some(family) = found.main_build {
+                    digest.main_build.insert(id, family);
                 }
                 digest.done.push(id);
             }
@@ -257,12 +372,18 @@ pub fn fetch_digest(
     Ok(digest)
 }
 
-fn read_champion(fetch: &dyn Fetch, base: &str, data_path: &str, id: i64) -> Result<Judged, String> {
+fn read_champion(
+    fetch: &dyn Fetch,
+    base: &str,
+    data_path: &str,
+    id: i64,
+    items: &Items,
+) -> Result<Judged, String> {
     let bytes = fetch.get(&champion_url(base, data_path, id))?;
     if bytes.len() > MAX_FILE {
         return Err(format!("{} bytes, over the {MAX_FILE}-byte cap", bytes.len()));
     }
-    judge(&text(bytes)?)
+    judge(&text(bytes)?, items)
 }
 
 #[cfg(test)]
@@ -290,6 +411,54 @@ mod tests {
         {"rank": 6, "augmentIds": [1420, 3002], "sampleCount": 5000, "winRate": 0.60},
         {"rank": 7, "augmentIds": [3001, 3002], "sampleCount": 5000, "winRate": 0.56}]}"#;
     const ANNIE: &str = r#"{"augments": {"all": []}}"#;
+
+    fn item(id: i64, stats: &str) -> String {
+        format!(
+            r#""{id}": {{"name": "Item {id}", "maps": {{"12": true}}, "gold": {{"purchasable": true}}, "stats": {{{stats}}}}}"#
+        )
+    }
+
+    /// Items on the Abyss: AP (3089, 4645, 3157, 3115), AD (3031, 6672), both (3124), neither (3047).
+    fn items() -> Items {
+        let ap = r#""FlatMagicDamageMod": 90"#;
+        let ad = r#""FlatPhysicalDamageMod": 60"#;
+        let both = format!("{ad}, {ap}");
+        let list = [
+            item(3089, ap),
+            item(4645, ap),
+            item(3157, ap),
+            item(3115, ap),
+            item(3031, ad),
+            item(6672, ad),
+            item(3124, &both),
+            item(3047, r#""FlatArmorMod": 30"#),
+        ];
+        Items::parse(&format!(r#"{{"data": {{{}}}}}"#, list.join(","))).unwrap()
+    }
+
+    /// A champion file with no pairs and these builds: (key, games, item ids), one profile each.
+    fn builds(archetypes: &[(&str, u64, &[i64])]) -> String {
+        let list: Vec<String> = archetypes
+            .iter()
+            .map(|(key, games, ids)| {
+                let set: Vec<String> = ids.iter().map(|i| format!(r#"{{"id": {i}}}"#)).collect();
+                format!(
+                    r#"{{"key": "{key}", "sampleCount": {games}, "winRate": 0.5,
+                         "profiles": [{{"sampleCount": {games}, "itemSet": [{}]}}]}}"#,
+                    set.join(",")
+                )
+            })
+            .collect();
+        format!(
+            r#"{{"augments": {{"all": []}}, "builds": {{"unfiltered": {{"sampleCount": 99999,
+                 "archetypes": [{}]}}}}}}"#,
+            list.join(",")
+        )
+    }
+
+    fn main_build(archetypes: &[(&str, u64, &[i64])]) -> Option<Family> {
+        judge(&builds(archetypes), &items()).unwrap().main_build
+    }
 
     struct Fake {
         bodies: HashMap<String, String>,
@@ -378,7 +547,7 @@ mod tests {
     #[test]
     fn downloads_a_new_data_set_and_reuses_a_known_one() {
         let f = fake();
-        let d = fetch_digest(&f, "B", None, Duration::ZERO).unwrap();
+        let d = fetch_digest(&f, "B", None, Duration::ZERO, &items()).unwrap();
         assert_eq!(d.data_path, "data/16.23-20261202-0210df8b018f");
         assert_eq!(d.pairs, BTreeMap::from([(22, vec![[1388, 2087]])]), "Annie has no pair");
         assert_eq!(
@@ -388,16 +557,16 @@ mod tests {
         );
         assert_eq!(f.asked.borrow().len(), 4);
         let again = fake();
-        assert_eq!(fetch_digest(&again, "B", Some(&d), Duration::ZERO).unwrap(), d);
+        assert_eq!(fetch_digest(&again, "B", Some(&d), Duration::ZERO, &items()).unwrap(), d);
         assert_eq!(*again.asked.borrow(), vec!["B/data/versions.json"], "same data set: one small file");
         assert_eq!(Digest::from_json(&d.to_json()).unwrap(), d);
         let old_rule = Digest { rule: RULE - 1, ..d.clone() };
         let third = fake();
-        assert_eq!(fetch_digest(&third, "B", Some(&old_rule), Duration::ZERO).unwrap(), d);
+        assert_eq!(fetch_digest(&third, "B", Some(&old_rule), Duration::ZERO, &items()).unwrap(), d);
         assert_eq!(third.asked.borrow().len(), 4, "an older rule reads everything again");
         let old_set = Digest { data_path: "data/16.22-20261115-1574a0cb06d7".into(), ..d.clone() };
         let fourth = fake();
-        assert_eq!(fetch_digest(&fourth, "B", Some(&old_set), Duration::ZERO).unwrap(), d);
+        assert_eq!(fetch_digest(&fourth, "B", Some(&old_set), Duration::ZERO, &items()).unwrap(), d);
         assert_eq!(fourth.asked.borrow().len(), 4, "a new data set reads everything again");
     }
 
@@ -427,7 +596,7 @@ mod tests {
             singles.join(","),
             combos.join(",")
         );
-        let j = judge(&json).unwrap();
+        let j = judge(&json, &items()).unwrap();
         assert_eq!(j.chains, vec![[106, 206], [107, 207]], "3 points over the median, sorted by id");
         assert_eq!(
             j.strong,
@@ -435,25 +604,110 @@ mod tests {
             "1.5 points over the median, best first"
         );
         assert_eq!(synergy_pairs(&json).unwrap(), j.chains);
-        assert_eq!(judge(ANNIE).unwrap(), Judged::default(), "too few judged pairs");
+        assert_eq!(judge(ANNIE, &items()).unwrap(), Judged::default(), "too few judged pairs");
     }
 
     #[test]
     fn a_stopped_download_hands_back_what_it_read_and_resumes_from_it() {
         let mut f = fake();
         f.bodies.retain(|u, _| !u.ends_with("/1.json"));
-        let stopped = fetch_digest(&f, "B", None, Duration::ZERO).unwrap_err();
+        let stopped = fetch_digest(&f, "B", None, Duration::ZERO, &items()).unwrap_err();
         assert!(stopped.error.contains("ARAMKit champion 1") && stopped.error.contains("1.json: 404"));
         let partial = stopped.partial.unwrap();
         assert_eq!((partial.complete, partial.done.clone()), (false, vec![22]));
         let partial = Digest::from_json(&partial.to_json()).unwrap(); // saved and read back
         let resume = fake();
-        let d = fetch_digest(&resume, "B", Some(&partial), Duration::ZERO).unwrap();
+        let d = fetch_digest(&resume, "B", Some(&partial), Duration::ZERO, &items()).unwrap();
         assert!(resume.asked.borrow().last().unwrap().ends_with("/1.json"));
         assert_eq!(resume.asked.borrow().len(), 3, "versions, rankings and the one missing champion");
         assert_eq!((d.complete, d.done.len()), (true, 0));
         assert_eq!(d.pairs, BTreeMap::from([(22, vec![[1388, 2087]])]));
         let none = Fake { bodies: HashMap::new(), asked: RefCell::new(vec![]) };
-        assert!(fetch_digest(&none, "B", None, Duration::ZERO).unwrap_err().partial.is_none());
+        assert!(fetch_digest(&none, "B", None, Duration::ZERO, &items()).unwrap_err().partial.is_none());
+    }
+
+    #[test]
+    fn the_most_played_family_is_the_main_build() {
+        let main = main_build(&[("crit", 4000, &[3031, 6672]), ("ap", 6000, &[3089, 4645, 3157])]);
+        assert_eq!(main, Some(Family::Ap));
+        let main =
+            main_build(&[("ap", 3000, &[3089]), ("crit", 5000, &[3031]), ("lethality", 4000, &[6672])]);
+        assert_eq!(main, Some(Family::Ad), "two AD builds add up to more than the one AP build");
+    }
+
+    #[test]
+    fn a_build_is_judged_by_its_items_and_not_its_key() {
+        // Nashor's Tooth (AP), Guinsoo's (half each) and Kraken (AD): 1.5 AP to 1.5 AD.
+        assert_eq!(main_build(&[("on_hit", 100, &[3115, 3124, 6672])]), Some(Family::Mix));
+        // Dropping the Kraken makes it 1.5 AP to 0.5 AD: three times, so AP.
+        assert_eq!(main_build(&[("on_hit", 100, &[3115, 3124])]), Some(Family::Ap));
+        // Exactly 1.5 times counts: 3 AD to 2 AP is AD, 2 to 2 is a mix.
+        assert_eq!(main_build(&[("x", 100, &[3031, 3031, 3031, 3089, 3089])]), Some(Family::Ad));
+        assert_eq!(main_build(&[("x", 100, &[3031, 3031, 3089, 3089])]), Some(Family::Mix));
+    }
+
+    #[test]
+    fn a_tank_key_or_no_damage_items_is_a_tank_build() {
+        assert_eq!(main_build(&[("tank", 100, &[3089, 4645])]), Some(Family::Tank));
+        assert_eq!(main_build(&[("bruiser", 100, &[3047, 9999])]), Some(Family::Tank));
+    }
+
+    #[test]
+    fn mode_copies_count_as_their_base_item() {
+        assert_eq!(main_build(&[("crit", 100, &[223031, 226672])]), Some(Family::Ad));
+    }
+
+    #[test]
+    fn a_profile_counts_by_its_games() {
+        let json = r#"{"augments": {"all": []}, "builds": {"unfiltered": {"archetypes": [
+          {"key": "x", "sampleCount": 110, "winRate": 0.5, "profiles": [
+            {"sampleCount": 10, "itemSet": [{"id": 3031}]},
+            {"sampleCount": 100, "itemSet": [{"id": 3089}]}]}]}}}"#;
+        assert_eq!(judge(json, &items()).unwrap().main_build, Some(Family::Ap));
+    }
+
+    #[test]
+    fn a_tie_goes_to_the_most_played_archetype() {
+        // AP and AD both total 5000 games; the biggest single archetype is AP.
+        let main = main_build(&[
+            ("ap", 3000, &[3089]),
+            ("crit", 2500, &[3031]),
+            ("lethality", 2500, &[6672]),
+            ("ap2", 2000, &[4645]),
+        ]);
+        assert_eq!(main, Some(Family::Ap));
+    }
+
+    #[test]
+    fn a_file_without_builds_has_no_main_build_and_the_same_pairs() {
+        assert_eq!(judge(ANNIE, &items()).unwrap().main_build, None);
+        assert_eq!(main_build(&[]), None, "an empty list of archetypes");
+        let with = ASHE.replacen(
+            r#""augments""#,
+            r#""builds": {"unfiltered": {"archetypes": [{"key": "ap", "sampleCount": 5, "winRate": 0.5,
+               "profiles": [{"sampleCount": 5, "itemSet": [{"id": 3089}]}]}]}}, "augments""#,
+            1,
+        );
+        let (a, b) = (judge(ASHE, &items()).unwrap(), judge(&with, &items()).unwrap());
+        assert_eq!((&a.chains, &a.strong), (&b.chains, &b.strong));
+        assert_eq!((a.main_build, b.main_build), (None, Some(Family::Ap)));
+    }
+
+    #[test]
+    fn the_digest_keeps_one_word_per_champion() {
+        let mut f = fake();
+        let p = "B/data/16.23-20261202-0210df8b018f/stats/all";
+        f.bodies.insert(format!("{p}/champion-details/1.json"), builds(&[("ap", 10, &[3089])]));
+        let d = fetch_digest(&f, "B", None, Duration::ZERO, &items()).unwrap();
+        assert_eq!(d.main_build, BTreeMap::from([(1, Family::Ap)]));
+        assert!(d.to_json().contains(r#""main_build": {"#) && d.to_json().contains(r#""1": "ap""#));
+        assert_eq!(Digest::from_json(&d.to_json()).unwrap(), d);
+        let old = r#"{"rule": 3, "data_path": "data/x", "pairs": {}}"#;
+        let loaded = Digest::from_json(old).unwrap();
+        assert!(loaded.main_build.is_empty());
+        assert!(!loaded.to_json().contains("main_build"), "an empty map is left out");
+        // A digest from the rule before this one is read again, and gains the field.
+        let stale = Digest { rule: RULE - 1, main_build: BTreeMap::new(), ..d.clone() };
+        assert_eq!(fetch_digest(&f, "B", Some(&stale), Duration::ZERO, &items()).unwrap(), d);
     }
 }
