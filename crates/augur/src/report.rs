@@ -147,7 +147,8 @@ const CLEARED: &str = "The previous log couldn't be moved aside, so it was clear
 /// Writes timestamped lines to a log file, and echoes them to the terminal when asked.
 pub struct Log {
     path: PathBuf,
-    /// `None` after a rollover that couldn't reopen the file; each line tries again.
+    /// `None` after a rollover that couldn't reopen the file, when each line tries again, and while
+    /// the full file is held.
     file: Option<std::fs::File>,
     echo: bool,
     /// Bytes in the file: its size at open plus what was written since.
@@ -156,6 +157,9 @@ pub struct Log {
     cap: Option<u64>,
     /// When the file was last looked for; `None` before the first line.
     looked: Option<Instant>,
+    /// When a full file could be neither moved aside nor cleared. Its lines are dropped until
+    /// `LOG_LOOK_EVERY` later, when the rollover is tried again.
+    held: Option<Instant>,
 }
 
 impl Log {
@@ -175,7 +179,15 @@ impl Log {
             .open(path)
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let size = file.metadata().map_or(0, |m| m.len());
-        Ok(Log { path: path.to_path_buf(), file: Some(file), echo, size, cap: None, looked: None })
+        Ok(Log {
+            path: path.to_path_buf(),
+            file: Some(file),
+            echo,
+            size,
+            cap: None,
+            looked: None,
+            held: None,
+        })
     }
 
     /// The log at `path`, started fresh, its last lines moved to `<name>.old.log` (replacing an
@@ -202,8 +214,8 @@ impl Log {
         if self.echo {
             let _ = writeln!(std::io::stdout(), "{line}");
         }
-        if self.cap.is_some_and(|cap| self.size >= cap) {
-            self.roll_over(&when);
+        if self.cap.is_some_and(|cap| self.size >= cap) && !self.roll_over(&when, now) {
+            return;
         }
         if self.file.is_none() {
             self.reopen();
@@ -247,8 +259,13 @@ impl Log {
 
     /// Move the full file aside and start a new one. A file that can't be moved (another program
     /// holds it open) is cleared instead, its first line saying so at `when`, so it stays near the
-    /// cap. Without a new file, lines are dropped until one can be opened.
-    fn roll_over(&mut self, when: &str) {
+    /// cap. One that can be neither is held: left as it is, with its lines dropped, and tried again
+    /// `LOG_LOOK_EVERY` later. Without a new file, lines are dropped until one can be opened.
+    /// Whether the line at `now` can be written: `false` while the file is held.
+    fn roll_over(&mut self, when: &str, now: Instant) -> bool {
+        if self.held.is_some_and(|at| now.saturating_duration_since(at) < LOG_LOOK_EVERY) {
+            return false;
+        }
         // Closed first: Windows won't move a file that is open without sharing.
         self.file = None;
         let moved = std::fs::rename(&self.path, old_path(&self.path)).is_ok();
@@ -256,10 +273,17 @@ impl Log {
         // file's length.
         let cleared = !moved
             && std::fs::OpenOptions::new().write(true).open(&self.path).and_then(|f| f.set_len(0)).is_ok();
+        // Appending to a file still there that could be neither would only make it grow. One that's
+        // gone (its folder deleted) is made again as usual.
+        self.held = (!moved && !cleared && self.path.exists()).then_some(now);
+        if self.held.is_some() {
+            return false;
+        }
         self.reopen();
         if cleared {
             self.write(&format!("{when} {CLEARED}\n"));
         }
+        true
     }
 
     /// Open the file again (a failed rollover leaves it closed), counting what is already in it.
@@ -432,6 +456,43 @@ mod tests {
         // With room for about 25 lines after its first, it's cleared about once in 25 lines.
         let (most, clears, _) = say_with_the_old_file_blocked(&dir, 1000);
         assert!(most <= 2 * 1000 + one_line && clears <= 50, "{most} bytes, cleared {clears} times");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_full_log_that_can_be_neither_moved_nor_cleared_is_tried_again_only_now_and_then() {
+        let dir = std::env::temp_dir().join(format!("augur-test-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (path, old) = (dir.join("a.log"), dir.join("a.old.log"));
+        // A folder in the old file's place: the full file can't be moved there.
+        std::fs::create_dir_all(&old).unwrap();
+        let mut log = Log::at(&path, false, false).unwrap().capped(100);
+        let t0 = Instant::now();
+        for i in 0..3 {
+            log.say_at(&format!("line number {i}"), t0);
+        }
+        let full = std::fs::read_to_string(&path).unwrap();
+        // Read-only, so it can't be cleared either.
+        let writable = std::fs::metadata(&path).unwrap().permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&path, read_only).unwrap();
+        let can_write = std::fs::OpenOptions::new().write(true).open(&path).is_ok();
+        assert!(!can_write, "a read-only file opens for writing: run the tests as a user other than root");
+        log.say_at("dropped", t0);
+        // Tried again at the next look, still in vain; lines are dropped until the look after.
+        log.say_at("dropped too", t0 + LOG_LOOK_EVERY);
+        std::fs::set_permissions(&path, writable).unwrap();
+        std::fs::remove_dir(&old).unwrap();
+        log.say_at("too soon", t0 + LOG_LOOK_EVERY * 2 - Duration::from_millis(1));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), full, "the full file was left alone");
+        assert!(!old.exists(), "moved before the next look");
+        log.say_at("moved", t0 + LOG_LOOK_EVERY * 2);
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), full);
+        let text = std::fs::read_to_string(&path).unwrap();
+        // Each line past its date and time.
+        let lines: Vec<&str> = text.lines().map(|l| &l[20..]).collect();
+        assert_eq!(lines, ["moved"], "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
