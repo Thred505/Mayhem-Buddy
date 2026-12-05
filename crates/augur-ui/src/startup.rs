@@ -132,6 +132,7 @@ pub fn draw(ui: &mut Ui, lines: &Lines) -> bool {
         }
         ui.add_space(12.0);
         ui.allocate_ui_with_layout(vec2(width, 30.0), Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().button_padding = vec2(12.0, 4.0);
             let quiet = lines.quiet;
             let text = RichText::new(lines.button).font(fonts::ui(13.0)).color(if quiet {
                 SUB

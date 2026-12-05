@@ -147,6 +147,7 @@ pub fn draw(ui: &mut Ui, view: &View) -> Action {
         ui.add_space(14.0);
         ui.allocate_ui_with_layout(vec2(width, 30.0), Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
+            ui.spacing_mut().button_padding = vec2(12.0, 4.0);
             let quit = egui::Button::new(RichText::new("Quit").font(fonts::ui(13.0)).color(SUB))
                 .fill(egui::Color32::TRANSPARENT)
                 .stroke(egui::Stroke::NONE)
