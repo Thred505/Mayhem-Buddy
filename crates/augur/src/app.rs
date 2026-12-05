@@ -21,6 +21,7 @@ use augur_ui::fonts::{self, UiFaces};
 use augur_ui::overlay::ItemIcons;
 use augur_ui::shell::{
     Cover, Lobby, OverlayStep, Shared, Shell, overlay_cover, overlay_id, overlay_steps, overlay_viewport,
+    paint_panel,
 };
 use augur_ui::startup::{Finish, Startup};
 use augur_ui::status::{Action, View, data_line};
@@ -200,8 +201,7 @@ fn overlay_pass(
     }
     match (cover, &lobby) {
         (Cover::Marks(_), _) => augur_ui::overlay::paint(ui.painter(), &drawn, &mut lock(icons)),
-        // The window covers the panel's rect, so the pass's `ui` is the panel's size.
-        (Cover::Panel(_), Some(lobby)) => augur_ui::lobby::paint(ui, &lobby.spells, &mut lock(icons)),
+        (Cover::Panel(rect), Some(lobby)) => paint_panel(ui, rect, &lobby.spells, &mut lock(icons)),
         _ => {}
     }
 }

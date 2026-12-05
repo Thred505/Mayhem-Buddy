@@ -13,7 +13,7 @@ use augur_core::geometry::Rect;
 use augur_core::icons::Icons;
 use augur_core::lobby::LobbySpells;
 use augur_core::overlay::Overlay;
-use egui::{Pos2, Ui, ViewportBuilder, ViewportCommand, ViewportId, WindowLevel, vec2};
+use egui::{Pos2, Ui, UiBuilder, ViewportBuilder, ViewportCommand, ViewportId, WindowLevel, vec2};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -191,6 +191,16 @@ pub fn overlay_cover(overlay: &Overlay, lobby: Option<&Lobby>) -> Cover {
         Some(Dock::Left(r) | Dock::Right(r)) => Cover::Panel(r),
         Some(Dock::Main) | None => Cover::Nothing,
     }
+}
+
+/// Paint `spells` in the overlay window's pass while it covers the panel's `rect` (screen pixels):
+/// in a child `Ui` of exactly that rect, in points, from the window's corner. The window's client
+/// area is a pixel taller (the 1-px fix), and bigger still just after a move onto a monitor with a
+/// higher scale; painted over all of it, the panel's rounded corners would be cut off.
+pub fn paint_panel(ui: &mut Ui, rect: Rect, spells: &LobbySpells, icons: &mut ItemIcons) {
+    let size = vec2(rect.w as f32, rect.h as f32) / ui.ctx().pixels_per_point();
+    let panel = egui::Rect::from_min_size(ui.max_rect().min, size);
+    lobby::paint(&mut ui.new_child(UiBuilder::new().max_rect(panel)), spells, icons);
 }
 
 /// What the workers publish.
@@ -833,6 +843,43 @@ mod tests {
         assert_eq!(failed, docked + crate::lobby::panel_size(&spells(3)).y);
         assert!(ground.is_some());
         assert!(!left, "the main window takes the icons, which nobody else would");
+    }
+
+    /// The shapes of an overlay pass at `ppp` on a client area of `window` pixels that covers the
+    /// panel's `rect`, run twice (the second with the textures the first loaded), and the second
+    /// pass's full output.
+    fn panel_pass(window: (f32, f32), ppp: f32, rect: augur_core::geometry::Rect) -> egui::FullOutput {
+        let ctx = ctx();
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(window.0, window.1) / ppp)),
+            ..Default::default()
+        };
+        input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+        let mut icons = ItemIcons::default();
+        let mut full = None;
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| paint_panel(ui, rect, &spells(3), &mut icons));
+            out.textures_delta.clear();
+            full = Some(out);
+        }
+        full.expect("two passes ran")
+    }
+
+    #[test]
+    fn the_panel_fills_exactly_its_rect_however_big_the_overlay_window_is() {
+        let points = crate::lobby::panel_size(&spells(3));
+        for ppp in [1.0, 1.5, 2.0] {
+            let (w, h) = ((points.x * ppp).ceil(), (points.y * ppp).ceil());
+            let rect = augur_core::geometry::Rect { x: 212, y: 100, w: w as i32, h: h as i32 };
+            let want = Rect::from_min_size(Pos2::ZERO, vec2(w, h) / ppp);
+            // One pixel taller (the 1-px fix), and half as big again (just after a move onto a
+            // monitor with a higher scale).
+            for window in [(w, h + 1.0), (w * 1.5, (h + 1.0) * 1.5)] {
+                let ground = panel_ground(&panel_pass(window, ppp, rect)).expect("the panel is painted");
+                assert!((ground.min - want.min).length() < 1e-3, "{ppp} {window:?}: {ground:?}");
+                assert!((ground.max - want.max).length() < 1e-3, "{ppp} {window:?}: {ground:?}");
+            }
+        }
     }
 
     #[test]
