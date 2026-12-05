@@ -61,9 +61,9 @@ pub enum OverlayStep {
     Paint,
 }
 
-/// What the overlay window does this pass, in order. With nothing to draw it hides (the window
-/// then forgets its place, so its next show places it again). Otherwise it covers League's client area when that moved, shows, and paints. A window
-/// placed while hidden shows on the next pass, so it never shows at its old size.
+/// What the overlay window does this pass, in order. With nothing to draw it hides (the window then forgets
+/// its place, so its next show places it again). Otherwise it covers League's client area when that moved,
+/// shows, and paints. A window placed while hidden shows on the next pass, so it never shows at its old size.
 pub fn overlay_steps(overlay: &Overlay, at: OverlayAt) -> Vec<OverlayStep> {
     if overlay.is_empty() {
         return if at.shown { vec![OverlayStep::Hide] } else { Vec::new() };
