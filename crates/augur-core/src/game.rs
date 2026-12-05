@@ -469,6 +469,82 @@ mod tests {
         assert_eq!(w.live(None, &pack), vec![Change::Ended { id: Some(78) }]);
     }
 
+    /// A tiny seeded generator (xorshift64*), so a long run is the same every time.
+    struct Seeded(u64);
+
+    impl Seeded {
+        fn below(&mut self, n: u64) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) % n
+        }
+    }
+
+    #[test]
+    fn ten_thousand_random_reads_start_and_end_games_in_turn() {
+        let pack = sample_pack();
+        let mut rng = Seeded(0x9a3e_5eed_0c11_e47d);
+        let phases =
+            [Phase::None, Phase::Lobby, Phase::ChampSelect, Phase::InGame, Phase::InGame, Phase::PostGame];
+        let queues = [None, Some(MAYHEM_QUEUE), Some(450)];
+        let modes = ["KIWI", "ARAM"];
+        let mut w = Watcher::default();
+        // What League does keeps up for a while: the kind of read, the session and the game's answer.
+        let (mut kind, mut read, mut answer) = (0, None, None);
+        let (mut on, mut started, mut ended) = (false, 0, 0);
+        let (mut held, mut closed) = (0, 0);
+        for step in 0..10_000 {
+            if rng.below(4) == 0 {
+                kind = rng.below(3);
+            }
+            if rng.below(4) == 0 {
+                read = match rng.below(5) {
+                    0 => None,
+                    1 => Some(Session::default()),
+                    _ => {
+                        let phase = phases[rng.below(6) as usize];
+                        let queue = queues[rng.below(3) as usize];
+                        session(phase, queue, [None, Some(77), Some(78)][rng.below(3) as usize])
+                    }
+                };
+            }
+            if rng.below(6) == 0 {
+                answer = (rng.below(3) > 0).then(|| live(rng.below(19) as i64, modes[rng.below(2) as usize]));
+            }
+            let changes = match kind {
+                0 => w.session(read.clone()),
+                1 => w.live(answer.as_ref(), &pack),
+                _ => w.no_client(),
+            };
+            for change in &changes {
+                match change {
+                    Change::Started => {
+                        assert!(!on, "step {step}: a second start");
+                        (on, started) = (true, started + 1);
+                    }
+                    Change::Ended { .. } => {
+                        assert!(on, "step {step}: an end without a start");
+                        (on, ended) = (false, ended + 1);
+                    }
+                    Change::Champion(_) | Change::Level(_) => {
+                        assert!(on, "step {step}: {change:?} with no game")
+                    }
+                }
+            }
+            assert_eq!(w.game().is_some(), on, "step {step}");
+            assert_eq!(w.status() == Status::InGame, on, "step {step}");
+            if !on && w.queue.is_some_and(|q| q != MAYHEM_QUEUE) {
+                assert!(!w.wants_live(), "step {step}: another queue's game is asked for");
+            }
+            // In a game the session no longer vouches for, and in one with the client closed.
+            (held, closed) = (held + usize::from(on && w.held), closed + usize::from(on && !w.client));
+        }
+        // 76 games, held by the Live Client for 856 reads and followed with the client closed for 681.
+        assert!(started >= 50 && ended + 1 >= started, "{started} games started, {ended} ended");
+        assert!(held >= 500 && closed >= 400, "{held} reads held, {closed} with the client closed");
+    }
+
     #[test]
     fn picks_come_at_three_seven_eleven_and_fifteen() {
         let due: Vec<usize> = [1, 2, 3, 6, 7, 10, 11, 14, 15, 18].map(picks_due).to_vec();
