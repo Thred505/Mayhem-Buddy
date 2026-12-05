@@ -1754,8 +1754,26 @@ pub(crate) mod tests {
             now = r.tick(&mut env, now);
         }
         assert!(r.tracker.cards_up(), "the next full read found them too");
+        let said = "Cards read though the pixel check missed them";
         let game = read_log(&dir, "game-");
-        assert_eq!(game.matches("Cards read though the pixel check missed them").count(), 1, "{game}");
+        assert_eq!(game.matches(said).count(), 1, "{game}");
+        // The game ends and another starts, on the same screen: said again, once.
+        env.session("EndOfGame", 2400, 77);
+        while now < ms(t0, 90_000) {
+            now = r.tick(&mut env, now);
+        }
+        env.session("InProgress", 2400, 78);
+        while now < ms(t0, 130_000) {
+            now = r.tick(&mut env, now);
+        }
+        assert!(r.tracker.cards_up(), "the second game's full read found them");
+        let games = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("game-"))
+            .count();
+        assert_eq!(games, 2);
+        let second = read_log(&dir, "game-");
+        assert_eq!(second.matches(said).count(), 1, "{second}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
