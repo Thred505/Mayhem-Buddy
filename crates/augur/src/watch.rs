@@ -14,9 +14,10 @@ const REUSE_MAX: Duration = Duration::from_secs(10);
 /// A band that gave no cards (or an engine failure) is tried again this often. After two such
 /// looks in a row, any band waits this long: one unread look can be the cards fading in or a hover.
 const UNREAD_RETRY: Duration = Duration::from_secs(2);
-/// While the pixel check says no, the cards are read anyway this often, in case it misses them on
-/// some screen (a resolution, HDR or colour setting nobody has tried). The full read is Hexsight's
-/// idea, its FULL_READ_EVERY (github.com/bard58/hexsight, MIT; see THIRD-PARTY-NOTICES.md).
+/// After the pixel check has said no for this long in a row, the cards are read anyway, and again
+/// each time this long passes: in case it misses them on some screen (a resolution, HDR or colour
+/// setting nobody has tried). The full read is Hexsight's idea, its FULL_READ_EVERY
+/// (github.com/bard58/hexsight, MIT; see THIRD-PARTY-NOTICES.md).
 const FULL_READ_EVERY: Duration = Duration::from_secs(30);
 
 #[derive(Debug, PartialEq)]
@@ -53,9 +54,10 @@ pub struct Watch {
     unread_reads: u8,
     /// The unread looks in a row, of any band.
     unread_streak: u8,
-    /// When the last full read ran (the first look, before any): they come `FULL_READ_EVERY`
-    /// apart. Kept when the cards go.
-    full_read: Option<Instant>,
+    /// Since when the pixel check has said no in a row with no full read: its first "no" after a
+    /// "yes" (or the Watch's first look), or the last full read. Kept when the cards go, so the
+    /// first look after they go (maybe still fading out) is never a full read.
+    unseen_since: Option<Instant>,
     /// A full read found cards the pixel check missed: it is skipped until a read finds none.
     overruled: bool,
 }
@@ -63,15 +65,19 @@ pub struct Watch {
 impl Watch {
     pub fn step(&mut self, ocr: &dyn Ocr, m: &Matcher, bgra: &[u8], w: u32, h: u32, now: Instant) -> Seen {
         let since = |at: Instant| now.saturating_duration_since(at);
-        let last_full = *self.full_read.get_or_insert(now);
-        // The pixel check says no: no cards, unless a full read is due and finds them.
+        // The pixel check says no: no cards, unless it has said so for `FULL_READ_EVERY` and a full
+        // read finds them.
         let full = !self.overruled && !cards_visible(bgra, w, h);
         if full {
+            let unseen_since = *self.unseen_since.get_or_insert(now);
             self.forget();
-            if since(last_full) < FULL_READ_EVERY {
+            if since(unseen_since) < FULL_READ_EVERY {
                 return Seen::NoCards;
             }
-            self.full_read = Some(now);
+            self.unseen_since = Some(now);
+        } else if !self.overruled {
+            // It sees cards: the count starts again at its next "no".
+            self.unseen_since = None;
         }
         let sig = band_signature(bgra, w, h);
         let key = (sig, w, h);
@@ -106,7 +112,7 @@ impl Watch {
 
     /// Forget the cards, as when they go. The full reads keep their pace.
     fn forget(&mut self) {
-        *self = Watch { full_read: self.full_read, ..Watch::default() };
+        *self = Watch { unseen_since: self.unseen_since, ..Watch::default() };
     }
 }
 
@@ -480,6 +486,30 @@ pub(crate) mod tests {
         let calls = ocr.calls.get();
         assert_eq!(watch.step(&ocr, &m, &missed, w, h, secs(t0, 52)), Seen::NoCards);
         assert_eq!(ocr.calls.get(), calls, "no read at 52 s");
+    }
+
+    #[test]
+    fn a_full_read_waits_for_thirty_seconds_in_a_row_without_cards() {
+        let ocr = Counted::new(three());
+        let (cards, w, h) = capture_of(&screen_with_cards(true));
+        let (empty, _, _) = capture_of(&screen_with_cards(false));
+        let (m, t0) = (matcher(), Instant::now());
+        let mut watch = Watch::default();
+        for s in [0, 20, 40] {
+            assert!(matches!(
+                watch.step(&ocr, &m, &cards, w, h, secs(t0, s)),
+                Seen::Read { .. } | Seen::Same
+            ));
+        }
+        // The cards go; a real engine reads no names now.
+        ocr.answer(shop());
+        let calls = ocr.calls.get();
+        for s in [41, 70] {
+            assert_eq!(watch.step(&ocr, &m, &empty, w, h, secs(t0, s)), Seen::NoCards);
+        }
+        assert_eq!(ocr.calls.get(), calls, "no full read on the first looks after the cards go");
+        assert_eq!(watch.step(&ocr, &m, &empty, w, h, secs(t0, 71)), Seen::NoCards);
+        assert!(ocr.calls.get() > calls, "a full read after 30 s in a row of no");
     }
 
     #[test]
