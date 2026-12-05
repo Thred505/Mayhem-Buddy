@@ -7,7 +7,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{
+    GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
     SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_QUIT,
@@ -43,6 +45,9 @@ impl MouseHook {
         let (tx, clicks) = channel();
         let (ready_tx, ready) = channel();
         let join = std::thread::spawn(move || unsafe {
+            // A low-level hook that answers late stalls the mouse for the whole desktop (and
+            // Windows drops a hook that takes too long), so this thread is first in line.
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
             CLICKS.with(|c| *c.borrow_mut() = Some(tx));
             let mut msg = MSG::default();
             // Make the thread's message queue before anyone posts to it.
