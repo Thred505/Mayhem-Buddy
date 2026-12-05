@@ -2041,6 +2041,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_real_mayhem_champion_select_shows_the_built_in_spells_docked_beside_the_client() {
+        let dir = logs_dir("lobby-built-in");
+        let ocr = FakeOcr(None);
+        let t0 = Instant::now();
+        // The built-in data pack and play-style list, and the real spell ranking.
+        let mut r = Runner::new(&ocr, DataPack::from_json(crate::STARTER).unwrap(), &dir, t0);
+        r.swap_styles(crate::built_in_styles(), "built in", &[]);
+        let mut env = FakeEnv { lock: Some(lock()), client: Some(CLIENT_WINDOW), ..FakeEnv::default() };
+        env.session("ChampSelect", 2400, 0);
+        env.champion(1);
+        r.tick(&mut env, t0);
+        let lobby = r.lobby().expect("Annie has spells in the built-in pack");
+        assert_eq!(lobby.spells.champion, "Annie");
+        assert!((1..=3).contains(&lobby.spells.pairs.len()), "{:?}", lobby.spells);
+        for pair in &lobby.spells.pairs {
+            assert!(pair.names.iter().all(|n| !n.is_empty()), "{pair:?}");
+            assert!((30.0..70.0).contains(&pair.win_rate), "{pair:?}");
+        }
+        assert!(matches!(panel_dock(&lobby), Dock::Left(_)), "{:?}", panel_dock(&lobby));
+        let cover = augur_ui::shell::overlay_cover(&Overlay::default(), Some(&lobby));
+        assert!(matches!(cover, augur_ui::shell::Cover::Panel(_)), "{cover:?}");
+        let log = read_log(&dir, "augur.log");
+        assert!(log.contains("Spells: Annie — "), "{log}");
+        assert!(log.contains("Spells panel: beside the client (left)"), "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_client_window_is_followed_at_every_tick_while_the_spells_show() {
         let dir = logs_dir("lobby-follows");
         let ocr = FakeOcr(None);
