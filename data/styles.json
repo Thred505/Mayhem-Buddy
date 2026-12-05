@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 5,
+  "version": 6,
   "patch": "16.23",
   "styles": [
     {
@@ -11800,6 +11800,16 @@
     "6696": "Axiom Arc",
     "6698": "Profane Hydra",
     "6699": "Voltaic Cyclosword"
+  },
+  "spells": {
+    "1": "Cleanse",
+    "4": "Flash",
+    "6": "Ghost",
+    "7": "Heal",
+    "13": "Clarity",
+    "14": "Ignite",
+    "21": "Barrier",
+    "32": "Mark"
   },
   "traps": {
     "4": [
