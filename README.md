@@ -136,13 +136,13 @@ forward instead of opening a second one.
 It waits for the League client, then for a Mayhem game, and only then looks at the screen. At each
 pick its log records what the overlay will show, for example:
 
-    Cards: S Mystic Punch | B Sneakerhead, fits Magic Missile | few games Symphony of War
+    Cards: S 54.2% Mystic Punch | B 49.8% Sneakerhead, fits Magic Missile | few games Symphony of War
 
 With the play-style list (see "Play styles" above) each card gets the list's note instead, and the
 lines under the cards and what to buy while you're dead are logged too:
 
-    Cards: S Archmage, unlocks Archmage loop | B Sneakerhead | few games Symphony of War
-    Cards: B Recursion, +60 haste → 145 / 230 | A Blade Waltz | C Spin To Win
+    Cards: S 53.6% Archmage, unlocks Archmage loop | B 49.8% Sneakerhead | few games Symphony of War
+    Cards: B 50.4% Recursion, +60 haste → 145 / 230 | A 52.1% Blade Waltz | C 48.3% Spin To Win
     Under the cards: Archmage loop: Alternate your two loop spells; … / haste 85 / 230 · Q 2.2 s, W 7.6 s
     Dead: Archmage loop · haste 85 / 230; buy Cosmic Drive, Malignance
 
