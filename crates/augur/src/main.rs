@@ -41,6 +41,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 /// Built by `augur-data build`; compiled in so Augur always starts, even offline.
 const STARTER: &str = include_str!("../../../data/starter.json");
@@ -52,10 +53,13 @@ fn main() -> ExitCode {
     #[cfg(windows)]
     win::init();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // The app runs once: a second start brings the first one's window forward and ends.
+    // The app runs once: a second start brings the first one's window forward and ends. Started
+    // while the first one is still starting, it waits a little for that window.
     #[cfg(windows)]
     if args.is_empty() && !win::first_instance() {
-        win::raise_running();
+        if let Some(window) = look_for(win::running_window, std::thread::sleep) {
+            win::raise(window);
+        }
         return ExitCode::SUCCESS;
     }
     #[cfg(windows)]
@@ -103,6 +107,26 @@ fn main() -> ExitCode {
             }
             ExitCode::FAILURE
         }
+    }
+}
+
+/// What `find` finds first, for a second start looking for the first one's window: asked at once,
+/// then again after each 100 ms `sleep`, for 3 s in all. The first one makes its window only once
+/// it has loaded its data, and shows it after its first frame.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn look_for<T>(mut find: impl FnMut() -> Option<T>, mut sleep: impl FnMut(Duration)) -> Option<T> {
+    const EVERY: Duration = Duration::from_millis(100);
+    const WAIT: Duration = Duration::from_secs(3);
+    let mut slept = Duration::ZERO;
+    loop {
+        if let Some(found) = find() {
+            return Some(found);
+        }
+        if slept >= WAIT {
+            return None;
+        }
+        sleep(EVERY);
+        slept += EVERY;
     }
 }
 
@@ -156,6 +180,42 @@ fn summary(current: DataPack, current_list: StylePack) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_start_looks_for_the_first_one_s_window_every_100_ms_for_3_s() {
+        let (mut looks, mut slept) = (0, Vec::new());
+        let found: Option<()> = look_for(
+            || {
+                looks += 1;
+                None
+            },
+            |pause| slept.push(pause),
+        );
+        assert_eq!(found, None);
+        // At once, then after each of 30 pauses of 100 ms: the last look is 3 s in.
+        assert_eq!(looks, 31);
+        assert!(slept.iter().all(|&pause| pause == Duration::from_millis(100)), "{slept:?}");
+        assert_eq!(slept.iter().sum::<Duration>(), Duration::from_secs(3));
+    }
+
+    #[test]
+    fn the_look_ends_as_soon_as_the_window_is_there() {
+        // Already there: no wait at all.
+        let mut slept = Vec::new();
+        assert_eq!(look_for(|| Some("window"), |pause| slept.push(pause)), Some("window"));
+        assert!(slept.is_empty());
+        // There on the fourth look, 300 ms in.
+        let mut looks = 0;
+        let found = look_for(
+            || {
+                looks += 1;
+                (looks == 4).then_some(looks)
+            },
+            |pause| slept.push(pause),
+        );
+        assert_eq!(found, Some(4));
+        assert_eq!(slept.iter().sum::<Duration>(), Duration::from_millis(300));
+    }
 
     #[test]
     fn the_built_in_pack_loads_and_covers_mayhem() {

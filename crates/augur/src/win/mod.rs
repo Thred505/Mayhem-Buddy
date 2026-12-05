@@ -26,20 +26,24 @@ pub fn first_instance() -> bool {
     }
 }
 
-/// Bring the running Augur's window to the front, restored if it was minimized. Does nothing
-/// when it has no window yet.
-pub fn raise_running() {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
-    };
+/// The running Augur's main window, once it's shown: eframe makes it hidden and shows it after its
+/// first frame. `None` before then.
+pub fn running_window() -> Option<windows::Win32::Foundation::HWND> {
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindowVisible};
     use windows::core::w;
+    // The class is the window library's default ("Window Class"); the title is the app's.
+    let hwnd = unsafe { FindWindowW(w!("Window Class"), w!("Augur")) }.ok()?;
+    unsafe { IsWindowVisible(hwnd) }.as_bool().then_some(hwnd)
+}
+
+/// Bring `window` to the front, restored if it was minimized.
+pub fn raise(window: windows::Win32::Foundation::HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow};
     unsafe {
-        // The class is the window library's default ("Window Class"); the title is the app's.
-        let Ok(hwnd) = FindWindowW(w!("Window Class"), w!("Augur")) else { return };
-        if IsIconic(hwnd).as_bool() {
-            let _ = ShowWindow(hwnd, SW_RESTORE);
+        if IsIconic(window).as_bool() {
+            let _ = ShowWindow(window, SW_RESTORE);
         }
-        let _ = SetForegroundWindow(hwnd);
+        let _ = SetForegroundWindow(window);
     }
 }
 
