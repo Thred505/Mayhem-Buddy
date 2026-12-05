@@ -5,6 +5,7 @@
 //! champion select the spells panel beside the League client.
 
 use crate::lobby;
+use crate::overlay::ItemIcons;
 use crate::startup::{self, Startup};
 use crate::status::{self, Action, View};
 use crate::theme::{MAIN_WIDTH, STARTUP_WIDTH};
@@ -219,10 +220,11 @@ pub enum Screen {
     Main,
 }
 
-/// What one frame draws.
+/// What one frame draws: the startup view, or the main view with the spells panel when it can't
+/// dock beside the client.
 enum Content {
     Startup(startup::Lines),
-    Main(View),
+    Main(View, Option<LobbySpells>),
 }
 
 /// One frame's result.
@@ -242,11 +244,20 @@ pub struct Shell {
     center: Option<Pos2>,
     /// The startup window's center, kept for the main window once it has its size.
     recenter: Option<Pos2>,
+    /// The item and spell icons' textures, shared with the overlay window: see `icons`.
+    icons: Arc<Mutex<ItemIcons>>,
 }
 
 impl Shell {
     pub fn new(shared: Arc<Mutex<Shared>>) -> Shell {
-        Shell { shared, screen: Screen::Startup, center: None, recenter: None }
+        Shell { shared, screen: Screen::Startup, center: None, recenter: None, icons: Arc::default() }
+    }
+
+    /// The icons the main window's spells panel draws with. The overlay window fills them from
+    /// `Shared.icons` and draws with them too; both windows share one egui context, so a texture
+    /// either loads serves both.
+    pub fn icons(&self) -> Arc<Mutex<ItemIcons>> {
+        self.icons.clone()
     }
 
     pub fn screen(&self) -> Screen {
@@ -274,7 +285,10 @@ impl Shell {
             }
             match self.screen {
                 Screen::Startup => Content::Startup(shared.startup.lines(now)),
-                Screen::Main => Content::Main(shared.view.clone()),
+                Screen::Main => {
+                    let lobby = shared.lobby.as_ref().filter(|l| panel_dock(l) == Dock::Main);
+                    Content::Main(shared.view.clone(), lobby.map(|l| l.spells.clone()))
+                }
             }
         };
         match content {
@@ -284,7 +298,11 @@ impl Shell {
                     skipped = true;
                 }
             }
-            Content::Main(view) => action = status::draw(ui, &view),
+            Content::Main(view, None) => action = status::draw(ui, &view),
+            Content::Main(view, Some(spells)) => {
+                let mut icons = self.icons.lock().unwrap_or_else(|e| e.into_inner());
+                action = status::draw_with_spells(ui, &view, Some((&spells, &mut icons)));
+            }
         }
         let width = if self.screen == Screen::Startup { STARTUP_WIDTH } else { MAIN_WIDTH };
         let want = vec2(width, ui.min_rect().max.y.ceil());
@@ -730,6 +748,51 @@ mod tests {
                 "{client:?}"
             );
         }
+    }
+
+    /// The spells panel's ground in a frame's shapes: a rect in the window's own color.
+    fn panel_ground(full: &egui::FullOutput) -> Option<Rect> {
+        full.shapes.iter().find_map(|c| match &c.shape {
+            egui::Shape::Rect(r) if r.fill == crate::theme::BG => Some(r.rect),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn the_main_window_shows_the_spells_panel_under_the_status_when_it_cant_dock_beside_the_client() {
+        let t = Instant::now();
+        let data = shared(t);
+        Shared::lock(&data).startup.skip();
+        Shared::lock(&data).view.status = Status::InLobby;
+        let (ctx, mut shell) = (ctx(), Shell::new(data.clone()));
+        let mut height = |lobby: Option<Lobby>| {
+            Shared::lock(&data).lobby = lobby;
+            let (f, full, _) = run(&ctx, &mut shell, t, None, 0.0, None);
+            (size_asked(&f).expect("asks for its size").y, panel_ground(&full), texts(&full))
+        };
+        let (plain, ground, _) = height(None);
+        assert_eq!(ground, None);
+        let panel = crate::lobby::panel_size(&spells(3));
+        let maximized = ClientAt { rect: WORK, ..CLIENT };
+        let minimized = ClientAt { minimized: true, ..CLIENT };
+        for client in [None, Some(minimized), Some(maximized)] {
+            let (with, ground, texts) = height(Some(lobby(client)));
+            assert_eq!(with, plain + panel.y, "{client:?}: the window grows by the panel");
+            let ground = ground.unwrap_or_else(|| panic!("{client:?}: the panel is painted"));
+            assert_eq!(ground.size(), panel, "{client:?}");
+            let top = |start: &str| texts.iter().find(|(t, _)| t.starts_with(start)).map(|(_, r)| r.top());
+            // Under the status line, above the data line.
+            assert!(top("In lobby").is_some_and(|y| y < ground.top()), "{client:?}");
+            assert!(top("Data 16.23").is_some_and(|y| y >= ground.bottom()), "{client:?}");
+        }
+        // Docked beside the client, in front or behind: the main window stays as it was.
+        for client in [CLIENT, ClientAt { foreground: false, ..CLIENT }] {
+            let (with, ground, _) = height(Some(lobby(Some(client))));
+            assert_eq!((with, ground), (plain, None), "{client:?}");
+        }
+        // The lobby clears: back to its height.
+        height(Some(lobby(None)));
+        assert_eq!(height(None).0, plain);
     }
 
     #[test]

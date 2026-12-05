@@ -79,8 +79,6 @@ pub fn run(
     let (window_log, said) = mpsc::channel::<String>();
     let log = window_log.clone();
     let overlay = Arc::new(Mutex::new(OverlayState::new(window_log)));
-    // Filled from `Shared.icons` on the overlay's first pass.
-    let icons = Arc::new(Mutex::new(ItemIcons::default()));
     eframe::run_native(
         "Augur",
         options,
@@ -91,7 +89,11 @@ pub fn run(
             fonts::install(&ctx, UiFaces::segoe(&windows_fonts()));
             ctx.send_viewport_cmd(ViewportCommand::SetTheme(SystemTheme::Dark));
             start_workers(&ctx, &shared, pack, styles, reasons, &logs, said, loop_failed);
-            Ok(Box::new(App { shell: Shell::new(shared.clone()), shared, overlay, icons, logs, log }))
+            let shell = Shell::new(shared.clone());
+            // Filled from `Shared.icons` on the overlay's first pass; the main window's spells
+            // panel draws with them too.
+            let icons = shell.icons();
+            Ok(Box::new(App { shell, shared, overlay, icons, logs, log }))
         }),
     )
     .map_err(|e| format!("Augur couldn't open its window: {e}"))
@@ -101,7 +103,8 @@ struct App {
     shell: Shell,
     shared: Arc<Mutex<Shared>>,
     overlay: Arc<Mutex<OverlayState>>,
-    /// The item icons' textures, owned by the overlay window's passes.
+    /// The item and spell icons' textures, loaded by the overlay window's passes and shared with
+    /// the main window's.
     icons: Arc<Mutex<ItemIcons>>,
     logs: PathBuf,
     /// To augur.log, through the game loop.
