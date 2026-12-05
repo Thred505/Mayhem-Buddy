@@ -3,7 +3,7 @@
 use super::{capture, client, hook::MouseHook};
 use crate::run::{Env, Window};
 use augur_core::geometry::Rect;
-use augur_core::localapi::{LIVE_PORT, LocalApi, Response};
+use augur_core::localapi::{LIVE_PORT, LocalApi, QUICK, Response, SLOW};
 use augur_core::riot::Lockfile;
 
 pub struct WinEnv {
@@ -23,11 +23,14 @@ impl Env for WinEnv {
     }
 
     fn lcu(&mut self, lock: &Lockfile, path: &str) -> Result<Response, String> {
-        self.api.get(lock.port, path, Some(&lock.password))
+        // A game's match history is big and read only after the game, so it gets the long
+        // deadline. The other reads are small, and the game loop waits on each.
+        let deadline = if path.starts_with("/lol-match-history/") { SLOW } else { QUICK };
+        self.api.get(lock.port, path, Some(&lock.password), deadline)
     }
 
     fn live(&mut self, path: &str) -> Result<Response, String> {
-        self.api.get(LIVE_PORT, path, None)
+        self.api.get(LIVE_PORT, path, None, QUICK)
     }
 
     fn game_window(&mut self) -> Option<Window> {

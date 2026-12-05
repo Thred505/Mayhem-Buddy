@@ -14,12 +14,16 @@ use rustls::{DigitallySignedStruct, SignatureScheme};
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const LIVE_PORT: u16 = 2999;
+/// A request's deadline for the small reads the game loop makes all the time, which mustn't hold it
+/// up. At most 250 ms of it goes to connecting.
+pub const QUICK: Duration = Duration::from_millis(750);
+/// A request's deadline for the rare big reads, like a game's match history, and for `--check`. At
+/// most 1 s of it goes to connecting.
+pub const SLOW: Duration = Duration::from_secs(3);
 const RIOT_ROOT: &[u8] = include_bytes!("../certs/riotgames.pem");
-const CONNECT_TIMEOUT: Duration = Duration::from_millis(1000);
-const IO_TIMEOUT: Duration = Duration::from_millis(2000);
 /// Bodies above this are refused. A late-game `allgamedata` is a few hundred KB.
 const MAX_BODY: usize = 16 * 1024 * 1024;
 const MAX_HEAD: usize = 64 * 1024;
@@ -59,19 +63,25 @@ impl LocalApi {
         Some(LocalApi { config: Arc::new(config) })
     }
 
-    /// GET `path` on 127.0.0.1:`port`. With `password`, sends Basic auth as user `riot`. Errors
-    /// name the port and path, never the password.
-    pub fn get(&self, port: u16, path: &str, password: Option<&str>) -> Result<Response, String> {
+    /// GET `path` on 127.0.0.1:`port`, given up once `deadline` has passed: connecting may take a
+    /// third of it, and the TLS handshake, the request and every read share the rest. With
+    /// `password`, sends Basic auth as user `riot`. Errors name the port and path, never the password.
+    pub fn get(
+        &self,
+        port: u16,
+        path: &str,
+        password: Option<&str>,
+        deadline: Duration,
+    ) -> Result<Response, String> {
+        let end = Instant::now() + deadline;
         let at = format!("127.0.0.1:{port}{path}");
         let fail = |e: String| format!("{at}: {e}");
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        let tcp = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(|e| fail(e.to_string()))?;
-        tcp.set_read_timeout(Some(IO_TIMEOUT)).map_err(|e| fail(e.to_string()))?;
-        tcp.set_write_timeout(Some(IO_TIMEOUT)).map_err(|e| fail(e.to_string()))?;
+        let tcp = TcpStream::connect_timeout(&addr, deadline / 3).map_err(|e| fail(e.to_string()))?;
         let name = ServerName::IpAddress(Ipv4Addr::LOCALHOST.into());
         let conn =
             rustls::ClientConnection::new(self.config.clone(), name).map_err(|e| fail(e.to_string()))?;
-        let mut tls = rustls::StreamOwned::new(conn, tcp);
+        let mut tls = rustls::StreamOwned::new(conn, Timed { tcp, end, deadline });
         let auth = password
             .map(|p| format!("Authorization: Basic {}\r\n", base64(format!("riot:{p}").as_bytes())))
             .unwrap_or_default();
@@ -86,6 +96,54 @@ impl LocalApi {
 impl Default for LocalApi {
     fn default() -> Self {
         LocalApi::new()
+    }
+}
+
+/// The socket under the TLS. Each read and write waits only for the time left until `end`, so the
+/// whole request ends by then however the server's bytes come.
+struct Timed {
+    tcp: TcpStream,
+    end: Instant,
+    deadline: Duration,
+}
+
+impl Timed {
+    /// The time left until `end`, or the timeout error once there is none.
+    fn left(&self) -> io::Result<Duration> {
+        let left = self.end.saturating_duration_since(Instant::now());
+        if left.is_zero() { Err(self.timed_out()) } else { Ok(left) }
+    }
+
+    fn timed_out(&self) -> io::Error {
+        io::Error::new(io::ErrorKind::TimedOut, format!("timed out after {} ms", self.deadline.as_millis()))
+    }
+
+    /// The socket's timeout was the time left, so its firing means the deadline passed.
+    fn or_timed_out<T>(&self, r: io::Result<T>) -> io::Result<T> {
+        r.map_err(|e| match e.kind() {
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => self.timed_out(),
+            _ => e,
+        })
+    }
+}
+
+impl Read for Timed {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.tcp.set_read_timeout(Some(self.left()?))?;
+        let r = self.tcp.read(buf);
+        self.or_timed_out(r)
+    }
+}
+
+impl Write for Timed {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.tcp.set_write_timeout(Some(self.left()?))?;
+        let r = self.tcp.write(buf);
+        self.or_timed_out(r)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.tcp.flush()
     }
 }
 
@@ -496,6 +554,16 @@ mod tests {
     /// A one-request HTTPS server on 127.0.0.1 with the leaf certificate `cert`. It answers `reply`
     /// and sends the request it got back on the channel.
     fn serve(cert: &str, tls13: bool, reply: &'static str) -> (u16, mpsc::Receiver<String>) {
+        serve_paced(cert, tls13, reply, None)
+    }
+
+    /// `serve`, sending the reply a byte at a time with `pace` between bytes when there is one.
+    fn serve_paced(
+        cert: &str,
+        tls13: bool,
+        reply: &'static str,
+        pace: Option<Duration>,
+    ) -> (u16, mpsc::Receiver<String>) {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let key = provider
             .key_provider
@@ -525,7 +593,20 @@ mod tests {
                 }
             }
             let _ = tx.send(String::from_utf8_lossy(&request).into_owned());
-            let _ = tls.write_all(reply.as_bytes());
+            match pace {
+                None => {
+                    let _ = tls.write_all(reply.as_bytes());
+                }
+                Some(pace) => {
+                    let _ = tls.sock.set_nodelay(true);
+                    for byte in reply.as_bytes() {
+                        if tls.write_all(&[*byte]).and_then(|()| tls.flush()).is_err() {
+                            return;
+                        }
+                        std::thread::sleep(pace);
+                    }
+                }
+            }
             tls.conn.send_close_notify();
             let _ = tls.flush();
         });
@@ -539,7 +620,7 @@ mod tests {
             [("leaf-v1-sha1.pem", true), ("leaf-v1-sha1.pem", false), ("leaf-v3-sha256.pem", true)]
         {
             let (port, request) = serve(cert, tls13, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
-            let r = api.get(port, "/lol-gameflow/v1/session", Some("pw")).unwrap();
+            let r = api.get(port, "/lol-gameflow/v1/session", Some("pw"), SLOW).unwrap();
             assert_eq!((r.status, r.text().as_str()), (200, "ok"), "{cert} tls13={tls13}");
             let request = request.recv().unwrap();
             assert!(request.starts_with("GET /lol-gameflow/v1/session HTTP/1.1\r\n"), "{request}");
@@ -547,7 +628,7 @@ mod tests {
         }
         let (port, request) =
             serve("leaf-v3-sha256.pem", true, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
-        api.get(port, "/liveclientdata/allgamedata", None).unwrap();
+        api.get(port, "/liveclientdata/allgamedata", None, SLOW).unwrap();
         assert!(!request.recv().unwrap().contains("Authorization"));
     }
 
@@ -555,7 +636,7 @@ mod tests {
     fn refuses_a_server_whose_certificate_the_root_didnt_sign() {
         let api = LocalApi::with_root(&fixture("root.pem")).unwrap();
         let (port, _) = serve("leaf-impostor.pem", true, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
-        let err = api.get(port, "/x", Some("secret-pw")).unwrap_err();
+        let err = api.get(port, "/x", Some("secret-pw"), SLOW).unwrap_err();
         assert!(err.starts_with(&format!("127.0.0.1:{port}/x: ")), "{err}");
         assert!(!err.contains("secret-pw"), "{err}");
     }
@@ -563,7 +644,39 @@ mod tests {
     #[test]
     fn a_closed_port_is_an_error_naming_it() {
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let err = LocalApi::new().get(port, "/x", None).unwrap_err();
+        let err = LocalApi::new().get(port, "/x", None, SLOW).unwrap_err();
         assert!(err.starts_with(&format!("127.0.0.1:{port}/x: ")), "{err}");
+    }
+
+    /// `get` gave up at QUICK's deadline, counted from `start`: not before it, nor long after.
+    fn assert_timed_out(start: Instant, r: Result<Response, String>) {
+        let took = start.elapsed();
+        assert!(took < QUICK + Duration::from_millis(300), "took {took:?}: {r:?}");
+        assert!(took >= QUICK - Duration::from_millis(50), "took {took:?}: {r:?}");
+        let err = r.unwrap_err();
+        assert!(err.ends_with(": timed out after 750 ms"), "{err}");
+    }
+
+    #[test]
+    fn a_port_that_takes_the_connection_but_never_answers_fails_by_the_deadline() {
+        // The system takes connections for a listener that never accepts, and nothing comes back.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let api = LocalApi::new();
+        let start = Instant::now();
+        let r = api.get(port, "/liveclientdata/allgamedata", None, QUICK);
+        assert_timed_out(start, r);
+        drop(listener);
+    }
+
+    #[test]
+    fn a_server_that_dribbles_its_answer_fails_at_the_deadline() {
+        let api = LocalApi::with_root(&fixture("root.pem")).unwrap();
+        // A byte every 200 ms: each read gets one in good time, but the whole answer takes 8 s.
+        let reply = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+        let (port, _) = serve_paced("leaf-v3-sha256.pem", true, reply, Some(Duration::from_millis(200)));
+        let start = Instant::now();
+        let r = api.get(port, "/lol-gameflow/v1/session", Some("pw"), QUICK);
+        assert_timed_out(start, r);
     }
 }

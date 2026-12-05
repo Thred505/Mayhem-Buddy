@@ -148,7 +148,7 @@ pub fn session_line(answer: Result<Response, String>) -> String {
 /// The League client and game, as the game watcher sees them.
 #[cfg(windows)]
 fn report_league() {
-    use augur_core::localapi::{LIVE_PORT, LocalApi};
+    use augur_core::localapi::{LIVE_PORT, LocalApi, SLOW};
     use augur_core::riot::parse_window_mode;
     let api = LocalApi::new();
     match crate::win::client::league_dir() {
@@ -158,10 +158,10 @@ fn report_league() {
             match crate::win::client::lockfile() {
                 None => println!("League Client API: no lockfile in that folder"),
                 Some(lock) => {
-                    let session = api.get(lock.port, "/lol-gameflow/v1/session", Some(&lock.password));
+                    let session = api.get(lock.port, "/lol-gameflow/v1/session", Some(&lock.password), SLOW);
                     println!("League Client API: {}", session_line(session));
                     let mode = api
-                        .get(lock.port, "/lol-game-settings/v1/game-settings", Some(&lock.password))
+                        .get(lock.port, "/lol-game-settings/v1/game-settings", Some(&lock.password), SLOW)
                         .ok()
                         .filter(|r| r.status == 200)
                         .and_then(|r| parse_window_mode(&r.text()));
@@ -173,7 +173,7 @@ fn report_league() {
             }
         }
     }
-    match api.get(LIVE_PORT, "/liveclientdata/gamestats", None) {
+    match api.get(LIVE_PORT, "/liveclientdata/gamestats", None, SLOW) {
         Ok(r) => println!("Live Client API: answers (HTTP {})", r.status),
         Err(e) => println!("Live Client API: no answer, normal outside a game ({e})"),
     }
