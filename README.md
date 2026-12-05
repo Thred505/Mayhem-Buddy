@@ -133,8 +133,11 @@ Borderless instead, because it can't see the cards then. "Open logs" opens the l
 Closing the window stops Augur. Starting `augur.exe` again while it runs brings its window
 forward instead of opening a second one.
 
+The overlay draws over League and lets clicks through. It's kept out of screen captures and
+recordings, so streams and clips don't show Augur's marks.
+
 It waits for the League client, then for a Mayhem game, and only then looks at the screen. At each
-pick its log records what the overlay will show, for example:
+pick its log records what the overlay shows, for example:
 
     Cards: S 54.2% Mystic Punch | B 49.8% Sneakerhead, fits Magic Missile | few games Symphony of War
 
