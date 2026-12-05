@@ -606,8 +606,8 @@ impl<'a> Runner<'a> {
         let slots = match seen {
             Seen::Read(r) => Some((r.layout, r.slots)),
             Seen::Same => self.last_slots.clone(),
-            Seen::Unread { reading, new_band } => {
-                if new_band {
+            Seen::Unread { reading, evidence } => {
+                if evidence {
                     self.unread_band(&bgra, w, h, reading.engine_failed, now);
                 }
                 None

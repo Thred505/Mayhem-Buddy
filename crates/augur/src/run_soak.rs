@@ -287,9 +287,11 @@ fn changing_unread_band_backs_off() {
     let (base, w, h) = capture_of(&screen_with_cards(true));
     let screens = [0, 255].map(|v| retitled(&base, w, h, v));
     assert!(bands_differ(&screens[0], &screens[1], w, h));
+    // Two looks: the second look's other band is read too (two OCR passes a read).
+    let first_second = unread_cards_for(&dir, 1_000, FRONT, &screens);
+    assert_eq!(first_second, 4, "one unread look doesn't hold back the next band");
     let ocr_calls = unread_cards_for(&dir, 60_000, FRONT, &screens);
     let unread = read_log(&dir, "augur.log").matches("Cards up but unread").count();
-    assert!(unread >= 2, "the second look's other band was read as new: {unread} lines");
     assert!(ocr_calls <= 64, "{ocr_calls} OCR calls in a minute");
     assert!(unread <= 5, "{unread} lines");
     assert!(count(&dir, "band-") <= 5);
@@ -317,7 +319,8 @@ fn an_unreadable_first_look_is_read_again_at_the_next_look() {
     e.env.screen = Some(cards_unreadable());
     let mut at = 0;
     run_until(&mut r, &mut e, t0, &mut at, 1);
-    assert!(read_log(&dir, "game-").contains("Cards up but unread"), "the first look was read, and failed");
+    assert!(r.read_looks.0 == 1 && !r.tracker.cards_up(), "the first look was read, and failed");
+    assert!(!read_log(&dir, "game-").contains("Cards up but unread"), "one unread look is no evidence");
     // The cards have faded in.
     *ocr.0.borrow_mut() = three_names();
     e.env.screen = Some(cards());
@@ -346,26 +349,30 @@ fn one_unreadable_look_keeps_the_cards_up() {
     // One look the OCR can't read.
     ocr.0.borrow_mut().clear();
     e.env.screen = Some(cards_unreadable());
+    let read = r.read_looks.0;
     run_until(&mut r, &mut e, t0, &mut at, 1_200);
+    assert!(r.read_looks.0 == read + 1 && r.last_slots.is_none(), "the hover look was read, and failed");
     *ocr.0.borrow_mut() = three_names();
     e.env.screen = Some(cards());
     run_until(&mut r, &mut e, t0, &mut at, 4_000);
     let game = read_log(&dir, "game-");
     assert!(r.tracker.cards_up() && e.hooked && e.stops == 0, "{game}");
     assert!(r.tracker.picks().is_empty() && !game.contains("Cards closed"), "{game}");
-    assert!(game.contains("Cards up but unread"), "the hover look was read, and failed:\n{game}");
+    assert!(!game.contains("Cards up but unread"), "one unread look is no evidence:\n{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_game_saves_five_unread_bands_then_says_so_once_a_minute() {
     let dir = logs_dir("unread-cap");
-    // A band unlike the one before at every look, and at every look that reads.
+    // Three bands, each up for 4 s (8 looks): read twice in a row at the 2 s retry, so each is
+    // evidence once, then the next band.
     let (base, w, h) = capture_of(&screen_sized(480, 270, true));
-    let screens = [0, 128, 255].map(|v| retitled(&base, w, h, v));
+    let bands = [0, 128, 255].map(|v| retitled(&base, w, h, v));
     for k in 0..3 {
-        assert!(bands_differ(&screens[k], &screens[(k + 1) % 3], w, h));
+        assert!(bands_differ(&bands[k], &bands[(k + 1) % 3], w, h));
     }
+    let screens: Vec<Vec<u8>> = bands.iter().flat_map(|b| std::iter::repeat_n(b.clone(), 8)).collect();
     unread_cards_for(&dir, 120_000, SMALL, &screens);
     let augur = read_log(&dir, "augur.log");
     let lines: Vec<&str> = augur.lines().filter(|l| l.contains("Cards up but unread")).collect();

@@ -22,11 +22,12 @@ pub enum Seen {
     /// band shortly after two unread looks in a row.
     Same,
     Read(Reading),
-    /// The pixel check says cards are up, but OCR didn't find two names. `new_band` is true the
-    /// first time this band comes back unread, so the evidence is saved once.
+    /// The pixel check says cards are up, but OCR didn't find two names. `evidence` is true when
+    /// this band came back unread on two reads in a row, once for the band: the first unread look
+    /// is often the cards still fading in, so its image tells nothing.
     Unread {
         reading: Reading,
-        new_band: bool,
+        evidence: bool,
     },
 }
 
@@ -37,8 +38,10 @@ type Key = (Option<u64>, u32, u32);
 pub struct Watch {
     /// The last band read from the title band alone with a working engine.
     read: Option<(Key, Instant)>,
-    /// The last band that came back unread, and the unread looks in a row.
+    /// The last band that came back unread, and the reads in a row that gave it.
     unread: Option<(Key, Instant)>,
+    unread_reads: u8,
+    /// The unread looks in a row, of any band.
     unread_streak: u8,
 }
 
@@ -62,15 +65,16 @@ impl Watch {
         }
         let r = read_cards(ocr, m, bgra, w, h);
         if r.cards_up() {
-            (self.unread, self.unread_streak) = (None, 0);
+            (self.unread, self.unread_reads, self.unread_streak) = (None, 0, 0);
             self.read = (sig.is_some() && r.from_band && !r.engine_failed).then_some((key, now));
             Seen::Read(r)
         } else {
-            let new_band = self.unread.is_none_or(|(k, _)| k != key);
+            let again = self.unread.is_some_and(|(k, _)| k == key);
+            self.unread_reads = if again { self.unread_reads.saturating_add(1) } else { 1 };
             self.read = None;
             self.unread = Some((key, now));
             self.unread_streak = self.unread_streak.saturating_add(1);
-            Seen::Unread { reading: r, new_band }
+            Seen::Unread { reading: r, evidence: self.unread_reads == 2 }
         }
     }
 }
@@ -147,13 +151,13 @@ pub fn run(pack: &augur_core::pack::DataPack, logs: &std::path::Path) -> Result<
                     Seen::Read(r) => {
                         log.say(&format!("Cards: {} in {} ms", describe(&r, pack), t.elapsed().as_millis()))
                     }
-                    Seen::Unread { reading, new_band } => {
+                    Seen::Unread { reading, evidence } => {
                         let what = if reading.engine_failed {
                             "OCR engine failed".to_string()
                         } else {
                             format!("Cards up but unread ({} OCR lines)", reading.lines.len())
                         };
-                        if new_band {
+                        if evidence {
                             match save_band(logs, &bgra, w, h, 20) {
                                 Ok(path) => log.say(&format!("{what}. Saved {}", path.display())),
                                 Err(e) => {
@@ -280,16 +284,23 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_unread_band_is_retried_every_two_seconds_and_flagged_new_once() {
+    fn an_unread_band_is_retried_every_two_seconds_and_is_evidence_on_its_second_read_only() {
         let ocr = FakeOcr(Some(vec![line("Shop", 0.5)]));
         let (cards, w, h) = capture_of(&screen_with_cards(true));
+        let (empty, _, _) = capture_of(&screen_with_cards(false));
         let (m, t0) = (matcher(), Instant::now());
         let mut watch = Watch::default();
         let first = watch.step(&ocr, &m, &cards, w, h, t0);
-        assert!(matches!(first, Seen::Unread { new_band: true, .. }), "{first:?}");
+        assert!(matches!(first, Seen::Unread { evidence: false, .. }), "{first:?}");
         assert_eq!(watch.step(&ocr, &m, &cards, w, h, secs(t0, 1)), Seen::Same);
-        let again = watch.step(&ocr, &m, &cards, w, h, secs(t0, 2));
-        assert!(matches!(again, Seen::Unread { new_band: false, .. }), "{again:?}");
+        let second = watch.step(&ocr, &m, &cards, w, h, secs(t0, 2));
+        assert!(matches!(second, Seen::Unread { evidence: true, .. }), "{second:?}");
+        let third = watch.step(&ocr, &m, &cards, w, h, secs(t0, 4));
+        assert!(matches!(third, Seen::Unread { evidence: false, .. }), "once for the band: {third:?}");
+        // The cards going starts over.
+        assert_eq!(watch.step(&ocr, &m, &empty, w, h, secs(t0, 5)), Seen::NoCards);
+        let back = watch.step(&ocr, &m, &cards, w, h, secs(t0, 6));
+        assert!(matches!(back, Seen::Unread { evidence: false, .. }), "{back:?}");
     }
 
     #[test]
@@ -302,14 +313,18 @@ pub(crate) mod tests {
         let (m, t0) = (matcher(), Instant::now());
         let at = |millis| t0 + Duration::from_millis(millis);
         let mut watch = Watch::default();
-        assert!(matches!(watch.step(&ocr, &m, &cards, w, h, t0), Seen::Unread { new_band: true, .. }));
+        assert!(matches!(watch.step(&ocr, &m, &cards, w, h, t0), Seen::Unread { evidence: false, .. }));
         // One unread look doesn't hold back another band: the cards may have finished fading in.
+        // A band unlike the last read's is no evidence.
         let second = watch.step(&ocr, &m, &other, w, h, at(500));
-        assert!(matches!(second, Seen::Unread { new_band: true, .. }), "{second:?}");
+        assert!(matches!(second, Seen::Unread { evidence: false, .. }), "{second:?}");
         // Two in a row: any band waits for the retry.
         assert_eq!(watch.step(&ocr, &m, &cards, w, h, at(1000)), Seen::Same);
         let again = watch.step(&ocr, &m, &cards, w, h, at(2500));
-        assert!(matches!(again, Seen::Unread { new_band: true, .. }), "{again:?}");
+        assert!(matches!(again, Seen::Unread { evidence: false, .. }), "{again:?}");
+        // The same band on two reads in a row is.
+        let steady = watch.step(&ocr, &m, &cards, w, h, at(4500));
+        assert!(matches!(steady, Seen::Unread { evidence: true, .. }), "{steady:?}");
     }
 
     #[test]
