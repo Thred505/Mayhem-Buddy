@@ -32,7 +32,6 @@ pub struct Edits {
     /// Champion name -> augment name -> a hand-written card reason (`card_reasons::hand`). It
     /// replaces the computed line; "" removes it.
     #[serde(default)]
-    #[allow(dead_code)] // `build` reads it once the card reasons are wired in
     pub reasons: BTreeMap<String, BTreeMap<String, String>>,
 }
 

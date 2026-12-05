@@ -4,15 +4,11 @@
 //!   augur-data score <champion> <augment>... [--picked <augment>...]
 
 mod aramkit;
-// Card reasons: `build` doesn't use these yet; until it does, only their tests do.
-#[allow(dead_code)]
 mod bins;
-#[allow(dead_code)]
 mod card_reasons;
 mod chains;
 mod champdata;
 mod combos;
-#[allow(dead_code)]
 mod deeparam;
 mod items;
 mod kiwi;
@@ -21,7 +17,8 @@ mod tags;
 
 use augur_core::fetch::{Fetch, Http, text};
 use augur_core::icons::Icons;
-use augur_core::pack::DataPack;
+use augur_core::pack::{Champion, DataPack};
+use augur_core::reasons::REASONS_FILE;
 use augur_core::{aramhex, cdragon, score, styles, tiers};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -95,16 +92,17 @@ fn build(dir: &Path) -> Result<(), String> {
     write(&dir.join("tags.auto.json"), &auto_json)?;
     write(&dir.join("starter.json"), &(json + "\n"))?;
     report(&pack, &texts, &total, &warnings);
-    build_styles(dir, &http, &pack, &latest, &kiwi_bin)
+    build_styles(dir, &http, &pack, &latest, &kiwi_bin, &texts)
 }
 
-/// `data/styles.json` and `data/icons.bin` from `data/styles.edits.json` and game data.
+/// `data/styles.json`, `data/icons.bin` and `data/reasons.json` from `data/styles.edits.json` and game data.
 fn build_styles(
     dir: &Path,
     http: &Http,
     pack: &DataPack,
     latest: &aramhex::Latest,
     kiwi_bin: &str,
+    texts: &HashMap<i64, String>,
 ) -> Result<(), String> {
     let get = |url: &str| -> Result<String, String> { text(http.get(url)?) };
     let edits = style_build::load_edits(&read_or_empty(&dir.join("styles.edits.json"))?)?;
@@ -195,6 +193,30 @@ fn build_styles(
         ));
     }
 
+    println!("Card reasons: DeepARAM's augment catalog and kit numbers (commit {})…", &deeparam::COMMIT[..7]);
+    let catalog = deeparam::catalog(&http.get(&deeparam::url(deeparam::CATALOG_FILE))?)?;
+    let kits = deeparam::kits(&http.get(&deeparam::url(deeparam::KITS_FILE))?)?;
+    let ranked: Vec<Champion> =
+        pack.champions.iter().filter(|c| pack.tiers.contains_key(&c.id)).cloned().collect();
+    println!("CommunityDragon champion files for {} champions (one a second)…", ranked.len());
+    let (bins, bin_warnings) = bins::fetch_all(http, &ranked, Duration::from_secs(1))?;
+    let previous_reasons = read_optional(&dir.join(REASONS_FILE))?;
+    let reasons = card_reasons::build(
+        &card_reasons::Inputs {
+            pack,
+            styles: &built.styles,
+            texts,
+            ddragon: &facts,
+            bins: &bins,
+            catalog: &catalog,
+            kits: &kits,
+            strong_pairs: &digest.strong,
+            hand: &edits.reasons,
+        },
+        previous_reasons.as_deref(),
+    )?;
+    write(&review_file("reasons-review.md"), &reasons.review)?;
+
     println!("Icons for {} items…", built.styles.items.len());
     let mut icons = Icons { version: built.styles.version, png: BTreeMap::new() };
     for id in built.styles.items.keys() {
@@ -205,6 +227,7 @@ fn build_styles(
     Icons::decode(&icon_bytes)?; // what Augur will load must load
     write(&dir.join(styles::STYLES_FILE), &json)?;
     std::fs::write(dir.join(styles::ICONS_FILE), &icon_bytes).map_err(|e| format!("icons.bin: {e}"))?;
+    write(&dir.join(REASONS_FILE), &reasons.json)?;
 
     let targets: usize = built.styles.styles.iter().map(|s| s.targets.len()).sum();
     println!(
@@ -216,6 +239,17 @@ fn build_styles(
         built.styles.grants.len()
     );
     println!("Wrote data/icons.bin ({} KB).", icon_bytes.len() / 1024);
+    let lines: usize =
+        reasons.reasons.strong.values().chain(reasons.reasons.weak.values()).map(BTreeMap::len).sum();
+    println!(
+        "Wrote data/reasons.json v{} ({} KB): {lines} card lines in {} wordings. Review: target/reasons-review.md (not committed).",
+        reasons.reasons.version,
+        reasons.json.len() / 1024,
+        reasons.reasons.strings.len()
+    );
+    for w in bin_warnings.iter().chain(&reasons.log) {
+        println!("reasons: {w}");
+    }
     for line in &built.log {
         println!("{line}");
     }
@@ -238,6 +272,15 @@ fn read_or_empty(path: &Path) -> Result<String, String> {
     match std::fs::read_to_string(path) {
         Ok(s) => Ok(s),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok("{}".into()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// A file's text, or `None` when it doesn't exist.
+fn read_optional(path: &Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(s) => Ok(Some(s)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
 }

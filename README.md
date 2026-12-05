@@ -26,7 +26,7 @@ stands in. Its `icon-256.png` is the one in `crates/augur/assets/`.
 Augur checks AramHex and this repo for newer data, shows what it downloads, and keeps it in
 `%LOCALAPPDATA%\Augur\data`.
 
-    cargo run -p augur-data -- build      # re-download everything, rewrite data/ (about 50 MB)
+    cargo run -p augur-data -- build      # re-download everything, rewrite data/ (about 65 MB)
     cargo run -p augur-data -- score Annie "Magic Missile" "Giant Slayer" --picked "Hand of Baron"
 
 Rebuild once per patch, then commit `data/`.
@@ -108,6 +108,20 @@ and `style-auto-sources.json` (where each auto entry came from).
 
 After a build, push `data/` to main: Augur fetches `data/styles.json` and `data/icons.bin` from
 this repo at startup and takes them when their version is higher than the copy it has.
+
+**Card reasons.** The build also writes `data/reasons.json`: for each champion, one short line on
+each card that stands out (S and A: why it's strong; D: why it's weak), the pairs ARAMKit measures
+as strong for that champion, and the cards that feed each other ("Feeds Goliath: size"). The lines
+come from rules over Riot's spell tags (CommunityDragon's champion files, one a second), Data
+Dragon's champion data, the AramHex tiers and DeepARAM's augment catalog. A hand line in
+`data/styles.edits.json` replaces a computed one, and `""` removes it:
+
+    "reasons": { "Tahm Kench": { "Goliath": "Big Tahm: size for the frontline" } }
+
+Every line fits in 38 characters and never says which card to take or shows a rate; the build
+stops on one that breaks either rule. `target/reasons-review.md` lists every champion's lines and
+the rule behind each. Augur fetches `data/reasons.json` with the play-style list and takes it when
+its version is higher.
 
 ## Builds on GitHub
 
