@@ -1029,6 +1029,7 @@ pub(crate) mod tests {
             ],
             champions: vec![Champion { id: 1, name: "Annie".into(), alias: "Annie".into() }],
             tiers: [(1, "SB?A".to_string())].into_iter().collect(),
+            rates: Default::default(),
         }
     }
 

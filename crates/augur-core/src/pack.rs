@@ -80,6 +80,39 @@ pub struct DataPack {
     pub champions: Vec<Champion>,
     /// Champion id -> one tier char per entry of `augments`, in the same order.
     pub tiers: BTreeMap<i64, String>,
+    /// Champion id -> the win rate behind each tier letter, in basis points (5420 = 54.2 %), one
+    /// per entry of `augments` in the same order; 0 where there's no number. Written as one string
+    /// of numbers per champion. Packs from before 0.4.0 have none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "rate_rows")]
+    pub rates: BTreeMap<i64, Vec<u16>>,
+}
+
+/// `rates` as `{"<champion id>": "5420 4980 0 …"}`: one line per champion in the pretty JSON.
+mod rate_rows {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+    use std::collections::BTreeMap;
+
+    pub fn serialize<S: Serializer>(rows: &BTreeMap<i64, Vec<u16>>, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_map(
+            rows.iter().map(|(id, row)| (id, row.iter().map(u16::to_string).collect::<Vec<_>>().join(" "))),
+        )
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<i64, Vec<u16>>, D::Error> {
+        BTreeMap::<i64, String>::deserialize(d)?
+            .into_iter()
+            .map(|(id, row)| {
+                let rates = row.split_whitespace().map(str::parse).collect::<Result<Vec<u16>, _>>();
+                rates.map(|r| (id, r)).map_err(|e| D::Error::custom(format!("rates for champion {id}: {e}")))
+            })
+            .collect()
+    }
+}
+
+/// A win rate in percent as the overlay and the log write it: one decimal, "54.2%".
+pub fn percent(rate: f32) -> String {
+    let tenths = (rate * 10.0).round() as u32;
+    format!("{}.{}%", tenths / 10, tenths % 10)
 }
 
 impl DataPack {
@@ -112,15 +145,27 @@ impl DataPack {
                 ));
             }
         }
+        for (id, row) in &self.rates {
+            if self.champions.binary_search_by_key(id, |c| c.id).is_err() {
+                return Err(format!("data pack: rates for champion {id}, which isn't in the champion list"));
+            }
+            if row.len() != n || row.iter().any(|&r| r > 10_000) {
+                return Err(format!(
+                    "data pack: champion {id} has the wrong number of rates or a rate over 100 %"
+                ));
+            }
+        }
         Ok(())
     }
 
-    /// Drops tier rows for champions the champion list doesn't have (AramHex can list a champion
-    /// before CommunityDragon does). Whoever builds a pack calls this, so it always loads.
+    /// Drops tier rows (and rate rows) for champions the champion list doesn't have (AramHex can
+    /// list a champion before CommunityDragon does). Whoever builds a pack calls this, so it always
+    /// loads. Returns the number of tier rows dropped.
     pub fn drop_unknown_tiers(&mut self) -> usize {
         let before = self.tiers.len();
         let champions = &self.champions;
         self.tiers.retain(|id, _| champions.binary_search_by_key(id, |c| c.id).is_ok());
+        self.rates.retain(|id, _| champions.binary_search_by_key(id, |c| c.id).is_ok());
         before - self.tiers.len()
     }
 
@@ -155,6 +200,16 @@ impl DataPack {
             .and_then(|t| t.as_bytes().get(i))
             .map_or(Tier::NoData, |b| Tier::from_char(*b as char))
     }
+
+    /// The win rate behind champion `champion_id`'s letter for `augment_id`, in percent (54.2).
+    /// None without a letter (few games, no data) or without a number (a pack from before 0.4.0).
+    pub fn win_rate(&self, champion_id: i64, augment_id: i64) -> Option<f32> {
+        if !matches!(self.tier(champion_id, augment_id), Tier::S | Tier::A | Tier::B | Tier::C | Tier::D) {
+            return None;
+        }
+        let bp = *self.rates.get(&champion_id)?.get(self.augment_index(augment_id)?)?;
+        (bp > 0).then(|| f32::from(bp) / 100.0)
+    }
 }
 
 #[cfg(test)]
@@ -179,6 +234,8 @@ pub(crate) fn sample_pack() -> DataPack {
             Champion { id: 62, name: "Wukong".into(), alias: "MonkeyKing".into() },
         ],
         tiers: BTreeMap::from([(1, "SB?-".to_string()), (62, "DACB".to_string())]),
+        // Annie's are S 54.2 and B 49.8.
+        rates: BTreeMap::from([(1, vec![5420, 4980, 0, 0]), (62, vec![4610, 5260, 5130, 5010])]),
     }
 }
 
@@ -245,5 +302,62 @@ mod tests {
         for t in [Tier::S, Tier::A, Tier::B, Tier::C, Tier::D, Tier::FewGames, Tier::NoData] {
             assert_eq!(Tier::from_char(t.to_char()), t);
         }
+    }
+
+    #[test]
+    fn rates_are_one_string_per_champion_and_round_trip() {
+        let pack = sample_pack();
+        let json = pack.to_json();
+        assert!(json.contains(r#""1": "5420 4980 0 0""#), "{json}");
+        assert_eq!(DataPack::from_json(&json).unwrap(), pack);
+    }
+
+    #[test]
+    fn a_pack_from_before_win_rates_loads_without_numbers() {
+        let mut old = sample_pack();
+        old.rates.clear();
+        let json = old.to_json();
+        assert!(!json.contains("rates"), "an empty table isn't written");
+        let loaded = DataPack::from_json(&json).unwrap();
+        assert_eq!(loaded.win_rate(1, 1001), None);
+        assert_eq!(loaded.tier(1, 1001), Tier::S);
+    }
+
+    #[test]
+    fn a_win_rate_shows_only_behind_a_letter() {
+        let pack = sample_pack();
+        assert_eq!(pack.win_rate(1, 1001), Some(54.2));
+        assert_eq!(pack.win_rate(62, 1004), Some(50.1));
+        assert_eq!(pack.win_rate(1, 1003), None, "few games");
+        assert_eq!(pack.win_rate(1, 1004), None, "no data");
+        assert_eq!(pack.win_rate(999, 1001), None);
+        assert_eq!(pack.win_rate(1, 4242), None);
+        let mut odd = sample_pack();
+        odd.rates.insert(1, vec![0, 4980, 0, 0]);
+        assert_eq!(odd.win_rate(1, 1001), None, "a letter without a number shows no number");
+    }
+
+    #[test]
+    fn rejects_bad_rate_rows() {
+        let mut pack = sample_pack();
+        pack.rates.insert(1, vec![5420, 4980, 0]);
+        assert!(DataPack::from_json(&pack.to_json()).unwrap_err().contains("champion 1"));
+        pack.rates.insert(1, vec![5420, 4980, 0, 10_001]);
+        assert!(DataPack::from_json(&pack.to_json()).unwrap_err().contains("champion 1"));
+        let mut pack = sample_pack();
+        pack.rates.insert(7, vec![0, 0, 0, 0]);
+        assert!(DataPack::from_json(&pack.to_json()).unwrap_err().contains("champion 7"));
+        assert_eq!(pack.drop_unknown_tiers(), 0, "no tier row to drop");
+        assert!(!pack.rates.contains_key(&7), "but the rate row goes");
+        let json = sample_pack().to_json().replace("5420 4980 0 0", "5420 x 0 0");
+        assert!(DataPack::from_json(&json).is_err());
+    }
+
+    #[test]
+    fn percent_has_one_decimal() {
+        assert_eq!(percent(54.2), "54.2%");
+        assert_eq!(percent(50.0), "50.0%");
+        assert_eq!(percent(54.25), "54.3%");
+        assert_eq!(percent(f32::from(4996u16) / 100.0), "50.0%");
     }
 }

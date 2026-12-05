@@ -255,6 +255,7 @@ mod tests {
             augments: vec![aug(1, "Mystic Punch"), aug(2, "Sneakerhead"), aug(3, "Symphony of War")],
             champions: vec![],
             tiers: Default::default(),
+            rates: Default::default(),
         }
     }
 

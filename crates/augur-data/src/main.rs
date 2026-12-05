@@ -75,10 +75,10 @@ fn build(dir: &Path) -> Result<(), String> {
     let latest = aramhex::fetch_latest(&http, aramhex::BASE)?;
     let total = aramhex::download(&http, aramhex::BASE, &latest, aramhex::TOTAL_FILE)?;
     let casual = aramhex::download(&http, aramhex::BASE, &latest, aramhex::CASUAL_FILE)?;
-    let tiers = tiers::compute(&augments, &total, &casual);
+    let tiers::Table { tiers, rates } = tiers::compute(&augments, &total, &casual);
 
     let mut pack =
-        DataPack { patch: latest.patch.clone(), aramhex_seq: latest.seq, augments, champions, tiers };
+        DataPack { patch: latest.patch.clone(), aramhex_seq: latest.seq, augments, champions, tiers, rates };
     let unlisted = pack.drop_unknown_tiers();
     if unlisted > 0 {
         println!("AramHex champions missing from CommunityDragon's list (tiers dropped): {unlisted}");

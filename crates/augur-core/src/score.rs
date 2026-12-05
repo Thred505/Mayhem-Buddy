@@ -1,13 +1,26 @@
 //! What each card shows: the tier for your champion, and which earlier pick it fits.
 
-use crate::pack::{DataPack, Tier};
+use crate::pack::{DataPack, Tier, percent};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CardView {
     pub augment_id: i64,
     pub tier: Tier,
+    /// The win rate behind the letter, in percent; see DataPack::win_rate.
+    pub win_rate: Option<f32>,
     /// Name of the picked augment this offer shares the most tags with (the most recent on a tie).
     pub fits: Option<String>,
+}
+
+impl CardView {
+    /// The grade as the game log writes it: "S 54.2%", "S" without a number, or "few games".
+    pub fn label(&self) -> String {
+        match (self.tier, self.win_rate) {
+            (Tier::FewGames | Tier::NoData, _) => "few games".to_string(),
+            (t, Some(rate)) => format!("{} {}", t.to_char(), percent(rate)),
+            (t, None) => t.to_char().to_string(),
+        }
+    }
 }
 
 /// One view per offer, in offer order. `picks` are in the order they were taken.
@@ -17,6 +30,7 @@ pub fn score(pack: &DataPack, champion_id: Option<i64>, offers: &[i64], picks: &
         .map(|&offer| CardView {
             augment_id: offer,
             tier: champion_id.map_or(Tier::NoData, |c| pack.tier(c, offer)),
+            win_rate: champion_id.and_then(|c| pack.win_rate(c, offer)),
             fits: fits(pack, offer, picks),
         })
         .collect()
@@ -110,5 +124,18 @@ mod tests {
     fn never_fits_itself() {
         let views = score(&sample_pack(), Some(1), &[1003], &[1003]);
         assert_eq!(views[0].fits, None);
+    }
+
+    #[test]
+    fn each_view_carries_the_rate_behind_its_letter_and_a_log_label() {
+        let views = score(&sample_pack(), Some(1), &[1001, 1003, 1004], &[]);
+        let rates: Vec<Option<f32>> = views.iter().map(|v| v.win_rate).collect();
+        assert_eq!(rates, vec![Some(54.2), None, None]);
+        let labels: Vec<String> = views.iter().map(CardView::label).collect();
+        assert_eq!(labels, vec!["S 54.2%", "few games", "few games"]);
+        let mut old = sample_pack();
+        old.rates.clear();
+        assert_eq!(score(&old, Some(1), &[1001], &[])[0].label(), "S", "an old pack: the letter alone");
+        assert_eq!(score(&sample_pack(), None, &[1001], &[])[0].win_rate, None, "no champion yet");
     }
 }

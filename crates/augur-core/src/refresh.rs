@@ -33,12 +33,16 @@ pub enum Outcome {
 
 /// The pack to start with: the cache if it is valid and strictly newer than the starter copy. At the
 /// same seq the starter wins, so tags fixed in a new build reach users who already have a cache. A
-/// winning cache still takes its tags from the starter for every augment the starter knows.
+/// winning cache still takes its tags from the starter for every augment the starter knows. A cache
+/// from before win rates (no `rates`) loses to a starter that has them, so the numbers show at once.
+/// If AramHex is newer still, the usual startup check fetches it.
 pub fn load(cache_dir: &Path, starter: &DataPack) -> DataPack {
     let cached =
         std::fs::read_to_string(cache_dir.join(CACHE_FILE)).ok().and_then(|s| DataPack::from_json(&s).ok());
     match cached {
-        Some(mut c) if c.aramhex_seq > starter.aramhex_seq => {
+        Some(mut c)
+            if c.aramhex_seq > starter.aramhex_seq && (!c.rates.is_empty() || starter.rates.is_empty()) =>
+        {
             for a in &mut c.augments {
                 if let Some(s) = starter.augment(a.id) {
                     a.tags = s.tags.clone();
@@ -119,9 +123,9 @@ fn newer_pack(
         }
         (augments, cdragon::champions(&get(cdragon::CHAMPIONS)?)?)
     };
-    let tiers = tiers::compute(&augments, &total, &casual);
+    let tiers::Table { tiers, rates } = tiers::compute(&augments, &total, &casual);
     let seq = latest.seq;
-    let mut pack = DataPack { patch: latest.patch, aramhex_seq: seq, augments, champions, tiers };
+    let mut pack = DataPack { patch: latest.patch, aramhex_seq: seq, augments, champions, tiers, rates };
     pack.drop_unknown_tiers();
     // A source that suddenly covers far fewer champions is broken, not news. Counted after the
     // drop, so a cut-short champion list counts as fewer champions too.
@@ -239,6 +243,7 @@ pub(crate) mod tests {
         assert_eq!(pack.augments, sample_pack().augments);
         assert_eq!(pack.tier(1, 1002), Tier::S);
         assert_eq!(pack.tier(1, 1003), Tier::D);
+        assert!(pack.win_rate(1, 1002).is_some(), "a refresh keeps the numbers");
         assert!(!net.was_asked("CD/cherry-augments.json"));
         assert_eq!(load(&dir, &sample_pack()), pack);
     }
@@ -364,6 +369,17 @@ pub(crate) mod tests {
         newer.aramhex_seq = 25;
         std::fs::write(dir.join(CACHE_FILE), newer.to_json()).unwrap();
         assert_eq!(load(&dir, &starter), newer);
+        let mut no_rates = newer.clone();
+        no_rates.rates.clear();
+        std::fs::write(dir.join(CACHE_FILE), no_rates.to_json()).unwrap();
+        assert_eq!(
+            load(&dir, &starter),
+            starter,
+            "a cache from before win rates loses to a starter with them"
+        );
+        let mut plain_starter = sample_pack();
+        plain_starter.rates.clear();
+        assert_eq!(load(&dir, &plain_starter).aramhex_seq, 25, "unless the starter has none either");
     }
 
     #[test]
@@ -378,10 +394,12 @@ pub(crate) mod tests {
         only_cached.tags = vec!["kept".into()];
         cache.augments.push(only_cached);
         cache.tiers = BTreeMap::from([(1, "AAAAA".to_string()), (62, "DACB?".to_string())]);
+        cache.rates = BTreeMap::from([(1, vec![5000; 5]), (62, vec![5000; 5])]);
         std::fs::write(dir.join(CACHE_FILE), cache.to_json()).unwrap();
         let loaded = load(&dir, &starter);
         assert_eq!(loaded.aramhex_seq, 25);
         assert_eq!(loaded.tiers, cache.tiers);
+        assert_eq!(loaded.rates, cache.rates);
         assert_eq!(loaded.augment(1001).unwrap().tags, vec!["ap".to_string()]);
         assert_eq!(loaded.augment(9999).unwrap().tags, vec!["kept".to_string()]);
     }

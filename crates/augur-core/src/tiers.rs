@@ -1,4 +1,4 @@
-//! AramHex stats turned into tier letters. Raw win rates never leave this module.
+//! AramHex stats turned into tier letters, and the win rate each letter came from.
 //!
 //! For each champion and each rarity, an augment's win rate is compared with the median win rate
 //! of that champion's augments of the same rarity. The gap, in percentage points, picks the letter.
@@ -43,10 +43,18 @@ fn rarity_index(r: Rarity) -> usize {
     }
 }
 
-/// One tier string per champion in `total`: one char per augment, in `augments` order.
-/// `casual` is used where it has at least `MIN_GAMES`; otherwise `total` is.
-pub fn compute(augments: &[Augment], total: &HeroAugments, casual: &HeroAugments) -> BTreeMap<i64, String> {
-    let mut out = BTreeMap::new();
+/// Per champion, in `augments` order: one tier char per augment, and the win rate each letter
+/// came from in basis points (5420 = 54.2 %), 0 where there's no letter.
+#[derive(Debug, Default, PartialEq)]
+pub struct Table {
+    pub tiers: BTreeMap<i64, String>,
+    pub rates: BTreeMap<i64, Vec<u16>>,
+}
+
+/// One tier string and one rate row per champion in `total`: one entry per augment, in `augments`
+/// order. `casual` is used where it has at least `MIN_GAMES`; otherwise `total` is.
+pub fn compute(augments: &[Augment], total: &HeroAugments, casual: &HeroAugments) -> Table {
+    let mut out = Table::default();
     for (&champion, stats) in total {
         let casual_stats = casual.get(&champion);
         let mut fixed: Vec<Option<Tier>> = vec![None; augments.len()];
@@ -79,7 +87,13 @@ pub fn compute(augments: &[Augment], total: &HeroAugments, casual: &HeroAugments
                 fixed[i].unwrap_or_else(|| letter(win_rate[i] - centre[rarity_index(a.rarity)])).to_char()
             })
             .collect();
-        out.insert(champion, tiers);
+        let rates: Vec<u16> = (0..augments.len())
+            .map(|i| {
+                if fixed[i].is_some() { 0 } else { (win_rate[i] * 100.0).round().clamp(0.0, 10_000.0) as u16 }
+            })
+            .collect();
+        out.tiers.insert(champion, tiers);
+        out.rates.insert(champion, rates);
     }
     out
 }
@@ -130,14 +144,16 @@ mod tests {
             ],
         );
         let tiers = compute(&augs, &total, &HashMap::new());
-        assert_eq!(tiers[&1], "BACSDB");
+        assert_eq!(tiers.tiers[&1], "BACSDB");
     }
 
     #[test]
     fn marks_few_games_and_missing_stats() {
         let augs = vec![aug(1, Rarity::Silver), aug(2, Rarity::Silver), aug(3, Rarity::Silver)];
         let total = table(1, &[(1, stat(5000, 0.5)), (2, stat(2999, 0.9))]);
-        assert_eq!(compute(&augs, &total, &HashMap::new())[&1], "B?-");
+        let t = compute(&augs, &total, &HashMap::new());
+        assert_eq!(t.tiers[&1], "B?-");
+        assert_eq!(t.rates[&1], vec![5000, 0, 0]);
     }
 
     #[test]
@@ -145,7 +161,7 @@ mod tests {
         let augs = vec![aug(1, Rarity::Silver), aug(2, Rarity::Silver)];
         let thin = Stat { games: 99, wins: 90, win_rate: 0.9, low_sample: false };
         let total = table(1, &[(1, stat(5000, 0.5)), (2, thin)]);
-        assert_eq!(compute(&augs, &total, &HashMap::new())[&1], "B?");
+        assert_eq!(compute(&augs, &total, &HashMap::new()).tiers[&1], "B?");
     }
 
     #[test]
@@ -153,7 +169,7 @@ mod tests {
         let augs = vec![aug(1, Rarity::Silver), aug(2, Rarity::Silver), aug(3, Rarity::Silver)];
         let total = table(1, &[(1, stat(5000, 0.50)), (2, stat(5000, 0.50)), (3, stat(5000, 0.50))]);
         let casual = table(1, &[(3, Stat { games: MIN_GAMES, wins: 55, win_rate: 0.55, low_sample: true })]);
-        assert_eq!(compute(&augs, &total, &casual)[&1], "BBS");
+        assert_eq!(compute(&augs, &total, &casual).tiers[&1], "BBS");
     }
 
     #[test]
@@ -164,7 +180,7 @@ mod tests {
             1,
             &[(1, stat(5000, 0.50)), (2, stat(5000, 0.52)), (3, stat(5000, 0.48)), (4, stat(5000, 0.54))],
         );
-        assert_eq!(compute(&augs, &total, &HashMap::new())[&1], "BBCA");
+        assert_eq!(compute(&augs, &total, &HashMap::new()).tiers[&1], "BBCA");
     }
 
     #[test]
@@ -173,6 +189,29 @@ mod tests {
         let total = table(1, &[(1, stat(5000, 0.50)), (2, stat(5000, 0.50)), (3, stat(5000, 0.50))]);
         // Casual says augment 3 is +5 points; augment 2's casual row is too small to use.
         let casual = table(1, &[(1, stat(4000, 0.50)), (2, stat(99, 0.90)), (3, stat(4000, 0.55))]);
-        assert_eq!(compute(&augs, &total, &casual)[&1], "BBS");
+        assert_eq!(compute(&augs, &total, &casual).tiers[&1], "BBS");
+    }
+
+    #[test]
+    fn keeps_the_rate_each_letter_came_from_in_basis_points() {
+        let augs = vec![
+            aug(1, Rarity::Silver),
+            aug(2, Rarity::Silver),
+            aug(3, Rarity::Silver),
+            aug(4, Rarity::Silver),
+        ];
+        let total = table(
+            1,
+            &[(1, stat(5000, 0.50)), (2, stat(5000, 0.5125)), (3, stat(5000, 0.47)), (4, stat(2999, 0.9))],
+        );
+        // Casual has enough games for augment 3, so its letter and its number both come from casual.
+        let casual = table(1, &[(3, stat(4000, 0.5555)), (2, stat(99, 0.90))]);
+        let t = compute(&augs, &total, &casual);
+        assert_eq!(t.tiers[&1], "BBS?");
+        assert_eq!(
+            t.rates[&1],
+            vec![5000, 5125, 5555, 0],
+            "few games has no number; 2's casual row is too small"
+        );
     }
 }
