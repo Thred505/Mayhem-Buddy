@@ -112,6 +112,9 @@ impl eframe::App for App {
         }
         match frame.action {
             Action::OpenLogs => {
+                // A folder deleted while Augur runs is made again first: Explorer given a folder
+                // that isn't there opens its default one. If it can't be made, that's what opens.
+                let _ = std::fs::create_dir_all(&self.logs);
                 if let Err(e) = std::process::Command::new("explorer").arg(&self.logs).spawn() {
                     let _ = self.log.send(format!("Couldn't open the logs folder: {e}"));
                 }
