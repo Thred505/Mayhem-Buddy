@@ -4,6 +4,7 @@
 //! threads and publish into `Shared`.
 
 use crate::paths;
+use crate::run::AppWindows;
 use crate::win::overlay::OverlayWindow;
 use augur_core::fetch::Http;
 use augur_core::game::Status;
@@ -294,6 +295,8 @@ fn start_workers(
             }
         };
         if let Some(e) = failure {
+            // The error box waits for a click: no marks stay over the game meanwhile.
+            windows.overlay(&Overlay::default());
             crate::win::error_box(&e);
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
             ctx.request_repaint_of(ViewportId::ROOT);
@@ -308,7 +311,7 @@ struct Windows {
     shared: Arc<Mutex<Shared>>,
 }
 
-impl crate::run::AppWindows for Windows {
+impl AppWindows for Windows {
     fn view(&mut self, view: &View) {
         Shared::lock(&self.shared).view = view.clone();
         self.ctx.request_repaint_of(ViewportId::ROOT);
