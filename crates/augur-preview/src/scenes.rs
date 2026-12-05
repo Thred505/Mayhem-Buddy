@@ -106,7 +106,7 @@ pub fn overlays(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         card("Bread And Butter", "Your Q gains 100 Ability Haste."),
         card("Archmage", "Your Ability damage refunds part of your cooldowns."),
     ];
-    let sword = Some("Fits Upgrade Sword of Blossoming Dawn");
+    let sword = Some("Upgrades your Sword of Blossoming Dawn");
     let under = [
         "Archmage loop: Alternate your two loop spells; keep the others ready so every refund lands on the loop.",
         "haste 85 / 220 · E 4.9 s, Q 5.4 s",
@@ -127,7 +127,7 @@ pub fn overlays(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
             art: false,
             cards: &gold,
             overlay: three(
-                &[(Letter('S'), None), (Letter('C'), Some("Fits Back To Basics")), (FewGames, None)],
+                &[(Letter('S'), None), (Letter('C'), Some("Strong with Back To Basics")), (FewGames, None)],
                 &[],
             ),
         },
@@ -139,8 +139,8 @@ pub fn overlays(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
             cards: &prismatic,
             overlay: three(
                 &[
-                    (Letter('A'), Some("Fits Biggest Snowball Ever")),
-                    (Letter('B'), Some("Fits Heavy Hitter")),
+                    (Letter('A'), Some("Snowballs off your takedowns")),
+                    (Letter('B'), Some("Feeds Heavy Hitter: healing")),
                     (Letter('D'), None),
                 ],
                 &[],

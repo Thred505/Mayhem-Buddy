@@ -33,7 +33,7 @@ pub struct Card {
     /// The win rate the letter came from, in percent (54.2): none with few games or no data, or
     /// with a pack from before win rates.
     pub win_rate: Option<f32>,
-    /// The margin note: "Fits Magic Missile", "+60 haste → 145 / 220", …
+    /// The margin note: "Strong with Goliath", "+60 haste → 145 / 220", …
     pub note: Option<String>,
 }
 
@@ -120,9 +120,13 @@ fn dead(scene: &Scene) -> Option<DeadPanel> {
 mod tests {
     use super::*;
     use crate::pack::{DataPack, sample_pack};
+    use crate::reasons::Reasons;
     use crate::riot::Build;
     use crate::styles::{StylePack, sample_styles};
     use std::collections::BTreeMap;
+    use std::sync::LazyLock;
+
+    static NO_REASONS: LazyLock<Reasons> = LazyLock::new(Reasons::default);
 
     // sample_pack: Annie (1) is S, B, few games and no data on 1001 to 1004. sample_styles:
     // "Missile loop" starts with 1001 and has a haste goal for Annie; 1003 adds 60 haste.
@@ -145,7 +149,7 @@ mod tests {
         picks: &'a [i64],
         build: Option<&'a Build>,
     ) -> Scene<'a> {
-        Scene { pack, styles, champion, picks, build }
+        Scene { pack, styles, champion, picks, build, reasons: &NO_REASONS }
     }
 
     #[test]

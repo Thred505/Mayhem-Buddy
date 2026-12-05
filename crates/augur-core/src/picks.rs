@@ -65,7 +65,7 @@ impl Tracker {
         &self.picks
     }
 
-    /// The augments picked so far, in order, for the "Fits" line.
+    /// The augments picked so far, in order, for the notes.
     pub fn known(&self) -> Vec<i64> {
         self.picks.iter().filter_map(|p| if let Pick::Known(id) = p { Some(*id) } else { None }).collect()
     }

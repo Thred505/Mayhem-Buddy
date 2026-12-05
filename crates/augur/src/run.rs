@@ -14,6 +14,7 @@ use augur_core::overlay::Overlay;
 use augur_core::pack::DataPack;
 use augur_core::picks::{Check, Event, Pick, Tracker, check};
 use augur_core::reader::Ocr;
+use augur_core::reasons::Reasons;
 use augur_core::riot::{self, Build, Lockfile, Session, WindowMode};
 use augur_core::styles::StylePack;
 use augur_ui::status::{View, data_line};
@@ -265,7 +266,15 @@ impl<'a> Runner<'a> {
             .filter(|(_, at)| self.clock.saturating_duration_since(*at) <= BUILD_FRESH)
             .map(|(b, _)| b);
         let champion = self.watcher.game().and_then(|g| g.champion);
-        Some(f(&Scene { pack: &self.pack, styles, champion, picks: &picks, build }))
+        // No card reasons in the game loop yet.
+        Some(f(&Scene {
+            pack: &self.pack,
+            styles,
+            champion,
+            picks: &picks,
+            build,
+            reasons: &Reasons::default(),
+        }))
     }
 
     /// What the main window shows now.

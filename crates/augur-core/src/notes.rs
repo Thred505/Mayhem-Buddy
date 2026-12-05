@@ -1,10 +1,10 @@
-//! What the play styles add to a pick: one note per card, the lines under the cards, and what
-//! shows while you're dead. Pure: the run loop and the overlay only display what this returns.
+//! What the play styles and the card reasons add to a pick: one note per card, the lines under the
+//! cards, and what shows while you're dead. Pure: the run loop and the overlay only display what this returns.
 
 use crate::goals::{base_at_rank, cooldown_now};
 use crate::pack::{DataPack, Tier};
+use crate::reasons::Reasons;
 use crate::riot::Build;
-use crate::score;
 use crate::styles::{Damage, Goal, Kind, SLOTS, Source, Style, StylePack};
 
 /// The most item suggestions shown while you're dead.
@@ -16,10 +16,15 @@ pub enum Note {
     Goal { stat: String, add: f64, now: f64, target: f64 },
     /// "Builds Spellblade (2 of 3)": the offer belongs to a style you've started; `n` counts it.
     Builds { style: String, n: u32, full: u32 },
+    /// "Strong with Goliath": the offer and one of your picks are measured strong together on
+    /// your champion.
+    Pair { line: String },
+    /// "Feeds Goliath: size" or "Goliath feeds it: size": one of the two powers the other.
+    Feed { line: String },
     /// "Unlocks Archmage loop": taking the offer starts a style that suits your champion.
     Unlocks { style: String },
-    /// "Fits Magic Missile": the offer shares tags with an augment you picked.
-    Fits { augment: String },
+    /// Why the card is strong (S, A) or weak (D) on your champion.
+    Reason { line: String },
 }
 
 impl Note {
@@ -35,7 +40,7 @@ impl Note {
             Note::Builds { style, n, full } if n <= full => format!("Builds {style} ({n} of {full})"),
             Note::Builds { style, .. } => format!("Builds {style}"),
             Note::Unlocks { style } => format!("Unlocks {style}"),
-            Note::Fits { augment } => format!("Fits {augment}"),
+            Note::Pair { line } | Note::Feed { line } | Note::Reason { line } => line.clone(),
         }
     }
 }
@@ -105,6 +110,8 @@ pub struct Scene<'a> {
     pub picks: &'a [i64],
     /// `None` when the game hasn't answered lately: notes that need numbers are left out.
     pub build: Option<&'a Build>,
+    /// The card reasons: pairs, feeds and the line for each card that stands out.
+    pub reasons: &'a Reasons,
 }
 
 impl Scene<'_> {
@@ -166,9 +173,11 @@ impl Scene<'_> {
         self.champion.and_then(|c| self.styles.traps.get(&c)).is_some_and(|t| t.contains(&offer))
     }
 
-    /// One note for an offered augment, the first that applies: goal progress, then a chain you've
-    /// started, then a style it unlocks, then a tag match with a pick. A trap on your champion
-    /// gets no chain or unlock note.
+    /// One note for an offered augment, the first that applies: goal progress, a chain you've
+    /// started, a strong pair with a pick, a pick it feeds or that feeds it, a style it unlocks,
+    /// then why it's strong (S, A) or weak (D) on your champion. A trap on your champion gets no
+    /// chain, pair, feed or unlock note, and a D card no pair or feed, so a note never argues
+    /// with the letter.
     pub fn note(&self, offer: i64) -> Option<Note> {
         if let Some((_, stat, now, target)) = self.goal()
             && let Some(add) = self.styles.grants.get(&offer).and_then(|g| g.get(stat)).filter(|a| **a > 0.0)
@@ -186,6 +195,13 @@ impl Scene<'_> {
         if let Some((s, held, _)) = builds {
             return Some(Note::Builds { style: s.name.clone(), n: held + 1, full: s.full });
         }
+        let tier = self.champion.map_or(Tier::NoData, |c| self.pack.tier(c, offer));
+        if !trap
+            && tier != Tier::D
+            && let Some(note) = self.link(offer)
+        {
+            return Some(note);
+        }
         let unlocks = self
             .styles
             .styles
@@ -197,8 +213,24 @@ impl Scene<'_> {
         if let Some(s) = unlocks {
             return Some(Note::Unlocks { style: s.name.clone() });
         }
-        let view = score::score(self.pack, self.champion, &[offer], self.picks).pop()?;
-        view.fits.map(|augment| Note::Fits { augment })
+        let c = self.champion?;
+        let line = match tier {
+            Tier::S | Tier::A => self.reasons.strong(c, offer),
+            Tier::D => self.reasons.weak(c, offer),
+            _ => None,
+        }?;
+        Some(Note::Reason { line: line.to_string() })
+    }
+
+    /// A measured strong pair with one of your picks, else a pick the offer feeds or that feeds
+    /// it; the most recent pick first in each. The offer itself never counts as a pick.
+    fn link(&self, offer: i64) -> Option<Note> {
+        let recent = || self.picks.iter().rev().copied().filter(move |p| *p != offer);
+        let pair = self.champion.and_then(|c| recent().find_map(|p| self.reasons.pair(c, offer, p)));
+        if let Some(line) = pair {
+            return Some(Note::Pair { line: line.to_string() });
+        }
+        recent().find_map(|p| self.reasons.feed(offer, p)).map(|line| Note::Feed { line: line.to_string() })
     }
 
     /// A hand style that names your champion always passes; otherwise the offer's tier for your
@@ -304,8 +336,12 @@ impl Scene<'_> {
 mod tests {
     use super::*;
     use crate::pack::sample_pack;
+    use crate::reasons::{Reasons, sample_reasons};
     use crate::styles::sample_styles;
     use std::collections::BTreeMap;
+    use std::sync::LazyLock;
+
+    static NO_REASONS: LazyLock<Reasons> = LazyLock::new(Reasons::default);
 
     // sample_pack: Magic Missile 1001 (ap), Blade Waltz 1002 (ad), Upgrade Immolate 1003 (tank,
     // burn), Shield Bash 1004 (tank, shield); Annie (1) is S, B, few games, no data; Wukong (62)
@@ -328,7 +364,7 @@ mod tests {
         picks: &'a [i64],
         build: Option<&'a Build>,
     ) -> Scene<'a> {
-        Scene { pack, styles, champion: Some(champion), picks, build }
+        Scene { pack, styles, champion: Some(champion), picks, build, reasons: &NO_REASONS }
     }
 
     #[test]
@@ -383,11 +419,83 @@ mod tests {
     }
 
     #[test]
-    fn otherwise_the_tag_match_shows() {
+    fn a_shared_tag_alone_makes_no_note() {
         let (pack, styles) = (sample_pack(), sample_styles(1));
-        // Upgrade Immolate alone doesn't start the loop (it's support); Shield Bash shares "tank".
+        // Shield Bash shares "tank" with Upgrade Immolate: that used to read "Fits Upgrade Immolate".
         let s = scene(&pack, &styles, 1, &[1003], None);
-        assert_eq!(s.note(1004).unwrap().text(), "Fits Upgrade Immolate");
+        assert_eq!(s.note(1004), None);
+    }
+
+    #[test]
+    fn a_pick_measured_strong_with_the_offer_says_so() {
+        let (pack, styles, reasons) = (sample_pack(), sample_styles(1), sample_reasons(1));
+        // Wukong holds Blade Waltz; Upgrade Immolate (C for him) is measured strong with it.
+        let w = Scene { reasons: &reasons, ..scene(&pack, &styles, 62, &[1002], None) };
+        assert_eq!(w.note(1003), Some(Note::Pair { line: "Strong with Blade Waltz".into() }));
+        let a = Scene { reasons: &reasons, ..scene(&pack, &styles, 1, &[1002], None) };
+        assert_eq!(
+            a.note(1003).unwrap().text(),
+            "Feeds Blade Waltz: dashes",
+            "pairs are per champion; Annie gets the feed"
+        );
+    }
+
+    #[test]
+    fn the_pair_beats_the_feed_then_the_latest_pick_wins() {
+        let (pack, styles, reasons) = (sample_pack(), sample_styles(1), sample_reasons(1));
+        // Shield Bash, picked later, feeds Upgrade Immolate; the pair with Blade Waltz still wins.
+        let w = Scene { reasons: &reasons, ..scene(&pack, &styles, 62, &[1002, 1004], None) };
+        assert_eq!(w.note(1003).unwrap().text(), "Strong with Blade Waltz");
+        // Annie has no pairs: of her two feeds, the latest pick's.
+        let a = Scene { reasons: &reasons, ..scene(&pack, &styles, 1, &[1002, 1004], None) };
+        assert_eq!(a.note(1003), Some(Note::Feed { line: "Shield Bash feeds it: shields".into() }));
+        let a = Scene { reasons: &reasons, ..scene(&pack, &styles, 1, &[1004, 1002], None) };
+        assert_eq!(a.note(1003).unwrap().text(), "Feeds Blade Waltz: dashes");
+    }
+
+    #[test]
+    fn a_d_card_or_a_trap_gets_no_pair_or_feed() {
+        let (pack, reasons) = (sample_pack(), sample_reasons(1));
+        let mut styles = sample_styles(1);
+        // Magic Missile is D for Wukong and measured strong with Blade Waltz: its weak line shows.
+        let w = Scene { reasons: &reasons, ..scene(&pack, &styles, 62, &[1002], None) };
+        assert_eq!(w.note(1001), Some(Note::Reason { line: "AP augment, you're AD".into() }));
+        styles.traps.insert(62, vec![1003]);
+        let w = Scene { reasons: &reasons, ..scene(&pack, &styles, 62, &[1002], None) };
+        assert_eq!(w.note(1003), None, "a trap: no pair, no feed, and a C card has no line");
+    }
+
+    #[test]
+    fn the_champion_line_comes_last_and_only_on_s_a_and_d() {
+        let (pack, styles, reasons) = (sample_pack(), sample_styles(1), sample_reasons(1));
+        let a = Scene { reasons: &reasons, ..scene(&pack, &styles, 1, &[], None) };
+        assert_eq!(a.note(1001).unwrap().text(), "Unlocks Missile loop", "Unlocks beats the line");
+        let mut none = sample_styles(1);
+        none.styles.clear();
+        let a = Scene { reasons: &reasons, ..scene(&pack, &none, 1, &[], None) };
+        assert_eq!(a.note(1001), Some(Note::Reason { line: "Missiles for your spells".into() }));
+        assert_eq!(a.note(1002), None, "Blade Waltz is B for Annie: its line never shows");
+        // A line kept as the other kind doesn't show: Wukong's Blade Waltz (A) with only a weak line.
+        let mut swapped = sample_reasons(1);
+        let line = swapped.strong.get_mut(&62).unwrap().remove(&1002).unwrap();
+        swapped.weak.get_mut(&62).unwrap().insert(1002, line);
+        let w = Scene { reasons: &swapped, ..scene(&pack, &none, 62, &[], None) };
+        assert_eq!(w.note(1002), None);
+    }
+
+    #[test]
+    fn notes_keep_their_order() {
+        let (pack, styles, reasons) = (sample_pack(), sample_styles(1), sample_reasons(1));
+        // A chain beats a pair: Shield Bash builds Waltz Wukong, though it's paired with Blade Waltz here.
+        let mut paired = sample_reasons(1);
+        paired.pairs.get_mut(&62).unwrap().insert(1004, vec![[1002, 4]]);
+        let w = Scene { reasons: &paired, ..scene(&pack, &styles, 62, &[1002], None) };
+        assert_eq!(w.note(1004).unwrap().text(), "Builds Waltz Wukong (2 of 2)");
+        // A pair beats Unlocks: Blade Waltz would unlock Waltz Wukong, but it's paired with Upgrade Immolate.
+        let w = Scene { reasons: &reasons, ..scene(&pack, &styles, 62, &[1003], None) };
+        assert_eq!(w.note(1002).unwrap().text(), "Strong with Upgrade Immolate");
+        let w = scene(&pack, &styles, 62, &[1003], None);
+        assert_eq!(w.note(1002).unwrap().text(), "Unlocks Waltz Wukong", "without reasons");
     }
 
     #[test]
@@ -459,6 +567,7 @@ mod tests {
         assert_eq!(live_stat("haste"), Some("abilityHaste"));
         assert_eq!(live_stat("mana"), None);
         assert_eq!((base_item(773115), base_item(3115)), (3115, 3115));
+        assert_eq!(Note::Feed { line: "Feeds Goliath: size".into() }.text(), "Feeds Goliath: size");
     }
 
     #[test]
@@ -545,7 +654,7 @@ mod tests {
         let w = scene(&pack, &styles, 62, &[], None);
         assert_eq!(w.note(1002), None, "no unlock");
         let w = scene(&pack, &styles, 62, &[1003], None);
-        assert_eq!(w.note(1004).unwrap().text(), "Fits Upgrade Immolate", "falls through to the tag match");
+        assert_eq!(w.note(1004), None, "no unlock, and the tag match is gone");
         let a = scene(&pack, &styles, 1, &[], None);
         assert_eq!(a.note(1001).unwrap().text(), "Unlocks Missile loop", "traps are per champion");
     }
