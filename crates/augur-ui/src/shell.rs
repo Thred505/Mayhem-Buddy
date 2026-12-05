@@ -127,13 +127,16 @@ pub struct Frame {
 pub struct Shell {
     shared: Arc<Mutex<Shared>>,
     screen: Screen,
+    /// The window's center in the last frame it wasn't minimized (minimized, Windows parks it
+    /// far off-screen).
+    center: Option<Pos2>,
     /// The startup window's center, kept for the main window once it has its size.
     recenter: Option<Pos2>,
 }
 
 impl Shell {
     pub fn new(shared: Arc<Mutex<Shared>>) -> Shell {
-        Shell { shared, screen: Screen::Startup, recenter: None }
+        Shell { shared, screen: Screen::Startup, center: None, recenter: None }
     }
 
     pub fn screen(&self) -> Screen {
@@ -148,12 +151,15 @@ impl Shell {
             let v = i.viewport();
             ((v.inner_rect, v.outer_rect), v.minimized == Some(true))
         });
+        if !minimized && let Some(outer) = viewport.1 {
+            self.center = Some(outer.center());
+        }
         // A copy of what this frame shows, so the workers can publish while it paints.
         let content = {
             let shared = Shared::lock(&self.shared);
             if self.screen == Screen::Startup && shared.startup.done(now) {
                 self.screen = Screen::Main;
-                self.recenter = viewport.1.map(|r| r.center());
+                self.recenter = self.center;
                 commands.push(ViewportCommand::Decorations(true));
             }
             match self.screen {
@@ -309,6 +315,35 @@ mod tests {
         assert_eq!(f.commands, vec![ViewportCommand::OuterPosition(startup.center() - outer / 2.0)]);
         let f = frame(&ctx, &mut shell, t + MIN_SHOWN, Some(main), 32.0);
         assert!(f.commands.is_empty(), "moved once: {:?}", f.commands);
+    }
+
+    #[test]
+    fn minimized_through_the_switch_the_main_window_still_takes_the_startup_center() {
+        let t = Instant::now();
+        let data = shared(t);
+        let (ctx, mut shell) = (ctx(), Shell::new(data.clone()));
+        let size = size_asked(&frame(&ctx, &mut shell, t, None, 0.0)).unwrap();
+        let startup = Rect::from_min_size(Pos2::new(800.0, 400.0), size);
+        let mut commands = frame(&ctx, &mut shell, t, Some(startup), 0.0).commands;
+        // Windows parks a minimized window far off-screen.
+        let parked = Rect::from_min_size(Pos2::new(-32000.0, -32000.0), vec2(160.0, 28.0));
+        commands.extend(run(&ctx, &mut shell, t, Some(parked), 0.0, Some(true)).0.commands);
+        Shared::lock(&data).startup.finish(Finish::Done, t);
+        let f = run(&ctx, &mut shell, t + MIN_SHOWN, Some(parked), 0.0, Some(true)).0;
+        assert_eq!(shell.screen(), Screen::Main);
+        assert_eq!(f.commands, vec![ViewportCommand::Decorations(true)], "nothing else while minimized");
+        // Restored at the startup size, now with a title bar: it fits, then moves once.
+        let f = frame(&ctx, &mut shell, t + MIN_SHOWN, Some(startup), 32.0);
+        let size = size_asked(&f).expect("asks for the main size");
+        commands.extend(f.commands);
+        let main = Rect::from_min_size(startup.min, size);
+        for _ in 0..2 {
+            commands.extend(frame(&ctx, &mut shell, t + MIN_SHOWN, Some(main), 32.0).commands);
+        }
+        let moves: Vec<_> =
+            commands.iter().filter(|c| matches!(c, ViewportCommand::OuterPosition(_))).collect();
+        let outer = vec2(size.x, size.y + 32.0);
+        assert_eq!(moves, vec![&ViewportCommand::OuterPosition(startup.center() - outer / 2.0)]);
     }
 
     /// Every text a pass drew, with its bounds.
