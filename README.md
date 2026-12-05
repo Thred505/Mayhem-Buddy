@@ -85,8 +85,8 @@ installed Augur with a higher version ignores it.
   Each cast refunds `refund` (default: the first core augment's `RefundPercent`) of its base
   cooldown to the other spell; `loop_s` is how soon a spell must be back. The two loop spells are
   the two basic spells with the shortest max-rank cooldown. The build also tries every rank of the
-  two (1–5, R 1–3) and keeps the ranks that need the least haste as the target's `hold`; when that
-  saves 50 haste or more, Augur shows it: "Keep Q at rank 1 · haste 85 / 255 (510 maxed)". `stat`
+  two (1–5, R 1–3) and, when lower ranks need less haste than max ranks, keeps the best as the
+  target's `hold`; when that saves 50 haste or more, Augur shows it: "Keep Q at rank 1 · haste 85 / 255 (510 maxed)". `stat`
   sets one threshold, e.g.
   `{ "type": "stat", "stat": "crit", "target": 1.0 }`.
 - `overrides`, per champion: `skip`, `spells`, `items`, `target` (a hand-set number instead of the
