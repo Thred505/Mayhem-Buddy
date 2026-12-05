@@ -61,6 +61,12 @@ pub fn init_winrt() {
     }
 }
 
+/// The local date and time: year, month, day, hour, minute, second.
+pub fn local_time() -> (u32, u32, u32, u32, u32, u32) {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    (t.wYear.into(), t.wMonth.into(), t.wDay.into(), t.wHour.into(), t.wMinute.into(), t.wSecond.into())
+}
+
 /// Print to the terminal Augur was started from, if any. The exe has no console of its own.
 pub fn attach_console() {
     unsafe {

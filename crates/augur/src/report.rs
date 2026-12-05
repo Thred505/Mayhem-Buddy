@@ -71,6 +71,51 @@ pub fn stamp() -> String {
     format!("{millis:015}")
 }
 
+/// Year, month, day, hour, minute, second.
+type DateTime = (u32, u32, u32, u32, u32, u32);
+
+/// `(2026, 12, 5, 21, 4, 9)` as `2026-12-05 21:04:09`.
+fn format_time((year, month, day, hour, minute, second): DateTime) -> String {
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}")
+}
+
+/// The local date and time on this machine's clock.
+#[cfg(windows)]
+fn local_time() -> DateTime {
+    crate::win::local_time()
+}
+
+/// Augur ships for Windows only; on other systems (tests, development runs) this is UTC.
+#[cfg(not(windows))]
+fn local_time() -> DateTime {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    utc_from_secs(secs as i64)
+}
+
+/// Seconds since 1970 as a UTC date and time.
+#[cfg(any(test, not(windows)))]
+fn utc_from_secs(secs: i64) -> DateTime {
+    let (year, month, day) = civil_from_days(secs.div_euclid(86_400));
+    let in_day = secs.rem_euclid(86_400) as u32;
+    (year, month, day, in_day / 3600, in_day % 3600 / 60, in_day % 60)
+}
+
+/// The calendar date `days` days after 1970-01-01 (negative before), by Howard Hinnant's
+/// `civil_from_days`.
+#[cfg(any(test, not(windows)))]
+fn civil_from_days(days: i64) -> (u32, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z.rem_euclid(146_097);
+    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = (day_of_year - (153 * shifted_month + 2) / 5 + 1) as u32;
+    let month = if shifted_month < 10 { shifted_month + 3 } else { shifted_month - 9 } as u32;
+    let year = (year_of_era + era * 400) as u32 + u32::from(month <= 2);
+    (year, month, day)
+}
+
 /// The size at which `augur.log` and `watch.log` are rolled over.
 pub const LOG_CAP: u64 = 5 * 1024 * 1024;
 
@@ -114,8 +159,7 @@ impl Log {
     }
 
     pub fn say(&mut self, line: &str) {
-        let secs =
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let when = format_time(local_time());
         if self.echo {
             let _ = writeln!(std::io::stdout(), "{line}");
         }
@@ -125,7 +169,7 @@ impl Log {
         if self.file.is_none() {
             self.reopen();
         }
-        let text = format!("{secs} {line}\n");
+        let text = format!("{when} {line}\n");
         if let Some(file) = self.file.as_mut()
             && file.write_all(text.as_bytes()).is_ok()
         {
@@ -291,6 +335,52 @@ mod tests {
         log.say("back again");
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.ends_with(" back again\n"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn formats_a_date_and_time() {
+        assert_eq!(format_time((2026, 12, 5, 21, 4, 9)), "2026-12-05 21:04:09");
+        assert_eq!(format_time((1970, 1, 1, 0, 0, 0)), "1970-01-01 00:00:00");
+    }
+
+    #[test]
+    fn turns_days_since_1970_into_dates() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(11_016), (2000, 2, 29));
+        assert_eq!(civil_from_days(20_792), (2026, 12, 5));
+        assert_eq!(civil_from_days(-1), (1969, 12, 31));
+    }
+
+    #[test]
+    fn splits_seconds_since_1970_into_a_date_and_time() {
+        assert_eq!(utc_from_secs(0), (1970, 1, 1, 0, 0, 0));
+        // One second before midnight, and the second after.
+        assert_eq!(utc_from_secs(20_792 * 86_400 + 86_399), (2026, 12, 5, 23, 59, 59));
+        assert_eq!(utc_from_secs(20_793 * 86_400), (2026, 12, 6, 0, 0, 0));
+    }
+
+    #[test]
+    fn a_log_line_starts_with_the_date_and_time() {
+        let dir = std::env::temp_dir().join(format!("augur-test-linetime-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.log");
+        Log::at(&path, false, false).unwrap().say("text");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let line = text.strip_suffix('\n').unwrap();
+        let b = line.as_bytes();
+        // YYYY-MM-DD HH:MM:SS text
+        assert_eq!(b.len(), "2026-12-05 21:04:09 text".len(), "{line}");
+        for (i, c) in b[..19].iter().enumerate() {
+            match i {
+                4 | 7 => assert_eq!(*c, b'-', "{line}"),
+                10 => assert_eq!(*c, b' ', "{line}"),
+                13 | 16 => assert_eq!(*c, b':', "{line}"),
+                _ => assert!(c.is_ascii_digit(), "{line}"),
+            }
+        }
+        assert_eq!(&line[19..], " text");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
