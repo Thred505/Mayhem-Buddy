@@ -166,11 +166,12 @@ pub fn overlays(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         img.save(out.join(format!("{}.png", pick.name))).expect("save the PNG");
     }
     let item = |id, name: &str| Item { id, name: name.into() };
-    let dead = |goal: Option<&str>, items: Vec<Item>| Overlay {
+    let dead_titled = |title: &str, goal: Option<&str>, items: Vec<Item>| Overlay {
         client: geometry::Rect { x: 0, y: 0, w: 1920, h: 1080 },
-        dead: Some(DeadPanel { title: "Archmage loop".into(), goal: goal.map(String::from), items }),
+        dead: Some(DeadPanel { title: title.into(), goal: goal.map(String::from), items }),
         ..Overlay::default()
     };
+    let dead = |goal: Option<&str>, items: Vec<Item>| dead_titled("Archmage loop", goal, items);
     let panels = [
         (
             "overlay-dead",
@@ -181,6 +182,15 @@ pub fn overlays(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         ),
         // No goal line, and an item without an icon: its name shows alone.
         ("overlay-dead-plain", dead(None, vec![item(4629, "Cosmic Drive"), item(1, "Item without an icon")])),
+        // No style started: the core build, with no goal line.
+        (
+            "overlay-dead-core-build",
+            dead_titled(
+                "Core build",
+                None,
+                vec![item(4629, "Cosmic Drive"), item(3118, "Malignance"), item(6655, "Luden's Echo")],
+            ),
+        ),
     ];
     for (name, o) in &panels {
         let mut icons = ItemIcons::new(icons.clone());
