@@ -107,6 +107,8 @@ pub struct Runner<'a> {
     log_cap: u64,
     watcher: Watcher,
     lock: Option<Lockfile>,
+    /// The account playing this game, or the last one, read at the game's start (or at its pick
+    /// check when the client wasn't there then): the match history's picks are found by it.
     puuid: Option<String>,
     shown: Option<Status>,
     fullscreen: bool,
@@ -436,12 +438,10 @@ impl<'a> Runner<'a> {
                 Some(l) => {
                     self.say(&format!("League client restarted (port {})", l.port));
                     self.lock = Some(l);
-                    self.puuid = None;
                 }
                 None => {
                     self.say("League client closed");
                     self.lock = None;
-                    self.puuid = None;
                     self.next_client = now + CLIENT_EVERY;
                     let changes = self.watcher.no_client();
                     self.apply(env, changes, now);
@@ -479,6 +479,12 @@ impl<'a> Runner<'a> {
         };
         self.fullscreen = false;
         self.say(&format!("League is in {mode} now, so Augur can read the cards"));
+    }
+
+    /// The puuid of the account signed in to the client.
+    fn read_puuid(&mut self, env: &mut dyn Env) -> Option<String> {
+        let lock = self.lock.clone()?;
+        ok_text(env.lcu(&lock, CURRENT_SUMMONER)).and_then(|t| riot::parse_puuid(&t))
     }
 
     /// Say so once when the game's patch is newer than the data's.
@@ -562,6 +568,8 @@ impl<'a> Runner<'a> {
             }
         }
         self.say("Mayhem game started");
+        // Read for each game: the client can switch accounts between games.
+        self.puuid = self.read_puuid(env);
         (self.build, self.stats_said, self.stats_none_said, self.dead_said) = (None, false, false, false);
         self.tracker = Tracker::default();
         self.watch = Watch::default();
@@ -812,7 +820,7 @@ impl<'a> Runner<'a> {
             return;
         };
         if self.puuid.is_none() {
-            self.puuid = ok_text(env.lcu(&lock, CURRENT_SUMMONER)).and_then(|t| riot::parse_puuid(&t));
+            self.puuid = self.read_puuid(env);
         }
         let Some(h) = self.history.as_mut() else { return };
         let path = format!("/lol-match-history/v1/games/{}", h.game_id);
@@ -1326,6 +1334,7 @@ pub(crate) mod tests {
         let t0 = Instant::now();
         let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+        env.lcu.insert(CURRENT_SUMMONER.into(), (200, r#"{"puuid":"p-me"}"#.into()));
         env.session("InProgress", 2400, 77);
         r.tick(&mut env, t0);
         env.session("EndOfGame", 2400, 77);
@@ -1334,7 +1343,7 @@ pub(crate) mod tests {
         while now < ms(t0, 130_000) {
             now = r.tick(&mut env, now);
         }
-        let tries = env.asked.iter().filter(|a| a.as_str() == "/lol-summoner/v1/current-summoner").count();
+        let tries = env.asked.iter().filter(|a| a.as_str() == "/lol-match-history/v1/games/77").count();
         assert_eq!(tries, 5);
         assert!(read_log(&dir, "game-").contains("The match history didn't have game 77; no pick check"));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2113,6 +2122,41 @@ pub(crate) mod tests {
         let game = read_log(&dir, "game-");
         assert!(game.contains("Pick check, game 77"), "{game}");
         assert!(!game.contains("didn't have game"), "{game}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn each_game_s_pick_check_looks_for_the_account_that_played_it() {
+        let dir = logs_dir("two-accounts");
+        let ocr = FakeOcr(None);
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+        // Game 77 on one account, then game 78 on another, signed in to the same client.
+        for (g, (id, puuid)) in [(77, "p-one"), (78, "p-two")].into_iter().enumerate() {
+            let at = g as u64 * 60_000;
+            env.lcu.insert(CURRENT_SUMMONER.into(), (200, format!(r#"{{"puuid":"{puuid}"}}"#)));
+            let history = format!(
+                r#"{{"participantIdentities":[{{"participantId":3,"player":{{"puuid":"{puuid}"}}}}],
+                    "participants":[{{"participantId":3,"stats":{{"playerAugment1":2}}}}]}}"#
+            );
+            env.lcu.insert(format!("/lol-match-history/v1/games/{id}"), (200, history));
+            env.session("InProgress", 2400, id);
+            r.tick(&mut env, ms(t0, at));
+            env.session("EndOfGame", 2400, id);
+            // The first try at the match history, 4 s after the end.
+            let mut now = ms(t0, at + 2000);
+            while now < ms(t0, at + 8000) {
+                now = r.tick(&mut env, now);
+            }
+            let game = read_log(&dir, "game-");
+            assert!(
+                game.contains(&format!("Pick check, game {id}: 0 of 1 picks match")),
+                "game {id}:\n{game}"
+            );
+        }
+        let reads = env.asked.iter().filter(|a| *a == CURRENT_SUMMONER).count();
+        assert_eq!(reads, 2, "the account is read once a game");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
