@@ -293,7 +293,7 @@ fn start_workers(
     let (tx, updated) = mpsc::channel();
     {
         let (ctx, shared, pack) = (ctx.clone(), shared.clone(), pack.clone());
-        let styles = styles.clone();
+        let (styles, reasons) = (styles.clone(), reasons.clone());
         std::thread::spawn(move || {
             let saved_patch = pack.patch.clone();
             let ran = std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -339,7 +339,7 @@ fn start_workers(
     let mut windows = Windows { ctx: ctx.clone(), shared: shared.clone() };
     std::thread::spawn(move || {
         let ran = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            crate::run::run(pack, styles, &logs, updated, said, &mut windows)
+            crate::run::run(pack, styles, reasons, &logs, updated, said, &mut windows)
         }));
         let failure = match ran {
             Ok(Ok(())) => None,

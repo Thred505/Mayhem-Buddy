@@ -160,6 +160,8 @@ pub struct Runner<'a> {
     /// The play-style list as loaded or refreshed, and the same list fitted to the data pack.
     styles_all: Option<StylePack>,
     styles: Option<StylePack>,
+    /// The card reasons: none until the built-in or cached ones are swapped in.
+    reasons: Reasons,
     /// Your build from the last Live Client answer, and when it came.
     build: Option<(Build, Instant)>,
     /// When the current pass started: how old `build` is.
@@ -238,6 +240,7 @@ impl<'a> Runner<'a> {
             read_looks: (0, Duration::ZERO),
             styles_all: None,
             styles: None,
+            reasons: Reasons::default(),
             build: None,
             clock: now,
             stats_said: false,
@@ -287,7 +290,14 @@ impl<'a> Runner<'a> {
         self.fit_styles();
     }
 
-    /// Use what the startup update sent: the pack, or the play-style list it ended with.
+    /// Use card reasons: the built-in or cached ones at startup, or the startup refresh's.
+    pub fn swap_reasons(&mut self, reasons: Reasons, outcome: &str) {
+        self.say(&format!("Card reasons: v{}; {outcome}", reasons.version));
+        self.reasons = reasons;
+    }
+
+    /// Use what the startup update sent: the pack, or the play-style list and the card reasons it
+    /// ended with.
     pub fn take(&mut self, msg: FromUpdate) {
         match msg {
             FromUpdate::Pack(pack, outcome) => self.swap_pack(pack, &format!("{outcome:?}")),
@@ -295,6 +305,7 @@ impl<'a> Runner<'a> {
                 // The list to use even when the outcome is Failed (its icons didn't arrive).
                 let outcome = format!("refresh: {:?}", u.styles.outcome);
                 self.swap_styles(u.styles.styles, &outcome, &u.styles.warnings);
+                self.swap_reasons(u.reasons, &format!("refresh: {:?}", u.reasons_outcome));
             }
         }
     }
@@ -320,15 +331,7 @@ impl<'a> Runner<'a> {
             .filter(|(_, at)| self.clock.saturating_duration_since(*at) <= BUILD_FRESH)
             .map(|(b, _)| b);
         let champion = self.watcher.game().and_then(|g| g.champion);
-        // No card reasons in the game loop yet.
-        Some(f(&Scene {
-            pack: &self.pack,
-            styles,
-            champion,
-            picks: &picks,
-            build,
-            reasons: &Reasons::default(),
-        }))
+        Some(f(&Scene { pack: &self.pack, styles, champion, picks: &picks, build, reasons: &self.reasons }))
     }
 
     /// What the main window shows now.
@@ -1023,6 +1026,7 @@ pub trait AppWindows {
 pub fn run(
     pack: DataPack,
     styles: StylePack,
+    reasons: Reasons,
     logs: &Path,
     updated: std::sync::mpsc::Receiver<FromUpdate>,
     said: std::sync::mpsc::Receiver<String>,
@@ -1040,6 +1044,7 @@ pub fn run(
         logs.display()
     ));
     runner.swap_styles(styles, "built in or cached", &[]);
+    runner.swap_reasons(reasons, "built in or cached");
     let mut shown = None;
     // The overlay window starts with nothing to show.
     let mut overlay_shown = Some(Overlay::default());
@@ -1360,7 +1365,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_rest_of_the_update_swaps_the_play_styles() {
+    fn the_rest_of_the_update_swaps_the_play_styles_and_the_card_reasons() {
         let dir = logs_dir("update-rest");
         let ocr = FakeOcr(None);
         let mut r = Runner::new(&ocr, pack(), &dir, Instant::now());
@@ -1368,15 +1373,19 @@ pub(crate) mod tests {
         let mut newer = styles();
         newer.version = 4;
         let refreshed = Refreshed { styles: newer, icons: None, outcome: Outcome::Updated, warnings: vec![] };
+        let reasons = crate::built_in_reasons();
+        let v = reasons.version;
         r.take(FromUpdate::Rest(Updated {
             styles: refreshed,
-            reasons: Reasons::default(),
-            reasons_outcome: Outcome::Unchanged,
+            reasons,
+            reasons_outcome: Outcome::Updated,
             offline: false,
         }));
         assert_eq!(r.view().data, "Data 16.22 · Play styles v4");
+        assert_eq!(r.reasons.version, v);
         let log = read_log(&dir, "augur.log");
         assert!(log.contains("Play styles: v4 (1 styles); refresh: Updated"), "{log}");
+        assert!(log.contains(&format!("Card reasons: v{v}; refresh: Updated")), "{log}");
         assert!(!log.contains("Data: patch"), "the pack came on its own: {log}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1672,6 +1681,34 @@ pub(crate) mod tests {
         }
         assert_eq!(game.matches("Live stats:").count(), 1);
         assert_eq!(game.matches("Dead:").count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_card_reasons_add_why_a_card_stands_out_on_your_champion() {
+        let dir = logs_dir("reasons");
+        let ocr = FakeOcr(Some(vec![
+            line("Eureka", 0.26),
+            line("Sneakerhead", 0.5),
+            line("Symphony of War", 0.74),
+        ]));
+        let t0 = Instant::now();
+        // Eureka, at S for Annie, has a line in the built-in reasons.
+        let mut eureka = pack();
+        eureka.augments.push(Augment { id: 1030, name: "Eureka".into(), rarity: Rarity::Gold, tags: vec![] });
+        eureka.tiers.insert(1, "SB?AS".into());
+        let reasons = crate::built_in_reasons();
+        let why = reasons.strong(1, 1030).expect("a line for Eureka on Annie").to_string();
+        let mut r = Runner::new(&ocr, eureka, &dir, t0);
+        r.swap_styles(styles(), "built in", &[]);
+        r.swap_reasons(reasons, "built in");
+        let mut env = FakeEnv::default();
+        in_mayhem_game(&mut env);
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        r.tick(&mut env, t0);
+        let game = read_log(&dir, "game-");
+        let line = format!("Cards: S Eureka, {why} | B Sneakerhead | few games Symphony of War");
+        assert!(game.contains(&line), "{line:?} in\n{game}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
