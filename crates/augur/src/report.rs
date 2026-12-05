@@ -190,8 +190,7 @@ impl Log {
         // A folder deleted while Augur runs (a user cleaning up) leaves the open file without a
         // name, so its lines go nowhere. Then, or after a failed write, the folder and the file are
         // made again, and the line goes to the new file.
-        if !wrote || !self.path.exists() {
-            self.remake();
+        if (!wrote || !self.path.exists()) && self.remake() {
             self.write(&text);
         }
     }
@@ -206,15 +205,17 @@ impl Log {
     }
 
     /// Make the folder and the file again, appended to. Until that works, lines go to the file
-    /// already open, if any.
-    fn remake(&mut self) {
+    /// already open, if any. Whether the new file is open.
+    fn remake(&mut self) -> bool {
         if let Some(dir) = self.path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        if let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(&self.path) {
-            self.size = file.metadata().map_or(0, |m| m.len());
-            self.file = Some(file);
-        }
+        let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(&self.path) else {
+            return false;
+        };
+        self.size = file.metadata().map_or(0, |m| m.len());
+        self.file = Some(file);
+        true
     }
 
     /// Move the full file aside and start a new one. Without a new file, lines are dropped until one
