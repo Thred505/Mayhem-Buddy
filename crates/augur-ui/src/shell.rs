@@ -43,6 +43,45 @@ pub fn overlay_viewport() -> ViewportBuilder {
         .with_position([-32000.0, -32000.0])
 }
 
+/// Where the overlay window is, as its last pass left it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OverlayAt {
+    /// League's client area it covers, in screen pixels.
+    pub placed: Option<augur_core::geometry::Rect>,
+    pub shown: bool,
+}
+
+/// One thing the overlay window does in a pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverlayStep {
+    Hide,
+    /// Cover League's client area, in screen pixels, then draw again at the new size.
+    Place(augur_core::geometry::Rect),
+    Show,
+    Paint,
+}
+
+/// What the overlay window does this pass, in order. With nothing to draw it hides, and keeps its
+/// place. Otherwise it covers League's client area when that moved, shows, and paints. A window
+/// placed while hidden shows on the next pass, so it never shows at its old size.
+pub fn overlay_steps(overlay: &Overlay, at: OverlayAt) -> Vec<OverlayStep> {
+    if overlay.is_empty() {
+        return if at.shown { vec![OverlayStep::Hide] } else { Vec::new() };
+    }
+    let mut steps = Vec::new();
+    if at.placed != Some(overlay.client) {
+        steps.push(OverlayStep::Place(overlay.client));
+        if !at.shown {
+            return steps;
+        }
+    }
+    if !at.shown {
+        steps.push(OverlayStep::Show);
+    }
+    steps.push(OverlayStep::Paint);
+    steps
+}
+
 /// What the workers publish.
 pub struct Shared {
     pub startup: Startup,
@@ -303,6 +342,39 @@ mod tests {
         assert_ne!(overlay_viewport().title.as_deref(), Some("Augur"));
         assert_eq!(overlay_id(), ViewportId::from_hash_of("augur-overlay"));
         assert_ne!(overlay_id(), ViewportId::ROOT);
+    }
+
+    fn overlay_at(client: augur_core::geometry::Rect, cards: bool, dead: bool) -> Overlay {
+        use augur_core::overlay::{Card, DeadPanel, Grade};
+        let frame = augur_core::geometry::Rect { x: 443, y: 227, w: 298, h: 464 };
+        Overlay {
+            client,
+            cards: if cards { vec![Card { frame, grade: Grade::Letter('S'), note: None }] } else { vec![] },
+            dead: dead.then(|| DeadPanel { title: "Core build".into(), goal: None, items: vec![] }),
+            ..Overlay::default()
+        }
+    }
+
+    #[test]
+    fn the_overlay_window_places_once_shows_once_then_only_paints() {
+        use OverlayStep::{Hide, Paint, Place, Show};
+        let r = augur_core::geometry::Rect { x: 100, y: 50, w: 1920, h: 1080 };
+        let moved = augur_core::geometry::Rect { x: 0, y: 0, w: 2560, h: 1440 };
+        let (hidden, placed) = (OverlayAt::default(), OverlayAt { placed: Some(r), shown: false });
+        let up = OverlayAt { placed: Some(r), shown: true };
+        // Nothing to draw: hide once, then nothing; it keeps its place for next time.
+        assert_eq!(overlay_steps(&Overlay::default(), up), vec![Hide]);
+        assert_eq!(overlay_steps(&Overlay::default(), placed), vec![]);
+        assert_eq!(overlay_steps(&Overlay::default(), hidden), vec![]);
+        // Placed while hidden, it shows on the next pass, painted at its new size.
+        let cards = overlay_at(r, true, false);
+        assert_eq!(overlay_steps(&cards, hidden), vec![Place(r)]);
+        assert_eq!(overlay_steps(&cards, placed), vec![Show, Paint]);
+        assert_eq!(overlay_steps(&cards, up), vec![Paint]);
+        // League moved while it's up: placed again, and painted meanwhile.
+        assert_eq!(overlay_steps(&overlay_at(moved, true, false), up), vec![Place(moved), Paint]);
+        // The panel while dead shows the same way.
+        assert_eq!(overlay_steps(&overlay_at(r, false, true), placed), vec![Show, Paint]);
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! on the UI thread only.
 
 use augur_core::geometry::Rect;
+use augur_ui::shell::OverlayAt;
 use windows::Win32::Foundation::{COLORREF, HWND, RECT};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -47,6 +48,11 @@ impl OverlayWindow {
             after = Some(hwnd);
         }
         None
+    }
+
+    /// Where it is and whether it's shown, as this has done it.
+    pub fn at(&self) -> OverlayAt {
+        OverlayAt { placed: self.placed, shown: self.shown }
     }
 
     fn hwnd(&self) -> HWND {

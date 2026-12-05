@@ -7,7 +7,6 @@ use crate::paths;
 use crate::win::overlay::OverlayWindow;
 use augur_core::fetch::Http;
 use augur_core::game::Status;
-use augur_core::geometry::Rect;
 use augur_core::icons::Icons;
 use augur_core::overlay::Overlay;
 use augur_core::pack::DataPack;
@@ -15,11 +14,12 @@ use augur_core::refresh::Sources;
 use augur_core::styles::StylePack;
 use augur_core::update;
 use augur_ui::fonts::{self, UiFaces};
-use augur_ui::shell::{Shared, Shell, overlay_id, overlay_viewport};
+use augur_ui::overlay::ItemIcons;
+use augur_ui::shell::{OverlayStep, Shared, Shell, overlay_id, overlay_steps, overlay_viewport};
 use augur_ui::startup::{Finish, Startup};
 use augur_ui::status::{Action, View, data_line};
 use augur_ui::theme;
-use eframe::egui::{self, SystemTheme, ViewportCommand};
+use eframe::egui::{self, SystemTheme, ViewportCommand, ViewportId};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
@@ -60,6 +60,8 @@ pub fn run(pack: DataPack, styles: StylePack, icons: Icons, logs: &Path) -> Resu
     // Lines for augur.log from the window's own code, which has no log; the game loop says them.
     let (window_log, said) = mpsc::channel::<String>();
     let overlay = Arc::new(Mutex::new(OverlayState::new(window_log)));
+    // Filled from `Shared.icons` on the overlay's first pass.
+    let icons = Arc::new(Mutex::new(ItemIcons::default()));
     eframe::run_native(
         "Augur",
         options,
@@ -70,7 +72,7 @@ pub fn run(pack: DataPack, styles: StylePack, icons: Icons, logs: &Path) -> Resu
             fonts::install(&ctx, UiFaces::segoe(&windows_fonts()));
             ctx.send_viewport_cmd(ViewportCommand::SetTheme(SystemTheme::Dark));
             start_workers(&ctx, &shared, pack, styles, &logs, said);
-            Ok(Box::new(App { shell: Shell::new(shared.clone()), shared, overlay, logs }))
+            Ok(Box::new(App { shell: Shell::new(shared.clone()), shared, overlay, icons, logs }))
         }),
     )
     .map_err(|e| format!("Augur couldn't open its window: {e}"))
@@ -80,6 +82,8 @@ struct App {
     shell: Shell,
     shared: Arc<Mutex<Shared>>,
     overlay: Arc<Mutex<OverlayState>>,
+    /// The item icons' textures, owned by the overlay window's passes.
+    icons: Arc<Mutex<ItemIcons>>,
     logs: PathBuf,
 }
 
@@ -117,30 +121,34 @@ impl App {
     fn keep_overlay(&self, ctx: &egui::Context) {
         // Found, and made safe, while it's still hidden; and a window that never came gets said.
         lock(&self.overlay).look(Instant::now());
-        let (shared, overlay) = (self.shared.clone(), self.overlay.clone());
+        let (shared, overlay, icons) = (self.shared.clone(), self.overlay.clone(), self.icons.clone());
         ctx.show_viewport_deferred(overlay_id(), overlay_viewport(), move |ui, _| {
-            overlay_pass(ui, &shared, &overlay);
+            overlay_pass(ui, &shared, &overlay, &icons);
         });
     }
 }
 
-/// One pass of the overlay window, on the UI thread. It never asks for another, so a hidden
-/// overlay costs nothing.
-fn overlay_pass(ui: &mut egui::Ui, shared: &Mutex<Shared>, overlay: &Mutex<OverlayState>) {
-    let client = overlay_client(&Shared::lock(shared));
-    if lock(overlay).show(client, Instant::now()) {
-        paint_overlay(ui);
+/// One pass of the overlay window, on the UI thread: take what the workers left, then hide, or
+/// place, show and paint. It asks for another pass only after a placement, so a hidden overlay
+/// costs nothing.
+fn overlay_pass(
+    ui: &mut egui::Ui,
+    shared: &Mutex<Shared>,
+    overlay: &Mutex<OverlayState>,
+    icons: &Mutex<ItemIcons>,
+) {
+    // The lock goes before any Win32 call or painting.
+    let (drawn, new_icons) = {
+        let mut shared = Shared::lock(shared);
+        (shared.overlay.clone(), shared.icons.take())
+    };
+    if let Some(new_icons) = new_icons {
+        *lock(icons) = ItemIcons::new(new_icons);
+    }
+    if lock(overlay).show(&drawn, Instant::now(), ui.ctx()) {
+        augur_ui::overlay::paint(ui.painter(), &drawn, &mut lock(icons));
     }
 }
-
-/// Where the overlay goes: League's client area in screen pixels, or `None` to hide it. Nothing is
-/// published for it yet, so it stays hidden.
-fn overlay_client(_shared: &Shared) -> Option<Rect> {
-    None
-}
-
-/// What the overlay draws over League. Nothing yet.
-fn paint_overlay(_ui: &mut egui::Ui) {}
 
 /// The overlay window as the UI thread knows it: its HWND once found, and what went wrong. Each
 /// failure is said once, and leaves the overlay hidden.
@@ -185,23 +193,34 @@ impl OverlayState {
         }
     }
 
-    /// Cover `client` and show the overlay, or hide it on `None`. Whether it's shown.
-    fn show(&mut self, client: Option<Rect>, now: Instant) -> bool {
+    /// Hide, or cover League's client area, show and say to paint, as `overlay` needs. After a
+    /// placement, `ctx` is asked for one more pass, at the new size. Whether to paint.
+    fn show(&mut self, overlay: &Overlay, now: Instant, ctx: &egui::Context) -> bool {
         self.look(now);
         let Some(window) = self.window.as_mut() else { return false };
-        let Some(client) = client else {
-            window.hide();
-            return false;
-        };
-        if let Err(code) = window.place(client) {
-            window.hide();
-            if !self.place_said {
-                self.place_said = true;
-                let _ = self.log.send(format!("The overlay couldn't be placed over League ({code})"));
+        let mut paint = false;
+        for step in overlay_steps(overlay, window.at()) {
+            match step {
+                OverlayStep::Hide => window.hide(),
+                OverlayStep::Place(client) => {
+                    if let Err(code) = window.place(client) {
+                        window.hide();
+                        if !self.place_said {
+                            self.place_said = true;
+                            let _ =
+                                self.log.send(format!("The overlay couldn't be placed over League ({code})"));
+                        }
+                        return false;
+                    }
+                    ctx.request_repaint_of(overlay_id());
+                }
+                // Without its styles it stays hidden, and isn't painted.
+                OverlayStep::Show if !window.show() => return false,
+                OverlayStep::Show => {}
+                OverlayStep::Paint => paint = true,
             }
-            return false;
         }
-        window.show()
+        paint
     }
 }
 
@@ -211,7 +230,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// The update, then the game loop it hands its result to. Each asks the window to redraw when
-/// it publishes. The game loop also says the lines on `said`.
+/// it publishes. The game loop also says the lines on `said`. They name the main window: a bare
+/// `request_repaint` from here would go to whichever window's pass is running, maybe the overlay's.
 fn start_workers(
     ctx: &egui::Context,
     shared: &Arc<Mutex<Shared>>,
@@ -229,7 +249,7 @@ fn start_workers(
             let ran = std::panic::catch_unwind(AssertUnwindSafe(|| {
                 let mut report = |progress| {
                     Shared::lock(&shared).startup.progress(progress);
-                    ctx.request_repaint();
+                    ctx.request_repaint_of(ViewportId::ROOT);
                 };
                 update::run(&Http::new(), &Sources::default(), &paths::data_dir(), pack, &styles, &mut report)
             }));
@@ -237,7 +257,7 @@ fn start_workers(
                 Ok(mut u) => {
                     let finish = if u.offline { Finish::Offline { saved_patch } } else { Finish::Done };
                     Shared::lock(&shared).startup.finish(finish, Instant::now());
-                    ctx.request_repaint();
+                    ctx.request_repaint_of(ViewportId::ROOT);
                     // New icons go to the overlay window; the game loop has no use for them.
                     if let Some(icons) = u.styles.icons.take() {
                         Shared::lock(&shared).icons = Some(icons);
@@ -248,7 +268,7 @@ fn start_workers(
                 // The window moves on as if offline; the game loop keeps the data it has.
                 Err(_) => {
                     Shared::lock(&shared).startup.finish(Finish::Offline { saved_patch }, Instant::now());
-                    ctx.request_repaint();
+                    ctx.request_repaint_of(ViewportId::ROOT);
                 }
             }
         });
@@ -257,7 +277,7 @@ fn start_workers(
     std::thread::spawn(move || {
         let publish = |view: &View| {
             Shared::lock(&shared).view = view.clone();
-            ctx.request_repaint();
+            ctx.request_repaint_of(ViewportId::ROOT);
         };
         // Only the overlay window redraws for the overlay.
         let publish_overlay = |overlay: &Overlay| {
@@ -281,8 +301,8 @@ fn start_workers(
         };
         if let Some(e) = failure {
             crate::win::error_box(&e);
-            ctx.send_viewport_cmd(ViewportCommand::Close);
-            ctx.request_repaint();
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
+            ctx.request_repaint_of(ViewportId::ROOT);
         }
     });
 }
