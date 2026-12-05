@@ -20,8 +20,8 @@ use augur_core::update;
 use augur_ui::fonts::{self, UiFaces};
 use augur_ui::overlay::ItemIcons;
 use augur_ui::shell::{
-    Cover, Lobby, OverlayStep, Shared, Shell, overlay_cover, overlay_id, overlay_steps, overlay_viewport,
-    paint_panel,
+    Cover, Lobby, OverlayStep, Shared, Shell, main_spells, overlay_cover, overlay_id, overlay_steps,
+    overlay_viewport, paint_panel,
 };
 use augur_ui::startup::{Finish, Startup};
 use augur_ui::status::{Action, View, data_line};
@@ -151,11 +151,17 @@ impl App {
     /// pass and closes one that a pass leaves out. Its own passes run `overlay_pass`.
     fn keep_overlay(&self, ctx: &egui::Context) {
         // Found, and made safe, while it's still hidden; and a window that never came gets said.
-        let failed = {
+        let now = Instant::now();
+        let (failed, waiting) = {
             let mut overlay = lock(&self.overlay);
-            overlay.look(Instant::now());
-            overlay.failed()
+            overlay.look(now);
+            (overlay.failed(), overlay.waiting(now))
         };
+        // Until then, this window looks again by the end of the wait: a lobby it doesn't show
+        // doesn't redraw it.
+        if let Some(left) = waiting {
+            ctx.request_repaint_after_for(left, ViewportId::ROOT);
+        }
         // Without the overlay window, the main window shows the spells panel: it draws again when
         // that changes.
         if std::mem::replace(&mut Shared::lock(&self.shared).overlay_failed, failed) != failed {
@@ -238,6 +244,13 @@ impl OverlayState {
     /// The window can't show anything: it never came, or it can't be made safe.
     fn failed(&self) -> bool {
         self.unfit || (self.window.is_none() && self.missing_said)
+    }
+
+    /// While the window is still awaited at `now`: how long until it counts as never made.
+    fn waiting(&self, now: Instant) -> Option<Duration> {
+        let since = self.since?;
+        let awaited = self.window.is_none() && !self.unfit && !self.missing_said;
+        awaited.then(|| OVERLAY_WAIT.saturating_sub(now.saturating_duration_since(since)))
     }
 
     /// Until the window is found: look for it, and make it safe to show.
@@ -416,12 +429,20 @@ impl AppWindows for Windows {
         self.ctx.request_repaint_of(overlay_id());
     }
 
-    /// The panel goes in the overlay window, or in the main window when there's no room beside
-    /// the client: both redraw.
+    /// The panel goes in the overlay window, or in the main window when it can't dock beside the
+    /// client. The overlay window redraws; the main window only when its part changes, not at each
+    /// move of a client it docks beside.
     fn lobby(&mut self, lobby: Option<&Lobby>) {
-        Shared::lock(&self.shared).lobby = lobby.cloned();
+        let main_changed = {
+            let mut shared = Shared::lock(&self.shared);
+            let before = main_spells(shared.lobby.as_ref(), shared.overlay_failed).cloned();
+            shared.lobby = lobby.cloned();
+            main_spells(shared.lobby.as_ref(), shared.overlay_failed) != before.as_ref()
+        };
         self.ctx.request_repaint_of(overlay_id());
-        self.ctx.request_repaint_of(ViewportId::ROOT);
+        if main_changed {
+            self.ctx.request_repaint_of(ViewportId::ROOT);
+        }
     }
 
     fn overlay_pass(&self) -> Option<Instant> {

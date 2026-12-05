@@ -193,6 +193,13 @@ pub fn overlay_cover(overlay: &Overlay, lobby: Option<&Lobby>) -> Cover {
     }
 }
 
+/// The spells the main window shows: `lobby`'s, when the overlay window can't show anything
+/// (`overlay_failed`) or the panel has no room or no client to dock beside; else none. The main
+/// window redraws for a lobby only when this changes.
+pub fn main_spells(lobby: Option<&Lobby>, overlay_failed: bool) -> Option<&LobbySpells> {
+    lobby.filter(|l| overlay_failed || panel_dock(l) == Dock::Main).map(|l| &l.spells)
+}
+
 /// Paint `spells` in the overlay window's pass while it covers the panel's `rect` (screen pixels):
 /// in a child `Ui` of exactly that rect, in points, from the window's corner. The window's client
 /// area is a pixel taller (the 1-px fix), and bigger still just after a move onto a monitor with a
@@ -303,11 +310,10 @@ impl Shell {
             }
             let content = match self.screen {
                 Screen::Startup => Content::Startup(shared.startup.lines(now)),
-                Screen::Main => {
-                    let failed = shared.overlay_failed;
-                    let lobby = shared.lobby.as_ref().filter(|l| failed || panel_dock(l) == Dock::Main);
-                    Content::Main(shared.view.clone(), lobby.map(|l| l.spells.clone()))
-                }
+                Screen::Main => Content::Main(
+                    shared.view.clone(),
+                    main_spells(shared.lobby.as_ref(), shared.overlay_failed).cloned(),
+                ),
             };
             (content, new_icons)
         };
@@ -880,6 +886,30 @@ mod tests {
                 assert!((ground.max - want.max).length() < 1e-3, "{ppp} {window:?}: {ground:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_main_window_s_part_changes_only_when_its_panel_comes_goes_or_changes() {
+        let moved = |client: ClientAt, x| ClientAt {
+            rect: augur_core::geometry::Rect { x, ..client.rect },
+            ..client
+        };
+        let minimized = ClientAt { minimized: true, ..CLIENT };
+        let zed =
+            || Lobby { spells: LobbySpells { champion: "Zed".into(), ..spells(3) }, client: Some(minimized) };
+        let part = |lobby: &Lobby, failed| main_spells(Some(lobby), failed).cloned();
+        // A docked client that moves: the main window shows nothing either way.
+        assert_eq!(part(&lobby(Some(CLIENT)), false), None);
+        assert_eq!(part(&lobby(Some(moved(CLIENT, 600))), false), None);
+        // A client that moves while the panel is in the main window: the same part.
+        assert_eq!(part(&lobby(Some(minimized)), false), Some(spells(3)));
+        assert_eq!(part(&lobby(Some(moved(minimized, 600))), false), part(&lobby(Some(minimized)), false));
+        // It changes when the panel goes into the main window, or its spells change there.
+        assert_ne!(part(&lobby(Some(CLIENT)), false), part(&lobby(Some(minimized)), false));
+        assert_ne!(part(&zed(), false), part(&lobby(Some(minimized)), false));
+        // Without an overlay window, the main window always shows it; with no lobby, never.
+        assert_eq!(part(&lobby(Some(CLIENT)), true), Some(spells(3)));
+        assert_eq!(main_spells(None, true), None);
     }
 
     #[test]
