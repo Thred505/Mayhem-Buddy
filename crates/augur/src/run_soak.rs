@@ -1047,7 +1047,11 @@ fn fifty_games_with_a_small_log_cap_keep_each_log_and_its_last_part() {
             // A file rolls over at the first line after it reaches the cap: all but its last line fit.
             let text = read(name);
             let last = text.trim_end_matches('\n').rsplit('\n').next().unwrap_or("");
-            assert!(text.len() - last.len() - 1 < CAP as usize, "game {g}: {name} has {} bytes", text.len());
+            assert!(
+                text.len().saturating_sub(last.len() + 1) < CAP as usize,
+                "game {g}: {name} has {} bytes",
+                text.len()
+            );
         }
         // The newest lines are in the files being written, not in their last parts.
         let augur = read("augur.log");

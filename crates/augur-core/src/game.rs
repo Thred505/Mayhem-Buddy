@@ -493,7 +493,7 @@ mod tests {
         // What League does keeps up for a while: the kind of read, the session and the game's answer.
         let (mut kind, mut read, mut answer) = (0, None, None);
         let (mut on, mut started, mut ended) = (false, 0, 0);
-        let (mut held, mut closed) = (0, 0);
+        let (mut held, mut closed, mut other_queue) = (0, 0, 0usize);
         for step in 0..10_000 {
             if rng.below(4) == 0 {
                 kind = rng.below(3);
@@ -536,6 +536,7 @@ mod tests {
             assert_eq!(w.status() == Status::InGame, on, "step {step}");
             if !on && w.queue.is_some_and(|q| q != MAYHEM_QUEUE) {
                 assert!(!w.wants_live(), "step {step}: another queue's game is asked for");
+                other_queue += 1;
             }
             // In a game the session no longer vouches for, and in one with the client closed.
             (held, closed) = (held + usize::from(on && w.held), closed + usize::from(on && !w.client));
@@ -543,6 +544,7 @@ mod tests {
         // 76 games, held by the Live Client for 856 reads and followed with the client closed for 681.
         assert!(started >= 50 && ended + 1 >= started, "{started} games started, {ended} ended");
         assert!(held >= 500 && closed >= 400, "{held} reads held, {closed} with the client closed");
+        assert!(other_queue >= 100, "only {other_queue} reads checked another queue");
     }
 
     #[test]
