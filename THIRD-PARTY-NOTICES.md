@@ -27,9 +27,18 @@ Augment names, rarities, text and champion lists come from CommunityDragon
 
 ## Caveat Brush
 
-The brush lettering in Augur's windows and its app icon is Caveat Brush by Pablo Impallari, from
-Google Fonts, bundled as `crates/augur-ui/fonts/CaveatBrush-Regular.ttf`. Copyright 2015 Google
-Inc. Used under the SIL Open Font License 1.1, in `crates/augur-ui/fonts/OFL-CaveatBrush.txt`.
+The brush lettering in Augur's windows, the overlay's grade letters and the app icon is Caveat
+Brush by Pablo Impallari, from Google Fonts, bundled as
+`crates/augur-ui/fonts/CaveatBrush-Regular.ttf`. Copyright 2015 Google Inc. Used under the SIL
+Open Font License 1.1, in `crates/augur-ui/fonts/OFL-CaveatBrush.txt`.
+
+## Caveat
+
+The overlay's handwriting (the note beside each grade, the lines under the cards and the panel
+while you're dead) is Caveat SemiBold by Pablo Impallari, from Google Fonts, bundled as
+`crates/augur-ui/fonts/Caveat-SemiBold.ttf`. Copyright 2014 The Caveat Project Authors
+(https://github.com/googlefonts/caveat). Used under the SIL Open Font License 1.1, in
+`crates/augur-ui/fonts/OFL-Caveat.txt`.
 
 ## Data Dragon
 
@@ -41,8 +50,9 @@ policy (https://www.riotgames.com/en/legal).
 ## egui's built-in fonts
 
 Augur's windows use Segoe UI where Windows has it. When it's missing, egui's own fonts, which
-are built into augur.exe, take its place. They come with egui's `epaint_default_fonts` crate
-(github.com/emilk/egui), and the build includes these:
+are built into augur.exe, take its place; they also draw the few signs Caveat lacks, such as
+"→". They come with egui's `epaint_default_fonts` crate (github.com/emilk/egui), and the build
+includes these:
 
 - Hack Regular, Copyright 2018 Source Foundry Authors, under the MIT License. Hack builds on
   DejaVu (public domain) and Bitstream Vera Sans Mono (Copyright 2003 Bitstream, Inc., under the
