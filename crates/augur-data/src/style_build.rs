@@ -437,6 +437,25 @@ mod tests {
     use super::*;
     use crate::items::ITEMS_SAMPLE;
 
+    #[test]
+    fn the_shipped_list_takes_these_champions_damage_from_their_main_build() {
+        let (list, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
+        let want = [
+            ("Sylas", Damage::Ap),
+            ("Volibear", Damage::Ap),
+            ("Xin Zhao", Damage::Ap),
+            ("Kog'Maw", Damage::Ad),
+            ("Shaco", Damage::Ad),
+            ("Warwick", Damage::Ad),
+            ("Senna", Damage::Ad),
+        ];
+        for (name, damage) in want {
+            let id = pack.champion_by_name(name).unwrap_or_else(|| panic!("{name} is in the pack")).id;
+            assert_eq!(list.champions[&id].damage, damage, "{name}");
+        }
+    }
+
     const PACK: &str = r#"{"patch": "16.23", "aramhex_seq": 24,
       "augments": [{"id": 1068, "name": "Recursion", "rarity": "gold"},
                    {"id": 1388, "name": "Infinite Recursion", "rarity": "prismatic"},
