@@ -285,14 +285,15 @@ fn unread_cards_for(dir: &Path, millis: u64, window: Window, screens: &[Vec<u8>]
 #[test]
 fn changing_unread_band_backs_off() {
     let dir = logs_dir("unread");
-    // The middle title toggles a block between black and white at each look.
-    let (base, w, h) = capture_of(&screen_with_cards(true));
+    // The middle title toggles a block between black and white at each look. In the small game,
+    // where looks are quick: the reader's pace is the same at any size.
+    let (base, w, h) = capture_of(&screen_sized(480, 270, true));
     let screens = [0, 255].map(|v| retitled(&base, w, h, v));
     assert!(bands_differ(&screens[0], &screens[1], w, h));
     // Two looks: the second look's other band is read too (two OCR passes a read).
-    let first_second = unread_cards_for(&dir, 1_000, FRONT, &screens);
+    let first_second = unread_cards_for(&dir, 1_000, SMALL, &screens);
     assert_eq!(first_second, 4, "one unread look doesn't hold back the next band");
-    let ocr_calls = unread_cards_for(&dir, 60_000, FRONT, &screens);
+    let ocr_calls = unread_cards_for(&dir, 60_000, SMALL, &screens);
     let unread = read_log(&dir, "augur.log").matches("Cards up but unread").count();
     assert!(ocr_calls <= 64, "{ocr_calls} OCR calls in a minute");
     assert!(unread <= 5, "{unread} lines");
