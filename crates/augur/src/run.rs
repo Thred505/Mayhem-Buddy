@@ -9,7 +9,7 @@ use augur_core::game::{Change, HEARTBEAT, Status, Watcher, scan_pause};
 use augur_core::geometry::{Layout, Rect, capture_rect, card_frames};
 use augur_core::localapi::{QUICK, Response};
 use augur_core::matcher::Matcher;
-use augur_core::notes::Scene;
+use augur_core::notes::{Note, Scene};
 use augur_core::overlay::Overlay;
 use augur_core::pack::DataPack;
 use augur_core::picks::{Check, Event, Pick, Tracker, check};
@@ -174,6 +174,16 @@ pub struct Runner<'a> {
 fn lower_first(text: &str) -> String {
     let mut chars = text.chars();
     chars.next().map(|c| c.to_lowercase().chain(chars).collect()).unwrap_or_default()
+}
+
+/// A note as it reads after a comma. Only a note that starts with a word of ours loses its
+/// capital: a pair, a feed or a reason can start with a name or an acronym ("AP augment, you're
+/// AD"), and a goal starts with "+".
+fn after_comma(note: &Note) -> String {
+    match note {
+        Note::Builds { .. } | Note::Unlocks { .. } => lower_first(&note.text()),
+        Note::Goal { .. } | Note::Pair { .. } | Note::Feed { .. } | Note::Reason { .. } => note.text(),
+    }
 }
 
 /// The body of a 200 answer.
@@ -850,7 +860,7 @@ impl<'a> Runner<'a> {
                 };
                 let tier = view.label();
                 let note = match self.with_scene(|s| s.note(id)) {
-                    Some(note) => note.map(|n| lower_first(&n.text())),
+                    Some(note) => note.map(|n| after_comma(&n)),
                     None => view.fits.map(|f| format!("fits {f}")),
                 };
                 let note = note.map(|n| format!(", {n}")).unwrap_or_default();
@@ -1320,6 +1330,18 @@ pub(crate) mod tests {
         assert_eq!(v.champion.as_deref(), Some("Annie"));
         assert_eq!(v.data, "Data 16.22 · Play styles v3");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_notes_that_start_with_a_word_of_ours_lose_their_capital() {
+        let note = |n: Note| after_comma(&n);
+        assert_eq!(note(Note::Reason { line: "AP augment, you're AD".into() }), "AP augment, you're AD");
+        assert_eq!(note(Note::Feed { line: "Bees!!! feeds it: on-hit".into() }), "Bees!!! feeds it: on-hit");
+        assert_eq!(note(Note::Unlocks { style: "Punch loop".into() }), "unlocks Punch loop");
+        assert_eq!(
+            note(Note::Builds { style: "Punch loop".into(), n: 2, full: 2 }),
+            "builds Punch loop (2 of 2)"
+        );
     }
 
     #[test]
