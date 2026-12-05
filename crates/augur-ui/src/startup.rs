@@ -39,8 +39,10 @@ pub struct Lines {
     pub detail: String,
     /// Step bar fill, 0 to 1, while downloading.
     pub bar: Option<f32>,
-    /// "Use saved data" (quiet) while working, "Continue" when offline.
+    /// "Use saved data" while working, "Continue" when offline.
     pub button: &'static str,
+    /// The button is text only, without a fill: "Use saved data" is, "Continue" isn't.
+    pub quiet: bool,
 }
 
 impl Startup {
@@ -80,6 +82,7 @@ impl Startup {
                 detail: format!("Using saved data {saved_patch}. Continuing in {secs} s."),
                 bar: None,
                 button: "Continue",
+                quiet: false,
             };
         }
         match &self.progress {
@@ -88,12 +91,14 @@ impl Startup {
                 detail: "Tier stats, augments and play styles.".into(),
                 bar: None,
                 button: "Use saved data",
+                quiet: true,
             },
             Progress::Step { what, n, m } => Lines {
                 status: "Updating game data…".into(),
                 detail: format!("Downloading {what} ({n} of {m})."),
                 bar: Some(*n as f32 / (*m).max(1) as f32),
                 button: "Use saved data",
+                quiet: true,
             },
         }
     }
@@ -127,7 +132,7 @@ pub fn draw(ui: &mut Ui, lines: &Lines) -> bool {
         }
         ui.add_space(12.0);
         ui.allocate_ui_with_layout(vec2(width, 30.0), Layout::right_to_left(Align::Center), |ui| {
-            let quiet = lines.button != "Continue";
+            let quiet = lines.quiet;
             let text = RichText::new(lines.button).font(fonts::ui(13.0)).color(if quiet {
                 SUB
             } else {
@@ -157,12 +162,13 @@ mod tests {
         let t = t0();
         let mut s = Startup::new(t);
         assert_eq!(s.lines(t).status, "Checking for new game data…");
-        assert_eq!(s.lines(t).button, "Use saved data");
+        assert_eq!((s.lines(t).button, s.lines(t).quiet), ("Use saved data", true));
         s.progress(Progress::Step { what: "tier stats for patch 16.24".into(), n: 1, m: 2 });
         let l = s.lines(t);
         assert_eq!(l.status, "Updating game data…");
         assert_eq!(l.detail, "Downloading tier stats for patch 16.24 (1 of 2).");
         assert_eq!(l.bar, Some(0.5));
+        assert_eq!((l.button, l.quiet), ("Use saved data", true));
         s.finish(Finish::Done, t + Duration::from_millis(300));
         assert!(!s.done(t + Duration::from_millis(400)), "shown at least a second");
         assert!(s.done(t + MIN_SHOWN));
@@ -185,13 +191,43 @@ mod tests {
         let l = s.lines(t);
         assert_eq!(l.status, "Couldn't check for updates");
         assert_eq!(l.detail, "Using saved data 16.23. Continuing in 3 s.");
-        assert_eq!(l.button, "Continue");
+        assert_eq!((l.button, l.quiet), ("Continue", false));
         assert_eq!(
             s.lines(t + Duration::from_millis(1500)).detail,
             "Using saved data 16.23. Continuing in 2 s."
         );
         assert!(!s.done(t + Duration::from_millis(2900)));
         assert!(s.done(t + OFFLINE_WAIT));
+    }
+
+    /// The fill colors of the shapes `draw` paints for `lines`.
+    fn fills(lines: &Lines) -> Vec<egui::Color32> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<egui::Color32>) {
+            match shape {
+                egui::Shape::Rect(r) => out.push(r.fill),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        fonts::install(&ctx, fonts::UiFaces::default());
+        let mut full = ctx.run_ui(egui::RawInput::default(), |ui| {
+            draw(ui, lines);
+        });
+        full.textures_delta.clear();
+        let mut out = Vec::new();
+        full.shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+        out
+    }
+
+    #[test]
+    fn the_button_is_filled_by_its_style_not_its_label() {
+        for button in ["Use saved data", "Continue"] {
+            for quiet in [true, false] {
+                let lines = Lines { status: String::new(), detail: String::new(), bar: None, button, quiet };
+                assert_eq!(fills(&lines).contains(&BUTTON), !quiet, "{button:?}, quiet {quiet}");
+            }
+        }
     }
 
     #[test]
