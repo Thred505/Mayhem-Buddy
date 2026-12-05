@@ -534,7 +534,7 @@ impl<'a> Runner<'a> {
         self.watch = Watch::default();
         (self.hook_refused, self.pixel_missed, self.failing_since) = (false, false, None);
         (self.bands_saved, self.unread_said) = (0, None);
-        (self.last_slots, self.next_scan) = (None, None);
+        (self.last_slots, self.cards_gone, self.next_scan) = (None, false, None);
         (self.plain_looks, self.read_looks) = ((0, Duration::ZERO), (0, Duration::ZERO));
         self.fullscreen = self.window_mode(env) == Some(WindowMode::Fullscreen);
         self.next_settings = now + SETTINGS_EVERY;
@@ -1236,8 +1236,11 @@ pub(crate) mod tests {
         env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));
         env.session("InProgress", 2400, 77);
         env.level(3);
+        // A last look in an earlier game found no cards; this one starts without that.
+        r.cards_gone = true;
         r.tick(&mut env, t0);
         assert_eq!(r.status(), Status::InGame);
+        assert!(!r.cards_gone);
         env.session("EndOfGame", 2400, 77);
         r.tick(&mut env, ms(t0, 2000));
         assert_eq!(r.status(), Status::LeagueOpen);
