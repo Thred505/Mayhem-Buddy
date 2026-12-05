@@ -3,6 +3,7 @@
 //! game data it needs; Augur embeds that copy and refreshes it from our GitHub repo at startup.
 
 use crate::fetch::{Fetch, text};
+use crate::goals::HOLD_MIN;
 use crate::icons::Icons;
 use crate::pack::DataPack;
 use crate::refresh::Outcome;
@@ -84,7 +85,31 @@ pub struct Target {
     /// The two loop spells, e.g. ["Q", "W"]. Empty for a stat goal.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spells: Vec<String>,
-    /// Ability haste for a loop; the stat's value for a stat goal.
+    /// Ability haste for a loop with both spells at max rank; the stat's value for a stat goal.
+    pub value: f64,
+    /// A loop only: lower ranks that need less haste than max ranks. Augurs from before holds
+    /// skip this field and keep showing `value`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<Hold>,
+}
+
+impl Target {
+    /// The hold Augur shows: one that saves at least `HOLD_MIN` haste.
+    pub fn shown_hold(&self) -> Option<&Hold> {
+        self.hold.as_ref().filter(|h| self.value - h.value >= HOLD_MIN)
+    }
+
+    /// The target Augur shows: the held one when its hold shows, else `value`.
+    pub fn shown_value(&self) -> f64 {
+        self.shown_hold().map_or(self.value, |h| h.value)
+    }
+}
+
+/// Loop spells held below max rank, and the haste the loop needs then.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Hold {
+    /// Spell -> the rank it's held at, e.g. {"Q": 1}. A loop spell not named stays at max rank.
+    pub ranks: BTreeMap<String, u32>,
     pub value: f64,
 }
 
@@ -376,11 +401,23 @@ fn check(s: &Style, pack: &StylePack) -> Result<(), String> {
             } else {
                 t.spells.is_empty()
             };
-        if !(t.value.is_finite() && t.value >= 0.0) || !spells_ok {
+        let held_ok = t.hold.as_ref().is_none_or(|h| hold_ok(t, h));
+        if !(t.value.is_finite() && t.value >= 0.0) || !spells_ok || !held_ok {
             return Err(format!("bad target for champion {champ}"));
         }
     }
     Ok(())
+}
+
+/// A hold names one or both loop spells, each at a rank from 1 to below its top rank (R 3, the
+/// others 5), and needs less haste than max ranks do. A stat target has no spells, so no hold.
+fn hold_ok(t: &Target, h: &Hold) -> bool {
+    let top = |slot: &str| if slot == "R" { 3 } else { 5 };
+    !h.ranks.is_empty()
+        && h.ranks.iter().all(|(slot, rank)| t.spells.contains(slot) && (1..top(slot)).contains(rank))
+        && h.value.is_finite()
+        && h.value >= 0.0
+        && h.value < t.value
 }
 
 /// The list to start with: the cache when it loads and is strictly newer than the built-in copy.
@@ -523,7 +560,10 @@ pub(crate) fn sample_styles(version: u64) -> StylePack {
                 items: StyleItems { ap: vec![3118], ad: vec![] },
                 champion_items: BTreeMap::new(),
                 goal: Some(Goal::SpellLoop { loop_s: 0.75, refund: 0.3 }),
-                targets: BTreeMap::from([(1, Target { spells: vec!["Q".into(), "W".into()], value: 135.0 })]),
+                targets: BTreeMap::from([(
+                    1,
+                    Target { spells: vec!["Q".into(), "W".into()], value: 135.0, hold: None },
+                )]),
                 source: Source::Hand,
             },
             Style {
@@ -643,6 +683,82 @@ pub(crate) mod tests {
         assert!(warnings.is_empty());
     }
 
+    /// Annie's loop target (Q + W, 135 at max ranks) with W held at rank 1 needing 75.
+    fn held(t: &mut Target) {
+        t.hold = Some(Hold { ranks: BTreeMap::from([("W".to_string(), 1)]), value: 75.0 });
+    }
+
+    #[test]
+    fn a_hold_round_trips_and_shows_when_it_saves_50() {
+        let mut pack = sample_styles(1);
+        let t = pack.styles[0].targets.get_mut(&1).unwrap();
+        assert_eq!((t.shown_hold(), t.shown_value()), (None, 135.0));
+        held(t);
+        assert_eq!(t.shown_value(), 75.0);
+        let (back, warnings) = StylePack::from_json(&pack.to_json()).unwrap();
+        assert_eq!(back, pack);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let t = pack.styles[0].targets.get_mut(&1).unwrap();
+        t.hold.as_mut().unwrap().value = 85.0; // saves exactly 50
+        assert_eq!(t.shown_value(), 85.0);
+        t.hold.as_mut().unwrap().value = 90.0; // saves 45: kept in the list, not shown
+        assert_eq!((t.shown_hold(), t.shown_value()), (None, 135.0));
+    }
+
+    #[test]
+    fn an_older_augur_reads_a_held_target_as_the_max_rank_one() {
+        // The target as Augurs from before holds read it: serde skips the field they don't know.
+        #[derive(Deserialize)]
+        struct Before {
+            spells: Vec<String>,
+            value: f64,
+        }
+        let mut t = sample_styles(1).styles[0].targets[&1].clone();
+        held(&mut t);
+        let json = serde_json::to_string(&t).unwrap();
+        assert_eq!(json, r#"{"spells":["Q","W"],"value":135.0,"hold":{"ranks":{"W":1},"value":75.0}}"#);
+        let before: Before = serde_json::from_str(&json).unwrap();
+        assert_eq!((before.spells.join("+"), before.value), ("Q+W".to_string(), 135.0));
+    }
+
+    #[test]
+    fn a_bad_hold_drops_the_style() {
+        let hold = |ranks: Value, value: f64| {
+            with_style(move |s| {
+                s["targets"]["1"]["hold"] = serde_json::json!({"ranks": ranks, "value": value})
+            })
+        };
+        let cases = [
+            ("a spell not in the loop", hold(serde_json::json!({"E": 1}), 75.0)),
+            ("the top rank", hold(serde_json::json!({"W": 5}), 75.0)),
+            ("rank 0", hold(serde_json::json!({"W": 0}), 75.0)),
+            ("no spells", hold(serde_json::json!({}), 75.0)),
+            ("no less haste", hold(serde_json::json!({"W": 1}), 135.0)),
+        ];
+        for (why, json) in cases {
+            let (pack, warnings) = StylePack::from_json(&json).unwrap();
+            assert!(pack.style("missile-loop").is_none(), "{why}");
+            assert!(warnings[0].contains("bad target for champion 1"), "{why}: {warnings:?}");
+        }
+        let both = hold(serde_json::json!({"Q": 4, "W": 1}), 75.0);
+        assert!(StylePack::from_json(&both).unwrap().0.style("missile-loop").is_some());
+        let r = Target { spells: vec!["Q".into(), "R".into()], value: 300.0, hold: None };
+        let at = |slot: &str, rank| Hold { ranks: BTreeMap::from([(slot.to_string(), rank)]), value: 200.0 };
+        assert!(hold_ok(&r, &at("R", 2)) && !hold_ok(&r, &at("R", 3)), "R has three ranks");
+        // A stat goal's target has no loop spells, so it can't hold any.
+        let stat = |hold: bool| {
+            with_style(move |s| {
+                s["goal"] = serde_json::json!({"type": "stat", "stat": "crit", "target": 1.0});
+                s["targets"]["1"] = serde_json::json!({"value": 0.7});
+                if hold {
+                    s["targets"]["1"]["hold"] = serde_json::json!({"ranks": {"Q": 1}, "value": 0.5});
+                }
+            })
+        };
+        assert!(StylePack::from_json(&stat(false)).unwrap().0.style("missile-loop").is_some());
+        assert!(StylePack::from_json(&stat(true)).unwrap().0.style("missile-loop").is_none());
+    }
+
     #[test]
     fn checks_goal_values() {
         let json = with_style(|s| s["goal"]["refund"] = 1.5.into());
@@ -707,7 +823,7 @@ pub(crate) mod tests {
             "a hand-only list names neither"
         );
         assert!(
-            !json.contains("\"skip\"") && !json.contains("\"support\": []"),
+            !json.contains("\"skip\"") && !json.contains("\"support\": []") && !json.contains("\"hold\""),
             "empty fields aren't written"
         );
         assert_eq!(StylePack::from_json(&json).unwrap().0, sample_styles(1), "and still read back the same");

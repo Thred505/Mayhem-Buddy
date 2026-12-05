@@ -314,7 +314,7 @@ fn build_style(
         Some(EditGoal::Stat { stat, target }) => {
             for (id, o) in &overrides {
                 if let Some(value) = o.target {
-                    targets.insert(*id, Target { spells: Vec::new(), value });
+                    targets.insert(*id, Target { spells: Vec::new(), value, hold: None });
                 }
             }
             Some(Goal::Stat { stat: stat.clone(), target: *target })
@@ -365,7 +365,7 @@ fn build_style(
                     review.push(format!("{}: {} (a target needs two spells)", e.id, name_of(id)));
                     continue;
                 }
-                targets.insert(id, Target { spells, value });
+                targets.insert(id, Target { spells, value, hold: None });
             }
             Some(Goal::SpellLoop { loop_s: *loop_s, refund })
         }
@@ -654,7 +654,7 @@ mod tests {
         let built = run(edits, None).unwrap();
         let style = built.styles.style("crit").unwrap();
         assert_eq!(style.targets.len(), 1);
-        assert_eq!(style.targets[&1], Target { spells: vec![], value: 0.7 });
+        assert_eq!(style.targets[&1], Target { spells: vec![], value: 0.7, hold: None });
         assert_eq!(style.champions, vec![1, 12]);
         assert_eq!(style.full, 3);
     }
