@@ -8,8 +8,8 @@ use crate::aramhex::{HeroSpells, Stat};
 use crate::pack::{MAX_SPELL_PAIRS, PairRate};
 use std::collections::{BTreeMap, HashMap};
 
-/// The fewest games a pair needs. AramHex flags pairs under 3,000 games `low_sample`; the floor is
-/// the same number, so a file without the flag can't let a thinner pair in.
+/// The fewest games a pair needs, both key orders added together. AramHex flags pairs under 3,000 games
+/// `low_sample`; the floor is the same number, counted on the merged games rather than on the flags. A file without the flag can't let a thinner pair in.
 pub const MIN_GAMES: u64 = 3000;
 /// The pull toward the champion's average: a pair counts as if it had also played this many games
 /// at that average, so a pair at the floor lands halfway between its own rate and the average.
@@ -20,8 +20,6 @@ pub const PULL: f64 = 3000.0;
 struct Tally {
     games: u64,
     wins: u64,
-    /// Every part was flagged `low_sample`.
-    low_sample: bool,
 }
 
 /// Champion id -> its best pairs, best first: at most `MAX_SPELL_PAIRS`, never empty. With no pair
@@ -37,13 +35,12 @@ fn best(pairs: &HashMap<String, Stat>) -> Option<Vec<PairRate>> {
         if s.games == 0 || s.wins > s.games {
             continue;
         }
-        let t = tallies.entry(spells).or_insert(Tally { games: 0, wins: 0, low_sample: true });
-        t.games += s.games;
-        t.wins += s.wins;
-        t.low_sample &= s.low_sample;
+        let t = tallies.entry(spells).or_insert(Tally { games: 0, wins: 0 });
+        t.games = t.games.saturating_add(s.games);
+        t.wins = t.wins.saturating_add(s.wins);
     }
-    let games: u64 = tallies.values().map(|t| t.games).sum();
-    let wins: u64 = tallies.values().map(|t| t.wins).sum();
+    let games = tallies.values().map(|t| t.games).fold(0, u64::saturating_add);
+    let wins = tallies.values().map(|t| t.wins).fold(0, u64::saturating_add);
     if games == 0 {
         return None;
     }
@@ -51,7 +48,7 @@ fn best(pairs: &HashMap<String, Stat>) -> Option<Vec<PairRate>> {
     let pulled = |t: &Tally| (t.wins as f64 + PULL * average) / (t.games as f64 + PULL);
     let rate = |(spells, t): (&[i64; 2], &Tally)| PairRate { spells: *spells, rate: basis_points(t) };
     let mut counted: Vec<(&[i64; 2], &Tally)> =
-        tallies.iter().filter(|(_, t)| !t.low_sample && t.games >= MIN_GAMES).collect();
+        tallies.iter().filter(|(_, t)| t.games >= MIN_GAMES).collect();
     if counted.is_empty() {
         // Nothing counts: the most-played pair, the lower ids on a tie (`max_by_key` keeps the
         // last of equals, and the ids run downward here).
@@ -123,13 +120,13 @@ mod tests {
     }
 
     #[test]
-    fn the_low_sample_flag_and_the_floor_each_keep_a_pair_out() {
+    fn the_floor_keeps_a_pair_out_whatever_the_flag_says() {
         let mut stats = champion(&[("4+32", 10_000, 5_000), ("4+6", 2_999, 2_000), ("4+7", 5_000, 3_000)]);
         let pairs = stats.get_mut(&1).unwrap();
         pairs.get_mut("4+6").unwrap().low_sample = false; // under the floor without the flag
-        pairs.get_mut("4+7").unwrap().low_sample = true; // flagged with games over the floor
+        pairs.get_mut("4+7").unwrap().low_sample = true; // flagged, but the games count is what decides
         let spells: Vec<[i64; 2]> = rank(&stats)[&1].iter().map(|p| p.spells).collect();
-        assert_eq!(spells, vec![[4, 32]]);
+        assert_eq!(spells, vec![[4, 7], [4, 32]], "4+7 leads on rate; 4+6 is under the floor");
     }
 
     #[test]
@@ -157,6 +154,23 @@ mod tests {
     fn a_pair_is_the_same_pair_in_either_order() {
         // One row of 6,000 games, not two.
         assert_eq!(top(&[("32+4", 5_000, 2_600), ("4+32", 1_000, 500)]), vec![([4, 32], 5167)]);
+    }
+
+    #[test]
+    fn huge_game_counts_do_not_overflow() {
+        let half = 1u64 << 63;
+        let rows = [("4+32", half, half), ("32+4", half, half), ("4+6", half, half / 2)];
+        let ranked = top(&rows);
+        assert!(!ranked.is_empty());
+        assert!(ranked.iter().all(|&(_, rate)| rate <= 10_000), "{ranked:?}");
+    }
+
+    #[test]
+    fn thin_halves_that_add_up_to_the_floor_count() {
+        // Each order is flagged low_sample on its own; together they have 4,000 games.
+        let rows = [("4+32", 2_000, 1_100), ("32+4", 2_000, 1_000), ("4+6", 10_000, 5_000)];
+        let ranked: Vec<[i64; 2]> = top(&rows).into_iter().map(|(s, _)| s).collect();
+        assert!(ranked.contains(&[4, 32]), "{ranked:?}");
     }
 
     #[test]
