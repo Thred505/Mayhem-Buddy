@@ -9,9 +9,10 @@ augur-ui = { path = "../augur-ui" }
 image.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-# When eframe, egui or winit is upgraded, check that a hidden overlay window still gets its passes:
-# it's shown only from them (app.rs, overlay_pass), and they run only while egui can't tell that a
-# hidden window isn't visible.
+# When eframe, egui or winit is upgraded, check that a hidden overlay window still runs its UI
+# callback (app.rs, overlay_pass), the only place it's shown: eframe skips the callback for a window
+# egui sees as not visible, and winit 0.30 never reports occlusion on Windows. If it stops, try
+# `ViewportCommand::RequestPaintWhileHidden` (see overlay_pass).
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
 windows = { version = "0.62", features = [
     "Foundation",

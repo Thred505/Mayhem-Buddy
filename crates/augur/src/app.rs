@@ -165,11 +165,13 @@ fn overlay_pass(
     if let Some(new_icons) = new_icons {
         *lock(icons) = ItemIcons::new(new_icons);
     }
-    // The window is shown only from this pass, so the pass has to run while it's hidden. It does
-    // only because winit 0.30 never reports occlusion on Windows: eframe 0.38 runs no pass for a
-    // window that egui's `ViewportInfo::visible` says isn't visible (minimized or occluded), and
-    // for a hidden window that's unknown, which eframe takes as visible. Were that to change, the
-    // overlay would stay hidden for good, and only "couldn't be drawn" in augur.log would say so.
+    // This callback is the only place the window is shown, so it has to run while the window is
+    // hidden. eframe 0.38 runs the overlay's pass but skips this callback when egui's
+    // `ViewportInfo::visible` says the window isn't visible (minimized or occluded). A hidden window
+    // gets it only because winit 0.30 never reports occlusion on Windows: that leaves it unknown,
+    // which eframe takes as visible. If occlusion starts being reported, the overlay stays hidden
+    // for good, with only "couldn't be drawn" in augur.log; then try sending the overlay
+    // `ViewportCommand::RequestPaintWhileHidden` when the game loop publishes (`Windows::overlay`).
     if lock(overlay).show(&drawn, Instant::now(), ui.ctx()) {
         augur_ui::overlay::paint(ui.painter(), &drawn, &mut lock(icons));
     }
