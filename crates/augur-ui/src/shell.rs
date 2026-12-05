@@ -61,8 +61,8 @@ pub enum OverlayStep {
     Paint,
 }
 
-/// What the overlay window does this pass, in order. With nothing to draw it hides, and keeps its
-/// place. Otherwise it covers League's client area when that moved, shows, and paints. A window
+/// What the overlay window does this pass, in order. With nothing to draw it hides (the window
+/// then forgets its place, so its next show places it again). Otherwise it covers League's client area when that moved, shows, and paints. A window
 /// placed while hidden shows on the next pass, so it never shows at its old size.
 pub fn overlay_steps(overlay: &Overlay, at: OverlayAt) -> Vec<OverlayStep> {
     if overlay.is_empty() {
@@ -521,7 +521,7 @@ mod tests {
         let moved = augur_core::geometry::Rect { x: 0, y: 0, w: 2560, h: 1440 };
         let (hidden, placed) = (OverlayAt::default(), OverlayAt { placed: Some(r), shown: false });
         let up = OverlayAt { placed: Some(r), shown: true };
-        // Nothing to draw: hide once, then nothing; it keeps its place for next time.
+        // Nothing to draw: hide once, then nothing.
         assert_eq!(overlay_steps(&Overlay::default(), up), vec![Hide]);
         assert_eq!(overlay_steps(&Overlay::default(), placed), vec![]);
         assert_eq!(overlay_steps(&Overlay::default(), hidden), vec![]);
