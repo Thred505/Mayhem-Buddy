@@ -851,9 +851,9 @@ mod tests {
         assert!(!left, "the main window takes the icons, which nobody else would");
     }
 
-    /// The shapes of an overlay pass at `ppp` on a client area of `window` pixels that covers the
-    /// panel's `rect`, run twice (the second with the textures the first loaded), and the second
-    /// pass's full output.
+    /// The full output of an overlay pass at `ppp` on a client area of `window` pixels that covers
+    /// the panel's `rect`: the last of three alike, as a new context asks for another pass after
+    /// each of its first two, whatever they paint.
     fn panel_pass(window: (f32, f32), ppp: f32, rect: augur_core::geometry::Rect) -> egui::FullOutput {
         let ctx = ctx();
         let mut input = RawInput {
@@ -863,12 +863,12 @@ mod tests {
         input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
         let mut icons = ItemIcons::default();
         let mut full = None;
-        for _ in 0..2 {
+        for _ in 0..3 {
             let mut out = ctx.run_ui(input.clone(), |ui| paint_panel(ui, rect, &spells(3), &mut icons));
             out.textures_delta.clear();
             full = Some(out);
         }
-        full.expect("two passes ran")
+        full.expect("the passes ran")
     }
 
     #[test]
@@ -910,6 +910,27 @@ mod tests {
         // Without an overlay window, the main window always shows it; with no lobby, never.
         assert_eq!(part(&lobby(Some(CLIENT)), true), Some(spells(3)));
         assert_eq!(main_spells(None, true), None);
+    }
+
+    #[test]
+    fn painting_the_spells_panel_asks_for_no_more_passes() {
+        // The overlay window: a pass that paints the same panel again asks for nothing.
+        let points = crate::lobby::panel_size(&spells(3));
+        let rect = augur_core::geometry::Rect { x: 212, y: 100, w: points.x as i32, h: points.y as i32 };
+        let full = panel_pass((points.x, points.y + 1.0), 1.0, rect);
+        assert_eq!(full.viewport_output[&ViewportId::ROOT].repaint_delay, Duration::MAX, "overlay");
+        // The main window with the panel in it, fitted to its size.
+        let t = Instant::now();
+        let data = shared(t);
+        Shared::lock(&data).startup.skip();
+        Shared::lock(&data).lobby = Some(lobby(None));
+        let (ctx, mut shell) = (ctx(), Shell::new(data));
+        let size = size_asked(&frame(&ctx, &mut shell, t, None, 0.0)).unwrap();
+        let fitted = Rect::from_min_size(Pos2::new(800.0, 400.0), size);
+        frame(&ctx, &mut shell, t, Some(fitted), 32.0);
+        let (f, full, _) = run(&ctx, &mut shell, t, Some(fitted), 32.0, None);
+        assert!(f.commands.is_empty(), "{:?}", f.commands);
+        assert_eq!(full.viewport_output[&ViewportId::ROOT].repaint_delay, Duration::MAX, "main window");
     }
 
     #[test]
