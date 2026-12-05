@@ -31,7 +31,7 @@ const LOOK_AT: usize = 16;
 pub struct OverlayWindow {
     /// The HWND, as a number: egui's callback that holds this has to be `Send`.
     hwnd: isize,
-    /// Where it was last placed, in screen pixels.
+    /// League's client area it was last placed over, in screen pixels.
     placed: Option<Rect>,
     shown: bool,
 }
@@ -56,8 +56,15 @@ impl OverlayWindow {
         None
     }
 
-    /// Where it is and whether it's shown, as this has done it.
-    pub fn at(&self) -> OverlayAt {
+    /// Where it is and whether it's shown. Windows or winit can move or resize it on their own (a
+    /// monitor's scale change keeps its size in points), so the window itself is asked: a
+    /// placement it no longer holds is forgotten, and the next `place` puts it back.
+    pub fn at(&mut self) -> OverlayAt {
+        if let Some(client) = self.placed
+            && !self.client().is_ok_and(|got| place::covers(got, client))
+        {
+            self.placed = None;
+        }
         OverlayAt { placed: self.placed, shown: self.shown }
     }
 
