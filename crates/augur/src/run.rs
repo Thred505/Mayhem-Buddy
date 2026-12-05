@@ -563,20 +563,26 @@ impl<'a> Runner<'a> {
 
     /// In a Mayhem champion select: read the champion you hold every `LOBBY_EVERY`, and the client
     /// window on every pass while there are spells for it, so the panel follows a moved client.
+    /// Only an answer changes the spells: a read that fails, runs out its deadline or gets another
+    /// status keeps them, so a slow client doesn't make the panel blink.
     fn poll_lobby(&mut self, env: &mut dyn Env, now: Instant) {
         if !self.champ_select {
             return;
         }
         if now >= self.next_lobby {
             self.next_lobby = now + LOBBY_EVERY;
-            let champion = match self.lock.clone() {
-                Some(lock) => ok_text(self.lcu(env, &lock, riot::CHAMP_SELECT))
-                    .and_then(|t| riot::champ_select_champion(&t)),
-                None => None,
-            };
-            self.spells = champion
-                .zip(self.styles.as_ref())
-                .and_then(|(id, styles)| (self.spells_for)(&self.pack, styles, id));
+            let read = self.lock.clone().map(|lock| self.lcu(env, &lock, riot::CHAMP_SELECT));
+            match read {
+                // Your champion, or none yet (the client sends 0).
+                Some(Ok(r)) if r.status == 200 => {
+                    self.spells = riot::champ_select_champion(&r.text())
+                        .zip(self.styles.as_ref())
+                        .and_then(|(id, styles)| (self.spells_for)(&self.pack, styles, id));
+                }
+                // No champion-select session.
+                Some(Ok(r)) if r.status == 404 => self.spells = None,
+                _ => {}
+            }
         }
         self.client = if self.spells.is_some() { env.client_window() } else { None };
         self.say_lobby();
@@ -1814,6 +1820,36 @@ pub(crate) mod tests {
         env.lcu.insert(riot::CHAMP_SELECT.into(), (404, r#"{"message":"No active delegate"}"#.into()));
         r.tick(&mut env, ms(t0, 2000));
         assert_eq!(r.lobby(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_champion_select_read_that_fails_keeps_the_spells_without_a_blink() {
+        let dir = logs_dir("lobby-slow-read");
+        let ocr = FakeOcr(None);
+        let t0 = Instant::now();
+        let (mut r, mut env) = in_champ_select(&ocr, &dir, t0, 2400, 1);
+        let mut shown = Some(None);
+        let published = std::cell::RefCell::new(Vec::new());
+        let mut publish = |l: &Option<Lobby>| published.borrow_mut().push(l.clone());
+        let mut tick = |r: &mut Runner, env: &mut FakeEnv, at| {
+            r.tick(env, ms(t0, at));
+            publish_changed(&mut shown, r.lobby(), &mut publish);
+        };
+        tick(&mut r, &mut env, 0);
+        // A read that runs out its deadline, one the client refuses, and a server error.
+        env.timed_out.push(riot::CHAMP_SELECT.into());
+        tick(&mut r, &mut env, 1000);
+        env.timed_out.clear();
+        env.lcu.remove(riot::CHAMP_SELECT);
+        tick(&mut r, &mut env, 2000);
+        env.lcu.insert(riot::CHAMP_SELECT.into(), (500, "{}".into()));
+        tick(&mut r, &mut env, 3000);
+        assert_eq!(champion_of(&r).as_deref(), Some("Annie"), "kept through each failed read");
+        env.champion(1);
+        tick(&mut r, &mut env, 4000);
+        assert_eq!(env.asked.iter().filter(|a| *a == riot::CHAMP_SELECT).count(), 5);
+        assert_eq!(published.borrow().len(), 1, "published once: no blink");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
