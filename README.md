@@ -119,9 +119,11 @@ Dragon's champion data, the AramHex tiers and DeepARAM's augment catalog. A hand
     "reasons": { "Tahm Kench": { "Goliath": "Big Tahm: size for the frontline" } }
 
 Every line fits in 38 characters and never says which card to take or shows a rate; the build
-stops on one that breaks either rule. `target/reasons-review.md` lists every champion's lines and
-the rule behind each. Augur fetches `data/reasons.json` with the play-style list and takes it when
-its version is higher.
+stops on one that breaks either rule, and Augur refuses a downloaded or cached file with a line
+over 38 characters or a '%' in it. `target/reasons-review.md` lists every champion's lines and the
+rule behind each. Augur fetches `data/reasons.json` with the play-style list and takes it when
+its version is higher. Never delete `data/reasons.json`; fix it instead, because a rebuild without
+it starts again at version 1, and every installed Augur with a higher version ignores it.
 
 ## Builds on GitHub
 
@@ -153,7 +155,7 @@ recordings, so streams and clips don't show Augur's marks.
 It waits for the League client, then for a Mayhem game, and only then looks at the screen. At each
 pick its log records what the overlay shows, for example:
 
-    Cards: S 54.2% Mystic Punch | B 49.8% Sneakerhead, fits Magic Missile | few games Symphony of War
+    Cards: S 54.2% Mystic Punch | B 49.8% Sneakerhead, strong with Magic Missile | few games Symphony of War
 
 With the play-style list (see "Play styles" above) each card gets the list's note instead, and the
 lines under the cards and what to buy while you're dead are logged too:
