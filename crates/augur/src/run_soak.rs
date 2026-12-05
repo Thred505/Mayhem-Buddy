@@ -778,3 +778,191 @@ fn half_an_hour_without_a_client_then_in_the_lobby_publishes_nothing() {
     assert_eq!(e.captures, 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Run as `run` does until `done`, for at most `millis`. Whether it came.
+fn run_like_app_until(
+    r: &mut Runner,
+    e: &mut Counted,
+    t0: Instant,
+    at: &mut u64,
+    millis: u64,
+    done: impl Fn(&Runner, &Counted) -> bool,
+) -> bool {
+    let until = *at + millis;
+    while *at < until && !done(r, e) {
+        run_like_app(r, e, t0, at, 1);
+    }
+    done(r, e)
+}
+
+/// Card reasons at `version`, with one line, which names the version: why Blade Waltz (4) is strong
+/// on Annie (1).
+fn reasons(version: u64) -> Reasons {
+    Reasons {
+        schema: 1,
+        version,
+        strings: vec![reason(version)],
+        strong: [(1, [(4, 0)].into_iter().collect())].into_iter().collect(),
+        ..Reasons::default()
+    }
+}
+
+fn reason(version: u64) -> String {
+    format!("Reason {version} for Blade Waltz")
+}
+
+#[test]
+fn fifty_games_moving_fullscreen_and_swapping() {
+    let dir = logs_dir("soak-moves");
+    let ocr = Lines(RefCell::new(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, soak_pack(), &dir, t0);
+    r.swap_styles(super::tests::styles(), "built in", &[]);
+    r.swap_reasons(reasons(0), "built in");
+    let mut why = reason(0);
+    let mut e = like_app();
+    e.env.lock = Some(lockfile(50_000));
+    e.env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));
+    e.env.session("Lobby", 2400, 0);
+    let mut at = 0;
+    run_like_app(&mut r, &mut e, t0, &mut at, 5_000);
+    assert_eq!(r.status(), Status::InLobby);
+    let offered = vec![line("Mystic Punch", 0.26), line("Blade Waltz", 0.5), line("Symphony of War", 0.74)];
+    for g in 0..50u64 {
+        // Lobby: a Mayhem champion select before each game (added with the spells panel)
+        e.env.asked.clear();
+        let (published, captures) = (e.published.len(), e.captures);
+        // A new spot each game, every other one on a monitor left of the main one.
+        let x = (g as i32 * 37) % 900 - if g % 2 == 1 { 1920 } else { 0 };
+        let mut window =
+            Window { rect: Rect { x, y: (g as i32 * 23) % 400, ..SMALL.rect }, foreground: true };
+        e.env.window = Some(window);
+        e.env.screen = Some(small_no_cards());
+        // Even games take Mystic Punch (left), which starts Punch loop; odd ones Blade Waltz
+        // (middle), which starts no style.
+        let id = 2000 + g as i64;
+        let (pick, aim, title) =
+            if g % 2 == 0 { (1, LEFT_CARD, "Punch loop") } else { (4, MIDDLE_CARD, "Core build") };
+        history(&mut e.env, id, &[pick]);
+        e.env.session("InProgress", 2400, id);
+        e.env.build(1, false);
+        run_like_app(&mut r, &mut e, t0, &mut at, 2_500);
+        assert_eq!(r.status(), Status::InGame, "game {g}");
+        if g % 4 == 1 {
+            // League is slow to answer for two polls: the game goes on.
+            e.env.timed_out = vec![SESSION.into(), LIVE_DATA.into(), GAME_SETTINGS.into()];
+            run_like_app(&mut r, &mut e, t0, &mut at, 4_000);
+            e.env.timed_out.clear();
+            run_like_app(&mut r, &mut e, t0, &mut at, 500);
+            assert_eq!(r.status(), Status::InGame, "game {g}: slow answers ended the game");
+        }
+        if g % 3 == 0 {
+            // The startup update, as it sends its two messages: the pack, then the rest.
+            r.take(FromUpdate::Pack(soak_pack(), Outcome::Updated));
+            let styles = augur_core::styles::Refreshed {
+                styles: super::tests::styles(),
+                icons: None,
+                outcome: Outcome::Updated,
+                warnings: vec![],
+            };
+            let reasons_outcome = Outcome::Updated;
+            r.take(FromUpdate::Rest(Updated {
+                styles,
+                reasons: reasons(g + 1),
+                reasons_outcome,
+                offline: false,
+            }));
+            why = reason(g + 1);
+        }
+        // Level 3, then the cards come up: read at the next look, half a second at most.
+        e.env.build(3, false);
+        run_like_app(&mut r, &mut e, t0, &mut at, 2_500);
+        *ocr.0.borrow_mut() = offered.clone();
+        e.env.screen = Some(small_cards());
+        let up = run_like_app_until(&mut r, &mut e, t0, &mut at, 600, |r, _| r.tracker.cards_up());
+        assert!(up && e.hooked, "game {g}");
+        let game = read_log(&dir, "game-");
+        let cards = format!(
+            "Cards: S Mystic Punch, unlocks Punch loop | A Blade Waltz, {why} | few games Symphony of War"
+        );
+        assert!(game.contains(&cards), "game {g}: {cards:?} in\n{game}");
+        // League's window moves a little, five times: the marks follow.
+        for _ in 0..5 {
+            window.rect.x += 3;
+            e.env.window = Some(window);
+            run_like_app(&mut r, &mut e, t0, &mut at, 300);
+        }
+        assert_eq!(on_screen(&e).map(|o| (o.client, o.cards.len())), Some((window.rect, 3)), "game {g}");
+        if g % 5 == 0 {
+            // Fullscreen for 12 s with the cards up, then Borderless again.
+            let (left, card) = (at + 12_000, (window.rect.x + MIDDLE_CARD.0, window.rect.y + MIDDLE_CARD.1));
+            e.env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":0}}"#.into()));
+            let fullscreen = |r: &Runner, _: &Counted| r.status() == Status::SetBorderless;
+            assert!(run_like_app_until(&mut r, &mut e, t0, &mut at, 12_000, fullscreen), "game {g}");
+            let captures = e.captures;
+            e.env.clicks = vec![card];
+            let rest = left.saturating_sub(at);
+            run_like_app(&mut r, &mut e, t0, &mut at, rest);
+            assert!(on_screen(&e).is_none() && r.status() == Status::SetBorderless, "game {g}");
+            assert!(!e.hooked && e.env.clicks.is_empty(), "game {g}: the hook is off and its click dropped");
+            assert_eq!(e.captures, captures, "game {g}: nothing captured in Fullscreen");
+            e.env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));
+            let reading = |r: &Runner, _: &Counted| r.status() == Status::ReadingCards;
+            assert!(run_like_app_until(&mut r, &mut e, t0, &mut at, 12_000, reading), "game {g}");
+            run_like_app(&mut r, &mut e, t0, &mut at, 300);
+            assert!(e.hooked && on_screen(&e).is_some(), "game {g}: back with the cards");
+        }
+        // A click on the moved window's card, then the cards close.
+        e.env.clicks = vec![(window.rect.x + aim.0, window.rect.y + aim.1)];
+        run_like_app(&mut r, &mut e, t0, &mut at, 600);
+        ocr.0.borrow_mut().clear();
+        e.env.screen = Some(small_no_cards());
+        run_like_app(&mut r, &mut e, t0, &mut at, 1_500);
+        assert_eq!(r.tracker.picks(), &[Pick::Known(pick)], "game {g}");
+        // One click counted: none from Fullscreen.
+        let game = read_log(&dir, "game-");
+        assert_eq!(game.matches("Clicked card").count(), 1, "game {g}:\n{game}");
+        // Dead: the style's panel, or the core build.
+        e.env.build(3, true);
+        run_like_app(&mut r, &mut e, t0, &mut at, 1_500);
+        let panel = on_screen(&e).and_then(|o| o.dead.clone());
+        assert_eq!(panel.as_ref().map(|p| p.title.as_str()), Some(title), "game {g}");
+        if g % 7 == 0 {
+            // Data swapped in while the panel is up: it stays as it is.
+            let published = e.published.len();
+            r.swap_pack(soak_pack(), "Updated");
+            r.swap_styles(super::tests::styles(), "refresh: Updated", &[]);
+            run_like_app(&mut r, &mut e, t0, &mut at, 1_000);
+            assert_eq!(e.published.len(), published, "game {g}");
+            assert_eq!(on_screen(&e).and_then(|o| o.dead.clone()), panel, "game {g}");
+        }
+        e.env.build(3, false);
+        run_like_app(&mut r, &mut e, t0, &mut at, 1_000);
+        assert!(on_screen(&e).is_none(), "game {g}: respawned");
+        // The game ends; the match history has it at the first try.
+        e.env.session("EndOfGame", 2400, id);
+        run_like_app(&mut r, &mut e, t0, &mut at, 7_000);
+        e.env.session("Lobby", 2400, 0);
+        run_like_app(&mut r, &mut e, t0, &mut at, 2_000);
+        assert!(r.history.is_none() && r.game_log.is_none(), "game {g}: checked, and its log closed");
+        assert!(r.tracker.picks().is_empty() && !r.tracker.cards_up(), "game {g}");
+        assert!(!e.hooked && e.env.clicks.is_empty() && r.bands_saved <= BANDS_PER_GAME, "game {g}");
+        assert_eq!(count(&dir, "band-"), 0, "game {g}");
+        assert!(count(&dir, "game-") <= GAME_LOGS, "game {g}");
+        let game = read_log(&dir, "game-");
+        assert!(game.contains(&format!("Pick check, game {id}: 1 of 1 picks match")), "game {g}:\n{game}");
+        if g % 4 == 1 {
+            assert_eq!(game.matches("took over 0.75 s").count(), 1, "game {g}:\n{game}");
+        }
+        // What a game costs, the ones with Fullscreen the most: 9 to 11 overlays published, 25 to 49
+        // requests to the local APIs and 24 to 69 captures.
+        let requests = e.env.asked.iter().filter(|a| *a != "capture").count();
+        let (published, captures) = (e.published.len() - published, e.captures - captures);
+        assert!(published <= 14, "game {g}: {published} overlays published");
+        assert!(requests <= 59, "game {g}: {requests} requests");
+        assert!(captures <= 83, "game {g}: {captures} captures");
+    }
+    // The hook came on with each game's cards, and again after each Fullscreen.
+    assert_eq!((e.starts, e.stops), (60, 60));
+    let _ = std::fs::remove_dir_all(&dir);
+}
