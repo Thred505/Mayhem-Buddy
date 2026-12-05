@@ -111,6 +111,8 @@ pub struct Runner<'a> {
     watch: Watch,
     /// The layout and slots of the last band read, for a look the memo answers.
     last_slots: Option<(Layout, Vec<Option<i64>>)>,
+    /// The last look's pixel check found no cards: their marks go, though the pick waits.
+    cards_gone: bool,
     /// `None` while the reader is off.
     next_scan: Option<Instant>,
     capture_failed: bool,
@@ -181,6 +183,7 @@ impl<'a> Runner<'a> {
             next_live: now,
             watch: Watch::default(),
             last_slots: None,
+            cards_gone: false,
             next_scan: None,
             capture_failed: false,
             failing_since: None,
@@ -274,12 +277,13 @@ impl<'a> Runner<'a> {
 
     /// What the overlay shows now: nothing without League in front, in Fullscreen or without a
     /// play-style list. With nothing to draw it's always the default, so a League window that moves
-    /// meanwhile changes nothing.
+    /// meanwhile changes nothing. The marks go on the first look without cards; a look that's
+    /// unread while the cards are up keeps them.
     pub fn overlay(&self) -> Overlay {
         let Some(w) = self.game_window.filter(|w| w.foreground && !self.fullscreen) else {
             return Overlay::default();
         };
-        let slots = self.tracker.slots();
+        let slots = self.tracker.slots().filter(|_| !self.cards_gone);
         self.with_scene(|s| Overlay::new(s, slots.as_deref(), w.rect))
             .filter(|o| !o.is_empty())
             .unwrap_or_default()
@@ -606,6 +610,7 @@ impl<'a> Runner<'a> {
             &mut self.plain_looks
         };
         (looks.0, looks.1) = (looks.0 + 1, looks.1 + took);
+        self.cards_gone = matches!(seen, Seen::NoCards);
         let slots = match seen {
             Seen::Read { reading: r, overruled } => {
                 if overruled && !self.pixel_missed {
@@ -1642,6 +1647,38 @@ pub(crate) mod tests {
         overlay_game(&mut calm, &mut env, false, false);
         calm.tick(&mut env, t0);
         assert_eq!(calm.overlay(), Overlay::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_marks_go_with_the_first_look_without_cards_and_stay_through_an_unread_one() {
+        let dir = logs_dir("overlay-marks-go");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut env = FakeEnv::default();
+        overlay_game(&mut r, &mut env, true, false);
+        r.tick(&mut env, t0);
+        assert_eq!(r.overlay().cards.len(), 3);
+        r.tick(&mut env, ms(t0, 200));
+        assert_eq!(r.overlay().cards.len(), 3, "a look the band memo answers keeps them");
+        // A hover over the titles: the cards are up but unread. The memo trusts a read for 10 s.
+        // Two unread reads of the same band, 2 s apart: the second says so.
+        ocr.0.borrow_mut().clear();
+        r.tick(&mut env, ms(t0, 11_000));
+        assert_eq!(r.overlay().cards.len(), 3, "an unread look keeps them");
+        r.tick(&mut env, ms(t0, 13_000));
+        assert!(read_log(&dir, "game-").contains("Cards up but unread"));
+        assert_eq!(r.overlay().cards.len(), 3, "a second unread look keeps them too");
+        env.screen = Some(capture_of(&screen_with_cards(false)).0);
+        r.tick(&mut env, ms(t0, 13_200));
+        assert!(r.tracker.cards_up(), "the pick waits out a flicker");
+        assert!(r.overlay().cards.is_empty(), "the marks go with the cards");
+        // The cards were only flickering: back at the next look.
+        *ocr.0.borrow_mut() = three_cards().0.unwrap();
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        r.tick(&mut env, ms(t0, 13_400));
+        assert_eq!(r.overlay().cards.len(), 3);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
