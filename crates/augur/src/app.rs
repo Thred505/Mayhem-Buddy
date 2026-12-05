@@ -162,11 +162,7 @@ impl App {
         if let Some(left) = waiting {
             ctx.request_repaint_after_for(left, ViewportId::ROOT);
         }
-        // Without the overlay window, the main window shows the spells panel: it draws again when
-        // that changes.
-        if std::mem::replace(&mut Shared::lock(&self.shared).overlay_failed, failed) != failed {
-            ctx.request_repaint_of(ViewportId::ROOT);
-        }
+        sync_failed(ctx, &self.shared, failed);
         let (shared, overlay, icons) = (self.shared.clone(), self.overlay.clone(), self.icons.clone());
         ctx.show_viewport_deferred(overlay_id(), overlay_viewport(), move |ui, _| {
             overlay_pass(ui, &shared, &overlay, &icons);
@@ -202,13 +198,26 @@ fn overlay_pass(
     // `ViewportCommand::RequestPaintWhileHidden` when the game loop publishes (`Windows::overlay`,
     // `Windows::lobby`).
     let cover = overlay_cover(&drawn, lobby.as_ref());
-    if !lock(overlay).show(cover.rect(), Instant::now(), ui.ctx()) {
+    let paint = lock(overlay).show(cover.rect(), Instant::now(), ui.ctx());
+    // A window found here after the wait ends the main window's stand-in for it at once, so the
+    // panel can't show in both.
+    let failed = lock(overlay).failed();
+    sync_failed(ui.ctx(), shared, failed);
+    if !paint {
         return;
     }
     match (cover, &lobby) {
         (Cover::Marks(_), _) => augur_ui::overlay::paint(ui.painter(), &drawn, &mut lock(icons)),
         (Cover::Panel(rect), Some(lobby)) => paint_panel(ui, rect, &lobby.spells, &mut lock(icons)),
         _ => {}
+    }
+}
+
+/// Copy whether the overlay window can't show anything (`failed`) into `Shared`: the main window
+/// then shows the spells panel, and draws again when that flips. Take no other lock around it.
+fn sync_failed(ctx: &egui::Context, shared: &Mutex<Shared>, failed: bool) {
+    if std::mem::replace(&mut Shared::lock(shared).overlay_failed, failed) != failed {
+        ctx.request_repaint_of(ViewportId::ROOT);
     }
 }
 
