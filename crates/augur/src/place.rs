@@ -59,6 +59,25 @@ mod tests {
     }
 
     #[test]
+    fn the_region_is_exactly_the_window_s_rows_over_league_s_client_area() {
+        for client in [
+            rect(100, 50, 1920, 1080),
+            rect(0, 0, 2560, 1440),
+            rect(-1920, -300, 1920, 1080),
+            rect(-1280, 0, 1280, 720),
+        ] {
+            let (window, region) = (window_for(client), region_for(client));
+            // All the window's columns, and its rows but the first: the client area winit moved 1 px
+            // down, to the window's bottom edge.
+            assert_eq!((region.x, region.w), (0, window.w), "{client:?}");
+            assert_eq!((region.y, region.y + region.h), (1, window.h), "{client:?}");
+            // On screen, that is League's client area.
+            let on_screen = Rect { x: window.x + region.x, y: window.y + region.y, ..region };
+            assert_eq!(on_screen, client);
+        }
+    }
+
+    #[test]
     fn the_client_area_covers_league_s_from_its_corner() {
         let league = rect(100, 50, 1920, 1080);
         // As winit leaves it: one row taller, which falls below the window.
