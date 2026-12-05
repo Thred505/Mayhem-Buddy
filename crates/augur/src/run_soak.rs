@@ -27,7 +27,8 @@ fn three_names() -> Vec<Line> {
     vec![line("Mystic Punch", 0.26), line("Sneakerhead", 0.5), line("Symphony of War", 0.74)]
 }
 
-/// `FakeEnv`, counting mouse hook starts and stops and capture calls.
+/// `FakeEnv`, counting mouse hook starts and stops and capture calls, and keeping each overlay the
+/// loop would publish.
 #[derive(Default)]
 struct Counted {
     env: FakeEnv,
@@ -35,6 +36,8 @@ struct Counted {
     starts: usize,
     stops: usize,
     captures: usize,
+    shown: Option<Overlay>,
+    published: Vec<Overlay>,
 }
 
 impl Env for Counted {
@@ -120,6 +123,7 @@ fn no_cards() -> Vec<u8> {
 fn run_until(r: &mut Runner, e: &mut Counted, t0: Instant, at: &mut u64, until: u64) {
     while *at < until {
         let next = r.tick(e, ms(t0, *at));
+        publish_changed(&mut e.shown, r.overlay(), &mut |o: &Overlay| e.published.push(o.clone()));
         let next = next.saturating_duration_since(t0).as_millis() as u64;
         *at = next.clamp(*at + 50, until.max(*at + 50));
     }
@@ -563,6 +567,12 @@ fn fifty_games_with_restarts_stay_bounded() {
         assert!(last.contains(line), "{line:?} in\n{last}");
     }
     assert_eq!(count(&dir, "game-"), 20);
+    // The overlay: card marks and the panel while dead both came up, and never in one value.
+    let published = &e.published;
+    assert!(published.iter().all(|o| o.cards.is_empty() || o.dead.is_none()), "marks and panel at once");
+    let marks = published.iter().filter(|o| !o.cards.is_empty()).count();
+    let panels = published.iter().filter(|o| o.dead.is_some()).count();
+    assert!(marks >= 100 && panels >= 50, "{marks} with marks, {panels} with the panel");
     assert_eq!(e.starts, e.stops);
     assert!(e.starts >= 100 && !e.hooked, "{} hook starts", e.starts);
     // augur.log's growth for games 1 to 49, each within 10 % of its kind's mean: the games that

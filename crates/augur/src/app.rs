@@ -8,6 +8,8 @@ use crate::win::overlay::OverlayWindow;
 use augur_core::fetch::Http;
 use augur_core::game::Status;
 use augur_core::geometry::Rect;
+use augur_core::icons::Icons;
+use augur_core::overlay::Overlay;
 use augur_core::pack::DataPack;
 use augur_core::refresh::Sources;
 use augur_core::styles::StylePack;
@@ -28,13 +30,18 @@ const ICON: &[u8] = include_bytes!("../assets/icon-256.png");
 /// How long eframe has to make the overlay window, from the first look for it.
 const OVERLAY_WAIT: Duration = Duration::from_secs(5);
 
-pub fn run(pack: DataPack, styles: StylePack, logs: &Path) -> Result<(), String> {
+pub fn run(pack: DataPack, styles: StylePack, icons: Icons, logs: &Path) -> Result<(), String> {
     let view = View {
         status: Status::WaitingForLeague,
         champion: None,
         data: data_line(&pack.patch, Some(styles.version)),
     };
-    let shared = Arc::new(Mutex::new(Shared { startup: Startup::new(Instant::now()), view }));
+    let shared = Arc::new(Mutex::new(Shared {
+        startup: Startup::new(Instant::now()),
+        view,
+        overlay: Overlay::default(),
+        icons: Some(icons),
+    }));
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Augur")
         .with_inner_size([theme::STARTUP_WIDTH, 250.0])
@@ -227,10 +234,15 @@ fn start_workers(
                 update::run(&Http::new(), &Sources::default(), &paths::data_dir(), pack, &styles, &mut report)
             }));
             match ran {
-                Ok(u) => {
+                Ok(mut u) => {
                     let finish = if u.offline { Finish::Offline { saved_patch } } else { Finish::Done };
                     Shared::lock(&shared).startup.finish(finish, Instant::now());
                     ctx.request_repaint();
+                    // New icons go to the overlay window; the game loop has no use for them.
+                    if let Some(icons) = u.styles.icons.take() {
+                        Shared::lock(&shared).icons = Some(icons);
+                        ctx.request_repaint_of(overlay_id());
+                    }
                     let _ = tx.send(u);
                 }
                 // The window moves on as if offline; the game loop keeps the data it has.
@@ -247,8 +259,13 @@ fn start_workers(
             Shared::lock(&shared).view = view.clone();
             ctx.request_repaint();
         };
+        // Only the overlay window redraws for the overlay.
+        let publish_overlay = |overlay: &Overlay| {
+            Shared::lock(&shared).overlay = overlay.clone();
+            ctx.request_repaint_of(overlay_id());
+        };
         let ran = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            crate::run::run(pack, styles, &logs, updated, said, publish)
+            crate::run::run(pack, styles, &logs, updated, said, publish, publish_overlay)
         }));
         let failure = match ran {
             Ok(Ok(())) => None,

@@ -63,7 +63,12 @@ fn main() -> ExitCode {
     let list = styles::load(&paths::data_dir(), &built_in_styles());
     let result = match args.first().map(String::as_str) {
         #[cfg(windows)]
-        None => app::run(pack, list, &paths::logs_dir()),
+        None => app::run(
+            pack,
+            list,
+            styles::load_icons(&paths::data_dir(), &built_in_icons()),
+            &paths::logs_dir(),
+        ),
         #[cfg(not(windows))]
         None => {
             summary(pack, list);

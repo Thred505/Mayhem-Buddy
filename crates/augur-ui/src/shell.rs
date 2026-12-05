@@ -6,6 +6,8 @@
 use crate::startup::{self, Startup};
 use crate::status::{self, Action, View};
 use crate::theme::{MAIN_WIDTH, STARTUP_WIDTH};
+use augur_core::icons::Icons;
+use augur_core::overlay::Overlay;
 use egui::{Pos2, Ui, ViewportBuilder, ViewportCommand, ViewportId, WindowLevel, vec2};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -45,6 +47,11 @@ pub fn overlay_viewport() -> ViewportBuilder {
 pub struct Shared {
     pub startup: Startup,
     pub view: View,
+    /// What the overlay window draws. Only the game loop writes it; it starts empty.
+    pub overlay: Overlay,
+    /// Item icons for the overlay, new since its last pass: the startup ones, then the update's.
+    /// The overlay window takes them.
+    pub icons: Option<Icons>,
 }
 
 impl Shared {
@@ -148,7 +155,12 @@ mod tests {
             champion: None,
             data: status::data_line("16.23", Some(1)),
         };
-        Arc::new(Mutex::new(Shared { startup: Startup::new(now), view }))
+        Arc::new(Mutex::new(Shared {
+            startup: Startup::new(now),
+            view,
+            overlay: Overlay::default(),
+            icons: None,
+        }))
     }
 
     /// One frame with the window at `inner` (and a 32-point title bar above it once decorated).

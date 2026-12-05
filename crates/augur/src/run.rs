@@ -10,6 +10,7 @@ use augur_core::geometry::{Layout, Rect, capture_rect, card_frames};
 use augur_core::localapi::Response;
 use augur_core::matcher::Matcher;
 use augur_core::notes::Scene;
+use augur_core::overlay::Overlay;
 use augur_core::pack::{DataPack, Tier};
 use augur_core::picks::{Check, Event, Pick, Tracker, check};
 use augur_core::reader::Ocr;
@@ -115,6 +116,10 @@ pub struct Runner<'a> {
     capture_failed: bool,
     /// Since when the captures have been failing.
     failing_since: Option<Instant>,
+    /// The League window as last read, while in a game: where the overlay goes.
+    game_window: Option<Window>,
+    /// This pass has read the League window already.
+    window_read: bool,
     /// The mouse hook was asked for, and not stopped since.
     listening: bool,
     /// Said once per game that the mouse hook was refused.
@@ -177,6 +182,8 @@ impl<'a> Runner<'a> {
             next_scan: None,
             capture_failed: false,
             failing_since: None,
+            game_window: None,
+            window_read: false,
             listening: false,
             hook_refused: false,
             bands_saved: 0,
@@ -262,6 +269,19 @@ impl<'a> Runner<'a> {
         }
     }
 
+    /// What the overlay shows now: nothing without League in front, in Fullscreen or without a
+    /// play-style list. With nothing to draw it's always the default, so a League window that moves
+    /// meanwhile changes nothing.
+    pub fn overlay(&self) -> Overlay {
+        let Some(w) = self.game_window.filter(|w| w.foreground && !self.fullscreen) else {
+            return Overlay::default();
+        };
+        let slots = self.tracker.slots();
+        self.with_scene(|s| Overlay::new(s, slots.as_deref(), w.rect))
+            .filter(|o| !o.is_empty())
+            .unwrap_or_default()
+    }
+
     /// What Augur is doing now.
     pub fn status(&self) -> Status {
         match self.watcher.status() {
@@ -274,6 +294,7 @@ impl<'a> Runner<'a> {
     /// One pass: does what is due at `now`, and says when the next pass is due.
     pub fn tick(&mut self, env: &mut dyn Env, now: Instant) -> Instant {
         self.clock = now;
+        self.window_read = false;
         self.poll_client(env, now);
         if self.watcher.wants_live() && now >= self.next_live {
             self.next_live = now + POLL_EVERY;
@@ -287,6 +308,10 @@ impl<'a> Runner<'a> {
             }
         }
         self.scan(env, now);
+        // The overlay follows the window on every pass of a game, dead or alive.
+        if self.watcher.game().is_some() && !self.window_read {
+            self.read_window(env);
+        }
         self.check_history(env, now);
         let status = self.status();
         if self.shown != Some(status) {
@@ -308,6 +333,13 @@ impl<'a> Runner<'a> {
             next = next.min(scan);
         }
         next.max(now)
+    }
+
+    /// The League window, kept for the overlay. Once per pass.
+    fn read_window(&mut self, env: &mut dyn Env) -> Option<Window> {
+        self.window_read = true;
+        self.game_window = env.game_window();
+        self.game_window
     }
 
     fn say(&mut self, line: &str) {
@@ -504,6 +536,7 @@ impl<'a> Runner<'a> {
         self.cleared_bands();
         self.tracker = Tracker::default();
         (self.next_scan, self.fullscreen, self.failing_since) = (None, false, None);
+        self.game_window = None;
         match id {
             Some(game_id) => {
                 self.history = Some(HistoryCheck { game_id, picks, tries: 0, at: now + HISTORY_TRIES[0] })
@@ -535,7 +568,7 @@ impl<'a> Runner<'a> {
         // Clicks first: they came before this look's picture. Clicks made while League isn't in
         // front belong to other apps: drop them.
         let clicks = env.clicks();
-        let Some(window) = env.game_window().filter(|w| w.foreground) else {
+        let Some(window) = self.read_window(env).filter(|w| w.foreground) else {
             // The next look in front turns the hook back on; the pace stays, so that comes quickly.
             if self.listening {
                 self.listen(env, false);
@@ -797,18 +830,19 @@ impl<'a> Runner<'a> {
     }
 }
 
-/// Publish `view` unless it's the one already shown.
+/// Publish `value` (the main window's view, or the overlay) unless it's the one already shown.
 #[cfg(any(windows, test))]
-fn publish_changed(shown: &mut Option<View>, view: View, publish: &mut impl FnMut(&View)) {
-    if shown.as_ref() != Some(&view) {
-        publish(&view);
-        *shown = Some(view);
+fn publish_changed<T: PartialEq>(shown: &mut Option<T>, value: T, publish: &mut impl FnMut(&T)) {
+    if shown.as_ref() != Some(&value) {
+        publish(&value);
+        *shown = Some(value);
     }
 }
 
 /// Follow League for as long as the app runs. The startup update arrives on `updated` and swaps
 /// in; the lines on `said` go to the logs; every change to the main window's view goes to
-/// `publish`. Returns only when it can't start.
+/// `publish`, and every change to the overlay to `publish_overlay`. Returns only when it can't
+/// start.
 #[cfg(windows)]
 pub fn run(
     pack: DataPack,
@@ -817,6 +851,7 @@ pub fn run(
     updated: std::sync::mpsc::Receiver<augur_core::update::Updated>,
     said: std::sync::mpsc::Receiver<String>,
     mut publish: impl FnMut(&View),
+    mut publish_overlay: impl FnMut(&Overlay),
 ) -> Result<(), String> {
     crate::win::init_winrt();
     let ocr = crate::win::ocr::WinOcr::english().ok_or(crate::check::NO_ENGLISH_OCR)?;
@@ -829,6 +864,8 @@ pub fn run(
     ));
     runner.swap_styles(styles, "built in or cached", &[]);
     let mut shown = None;
+    // The overlay window starts with nothing to show.
+    let mut overlay_shown = Some(Overlay::default());
     loop {
         if let Ok(u) = updated.try_recv() {
             runner.swap_pack(u.pack, &format!("{:?}", u.pack_outcome));
@@ -843,6 +880,7 @@ pub fn run(
         let next = runner.tick(&mut env, Instant::now());
         let view = runner.view();
         publish_changed(&mut shown, view, &mut publish);
+        publish_changed(&mut overlay_shown, runner.overlay(), &mut publish_overlay);
         std::thread::sleep(next.saturating_duration_since(Instant::now()).max(Duration::from_millis(50)));
     }
 }
@@ -855,6 +893,7 @@ mod soak;
 pub(crate) mod tests {
     use super::*;
     use crate::watch::tests::{FakeOcr, capture_of, line, screen_with_cards};
+    use augur_core::overlay::{DeadPanel, Grade, Item};
     use augur_core::pack::{Augment, Champion, Rarity};
     use std::collections::HashMap;
 
@@ -1525,6 +1564,153 @@ pub(crate) mod tests {
         let log = read_log(&dir, "augur.log");
         assert_eq!(log.matches("The overlay window couldn't be created").count(), 1, "{log}");
         assert_eq!(log.matches("The overlay couldn't be placed over League").count(), 1, "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// League's client area away from the screen's corner, so client-area and screen pixels differ.
+    const CLIENT: Rect = Rect { x: 100, y: 50, w: 1920, h: 1080 };
+
+    /// In a Mayhem game at level 3 with the play styles, League in front at `CLIENT`, and the cards
+    /// on screen (or not).
+    fn overlay_game(r: &mut Runner, env: &mut FakeEnv, cards: bool, dead: bool) {
+        r.swap_styles(styles(), "built in", &[]);
+        in_mayhem_game(env);
+        env.build(3, dead);
+        env.window = Some(Window { rect: CLIENT, foreground: true });
+        env.screen = Some(capture_of(&screen_with_cards(cards)).0);
+    }
+
+    #[test]
+    fn the_overlay_marks_each_card_on_its_client_area_frame_with_the_logged_note() {
+        let dir = logs_dir("overlay-cards");
+        let ocr = three_cards();
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut env = FakeEnv::default();
+        overlay_game(&mut r, &mut env, true, false);
+        r.tick(&mut env, t0);
+        let game = read_log(&dir, "game-");
+        let logged = "Cards: S Mystic Punch, unlocks Punch loop | B Sneakerhead | few games Symphony of War";
+        assert!(game.contains(logged), "{game}");
+        let o = r.overlay();
+        assert_eq!(o.client, CLIENT);
+        let frames: Vec<i32> = o.cards.iter().map(|c| c.frame.x).collect();
+        assert_eq!(frames, vec![443, 811, 1179], "from the client area's corner, not the screen's");
+        let grades: Vec<Grade> = o.cards.iter().map(|c| c.grade).collect();
+        assert_eq!(grades, vec![Grade::Letter('S'), Grade::Letter('B'), Grade::FewGames]);
+        let notes: Vec<Option<&str>> = o.cards.iter().map(|c| c.note.as_deref()).collect();
+        assert_eq!(notes, vec![Some("Unlocks Punch loop"), None, None]);
+        assert!(o.dead.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_overlay_is_empty_with_league_behind_in_fullscreen_or_without_a_window() {
+        let dir = logs_dir("overlay-empty");
+        let ocr = three_cards();
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut env = FakeEnv::default();
+        overlay_game(&mut r, &mut env, true, false);
+        r.tick(&mut env, t0);
+        assert_eq!(r.overlay().cards.len(), 3);
+        env.window = Some(Window { rect: CLIENT, foreground: false });
+        r.tick(&mut env, ms(t0, 200));
+        assert!(r.tracker.cards_up(), "the cards are still up behind");
+        assert_eq!(r.overlay(), Overlay::default(), "League behind");
+        env.window = None;
+        r.tick(&mut env, ms(t0, 400));
+        assert_eq!(r.overlay(), Overlay::default(), "no game window");
+        env.window = Some(Window { rect: CLIENT, foreground: true });
+        r.tick(&mut env, ms(t0, 600));
+        assert_eq!(r.overlay().cards.len(), 3, "back in front");
+        r.fullscreen = true;
+        assert_eq!(r.overlay(), Overlay::default(), "Fullscreen");
+        // Alive with no cards: nothing to draw, and no rect either, so a moving League publishes nothing.
+        let mut calm = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut env = FakeEnv::default();
+        overlay_game(&mut calm, &mut env, false, false);
+        calm.tick(&mut env, t0);
+        assert_eq!(calm.overlay(), Overlay::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_overlay_shows_the_style_s_panel_while_dead_after_a_pick() {
+        let dir = logs_dir("overlay-dead");
+        let ocr = three_cards();
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut env = FakeEnv::default();
+        overlay_game(&mut r, &mut env, true, false);
+        r.tick(&mut env, t0);
+        env.clicks = vec![(600, 500)];
+        r.tick(&mut env, ms(t0, 200));
+        let at = close_cards(&mut r, &mut env, t0, 200);
+        assert!(read_log(&dir, "game-").contains("Picked Mystic Punch"));
+        env.build(3, true);
+        r.tick(&mut env, ms(t0, at + 2000));
+        let panel = DeadPanel {
+            title: "Punch loop".into(),
+            goal: Some("haste 85 / 135".into()),
+            items: vec![Item { id: 3118, name: "Malignance".into() }],
+        };
+        let o = r.overlay();
+        assert_eq!((o.dead, o.cards.len(), o.client), (Some(panel), 0, CLIENT));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_overlay_shows_the_core_build_while_dead_with_no_style_started() {
+        let dir = logs_dir("overlay-core");
+        let ocr = three_cards();
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut env = FakeEnv::default();
+        overlay_game(&mut r, &mut env, false, true);
+        r.tick(&mut env, t0);
+        let core = DeadPanel {
+            title: "Core build".into(),
+            goal: None,
+            items: vec![Item { id: 3118, name: "Malignance".into() }],
+        };
+        let o = r.overlay();
+        assert_eq!((o.dead, o.cards.len()), (Some(core), 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_cards_win_over_the_panel_while_dead() {
+        let dir = logs_dir("overlay-dead-cards");
+        let ocr = three_cards();
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut env = FakeEnv::default();
+        overlay_game(&mut r, &mut env, true, true);
+        r.tick(&mut env, t0);
+        let o = r.overlay();
+        assert_eq!((o.cards.len(), o.dead), (3, None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_equal_ticks_publish_the_overlay_once() {
+        let dir = logs_dir("overlay-once");
+        let ocr = three_cards();
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut env = FakeEnv::default();
+        overlay_game(&mut r, &mut env, true, false);
+        // The window starts with nothing to show.
+        let mut shown = Some(Overlay::default());
+        let published = std::cell::RefCell::new(Vec::new());
+        let mut publish = |o: &Overlay| published.borrow_mut().push(o.clone());
+        for at in [0, 200, 400] {
+            r.tick(&mut env, ms(t0, at));
+            publish_changed(&mut shown, r.overlay(), &mut publish);
+        }
+        assert_eq!(published.borrow().len(), 1);
+        assert_eq!(published.borrow()[0].cards.len(), 3);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
