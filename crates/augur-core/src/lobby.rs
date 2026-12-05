@@ -78,6 +78,15 @@ mod tests {
     }
 
     #[test]
+    fn a_pair_too_thin_for_a_number_comes_through_as_zero() {
+        let mut pack = sample_pack();
+        pack.spells.insert(1, vec![PairRate { spells: [4, 32], rate: 0 }]);
+        let pack = DataPack::from_json(&pack.to_json()).expect("a few-games pair is a valid row");
+        let spells = LobbySpells::new(&pack, &sample_styles(1), 1).unwrap();
+        assert_eq!(rows(&spells), vec![("Flash + Mark".into(), 0.0)], "no number: the panel says few games");
+    }
+
+    #[test]
     fn flash_comes_first_in_its_pair() {
         let mut pack = sample_pack();
         pack.spells.insert(

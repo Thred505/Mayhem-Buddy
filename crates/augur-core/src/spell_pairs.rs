@@ -131,7 +131,7 @@ mod tests {
 
     #[test]
     fn equal_rates_go_to_more_games_then_lower_ids() {
-        // Every pair at the champion's 50 %, so the pull leaves them level.
+        // Every pair at 50 %, so the rates tie.
         let rows =
             [("6+32", 4_000, 2_000), ("4+32", 10_000, 5_000), ("4+6", 20_000, 10_000), ("4+7", 4_000, 2_000)];
         let spells: Vec<[i64; 2]> = top(&rows).into_iter().map(|(s, _)| s).collect();
