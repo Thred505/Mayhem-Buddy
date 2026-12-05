@@ -851,6 +851,23 @@ fn publish_changed<T: PartialEq>(shown: &mut Option<T>, value: T, publish: &mut 
     }
 }
 
+/// While the overlay shows something, the loop wakes at least this often, so the overlay follows
+/// League's window (alt-tab, minimizing, a move) within this long.
+#[cfg(any(windows, test))]
+const OVERLAY_TICK: Duration = Duration::from_millis(100);
+/// The loop's shortest sleep between two passes.
+#[cfg(any(windows, test))]
+const LOOP_REST: Duration = Duration::from_millis(50);
+
+/// How long the loop sleeps after a pass at `now`: until the next pass is due at `next`, and at
+/// most `OVERLAY_TICK` while the overlay shows something (`drawn`).
+#[cfg(any(windows, test))]
+fn sleep_for(next: Instant, now: Instant, drawn: bool) -> Duration {
+    let wait = next.saturating_duration_since(now);
+    let wait = if drawn { wait.min(OVERLAY_TICK) } else { wait };
+    wait.max(LOOP_REST)
+}
+
 /// Follow League for as long as the app runs. The startup update arrives on `updated` and swaps
 /// in; the lines on `said` go to the logs; every change to the main window's view goes to
 /// `publish`, and every change to the overlay to `publish_overlay`. Returns only when it can't
@@ -893,7 +910,8 @@ pub fn run(
         let view = runner.view();
         publish_changed(&mut shown, view, &mut publish);
         publish_changed(&mut overlay_shown, runner.overlay(), &mut publish_overlay);
-        std::thread::sleep(next.saturating_duration_since(Instant::now()).max(Duration::from_millis(50)));
+        let drawn = overlay_shown.as_ref().is_some_and(|o| !o.is_empty());
+        std::thread::sleep(sleep_for(next, Instant::now(), drawn));
     }
 }
 
@@ -1811,6 +1829,41 @@ pub(crate) mod tests {
         assert_eq!(games, 2);
         let second = read_log(&dir, "game-");
         assert_eq!(second.matches(said).count(), 1, "{second}");
+    }
+
+    #[test]
+    fn the_loop_wakes_every_tenth_of_a_second_while_the_overlay_shows_something() {
+        let now = Instant::now();
+        let later = ms(now, 2000);
+        assert_eq!(sleep_for(later, now, false), Duration::from_secs(2), "nothing drawn: when due");
+        assert_eq!(sleep_for(later, now, true), OVERLAY_TICK);
+        assert_eq!(OVERLAY_TICK, Duration::from_millis(100));
+        assert_eq!(sleep_for(ms(now, 80), now, true), Duration::from_millis(80), "due sooner");
+        for drawn in [false, true] {
+            assert_eq!(sleep_for(now, now, drawn), LOOP_REST, "a pass that's due at once still rests");
+        }
+    }
+
+    #[test]
+    fn the_overlay_follows_league_s_window_at_every_tick_while_it_shows_something() {
+        let dir = logs_dir("overlay-follows");
+        let ocr = three_cards();
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut env = FakeEnv::default();
+        overlay_game(&mut r, &mut env, false, true);
+        let next = r.tick(&mut env, t0);
+        assert!(r.overlay().dead.is_some());
+        assert!(next > ms(t0, 200), "no look and no poll due for the next two ticks");
+        env.window = Some(Window { rect: CLIENT, foreground: false });
+        r.tick(&mut env, ms(t0, 100));
+        assert_eq!(r.overlay(), Overlay::default(), "alt-tab");
+        let moved = Rect { x: 300, y: 0, ..CLIENT };
+        env.window = Some(Window { rect: moved, foreground: true });
+        r.tick(&mut env, ms(t0, 200));
+        assert_eq!(r.overlay().client, moved);
+        assert!(r.overlay().dead.is_some());
+        assert_eq!(env.asked.iter().filter(|a| *a == "capture").count(), 1, "one look, at the start");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
