@@ -619,6 +619,18 @@ mod tests {
     }
 
     #[test]
+    fn the_core_build_while_dead_paints_its_title_and_items_and_no_goal_line() {
+        let items = vec![
+            Item { id: 4629, name: "Cosmic Drive".into() },
+            Item { id: 3118, name: "Malignance".into() },
+        ];
+        let dead = DeadPanel { title: "Core build".into(), goal: None, items };
+        let o = Overlay { client: CLIENT, dead: Some(dead), ..Overlay::default() };
+        let lines: Vec<String> = inked(&painted(&o, 1.0)).into_iter().map(|(t, _)| t).collect();
+        assert_eq!(lines, vec!["Core build", "Cosmic Drive", "Malignance"]);
+    }
+
+    #[test]
     fn the_cards_win_over_the_dead_panel() {
         let mut o = one_card(Grade::Letter('S'), None);
         o.dead = panel(&[(4629, "Cosmic Drive")]).dead;
