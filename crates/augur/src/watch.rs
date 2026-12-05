@@ -36,7 +36,7 @@ type Key = (Option<u64>, u32, u32);
 
 #[derive(Default)]
 pub struct Watch {
-    /// The last band read from the title band alone with a working engine.
+    /// The last band read well with a working engine, from the title band or the whole capture.
     read: Option<(Key, Instant)>,
     /// The last band that came back unread, and the reads in a row that gave it.
     unread: Option<(Key, Instant)>,
@@ -66,7 +66,7 @@ impl Watch {
         let r = read_cards(ocr, m, bgra, w, h);
         if r.cards_up() {
             (self.unread, self.unread_reads, self.unread_streak) = (None, 0, 0);
-            self.read = (sig.is_some() && r.from_band && !r.engine_failed).then_some((key, now));
+            self.read = (sig.is_some() && !r.engine_failed).then_some((key, now));
             Seen::Read(r)
         } else {
             let again = self.unread.is_some_and(|(k, _)| k == key);
@@ -340,7 +340,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_whole_capture_read_is_not_remembered() {
+    fn a_whole_capture_read_is_remembered() {
         /// The band image (short) finds one card; the whole capture finds three.
         struct BandThenWhole;
         impl Ocr for BandThenWhole {
@@ -360,6 +360,8 @@ pub(crate) mod tests {
         let mut watch = Watch::default();
         let first = watch.step(&BandThenWhole, &m, &cards, w, h, t0);
         assert!(matches!(first, Seen::Read(ref r) if !r.from_band && r.cards.len() == 3), "{first:?}");
-        assert!(matches!(watch.step(&BandThenWhole, &m, &cards, w, h, secs(t0, 1)), Seen::Read(_)));
+        assert_eq!(watch.step(&BandThenWhole, &m, &cards, w, h, secs(t0, 1)), Seen::Same);
+        let again = watch.step(&BandThenWhole, &m, &cards, w, h, secs(t0, 11));
+        assert!(matches!(again, Seen::Read(_)), "10 s is up: {again:?}");
     }
 }
