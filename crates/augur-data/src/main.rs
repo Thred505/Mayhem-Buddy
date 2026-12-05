@@ -95,7 +95,8 @@ fn build(dir: &Path) -> Result<(), String> {
     build_styles(dir, &http, &pack, &latest, &kiwi_bin, &texts)
 }
 
-/// `data/styles.json`, `data/icons.bin` and `data/reasons.json` from `data/styles.edits.json` and game data.
+/// `data/styles.json`, `data/icons.bin` and `data/reasons.json` from `data/styles.edits.json` and
+/// game data.
 fn build_styles(
     dir: &Path,
     http: &Http,

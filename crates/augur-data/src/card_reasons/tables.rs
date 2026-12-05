@@ -1,6 +1,6 @@
 //! The card-reason tables: hand-made lists keyed by id with the name beside it, so the build can
 //! say when the game renamed or dropped one (a warning; the unit tests against the shipped data
-//! are what fail). Ports of the prototype's name-keyed tables.
+//! are what fail).
 
 use super::facts::Champion;
 use super::kit::Slot;
@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 /// An item id and the name it had when the row was written (Data Dragon 16.23.1).
 pub type ItemRow = (i64, &'static str);
 
-/// Spellblade items (P:84).
+/// Spellblade items.
 pub const SHEEN: &[ItemRow] = &[
     (3057, "Sheen"),
     (3078, "Trinity Force"),
@@ -20,7 +20,7 @@ pub const SHEEN: &[ItemRow] = &[
     (6662, "Iceborn Gauntlet"),
     (3508, "Essence Reaver"),
 ];
-/// Two of these in a core build make a crit build (P:85-86, P:508).
+/// Two of these in a core build make a crit build.
 pub const CRIT_ITEMS: &[ItemRow] = &[
     (3031, "Infinity Edge"),
     (6675, "Navori Flickerblade"),
@@ -33,7 +33,7 @@ pub const CRIT_ITEMS: &[ItemRow] = &[
     (6676, "The Collector"),
     (2512, "Fiendhunter Bolts"),
 ];
-/// One of these makes an on-hit build (P:87-88, P:512).
+/// One of these makes an on-hit build.
 pub const ONHIT_ITEMS: &[ItemRow] = &[
     (3115, "Nashor's Tooth"),
     (3153, "Blade of The Ruined King"),
@@ -45,11 +45,11 @@ pub const ONHIT_ITEMS: &[ItemRow] = &[
     (3748, "Titanic Hydra"),
     (4633, "Riftmaker"),
 ];
-/// The items the prototype found by "Hydra" in the name (P:105, P:551).
+/// The items found by "Hydra" in the name.
 pub const HYDRAS: &[ItemRow] = &[(3074, "Ravenous Hydra"), (3748, "Titanic Hydra"), (6698, "Profane Hydra")];
 pub const HEARTSTEEL: ItemRow = (3084, "Heartsteel");
 pub const RABADONS: ItemRow = (3089, "Rabadon's Deathcap");
-/// Champions whose ultimate is usually cast from long range, away from the fight (P:120).
+/// Champions whose ultimate is usually cast from long range, away from the fight.
 pub const LONG_ULT: &[(i64, &str)] = &[
     (22, "Ashe"),
     (222, "Jinx"),
@@ -69,7 +69,7 @@ pub const LONG_ULT: &[(i64, &str)] = &[
     (800, "Mel"),
 ];
 
-/// One plain description per card, true to its text (P:200-315): the line when no rule about the
+/// One plain description per card, true to its text: the line when no rule about the
 /// champion applies. Sorted by id.
 pub const WHAT: &[(i64, &str, &str)] = &[
     (1001, "Titan's Resolve", "Fights stack force and resists"),
@@ -311,7 +311,7 @@ pub enum SlotKind {
     Hastes,
 }
 
-/// Augments that power one spell slot (P:195): kiwi `GoH_PentakillAug_Q..R`, `QAbilityHaste`,
+/// Augments that power one spell slot: kiwi `GoH_PentakillAug_Q..R`, `QAbilityHaste`,
 /// `EAbilityHaste`; Bread And Jam's W is inferred.
 pub const SLOT_AUGMENTS: &[(i64, &str, Slot, SlotKind)] = &[
     (3170, "HEAVY", Slot::Q, SlotKind::Empowers),
@@ -323,8 +323,8 @@ pub const SLOT_AUGMENTS: &[(i64, &str, Slot, SlotKind)] = &[
     (1151, "Bread and Cheese", Slot::E, SlotKind::Hastes),
 ];
 
-/// Item-upgrade augments and the item each upgrades (P:89-93): augment id and name, item id and
-/// name. Their rows go before the per-augment rows (P:499-501, P:598-601).
+/// Item-upgrade augments and the item each upgrades: augment id and name, item id and
+/// name. Their rows go before the per-augment rows.
 pub const UPGRADES: &[(i64, &str, i64, &str)] = &[
     (2143, "Upgrade Sundered Sky", 6610, "Sundered Sky"),
     (1336, "Upgrade Infinity Edge", 3031, "Infinity Edge"),
@@ -401,7 +401,7 @@ fn is_ad(c: &Champion) -> bool {
     c.damage == Damage::Ad
 }
 
-/// The per-augment strong rules (`STRONG_BY_AUG`, P:364-498), in prototype order.
+/// The per-augment strong rules (`STRONG_BY_AUG`), in order.
 pub fn strong_rows() -> Vec<Row> {
     use Say::{Text, With};
     vec![
@@ -828,7 +828,7 @@ pub fn strong_rows() -> Vec<Row> {
                 case(always, Text("Each cast refunds another spell")),
             ],
         ),
-        // The prototype lists Purist - Caster twice; Python keeps the second, caster-only list.
+        // Purist - Caster appears once, as the caster-only list.
         row(2018, "Purist - Caster", vec![case(|c| c.caster, Text("Haste and cooldowns for a caster"))]),
         row(3078, "The Boom and the Bass", vec![case(always, Text("Casts make your next auto hit hard"))]),
         row(3129, "Sap Magic", vec![case(always, Text("Healing autos; casts speed them up"))]),
@@ -856,7 +856,7 @@ pub fn strong_rows() -> Vec<Row> {
     ]
 }
 
-/// The per-augment weak rules (`WEAK_BY_AUG`, P:520-597), in prototype order.
+/// The per-augment weak rules (`WEAK_BY_AUG`), in order.
 pub fn weak_rows() -> Vec<Row> {
     use Say::{Text, With};
     vec![
@@ -1199,7 +1199,7 @@ mod tests {
     use augur_core::styles::StylePack;
 
     #[test]
-    fn the_tables_carry_every_surviving_prototype_row() {
+    fn the_tables_have_their_expected_rows() {
         let (strong, weak) = (strong_rows(), weak_rows());
         let cases = |rows: &[Row]| rows.iter().map(|r| r.cases.len()).sum::<usize>();
         assert_eq!((strong.len(), cases(&strong)), (107, 118), "STRONG_BY_AUG less its dead entries");

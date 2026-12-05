@@ -1,5 +1,6 @@
 //! What the play styles and the card reasons add to a pick: one note per card, the lines under the
-//! cards, and what shows while you're dead. Pure: the run loop and the overlay only display what this returns.
+//! cards, and what shows while you're dead. Pure: the run loop and the overlay only display what this
+//! returns.
 
 use crate::goals::{base_at_rank, cooldown_now};
 use crate::pack::{DataPack, Tier};

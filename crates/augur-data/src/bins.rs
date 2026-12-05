@@ -26,7 +26,7 @@ pub struct SlotTags {
 }
 
 /// The tags of the first four spells and the passive named by the `CharacterRecord` whose key
-/// ends in `/Root` (kitfacts.py `bin_slots`, K:20-30).
+/// ends in `/Root`.
 pub fn slot_tags(bin_json: &str) -> Result<SlotTags, String> {
     let bin: Value = serde_json::from_str(bin_json).map_err(|e| format!("champion file: {e}"))?;
     let top = bin.as_object().ok_or("champion file is not an object")?;

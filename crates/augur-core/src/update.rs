@@ -1,6 +1,7 @@
-//! The startup update: ask AramHex and our repo what's new (tiers, the play-style list, the card reasons), then fetch it one step at a time and
-//! say which step is running, so the startup window can show it. Every failure keeps what Augur
-//! already has; only when neither source answers does the window say it couldn't check.
+//! The startup update: ask AramHex and our repo what's new (tiers, the play-style list, the card
+//! reasons), then fetch it one step at a time and say which step is running, so the startup window
+//! can show it. Every failure keeps what Augur already has; only when neither source answers
+//! does the window say it couldn't check.
 
 use crate::fetch::Fetch;
 use crate::pack::DataPack;

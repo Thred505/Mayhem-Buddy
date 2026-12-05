@@ -1,6 +1,6 @@
 //! A champion's kit as the card-reason rules read it: Riot's trait tags on each spell
-//! (`bins::SlotTags`) and Data Dragon's spell names, ranges, cooldowns and text. Port of
-//! kitfacts.py (K:33-124), keeping only the facts a surviving rule reads.
+//! (`bins::SlotTags`) and Data Dragon's spell names, ranges, cooldowns and text. Only the
+//! facts a rule reads are kept.
 
 use super::text::plain_spell;
 use crate::bins::SlotTags;
@@ -65,7 +65,7 @@ impl Slots {
         self.0 & other.0 != 0
     }
 
-    /// The one slot in the set, when there's exactly one (prototype `only`, P:181).
+    /// The one slot in the set, when there's exactly one.
     pub fn only(self) -> Option<Slot> {
         if self.len() == 1 { Slot::ALL.into_iter().find(|s| self.has(*s)) } else { None }
     }
@@ -211,7 +211,7 @@ impl Kit {
         &self.names[s.index()]
     }
 
-    /// The one slot whose tags hold `tag` (prototype `only(c, None, tag)`).
+    /// The one slot whose tags hold `tag`.
     pub fn only_tag(&self, tag: &str) -> Option<Slot> {
         let mut s = Slots::default();
         for x in Slot::ALL {

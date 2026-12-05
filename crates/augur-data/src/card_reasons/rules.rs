@@ -1,8 +1,8 @@
 //! The card-reason rules. S and A cards run the strong list, D cards the weak list; the first
-//! rule that writes something wins. Port of the prototype's `STRONG` and `WEAK` (P:656-720) as
-//! ruled: no universal, measured or "by games" lines, and a card that is S or A on at least half
-//! the champions with a letter for it gets no description once the champion-specific rules have
-//! had their turn.
+//! rule that writes something wins. There are no
+//! universal, measured or "by games" lines, and a card that is S or A on at least half the
+//! champions with a letter for it gets no description once the champion-specific rules have had
+//! their turn.
 
 use super::facts::{AugmentFacts, Champion};
 use super::kit::Slot;
@@ -37,7 +37,7 @@ pub fn check_line(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The first candidate that fits (P:169).
+/// The first candidate that fits.
 pub fn fit(candidates: &[String]) -> Option<String> {
     candidates.iter().find(|c| !c.is_empty() && c.chars().count() <= MAX_CHARS).cloned()
 }
@@ -47,12 +47,12 @@ pub fn poss(name: &str) -> String {
     if name.ends_with('s') { format!("{name}'") } else { format!("{name}'s") }
 }
 
-/// A line naming the spell, else the shorter one naming its slot (P:360).
+/// A line naming the spell, else the shorter one naming its slot.
 pub fn named(long: String, short: String) -> Option<String> {
     fit(&[long, short])
 }
 
-/// "<what> your 3 dashes" when both counts agree, else "your dash" or "your dashes" (P:341).
+/// "<what> your 3 dashes" when both counts agree, else "your dash" or "your dashes".
 pub fn dash_line(c: &Champion, what: &str) -> String {
     let n = c.moves;
     if n >= 2 && c.moves_sure {
@@ -64,7 +64,7 @@ pub fn dash_line(c: &Champion, what: &str) -> String {
     }
 }
 
-/// "Your 2 CC spells stack adaptive force", "Your CC spell stacks adaptive force" (P:353).
+/// "Your 2 CC spells stack adaptive force", "Your CC spell stacks adaptive force".
 pub fn cc_line(c: &Champion, many: &str, one: &str, obj: &str, short: &str) -> Option<String> {
     let n = c.kit.cc.len();
     if n >= 2 {
@@ -135,7 +135,7 @@ impl Rules {
         }
     }
 
-    /// Ruling 1: spell slot, the augment's own rules, a core item, the generic rules, the broad
+    /// Strong rules, in order: spell slot, the augment's own rules, a core item, the generic rules, the broad
     /// gate, the description.
     fn strong_line(&self, a: &Card, c: &Champion) -> Said {
         let f = a.facts;
@@ -196,7 +196,7 @@ impl Rules {
         self.what.get(&a.id).map_or(Said::NoRule, |text| said("what", *text))
     }
 
-    /// Ruling 2: a lost summoner spell, the augment's own rules, the hard mismatches, a single
+    /// Weak rules, in order: a lost summoner spell, the augment's own rules, the hard mismatches, a single
     /// slot, the description.
     fn weak_line(&self, a: &Card, c: &Champion) -> Said {
         let f = a.facts;
@@ -235,7 +235,7 @@ impl Rules {
         self.what.get(&a.id).map_or(Said::NoRule, |text| said("what", *text))
     }
 
-    /// The augment's own rules (P:604-615): its item-upgrade row first, then its cases in order;
+    /// The augment's own rules: its item-upgrade row first, then its cases in order;
     /// the first that applies decides, and a line of nothing hands over to the next rule.
     fn kit_line(&self, kind: Kind, id: i64, c: &Champion) -> Option<String> {
         if let Some(&(item, name)) = self.upgrades.get(&id) {
@@ -288,7 +288,7 @@ fn slot_only_line(s: Slot, kind: SlotKind, c: &Champion) -> Option<String> {
     ])
 }
 
-/// A core item the augment's text names (P:100-110): a Spellblade item for "Spellblade",
+/// A core item the augment's text names: a Spellblade item for "Spellblade",
 /// "Hydras" for a Hydra quest, else the first core item whose name is in the text.
 pub fn core_match<'a>(text: &str, c: &'a Champion) -> Option<&'a str> {
     if text.contains("Spellblade")

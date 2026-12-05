@@ -1,7 +1,6 @@
 //! What the card-reason rules know: about an augment, from its text and DeepARAM's catalog; about
-//! a champion, from its kit, roles, damage type, core build and DeepARAM's kit numbers. Port of
-//! the prototype's `feats` (P:27-61) and `champ_facts` (P:124-162), keeping only what a surviving
-//! rule reads.
+//! a champion, from its kit, roles, damage type, core build and DeepARAM's kit numbers. Only what a
+//! rule reads is kept.
 
 use super::kit::{Kit, Slot};
 use super::tables::{self, ItemRow};
@@ -327,7 +326,7 @@ mod tests {
     }
 
     #[test]
-    fn champion_facts_follow_the_prototype() {
+    fn champion_facts_from_the_kit_and_build() {
         let items = BTreeMap::from([
             (3031, "Infinity Edge".to_string()),
             (6675, "Navori Flickerblade".to_string()),

@@ -1,5 +1,5 @@
-//! Plain text for the card-reason rules, cleaned exactly as the prototype cleaned it: the rules
-//! match its output word for word ("gain n health", "{{ item_keyword_onhit").
+//! Plain text for the card-reason rules, cleaned the way the rules were written
+//! against: the rules match the output word for word ("gain n health", "{{ item_keyword_onhit").
 
 use regex::Regex;
 use std::sync::LazyLock;
@@ -32,10 +32,10 @@ pub fn plain_spell(text: &str) -> String {
 mod tests {
     use super::*;
 
-    // Each input with the output the prototype's Python cleaners gave for it (texts.py `plain`
-    // for augment text, kitfacts.py `plain` for Data Dragon text).
+    // Golden cases: each input with the cleaned text the rules expect (augment text and Data
+    // Dragon text are cleaned differently).
     #[test]
-    fn augment_text_matches_the_prototype() {
+    fn augment_text_is_cleaned_for_the_rules() {
         let cases = [
             (
                 "Your Abilities apply {{ Item_Keyword_OnHit }} effects.<br><br>1 second Cooldown per target.",
@@ -64,7 +64,7 @@ mod tests {
     }
 
     #[test]
-    fn spell_text_matches_the_prototype() {
+    fn spell_text_is_cleaned_for_the_rules() {
         let cases = [
             (
                 "Graves fires a shell, dealing {{ e1 }} physical damage.<br><br>Slows by {{ e2 }}%.",
