@@ -177,8 +177,8 @@ impl Scene<'_> {
     /// One note for an offered augment, the first that applies: goal progress, a chain you've
     /// started, a strong pair with a pick, a pick it feeds or that feeds it, a style it unlocks,
     /// then why it's strong (S, A) or weak (D) on your champion. A trap on your champion gets no
-    /// chain, pair, feed or unlock note, and a D card no pair or feed, so a note never argues
-    /// with the letter.
+    /// chain, pair, feed, unlock or strong line (a D card keeps its weak line), and a D card no
+    /// pair or feed, so a note never argues with the letter.
     pub fn note(&self, offer: i64) -> Option<Note> {
         if let Some((_, stat, now, target)) = self.goal()
             && let Some(add) = self.styles.grants.get(&offer).and_then(|g| g.get(stat)).filter(|a| **a > 0.0)
@@ -216,7 +216,7 @@ impl Scene<'_> {
         }
         let c = self.champion?;
         let line = match tier {
-            Tier::S | Tier::A => self.reasons.strong(c, offer),
+            Tier::S | Tier::A if !trap => self.reasons.strong(c, offer),
             Tier::D => self.reasons.weak(c, offer),
             _ => None,
         }?;
@@ -482,6 +482,42 @@ mod tests {
         swapped.weak.get_mut(&62).unwrap().insert(1002, line);
         let w = Scene { reasons: &swapped, ..scene(&pack, &none, 62, &[], None) };
         assert_eq!(w.note(1002), None);
+    }
+
+    #[test]
+    fn a_trap_gets_no_champion_line_even_on_an_a_card() {
+        let (pack, mut styles, reasons) = (sample_pack(), sample_styles(1), sample_reasons(1));
+        styles.styles.clear();
+        let w = Scene { reasons: &reasons, ..scene(&pack, &styles, 62, &[], None) };
+        assert_eq!(w.note(1002), Some(Note::Reason { line: "Untargetable dashes for a diver".into() }));
+        styles.traps.insert(62, vec![1002]);
+        let w = Scene { reasons: &reasons, ..scene(&pack, &styles, 62, &[], None) };
+        assert_eq!(w.note(1002), None, "an A card that is a trap for Wukong has no strong line");
+        styles.traps.insert(62, vec![1001]);
+        styles.traps.insert(1, vec![1002]);
+        let w = Scene { reasons: &reasons, ..scene(&pack, &styles, 62, &[], None) };
+        assert!(w.note(1002).is_some(), "a trap for another champion doesn't count");
+    }
+
+    #[test]
+    fn in_the_shipped_data_a_trap_on_an_s_or_a_card_has_no_champion_line() {
+        let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
+        let (styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        let reasons = Reasons::from_json(include_str!("../../../data/reasons.json")).unwrap();
+        let azir = pack.champion_by_name("Azir").unwrap().id;
+        let minionmancer = pack.augment_by_name("Minionmancer").unwrap().id;
+        assert!(matches!(pack.tier(azir, minionmancer), Tier::S | Tier::A), "S or A for Azir");
+        assert!(styles.traps[&azir].contains(&minionmancer), "a trap for Azir");
+        assert!(reasons.strong(azir, minionmancer).is_some(), "the data still holds a strong line for it");
+        let scene = Scene {
+            pack: &pack,
+            styles: &styles,
+            champion: Some(azir),
+            picks: &[],
+            build: None,
+            reasons: &reasons,
+        };
+        assert_eq!(scene.note(minionmancer), None);
     }
 
     #[test]
