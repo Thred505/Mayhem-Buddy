@@ -58,6 +58,12 @@ pub fn client_window() -> Option<ClientWindow> {
     let hwnd = find()?;
     let rect_shown = shown_rect(hwnd)?;
     unsafe {
+        let fg = GetForegroundWindow();
+        // In front when it is the foreground window, or when the foreground window shares its root
+        // owner: one of its popups. The client window may itself have an owner, so its own root
+        // owner is compared, not the window: with it in front, the foreground's root owner is that
+        // owner.
+        let foreground = fg == hwnd || GetAncestor(fg, GA_ROOTOWNER) == GetAncestor(hwnd, GA_ROOTOWNER);
         let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..MONITORINFO::default() };
         if !GetMonitorInfoW(monitor, &mut info).as_bool() {
@@ -74,7 +80,7 @@ pub fn client_window() -> Option<ClientWindow> {
             work: rect(info.rcWork),
             scale: if dpi == 0 { 1.0 } else { dpi as f32 / BASE_DPI },
             minimized: IsIconic(hwnd).as_bool(),
-            foreground: GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) == hwnd,
+            foreground,
         })
     }
 }
