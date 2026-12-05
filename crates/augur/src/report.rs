@@ -77,7 +77,7 @@ pub const LOG_CAP: u64 = 5 * 1024 * 1024;
 /// Writes timestamped lines to a log file, and echoes them to the terminal when asked.
 pub struct Log {
     path: PathBuf,
-    /// `None` after a rollover that couldn't reopen the file; lines are then dropped.
+    /// `None` after a rollover that couldn't reopen the file; each line tries again.
     file: Option<std::fs::File>,
     echo: bool,
     /// Bytes in the file: its size at open plus what was written since.
@@ -122,6 +122,9 @@ impl Log {
         if self.cap.is_some_and(|cap| self.size >= cap) {
             self.roll_over();
         }
+        if self.file.is_none() {
+            self.reopen();
+        }
         let text = format!("{secs} {line}\n");
         if let Some(file) = self.file.as_mut()
             && file.write_all(text.as_bytes()).is_ok()
@@ -130,11 +133,17 @@ impl Log {
         }
     }
 
-    /// Move the full file aside and start a new one. Without a new file, lines are dropped.
+    /// Move the full file aside and start a new one. Without a new file, lines are dropped until one
+    /// can be opened.
     fn roll_over(&mut self) {
         // Closed first: Windows won't move a file that is open without sharing.
         self.file = None;
         let _ = std::fs::rename(&self.path, old_path(&self.path));
+        self.reopen();
+    }
+
+    /// Open the file again (a failed rollover leaves it closed), counting what is already in it.
+    fn reopen(&mut self) {
         self.file = std::fs::OpenOptions::new().create(true).append(true).open(&self.path).ok();
         self.size = self.file.as_ref().and_then(|f| f.metadata().ok()).map_or(0, |m| m.len());
     }
@@ -265,6 +274,23 @@ mod tests {
         }
         assert!(std::fs::metadata(&path).unwrap().len() > 1000);
         assert!(!dir.join("a.old.log").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_log_whose_rollover_failed_writes_again_once_it_can() {
+        let dir = std::env::temp_dir().join(format!("augur-test-reopen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.log");
+        let mut log = Log::at(&path, false, false).unwrap().capped(50);
+        log.say("a line that is long enough to pass the cap");
+        std::fs::remove_dir_all(&dir).unwrap();
+        log.say("lost: the folder is gone");
+        std::fs::create_dir_all(&dir).unwrap();
+        log.say("back again");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.ends_with(" back again\n"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
