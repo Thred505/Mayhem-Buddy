@@ -7,6 +7,39 @@ pub mod env;
 pub mod hook;
 pub mod ocr;
 
+/// Take the one-Augur-at-a-time lock, named `Local\Augur` (per login session). `false` when
+/// another Augur holds it. The lock is held until the process ends. If Windows can't make the lock
+/// at all, this says `true`: a second Augur is better than none.
+pub fn first_instance() -> bool {
+    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+    use windows::Win32::System::Threading::CreateMutexW;
+    use windows::core::w;
+    unsafe {
+        // The handle is never closed: it is the lock, and Windows frees it when the process ends.
+        if CreateMutexW(None, false, w!("Local\\Augur")).is_err() {
+            return true;
+        }
+        GetLastError() != ERROR_ALREADY_EXISTS
+    }
+}
+
+/// Bring the running Augur's window to the front, restored if it was minimized. Does nothing
+/// when it has no window yet.
+pub fn raise_running() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
+    };
+    use windows::core::w;
+    unsafe {
+        // The class is the window library's default ("Window Class"); the title is the app's.
+        let Ok(hwnd) = FindWindowW(w!("Window Class"), w!("Augur")) else { return };
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
 /// Physical pixels everywhere, scaled displays included.
 pub fn init() {
     unsafe {

@@ -44,6 +44,12 @@ fn main() -> ExitCode {
     #[cfg(windows)]
     win::init();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // The app runs once: a second start brings the first one's window forward and ends.
+    #[cfg(windows)]
+    if args.is_empty() && !win::first_instance() {
+        win::raise_running();
+        return ExitCode::SUCCESS;
+    }
     #[cfg(windows)]
     if !args.is_empty() {
         win::attach_console();
