@@ -11,7 +11,7 @@ use augur_core::localapi::Response;
 use augur_core::matcher::Matcher;
 use augur_core::notes::Scene;
 use augur_core::overlay::Overlay;
-use augur_core::pack::{DataPack, Tier};
+use augur_core::pack::DataPack;
 use augur_core::picks::{Check, Event, Pick, Tracker, check};
 use augur_core::reader::Ocr;
 use augur_core::riot::{self, Build, Lockfile, Session, WindowMode};
@@ -712,8 +712,9 @@ impl<'a> Runner<'a> {
         }
     }
 
-    /// What the overlay would show: "S Mystic Punch, unlocks Punch loop | B Sneakerhead, fits Magic
-    /// Missile | few games ...". With a play-style list the note comes from it; without, from tags.
+    /// What the overlay would show: "S 54.2% Mystic Punch, unlocks Punch loop | B 49.8% Sneakerhead,
+    /// fits Magic Missile | few games ...". With a play-style list the note comes from it; without,
+    /// from tags.
     fn views(&self, slots: &[Option<i64>]) -> String {
         let champion = self.watcher.game().and_then(|g| g.champion);
         let picked = self.tracker.known();
@@ -724,10 +725,7 @@ impl<'a> Runner<'a> {
                 let Some(view) = augur_core::score::score(&self.pack, champion, &[id], &picked).pop() else {
                     return self.name(id);
                 };
-                let tier = match view.tier {
-                    Tier::FewGames | Tier::NoData => "few games".to_string(),
-                    t => t.to_char().to_string(),
-                };
+                let tier = view.label();
                 let note = match self.with_scene(|s| s.note(id)) {
                     Some(note) => note.map(|n| lower_first(&n.text())),
                     None => view.fits.map(|f| format!("fits {f}")),
@@ -1248,7 +1246,9 @@ pub(crate) mod tests {
         let dir = logs_dir("pick");
         let ocr = three_cards();
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut rated = pack();
+        rated.rates = [(1, vec![5420, 4980, 0, 5130])].into_iter().collect();
+        let mut r = Runner::new(&ocr, rated, &dir, t0).unwrap();
         let mut env = FakeEnv::default();
         in_mayhem_game(&mut env);
         let (cards, _, _) = capture_of(&screen_with_cards(true));
@@ -1271,7 +1271,7 @@ pub(crate) mod tests {
         assert_eq!(r.status(), Status::InGame);
         let game = read_log(&dir, "game-");
         for line in [
-            "Cards: S Mystic Punch | B Sneakerhead | few games Symphony of War",
+            "Cards: S 54.2% Mystic Punch | B 49.8% Sneakerhead | few games Symphony of War",
             "Clicked card 2",
             "Picked Sneakerhead",
         ] {

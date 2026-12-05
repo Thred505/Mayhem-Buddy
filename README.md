@@ -1,8 +1,8 @@
 # Augur
 
 A small Windows overlay for League of Legends' ARAM: Mayhem. At each augment pick it shows a tier
-letter for your champion above each card, plus a line when an offer fits an augment you already
-took. It never shows win rates and never says which card to pick.
+letter for your champion on each card, with the win rate it comes from, plus a line when an offer
+fits an augment you already took. It never says which card to pick.
 
 ## One-time setup (Linux dev machine)
 
@@ -181,6 +181,8 @@ missing, add English (United States) in Windows Settings > Time & language > Lan
 ## Legal
 
 Augur isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games and all associated properties are trademarks or registered trademarks of Riot Games, Inc.
+
+The tier letters and the win rates beside them come from AramHex's public stats (credited below).
 
 Data credits (each line includes what `augur --data` prints):
 

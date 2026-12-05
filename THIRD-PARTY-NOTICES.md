@@ -4,7 +4,7 @@
 
 Augment stats: AramHex (github.com/czgreat/aramhex-data), CC BY-NC 4.0
 (https://creativecommons.org/licenses/by-nc/4.0/). Augur turns its champion × augment win rates
-into tier letters and doesn't show the win rates. Augur is free and non-commercial.
+into tier letters and shows each letter's win rate beside it. Augur is free and non-commercial.
 
 ## arammayhem.com
 
