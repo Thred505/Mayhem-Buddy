@@ -189,9 +189,10 @@ pub struct Runner<'a> {
     spells: Option<LobbySpells>,
     /// The League client window, read on every pass while there are spells to show.
     client: Option<ClientWindow>,
-    /// Said in this champion select: the last spells, and where the panel went.
+    /// Said in this champion select: the last spells, where the panel went, and the client window.
     spells_said: Option<LobbySpells>,
     panel_said: Option<&'static str>,
+    client_said: bool,
     /// The spells for a champion: `LobbySpells::new`, or the tests' own.
     spells_for: fn(&DataPack, &StylePack, i64) -> Option<LobbySpells>,
 }
@@ -276,6 +277,7 @@ impl<'a> Runner<'a> {
             client: None,
             spells_said: None,
             panel_said: None,
+            client_said: false,
             spells_for: LobbySpells::new,
         };
         // Images kept from a run that didn't end its game (a crash, or Augur closed mid-game).
@@ -558,6 +560,7 @@ impl<'a> Runner<'a> {
         self.next_lobby = now;
         if !on {
             (self.spells, self.client, self.spells_said, self.panel_said) = (None, None, None, None);
+            self.client_said = false;
         }
     }
 
@@ -589,8 +592,9 @@ impl<'a> Runner<'a> {
     }
 
     /// Say a champion's spells once per champion select ("Spells: Annie — Flash + Mark 52.1% /
-    /// ..."), and where the panel goes whenever that changes. Behind another window it is still
-    /// beside the client, only hidden.
+    /// ..."), the client window once (where it is, its monitor's work area and scale), and where
+    /// the panel goes whenever that changes, with why when it's in the main window. Behind another
+    /// window it is still beside the client, only hidden.
     fn say_lobby(&mut self) {
         let Some(lobby) = self.lobby() else { return };
         if self.spells_said.as_ref() != Some(&lobby.spells) {
@@ -603,10 +607,31 @@ impl<'a> Runner<'a> {
             self.say(&format!("Spells: {} — {}", lobby.spells.champion, pairs.join(" / ")));
             self.spells_said = Some(lobby.spells.clone());
         }
-        let place = match panel_dock(&lobby) {
-            Dock::Left(_) => "beside the client (left)",
-            Dock::Right(_) => "beside the client (right)",
-            Dock::Main => "in the main window",
+        // A minimized client's rect is where Windows parks it: not worth saying.
+        if !self.client_said
+            && let Some(c) = lobby.client.filter(|c| !c.minimized)
+        {
+            self.client_said = true;
+            let (r, w) = (c.rect, c.work);
+            self.say(&format!(
+                "Client window {}x{} at {},{}, work area {}x{} at {},{}, scale {:.0} %",
+                r.w,
+                r.h,
+                r.x,
+                r.y,
+                w.w,
+                w.h,
+                w.x,
+                w.y,
+                c.scale * 100.0
+            ));
+        }
+        let place = match (panel_dock(&lobby), lobby.client) {
+            (Dock::Left(_), _) => "beside the client (left)",
+            (Dock::Right(_), _) => "beside the client (right)",
+            (Dock::Main, None) => "in the main window (no client window)",
+            (Dock::Main, Some(c)) if c.minimized => "in the main window (client minimized)",
+            (Dock::Main, Some(_)) => "in the main window (no room beside the client)",
         };
         if self.panel_said != Some(place) {
             self.panel_said = Some(place);
@@ -1937,7 +1962,7 @@ pub(crate) mod tests {
         let (left, right, main) = (
             "Spells panel: beside the client (left)",
             "Spells panel: beside the client (right)",
-            "Spells panel: in the main window",
+            "Spells panel: in the main window (no room beside the client)",
         );
         r.tick(&mut env, t0);
         run_to(&mut r, &mut env, 3000);
@@ -1972,6 +1997,46 @@ pub(crate) mod tests {
         env.champion(1);
         run_to(&mut r, &mut env, 12_000);
         assert_eq!((count(annie), count(left)), (2, 3), "{}", read_log(&dir, "augur.log"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn augur_log_says_why_the_panel_is_in_the_main_window_and_the_client_window_once() {
+        let dir = logs_dir("lobby-log-why");
+        let ocr = FakeOcr(None);
+        let t0 = Instant::now();
+        let (mut r, mut env) = in_champ_select(&ocr, &dir, t0, 2400, 1);
+        let log = || read_log(&dir, "augur.log");
+        let count = |line: &str| log().matches(line).count();
+        let client = "Client window 1280x720 at 500,100, work area 1920x1040 at 0,0, scale 100 %";
+        env.client = None;
+        r.tick(&mut env, t0);
+        assert_eq!(count("Spells panel: in the main window (no client window)"), 1, "{}", log());
+        assert_eq!(count("Client window "), 0, "no client window to say");
+        // Windows parks a minimized window far off-screen: not worth saying.
+        let parked = Rect { x: -32000, y: -32000, w: 160, h: 28 };
+        env.client = Some(ClientWindow { rect: parked, minimized: true, ..CLIENT_WINDOW });
+        r.tick(&mut env, ms(t0, 100));
+        assert_eq!(count("Spells panel: in the main window (client minimized)"), 1, "{}", log());
+        assert_eq!(count("Client window "), 0);
+        env.client = Some(CLIENT_WINDOW);
+        r.tick(&mut env, ms(t0, 200));
+        let maximized = ClientWindow { rect: CLIENT_WINDOW.work, scale: 1.5, ..CLIENT_WINDOW };
+        env.client = Some(maximized);
+        r.tick(&mut env, ms(t0, 300));
+        assert_eq!(count("Spells panel: in the main window (no room beside the client)"), 1, "{}", log());
+        assert_eq!(count(client), 1, "{}", log());
+        assert_eq!(count("Client window "), 1, "once per champion select");
+        // The client line comes before where the panel goes.
+        let (said, left) = (log().find(client), log().find("Spells panel: beside the client (left)"));
+        assert!(said.is_some() && said < left, "{}", log());
+        // The next champion select says it again.
+        env.session("Lobby", 2400, 0);
+        r.tick(&mut env, ms(t0, 2000));
+        env.session("ChampSelect", 2400, 0);
+        r.tick(&mut env, ms(t0, 4000));
+        let at_150 = "Client window 1920x1040 at 0,0, work area 1920x1040 at 0,0, scale 150 %";
+        assert_eq!(count(at_150), 1, "{}", log());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
