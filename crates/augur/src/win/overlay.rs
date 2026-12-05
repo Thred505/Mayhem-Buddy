@@ -6,6 +6,7 @@
 use crate::place;
 use augur_core::geometry::Rect;
 use augur_ui::shell::OverlayAt;
+use std::time::Instant;
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
     DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
@@ -33,6 +34,8 @@ pub struct OverlayWindow {
     hwnd: isize,
     /// League's client area it was last placed over, in screen pixels.
     placed: Option<Rect>,
+    /// When a drift from that place last had it placed again.
+    placed_again: Option<Instant>,
     shown: bool,
 }
 
@@ -49,21 +52,29 @@ impl OverlayWindow {
             unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut owner)) };
             if owner == pid {
                 let shown = unsafe { IsWindowVisible(hwnd) }.as_bool();
-                return Some(OverlayWindow { hwnd: hwnd.0 as isize, placed: None, shown });
+                return Some(OverlayWindow {
+                    hwnd: hwnd.0 as isize,
+                    placed: None,
+                    placed_again: None,
+                    shown,
+                });
             }
             after = Some(hwnd);
         }
         None
     }
 
-    /// Where it is and whether it's shown. Windows or winit can move or resize it on their own (a
-    /// monitor's scale change keeps its size in points), so the window itself is asked: a
-    /// placement it no longer holds is forgotten, and the next `place` puts it back.
-    pub fn at(&mut self) -> OverlayAt {
+    /// Where it is and whether it's shown, at `now`. Windows or winit can move or resize it on their
+    /// own (a monitor's scale change keeps its size in points), so the window itself is asked: a
+    /// placement it no longer holds is forgotten, and the next `place` puts it back. That happens
+    /// at most once a second, and meanwhile the window isn't asked.
+    pub fn at(&mut self, now: Instant) -> OverlayAt {
         if let Some(client) = self.placed
+            && place::may_place_again(self.placed_again, now)
             && !self.client().is_ok_and(|got| place::covers(got, client))
         {
             self.placed = None;
+            self.placed_again = Some(now);
         }
         OverlayAt { placed: self.placed, shown: self.shown }
     }

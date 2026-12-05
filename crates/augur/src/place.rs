@@ -2,6 +2,11 @@
 //! screen pixels, but for the region, which is in the window's own.
 
 use augur_core::geometry::Rect;
+use std::time::{Duration, Instant};
+
+/// A window that drifted from where it was placed is placed again at most this often, so a
+/// program that keeps moving it can't make the overlay fight it on every pass.
+pub const PLACE_AGAIN_EVERY: Duration = Duration::from_secs(1);
 
 /// The window rect whose client area starts at `client`'s corner and holds all of it. The window
 /// has no frame, so egui asks winit for its drop shadow, and for that winit's WM_NCCALCSIZE moves
@@ -21,6 +26,12 @@ pub fn region_for(client: Rect) -> Rect {
 /// least its size.
 pub fn covers(got: Rect, client: Rect) -> bool {
     (got.x, got.y) == (client.x, client.y) && got.w >= client.w && got.h >= client.h
+}
+
+/// Whether a window that drifted may be placed again at `now`, when a drift last had it placed
+/// again at `last`. The first drift, as from a monitor's scale change, is put right at once.
+pub fn may_place_again(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|at| now.saturating_duration_since(at) >= PLACE_AGAIN_EVERY)
 }
 
 #[cfg(test)]
@@ -70,5 +81,20 @@ mod tests {
         let top = rect(0, 0, 2560, 1440);
         assert!(covers(rect(0, 0, 2560, 1441), top));
         assert!(!covers(rect(0, -1, 2560, 1441), top));
+    }
+
+    #[test]
+    fn a_window_that_drifts_is_placed_again_at_once_then_at_most_once_a_second() {
+        let t0 = Instant::now();
+        let after = |ms| t0 + Duration::from_millis(ms);
+        // The first drift, as from a monitor's scale change.
+        assert!(may_place_again(None, t0));
+        // Drifting again soon after, as when another program keeps moving it.
+        assert!(!may_place_again(Some(t0), t0));
+        assert!(!may_place_again(Some(t0), after(999)));
+        assert!(may_place_again(Some(t0), after(1000)));
+        assert!(may_place_again(Some(t0), after(5000)));
+        // A clock read before the last placement again counts as no time since.
+        assert!(!may_place_again(Some(after(10)), t0));
     }
 }

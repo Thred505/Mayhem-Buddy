@@ -211,7 +211,7 @@ impl OverlayState {
         self.look(now);
         let Some(window) = self.window.as_mut() else { return false };
         let mut paint = false;
-        for step in overlay_steps(overlay, window.at()) {
+        for step in overlay_steps(overlay, window.at(now)) {
             match step {
                 OverlayStep::Hide => window.hide(),
                 OverlayStep::Place(client) => {
