@@ -1,0 +1,74 @@
+//! Where the overlay window goes to cover League's client area, and whether it's there. All in
+//! screen pixels, but for the region, which is in the window's own.
+
+use augur_core::geometry::Rect;
+
+/// The window rect whose client area starts at `client`'s corner and holds all of it. The window
+/// has no frame, so egui asks winit for its drop shadow, and for that winit's WM_NCCALCSIZE moves
+/// the client area 1 px down from the window rect, at the same height. So the window starts a
+/// pixel higher and is a pixel taller; its client area's last row falls below it and is clipped.
+pub fn window_for(client: Rect) -> Rect {
+    Rect { y: client.y.saturating_sub(1), h: client.h.saturating_add(1), ..client }
+}
+
+/// The part of the window placed for `client` that stays visible: all but its top row, the
+/// 1-px strip above the client area, which would show as a line over whatever is under it.
+pub fn region_for(client: Rect) -> Rect {
+    Rect { x: 0, y: 1, w: client.w, h: client.h }
+}
+
+/// Whether the overlay's client area `got` covers League's `client`: the same corner, and at
+/// least its size.
+pub fn covers(got: Rect, client: Rect) -> bool {
+    (got.x, got.y) == (client.x, client.y) && got.w >= client.w && got.h >= client.h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    #[test]
+    fn the_window_starts_a_pixel_above_the_client_area_and_a_pixel_taller() {
+        assert_eq!(window_for(rect(100, 50, 1920, 1080)), rect(100, 49, 1920, 1081));
+        // At the top of the main monitor, the extra row is off-screen.
+        assert_eq!(window_for(rect(0, 0, 2560, 1440)), rect(0, -1, 2560, 1441));
+        // A monitor left of and above the main one.
+        assert_eq!(window_for(rect(-1920, -300, 1920, 1080)), rect(-1920, -301, 1920, 1081));
+    }
+
+    #[test]
+    fn the_region_leaves_out_the_window_s_top_row() {
+        // In window coordinates: rows 1 to h, the ones over League's client area.
+        assert_eq!(region_for(rect(100, 50, 1920, 1080)), rect(0, 1, 1920, 1080));
+        assert_eq!(region_for(rect(-1920, 0, 1280, 720)), rect(0, 1, 1280, 720));
+    }
+
+    #[test]
+    fn the_client_area_covers_league_s_from_its_corner() {
+        let league = rect(100, 50, 1920, 1080);
+        // As winit leaves it: one row taller, which falls below the window.
+        assert!(covers(rect(100, 50, 1920, 1081), league));
+        assert!(covers(league, league));
+        // A pixel off, as when the client area isn't moved down.
+        assert!(!covers(rect(100, 49, 1920, 1081), league));
+        assert!(!covers(rect(101, 50, 1920, 1081), league));
+        // Shrunk by a monitor scale change (150 % to 100 %).
+        assert!(!covers(rect(100, 50, 1280, 720), league));
+        assert!(!covers(rect(100, 50, 1919, 1081), league));
+        assert!(!covers(rect(100, 50, 1920, 1079), league));
+    }
+
+    #[test]
+    fn the_check_holds_at_negative_coordinates_and_at_the_top() {
+        let left = rect(-1920, -300, 1920, 1080);
+        assert!(covers(rect(-1920, -300, 1920, 1081), left));
+        assert!(!covers(rect(-1920, -301, 1920, 1081), left));
+        let top = rect(0, 0, 2560, 1440);
+        assert!(covers(rect(0, 0, 2560, 1441), top));
+        assert!(!covers(rect(0, -1, 2560, 1441), top));
+    }
+}
