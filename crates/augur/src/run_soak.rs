@@ -38,6 +38,14 @@ struct Counted {
     captures: usize,
     shown: Option<Overlay>,
     published: Vec<Overlay>,
+    /// The main window's view as last published, and how many times it was.
+    view: Option<View>,
+    views: usize,
+}
+
+/// `Counted` as `run` starts: the overlay window has nothing to show yet.
+fn like_app() -> Counted {
+    Counted { shown: Some(Overlay::default()), ..Counted::default() }
 }
 
 impl Env for Counted {
@@ -132,6 +140,47 @@ fn run_until(r: &mut Runner, e: &mut Counted, t0: Instant, at: &mut u64, until: 
 fn run_for(r: &mut Runner, e: &mut Counted, t0: Instant, at: &mut u64, millis: u64) {
     let until = *at + millis;
     run_until(r, e, t0, at, until);
+}
+
+/// Run for at least `millis` as `run` does: a pass, the main window's view and the overlay
+/// published when they changed, then the sleep `sleep_for` gives (at most the overlay's tick while
+/// it shows something). Returns the passes: how often the loop woke.
+fn run_like_app(r: &mut Runner, e: &mut Counted, t0: Instant, at: &mut u64, millis: u64) -> usize {
+    let until = *at + millis;
+    let mut wakes = 0;
+    while *at < until {
+        let now = ms(t0, *at);
+        let next = r.tick(e, now);
+        publish_changed(&mut e.view, r.view(), &mut |_: &View| e.views += 1);
+        publish_changed(&mut e.shown, r.overlay(), &mut |o: &Overlay| e.published.push(o.clone()));
+        let drawn = e.shown.as_ref().is_some_and(|o| !o.is_empty());
+        *at += sleep_for(next, now, drawn).as_millis() as u64;
+        wakes += 1;
+    }
+    wakes
+}
+
+/// One minute as `run` paces it: the loop's wakes, the captures and the overlays published.
+fn a_minute(r: &mut Runner, e: &mut Counted, t0: Instant, at: &mut u64) -> (usize, usize, usize) {
+    let (captures, published) = (e.captures, e.published.len());
+    let wakes = run_like_app(r, e, t0, at, 60_000);
+    (wakes, e.captures - captures, e.published.len() - published)
+}
+
+/// The capture of SMALL's screen with or without the cards, made once.
+fn small_cards() -> Vec<u8> {
+    static CARDS: OnceLock<Vec<u8>> = OnceLock::new();
+    CARDS.get_or_init(|| capture_of(&screen_sized(480, 270, true)).0).clone()
+}
+
+fn small_no_cards() -> Vec<u8> {
+    static NO_CARDS: OnceLock<Vec<u8>> = OnceLock::new();
+    NO_CARDS.get_or_init(|| capture_of(&screen_sized(480, 270, false)).0).clone()
+}
+
+/// What the overlay window shows now: `None` when it's hidden.
+fn on_screen(e: &Counted) -> Option<&Overlay> {
+    e.shown.as_ref().filter(|o| !o.is_empty())
 }
 
 /// Files in `dir` whose names start with `prefix`; none in a missing folder.
@@ -635,5 +684,97 @@ fn fifty_games_with_restarts_stay_bounded() {
             );
         }
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn each_state_wakes_the_loop_within_its_budget() {
+    let dir = logs_dir("wakes");
+    // The OCR finds names only while the cards are up: a full read of a screen without them finds
+    // none.
+    let ocr = Lines(RefCell::new(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    r.swap_styles(super::tests::styles(), "built in", &[]);
+    let mut e = like_app();
+    let mut at = 0;
+    let (wakes, ..) = a_minute(&mut r, &mut e, t0, &mut at);
+    assert!(wakes <= 13, "no client: {wakes} wakes");
+    e.env.lock = Some(lockfile(50_000));
+    e.env.session("Lobby", 2400, 0);
+    run_like_app(&mut r, &mut e, t0, &mut at, 5_000);
+    assert_eq!(r.status(), Status::InLobby);
+    let (wakes, ..) = a_minute(&mut r, &mut e, t0, &mut at);
+    assert!(wakes <= 31, "lobby: {wakes} wakes");
+    // In a game at level 3: the first pick is owed.
+    in_game(&mut e.env, 77);
+    e.env.window = Some(SMALL);
+    e.env.screen = Some(small_no_cards());
+    run_like_app(&mut r, &mut e, t0, &mut at, 2_000);
+    assert_eq!(r.status(), Status::InGame);
+    let (wakes, ..) = a_minute(&mut r, &mut e, t0, &mut at);
+    assert!(wakes <= 125, "pick owed: {wakes} wakes");
+    // The cards come up, the middle one is clicked, they close.
+    *ocr.0.borrow_mut() = three_names();
+    e.env.screen = Some(small_cards());
+    run_like_app(&mut r, &mut e, t0, &mut at, 1_000);
+    e.env.clicks = vec![MIDDLE_CARD];
+    run_like_app(&mut r, &mut e, t0, &mut at, 1_000);
+    ocr.0.borrow_mut().clear();
+    e.env.screen = Some(small_no_cards());
+    run_like_app(&mut r, &mut e, t0, &mut at, 2_000);
+    assert_eq!(r.tracker.picks(), &[Pick::Known(2)]);
+    let (wakes, ..) = a_minute(&mut r, &mut e, t0, &mut at);
+    assert!(wakes <= 75, "picked: {wakes} wakes");
+    // Dead for a minute: the panel comes up once and the overlay follows League at its tick.
+    e.env.build(3, true);
+    let (wakes, _, published) = a_minute(&mut r, &mut e, t0, &mut at);
+    assert!(on_screen(&e).is_some_and(|o| o.dead.is_some()), "the panel is up");
+    assert!(wakes <= 610 && published <= 2, "dead: {wakes} wakes, {published} published");
+    // Alive at level 7, the next cards up; then League goes behind.
+    e.env.build(7, false);
+    *ocr.0.borrow_mut() = three_names();
+    e.env.screen = Some(small_cards());
+    run_like_app(&mut r, &mut e, t0, &mut at, 2_000);
+    assert!(r.tracker.cards_up() && e.hooked);
+    // Behind, and in Fullscreen below, the loop keeps the cards' pace with nothing captured: five
+    // wakes a second, and the 2 s polls when they fall between them.
+    e.env.window = Some(Window { foreground: false, ..SMALL });
+    let (wakes, captures, _) = a_minute(&mut r, &mut e, t0, &mut at);
+    assert!(wakes <= 330 && captures == 0, "behind: {wakes} wakes, {captures} captures");
+    assert!(!e.hooked && on_screen(&e).is_none());
+    // Back in front, then Fullscreen, with the cards still up: read within the 10 s of a settings
+    // read.
+    e.env.window = Some(SMALL);
+    run_like_app(&mut r, &mut e, t0, &mut at, 1_000);
+    assert!(r.tracker.cards_up() && e.hooked);
+    e.env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":0}}"#.into()));
+    run_like_app(&mut r, &mut e, t0, &mut at, 12_000);
+    assert_eq!(r.status(), Status::SetBorderless);
+    let (wakes, captures, _) = a_minute(&mut r, &mut e, t0, &mut at);
+    assert!(wakes <= 330 && captures == 0, "Fullscreen: {wakes} wakes, {captures} captures");
+    assert!(!e.hooked && on_screen(&e).is_none(), "Fullscreen: the hook is off and the overlay hidden");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn half_an_hour_without_a_client_then_in_the_lobby_publishes_nothing() {
+    let dir = logs_dir("idle");
+    let ocr = Lines(RefCell::new(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    r.swap_styles(super::tests::styles(), "built in", &[]);
+    let mut e = like_app();
+    let mut at = 0;
+    let wakes = run_like_app(&mut r, &mut e, t0, &mut at, 30 * 60_000);
+    assert!(wakes <= 30 * 13, "{wakes} wakes");
+    assert_eq!((e.published.len(), e.views), (0, 1), "the view once, at the first pass");
+    e.env.lock = Some(lockfile(50_000));
+    e.env.session("Lobby", 2400, 0);
+    let wakes = run_like_app(&mut r, &mut e, t0, &mut at, 30 * 60_000);
+    assert!(wakes <= 30 * 31, "{wakes} wakes");
+    assert_eq!(r.status(), Status::InLobby);
+    assert_eq!((e.published.len(), e.views), (0, 2), "the view once more, for the lobby");
+    assert_eq!(e.captures, 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
