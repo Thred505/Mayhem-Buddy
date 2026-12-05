@@ -62,7 +62,9 @@ pub fn paint(ui: &mut Ui, spells: &LobbySpells, icons: &mut ItemIcons) {
             }
         }
         let names = format!("{} + {}", pair.names[0], pair.names[1]);
-        let rate = format!(" {}", percent(pair.win_rate));
+        // A win rate of 0 is no number: too few games, as on a "?" card.
+        let rate =
+            if pair.win_rate > 0.0 { format!(" {}", percent(pair.win_rate)) } else { " few games".into() };
         let text = line(ui, &[(&names, TEXT), (&rate, SUB)], fonts::ui(14.0), width - indent);
         painter.galley(pos2(left + indent, middle - text.size().y / 2.0), text, TEXT);
     }
@@ -107,8 +109,8 @@ mod tests {
         LobbySpells {
             champion: "Annie".into(),
             pairs: vec![
-                pair([4, 6], ["Flash", "Ghost"], 50.88),
                 pair([4, 13], ["Flash", "Clarity"], 51.26),
+                pair([4, 6], ["Flash", "Ghost"], 50.88),
                 pair([4, 32], ["Flash", "Mark"], 49.95),
             ],
         }
@@ -228,7 +230,7 @@ mod tests {
         let lines: Vec<&str> = t.iter().map(|t| t.galley.text()).collect();
         assert_eq!(
             lines,
-            vec!["Best spells · Annie", "Flash + Ghost 50.9%", "Flash + Clarity 51.3%", "Flash + Mark 50.0%"]
+            vec!["Best spells · Annie", "Flash + Clarity 51.3%", "Flash + Ghost 50.9%", "Flash + Mark 50.0%"]
         );
         let colors = |t: &TextShape| t.galley.job.sections.iter().map(|s| s.format.color).collect::<Vec<_>>();
         assert_eq!(colors(t[0]), vec![TEXT, INK], "the champion in ink");
@@ -240,6 +242,17 @@ mod tests {
             let middle = PAD + HEADER + ROW * (i as f32 + 0.5);
             assert!((line.pos.y + line.galley.size().y / 2.0 - middle).abs() < 0.01, "row {i}");
         }
+    }
+
+    #[test]
+    fn a_pair_without_a_number_says_few_games() {
+        let few = LobbySpells {
+            champion: "Annie".into(),
+            pairs: vec![SpellPair { spells: [4, 32], names: ["Flash".into(), "Mark".into()], win_rate: 0.0 }],
+        };
+        let shapes = painted(&few, &mut icons_for(&[]), 1.0);
+        let lines: Vec<&str> = texts(&shapes).iter().map(|t| t.galley.text()).collect();
+        assert_eq!(lines, vec!["Best spells · Annie", "Flash + Mark few games"]);
     }
 
     #[test]

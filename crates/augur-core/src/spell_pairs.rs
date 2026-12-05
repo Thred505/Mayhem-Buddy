@@ -1,8 +1,8 @@
 //! AramHex's spell-pair stats turned into each champion's best summoner-spell pairs in Mayhem.
 //!
-//! A pair counts once it has enough games. Its win rate is pulled toward the champion's average in
-//! proportion to how few games it has, so a thin pair can't lead on luck. Pairs rank by that, ties
-//! going to more games, and the pack keeps the top three with their own win rates.
+//! A pair counts once it has enough games; the floor keeps thin pairs from leading on luck. Pairs
+//! that count rank by their own win rate, ties going to more games, so a row never shows a higher
+//! number than the row above it. The pack keeps the top three with their win rates.
 
 use crate::aramhex::{HeroSpells, Stat};
 use crate::pack::{MAX_SPELL_PAIRS, PairRate};
@@ -12,9 +12,9 @@ use std::collections::{BTreeMap, HashMap};
 /// games `low_sample`; the floor is the same number, counted on the merged games rather than on the
 /// flags, so a file without the flag can't let a thinner pair in.
 pub const MIN_GAMES: u64 = 3000;
-/// The pull toward the champion's average: a pair counts as if it had also played this many games
-/// at that average, so a pair at the floor lands halfway between its own rate and the average.
-pub const PULL: f64 = 3000.0;
+/// With no pair over the floor, the most-played pair shows alone; under this many games (the tiers'
+/// own floor) it shows without a number, as "few games".
+pub const FEW_GAMES: u64 = crate::tiers::MIN_GAMES;
 
 /// One pair's games and wins, both orders of its key added together.
 #[derive(Clone, Copy)]
@@ -24,7 +24,8 @@ struct Tally {
 }
 
 /// Champion id -> its best pairs, best first: at most `MAX_SPELL_PAIRS`, never empty. With no pair
-/// that counts, the most-played pair alone. A champion without a usable pair is left out.
+/// that counts, the most-played pair alone, with rate 0 (no number) under `FEW_GAMES`. A champion
+/// without a usable pair is left out.
 pub fn rank(stats: &HeroSpells) -> BTreeMap<i64, Vec<PairRate>> {
     stats.iter().filter_map(|(&champion, pairs)| Some((champion, best(pairs)?))).collect()
 }
@@ -40,23 +41,22 @@ fn best(pairs: &HashMap<String, Stat>) -> Option<Vec<PairRate>> {
         t.games = t.games.saturating_add(s.games);
         t.wins = t.wins.saturating_add(s.wins);
     }
-    let games = tallies.values().map(|t| t.games).fold(0, u64::saturating_add);
-    let wins = tallies.values().map(|t| t.wins).fold(0, u64::saturating_add);
-    if games == 0 {
-        return None;
-    }
-    let average = wins as f64 / games as f64;
-    let pulled = |t: &Tally| (t.wins as f64 + PULL * average) / (t.games as f64 + PULL);
     let rate = |(spells, t): (&[i64; 2], &Tally)| PairRate { spells: *spells, rate: basis_points(t) };
     let mut counted: Vec<(&[i64; 2], &Tally)> =
         tallies.iter().filter(|(_, t)| t.games >= MIN_GAMES).collect();
     if counted.is_empty() {
         // Nothing counts: the most-played pair, the lower ids on a tie (`max_by_key` keeps the
         // last of equals, and the ids run downward here).
-        return tallies.iter().rev().max_by_key(|(_, t)| t.games).map(|most| vec![rate(most)]);
+        let most = tallies.iter().rev().max_by_key(|(_, t)| t.games)?;
+        let few = most.1.games < FEW_GAMES;
+        return Some(vec![if few { PairRate { spells: *most.0, rate: 0 } } else { rate(most) }]);
     }
-    // A stable sort: equal rates and games keep the ids' order.
-    counted.sort_by(|a, b| pulled(b.1).total_cmp(&pulled(a.1)).then(b.1.games.cmp(&a.1.games)));
+    // Higher win rate first, compared exactly (wins × games across), then more games. A stable
+    // sort: equal rates and games keep the ids' order.
+    let by_rate = |a: &Tally, b: &Tally| {
+        (u128::from(b.wins) * u128::from(a.games)).cmp(&(u128::from(a.wins) * u128::from(b.games)))
+    };
+    counted.sort_by(|a, b| by_rate(a.1, b.1).then(b.1.games.cmp(&a.1.games)));
     Some(counted.into_iter().take(MAX_SPELL_PAIRS).map(rate).collect())
 }
 
@@ -105,19 +105,18 @@ mod tests {
             ("6+13", 31, 20),
             ("1+13", 4, 3),
         ];
-        // Clarity's 51.3 % over 3,999 games is pulled under Ghost's 50.9 % over 72,126.
-        assert_eq!(top(&annie), vec![([4, 6], 5088), ([4, 13], 5126), ([4, 32], 4995)]);
+        // Over the floor, the pairs rank by their own win rate: a row never shows more than the row
+        // above it.
+        assert_eq!(top(&annie), vec![([4, 13], 5126), ([4, 6], 5088), ([4, 32], 4995)]);
     }
 
     #[test]
-    fn a_thin_pair_needs_a_real_lead_to_top_the_list() {
-        let rows = |clarity_wins| {
-            [("4+32", 200_000, 100_000), ("4+6", 50_000, 25_500), ("4+13", 3_000, clarity_wins)]
-        };
-        // 51.6 % over 3,000 games: pulled to about 50.9 %, under Ghost's 51.0 % over 50,000.
-        assert_eq!(top(&rows(1_548))[0], ([4, 6], 5100));
-        // 54.0 % over 3,000 games: still about 52.1 % after the pull, so it leads.
-        assert_eq!(top(&rows(1_620))[0], ([4, 13], 5400));
+    fn a_pair_over_the_floor_leads_on_its_own_win_rate() {
+        let rows = [("4+32", 200_000, 100_000), ("4+6", 50_000, 25_500), ("4+13", 3_000, 1_548)];
+        // 51.6 % over 3,000 games beats Ghost's 51.0 % over 50,000: the floor has done the noise.
+        assert_eq!(top(&rows), vec![([4, 13], 5160), ([4, 6], 5100), ([4, 32], 5000)]);
+        let shown: Vec<u16> = top(&rows).iter().map(|&(_, rate)| rate).collect();
+        assert!(shown.windows(2).all(|w| w[0] >= w[1]), "never a higher number below: {shown:?}");
     }
 
     #[test]
@@ -149,6 +148,9 @@ mod tests {
     fn with_none_that_count_the_most_played_pair_shows() {
         assert_eq!(top(&[("4+32", 2_500, 1_200), ("4+6", 900, 600)]), vec![([4, 32], 4800)]);
         assert_eq!(top(&[("6+32", 900, 450), ("4+6", 900, 600)]), vec![([4, 6], 6667)], "lower ids on a tie");
+        // Under 100 games, as with the tiers, the pair shows without a number (rate 0).
+        assert_eq!(top(&[("4+32", 99, 66), ("4+6", 12, 8)]), vec![([4, 32], 0)], "few games");
+        assert_eq!(top(&[("4+32", 100, 66)]), vec![([4, 32], 6600)], "100 games is enough");
     }
 
     #[test]

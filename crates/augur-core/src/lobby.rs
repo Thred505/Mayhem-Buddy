@@ -15,7 +15,8 @@ pub struct SpellPair {
     pub spells: [i64; 2],
     /// The two spells' names, in the same order.
     pub names: [String; 2],
-    /// The pair's win rate on your champion, in percent (52.1).
+    /// The pair's win rate on your champion, in percent (52.1); 0 when it has too few games for a
+    /// number (the panel says "few games").
     pub win_rate: f32,
 }
 

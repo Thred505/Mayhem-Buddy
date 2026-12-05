@@ -4,9 +4,9 @@
 
 Augment and summoner-spell stats: AramHex (github.com/czgreat/aramhex-data), CC BY-NC 4.0
 (https://creativecommons.org/licenses/by-nc/4.0/). Augur turns its champion × augment win rates
-into tier letters and shows each letter's win rate beside it. It also ranks AramHex's champion × spell-pair
-win rates (pulled toward the champion's average) to show each champion's best three pairs with their
-own win rates. Augur is free and non-commercial.
+into tier letters and shows each letter's win rate beside it. It also ranks AramHex's champion ×
+spell-pair win rates (pairs with 3,000 games or more, by win rate) to show each champion's best
+three pairs with their win rates. Augur is free and non-commercial.
 
 ## arammayhem.com
 
