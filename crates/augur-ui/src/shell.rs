@@ -201,11 +201,14 @@ pub struct Shared {
     pub overlay: Overlay,
     /// The spells panel, in a Mayhem champion select. Only the game loop writes it.
     pub lobby: Option<Lobby>,
+    /// The overlay window can't show anything: it never came, or it can't be made safe. The spells
+    /// panel then shows in the main window, which takes the icons too.
+    pub overlay_failed: bool,
     /// When the overlay window's last pass ran. When none follows something to draw, the game loop
     /// says the window couldn't be drawn.
     pub overlay_pass: Option<Instant>,
     /// Item icons for the overlay, new since its last pass: the startup ones, then the update's.
-    /// The overlay window takes them.
+    /// The overlay window takes them, or the main window while there's no overlay window.
     pub icons: Option<Icons>,
 }
 
@@ -223,7 +226,7 @@ pub enum Screen {
 }
 
 /// What one frame draws: the startup view, or the main view with the spells panel when it can't
-/// dock beside the client.
+/// dock beside the client or the overlay window can't show it.
 enum Content {
     Startup(startup::Lines),
     Main(View, Option<LobbySpells>),
@@ -256,7 +259,8 @@ impl Shell {
     }
 
     /// The icons the main window's spells panel draws with. The overlay window fills them from
-    /// `Shared.icons` and draws with them too; both windows share one egui context, so a texture
+    /// `Shared.icons` (the main window does, when there's no overlay window) and draws with them
+    /// too; both windows share one egui context, so a texture
     /// either loads serves both.
     pub fn icons(&self) -> Arc<Mutex<ItemIcons>> {
         self.icons.clone()
@@ -278,21 +282,28 @@ impl Shell {
             self.center = Some(outer.center());
         }
         // A copy of what this frame shows, so the workers can publish while it paints.
-        let content = {
-            let shared = Shared::lock(&self.shared);
+        let (content, new_icons) = {
+            let mut shared = Shared::lock(&self.shared);
+            // With no overlay window, nobody else takes the icons the spells panel draws with.
+            let new_icons = if shared.overlay_failed { shared.icons.take() } else { None };
             if self.screen == Screen::Startup && shared.startup.done(now) {
                 self.screen = Screen::Main;
                 self.recenter = self.center;
                 commands.push(ViewportCommand::Decorations(true));
             }
-            match self.screen {
+            let content = match self.screen {
                 Screen::Startup => Content::Startup(shared.startup.lines(now)),
                 Screen::Main => {
-                    let lobby = shared.lobby.as_ref().filter(|l| panel_dock(l) == Dock::Main);
+                    let failed = shared.overlay_failed;
+                    let lobby = shared.lobby.as_ref().filter(|l| failed || panel_dock(l) == Dock::Main);
                     Content::Main(shared.view.clone(), lobby.map(|l| l.spells.clone()))
                 }
-            }
+            };
+            (content, new_icons)
         };
+        if let Some(icons) = new_icons {
+            *self.icons.lock().unwrap_or_else(|e| e.into_inner()) = ItemIcons::new(icons);
+        }
         match content {
             Content::Startup(lines) => {
                 if startup::draw(ui, &lines) {
@@ -348,6 +359,7 @@ mod tests {
             view,
             overlay: Overlay::default(),
             lobby: None,
+            overlay_failed: false,
             overlay_pass: None,
             icons: None,
         }))
@@ -795,6 +807,32 @@ mod tests {
         // The lobby clears: back to its height.
         height(Some(lobby(None)));
         assert_eq!(height(None).0, plain);
+    }
+
+    #[test]
+    fn without_an_overlay_window_the_main_window_shows_the_spells_panel_and_takes_the_icons() {
+        let t = Instant::now();
+        let data = shared(t);
+        Shared::lock(&data).startup.skip();
+        let (ctx, mut shell) = (ctx(), Shell::new(data.clone()));
+        let icons = || Some(Icons { version: 1, png: Default::default() });
+        let mut frame_with = |failed: bool| {
+            let mut shared = Shared::lock(&data);
+            (shared.overlay_failed, shared.icons) = (failed, icons());
+            shared.lobby = Some(lobby(Some(CLIENT)));
+            drop(shared);
+            let (f, full, _) = run(&ctx, &mut shell, t, None, 0.0, None);
+            let left = Shared::lock(&data).icons.is_some();
+            (size_asked(&f).expect("asks for its size").y, panel_ground(&full), left)
+        };
+        // Docked beside a client in front: the overlay window shows it, and takes the icons.
+        let (docked, ground, left) = frame_with(false);
+        assert_eq!((ground, left), (None, true));
+        // The overlay window never came or can't be made safe: the main window shows it.
+        let (failed, ground, left) = frame_with(true);
+        assert_eq!(failed, docked + crate::lobby::panel_size(&spells(3)).y);
+        assert!(ground.is_some());
+        assert!(!left, "the main window takes the icons, which nobody else would");
     }
 
     #[test]

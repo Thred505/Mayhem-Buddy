@@ -57,6 +57,7 @@ pub fn run(
         view,
         overlay: Overlay::default(),
         lobby: None,
+        overlay_failed: false,
         overlay_pass: None,
         icons: Some(icons),
     }));
@@ -149,7 +150,16 @@ impl App {
     /// pass and closes one that a pass leaves out. Its own passes run `overlay_pass`.
     fn keep_overlay(&self, ctx: &egui::Context) {
         // Found, and made safe, while it's still hidden; and a window that never came gets said.
-        lock(&self.overlay).look(Instant::now());
+        let failed = {
+            let mut overlay = lock(&self.overlay);
+            overlay.look(Instant::now());
+            overlay.failed()
+        };
+        // Without the overlay window, the main window shows the spells panel: it draws again when
+        // that changes.
+        if std::mem::replace(&mut Shared::lock(&self.shared).overlay_failed, failed) != failed {
+            ctx.request_repaint_of(ViewportId::ROOT);
+        }
         let (shared, overlay, icons) = (self.shared.clone(), self.overlay.clone(), self.icons.clone());
         ctx.show_viewport_deferred(overlay_id(), overlay_viewport(), move |ui, _| {
             overlay_pass(ui, &shared, &overlay, &icons);
@@ -223,6 +233,11 @@ impl OverlayState {
             styles_said: false,
             log,
         }
+    }
+
+    /// The window can't show anything: it never came, or it can't be made safe.
+    fn failed(&self) -> bool {
+        self.unfit || (self.window.is_none() && self.missing_said)
     }
 
     /// Until the window is found: look for it, and make it safe to show.
