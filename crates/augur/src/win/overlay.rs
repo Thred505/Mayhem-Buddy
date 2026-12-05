@@ -1,14 +1,20 @@
 //! The overlay window's HWND. eframe makes the window (`augur_ui::shell::overlay_viewport`); this
 //! finds it, keeps it out of screen captures and from ever taking the focus, and places, shows
-//! and hides it. It remembers what it did last, so asking again for the same costs nothing. Use it
-//! on the UI thread only.
+//! and hides it, with no line, shadow or rounded corners around it. It remembers what it did last,
+//! so asking again for the same costs nothing. Use it on the UI thread only.
 
+use crate::place;
 use augur_core::geometry::Rect;
 use augur_ui::shell::OverlayAt;
-use windows::Win32::Foundation::{COLORREF, HWND, RECT};
+use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
+use windows::Win32::Graphics::Dwm::{
+    DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+    DwmSetWindowAttribute,
+};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, CreateRectRgn, DeleteObject, SetWindowRgn};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GWL_EXSTYLE, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect,
+    FindWindowExW, GWL_EXSTYLE, GetClientRect, GetWindowDisplayAffinity, GetWindowLongPtrW,
     GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible, LWA_ALPHA, SW_HIDE, SW_SHOWNOACTIVATE,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetLayeredWindowAttributes,
     SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE,
@@ -60,7 +66,8 @@ impl OverlayWindow {
     }
 
     /// Keep the window out of every screen capture (Augur's own reader included), and from ever
-    /// taking League's focus. On an error, the line to log: the window must then stay hidden.
+    /// taking League's focus, and ask for no shadow or rounded corners. On an error, the line to
+    /// log: the window must then stay hidden.
     pub fn protect(&self) -> Result<(), String> {
         let hwnd = self.hwnd();
         let captured = |detail: String| {
@@ -85,6 +92,24 @@ impl OverlayWindow {
             unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA) }.map_err(|e| {
                 format!("The overlay window can't be made see-through; it stays hidden ({})", code(&e))
             })?;
+        }
+        // No drop shadow, and no rounded corners on Windows 11. Without them the overlay is still
+        // safe, so a refusal is let go: Windows 10 has no corner setting and refuses it.
+        unsafe {
+            let policy = DWMNCRP_DISABLED;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_NCRENDERING_POLICY,
+                (&raw const policy).cast(),
+                size_of_val(&policy) as u32,
+            );
+            let corners = DWMWCP_DONOTROUND;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&raw const corners).cast(),
+                size_of_val(&corners) as u32,
+            );
         }
         Ok(())
     }
@@ -116,22 +141,47 @@ impl OverlayWindow {
             return Ok(());
         }
         let hwnd = self.hwnd();
-        let Rect { x, y, w, h } = client;
-        let want = RECT { left: x, top: y, right: x.saturating_add(w), bottom: y.saturating_add(h) };
-        let mut got = RECT::default();
+        // A pixel higher and taller than `client`, for winit's shift of the client area.
+        let Rect { x, y, w, h } = place::window_for(client);
+        let mut got = Rect::default();
         // Onto a monitor with another scale, winit resizes the window to keep its size in points.
         // The second try starts on that monitor, so it keeps.
         for _ in 0..2 {
             unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE) }
                 .map_err(|e| code(&e))?;
-            unsafe { GetWindowRect(hwnd, &raw mut got) }.map_err(|e| code(&e))?;
-            if got == want {
+            got = self.client().map_err(|e| code(&e))?;
+            if place::covers(got, client) {
+                self.clip(client);
                 self.placed = Some(client);
                 return Ok(());
             }
         }
-        let (gw, gh) = (got.right - got.left, got.bottom - got.top);
-        Err(format!("it went to {gw}x{gh} at {},{}", got.left, got.top))
+        Err(format!("it went to {}x{} at {},{}", got.w, got.h, got.x, got.y))
+    }
+
+    /// Its client area, in screen pixels.
+    fn client(&self) -> windows::core::Result<Rect> {
+        let hwnd = self.hwnd();
+        let (mut corner, mut size) = (POINT::default(), RECT::default());
+        unsafe {
+            ClientToScreen(hwnd, &raw mut corner).ok()?;
+            GetClientRect(hwnd, &raw mut size)?;
+        }
+        Ok(Rect { x: corner.x, y: corner.y, w: size.right - size.left, h: size.bottom - size.top })
+    }
+
+    /// Show only the part of the window over `client`. The 1-px strip above the client area would
+    /// draw a line on what's above League: its frame in Windowed mode, or the bottom of a monitor
+    /// above. Windows owns the region once it takes it; one it refuses is freed, and the overlay
+    /// goes on without.
+    fn clip(&self, client: Rect) {
+        let Rect { x, y, w, h } = place::region_for(client);
+        unsafe {
+            let region = CreateRectRgn(x, y, x.saturating_add(w), y.saturating_add(h));
+            if !region.is_invalid() && SetWindowRgn(self.hwnd(), Some(region), true) == 0 {
+                let _ = DeleteObject(region.into());
+            }
+        }
     }
 
     /// Show it without activating it, and say whether it's shown. winit writes the styles whole
