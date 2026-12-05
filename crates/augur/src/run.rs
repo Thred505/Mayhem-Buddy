@@ -20,7 +20,7 @@ use augur_core::refresh::Outcome;
 use augur_core::riot::{self, Build, Lockfile, Phase, Session, WindowMode};
 use augur_core::styles::StylePack;
 use augur_core::update::Updated;
-use augur_ui::shell::{ClientAt, Lobby};
+use augur_ui::shell::{ClientAt, Dock, Lobby, panel_dock};
 use augur_ui::status::{View, data_line};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -189,6 +189,9 @@ pub struct Runner<'a> {
     spells: Option<LobbySpells>,
     /// The League client window, read on every pass while there are spells to show.
     client: Option<ClientWindow>,
+    /// Said in this champion select: the last spells, and where the panel went.
+    spells_said: Option<LobbySpells>,
+    panel_said: Option<&'static str>,
     /// The spells for a champion: `LobbySpells::new`, or the tests' own.
     spells_for: fn(&DataPack, &StylePack, i64) -> Option<LobbySpells>,
 }
@@ -271,6 +274,8 @@ impl<'a> Runner<'a> {
             next_lobby: now,
             spells: None,
             client: None,
+            spells_said: None,
+            panel_said: None,
             spells_for: LobbySpells::new,
         };
         // Images kept from a run that didn't end its game (a crash, or Augur closed mid-game).
@@ -552,7 +557,7 @@ impl<'a> Runner<'a> {
         self.champ_select = on;
         self.next_lobby = now;
         if !on {
-            (self.spells, self.client) = (None, None);
+            (self.spells, self.client, self.spells_said, self.panel_said) = (None, None, None, None);
         }
     }
 
@@ -574,6 +579,33 @@ impl<'a> Runner<'a> {
                 .and_then(|(id, styles)| (self.spells_for)(&self.pack, styles, id));
         }
         self.client = if self.spells.is_some() { env.client_window() } else { None };
+        self.say_lobby();
+    }
+
+    /// Say a champion's spells once per champion select ("Spells: Annie — Flash + Mark 52.1% /
+    /// ..."), and where the panel goes whenever that changes. Behind another window it is still
+    /// beside the client, only hidden.
+    fn say_lobby(&mut self) {
+        let Some(lobby) = self.lobby() else { return };
+        if self.spells_said.as_ref() != Some(&lobby.spells) {
+            let pairs: Vec<String> = lobby
+                .spells
+                .pairs
+                .iter()
+                .map(|p| format!("{} + {} {:.1}%", p.names[0], p.names[1], p.win_rate))
+                .collect();
+            self.say(&format!("Spells: {} — {}", lobby.spells.champion, pairs.join(" / ")));
+            self.spells_said = Some(lobby.spells.clone());
+        }
+        let place = match panel_dock(&lobby) {
+            Dock::Left(_) => "beside the client (left)",
+            Dock::Right(_) => "beside the client (right)",
+            Dock::Main => "in the main window",
+        };
+        if self.panel_said != Some(place) {
+            self.panel_said = Some(place);
+            self.say(&format!("Spells panel: {place}"));
+        }
     }
 
     /// League's window mode from the client's game settings.
@@ -1848,6 +1880,62 @@ pub(crate) mod tests {
         publish_changed(&mut shown, r.lobby(), &mut publish);
         assert_eq!(published.borrow().len(), 2);
         assert_eq!(published.borrow()[1], None, "cleared when the game loads");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn augur_log_says_each_champion_s_spells_once_and_where_the_panel_goes_when_that_changes() {
+        let dir = logs_dir("lobby-log");
+        let ocr = FakeOcr(None);
+        let t0 = Instant::now();
+        let (mut r, mut env) = in_champ_select(&ocr, &dir, t0, 2400, 1);
+        let mut at = 0;
+        let mut run_to = |r: &mut Runner, env: &mut FakeEnv, until: u64| {
+            while at < until {
+                at += 100;
+                r.tick(env, ms(t0, at));
+            }
+        };
+        let count = |line: &str| read_log(&dir, "augur.log").matches(line).count();
+        let annie = "Spells: Annie — Flash + Mark 52.1% / Flash + Heal 51.0% / Ghost + Mark 49.5%";
+        let (left, right, main) = (
+            "Spells panel: beside the client (left)",
+            "Spells panel: beside the client (right)",
+            "Spells panel: in the main window",
+        );
+        r.tick(&mut env, t0);
+        run_to(&mut r, &mut env, 3000);
+        assert_eq!((count(annie), count(left)), (1, 1), "{}", read_log(&dir, "augur.log"));
+        // Near the monitor's left edge, then maximized, then back.
+        let at_x = |x| Some(ClientWindow { rect: Rect { x, ..CLIENT_WINDOW.rect }, ..CLIENT_WINDOW });
+        env.client = at_x(100);
+        run_to(&mut r, &mut env, 3500);
+        env.client = Some(ClientWindow { rect: CLIENT_WINDOW.work, ..CLIENT_WINDOW });
+        run_to(&mut r, &mut env, 4000);
+        env.client = at_x(500);
+        run_to(&mut r, &mut env, 4500);
+        assert_eq!((count(left), count(right), count(main)), (2, 1, 1));
+        // Behind another window it's still beside the client, only hidden.
+        env.client = Some(ClientWindow { foreground: false, ..CLIENT_WINDOW });
+        run_to(&mut r, &mut env, 5000);
+        assert_eq!(count("Spells panel: "), 4);
+        // A reroll, then a session that misses a read: the new champion is said once.
+        env.champion(2);
+        run_to(&mut r, &mut env, 6000);
+        let zed = "Spells: Zed — Flash + Mark 53.0% / Flash + Heal 51.0% / Ghost + Mark 49.5%";
+        assert_eq!(count(zed), 1, "{}", read_log(&dir, "augur.log"));
+        env.lcu.insert(riot::CHAMP_SELECT.into(), (404, "{}".into()));
+        run_to(&mut r, &mut env, 7000);
+        env.champion(2);
+        run_to(&mut r, &mut env, 8000);
+        assert_eq!((count(zed), count("Spells panel: ")), (1, 4));
+        // The next champion select says both again.
+        env.session("InProgress", 2400, 77);
+        run_to(&mut r, &mut env, 10_000);
+        env.session("ChampSelect", 2400, 0);
+        env.champion(1);
+        run_to(&mut r, &mut env, 12_000);
+        assert_eq!((count(annie), count(left)), (2, 3), "{}", read_log(&dir, "augur.log"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
