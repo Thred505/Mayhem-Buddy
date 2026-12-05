@@ -1,4 +1,4 @@
-//! The League client's window: where it is, which monitor's work area it is on, and its scale.
+//! The League client's window: where it is, and the work area and scale of the monitor it is on.
 
 use crate::run::ClientWindow;
 use augur_core::geometry::Rect;
@@ -6,7 +6,7 @@ use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetForegroundWindow, GetWindowRect, IsIconic, IsWindowVisible,
 };
@@ -35,7 +35,12 @@ pub fn client_window() -> Option<ClientWindow> {
         if !GetMonitorInfoW(monitor, &mut info).as_bool() {
             return None;
         }
-        let dpi = GetDpiForWindow(hwnd);
+        // The monitor's scale, not the client's: the overlay window takes the monitor's once it's
+        // placed there, whatever DPI awareness the client runs with, and the panel is sized by it.
+        let (mut dpi, mut unused) = (0u32, 0u32);
+        if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut unused).is_err() || dpi == 0 {
+            dpi = GetDpiForWindow(hwnd);
+        }
         Some(ClientWindow {
             rect: rect(r),
             work: rect(info.rcWork),

@@ -88,8 +88,10 @@ pub fn overlay_steps(target: Option<Rect>, at: OverlayAt) -> Vec<OverlayStep> {
     steps
 }
 
-/// The League client window (not the game): where it is on screen, the work area of its monitor,
-/// its scale (1.5 at 150 %), and whether it is minimized or in front. All in physical pixels.
+/// The League client window (not the game): where it is on screen, the work area and the scale of
+/// its monitor (1.5 at 150 %), and whether it is minimized or in front. All in physical pixels. The
+/// scale is the monitor's, whatever DPI awareness the client runs with: it is the one the overlay
+/// window gets there.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClientAt {
     pub rect: Rect,
@@ -145,7 +147,7 @@ pub fn dock(client: Rect, work: Rect, panel: (i32, i32), gap: i32) -> Dock {
 /// The space between the League client window and the spells panel, in points.
 pub const PANEL_GAP: f32 = 8.0;
 
-/// Where `lobby`'s spells panel goes: beside the client window, at the client's scale (the panel's
+/// Where `lobby`'s spells panel goes: beside the client window, at its monitor's scale (the panel's
 /// size rounded up to whole pixels), when the client is there, not minimized, and has room beside
 /// it on its monitor; else in the main window. The overlay window and the main window both ask
 /// this, so they agree.
