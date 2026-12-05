@@ -1,5 +1,6 @@
-//! Per-champion facts from Riot's Data Dragon `championFull.json`: roles, and Q/W/E/R base
-//! cooldowns by rank.
+//! Per-champion facts from Riot's Data Dragon `championFull.json`: roles, Q/W/E/R base cooldowns
+//! by rank, and for the card reasons each spell's name, text, ranges and cooldowns, the passive's
+//! text, the resource and the attack range.
 
 use augur_core::styles::Cooldowns;
 use serde_json::Value;
@@ -12,10 +13,39 @@ pub fn full_url(version: &str) -> String {
     format!("https://ddragon.leagueoflegends.com/cdn/{version}/data/en_US/championFull.json")
 }
 
+/// One spell as Data Dragon lists it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Spell {
+    /// "Smoke Screen"; a spell with two forms reads "A / B".
+    pub name: String,
+    /// With Riot's markup and `{{ … }}` placeholders.
+    pub description: String,
+    pub tooltip: String,
+    /// The numbers in `range`. 25000 stands for "self" and for very long spells alike.
+    pub range: Vec<f64>,
+    /// Every listed cooldown, ammo spells included.
+    pub cooldown: Vec<f64>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChampionFacts {
     pub roles: Vec<String>,
     pub cooldowns: Cooldowns,
+    /// "Mana", "Energy", "None", …
+    pub partype: String,
+    pub attack_range: f64,
+    /// The passive's description, with markup.
+    pub passive: String,
+    /// Q, W, E, R, as listed.
+    pub spells: Vec<Spell>,
+}
+
+fn text_at(v: &Value, pointer: &str) -> String {
+    v.pointer(pointer).and_then(Value::as_str).unwrap_or("").to_string()
+}
+
+fn numbers(v: &Value, key: &str) -> Vec<f64> {
+    v.get(key).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_f64).collect()
 }
 
 /// Champion id -> facts. Spells come in Q, W, E, R order; Q/W/E keep five ranks and R three. A
@@ -54,7 +84,27 @@ pub fn champions(full_json: &str) -> Result<BTreeMap<i64, ChampionFacts>, String
             if times.len() >= count { times[..count].to_vec() } else { Vec::new() }
         };
         let cooldowns = Cooldowns { q: ranks(0, 5), w: ranks(1, 5), e: ranks(2, 5), r: ranks(3, 3) };
-        out.insert(id, ChampionFacts { roles, cooldowns });
+        let spells = spells
+            .iter()
+            .map(|s| Spell {
+                name: text_at(s, "/name"),
+                description: text_at(s, "/description"),
+                tooltip: text_at(s, "/tooltip"),
+                range: numbers(s, "range"),
+                cooldown: numbers(s, "cooldown"),
+            })
+            .collect();
+        out.insert(
+            id,
+            ChampionFacts {
+                roles,
+                cooldowns,
+                partype: text_at(champ, "/partype"),
+                attack_range: champ.pointer("/stats/attackrange").and_then(Value::as_f64).unwrap_or(0.0),
+                passive: text_at(champ, "/passive/description"),
+                spells,
+            },
+        );
     }
     if out.is_empty() {
         return Err("championFull.json has no champions".into());
@@ -84,6 +134,41 @@ mod tests {
         {"id": "YuumiE", "cooldown": [10, 10], "maxammo": "0"}]},
       "Broken": {"tags": ["Mage"], "spells": []}
     }}"#;
+
+    // Graves (Data Dragon 16.23.1), cut down.
+    const GRAVES: &str = r#"{"data": {"Graves": {"key": "104", "tags": ["Marksman"], "partype": "Mana",
+      "stats": {"attackrange": 425},
+      "passive": {"name": "New Destiny", "description": "Graves's shotgun fires several bullets."},
+      "spells": [
+        {"name": "End of the Line", "description": "Graves fires a powder round.",
+         "tooltip": "Deals {{ totaldamage }} damage.", "range": [925, 925, 925, 925, 925],
+         "cooldown": [13, 11.25, 9.5, 7.75, 6], "maxammo": "-1"},
+        {"name": "Smoke Screen", "description": "Graves throws a smoke canister.",
+         "tooltip": "<status>Slows</status> by {{ e2 }}%.", "range": [950, 950, 950, 950, 950],
+         "cooldown": [26, 24, 22, 20, 18], "maxammo": "-1"},
+        {"name": "Quickdraw", "description": "Graves dashes forward.", "tooltip": "",
+         "range": [425, 425, 425, 425, 425], "cooldown": [16, 15, 14, 13, 12], "maxammo": "-1"},
+        {"name": "Collateral Damage", "description": "Graves fires an explosive shell.", "tooltip": "",
+         "range": [1000, 1000, 1000], "cooldown": [100, 80, 60], "maxammo": "-1"}]}}}"#;
+
+    #[test]
+    fn keeps_what_the_card_reasons_read() {
+        let g = &champions(GRAVES).unwrap()[&104];
+        assert_eq!((g.partype.as_str(), g.attack_range), ("Mana", 425.0));
+        assert_eq!(g.passive, "Graves's shotgun fires several bullets.");
+        let names: Vec<&str> = g.spells.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["End of the Line", "Smoke Screen", "Quickdraw", "Collateral Damage"]);
+        assert_eq!(g.spells[1].tooltip, "<status>Slows</status> by {{ e2 }}%.");
+        assert_eq!(g.spells[0].range, vec![925.0; 5]);
+        assert_eq!(g.spells[3].cooldown, vec![100.0, 80.0, 60.0]);
+        assert_eq!(g.cooldowns.r, vec![100.0, 80.0, 60.0], "the cooldown ranks stay as they were");
+        let karthus = &champions(FULL).unwrap()[&30];
+        assert_eq!(
+            (karthus.partype.as_str(), karthus.passive.as_str()),
+            ("", ""),
+            "missing fields are empty"
+        );
+    }
 
     #[test]
     fn reads_roles_and_cooldowns_by_rank() {

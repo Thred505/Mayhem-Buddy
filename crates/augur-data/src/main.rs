@@ -4,6 +4,11 @@
 //!   augur-data score <champion> <augment>... [--picked <augment>...]
 
 mod aramkit;
+// Card reasons: `build` doesn't use these yet; until it does, only their tests do.
+#[allow(dead_code)]
+mod bins;
+#[allow(dead_code)]
+mod card_reasons;
 mod chains;
 mod champdata;
 mod combos;
