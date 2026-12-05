@@ -1750,7 +1750,7 @@ pub(crate) mod tests {
         }
         assert!(!r.tracker.cards_up());
         *ocr.0.borrow_mut() = three_cards().0.unwrap();
-        while now < ms(t0, 70_000) {
+        while now < ms(t0, 85_000) {
             now = r.tick(&mut env, now);
         }
         assert!(r.tracker.cards_up(), "the next full read found them too");

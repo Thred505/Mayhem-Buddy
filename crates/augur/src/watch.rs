@@ -55,8 +55,8 @@ pub struct Watch {
     /// The unread looks in a row, of any band.
     unread_streak: u8,
     /// Since when the pixel check has said no in a row with no full read: its first "no" after a
-    /// "yes" (or the Watch's first look), or the last full read. Kept when the cards go, so the
-    /// first look after they go (maybe still fading out) is never a full read.
+    /// "yes", after an overrule or at the Watch's first look, or the last full read. Kept when the
+    /// cards go, so the first look after they go (maybe still fading out) is never a full read.
     unseen_since: Option<Instant>,
     /// A full read found every card the pixel check missed: it is skipped until a read finds none.
     overruled: bool,
@@ -101,9 +101,13 @@ impl Watch {
             self.read = (sig.is_some() && !r.engine_failed).then_some((key, now));
             self.overruled |= full_read;
             Seen::Read { reading: r, overruled: full_read }
-        } else if full_read || self.overruled {
-            // A full read that didn't find every card, or the cards the pixel check missed are gone.
+        } else if full_read {
+            // Not every card: no cards, and the next full read 30 s on.
             self.forget();
+            Seen::NoCards
+        } else if self.overruled {
+            // The cards the pixel check missed are gone. Its 30 s start again at its next "no".
+            *self = Watch::default();
             Seen::NoCards
         } else {
             let again = self.unread.is_some_and(|(k, _)| k == key);
@@ -487,10 +491,14 @@ pub(crate) mod tests {
         ocr.answer(shop());
         assert_eq!(watch.step(&ocr, &m, &missed, w, h, secs(t0, 45)), Seen::Same);
         assert_eq!(watch.step(&ocr, &m, &missed, w, h, secs(t0, 51)), Seen::NoCards);
-        // The pixel check rules again, and the next full read is 30 s after the last.
+        // The pixel check rules again, and its 30 s start at its first "no", at 52 s.
         let calls = ocr.calls.get();
-        assert_eq!(watch.step(&ocr, &m, &missed, w, h, secs(t0, 52)), Seen::NoCards);
-        assert_eq!(ocr.calls.get(), calls, "no read at 52 s");
+        for s in [52, 81] {
+            assert_eq!(watch.step(&ocr, &m, &missed, w, h, secs(t0, s)), Seen::NoCards);
+        }
+        assert_eq!(ocr.calls.get(), calls, "no full read before 82 s");
+        assert_eq!(watch.step(&ocr, &m, &missed, w, h, secs(t0, 82)), Seen::NoCards);
+        assert!(ocr.calls.get() > calls, "a full read at 82 s");
     }
 
     #[test]
