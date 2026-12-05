@@ -55,7 +55,9 @@ SOFTWARE.
 ## CommunityDragon
 
 Augment names, rarities, text and champion lists come from CommunityDragon
-(https://www.communitydragon.org/), a mirror of League of Legends game data.
+(https://www.communitydragon.org/), a mirror of League of Legends game data. Card reasons also
+read each champion's spell trait tags from its CommunityDragon champion file; only yes/no facts
+are kept.
 
 ## Caveat Brush
 
@@ -74,8 +76,8 @@ the cards and the panel while you're dead) is Caveat SemiBold by Pablo Impallari
 
 ## Data Dragon
 
-Item names, item stats, item icons, and champion roles and cooldowns come from Riot Games' Data
-Dragon (https://developer.riotgames.com/docs/lol#data-dragon). `data/icons.bin` holds item icons
+Item names, item stats, item icons, and champion roles, cooldowns and spell names, ranges and
+text come from Riot Games' Data Dragon (https://developer.riotgames.com/docs/lol#data-dragon). `data/icons.bin` holds item icons
 scaled down from Data Dragon; they are Riot Games' art, used under Riot's Legal Jibber Jabber
 policy (https://www.riotgames.com/en/legal).
 
