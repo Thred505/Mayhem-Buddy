@@ -349,7 +349,11 @@ mod tests {
         let frame = augur_core::geometry::Rect { x: 443, y: 227, w: 298, h: 464 };
         Overlay {
             client,
-            cards: if cards { vec![Card { frame, grade: Grade::Letter('S'), note: None }] } else { vec![] },
+            cards: if cards {
+                vec![Card { frame, grade: Grade::Letter('S'), win_rate: None, note: None }]
+            } else {
+                vec![]
+            },
             dead: dead.then(|| DeadPanel { title: "Core build".into(), goal: None, items: vec![] }),
             ..Overlay::default()
         }

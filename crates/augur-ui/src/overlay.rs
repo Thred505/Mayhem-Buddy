@@ -1,15 +1,16 @@
 //! The overlay, marked in ink: on each card a scrim rising from its bottom edge, a pen stroke, the
-//! grade at −3° and a margin note; under the cards, two lines on an edgeless shade; while dead, the
+//! grade at −3° with its win rate at its foot, and a margin note; under the cards, two lines on an edgeless shade; while dead, the
 //! style, its goal and up to three items with their icons at the left edge. Every effect is plain
 //! egui: meshes with vertex colors, triangle strips and offset copies of the text, no blur.
 //! `paint` draws an `Overlay` on the overlay window's painter.
 
-use crate::place::{self, NOTE_ROW, Scale};
+use crate::place::{self, NOTE_ROW, RATE_SIZE, Scale};
 use crate::theme::{FADED, INK, OUTLINE, SCRIM};
 use crate::{brand, fonts};
 use augur_core::geometry;
 use augur_core::icons::Icons;
 use augur_core::overlay::{Card, DeadPanel, Grade, Overlay};
+use augur_core::pack::percent;
 use egui::epaint::{Mesh, RectShape, TextShape};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
@@ -210,6 +211,11 @@ fn paint_card(painter: &Painter, card: &Card, s: Scale) {
             }
         }
         Grade::Letter(_) => {
+            if let Some(rate) = card.win_rate {
+                let size = s.len(RATE_SIZE);
+                let line = hand(painter, &percent(rate), size, size, INK);
+                outlined(painter, &line, m.rate, INK, HAND_OUTLINE, 0.0, s);
+            }
             if let Some(note) = &card.note {
                 let lines = hand(painter, &balance(note, width, &measure), size, row, INK);
                 outlined(painter, &lines, m.note.min, INK, HAND_OUTLINE, 0.0, s);
@@ -350,10 +356,16 @@ mod tests {
         let frame = frames(Layout::Three)[1];
         Overlay {
             client: CLIENT,
-            cards: vec![Card { frame, grade, note: note.map(String::from) }],
+            cards: vec![Card { frame, grade, win_rate: None, note: note.map(String::from) }],
             row: Some(geometry::Rect { x: 443, w: 1034, ..frame }),
             ..Overlay::default()
         }
+    }
+
+    fn rated(grade: Grade, rate: f32, note: Option<&str>) -> Overlay {
+        let mut o = one_card(grade, note);
+        o.cards[0].win_rate = Some(rate);
+        o
     }
 
     /// A `side` × `side` PNG of one color.
@@ -415,6 +427,32 @@ mod tests {
             .chunks(10)
             .map(|c| (c[9].galley.text().to_string(), c[9].override_text_color.unwrap()))
             .collect()
+    }
+
+    #[test]
+    fn a_lettered_card_with_a_rate_writes_it_at_the_grades_foot() {
+        let shapes = painted(&rated(Grade::Letter('S'), 54.2, Some("Fits Back To Basics")), 1.0);
+        assert_eq!(
+            inked(&shapes),
+            vec![("S".into(), INK), ("54.2%".into(), INK), ("Fits Back To Basics".into(), INK)],
+            "grade, its number, then the note"
+        );
+        let texts = texts(&shapes);
+        let rate = texts[19];
+        let m = place::card(frames(Layout::Three)[1], Scale::new(1080, 1.0));
+        assert!((rate.pos - m.rate).length() < 0.01, "{:?} {:?}", rate.pos, m.rate);
+        assert_eq!(rate.angle, 0.0);
+        assert_eq!(texts[10].override_text_color, Some(Color32::from_black_alpha(128)), "the hand outline");
+        let box_ = Rect::from_min_size(rate.pos, rate.galley.size());
+        assert!(box_.width() < 80.0 && box_.top() >= m.note.bottom(), "{box_:?}");
+    }
+
+    #[test]
+    fn few_games_and_no_rate_write_no_number() {
+        let few = painted(&rated(Grade::FewGames, 54.2, None), 1.0);
+        assert!(inked(&few).iter().all(|(t, _)| !t.contains('%')), "few games never shows a number");
+        let old = painted(&one_card(Grade::Letter('B'), None), 1.0);
+        assert_eq!(inked(&old), vec![("B".into(), INK)], "a pack without rates: the letter alone");
     }
 
     #[test]

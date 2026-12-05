@@ -4,7 +4,8 @@
 //!
 //! The card marks sit in the card's lower strip, measured from the frame's left and bottom edges
 //! (the frame's top isn't measured in game; the strip above the reroll button is what counts).
-//! The mock cards have a 2 px border, and the marks sit inside it.
+//! The mock cards have a 2 px border, and the marks sit inside it. Two marks differ from the mocks:
+//! the notes sit 12 px higher, and the win rate goes at the grade's foot. Both came with the win rates.
 
 use augur_core::geometry;
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
@@ -17,6 +18,8 @@ pub const UNDER_GAP: f32 = 29.0;
 pub const UNDER_ROWS: [f32; 2] = [26.0 * 1.15, 24.0 * 1.15];
 /// A note's line box: 23 px type at line height 1.05.
 pub const NOTE_ROW: f32 = 23.0 * 1.05;
+/// The win rate's type size and line box, at 1080p: about 40 % of the 76 px grade.
+pub const RATE_SIZE: f32 = 28.0;
 /// The panel while dead: its left edge and its title's top.
 pub const DEAD_LEFT: f32 = 34.0;
 pub const DEAD_TOP: f32 = 300.0;
@@ -64,6 +67,8 @@ pub struct CardMarks {
     pub grade: Pos2,
     /// The top-left of the pen stroke's 80 × 18 box.
     pub stroke: Pos2,
+    /// The top-left of the win rate's line box: at the grade's foot, right of the pen stroke.
+    pub rate: Pos2,
     /// The note's box, two rows high.
     pub note: Rect,
 }
@@ -81,9 +86,10 @@ pub fn card(frame: geometry::Rect, s: Scale) -> CardMarks {
         corner: s.len(8.0),
         grade: s.at(left + 67.0 * u, mark + 36.0 * u),
         stroke: s.at(left + 30.0 * u, mark + 70.0 * u),
+        rate: s.at(left + 112.0 * u, mark + 60.0 * u),
         note: Rect::from_min_max(
-            s.at(left + 110.0 * u, mark + 18.0 * u),
-            s.at(right - 18.0 * u, mark + (18.0 + 2.0 * NOTE_ROW) * u),
+            s.at(left + 110.0 * u, mark + 6.0 * u),
+            s.at(right - 18.0 * u, mark + (6.0 + 2.0 * NOTE_ROW) * u),
         ),
     }
 }
@@ -194,7 +200,8 @@ mod tests {
         assert_eq!(m.corner, 8.0);
         assert_eq!(m.grade, pos2(878.0, 627.0));
         assert_eq!(m.stroke, pos2(841.0, 661.0));
-        assert_eq!(m.note.min, pos2(921.0, 609.0));
+        assert_eq!(m.note.min, pos2(921.0, 597.0));
+        assert_eq!(m.rate, pos2(923.0, 651.0));
         assert!(near(m.note.width(), 170.0) && near(m.note.height(), 48.3), "{:?}", m.note);
     }
 
@@ -216,6 +223,12 @@ mod tests {
                     assert!(
                         frame.contains_rect(m.scrim) && frame.contains_rect(m.note),
                         "{w}x{h} {layout:?}"
+                    );
+                    let rate = Rect::from_min_size(m.rate, vec2(80.0 * u, RATE_SIZE * u));
+                    assert!(m.scrim.contains_rect(rate), "{w}x{h} {layout:?}: the number stays in the strip");
+                    assert!(
+                        rate.top() >= m.note.bottom() && rate.left() >= m.stroke.x + 80.0 * u,
+                        "clear of the note and the stroke"
                     );
                     // Nothing reaches above the strip: the scrim's top is the highest mark.
                     assert!(m.note.top() > m.scrim.top() && m.grade.y - 38.0 * u > m.scrim.top());

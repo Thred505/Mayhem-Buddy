@@ -1,4 +1,4 @@
-//! The overlay previews, after the design mocks: the three reference pick screens (gold, prismatic,
+//! The overlay previews, after the design mocks, with a win rate under each letter: the three reference pick screens (gold, prismatic,
 //! and the stress screen with long notes over bright card art), the lines under the cards, a
 //! four-card screen at 1440p, and the panel while dead.
 
@@ -26,6 +26,18 @@ struct Pick<'a> {
     overlay: Overlay,
 }
 
+/// A plausible win rate for a letter, so the previews show the numbers.
+fn sample_rate(grade: Grade) -> Option<f32> {
+    match grade {
+        Grade::Letter('S') => Some(54.2),
+        Grade::Letter('A') => Some(52.6),
+        Grade::Letter('B') => Some(50.1),
+        Grade::Letter('C') => Some(48.3),
+        Grade::Letter(_) => Some(46.0),
+        Grade::FewGames => None,
+    }
+}
+
 /// An overlay on a client `w` × `h` with these marks on the cards of `layout`, and these lines
 /// under them.
 fn on_cards(w: i32, h: i32, layout: Layout, marks: &[(Grade, Option<&str>)], under: &[&str]) -> Overlay {
@@ -36,7 +48,12 @@ fn on_cards(w: i32, h: i32, layout: Layout, marks: &[(Grade, Option<&str>)], und
     let cards = frames
         .iter()
         .zip(marks)
-        .map(|(f, (grade, note))| Card { frame: *f, grade: *grade, note: note.map(String::from) })
+        .map(|(f, (grade, note))| Card {
+            frame: *f,
+            grade: *grade,
+            win_rate: sample_rate(*grade),
+            note: note.map(String::from),
+        })
         .collect();
     let under = under.iter().map(|l| l.to_string()).collect();
     Overlay { client, cards, row: Some(row), under, dead: None }

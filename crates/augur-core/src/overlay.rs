@@ -30,6 +30,9 @@ pub struct Card {
     /// The card's frame, in client-area pixels.
     pub frame: Rect,
     pub grade: Grade,
+    /// The win rate the letter came from, in percent (54.2): none with few games or no data, or
+    /// with a pack from before 0.4.0.
+    pub win_rate: Option<f32>,
     /// The margin note: "Fits Magic Missile", "+60 haste → 145 / 220", …
     pub note: Option<String>,
 }
@@ -84,7 +87,8 @@ impl Overlay {
             .filter_map(|(frame, slot)| {
                 let id = (*slot)?;
                 let tier = scene.champion.map_or(Tier::NoData, |c| scene.pack.tier(c, id));
-                Some(Card { frame, grade: Grade::of(tier), note: scene.note(id).map(|n| n.text()) })
+                let win_rate = scene.champion.and_then(|c| scene.pack.win_rate(c, id));
+                Some(Card { frame, grade: Grade::of(tier), win_rate, note: scene.note(id).map(|n| n.text()) })
             })
             .collect();
         let under = if cards.is_empty() { Vec::new() } else { scene.under() };
@@ -155,6 +159,12 @@ mod tests {
         assert_eq!(o.cards[1].frame, Rect { x: 811, y: 227, w: 298, h: 464 });
         let grades: Vec<Grade> = o.cards.iter().map(|c| c.grade).collect();
         assert_eq!(grades, vec![Grade::Letter('S'), Grade::Letter('B'), Grade::FewGames]);
+        let rates: Vec<Option<f32>> = o.cards.iter().map(|c| c.win_rate).collect();
+        assert_eq!(
+            rates,
+            vec![Some(54.2), Some(49.8), None],
+            "the number behind each letter; few games has none"
+        );
         assert_eq!(o.cards[0].note.as_deref(), Some("Unlocks Missile loop"));
         assert_eq!((o.cards[1].note.as_ref(), o.cards[2].note.as_ref()), (None, None));
         assert!(o.under.is_empty() && o.dead.is_none() && !o.is_empty(), "{o:?}");
@@ -171,6 +181,7 @@ mod tests {
         let none = scene(&pack, &styles, None, &[], None);
         let o = Overlay::new(&none, Some(&[Some(1001), Some(1002), Some(1003)]), CLIENT);
         assert!(o.cards.iter().all(|c| c.grade == Grade::FewGames), "no champion yet");
+        assert!(o.cards.iter().all(|c| c.win_rate.is_none()), "no champion, no numbers");
     }
 
     #[test]
