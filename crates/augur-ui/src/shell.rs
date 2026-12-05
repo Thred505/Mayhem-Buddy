@@ -220,6 +220,11 @@ mod tests {
         bar: f32,
         minimized: Option<bool>,
     ) -> (Frame, egui::FullOutput, usize) {
+        run_with(ctx, shell, now, input(inner, bar, minimized))
+    }
+
+    /// The input for a window at `inner`, with a title bar `bar` tall above it.
+    fn input(inner: Option<Rect>, bar: f32, minimized: Option<bool>) -> RawInput {
         // A minimized window has no screen rect either.
         let screen = (minimized != Some(true)).then(|| Rect::from_min_size(Pos2::ZERO, vec2(400.0, 600.0)));
         let mut input = RawInput { screen_rect: screen, ..Default::default() };
@@ -227,6 +232,16 @@ mod tests {
         vp.inner_rect = inner;
         vp.outer_rect = inner.map(|r| Rect::from_min_max(r.min - vec2(0.0, bar), r.max));
         vp.minimized = minimized;
+        input
+    }
+
+    /// One frame of `input`, and its full output.
+    fn run_with(
+        ctx: &Context,
+        shell: &mut Shell,
+        now: Instant,
+        input: RawInput,
+    ) -> (Frame, egui::FullOutput, usize) {
         let mut out = None;
         let mut full = ctx.run_ui(input, |ui| out = Some(shell.frame(ui, now)));
         // The count of new textures, which the tests then drop (egui panics on unapplied ones).
@@ -284,6 +299,66 @@ mod tests {
         assert_eq!(f.commands, vec![ViewportCommand::OuterPosition(startup.center() - outer / 2.0)]);
         let f = frame(&ctx, &mut shell, t + MIN_SHOWN, Some(main), 32.0);
         assert!(f.commands.is_empty(), "moved once: {:?}", f.commands);
+    }
+
+    /// Every text a pass drew, with its bounds.
+    fn texts(full: &egui::FullOutput) -> Vec<(String, Rect)> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+            match shape {
+                egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.visual_bounding_rect())),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        full.shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+        out
+    }
+
+    #[test]
+    fn a_click_on_the_startup_button_shows_the_main_view_on_the_next_frame() {
+        let t = Instant::now();
+        let (ctx, mut shell) = (ctx(), Shell::new(shared(t)));
+        let (_, full, _) = run(&ctx, &mut shell, t, None, 0.0, None);
+        let label = texts(&full).into_iter().find(|(text, _)| text == "Use saved data");
+        let at = label.expect("the button's label is drawn").1.center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let click = |events: Vec<egui::Event>, shell: &mut Shell| {
+            run_with(&ctx, shell, t, RawInput { events, ..input(None, 0.0, None) }).0
+        };
+        let f = click(vec![egui::Event::PointerMoved(at), button(true)], &mut shell);
+        assert_eq!(f.repaint_after, Some(STARTUP_TICK), "pressed, not yet clicked");
+        let f = click(vec![button(false)], &mut shell);
+        assert_eq!(f.repaint_after, Some(Duration::ZERO), "clicked: draws again at once");
+        assert_eq!(shell.screen(), Screen::Startup);
+        let f = frame(&ctx, &mut shell, t, None, 0.0);
+        assert_eq!(shell.screen(), Screen::Main);
+        assert_eq!(f.commands[0], ViewportCommand::Decorations(true));
+        assert_eq!(size_asked(&f).map(|s| s.x), Some(MAIN_WIDTH));
+    }
+
+    #[test]
+    fn a_worker_that_panicked_holding_the_lock_doesnt_stop_the_frames() {
+        let t = Instant::now();
+        let data = shared(t);
+        let held = data.clone();
+        let worker = std::thread::spawn(move || {
+            let _guard = held.lock().unwrap();
+            panic!("a worker dies holding the lock");
+        });
+        assert!(worker.join().is_err());
+        assert!(data.is_poisoned());
+        let (ctx, mut shell) = (ctx(), Shell::new(data.clone()));
+        let f = frame(&ctx, &mut shell, t, None, 0.0);
+        assert_eq!((shell.screen(), size_asked(&f).map(|s| s.x)), (Screen::Startup, Some(STARTUP_WIDTH)));
+        Shared::lock(&data).startup.skip();
+        let f = frame(&ctx, &mut shell, t, None, 0.0);
+        assert_eq!((shell.screen(), size_asked(&f).map(|s| s.x)), (Screen::Main, Some(MAIN_WIDTH)));
     }
 
     #[test]
