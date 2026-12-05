@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 4,
+  "version": 5,
   "patch": "16.23",
   "styles": [
     {
@@ -5184,7 +5184,7 @@
         "fighter",
         "tank"
       ],
-      "damage": "ad",
+      "damage": "ap",
       "core_items": [
         3087,
         2510,
@@ -5734,7 +5734,7 @@
         "fighter",
         "tank"
       ],
-      "damage": "ap",
+      "damage": "ad",
       "core_items": [
         3100,
         4645,
@@ -6345,7 +6345,7 @@
       "roles": [
         "assassin"
       ],
-      "damage": "ap",
+      "damage": "ad",
       "core_items": [
         2503,
         6653,
@@ -8181,7 +8181,7 @@
         "marksman",
         "mage"
       ],
-      "damage": "ap",
+      "damage": "ad",
       "core_items": [
         2510,
         4645,
@@ -8499,7 +8499,7 @@
         "fighter",
         "tank"
       ],
-      "damage": "ad",
+      "damage": "ap",
       "core_items": [
         3087,
         2510,
@@ -10038,7 +10038,7 @@
         "support",
         "marksman"
       ],
-      "damage": "ap",
+      "damage": "ad",
       "core_items": [
         3087,
         2526
@@ -10835,7 +10835,7 @@
         "mage",
         "assassin"
       ],
-      "damage": "ad",
+      "damage": "ap",
       "core_items": [
         3508,
         6333
