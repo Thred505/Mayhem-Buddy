@@ -36,7 +36,10 @@ pub fn run(pack: DataPack, styles: StylePack, logs: &Path) -> Result<(), String>
         .with_decorations(false)
         .with_resizable(false)
         .with_maximize_button(false)
-        .with_drag_and_drop(false);
+        .with_drag_and_drop(false)
+        // Every window shares the GL config made for this one, so it's asked for see-through, for
+        // the overlay. This window stays opaque: it paints its whole body.
+        .with_transparent(true);
     if let Some(icon) = icon() {
         viewport = viewport.with_icon(icon);
     }
@@ -65,6 +68,9 @@ struct App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // The clear is see-through, for the overlay, so this window paints its own body. Past its
+        // edges, so the fill's anti-aliased fringe falls outside the window.
+        ui.painter().rect_filled(ui.ctx().viewport_rect().expand(2.0), 0.0, theme::BG);
         let frame = self.shell.frame(ui, Instant::now());
         for c in frame.commands {
             ui.ctx().send_viewport_cmd(c);
@@ -81,8 +87,9 @@ impl eframe::App for App {
         }
     }
 
+    /// Every window's clear: see-through, for the overlay.
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        theme::BG.to_normalized_gamma_f32()
+        [0.0; 4]
     }
 }
 

@@ -1,16 +1,45 @@
-//! The one native window: the startup view first, then the main view. Worker threads write
-//! `Shared`; each frame reads it, paints, and says what the window has to do: fit its content,
-//! gain its title bar when the main view takes over, and keep its place on screen.
+//! The main window: the startup view first, then the main view. Worker threads write `Shared`;
+//! each frame reads it, paints, and says what the window has to do: fit its content, gain its
+//! title bar when the main view takes over, and keep its place on screen. Also the overlay
+//! window's settings, which egui needs every pass.
 
 use crate::startup::{self, Startup};
 use crate::status::{self, Action, View};
 use crate::theme::{MAIN_WIDTH, STARTUP_WIDTH};
-use egui::{Pos2, Ui, ViewportCommand, vec2};
+use egui::{Pos2, Ui, ViewportBuilder, ViewportCommand, ViewportId, WindowLevel, vec2};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// While the startup view is up, it redraws this often, for its countdown and its minimum time.
 pub const STARTUP_TICK: Duration = Duration::from_millis(250);
+
+/// The overlay window's title. Not "Augur": the one-Augur guard raises the window it finds by
+/// that title, and that has to be the main one.
+pub const OVERLAY_TITLE: &str = "Augur overlay";
+
+/// The overlay's viewport id.
+pub fn overlay_id() -> ViewportId {
+    ViewportId::from_hash_of("augur-overlay")
+}
+
+/// The overlay window: see-through, click-through, always on top, never active, and off the
+/// taskbar. It starts hidden, 1x1 and off-screen; the app places and shows it on its HWND, in
+/// physical pixels. The same value every pass, so egui never sends the window a change.
+pub fn overlay_viewport() -> ViewportBuilder {
+    ViewportBuilder::default()
+        .with_title(OVERLAY_TITLE)
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_mouse_passthrough(true)
+        .with_window_level(WindowLevel::AlwaysOnTop)
+        .with_taskbar(false)
+        .with_active(false)
+        .with_visible(false)
+        .with_resizable(false)
+        .with_drag_and_drop(false)
+        .with_inner_size([1.0, 1.0])
+        .with_position([-32000.0, -32000.0])
+}
 
 /// What the workers publish.
 pub struct Shared {
@@ -235,6 +264,33 @@ mod tests {
             assert!(f.commands.is_empty(), "{:?}", f.commands);
             assert_eq!(full.viewport_output[&ViewportId::ROOT].repaint_delay, Duration::MAX);
         }
+    }
+
+    #[test]
+    fn the_overlay_window_is_see_through_click_through_on_top_and_hidden() {
+        let want = egui::ViewportBuilder {
+            title: Some("Augur overlay".into()),
+            decorations: Some(false),
+            transparent: Some(true),
+            mouse_passthrough: Some(true),
+            window_level: Some(egui::WindowLevel::AlwaysOnTop),
+            taskbar: Some(false),
+            active: Some(false),
+            visible: Some(false),
+            resizable: Some(false),
+            drag_and_drop: Some(false),
+            inner_size: Some(vec2(1.0, 1.0)),
+            position: Some(Pos2::new(-32000.0, -32000.0)),
+            ..Default::default()
+        };
+        assert_eq!(overlay_viewport(), want);
+        // The same value every pass, so egui never sends the window a change.
+        assert_eq!(overlay_viewport(), overlay_viewport());
+        // The one-Augur guard looks for the window titled "Augur": that has to stay the main one.
+        assert_eq!(OVERLAY_TITLE, "Augur overlay");
+        assert_ne!(overlay_viewport().title.as_deref(), Some("Augur"));
+        assert_eq!(overlay_id(), ViewportId::from_hash_of("augur-overlay"));
+        assert_ne!(overlay_id(), ViewportId::ROOT);
     }
 
     #[test]
