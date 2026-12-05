@@ -4,7 +4,7 @@
 //! threads and publish into `Shared`.
 
 use crate::paths;
-use crate::run::AppWindows;
+use crate::run::{AppWindows, FromUpdate};
 use crate::win::overlay::OverlayWindow;
 use augur_core::fetch::Http;
 use augur_core::game::Status;
@@ -274,10 +274,11 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The update, then the game loop it hands its result to. Each asks the window to redraw when
-/// it publishes. The game loop also says the lines on `said`, and sets `loop_failed` when it
-/// stops on an error or a panic. They name the main window: a bare `request_repaint` from here
-/// would go to whichever window's pass is running, maybe the overlay's.
+/// The update, then the game loop it hands the data pack to as soon as it's ready, and the rest
+/// when it ends. Each asks the window to redraw when it publishes. The game loop also says the
+/// lines on `said`, and sets `loop_failed` when it stops on an error or a panic. They name the main
+/// window: a bare `request_repaint` from here would go to whichever window's pass is running,
+/// maybe the overlay's.
 #[allow(clippy::too_many_arguments)] // the window, the data to start with, then the game loop's ends
 fn start_workers(
     ctx: &egui::Context,
@@ -300,8 +301,8 @@ fn start_workers(
                     Shared::lock(&shared).startup.progress(progress);
                     ctx.request_repaint_of(ViewportId::ROOT);
                 };
-                let mut ready = None;
-                let u = update::run(
+                // The pack goes ahead: the play-style list's icons can take a while.
+                update::run(
                     &Http::new(),
                     &Sources::default(),
                     &paths::data_dir(),
@@ -309,12 +310,13 @@ fn start_workers(
                     &styles,
                     &reasons,
                     &mut report,
-                    &mut |p, o| ready = Some((p, o)),
-                );
-                (ready.expect("update::run always hands the pack over"), u)
+                    &mut |pack, outcome| {
+                        let _ = tx.send(FromUpdate::Pack(pack, outcome));
+                    },
+                )
             }));
             match ran {
-                Ok(((pack, pack_outcome), mut u)) => {
+                Ok(mut u) => {
                     let finish = if u.offline { Finish::Offline { saved_patch } } else { Finish::Done };
                     Shared::lock(&shared).startup.finish(finish, Instant::now());
                     ctx.request_repaint_of(ViewportId::ROOT);
@@ -323,7 +325,7 @@ fn start_workers(
                         Shared::lock(&shared).icons = Some(icons);
                         ctx.request_repaint_of(overlay_id());
                     }
-                    let _ = tx.send((pack, pack_outcome, u));
+                    let _ = tx.send(FromUpdate::Rest(u));
                 }
                 // The window moves on as if offline; the game loop keeps the data it has.
                 Err(_) => {

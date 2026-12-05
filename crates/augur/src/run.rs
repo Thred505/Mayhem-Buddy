@@ -15,8 +15,10 @@ use augur_core::pack::DataPack;
 use augur_core::picks::{Check, Event, Pick, Tracker, check};
 use augur_core::reader::Ocr;
 use augur_core::reasons::Reasons;
+use augur_core::refresh::Outcome;
 use augur_core::riot::{self, Build, Lockfile, Session, WindowMode};
 use augur_core::styles::StylePack;
+use augur_core::update::Updated;
 use augur_ui::status::{View, data_line};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -83,6 +85,14 @@ pub trait Env {
     fn listen_clicks(&mut self, on: bool) -> bool;
     /// The left clicks since the last call, in screen pixels.
     fn clicks(&mut self) -> Vec<(i32, i32)>;
+}
+
+/// What the startup update sends the game loop, in this order: the data pack as soon as it's
+/// ready, then the rest when the update ends.
+#[allow(clippy::large_enum_variant)] // two messages a run
+pub enum FromUpdate {
+    Pack(DataPack, Outcome),
+    Rest(Updated),
 }
 
 /// A finished game waiting for the match history.
@@ -265,6 +275,18 @@ impl<'a> Runner<'a> {
         }
         self.styles_all = Some(styles);
         self.fit_styles();
+    }
+
+    /// Use what the startup update sent: the pack, or the play-style list it ended with.
+    pub fn take(&mut self, msg: FromUpdate) {
+        match msg {
+            FromUpdate::Pack(pack, outcome) => self.swap_pack(pack, &format!("{outcome:?}")),
+            FromUpdate::Rest(u) => {
+                // The list to use even when the outcome is Failed (its icons didn't arrive).
+                let outcome = format!("refresh: {:?}", u.styles.outcome);
+                self.swap_styles(u.styles.styles, &outcome, &u.styles.warnings);
+            }
+        }
     }
 
     /// Fit the play-style list to the data pack's augments.
@@ -984,15 +1006,15 @@ pub trait AppWindows {
     fn overlay_pass(&self) -> Option<Instant>;
 }
 
-/// Follow League for as long as the app runs. The startup update arrives on `updated` and swaps
-/// in; the lines on `said` go to the logs; every change to the main window's view and to the
-/// overlay goes to `windows`. Returns only when it can't start.
+/// Follow League for as long as the app runs. The startup update's pack, then the rest, arrive on
+/// `updated` and swap in; the lines on `said` go to the logs; every change to the main window's
+/// view and to the overlay goes to `windows`. Returns only when it can't start.
 #[cfg(windows)]
 pub fn run(
     pack: DataPack,
     styles: StylePack,
     logs: &Path,
-    updated: std::sync::mpsc::Receiver<(DataPack, augur_core::refresh::Outcome, augur_core::update::Updated)>,
+    updated: std::sync::mpsc::Receiver<FromUpdate>,
     said: std::sync::mpsc::Receiver<String>,
     windows: &mut impl AppWindows,
 ) -> Result<(), String> {
@@ -1014,14 +1036,8 @@ pub fn run(
     // When something to draw was last published, and whether the window not drawing it was said.
     let (mut drawn_at, mut undrawn_said) = (None, false);
     loop {
-        if let Ok((pack, pack_outcome, u)) = updated.try_recv() {
-            runner.swap_pack(pack, &format!("{pack_outcome:?}"));
-            // The list to use even when the outcome is Failed (its icons didn't arrive).
-            runner.swap_styles(
-                u.styles.styles,
-                &format!("refresh: {:?}", u.styles.outcome),
-                &u.styles.warnings,
-            );
+        for msg in updated.try_iter() {
+            runner.take(msg);
         }
         runner.say_sent(&said);
         runner.say_sent(&ocr_said);
@@ -1054,6 +1070,7 @@ pub(crate) mod tests {
     use crate::watch::tests::{FakeOcr, capture_of, line, screen_with_cards};
     use augur_core::overlay::{DeadPanel, Grade, Item};
     use augur_core::pack::{Augment, Champion, Rarity};
+    use augur_core::styles::Refreshed;
     use std::collections::HashMap;
 
     #[test]
@@ -1302,6 +1319,43 @@ pub(crate) mod tests {
         assert_eq!(v.status, Status::InGame);
         assert_eq!(v.champion.as_deref(), Some("Annie"));
         assert_eq!(v.data, "Data 16.22 · Play styles v3");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_update_s_pack_swaps_in_on_its_own() {
+        let dir = logs_dir("update-pack");
+        let ocr = FakeOcr(None);
+        let mut r = Runner::new(&ocr, pack(), &dir, Instant::now());
+        r.swap_styles(styles(), "built in", &[]);
+        let mut newer = pack();
+        (newer.patch, newer.aramhex_seq) = ("16.23".into(), 19);
+        r.take(FromUpdate::Pack(newer, Outcome::Updated));
+        assert_eq!(r.view().data, "Data 16.23 · Play styles v3");
+        let log = read_log(&dir, "augur.log");
+        assert!(log.contains("Data: patch 16.23 (AramHex #19); refresh: Updated"), "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_rest_of_the_update_swaps_the_play_styles() {
+        let dir = logs_dir("update-rest");
+        let ocr = FakeOcr(None);
+        let mut r = Runner::new(&ocr, pack(), &dir, Instant::now());
+        r.swap_styles(styles(), "built in", &[]);
+        let mut newer = styles();
+        newer.version = 4;
+        let refreshed = Refreshed { styles: newer, icons: None, outcome: Outcome::Updated, warnings: vec![] };
+        r.take(FromUpdate::Rest(Updated {
+            styles: refreshed,
+            reasons: Reasons::default(),
+            reasons_outcome: Outcome::Unchanged,
+            offline: false,
+        }));
+        assert_eq!(r.view().data, "Data 16.22 · Play styles v4");
+        let log = read_log(&dir, "augur.log");
+        assert!(log.contains("Play styles: v4 (1 styles); refresh: Updated"), "{log}");
+        assert!(!log.contains("Data: patch"), "the pack came on its own: {log}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
