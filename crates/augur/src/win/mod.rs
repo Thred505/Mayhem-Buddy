@@ -36,12 +36,16 @@ pub fn running_window() -> Option<windows::Win32::Foundation::HWND> {
     unsafe { IsWindowVisible(hwnd) }.as_bool().then_some(hwnd)
 }
 
-/// Bring `window` to the front, restored if it was minimized.
+/// Bring `window` to the front, restored if it was minimized. The restore is only asked for, not
+/// waited on: `ShowWindow` on another process's window waits for its thread, and a hung Augur would
+/// keep this one from ending.
 pub fn raise(window: windows::Win32::Foundation::HWND) {
-    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindowAsync,
+    };
     unsafe {
         if IsIconic(window).as_bool() {
-            let _ = ShowWindow(window, SW_RESTORE);
+            let _ = ShowWindowAsync(window, SW_RESTORE);
         }
         let _ = SetForegroundWindow(window);
     }
