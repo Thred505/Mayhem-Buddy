@@ -158,6 +158,13 @@ impl Log {
         Ok(Log { path: path.to_path_buf(), file: Some(file), echo, size, cap: None, looked: None })
     }
 
+    /// The log at `path`, started fresh, its last lines moved to `<name>.old.log` (replacing an
+    /// older one). Lines that can't be moved are cleared. Echoed or not; no size limit.
+    pub fn fresh(path: &Path, echo: bool) -> Result<Log, String> {
+        let _ = std::fs::rename(path, old_path(path));
+        Log::at(path, false, echo)
+    }
+
     /// Once the file passes `cap` bytes, the next line moves it to `<name>.old.log` (replacing an
     /// older one) and starts a fresh file.
     pub fn capped(mut self, cap: u64) -> Log {

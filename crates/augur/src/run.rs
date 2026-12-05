@@ -98,7 +98,7 @@ pub struct Runner<'a> {
     pack: DataPack,
     matcher: Matcher,
     logs: PathBuf,
-    /// `augur.log`: everything, started fresh at each run.
+    /// `augur.log`: everything, started fresh at each run; the last run's is `augur.old.log`.
     log: Log,
     /// `game-<time>.log`: one game, from its start to its pick check.
     game_log: Option<Log>,
@@ -169,8 +169,9 @@ fn ok_text(r: Result<Response, String>) -> Option<String> {
 impl<'a> Runner<'a> {
     pub fn new(ocr: &'a dyn Ocr, pack: DataPack, logs: &Path, now: Instant) -> Result<Runner<'a>, String> {
         std::fs::create_dir_all(logs).map_err(|e| format!("{}: {e}", logs.display()))?;
-        // Echoed to the terminal, except in tests, whose output stays readable.
-        let log = Log::at(&logs.join("augur.log"), false, !cfg!(test))?.capped(LOG_CAP);
+        // The last run's lines, which may say why it stopped, are kept in augur.old.log. Echoed to
+        // the terminal, except in tests, whose output stays readable.
+        let log = Log::fresh(&logs.join("augur.log"), !cfg!(test))?.capped(LOG_CAP);
         let mut runner = Runner {
             ocr,
             matcher: Matcher::from_pack(&pack),
@@ -2132,6 +2133,34 @@ pub(crate) mod tests {
             std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn the_last_run_s_augur_log_is_kept_as_augur_old_log() {
+        let dir = logs_dir("last-run");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (log, old) = (dir.join("augur.log"), dir.join("augur.old.log"));
+        // Each line past its date and time.
+        let lines = |p: &Path| -> Vec<String> {
+            std::fs::read_to_string(p).unwrap().lines().map(|l| l[20..].to_string()).collect()
+        };
+        std::fs::write(&log, "2026-12-05 21:04:09 the last run stopped here\n").unwrap();
+        let ocr = FakeOcr(None);
+        let mut r = Runner::new(&ocr, pack(), &dir, Instant::now()).unwrap();
+        r.say("this run");
+        assert_eq!(lines(&old), ["the last run stopped here"]);
+        assert_eq!(lines(&log), ["this run"]);
+        // The next start keeps this run's lines in its place.
+        drop(r);
+        Runner::new(&ocr, pack(), &dir, Instant::now()).unwrap().say("the next run");
+        assert_eq!(lines(&old), ["this run"]);
+        assert_eq!(lines(&log), ["the next run"]);
+        // A last log that can't be moved aside (a folder in the way) is started over.
+        std::fs::remove_file(&old).unwrap();
+        std::fs::create_dir(&old).unwrap();
+        Runner::new(&ocr, pack(), &dir, Instant::now()).unwrap().say("a run after that");
+        assert_eq!(lines(&log), ["a run after that"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
