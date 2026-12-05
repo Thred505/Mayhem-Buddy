@@ -3,6 +3,8 @@
 //! with a message loop, from when the cards come up until they close.
 
 use std::cell::RefCell;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -12,20 +14,27 @@ use windows::Win32::System::Threading::{
     GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
-    SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_QUIT,
+    CallNextHookEx, GetMessageW, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostQuitMessage,
+    PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_QUIT,
 };
 
-/// How many times the hook thread is asked to quit, this far apart, before it's let go.
+/// How many times the hook thread is asked to quit, this far apart, before it's not waited for.
 const POST_TRIES: u32 = 5;
 const POST_PAUSE: Duration = Duration::from_millis(20);
 
 thread_local! {
     /// Where the hook thread's callback sends clicks.
     static CLICKS: RefCell<Option<Sender<(i32, i32)>>> = const { RefCell::new(None) };
+    /// Set when the hook is dropped, for a thread whose quit couldn't be posted.
+    static STOP: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
 }
 
 unsafe extern "system" fn on_mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // Dropped: the quit is asked for from here, on the hook's own thread. `PostQuitMessage` only
+    // marks it as due, so a full queue can't refuse it, and the loop then ends and unhooks.
+    if STOP.with(|s| s.borrow().as_ref().is_some_and(|stop| stop.load(Ordering::SeqCst))) {
+        unsafe { PostQuitMessage(0) };
+    }
     if code >= 0 && wparam.0 as u32 == WM_LBUTTONDOWN {
         // Per-monitor aware screen pixels, the same as the capture's.
         let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
@@ -42,6 +51,7 @@ pub struct MouseHook {
     thread: u32,
     join: Option<JoinHandle<()>>,
     clicks: Receiver<(i32, i32)>,
+    stop: Arc<AtomicBool>,
 }
 
 impl MouseHook {
@@ -49,11 +59,14 @@ impl MouseHook {
     pub fn start() -> Option<MouseHook> {
         let (tx, clicks) = channel();
         let (ready_tx, ready) = channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = stop.clone();
         let join = std::thread::spawn(move || unsafe {
             // A low-level hook that answers late stalls the mouse for the whole desktop (and
             // Windows drops a hook that takes too long), so this thread is first in line.
             let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
             CLICKS.with(|c| *c.borrow_mut() = Some(tx));
+            STOP.with(|s| *s.borrow_mut() = Some(thread_stop));
             let mut msg = MSG::default();
             // Make the thread's message queue before anyone posts to it.
             let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
@@ -65,7 +78,7 @@ impl MouseHook {
             let _ = UnhookWindowsHookEx(hook);
         });
         match ready.recv() {
-            Ok(Some(thread)) => Some(MouseHook { thread, join: Some(join), clicks }),
+            Ok(Some(thread)) => Some(MouseHook { thread, join: Some(join), clicks, stop }),
             _ => {
                 let _ = join.join();
                 None
@@ -81,10 +94,11 @@ impl MouseHook {
 
 impl Drop for MouseHook {
     /// Ask the thread to quit, and wait for it to. A post Windows refuses (with a full queue, for
-    /// one) is tried a few more times. If it still fails, the thread is let go and not waited for:
-    /// it would never quit, and the wait would freeze the game loop that drops this for good. Its
-    /// hook then stays on, unheard, until Augur ends.
+    /// one) is tried a few more times. If it still fails, the thread isn't waited for, as the wait
+    /// could freeze the game loop that drops this for good. The stop flag, set first, still ends
+    /// it: the hook's next mouse event asks for the quit itself, and the hook comes off.
     fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
         let posted = (0..POST_TRIES).any(|n| {
             if n > 0 {
                 std::thread::sleep(POST_PAUSE);
@@ -92,9 +106,7 @@ impl Drop for MouseHook {
             unsafe { PostThreadMessageW(self.thread, WM_QUIT, WPARAM(0), LPARAM(0)) }.is_ok()
         });
         // Without the post, the handle is dropped unjoined, which lets the thread go.
-        if let Some(join) = self.join.take()
-            && posted
-        {
+        if posted && let Some(join) = self.join.take() {
             let _ = join.join();
         }
     }
