@@ -53,6 +53,7 @@ impl LobbySpells {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::icons::Icons;
     use crate::pack::{PairRate, sample_pack};
     use crate::styles::sample_styles;
 
@@ -107,5 +108,24 @@ mod tests {
         let mut old = sample_pack();
         old.spells.clear();
         assert_eq!(LobbySpells::new(&old, &sample_styles(1), 1), None, "a pack from before spell pairs");
+    }
+
+    #[test]
+    fn the_shipped_data_names_and_draws_every_spell_it_ranks() {
+        let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
+        let (styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        let icons = Icons::decode(include_bytes!("../../../data/icons.bin")).unwrap();
+        assert!(!pack.spells.is_empty());
+        for pair in pack.spells.values().flatten() {
+            for id in pair.spells {
+                assert!(styles.spells.contains_key(&id), "spell {id} has no name");
+                assert!(icons.png.contains_key(&id), "spell {id} has no icon");
+            }
+        }
+        for id in pack.tiers.keys() {
+            let spells = LobbySpells::new(&pack, &styles, *id)
+                .unwrap_or_else(|| panic!("champion {id} has tiers but no lobby spells"));
+            assert!((2..=3).contains(&spells.pairs.len()), "champion {id}: {} pairs", spells.pairs.len());
+        }
     }
 }

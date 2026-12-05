@@ -99,10 +99,13 @@ fn build(dir: &Path) -> Result<(), String> {
     }
     let json = pack.to_json();
     DataPack::from_json(&json)?; // what Augur will load must load
+    // The play-style stage downloads the most and fails the most; it goes first so the starter and
+    // the tags are written only once it has worked.
+    build_styles(dir, &http, &pack, &latest, &kiwi_bin, &texts)?;
     write(&dir.join("tags.auto.json"), &auto_json)?;
     write(&dir.join("starter.json"), &(json + "\n"))?;
     report(&pack, &texts, &total, &warnings);
-    build_styles(dir, &http, &pack, &latest, &kiwi_bin, &texts)
+    Ok(())
 }
 
 /// `data/styles.json`, `data/icons.bin` and `data/reasons.json` from `data/styles.edits.json` and
