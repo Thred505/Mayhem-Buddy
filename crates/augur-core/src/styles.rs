@@ -217,6 +217,10 @@ pub struct StylePack {
     /// Item id -> name. Every item a style or core build uses is here.
     #[serde(default)]
     pub items: BTreeMap<i64, String>,
+    /// Summoner spell id -> name: every spell Mayhem allows, and any other spell the data pack's
+    /// spell pairs name. Lists from before spell pairs have none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub spells: BTreeMap<i64, String>,
     /// Champion id -> augment ids that are traps on that champion: no chain note offers them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub traps: BTreeMap<i64, Vec<i64>>,
@@ -238,6 +242,8 @@ struct Loose {
     #[serde(default)]
     items: BTreeMap<i64, String>,
     #[serde(default)]
+    spells: BTreeMap<i64, String>,
+    #[serde(default)]
     traps: BTreeMap<i64, Vec<i64>>,
 }
 
@@ -257,6 +263,7 @@ impl StylePack {
             champions: loose.champions,
             grants: loose.grants,
             items: loose.items,
+            spells: loose.spells,
             traps: loose.traps,
         };
         let mut warnings = Vec::new();
@@ -606,6 +613,12 @@ pub(crate) fn sample_styles(version: u64) -> StylePack {
         ]),
         grants: BTreeMap::from([(1003, BTreeMap::from([("haste".to_string(), 60.0)]))]),
         items: BTreeMap::from([(3118, "Malignance".into()), (4629, "Cosmic Drive".into())]),
+        spells: BTreeMap::from([
+            (4, "Flash".into()),
+            (6, "Ghost".into()),
+            (13, "Clarity".into()),
+            (32, "Mark".into()),
+        ]),
         traps: BTreeMap::new(),
     }
 }
@@ -827,6 +840,18 @@ pub(crate) mod tests {
             "empty fields aren't written"
         );
         assert_eq!(StylePack::from_json(&json).unwrap().0, sample_styles(1), "and still read back the same");
+    }
+
+    #[test]
+    fn spell_names_round_trip_and_a_list_from_before_them_has_none() {
+        let json = sample_styles(1).to_json();
+        assert!(json.contains(r#""32": "Mark""#), "{json}");
+        assert_eq!(StylePack::from_json(&json).unwrap().0, sample_styles(1));
+        let mut old = sample_styles(1);
+        old.spells.clear();
+        let json = old.to_json();
+        assert!(!json.contains(r#""spells": {"#), "an empty table isn't written");
+        assert!(StylePack::from_json(&json).unwrap().0.spells.is_empty());
     }
 
     #[test]

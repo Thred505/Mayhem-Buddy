@@ -11,6 +11,8 @@ pub const TOTAL_FILE: &str = "hero_augments.json";
 pub const CASUAL_FILE: &str = "bands/casual/hero_augments.json";
 /// Champion id -> its most-played three-item builds (read by the play-style build).
 pub const CORE_BUILDS_FILE: &str = "core_builds.json";
+/// Champion id -> summoner-spell pair -> stats, casual band (read by the spell ranking).
+pub const SPELLS_FILE: &str = "bands/casual/hero_spells.json";
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct FileEntry {
@@ -41,6 +43,10 @@ pub struct Stat {
 /// Champion id -> augment id -> stats.
 pub type HeroAugments = HashMap<i64, HashMap<i64, Stat>>;
 
+/// Champion id -> spell pair -> stats. AramHex writes a pair as its two spell ids, lower first,
+/// joined by "+" ("4+32" is Flash and Mark).
+pub type HeroSpells = HashMap<i64, HashMap<String, Stat>>;
+
 pub fn latest_url(base: &str) -> String {
     format!("{base}/main/latest.json")
 }
@@ -65,6 +71,10 @@ pub fn parse_latest(json: &str) -> Result<Latest, String> {
 
 pub fn parse_hero_augments(json: &str) -> Result<HeroAugments, String> {
     serde_json::from_str(json).map_err(|e| format!("AramHex hero_augments: {e}"))
+}
+
+pub fn parse_hero_spells(json: &str) -> Result<HeroSpells, String> {
+    serde_json::from_str(json).map_err(|e| format!("AramHex hero_spells: {e}"))
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -96,6 +106,11 @@ pub fn download_bytes(fetch: &dyn Fetch, base: &str, latest: &Latest, file: &str
 /// Download one stats file of `latest`, verify it, and parse it.
 pub fn download(fetch: &dyn Fetch, base: &str, latest: &Latest, file: &str) -> Result<HeroAugments, String> {
     parse_hero_augments(&text(download_bytes(fetch, base, latest, file)?)?)
+}
+
+/// Download the spell-pair stats of `latest`, verify them, and parse them.
+pub fn download_spells(fetch: &dyn Fetch, base: &str, latest: &Latest) -> Result<HeroSpells, String> {
+    parse_hero_spells(&text(download_bytes(fetch, base, latest, SPELLS_FILE)?)?)
 }
 
 #[cfg(test)]
@@ -161,6 +176,35 @@ mod tests {
             let json = latest_for(TOTAL).replace("patches/16.22/normal", bad);
             assert!(parse_latest(&json).unwrap_err().contains("unsafe path"), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn parses_spell_pairs_by_their_key() {
+        let json = r#"{"1": {"4+32": {"games": 278416, "low_sample": false, "win_rate": 0.499501, "wins": 139069},
+                             "1+13": {"games": 4, "low_sample": true, "win_rate": 0.75, "wins": 3}}}"#;
+        let spells = parse_hero_spells(json).unwrap();
+        let s = spells[&1]["4+32"];
+        assert_eq!((s.games, s.wins, s.low_sample), (278416, 139069, false));
+        assert!(spells[&1]["1+13"].low_sample);
+        assert!(parse_hero_spells("[]").unwrap_err().contains("hero_spells"));
+    }
+
+    #[test]
+    fn downloads_the_spell_pairs_of_the_same_update() {
+        let spells =
+            r#"{"1": {"4+32": {"games": 9000, "wins": 4600, "win_rate": 0.511111, "low_sample": false}}}"#;
+        let latest = format!(
+            r#"{{"patch": "16.23", "mode": "normal", "path": "patches/16.23/normal", "seq": 24,
+                 "files": {{"bands/casual/hero_spells.json": {{"sha256": "{}"}}}}}}"#,
+            sha256_hex(spells.as_bytes())
+        );
+        let fake = FakeFetch::new()
+            .with(&latest_url("B"), &latest)
+            .with("B/data-v24/patches/16.23/normal/bands/casual/hero_spells.json", spells);
+        let latest = fetch_latest(&fake, "B").unwrap();
+        assert_eq!(download_spells(&fake, "B", &latest).unwrap()[&1]["4+32"].wins, 4600);
+        let tampered = fake.with("B/data-v24/patches/16.23/normal/bands/casual/hero_spells.json", "{}");
+        assert!(download_spells(&tampered, "B", &latest).unwrap_err().contains("SHA-256"));
     }
 
     #[test]

@@ -304,6 +304,7 @@ mod tests {
             ]),
             grants: BTreeMap::new(),
             items: BTreeMap::new(),
+            spells: BTreeMap::new(),
             traps: BTreeMap::new(),
         };
         let facts = |range: f64, spells: [&str; 4]| ChampionFacts {

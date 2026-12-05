@@ -66,6 +66,18 @@ impl Tier {
     }
 }
 
+/// The most spell pairs the pack keeps for a champion.
+pub const MAX_SPELL_PAIRS: usize = 3;
+
+/// A summoner-spell pair and how it does on one champion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PairRate {
+    /// Summoner spell ids, lower first, as in Data Dragon's `summoner.json` keys (4 is Flash).
+    pub spells: [i64; 2],
+    /// The pair's own win rate on the champion, in basis points (5088 = 50.88 %).
+    pub rate: u16,
+}
+
 /// The letters a tier string may hold: S A B C D, "?" for few games, "-" for no data.
 const TIER_CHARS: &[u8] = b"SABCD?-";
 
@@ -86,6 +98,11 @@ pub struct DataPack {
     /// of numbers per champion. Packs from before win rates have none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "rate_rows")]
     pub rates: BTreeMap<i64, Vec<u16>>,
+    /// Champion id -> its best summoner-spell pairs in Mayhem, best first, at most
+    /// `MAX_SPELL_PAIRS`, each with its own win rate. Written as one string per champion. Packs
+    /// from before spell pairs have none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "spell_rows")]
+    pub spells: BTreeMap<i64, Vec<PairRate>>,
 }
 
 /// `rates` as `{"<champion id>": "5420 4980 0 …"}`: one line per champion in the pretty JSON.
@@ -107,6 +124,38 @@ mod rate_rows {
                 rates.map(|r| (id, r)).map_err(|e| D::Error::custom(format!("rates for champion {id}: {e}")))
             })
             .collect()
+    }
+}
+
+/// `spells` as `{"<champion id>": "4+6:5088 4+13:5126 4+32:4995"}`: one line per champion in the
+/// pretty JSON, each pair as its two spell ids and its win rate in basis points.
+mod spell_rows {
+    use super::PairRate;
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+    use std::collections::BTreeMap;
+
+    pub fn serialize<S: Serializer>(rows: &BTreeMap<i64, Vec<PairRate>>, s: S) -> Result<S::Ok, S::Error> {
+        let token = |p: &PairRate| format!("{}+{}:{}", p.spells[0], p.spells[1], p.rate);
+        s.collect_map(rows.iter().map(|(id, row)| (id, row.iter().map(token).collect::<Vec<_>>().join(" "))))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<i64, Vec<PairRate>>, D::Error> {
+        BTreeMap::<i64, String>::deserialize(d)?
+            .into_iter()
+            .map(|(id, row)| {
+                let pairs = row.split_whitespace().map(pair).collect::<Option<Vec<PairRate>>>();
+                pairs
+                    .map(|p| (id, p))
+                    .ok_or_else(|| D::Error::custom(format!("spells for champion {id}: {row:?}")))
+            })
+            .collect()
+    }
+
+    /// "4+32:4995".
+    fn pair(token: &str) -> Option<PairRate> {
+        let (spells, rate) = token.split_once(':')?;
+        let (a, b) = spells.split_once('+')?;
+        Some(PairRate { spells: [a.parse().ok()?, b.parse().ok()?], rate: rate.parse().ok()? })
     }
 }
 
@@ -156,17 +205,28 @@ impl DataPack {
                 ));
             }
         }
+        for (id, row) in &self.spells {
+            if self.champions.binary_search_by_key(id, |c| c.id).is_err() {
+                return Err(format!("data pack: spells for champion {id}, which isn't in the champion list"));
+            }
+            let pair_ok = |p: &PairRate| 0 < p.spells[0] && p.spells[0] < p.spells[1] && p.rate <= 10_000;
+            let distinct = row.iter().enumerate().all(|(i, p)| row[..i].iter().all(|q| q.spells != p.spells));
+            if row.is_empty() || row.len() > MAX_SPELL_PAIRS || !row.iter().all(pair_ok) || !distinct {
+                return Err(format!("data pack: champion {id} has a bad spell row"));
+            }
+        }
         Ok(())
     }
 
-    /// Drops tier rows (and rate rows) for champions the champion list doesn't have (AramHex can
-    /// list a champion before CommunityDragon does). Whoever builds a pack calls this, so it always
-    /// loads. Returns the number of tier rows dropped.
+    /// Drops tier rows (and rate and spell rows) for champions the champion list doesn't have
+    /// (AramHex can list a champion before CommunityDragon does). Whoever builds a pack calls this,
+    /// so it always loads. Returns the number of tier rows dropped.
     pub fn drop_unknown_tiers(&mut self) -> usize {
         let before = self.tiers.len();
         let champions = &self.champions;
         self.tiers.retain(|id, _| champions.binary_search_by_key(id, |c| c.id).is_ok());
         self.rates.retain(|id, _| champions.binary_search_by_key(id, |c| c.id).is_ok());
+        self.spells.retain(|id, _| champions.binary_search_by_key(id, |c| c.id).is_ok());
         before - self.tiers.len()
     }
 
@@ -237,6 +297,15 @@ pub(crate) fn sample_pack() -> DataPack {
         tiers: BTreeMap::from([(1, "SB?-".to_string()), (62, "DACB".to_string())]),
         // Annie's are S 54.2 and B 49.8.
         rates: BTreeMap::from([(1, vec![5420, 4980, 0, 0]), (62, vec![4610, 5260, 5130, 5010])]),
+        // Annie's best spells: Flash + Ghost, Flash + Clarity, Flash + Mark. None for Wukong.
+        spells: BTreeMap::from([(
+            1,
+            vec![
+                PairRate { spells: [4, 6], rate: 5088 },
+                PairRate { spells: [4, 13], rate: 5126 },
+                PairRate { spells: [4, 32], rate: 4995 },
+            ],
+        )]),
     }
 }
 
@@ -367,6 +436,57 @@ mod tests {
         assert!(!pack.rates.contains_key(&7), "but the rate row goes");
         let json = sample_pack().to_json().replace("5420 4980 0 0", "5420 x 0 0");
         assert!(DataPack::from_json(&json).is_err());
+    }
+
+    #[test]
+    fn spells_are_one_string_per_champion_and_round_trip() {
+        let pack = sample_pack();
+        let json = pack.to_json();
+        assert!(json.contains(r#""1": "4+6:5088 4+13:5126 4+32:4995""#), "{json}");
+        assert_eq!(DataPack::from_json(&json).unwrap(), pack);
+    }
+
+    #[test]
+    fn a_pack_from_before_spell_pairs_loads_without_them() {
+        let mut old = sample_pack();
+        old.spells.clear();
+        let json = old.to_json();
+        assert!(!json.contains("spells"), "an empty table isn't written");
+        assert!(DataPack::from_json(&json).unwrap().spells.is_empty());
+    }
+
+    #[test]
+    fn rejects_bad_spell_rows() {
+        let pair = |spells, rate| PairRate { spells, rate };
+        let bad = [
+            ("no pairs", vec![]),
+            (
+                "four pairs",
+                vec![pair([4, 6], 5000), pair([4, 7], 5000), pair([4, 13], 5000), pair([4, 32], 5000)],
+            ),
+            ("the higher id first", vec![pair([32, 4], 5000)]),
+            ("a spell with itself", vec![pair([4, 4], 5000)]),
+            ("spell 0", vec![pair([0, 4], 5000)]),
+            ("over 100 %", vec![pair([4, 32], 10_001)]),
+            ("the same pair twice", vec![pair([4, 32], 5000), pair([4, 32], 4900)]),
+        ];
+        for (why, row) in bad {
+            let mut pack = sample_pack();
+            pack.spells.insert(1, row);
+            let err = DataPack::from_json(&pack.to_json()).unwrap_err();
+            assert!(err.contains("champion 1 has a bad spell row"), "{why}: {err}");
+        }
+        let mut pack = sample_pack();
+        pack.spells.insert(7, vec![pair([4, 32], 5000)]);
+        assert!(
+            DataPack::from_json(&pack.to_json()).unwrap_err().contains("spells for champion 7, which isn't")
+        );
+        assert_eq!(pack.drop_unknown_tiers(), 0, "no tier row to drop");
+        assert!(!pack.spells.contains_key(&7), "but the spell row goes");
+        for token in ["4+32", "4:5000", "4+x:5000", "4+32:5000:1", "4+32:-1"] {
+            let json = sample_pack().to_json().replace("4+32:4995", token);
+            assert!(DataPack::from_json(&json).unwrap_err().contains("spells for champion 1"), "{token}");
+        }
     }
 
     #[test]

@@ -1,18 +1,21 @@
 //! The overlay previews, after the design mocks: the three reference pick screens (gold, prismatic,
 //! and the stress screen with long notes over bright card art), the lines under the cards, a
 //! four-card screen at 1440p, and the panel while dead. Every letter carries a sample win rate.
+//! Also the lobby panel, as the window docked beside the League client shows it.
 
 use crate::raster;
 use crate::stand_in::{self, GOLD, PRISMATIC, StandIn};
 use augur_core::geometry::{self, Layout, card_frames};
 use augur_core::icons::Icons;
+use augur_core::lobby::{LobbySpells, SpellPair};
 use augur_core::overlay::{Card, DeadPanel, Grade, Item, Overlay};
 use augur_ui::fonts::UiFaces;
+use augur_ui::lobby;
 use augur_ui::overlay::{self, ItemIcons};
 use egui::Color32;
 use std::path::Path;
 
-/// The item icons that ship with the play-style list.
+/// The item and summoner-spell icons that ship with the play-style list.
 const ICONS: &[u8] = include_bytes!("../../../data/icons.bin");
 
 /// One pick screen: its stand-in cards and the overlay on them.
@@ -242,4 +245,26 @@ pub fn overlays(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         img.save(out.join(format!("{name}.png"))).expect("save the PNG");
     }
     picks.len() + panels.len()
+}
+
+/// The lobby panel for Annie on patch 16.23 (her three best pairs with their icons and win
+/// rates) at `scale` pixels per point, on a see-through background so its rounded ground shows.
+pub fn lobby(out: &Path, scale: f32, faces: UiFaces) {
+    let pair =
+        |spells, names: [&str; 2], win_rate| SpellPair { spells, names: names.map(String::from), win_rate };
+    let spells = LobbySpells {
+        champion: "Annie".into(),
+        pairs: vec![
+            pair([4, 6], ["Flash", "Ghost"], 50.88),
+            pair([4, 13], ["Flash", "Clarity"], 51.26),
+            pair([4, 32], ["Flash", "Mark"], 49.95),
+        ],
+    };
+    let mut icons = ItemIcons::new(Icons::decode(ICONS).expect("the built-in icons are valid"));
+    let size = lobby::panel_size(&spells);
+    let img = raster::render_window(lobby::WIDTH, scale, Color32::TRANSPARENT, faces, |ui| {
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| lobby::paint(ui, &spells, &mut icons));
+    });
+    img.save(out.join("lobby-spells.png")).expect("save the PNG");
 }

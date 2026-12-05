@@ -120,6 +120,8 @@ pub struct GameData<'a> {
     /// Augment id -> data values (`kiwi::augment_values`).
     pub values: &'a HashMap<i64, BTreeMap<String, f64>>,
     pub items: &'a Items,
+    /// Summoner spell id -> name, carried into the list as it is.
+    pub spells: &'a BTreeMap<i64, String>,
     pub core_builds: &'a BTreeMap<i64, Vec<i64>>,
     /// Champion id -> the family of its most-played ARAMKit build (`aramkit::Digest::main_build`).
     pub main_build: &'a BTreeMap<i64, Family>,
@@ -240,6 +242,7 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
         champions,
         grants,
         items,
+        spells: game.spells.clone(),
         traps: game.auto.traps.clone(),
     };
     let prev =
@@ -560,6 +563,7 @@ mod tests {
         main_build: BTreeMap<i64, Family>,
     ) -> Result<Built, String> {
         let f = Fixture { main_build, ..fixture() };
+        let spells = BTreeMap::from([(4, "Flash".to_string()), (32, "Mark".to_string())]);
         let game = GameData {
             pack: &f.pack,
             patch: "16.23",
@@ -567,6 +571,7 @@ mod tests {
             cooldowns: &f.cooldowns,
             values: &f.values,
             items: &f.items,
+            spells: &spells,
             core_builds: &f.core_builds,
             main_build: &f.main_build,
             auto,
@@ -739,6 +744,15 @@ mod tests {
         assert_eq!(run(&changed, Some(&v7.to_json())).unwrap().styles.version, 8);
         let err = run(EDITS, Some("not json")).err().unwrap();
         assert!(err.contains("previous styles.json"), "got {err:?}");
+    }
+
+    #[test]
+    fn the_list_carries_the_spell_names_and_new_ones_move_the_version() {
+        let first = run(EDITS, None).unwrap().styles;
+        assert_eq!(first.spells[&32], "Mark");
+        let mut before = first.clone();
+        before.spells.clear();
+        assert_eq!(run(EDITS, Some(&before.to_json())).unwrap().styles.version, 2);
     }
 
     #[test]

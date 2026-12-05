@@ -3,10 +3,15 @@
 //! Augur's main window. It paints its own dark ground over the `Ui`'s whole rect, so it reads on a
 //! see-through window too.
 
+use crate::fonts;
 use crate::overlay::ItemIcons;
-use crate::theme::BG;
+use crate::theme::{BG, INK, SUB, TEXT};
 use augur_core::lobby::LobbySpells;
-use egui::{Ui, Vec2, vec2};
+use augur_core::pack::percent;
+use egui::epaint::RectShape;
+use egui::text::{LayoutJob, TextFormat, TextWrapping};
+use egui::{Color32, FontId, Galley, Pos2, Rect, TextureId, Ui, Vec2, pos2, vec2};
+use std::sync::Arc;
 
 /// The panel's width, in points.
 pub const WIDTH: f32 = 280.0;
@@ -18,15 +23,63 @@ const HEADER: f32 = 26.0;
 const ROW: f32 = 32.0;
 /// The ground's corners.
 const CORNER: f32 = 8.0;
+/// A spell icon's side and its corners.
+const ICON: f32 = 24.0;
+const ICON_CORNER: f32 = 4.0;
+/// Between a pair's two icons, and from the second icon to the names.
+const ICON_GAP: f32 = 4.0;
+const TEXT_GAP: f32 = 10.0;
 
 /// The size `paint` needs for `spells`, in points: give it at least this much.
 pub fn panel_size(spells: &LobbySpells) -> Vec2 {
     vec2(WIDTH, 2.0 * PAD + HEADER + ROW * spells.pairs.len() as f32)
 }
 
-/// Draw `spells` from the top-left of `ui.max_rect()`. For now it paints the ground only.
-pub fn paint(ui: &mut Ui, _spells: &LobbySpells, _icons: &mut ItemIcons) {
-    ui.painter().rect_filled(ui.max_rect(), CORNER, BG);
+/// Draw `spells` from the top-left of `ui.max_rect()`, inside `panel_size(spells)`: the ground,
+/// "Best spells · <champion>" with the champion in ink, then a row per pair, its two icons and
+/// "Flash + Mark 52.1%". A spell without an icon leaves its place empty; when no spell has one,
+/// the names start at the left edge.
+pub fn paint(ui: &mut Ui, spells: &LobbySpells, icons: &mut ItemIcons) {
+    let area = ui.max_rect();
+    let painter = ui.painter();
+    painter.rect_filled(area, CORNER, BG);
+    let (left, top, width) = (area.left() + PAD, area.top() + PAD, WIDTH - 2.0 * PAD);
+    let header = line(ui, &[("Best spells · ", TEXT), (&spells.champion, INK)], fonts::strong(15.0), width);
+    painter.galley(pos2(left, top + (HEADER - header.size().y) / 2.0), header, TEXT);
+    let textures: Vec<[Option<TextureId>; 2]> =
+        spells.pairs.iter().map(|p| p.spells.map(|id| icons.texture(ui.ctx(), id))).collect();
+    let any_icon = textures.iter().flatten().any(Option::is_some);
+    let indent = if any_icon { 2.0 * ICON + ICON_GAP + TEXT_GAP } else { 0.0 };
+    let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+    for (i, (pair, pair_textures)) in spells.pairs.iter().zip(&textures).enumerate() {
+        let middle = top + HEADER + ROW * (i as f32 + 0.5);
+        for (k, texture) in pair_textures.iter().enumerate() {
+            if let Some(texture) = texture {
+                let at = pos2(left + k as f32 * (ICON + ICON_GAP), middle - ICON / 2.0);
+                let rect = Rect::from_min_size(at, Vec2::splat(ICON));
+                painter
+                    .add(RectShape::filled(rect, ICON_CORNER, Color32::WHITE).with_texture(*texture, whole));
+            }
+        }
+        let names = format!("{} + {}", pair.names[0], pair.names[1]);
+        let rate = format!(" {}", percent(pair.win_rate));
+        let text = line(ui, &[(&names, TEXT), (&rate, SUB)], fonts::ui(14.0), width - indent);
+        painter.galley(pos2(left + indent, middle - text.size().y / 2.0), text, TEXT);
+    }
+}
+
+/// `parts` in `font` on one line of at most `width`, each in its color, cut with "…" when it
+/// doesn't fit.
+fn line(ui: &Ui, parts: &[(&str, Color32)], font: FontId, width: f32) -> Arc<Galley> {
+    let mut job = LayoutJob::default();
+    for (text, color) in parts {
+        job.append(text, 0.0, TextFormat::simple(font.clone(), *color));
+    }
+    job.wrap =
+        TextWrapping {
+            max_width: width, max_rows: 1, break_anywhere: false, overflow_character: Some('…')
+        };
+    ui.painter().layout_job(job)
 }
 
 #[cfg(test)]
@@ -35,11 +88,101 @@ mod tests {
     use crate::fonts::{self, UiFaces};
     use augur_core::icons::Icons;
     use augur_core::lobby::SpellPair;
-    use egui::{Context, Pos2, RawInput, Rect, Shape};
+    use egui::epaint::TextShape;
+    use egui::{Context, RawInput, Shape, UiBuilder, ViewportId};
+    use std::collections::BTreeMap;
 
     fn spells(pairs: usize) -> LobbySpells {
         let pair = SpellPair { spells: [4, 32], names: ["Flash".into(), "Mark".into()], win_rate: 52.1 };
         LobbySpells { champion: "Annie".into(), pairs: vec![pair; pairs] }
+    }
+
+    /// Annie's three pairs on patch 16.23.
+    fn annie() -> LobbySpells {
+        let pair = |spells, names: [&str; 2], win_rate| SpellPair {
+            spells,
+            names: names.map(String::from),
+            win_rate,
+        };
+        LobbySpells {
+            champion: "Annie".into(),
+            pairs: vec![
+                pair([4, 6], ["Flash", "Ghost"], 50.88),
+                pair([4, 13], ["Flash", "Clarity"], 51.26),
+                pair([4, 32], ["Flash", "Mark"], 49.95),
+            ],
+        }
+    }
+
+    /// A 48 × 48 PNG, the size `icons.bin` holds.
+    fn png() -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(48, 48, image::Rgba([200, 160, 40, 255]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    fn icons_for(ids: &[i64]) -> ItemIcons {
+        ItemIcons::new(Icons {
+            version: 1,
+            png: ids.iter().map(|id| (*id, png())).collect::<BTreeMap<_, _>>(),
+        })
+    }
+
+    /// The panel's own rect on a screen just its size.
+    fn panel(spells: &LobbySpells) -> Rect {
+        Rect::from_min_size(Pos2::ZERO, panel_size(spells))
+    }
+
+    /// What `paint` adds on a screen of `screen` points at `ppp` pixels per point, its `Ui` given
+    /// `rect`, after a second frame (the first one lays the fonts out).
+    fn painted_in(
+        spells: &LobbySpells,
+        icons: &mut ItemIcons,
+        screen: Vec2,
+        rect: Rect,
+        ppp: f32,
+    ) -> Vec<Shape> {
+        let ctx = Context::default();
+        fonts::install(&ctx, UiFaces::default());
+        let mut input =
+            RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)), ..Default::default() };
+        input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| paint(ui, spells, icons));
+            });
+            out.textures_delta.clear();
+            shapes = out.shapes.into_iter().map(|c| c.shape).collect();
+        }
+        shapes
+    }
+
+    fn painted(spells: &LobbySpells, icons: &mut ItemIcons, ppp: f32) -> Vec<Shape> {
+        let rect = panel(spells);
+        painted_in(spells, icons, rect.size(), rect, ppp)
+    }
+
+    fn texts(shapes: &[Shape]) -> Vec<&TextShape> {
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Text(t) => Some(t),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The icons: rects that carry a texture.
+    fn pictures(shapes: &[Shape]) -> Vec<&RectShape> {
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Rect(r) if r.brush.is_some() => Some(r),
+                _ => None,
+            })
+            .collect()
     }
 
     #[test]
@@ -76,5 +219,131 @@ mod tests {
         assert!(
             grounds[0].rect.contains_rect(Rect::from_min_size(Pos2::new(8.0, 8.0), size - vec2(16.0, 16.0)))
         );
+    }
+
+    #[test]
+    fn the_header_then_a_line_per_pair_with_its_win_rate() {
+        let shapes = painted(&annie(), &mut icons_for(&[]), 1.0);
+        let t = texts(&shapes);
+        let lines: Vec<&str> = t.iter().map(|t| t.galley.text()).collect();
+        assert_eq!(
+            lines,
+            vec!["Best spells · Annie", "Flash + Ghost 50.9%", "Flash + Clarity 51.3%", "Flash + Mark 50.0%"]
+        );
+        let colors = |t: &TextShape| t.galley.job.sections.iter().map(|s| s.format.color).collect::<Vec<_>>();
+        assert_eq!(colors(t[0]), vec![TEXT, INK], "the champion in ink");
+        assert_eq!(colors(t[1]), vec![TEXT, SUB], "the rate quieter than the names");
+        let font = |t: &TextShape| t.galley.job.sections[0].format.font_id.clone();
+        assert_eq!((font(t[0]), font(t[1])), (fonts::strong(15.0), fonts::ui(14.0)));
+        // Each line sits in the middle of its row.
+        for (i, line) in t[1..].iter().enumerate() {
+            let middle = PAD + HEADER + ROW * (i as f32 + 0.5);
+            assert!((line.pos.y + line.galley.size().y / 2.0 - middle).abs() < 0.01, "row {i}");
+        }
+    }
+
+    #[test]
+    fn each_pair_shows_its_two_icons_left_of_its_names() {
+        let shapes = painted(&annie(), &mut icons_for(&[4, 6, 13, 32]), 1.0);
+        let p = pictures(&shapes);
+        assert_eq!(p.len(), 6, "two icons a row");
+        let first_row = PAD + HEADER + ROW / 2.0 - ICON / 2.0;
+        assert_eq!(p[0].rect, Rect::from_min_size(pos2(PAD, first_row), Vec2::splat(ICON)));
+        assert_eq!(p[1].rect.left(), PAD + ICON + ICON_GAP);
+        assert_eq!(p[2].rect.top(), first_row + ROW);
+        assert!(p.iter().all(|r| r.corner_radius.nw == 4 && r.fill == Color32::WHITE));
+        let names_at = PAD + 2.0 * ICON + ICON_GAP + TEXT_GAP;
+        assert!(texts(&shapes)[1..].iter().all(|t| (t.pos.x - names_at).abs() < 0.01));
+    }
+
+    #[test]
+    fn a_missing_icon_leaves_its_place_and_no_icons_start_the_names_at_the_edge() {
+        // Only Flash has an icon: each row keeps the second icon's place empty.
+        let shapes = painted(&annie(), &mut icons_for(&[4]), 1.0);
+        let p = pictures(&shapes);
+        assert_eq!(p.len(), 3);
+        assert!(p.iter().all(|r| r.rect.left() == PAD));
+        let names_at = PAD + 2.0 * ICON + ICON_GAP + TEXT_GAP;
+        assert!(texts(&shapes)[1..].iter().all(|t| (t.pos.x - names_at).abs() < 0.01));
+        // No icon at all: the names alone, from the left edge.
+        let shapes = painted(&annie(), &mut icons_for(&[]), 1.0);
+        assert!(pictures(&shapes).is_empty());
+        assert!(texts(&shapes).iter().all(|t| (t.pos.x - PAD).abs() < 0.01));
+    }
+
+    #[test]
+    fn every_shape_stays_inside_the_panel_at_any_scale() {
+        let mut long = annie();
+        long.champion = "Heimerdinger".repeat(3);
+        long.pairs[1].names = ["Flash".into(), "Clarity".repeat(6)];
+        for spells in [annie(), long, spells(1)] {
+            for ppp in [1.0, 1.25, 1.5, 2.0] {
+                let shapes = painted(&spells, &mut icons_for(&[4, 6, 13, 32]), ppp);
+                let inside = panel(&spells).expand(0.01);
+                for s in &shapes {
+                    let at = s.visual_bounding_rect();
+                    assert!(inside.contains_rect(at), "at {ppp}: {at:?} is outside {inside:?}");
+                }
+                for t in texts(&shapes) {
+                    assert!(
+                        t.pos.x + t.galley.size().x <= WIDTH - PAD + 0.01,
+                        "at {ppp}: {:?}",
+                        t.galley.text()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_too_long_for_its_line_is_cut() {
+        let mut long = annie();
+        long.champion = "Heimerdinger".repeat(3);
+        let shapes = painted(&long, &mut icons_for(&[]), 1.0);
+        let header = texts(&shapes)[0];
+        assert!(header.galley.elided, "cut with an ellipsis");
+        assert!(header.pos.x + header.galley.size().x <= WIDTH - PAD + 0.01);
+        assert!(!texts(&shapes)[1].galley.elided, "the pairs' lines fit");
+    }
+
+    #[test]
+    fn it_lays_out_from_the_top_left_of_its_rect() {
+        let spells = annie();
+        let rect = Rect::from_min_size(pos2(100.0, 50.0), panel_size(&spells));
+        let shapes = painted_in(&spells, &mut icons_for(&[4, 6, 13, 32]), vec2(600.0, 400.0), rect, 1.0);
+        assert_eq!(shapes.len(), 1 + 1 + 3 * 3, "the ground, the header, and per row two icons and a line");
+        for s in &shapes {
+            assert!(
+                rect.expand(0.01).contains_rect(s.visual_bounding_rect()),
+                "{:?}",
+                s.visual_bounding_rect()
+            );
+        }
+        assert_eq!(
+            pictures(&shapes)[0].rect.min,
+            pos2(100.0 + PAD, 50.0 + PAD + HEADER + ROW / 2.0 - ICON / 2.0)
+        );
+    }
+
+    #[test]
+    fn two_thousand_frames_add_no_textures_and_no_shapes() {
+        let ctx = Context::default();
+        fonts::install(&ctx, UiFaces::default());
+        let spells = annie();
+        let input = RawInput { screen_rect: Some(panel(&spells)), ..Default::default() };
+        let mut icons = icons_for(&[4, 6, 13, 32]);
+        let mut frame = || {
+            let mut out = ctx.run_ui(input.clone(), |ui| paint(ui, &spells, &mut icons));
+            out.textures_delta.clear();
+            out.shapes.len()
+        };
+        frame();
+        let shapes = frame();
+        let textures = ctx.tex_manager().read().num_allocated();
+        assert_eq!(textures, 5, "the font atlas and the four icons, each decoded once");
+        for _ in 0..2000 {
+            assert_eq!(frame(), shapes);
+        }
+        assert_eq!(ctx.tex_manager().read().num_allocated(), textures);
     }
 }

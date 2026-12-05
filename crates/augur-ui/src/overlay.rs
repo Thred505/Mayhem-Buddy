@@ -63,7 +63,8 @@ impl Outline {
 /// An icon's largest side: anything bigger isn't one of ours, and isn't decoded.
 const MAX_ICON_SIDE: u32 = 256;
 
-/// The item icons as textures, each decoded from its PNG the first time it shows, then kept.
+/// The item and summoner-spell icons as textures, each decoded from its PNG the first time it
+/// shows, then kept.
 #[derive(Default)]
 pub struct ItemIcons {
     png: BTreeMap<i64, Vec<u8>>,
@@ -76,8 +77,8 @@ impl ItemIcons {
         ItemIcons { png: icons.png, loaded: BTreeMap::new() }
     }
 
-    /// Item `id`'s texture on `ctx`, decoded on first use.
-    fn texture(&mut self, ctx: &Context, id: i64) -> Option<TextureId> {
+    /// Icon `id`'s texture on `ctx` (an item's, or a summoner spell's), decoded on first use.
+    pub(crate) fn texture(&mut self, ctx: &Context, id: i64) -> Option<TextureId> {
         let png = &self.png;
         let handle = self.loaded.entry(id).or_insert_with(|| {
             let mut reader =

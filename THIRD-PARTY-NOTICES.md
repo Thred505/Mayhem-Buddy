@@ -76,9 +76,10 @@ the cards and the panel while you're dead) is Caveat SemiBold by Pablo Impallari
 
 ## Data Dragon
 
-Item names, item stats, item icons, and champion roles, cooldowns and spell names, ranges and
-text come from Riot Games' Data Dragon (https://developer.riotgames.com/docs/lol#data-dragon).
-`data/icons.bin` holds item icons scaled down from Data Dragon; they are Riot Games' art, used
+Item names, item stats, item icons, summoner spell names and icons, and champion roles, cooldowns
+and spell names, ranges and text come from Riot Games' Data Dragon
+(https://developer.riotgames.com/docs/lol#data-dragon). `data/icons.bin` holds item and summoner
+spell icons scaled down from Data Dragon; they are Riot Games' art, used
 under Riot's Legal Jibber Jabber policy (https://www.riotgames.com/en/legal).
 
 ## egui's built-in fonts

@@ -13,13 +13,14 @@ mod deeparam;
 mod items;
 mod kiwi;
 mod style_build;
+mod summoner;
 mod tags;
 
 use augur_core::fetch::{Fetch, Http, text};
 use augur_core::icons::Icons;
 use augur_core::pack::{Champion, DataPack};
 use augur_core::reasons::REASONS_FILE;
-use augur_core::{aramhex, cdragon, score, styles, tiers};
+use augur_core::{aramhex, cdragon, score, spell_pairs, styles, tiers};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -79,10 +80,19 @@ fn build(dir: &Path) -> Result<(), String> {
     let latest = aramhex::fetch_latest(&http, aramhex::BASE)?;
     let total = aramhex::download(&http, aramhex::BASE, &latest, aramhex::TOTAL_FILE)?;
     let casual = aramhex::download(&http, aramhex::BASE, &latest, aramhex::CASUAL_FILE)?;
+    let spell_stats = aramhex::download_spells(&http, aramhex::BASE, &latest)?;
     let tiers::Table { tiers, rates } = tiers::compute(&augments, &total, &casual);
+    let spells = spell_pairs::rank(&spell_stats);
 
-    let mut pack =
-        DataPack { patch: latest.patch.clone(), aramhex_seq: latest.seq, augments, champions, tiers, rates };
+    let mut pack = DataPack {
+        patch: latest.patch.clone(),
+        aramhex_seq: latest.seq,
+        augments,
+        champions,
+        tiers,
+        rates,
+        spells,
+    };
     let unlisted = pack.drop_unknown_tiers();
     if unlisted > 0 {
         println!("AramHex champions missing from CommunityDragon's list (tiers dropped): {unlisted}");
@@ -111,6 +121,8 @@ fn build_styles(
     println!("\nPlay styles: Data Dragon items and champions, AramHex core builds…");
     let version = items::latest_version(&get(items::VERSIONS_URL)?)?;
     let items = items::Items::parse(&get(&items::item_url(&version))?)?;
+    let summoner = summoner::Spells::parse(&get(&summoner::summoner_url(&version))?)?;
+    let spell_names = summoner.names(pack.spells.values().flatten().flat_map(|p| p.spells))?;
     let core_bytes = aramhex::download_bytes(http, aramhex::BASE, latest, aramhex::CORE_BUILDS_FILE)?;
     let core_builds = items::core_builds(&text(core_bytes)?)?;
     let values = kiwi::augment_values(kiwi_bin)?;
@@ -183,6 +195,7 @@ fn build_styles(
         cooldowns: &cooldowns,
         values: &values,
         items: &items,
+        spells: &spell_names,
         core_builds: &core_builds,
         main_build: &digest.main_build,
         auto: &auto,
@@ -221,12 +234,17 @@ fn build_styles(
     )?;
     write(&review_file("reasons-review.md"), &reasons.review)?;
 
-    println!("Icons for {} items…", built.styles.items.len());
+    println!(
+        "Icons for {} items and {} summoner spells…",
+        built.styles.items.len(),
+        built.styles.spells.len()
+    );
     let mut icons = Icons { version: built.styles.version, png: BTreeMap::new() };
     for id in built.styles.items.keys() {
         let png = http.get(&items::icon_url(&version, *id))?;
         icons.png.insert(*id, items::small_icon(&png).map_err(|e| format!("item {id}'s icon: {e}"))?);
     }
+    summoner::add_icons(&mut icons, &summoner, &built.styles.spells, http, &version)?;
     let icon_bytes = icons.encode();
     Icons::decode(&icon_bytes)?; // what Augur will load must load
     write(&dir.join(styles::STYLES_FILE), &json)?;
@@ -239,11 +257,12 @@ fn build_styles(
     let shown = all_targets().filter(|t| t.shown_hold().is_some()).count();
     println!(
         "\nWrote data/styles.json v{} (patch {patch}, {} KB): {} styles, {targets} champion targets \
-         ({held} with held ranks, {shown} saving 50+ haste), {} items, {} grants.",
+         ({held} with held ranks, {shown} saving 50+ haste), {} items, {} summoner spells, {} grants.",
         built.styles.version,
         json.len() / 1024,
         built.styles.styles.len(),
         built.styles.items.len(),
+        built.styles.spells.len(),
         built.styles.grants.len()
     );
     println!("Wrote data/icons.bin ({} KB).", icon_bytes.len() / 1024);
@@ -305,6 +324,14 @@ fn report(pack: &DataPack, texts: &HashMap<i64, String>, total: &aramhex::HeroAu
         pack.augments.len(),
         pack.champions.len(),
         pack.tiers.len()
+    );
+    let with = |n: usize| pack.spells.values().filter(|row| row.len() == n).count();
+    let without = pack.tiers.keys().filter(|id| !pack.spells.contains_key(id)).count();
+    println!(
+        "Spell pairs: {} champions with three, {} with two, {} with one; {without} with tiers have none.",
+        with(3),
+        with(2),
+        with(1)
     );
     let mut counts: BTreeMap<char, usize> = BTreeMap::new();
     for t in pack.tiers.values() {

@@ -258,6 +258,7 @@ mod tests {
             champions: vec![],
             tiers: Default::default(),
             rates: Default::default(),
+            spells: Default::default(),
         }
     }
 
