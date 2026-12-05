@@ -15,6 +15,8 @@ use std::path::Path;
 pub const SCHEMA: u32 = 1;
 pub const REASONS_FILE: &str = "reasons.json";
 pub const MAX_REASONS_BYTES: usize = 1024 * 1024;
+/// The longest line a card can show, in characters; a file with a longer one is refused.
+pub const MAX_LINE_CHARS: usize = 38;
 
 /// Every line, once, and where each shows. Default is empty: no lines at all.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -40,11 +42,18 @@ pub struct Reasons {
 }
 
 impl Reasons {
-    /// Parse a file. A newer schema, or a line that points past the string table, is an error.
+    /// Parse a file. A newer schema, a line over 38 characters or with a '%' in it, or a line that
+    /// points past the string table, is an error.
     pub fn from_json(json: &str) -> Result<Reasons, String> {
         let r: Reasons = serde_json::from_str(json).map_err(|e| format!("reasons: {e}"))?;
         if r.schema == 0 || r.schema > SCHEMA {
             return Err(format!("reasons: schema {} (this Augur reads up to {SCHEMA})", r.schema));
+        }
+        if r.strings.iter().any(|l| l.chars().count() > MAX_LINE_CHARS) {
+            return Err(format!("reasons: a line is over {MAX_LINE_CHARS} characters"));
+        }
+        if r.strings.iter().any(|l| l.contains('%')) {
+            return Err("reasons: a line contains '%'".into());
         }
         let n = r.strings.len() as i64;
         let in_table = |i: i64| (0..n).contains(&i);
@@ -102,8 +111,12 @@ impl Reasons {
 
 /// The reasons to start with: the cache when it loads and is strictly newer than `built_in`.
 pub fn load(cache_dir: &Path, built_in: &Reasons) -> Reasons {
-    let cached =
-        std::fs::read_to_string(cache_dir.join(REASONS_FILE)).ok().and_then(|s| Reasons::from_json(&s).ok());
+    let path = cache_dir.join(REASONS_FILE);
+    let small = std::fs::metadata(&path).is_ok_and(|m| m.len() <= MAX_REASONS_BYTES as u64);
+    let cached = small
+        .then(|| std::fs::read_to_string(&path).ok())
+        .flatten()
+        .and_then(|s| Reasons::from_json(&s).ok());
     match cached {
         Some(c) if c.version > built_in.version => c,
         _ => built_in.clone(),
@@ -223,6 +236,33 @@ mod tests {
         assert!(Reasons::from_json("[]").unwrap_err().starts_with("reasons:"));
         let later = r#"{"schema": 1, "version": 2, "later": true}"#;
         assert_eq!(Reasons::from_json(later).unwrap().version, 2, "fields it doesn't know are skipped");
+    }
+
+    #[test]
+    fn a_line_over_38_characters_is_refused() {
+        let mut r = sample_reasons(4);
+        r.strings[0] = "x".repeat(MAX_LINE_CHARS);
+        assert!(Reasons::from_json(&r.to_json()).is_ok(), "exactly 38 is fine");
+        r.strings[0] = "é".repeat(MAX_LINE_CHARS + 1);
+        assert!(Reasons::from_json(&r.to_json()).unwrap_err().contains("38 characters"));
+    }
+
+    #[test]
+    fn a_line_with_a_percent_sign_is_refused() {
+        let mut r = sample_reasons(4);
+        r.strings[3] = "Gains 20% more".into();
+        assert!(Reasons::from_json(&r.to_json()).unwrap_err().contains("'%'"));
+    }
+
+    #[test]
+    fn a_cache_over_the_size_cap_is_not_read() {
+        let dir = temp_dir("reasons-load-big");
+        let built_in = sample_reasons(3);
+        let json = sample_reasons(4).to_json();
+        std::fs::write(dir.join(REASONS_FILE), format!("{json}{}", " ".repeat(MAX_REASONS_BYTES))).unwrap();
+        assert_eq!(load(&dir, &built_in), built_in);
+        std::fs::write(dir.join(REASONS_FILE), &json).unwrap();
+        assert_eq!(load(&dir, &built_in).version, 4, "the same file within the cap loads");
     }
 
     #[test]
