@@ -153,7 +153,7 @@ impl<'a> Runner<'a> {
     pub fn new(ocr: &'a dyn Ocr, pack: DataPack, logs: &Path, now: Instant) -> Result<Runner<'a>, String> {
         std::fs::create_dir_all(logs).map_err(|e| format!("{}: {e}", logs.display()))?;
         // Echoed to the terminal, except in tests, whose output stays readable.
-        let log = Log::at(&logs.join("augur.log"), false, !cfg!(test))?;
+        let log = Log::at(&logs.join("augur.log"), false, !cfg!(test))?.capped(crate::report::LOG_CAP);
         let mut runner = Runner {
             ocr,
             matcher: Matcher::from_pack(&pack),

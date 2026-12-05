@@ -71,20 +71,29 @@ pub fn stamp() -> String {
     format!("{millis:015}")
 }
 
+/// The size at which `augur.log` and `watch.log` are rolled over.
+pub const LOG_CAP: u64 = 5 * 1024 * 1024;
+
 /// Writes timestamped lines to a log file, and echoes them to the terminal when asked.
 pub struct Log {
-    file: std::fs::File,
+    path: PathBuf,
+    /// `None` after a rollover that couldn't reopen the file; lines are then dropped.
+    file: Option<std::fs::File>,
     echo: bool,
+    /// Bytes in the file: its size at open plus what was written since.
+    size: u64,
+    /// The size past which the file moves to `<name>.old.log`; `None` for no limit.
+    cap: Option<u64>,
 }
 
 impl Log {
-    /// `watch.log` in `dir`, appended to and echoed.
+    /// `watch.log` in `dir`, appended to and echoed, rolled over at `LOG_CAP`.
     pub fn open(dir: &Path) -> Result<Log, String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        Log::at(&dir.join("watch.log"), true, true)
+        Ok(Log::at(&dir.join("watch.log"), true, true)?.capped(LOG_CAP))
     }
 
-    /// The log at `path`: appended to or started fresh, echoed or not.
+    /// The log at `path`: appended to or started fresh, echoed or not. No size limit.
     pub fn at(path: &Path, append: bool, echo: bool) -> Result<Log, String> {
         let file = std::fs::OpenOptions::new()
             .create(true)
@@ -93,7 +102,15 @@ impl Log {
             .truncate(!append)
             .open(path)
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok(Log { file, echo })
+        let size = file.metadata().map_or(0, |m| m.len());
+        Ok(Log { path: path.to_path_buf(), file: Some(file), echo, size, cap: None })
+    }
+
+    /// Once the file passes `cap` bytes, the next line moves it to `<name>.old.log` (replacing an
+    /// older one) and starts a fresh file.
+    pub fn capped(mut self, cap: u64) -> Log {
+        self.cap = Some(cap);
+        self
     }
 
     pub fn say(&mut self, line: &str) {
@@ -102,8 +119,31 @@ impl Log {
         if self.echo {
             let _ = writeln!(std::io::stdout(), "{line}");
         }
-        let _ = writeln!(self.file, "{secs} {line}");
+        if self.cap.is_some_and(|cap| self.size >= cap) {
+            self.roll_over();
+        }
+        let text = format!("{secs} {line}\n");
+        if let Some(file) = self.file.as_mut()
+            && file.write_all(text.as_bytes()).is_ok()
+        {
+            self.size += text.len() as u64;
+        }
     }
+
+    /// Move the full file aside and start a new one. Without a new file, lines are dropped.
+    fn roll_over(&mut self) {
+        // Closed first: Windows won't move a file that is open without sharing.
+        self.file = None;
+        let _ = std::fs::rename(&self.path, old_path(&self.path));
+        self.file = std::fs::OpenOptions::new().create(true).append(true).open(&self.path).ok();
+        self.size = self.file.as_ref().and_then(|f| f.metadata().ok()).map_or(0, |m| m.len());
+    }
+}
+
+/// `augur.log` -> `augur.old.log`.
+fn old_path(path: &Path) -> PathBuf {
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("log");
+    path.with_file_name(format!("{stem}.old.log"))
 }
 
 #[cfg(test)]
@@ -171,6 +211,60 @@ mod tests {
         Log::at(&path, false, false).unwrap().say("three");
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(!text.contains("one") && text.ends_with(" three\n"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_log_past_its_cap_rolls_over_to_an_old_file() {
+        let dir = std::env::temp_dir().join(format!("augur-test-cap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.log");
+        let mut log = Log::at(&path, false, false).unwrap().capped(100);
+        for i in 0..40 {
+            log.say(&format!("line number {i:02}"));
+        }
+        let len = |p: &Path| std::fs::metadata(p).unwrap().len();
+        assert!(len(&path) < 200, "{} bytes", len(&path));
+        assert!(len(&dir.join("a.old.log")) >= 100);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.ends_with(" line number 39\n"), "{text}");
+        let old = std::fs::read_to_string(dir.join("a.old.log")).unwrap();
+        assert!(!old.contains("line number 39") && old.contains("line number"), "{old}");
+        // Only one old file is kept.
+        let mut names: Vec<String> =
+            std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        assert_eq!(names, ["a.log", "a.old.log"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_appended_log_counts_what_was_already_in_it() {
+        let dir = std::env::temp_dir().join(format!("augur-test-capsize-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.log");
+        std::fs::write(&path, "x".repeat(500)).unwrap();
+        Log::at(&path, true, false).unwrap().capped(100).say("fresh");
+        let old = std::fs::read_to_string(dir.join("a.old.log")).unwrap();
+        assert_eq!(old.len(), 500);
+        assert!(std::fs::read_to_string(&path).unwrap().ends_with(" fresh\n"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_log_without_a_cap_keeps_growing() {
+        let dir = std::env::temp_dir().join(format!("augur-test-nocap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.log");
+        let mut log = Log::at(&path, false, false).unwrap();
+        for _ in 0..40 {
+            log.say("a line that is long enough");
+        }
+        assert!(std::fs::metadata(&path).unwrap().len() > 1000);
+        assert!(!dir.join("a.old.log").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
