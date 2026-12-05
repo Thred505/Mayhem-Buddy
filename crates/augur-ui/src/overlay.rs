@@ -1,7 +1,8 @@
 //! The overlay, marked in ink: on each card a scrim rising from its bottom edge, a pen stroke, the
-//! grade at −3° with its win rate at its foot, and a margin note; under the cards, two lines on an edgeless shade; while dead, the
-//! style, its goal and up to three items with their icons at the left edge. Every effect is plain
-//! egui: meshes with vertex colors, triangle strips and offset copies of the text, no blur.
+//! grade at −3° with its win rate at its foot, and a margin note; under the cards, two lines on an
+//! edgeless shade; while dead, the style, its goal and up to three items with their icons at the
+//! left edge. Every effect is plain egui: meshes with vertex colors, triangle strips and offset
+//! copies of the text, no blur.
 //! `paint` draws an `Overlay` on the overlay window's painter.
 
 use crate::place::{self, NOTE_ROW, RATE_SIZE, Scale};

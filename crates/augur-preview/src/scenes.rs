@@ -1,6 +1,6 @@
-//! The overlay previews, after the design mocks, with a win rate under each letter: the three reference pick screens (gold, prismatic,
+//! The overlay previews, after the design mocks: the three reference pick screens (gold, prismatic,
 //! and the stress screen with long notes over bright card art), the lines under the cards, a
-//! four-card screen at 1440p, and the panel while dead.
+//! four-card screen at 1440p, and the panel while dead. Every letter carries a sample win rate.
 
 use crate::raster;
 use crate::stand_in::{self, GOLD, PRISMATIC, StandIn};
