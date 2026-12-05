@@ -40,6 +40,7 @@ pub fn run(pack: DataPack, styles: StylePack, icons: Icons, logs: &Path) -> Resu
         startup: Startup::new(Instant::now()),
         view,
         overlay: Overlay::default(),
+        overlay_pass: None,
         icons: Some(icons),
     }));
     let mut viewport = egui::ViewportBuilder::default()
@@ -140,6 +141,7 @@ fn overlay_pass(
     // The lock goes before any Win32 call or painting.
     let (drawn, new_icons) = {
         let mut shared = Shared::lock(shared);
+        shared.overlay_pass = Some(Instant::now());
         (shared.overlay.clone(), shared.icons.take())
     };
     if let Some(new_icons) = new_icons {
@@ -273,19 +275,11 @@ fn start_workers(
             }
         });
     }
-    let (ctx, shared, logs) = (ctx.clone(), shared.clone(), logs.to_path_buf());
+    let (ctx, logs) = (ctx.clone(), logs.to_path_buf());
+    let mut windows = Windows { ctx: ctx.clone(), shared: shared.clone() };
     std::thread::spawn(move || {
-        let publish = |view: &View| {
-            Shared::lock(&shared).view = view.clone();
-            ctx.request_repaint_of(ViewportId::ROOT);
-        };
-        // Only the overlay window redraws for the overlay.
-        let publish_overlay = |overlay: &Overlay| {
-            Shared::lock(&shared).overlay = overlay.clone();
-            ctx.request_repaint_of(overlay_id());
-        };
         let ran = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            crate::run::run(pack, styles, &logs, updated, said, publish, publish_overlay)
+            crate::run::run(pack, styles, &logs, updated, said, &mut windows)
         }));
         let failure = match ran {
             Ok(Ok(())) => None,
@@ -305,6 +299,29 @@ fn start_workers(
             ctx.request_repaint_of(ViewportId::ROOT);
         }
     });
+}
+
+/// The windows as the game loop reaches them: what it publishes goes into `Shared`, and only the
+/// window it's for redraws.
+struct Windows {
+    ctx: egui::Context,
+    shared: Arc<Mutex<Shared>>,
+}
+
+impl crate::run::AppWindows for Windows {
+    fn view(&mut self, view: &View) {
+        Shared::lock(&self.shared).view = view.clone();
+        self.ctx.request_repaint_of(ViewportId::ROOT);
+    }
+
+    fn overlay(&mut self, overlay: &Overlay) {
+        Shared::lock(&self.shared).overlay = overlay.clone();
+        self.ctx.request_repaint_of(overlay_id());
+    }
+
+    fn overlay_pass(&self) -> Option<Instant> {
+        Shared::lock(&self.shared).overlay_pass
+    }
 }
 
 fn icon() -> Option<egui::IconData> {

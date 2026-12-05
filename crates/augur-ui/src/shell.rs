@@ -88,6 +88,9 @@ pub struct Shared {
     pub view: View,
     /// What the overlay window draws. Only the game loop writes it; it starts empty.
     pub overlay: Overlay,
+    /// When the overlay window's last pass ran: the game loop says so when none comes for something
+    /// it published.
+    pub overlay_pass: Option<Instant>,
     /// Item icons for the overlay, new since its last pass: the startup ones, then the update's.
     /// The overlay window takes them.
     pub icons: Option<Icons>,
@@ -198,6 +201,7 @@ mod tests {
             startup: Startup::new(now),
             view,
             overlay: Overlay::default(),
+            overlay_pass: None,
             icons: None,
         }))
     }

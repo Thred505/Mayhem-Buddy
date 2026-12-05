@@ -854,12 +854,15 @@ impl<'a> Runner<'a> {
 }
 
 /// Publish `value` (the main window's view, or the overlay) unless it's the one already shown.
+/// Whether it was published.
 #[cfg(any(windows, test))]
-fn publish_changed<T: PartialEq>(shown: &mut Option<T>, value: T, publish: &mut impl FnMut(&T)) {
-    if shown.as_ref() != Some(&value) {
-        publish(&value);
-        *shown = Some(value);
+fn publish_changed<T: PartialEq>(shown: &mut Option<T>, value: T, publish: &mut impl FnMut(&T)) -> bool {
+    if shown.as_ref() == Some(&value) {
+        return false;
     }
+    publish(&value);
+    *shown = Some(value);
+    true
 }
 
 /// While the overlay shows something, the loop wakes at least this often, so the overlay follows
@@ -879,10 +882,34 @@ fn sleep_for(next: Instant, now: Instant, drawn: bool) -> Duration {
     wait.max(LOOP_REST)
 }
 
+/// Something to draw that the overlay window runs no pass for in this long: it can't draw.
+#[cfg(any(windows, test))]
+const OVERLAY_UNDRAWN: Duration = Duration::from_secs(5);
+
+/// Whether the overlay window couldn't draw: something to draw was published at `published`, at
+/// least `OVERLAY_UNDRAWN` before `now`, and the window's last pass (`last_pass`) came before it.
+/// A window that drew it can then go any time without a pass, while the overlay stays the same.
+#[cfg(any(windows, test))]
+fn overlay_undrawn(published: Option<Instant>, last_pass: Option<Instant>, now: Instant) -> bool {
+    published.is_some_and(|at| {
+        now.saturating_duration_since(at) >= OVERLAY_UNDRAWN && last_pass.is_none_or(|pass| pass < at)
+    })
+}
+
+/// The app's windows, as the game loop sees them.
+#[cfg(windows)]
+pub trait AppWindows {
+    /// Show `view` in the main window.
+    fn view(&mut self, view: &View);
+    /// Draw `overlay` in the overlay window.
+    fn overlay(&mut self, overlay: &Overlay);
+    /// When the overlay window last ran a pass; `None` before its first.
+    fn overlay_pass(&self) -> Option<Instant>;
+}
+
 /// Follow League for as long as the app runs. The startup update arrives on `updated` and swaps
-/// in; the lines on `said` go to the logs; every change to the main window's view goes to
-/// `publish`, and every change to the overlay to `publish_overlay`. Returns only when it can't
-/// start.
+/// in; the lines on `said` go to the logs; every change to the main window's view and to the
+/// overlay goes to `windows`. Returns only when it can't start.
 #[cfg(windows)]
 pub fn run(
     pack: DataPack,
@@ -890,8 +917,7 @@ pub fn run(
     logs: &Path,
     updated: std::sync::mpsc::Receiver<augur_core::update::Updated>,
     said: std::sync::mpsc::Receiver<String>,
-    mut publish: impl FnMut(&View),
-    mut publish_overlay: impl FnMut(&Overlay),
+    windows: &mut impl AppWindows,
 ) -> Result<(), String> {
     crate::win::init_winrt();
     let ocr = crate::win::ocr::WinOcr::english().ok_or(crate::check::NO_ENGLISH_OCR)?;
@@ -906,6 +932,8 @@ pub fn run(
     let mut shown = None;
     // The overlay window starts with nothing to show.
     let mut overlay_shown = Some(Overlay::default());
+    // When something to draw was last published, and whether the window not drawing it was said.
+    let (mut drawn_at, mut undrawn_said) = (None, false);
     loop {
         if let Ok(u) = updated.try_recv() {
             runner.swap_pack(u.pack, &format!("{:?}", u.pack_outcome));
@@ -919,9 +947,19 @@ pub fn run(
         runner.say_sent(&said);
         let next = runner.tick(&mut env, Instant::now());
         let view = runner.view();
-        publish_changed(&mut shown, view, &mut publish);
-        publish_changed(&mut overlay_shown, runner.overlay(), &mut publish_overlay);
+        publish_changed(&mut shown, view, &mut |v: &View| windows.view(v));
+        // Taken before the publish, so the window's pass for it always comes later.
+        let at = Instant::now();
+        let published =
+            publish_changed(&mut overlay_shown, runner.overlay(), &mut |o: &Overlay| windows.overlay(o));
         let drawn = overlay_shown.as_ref().is_some_and(|o| !o.is_empty());
+        if published && drawn {
+            drawn_at = Some(at);
+        }
+        if !undrawn_said && overlay_undrawn(drawn_at, windows.overlay_pass(), Instant::now()) {
+            undrawn_said = true;
+            runner.say("The overlay window couldn't be drawn");
+        }
         std::thread::sleep(sleep_for(next, Instant::now(), drawn));
     }
 }
@@ -948,12 +986,27 @@ pub(crate) mod tests {
         let mut shown = None;
         let published = std::cell::RefCell::new(Vec::new());
         let mut publish = |v: &View| published.borrow_mut().push(v.clone());
-        publish_changed(&mut shown, view("Ahri"), &mut publish);
-        publish_changed(&mut shown, view("Ahri"), &mut publish);
+        assert!(publish_changed(&mut shown, view("Ahri"), &mut publish));
+        assert!(!publish_changed(&mut shown, view("Ahri"), &mut publish));
         assert_eq!(published.borrow().len(), 1);
-        publish_changed(&mut shown, view("Zed"), &mut publish);
+        assert!(publish_changed(&mut shown, view("Zed"), &mut publish));
         assert_eq!(published.borrow().len(), 2);
         assert_eq!(published.borrow()[1].champion.as_deref(), Some("Zed"));
+    }
+
+    #[test]
+    fn the_overlay_window_is_undrawn_when_no_pass_follows_a_publish_for_five_seconds() {
+        let t = Instant::now();
+        assert!(!overlay_undrawn(None, None, ms(t, 60_000)), "nothing to draw was published");
+        assert!(!overlay_undrawn(Some(t), None, ms(t, 4_999)));
+        assert!(overlay_undrawn(Some(t), None, ms(t, 5_000)), "no pass at all");
+        assert_eq!(OVERLAY_UNDRAWN, Duration::from_secs(5));
+        // A pass after the publish: drawn, however long the overlay then stays the same.
+        assert!(!overlay_undrawn(Some(t), Some(t), ms(t, 60_000)));
+        assert!(!overlay_undrawn(Some(t), Some(ms(t, 20)), ms(t, 60_000)));
+        // Passes only before the publish.
+        assert!(!overlay_undrawn(Some(ms(t, 1_000)), Some(ms(t, 900)), ms(t, 5_999)));
+        assert!(overlay_undrawn(Some(ms(t, 1_000)), Some(ms(t, 900)), ms(t, 6_000)));
     }
 
     /// A League client and game made of canned answers.
