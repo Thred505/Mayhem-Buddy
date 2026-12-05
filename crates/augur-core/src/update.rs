@@ -57,8 +57,9 @@ pub struct Updated {
     pub offline: bool,
 }
 
-/// Check AramHex and our repo at once (so being offline costs one timeout, not two), then fetch
-/// what they have that's newer. `report` hears `Checking` first, then each download as it starts.
+/// Check AramHex, the play-style list and the card reasons at once (so being offline costs one timeout,
+/// not two), then fetch what they have that's newer. `report` hears `Checking` first, then each download
+/// as it starts.
 /// `pack_ready` gets the data pack, new or kept, once, on this thread, as soon as the AramHex
 /// step is done and before the play-style and card-reason steps.
 #[allow(clippy::too_many_arguments)] // the startup's inputs, then its two listeners
@@ -74,17 +75,13 @@ pub fn run(
 ) -> Updated {
     report(Progress::Checking);
     let (data, found, found_reasons) = std::thread::scope(|s| {
-        // Our repo's two files, one after the other, beside AramHex's check.
-        let ours = s.spawn(|| {
-            (
-                styles::find_newer(fetch, &sources.styles, list),
-                reasons::find_newer(fetch, &sources.styles, reasons),
-            )
-        });
+        // Our repo's two files, each on its own thread, beside AramHex's check.
+        let styles_check = s.spawn(|| styles::find_newer(fetch, &sources.styles, list));
+        let reasons_check = s.spawn(|| reasons::find_newer(fetch, &sources.styles, reasons));
         let data = refresh::find_newer(fetch, sources, &pack);
-        let (found, found_reasons) = ours.join().unwrap_or_else(|_| {
-            (Err("the play-style check stopped".into()), Err("the card reasons check stopped".into()))
-        });
+        let found = styles_check.join().unwrap_or_else(|_| Err("the play-style check stopped".into()));
+        let found_reasons =
+            reasons_check.join().unwrap_or_else(|_| Err("the card reasons check stopped".into()));
         (data, found, found_reasons)
     });
     let offline = data.is_err() && found.is_err() && found_reasons.is_err();
@@ -348,8 +345,8 @@ mod tests {
         assert_eq!((u.reasons.version, u.reasons_outcome), (3, Outcome::Updated));
     }
 
-    /// Fails every request, but only after waiting (up to 5 s) for a second request to arrive, and
-    /// notes whether one did: two checks made one after the other never meet.
+    /// Fails every request, but only after waiting (up to 5 s) for the other two requests to arrive, and
+    /// notes whether they did: checks made one after the other never meet.
     struct Rendezvous {
         arrived: std::sync::Mutex<u32>,
         both: std::sync::Condvar,
@@ -362,7 +359,7 @@ mod tests {
             *n += 1;
             self.both.notify_all();
             let (_n, wait) =
-                self.both.wait_timeout_while(n, std::time::Duration::from_secs(5), |n| *n < 2).unwrap();
+                self.both.wait_timeout_while(n, std::time::Duration::from_secs(5), |n| *n < 3).unwrap();
             self.met.lock().unwrap().push(!wait.timed_out());
             Err(format!("{url}: offline"))
         }
@@ -390,7 +387,7 @@ mod tests {
         assert!(u.offline);
         let met = net.met.lock().unwrap();
         assert_eq!(met.len(), 3, "AramHex, the play-style list and the card reasons");
-        assert!(met.iter().all(|m| *m), "AramHex's check met our repo's: {met:?}");
+        assert!(met.iter().all(|m| *m), "all three checks met: {met:?}");
         assert!(started.elapsed() < std::time::Duration::from_secs(4));
     }
 
