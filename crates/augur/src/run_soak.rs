@@ -222,7 +222,8 @@ fn a_closed_client_leaves_the_game_to_the_live_client() {
 #[test]
 fn borderless_mid_game_starts_reading() {
     let dir = logs_dir("borderless");
-    let ocr = Lines(RefCell::new(three_names()));
+    // The screen never shows cards, so there are no names to read.
+    let ocr = Lines(RefCell::new(vec![]));
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
     let mut e = Counted::default();
@@ -244,6 +245,7 @@ fn borderless_mid_game_starts_reading() {
     assert_eq!(settings_reads(&e), 2);
     let game = read_log(&dir, "game-");
     assert_eq!(game.matches("League is in Borderless now").count(), 1, "{game}");
+    assert!(!e.hooked && !r.tracker.cards_up(), "no cards came up:\n{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
