@@ -155,10 +155,10 @@ recordings, so streams and clips don't show Augur's marks.
 It waits for the League client, then for a Mayhem game, and only then looks at the screen. At each
 pick its log records what the overlay shows, for example:
 
-    Cards: S 54.2% Mystic Punch | B 49.8% Sneakerhead, strong with Magic Missile | few games Symphony of War
+    Cards: S 54.2% Mystic Punch | B 49.8% Sneakerhead, Strong with Magic Missile | few games Symphony of War
 
-With the play-style list (see "Play styles" above) each card gets the list's note instead, and the
-lines under the cards and what to buy while you're dead are logged too:
+Each card gets one note: the play-style list's (see "Play styles" above) when one fits, else its card
+reason. The lines under the cards and what to buy while you're dead are logged too:
 
     Cards: S 53.6% Archmage, unlocks Archmage loop | B 49.8% Sneakerhead | few games Symphony of War
     Cards: B 50.4% Recursion, +60 haste → 145 / 230 | A 52.1% Blade Waltz | C 48.3% Spin To Win
