@@ -8,8 +8,9 @@ use crate::aramhex::{HeroSpells, Stat};
 use crate::pack::{MAX_SPELL_PAIRS, PairRate};
 use std::collections::{BTreeMap, HashMap};
 
-/// The fewest games a pair needs, both key orders added together. AramHex flags pairs under 3,000 games
-/// `low_sample`; the floor is the same number, counted on the merged games rather than on the flags. A file without the flag can't let a thinner pair in.
+/// The fewest games a pair needs, both key orders added together. AramHex flags pairs under 3,000
+/// games `low_sample`; the floor is the same number, counted on the merged games rather than on the
+/// flags, so a file without the flag can't let a thinner pair in.
 pub const MIN_GAMES: u64 = 3000;
 /// The pull toward the champion's average: a pair counts as if it had also played this many games
 /// at that average, so a pair at the floor lands halfway between its own rate and the average.
