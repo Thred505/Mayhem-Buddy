@@ -9,6 +9,9 @@ augur-ui = { path = "../augur-ui" }
 image.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+# When eframe, egui or winit is upgraded, check that a hidden overlay window still gets its passes:
+# it's shown only from them (app.rs, overlay_pass), and they run only while egui can't tell that a
+# hidden window isn't visible.
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
 windows = { version = "0.62", features = [
     "Foundation",
