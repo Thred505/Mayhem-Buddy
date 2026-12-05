@@ -86,6 +86,7 @@ dependencies = [
  "eframe",
  "image",
  "windows",
+ "windows-future",
 ]
 
 [[package]]

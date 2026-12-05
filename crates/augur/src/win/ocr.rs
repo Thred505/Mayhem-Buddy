@@ -4,18 +4,17 @@
 use augur_core::band::shrink_to_fit;
 use augur_core::matcher::Line;
 use augur_core::reader::Ocr;
+use std::cell::RefCell;
 use std::time::{Duration, Instant};
 use windows::Globalization::Language;
 use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::{OcrEngine, OcrResult};
 use windows::Storage::Streams::DataWriter;
 use windows::core::HSTRING;
+use windows_future::{AsyncStatus, IAsyncOperation};
 
 /// The engine refuses a bitmap with a longer side than this when it can't say.
 const FALLBACK_MAX_DIMENSION: u32 = 2600;
-/// `AsyncStatus` values (the type itself lives in a crate Augur doesn't depend on directly).
-const STATUS_STARTED: i32 = 0;
-const STATUS_COMPLETED: i32 = 1;
 /// How long one recognition may take before it is given up.
 const OCR_TIMEOUT: Duration = Duration::from_secs(3);
 /// How often a running recognition is looked at.
@@ -25,6 +24,8 @@ pub struct WinOcr {
     engine: OcrEngine,
     max_side: u32,
     language: String,
+    /// The recognition that timed out and was asked to cancel, kept until the engine lets go of it.
+    stranded: RefCell<Option<IAsyncOperation<OcrResult>>>,
 }
 
 impl WinOcr {
@@ -48,7 +49,7 @@ impl WinOcr {
             .and_then(|l| l.LanguageTag())
             .map(|t| t.to_string_lossy())
             .unwrap_or_else(|_| "unknown".into());
-        Some(WinOcr { engine, max_side, language })
+        Some(WinOcr { engine, max_side, language, stranded: RefCell::new(None) })
     }
 
     pub fn language(&self) -> &str {
@@ -57,19 +58,35 @@ impl WinOcr {
 }
 
 impl WinOcr {
+    /// Whether an earlier recognition is still running after its timeout. Then no new one is
+    /// started, so a stuck engine can't pile up work and bitmaps. One that has ended is let go.
+    fn still_stuck(&self) -> bool {
+        let mut stranded = self.stranded.borrow_mut();
+        let running =
+            stranded.as_ref().is_some_and(|op| op.Status().is_ok_and(|s| s == AsyncStatus::Started));
+        if !running {
+            *stranded = None;
+        }
+        running
+    }
+
     /// The engine's reading of `bmp`, or `None` when it fails, is cancelled, or isn't done within
     /// `OCR_TIMEOUT` (then it is asked to cancel).
     fn read(&self, bmp: &SoftwareBitmap) -> Option<OcrResult> {
+        if self.still_stuck() {
+            return None;
+        }
         let op = self.engine.RecognizeAsync(bmp).ok()?;
         let start = Instant::now();
         loop {
-            match op.Status().ok()?.0 {
-                STATUS_STARTED => {}
-                STATUS_COMPLETED => return op.GetResults().ok(),
+            match op.Status().ok()? {
+                AsyncStatus::Started => {}
+                AsyncStatus::Completed => return op.GetResults().ok(),
                 _ => return None, // Canceled or Error
             }
             if start.elapsed() >= OCR_TIMEOUT {
                 let _ = op.Cancel();
+                *self.stranded.borrow_mut() = Some(op);
                 return None;
             }
             std::thread::sleep(OCR_POLL);
