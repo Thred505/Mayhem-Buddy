@@ -1933,6 +1933,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_game_s_end_clears_the_overlay() {
+        let dir = logs_dir("overlay-game-end");
+        let ocr = three_cards();
+        for (cards, dead) in [(true, false), (false, true)] {
+            let t0 = Instant::now();
+            let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+            let mut env = FakeEnv::default();
+            overlay_game(&mut r, &mut env, cards, dead);
+            let mut shown = Some(Overlay::default());
+            let published = std::cell::RefCell::new(Vec::new());
+            let mut publish = |o: &Overlay| published.borrow_mut().push(o.clone());
+            r.tick(&mut env, t0);
+            publish_changed(&mut shown, r.overlay(), &mut publish);
+            // League's window stays open on the end-of-game screen.
+            env.session("EndOfGame", 2400, 77);
+            r.tick(&mut env, ms(t0, 2000));
+            publish_changed(&mut shown, r.overlay(), &mut publish);
+            let published = published.into_inner();
+            assert_eq!(published.len(), 2, "cards {cards}, dead {dead}");
+            assert_eq!((published[0].cards.len(), published[0].dead.is_some()), (3 * cards as usize, dead));
+            assert_eq!(published[1], Overlay::default(), "cards {cards}, dead {dead}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_unknown_pick_line_counts_the_clicks_outside_the_cards() {
         let dir = logs_dir("clicks");
         let ocr = three_cards();
