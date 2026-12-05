@@ -404,11 +404,16 @@ mod tests {
         Shared::lock(&data).startup.skip();
         let (ctx, mut shell) = (ctx(), Shell::new(data.clone()));
         let mut heights = Vec::new();
-        for status in [Status::WaitingForLeague, Status::InGame, Status::SetBorderless] {
-            Shared::lock(&data).view.status = status;
-            let size = size_asked(&frame(&ctx, &mut shell, t, None, 0.0)).unwrap();
-            assert!(shell.screen() == Screen::Main && size.x == MAIN_WIDTH, "{status:?}: {size:?}");
-            heights.push(size.y);
+        // The widest name in the built-in data, or none yet.
+        for champion in [None, Some("Nunu & Willump")] {
+            for status in [Status::WaitingForLeague, Status::InGame, Status::SetBorderless] {
+                let mut shared = Shared::lock(&data);
+                (shared.view.status, shared.view.champion) = (status, champion.map(String::from));
+                drop(shared);
+                let size = size_asked(&frame(&ctx, &mut shell, t, None, 0.0)).unwrap();
+                assert!(shell.screen() == Screen::Main && size.x == MAIN_WIDTH, "{status:?}: {size:?}");
+                heights.push(size.y);
+            }
         }
         assert!(heights.windows(2).all(|w| w[0] == w[1]), "{heights:?}");
     }

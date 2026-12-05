@@ -5,7 +5,7 @@ use crate::theme::{self, BUTTON, BUTTON_TEXT, DATA, INK, MAIN_WIDTH, SUB, TEXT};
 use crate::{brand, fonts};
 use augur_core::game::Status;
 use egui::epaint::TextShape;
-use egui::{Align, Color32, Galley, Layout, Pos2, RichText, Sense, Shape, Ui, vec2};
+use egui::{Align, Color32, Galley, Layout, Pos2, RichText, Sense, Shape, Ui, Vec2, vec2};
 use std::sync::Arc;
 
 /// The sub-line wraps at this width, 14 points inside the 344-point column, as in the window's mock.
@@ -89,6 +89,29 @@ fn baseline(galley: &Galley) -> f32 {
     galley.rows.first().and_then(|r| r.glyphs.first()).map_or(galley.size().y * 0.8, |g| g.pos.y)
 }
 
+/// The sub-line, laid out: your champion's name, then the rest of the line `rest_at` from the
+/// name's corner.
+struct SubLine {
+    name: Option<Arc<Galley>>,
+    rest: Arc<Galley>,
+    rest_at: Vec2,
+}
+
+/// The sub-line in `width`: your champion brush-lettered in ink, then the rest on the same
+/// baseline; without a champion, the line in up to two rows. The rest is laid out first and the
+/// name gets the room it leaves, so only a name too long for the row is ever cut.
+fn sub_line(ui: &Ui, text: &Lines, width: f32) -> SubLine {
+    let Some(name) = &text.name else {
+        let rest = theme::lines(ui, &text.sub, fonts::ui(14.0), SUB, width, 2);
+        return SubLine { name: None, rest, rest_at: Vec2::ZERO };
+    };
+    let rest = theme::lines(ui, &text.sub, fonts::ui(14.0), SUB, width, 1);
+    let name = theme::lines(ui, name, fonts::brush(22.0), INK, (width - 6.0 - rest.size().x).max(0.0), 1);
+    let probe = ui.painter().layout_no_wrap("·".into(), fonts::ui(14.0), SUB);
+    let rest_at = vec2(name.size().x + 6.0, baseline(&name) - baseline(&probe));
+    SubLine { name: Some(name), rest, rest_at }
+}
+
 /// Paint the main window's content.
 pub fn draw(ui: &mut Ui, view: &View) -> Action {
     let (pad_x, pad_top, pad_bottom) = (28.0, 10.0, 22.0);
@@ -110,21 +133,12 @@ pub fn draw(ui: &mut Ui, view: &View) -> Action {
         brushed(ui, title, rect.min, color, 3.0);
         // egui's brush row is taller than its letters, so the gap under it is small.
         ui.add_space(4.0);
-        // The sub-line: your champion brush-lettered in ink, then the rest on the same baseline.
         let (area, _) = ui.allocate_exact_size(vec2(width, 39.0), Sense::hover());
-        let max = width.min(SUB_WIDTH);
-        let (mut x, mut top) = (area.min.x, area.min.y);
-        if let Some(name) = &text.name {
-            let galley = theme::lines(ui, name, fonts::brush(22.0), INK, max * 0.6, 1);
-            let name_base = baseline(&galley);
-            x += galley.size().x + 6.0;
-            brushed(ui, galley, area.min, INK, 2.0);
-            let probe = ui.painter().layout_no_wrap("·".into(), fonts::ui(14.0), SUB);
-            top += name_base - baseline(&probe);
+        let sub = sub_line(ui, &text, width.min(SUB_WIDTH));
+        if let Some(name) = sub.name {
+            brushed(ui, name, area.min, INK, 2.0);
         }
-        let rows = if text.name.is_some() { 1 } else { 2 };
-        let sub = theme::lines(ui, &text.sub, fonts::ui(14.0), SUB, max - (x - area.min.x), rows);
-        ui.painter().galley(egui::pos2(x, top), sub, SUB);
+        ui.painter().galley(area.min + sub.rest_at, sub.rest, SUB);
         ui.add_space(26.0);
         let data = theme::lines(ui, &view.data, fonts::ui(12.0), DATA, width, 1);
         let (rect, _) = ui.allocate_exact_size(vec2(width, data.size().y), Sense::hover());
@@ -155,6 +169,57 @@ pub fn draw(ui: &mut Ui, view: &View) -> Action {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use augur_core::pack::DataPack;
+
+    /// `f` on a `Ui` of a headless context with Augur's fonts (egui's own in place of Segoe UI).
+    fn with_ui(mut f: impl FnMut(&mut Ui)) {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx, fonts::UiFaces::default());
+        ctx.run_ui(egui::RawInput::default(), |ui| f(ui)).textures_delta.clear();
+    }
+
+    const STATUSES: [Status; 6] = [
+        Status::WaitingForLeague,
+        Status::LeagueOpen,
+        Status::InLobby,
+        Status::InGame,
+        Status::ReadingCards,
+        Status::SetBorderless,
+    ];
+
+    #[test]
+    fn no_champion_cuts_its_sub_line() {
+        // Segoe UI is wider or narrower than egui's font, so everything has to fit 40 points short.
+        let spare = 40.0;
+        let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
+        let names = std::iter::once(None).chain(pack.champions.iter().map(|c| Some(c.name.as_str())));
+        with_ui(|ui| {
+            for name in names.clone() {
+                for status in STATUSES {
+                    let sub = sub_line(ui, &lines(status, name), SUB_WIDTH - spare);
+                    let cut = sub.name.as_ref().is_some_and(|n| n.elided) || sub.rest.elided;
+                    assert!(!cut, "{name:?}, {status:?}");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn a_name_too_long_for_its_row_never_cuts_the_rest_of_the_line() {
+        let long = "Heimerdinger".repeat(3);
+        with_ui(|ui| {
+            for status in [Status::InGame, Status::ReadingCards] {
+                let text = lines(status, Some(&long));
+                let rest = ui.painter().layout_no_wrap(text.sub.clone(), fonts::ui(14.0), SUB).size().x;
+                // From a row with a little room for the name to one wider than the sub-line's.
+                for width in (0..9).map(|i| rest + 40.0 + 25.0 * i as f32) {
+                    let sub = sub_line(ui, &text, width);
+                    assert!(!sub.rest.elided, "{status:?} in {width}: the rest of the line is whole");
+                    assert!(sub.name.is_some_and(|n| n.elided), "{status:?} in {width}: the name is cut");
+                }
+            }
+        });
+    }
 
     #[test]
     fn every_status_has_its_line_and_only_borderless_needs_you() {
