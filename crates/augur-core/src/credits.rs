@@ -2,7 +2,7 @@
 //! show the same list.
 
 pub const CREDITS: &[&str] = &[
-    "Augment stats: AramHex (github.com/czgreat/aramhex-data), CC BY-NC 4.0",
+    "Augment and summoner-spell stats: AramHex (github.com/czgreat/aramhex-data), CC BY-NC 4.0",
     "Data: arammayhem.com (CC BY 4.0)",
     "Data: aramkit.com",
     "DeepARAM (MIT)",

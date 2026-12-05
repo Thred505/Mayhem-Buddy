@@ -1,4 +1,5 @@
-//! AramHex (github.com/czgreat/aramhex-data, CC BY-NC 4.0): champion × augment stats per patch.
+//! AramHex (github.com/czgreat/aramhex-data, CC BY-NC 4.0): champion × augment stats per patch, and
+//! champion × summoner-spell-pair stats.
 
 use crate::fetch::{Fetch, text};
 use serde::Deserialize;

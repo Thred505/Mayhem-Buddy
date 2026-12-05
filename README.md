@@ -205,11 +205,11 @@ missing, add English (United States) in Windows Settings > Time & language > Lan
 
 Augur isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games and all associated properties are trademarks or registered trademarks of Riot Games, Inc.
 
-The tier letters and the win rates beside them come from AramHex's public stats (credited below).
+The tier letters, the summoner-spell pairs and the win rates beside them come from AramHex's public stats (credited below).
 
 Data credits (each line includes what `augur --data` prints):
 
-- Augment stats: AramHex (github.com/czgreat/aramhex-data), CC BY-NC 4.0
+- Augment and summoner-spell stats: AramHex (github.com/czgreat/aramhex-data), CC BY-NC 4.0
 - Augment chains: Data: arammayhem.com (CC BY 4.0), https://arammayhem.com/data/
 - Augment pairs: Data: aramkit.com, https://aramkit.com
 - Card reasons: DeepARAM (MIT), https://github.com/nicothomas02/DeepARAM
