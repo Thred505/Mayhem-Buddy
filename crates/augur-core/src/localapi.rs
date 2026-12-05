@@ -206,9 +206,10 @@ fn read_response(r: &mut impl Read) -> Result<Response, String> {
         }
     }
     let mut body = buf.split_off(head_end);
+    let mut chunk_end = ChunkEnd::default();
     loop {
         let complete =
-            if chunked { dechunk(&body)?.is_some() } else { length.is_some_and(|n| body.len() >= n) };
+            if chunked { chunk_end.reached(&body)? } else { length.is_some_and(|n| body.len() >= n) };
         if complete {
             break;
         }
@@ -232,16 +233,62 @@ fn read_response(r: &mut impl Read) -> Result<Response, String> {
     Ok(Response { status, body })
 }
 
+/// Finds where a chunked body ends as its bytes come in. Chunk data is stepped over, not searched,
+/// and each call searches a size line only from where the last one stopped, so the work stays
+/// linear in the body however its bytes are split.
+#[derive(Default)]
+struct ChunkEnd {
+    /// Where the next chunk-size line starts. Past the bytes so far while a chunk is still coming.
+    line: usize,
+    /// How much of that line has been searched for its end.
+    searched: usize,
+    /// The bytes searched in all, for the test that this stays linear.
+    #[cfg(test)]
+    looked: usize,
+}
+
+impl ChunkEnd {
+    /// Whether `body`, all of it so far, has come to the last chunk, the one of size 0.
+    fn reached(&mut self, body: &[u8]) -> Result<bool, String> {
+        while body.len() > self.line {
+            let from = self.line + self.searched;
+            let found = find(&body[from..], b"\r\n");
+            #[cfg(test)]
+            {
+                self.looked += found.map_or(body.len() - from, |i| i + 2);
+            }
+            let Some(i) = found else {
+                // The last byte may be a CR whose LF is still to come.
+                self.searched = body.len() - 1 - self.line;
+                return Ok(false);
+            };
+            let size = chunk_size(&body[self.line..from + i])?;
+            if size == 0 {
+                return Ok(true);
+            }
+            // Past this chunk's data and the CRLF that ends it.
+            self.line = from + i + 2 + size + 2;
+            self.searched = 0;
+        }
+        Ok(false)
+    }
+}
+
+/// A chunk's size from its line, which may carry extensions after a `;`.
+fn chunk_size(line: &[u8]) -> Result<usize, String> {
+    std::str::from_utf8(line)
+        .ok()
+        .and_then(|s| usize::from_str_radix(s.split(';').next().unwrap_or("").trim(), 16).ok())
+        .filter(|&n| n <= MAX_BODY)
+        .ok_or_else(|| "bad chunk size".to_string())
+}
+
 /// The body of a whole chunked message, or `None` while more is needed.
 fn dechunk(mut data: &[u8]) -> Result<Option<Vec<u8>>, String> {
     let mut out = Vec::new();
     loop {
         let Some(i) = find(data, b"\r\n") else { return Ok(None) };
-        let size = std::str::from_utf8(&data[..i])
-            .ok()
-            .and_then(|s| usize::from_str_radix(s.split(';').next().unwrap_or("").trim(), 16).ok())
-            .filter(|&n| n <= MAX_BODY)
-            .ok_or("bad chunk size")?;
+        let size = chunk_size(&data[..i])?;
         data = &data[i + 2..];
         if size == 0 {
             return Ok(Some(out));
@@ -480,20 +527,70 @@ mod tests {
         assert_eq!(base64(b""), "");
     }
 
-    /// Hands out its bytes a few at a time, as a socket can.
-    struct Trickle(Vec<u8>, usize);
+    /// Hands out its bytes `step` at a time at most, as a socket can.
+    struct Trickle {
+        data: Vec<u8>,
+        at: usize,
+        step: usize,
+    }
 
     impl Read for Trickle {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            let n = 3.min(buf.len()).min(self.0.len() - self.1);
-            buf[..n].copy_from_slice(&self.0[self.1..self.1 + n]);
-            self.1 += n;
+            let n = self.step.min(buf.len()).min(self.data.len() - self.at);
+            buf[..n].copy_from_slice(&self.data[self.at..self.at + n]);
+            self.at += n;
             Ok(n)
         }
     }
 
     fn response(raw: &str) -> Result<Response, String> {
-        read_response(&mut Trickle(raw.as_bytes().to_vec(), 0))
+        read_response(&mut Trickle { data: raw.as_bytes().to_vec(), at: 0, step: 3 })
+    }
+
+    #[test]
+    fn a_chunked_body_split_anywhere_reads_the_same() {
+        let raw = concat!(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
+            "4\r\nWi\r\n\r\n6;x=y\r\npedia!\r\n0\r\n\r\n"
+        );
+        for step in 1..=raw.len() {
+            let r = read_response(&mut Trickle { data: raw.as_bytes().to_vec(), at: 0, step });
+            assert_eq!(r.map(|r| r.text()), Ok("Wi\r\npedia!".to_string()), "{step} at a time");
+        }
+    }
+
+    /// 4 MB in 1 KB chunks, chunked, and the data alone. The data has CRs and LFs in it.
+    fn big_chunked() -> (Vec<u8>, Vec<u8>) {
+        let data: Vec<u8> = (0..4 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
+        let mut chunked = Vec::new();
+        for c in data.chunks(1024) {
+            chunked.extend_from_slice(format!("{:x}\r\n", c.len()).as_bytes());
+            chunked.extend_from_slice(c);
+            chunked.extend_from_slice(b"\r\n");
+        }
+        chunked.extend_from_slice(b"0\r\n\r\n");
+        (chunked, data)
+    }
+
+    #[test]
+    fn decodes_a_big_chunked_body_read_16_kb_at_a_time() {
+        let (chunked, data) = big_chunked();
+        let mut raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+        raw.extend_from_slice(&chunked);
+        let r = read_response(&mut Trickle { data: raw, at: 0, step: 16 * 1024 }).unwrap();
+        assert_eq!((r.status, r.body.len()), (200, data.len()));
+        assert!(r.body == data, "the body isn't the chunks' data");
+    }
+
+    #[test]
+    fn finding_where_a_chunked_body_ends_takes_one_pass_at_most() {
+        let (chunked, _) = big_chunked();
+        let mut end = ChunkEnd::default();
+        for n in (16 * 1024..chunked.len()).step_by(16 * 1024) {
+            assert!(!end.reached(&chunked[..n]).unwrap(), "ended at {n} of {}", chunked.len());
+        }
+        assert!(end.reached(&chunked).unwrap());
+        assert!(end.looked <= chunked.len(), "{} bytes looked at for {}", end.looked, chunked.len());
     }
 
     #[test]
