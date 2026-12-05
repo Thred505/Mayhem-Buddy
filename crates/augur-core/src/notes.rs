@@ -263,20 +263,25 @@ impl Scene<'_> {
         self.goal().map(|(_, stat, now, target)| progress(stat, now, target))
     }
 
-    /// While you're dead with a style started: the style (and goal), and items for it you don't
-    /// own yet, topped up from your champion's core build.
+    /// While you're dead: with a style started, the style (and goal) and items for it you don't
+    /// own yet, topped up from your champion's core build. With none started, "Core build" and the
+    /// core items you don't own yet; `None` when there are none left.
     pub fn dead(&self) -> Option<Dead> {
         let build = self.build.filter(|b| b.dead)?;
-        let style = self.active()?;
-        let title = match self.goal_line() {
-            Some(goal) => format!("{} · {goal}", style.name),
-            None => style.name.clone(),
+        let style = self.active();
+        let title = match (style, self.goal_line()) {
+            (Some(style), Some(goal)) => format!("{} · {goal}", style.name),
+            (Some(style), None) => style.name.clone(),
+            (None, _) => "Core build".to_string(),
         };
         let data = self.champion.and_then(|c| self.styles.champions.get(&c));
-        let for_style = match (self.champion.and_then(|c| style.champion_items.get(&c)), data) {
-            (Some(own), _) => own.as_slice(),
-            (None, Some(d)) if d.damage == Damage::Ad => style.items.ad.as_slice(),
-            (None, _) => style.items.ap.as_slice(),
+        let for_style = match (style, data) {
+            (None, _) => &[],
+            (Some(style), data) => match (self.champion.and_then(|c| style.champion_items.get(&c)), data) {
+                (Some(own), _) => own.as_slice(),
+                (None, Some(d)) if d.damage == Damage::Ad => style.items.ad.as_slice(),
+                (None, _) => style.items.ap.as_slice(),
+            },
         };
         let core = data.map(|d| d.core_items.as_slice()).unwrap_or(&[]);
         let owned: Vec<i64> = build.items.iter().map(|i| base_item(*i)).collect();
@@ -289,6 +294,9 @@ impl Scene<'_> {
             {
                 items.push(*id);
             }
+        }
+        if style.is_none() && items.is_empty() {
+            return None;
         }
         Some(Dead { title, items })
     }
@@ -421,7 +429,15 @@ mod tests {
         assert_eq!(w.dead(), Some(Dead { title: "Waltz Wukong".into(), items: vec![4629] }));
         let alive = build(85.0);
         assert_eq!(scene(&pack, &styles, 1, &[1001], Some(&alive)).dead(), None);
-        assert_eq!(scene(&pack, &styles, 1, &[], Some(&b)).dead(), None, "no style started");
+        let fresh = Build { dead: true, ..build(85.0) };
+        assert_eq!(
+            scene(&pack, &styles, 1, &[], Some(&fresh)).dead(),
+            Some(Dead { title: "Core build".into(), items: vec![3118] }),
+            "no style started: the core build"
+        );
+        assert_eq!(scene(&pack, &styles, 1, &[], Some(&b)).dead(), None, "owning every core item");
+        assert_eq!(scene(&pack, &styles, 62, &[], Some(&fresh)).dead(), None, "no core build to show");
+        assert_eq!(scene(&pack, &styles, 1, &[], Some(&build(85.0))).dead(), None, "alive");
     }
 
     #[test]

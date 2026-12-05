@@ -43,7 +43,7 @@ pub struct Item {
 /// The panel while you're dead.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeadPanel {
-    /// The style's name.
+    /// The style's name, or "Core build" with no style started.
     pub title: String,
     /// "haste 85 / 220", when the style has a goal and the stats are fresh.
     pub goal: Option<String>,
@@ -63,7 +63,7 @@ pub struct Overlay {
     pub row: Option<Rect>,
     /// The lines under the cards: none, one or two. Only with card marks.
     pub under: Vec<String>,
-    /// Only while you're dead with a style started, and never with the cards: they win.
+    /// While dead: the active style's panel, or Core build; never with the cards (they win).
     pub dead: Option<DeadPanel>,
 }
 
@@ -105,7 +105,11 @@ fn dead(scene: &Scene) -> Option<DeadPanel> {
         .take(DEAD_ITEMS)
         .filter_map(|id| scene.styles.items.get(id).map(|name| Item { id: *id, name: name.clone() }))
         .collect();
-    Some(DeadPanel { title: scene.active()?.name.clone(), goal: scene.goal_line(), items })
+    let (title, goal) = match scene.active() {
+        Some(style) => (style.name.clone(), scene.goal_line()),
+        None => ("Core build".to_string(), None),
+    };
+    Some(DeadPanel { title, goal, items })
 }
 
 #[cfg(test)]
@@ -218,6 +222,16 @@ mod tests {
         assert!(o.cards.is_empty() && !o.is_empty());
         let both = Overlay::new(&s, Some(&[Some(1002), Some(1003), Some(1004)]), CLIENT);
         assert!(both.dead.is_none() && !both.cards.is_empty(), "the cards win");
+        let fresh = build(true);
+        let none = scene(&pack, &styles, Some(1), &[], Some(&fresh));
+        let o = Overlay::new(&none, None, CLIENT);
+        let core = DeadPanel {
+            title: "Core build".into(),
+            goal: None,
+            items: vec![Item { id: 3118, name: "Malignance".into() }],
+        };
+        assert_eq!(o.dead, Some(core), "no style started: the core build");
+        assert!(!o.is_empty());
         let wukong = scene(&pack, &styles, Some(62), &[1002], Some(&b));
         let o = Overlay::new(&wukong, None, CLIENT);
         let panel = o.dead.expect("Waltz Wukong is started");
@@ -231,9 +245,9 @@ mod tests {
         let b = build(false);
         let s = scene(&pack, &styles, Some(1), &[1001], Some(&b));
         assert!(Overlay::new(&s, None, CLIENT).is_empty());
-        let not_started = Build { dead: true, ..build(false) };
-        let s = scene(&pack, &styles, Some(1), &[], Some(&not_started));
-        assert!(Overlay::new(&s, None, CLIENT).is_empty(), "dead with no style started");
+        let owns_core = Build { dead: true, items: vec![3118], ..build(false) };
+        let s = scene(&pack, &styles, Some(1), &[], Some(&owns_core));
+        assert!(Overlay::new(&s, None, CLIENT).is_empty(), "dead, no style, every core item owned");
         assert!(Overlay::default().is_empty());
     }
 }
