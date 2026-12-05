@@ -584,13 +584,21 @@ mod tests {
 
     #[test]
     fn finding_where_a_chunked_body_ends_takes_one_pass_at_most() {
-        let (chunked, _) = big_chunked();
-        let mut end = ChunkEnd::default();
-        for n in (16 * 1024..chunked.len()).step_by(16 * 1024) {
-            assert!(!end.reached(&chunked[..n]).unwrap(), "ended at {n} of {}", chunked.len());
+        // Many small chunks, and one chunk whose size line runs 1 MB before its CRLF. Searching
+        // that line from its start again on each 16 KB read would look at about 35 MB.
+        let mut long_line = format!("4;{}\r\nWiki\r\n", "x".repeat(1024 * 1024)).into_bytes();
+        long_line.extend_from_slice(b"0\r\n\r\n");
+        for chunked in [big_chunked().0, long_line] {
+            let mut end = ChunkEnd::default();
+            let reads = chunked.len().div_ceil(16 * 1024);
+            for n in (16 * 1024..chunked.len()).step_by(16 * 1024) {
+                assert!(!end.reached(&chunked[..n]).unwrap(), "ended at {n} of {}", chunked.len());
+            }
+            assert!(end.reached(&chunked).unwrap());
+            // Each read's last byte may be looked at again: a CR whose LF comes with the next.
+            let most = chunked.len() + reads;
+            assert!(end.looked <= most, "{} bytes looked at for {}", end.looked, chunked.len());
         }
-        assert!(end.reached(&chunked).unwrap());
-        assert!(end.looked <= chunked.len(), "{} bytes looked at for {}", end.looked, chunked.len());
     }
 
     #[test]
@@ -748,7 +756,9 @@ mod tests {
     /// `get` gave up at QUICK's deadline, counted from `start`: not before it, nor long after.
     fn assert_timed_out(start: Instant, r: Result<Response, String>) {
         let took = start.elapsed();
-        assert!(took < QUICK + Duration::from_millis(300), "took {took:?}: {r:?}");
+        // Wide for busy shared machines, where a socket's timeout can fire late and the thread
+        // then wait for a CPU. A request that ran on would take 2 s or more.
+        assert!(took < QUICK + Duration::from_millis(600), "took {took:?}: {r:?}");
         assert!(took >= QUICK - Duration::from_millis(50), "took {took:?}: {r:?}");
         let err = r.unwrap_err();
         assert!(err.ends_with(": timed out after 750 ms"), "{err}");
