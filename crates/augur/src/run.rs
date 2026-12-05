@@ -873,8 +873,8 @@ const OVERLAY_TICK: Duration = Duration::from_millis(100);
 #[cfg(any(windows, test))]
 const LOOP_REST: Duration = Duration::from_millis(50);
 
-/// How long the loop sleeps after a pass at `now`: until the next pass is due at `next`, and at
-/// most `OVERLAY_TICK` while the overlay shows something (`drawn`).
+/// How long the loop sleeps after a pass at `now`: until the next pass is due at `next`, but at
+/// least `LOOP_REST`, and at most `OVERLAY_TICK` while the overlay shows something (`drawn`).
 #[cfg(any(windows, test))]
 fn sleep_for(next: Instant, now: Instant, drawn: bool) -> Duration {
     let wait = next.saturating_duration_since(now);
