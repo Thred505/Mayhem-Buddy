@@ -230,9 +230,13 @@ fn build_styles(
     std::fs::write(dir.join(styles::ICONS_FILE), &icon_bytes).map_err(|e| format!("icons.bin: {e}"))?;
     write(&dir.join(REASONS_FILE), &reasons.json)?;
 
-    let targets: usize = built.styles.styles.iter().map(|s| s.targets.len()).sum();
+    let all_targets = || built.styles.styles.iter().flat_map(|s| s.targets.values());
+    let targets = all_targets().count();
+    let held = all_targets().filter(|t| t.hold.is_some()).count();
+    let shown = all_targets().filter(|t| t.shown_hold().is_some()).count();
     println!(
-        "\nWrote data/styles.json v{} (patch {patch}, {} KB): {} styles, {targets} champion targets, {} items, {} grants.",
+        "\nWrote data/styles.json v{} (patch {patch}, {} KB): {} styles, {targets} champion targets \
+         ({held} with held ranks, {shown} saving 50+ haste), {} items, {} grants.",
         built.styles.version,
         json.len() / 1024,
         built.styles.styles.len(),

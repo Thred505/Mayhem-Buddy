@@ -5,10 +5,10 @@
 use crate::chains::Auto;
 use crate::champdata::ROLES;
 use crate::items::{self, Items};
-use augur_core::goals::loop_target;
+use augur_core::goals::{best_ranks, loop_target};
 use augur_core::pack::DataPack;
 use augur_core::styles::{
-    ChampionData, Cooldowns, Goal, Kind, SCHEMA, SLOTS, Source, Style, StyleItems, StylePack, Target,
+    ChampionData, Cooldowns, Goal, Hold, Kind, SCHEMA, SLOTS, Source, Style, StyleItems, StylePack, Target,
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -341,15 +341,19 @@ fn build_style(
                     }
                     (None, _) => two_fastest(&data.cooldowns).unwrap_or_default(),
                 };
-                let value = match o.and_then(|o| o.target) {
-                    Some(t) => t,
+                let (value, hold) = match o.and_then(|o| o.target) {
+                    Some(t) => (t, None),
                     None => {
-                        let max_rank = |slot: &str| data.cooldowns.slot(slot).and_then(|c| c.last().copied());
-                        match (
-                            spells.first().and_then(|s| max_rank(s)),
-                            spells.get(1).and_then(|s| max_rank(s)),
-                        ) {
-                            (Some(a), Some(b)) if a > 0.0 && b > 0.0 => loop_target(a, b, refund, *loop_s),
+                        // A loop spell's cooldowns by rank, and its max-rank one when that's above 0.
+                        let by_rank = |i: usize| {
+                            let c = data.cooldowns.slot(spells.get(i)?)?;
+                            Some((c, c.last().copied().filter(|x| *x > 0.0)?))
+                        };
+                        match (by_rank(0), by_rank(1)) {
+                            (Some((a, top_a)), Some((b, top_b))) => {
+                                let value = loop_target(top_a, top_b, refund, *loop_s);
+                                (value, loop_hold(&spells, a, b, value, refund, *loop_s))
+                            }
                             _ => {
                                 review.push(format!(
                                     "{}: {} (no cooldowns for {spells:?})",
@@ -365,7 +369,7 @@ fn build_style(
                     review.push(format!("{}: {} (a target needs two spells)", e.id, name_of(id)));
                     continue;
                 }
-                targets.insert(id, Target { spells, value, hold: None });
+                targets.insert(id, Target { spells, value, hold });
             }
             Some(Goal::SpellLoop { loop_s: *loop_s, refund })
         }
@@ -388,6 +392,15 @@ fn build_style(
         targets,
         source: Source::Hand,
     })
+}
+
+/// The ranks of `spells` that need the least haste (`goals::best_ranks`), when they need less than
+/// max ranks do (`maxed`). Only the spells held below their top rank are named.
+fn loop_hold(spells: &[String], a: &[f64], b: &[f64], maxed: f64, refund: f64, loop_s: f64) -> Option<Hold> {
+    let (ranks, value) = best_ranks(a, b, refund, loop_s).filter(|(_, value)| *value < maxed)?;
+    let tops = [a.len() as u32, b.len() as u32];
+    let ranks = spells.iter().zip(ranks).zip(tops).filter(|((_, rank), top)| rank < top);
+    Some(Hold { ranks: ranks.map(|((slot, rank), _)| (slot.clone(), rank)).collect(), value })
 }
 
 /// Why a champion's basic spells can't feed the loop math, if they can't: a spell with no
@@ -421,7 +434,9 @@ mod tests {
       "champions": [{"id": 1, "name": "Annie", "alias": "Annie"},
                     {"id": 12, "name": "Alistar", "alias": "Alistar"},
                     {"id": 21, "name": "Miss Fortune", "alias": "MissFortune"},
+                    {"id": 50, "name": "Swain", "alias": "Swain"},
                     {"id": 62, "name": "Wukong", "alias": "MonkeyKing"},
+                    {"id": 122, "name": "Darius", "alias": "Darius"},
                     {"id": 126, "name": "Jayce", "alias": "Jayce"}],
       "tiers": {}}"#;
 
@@ -453,6 +468,11 @@ mod tests {
         Cooldowns { q: vec![q; 5], w: vec![w; 5], e: vec![e; 5], r: vec![100.0; 3] }
     }
 
+    /// Cooldowns by rank, Q, W and E, from Data Dragon (16.23).
+    fn ranked(q: [f64; 5], w: [f64; 5], e: [f64; 5]) -> Cooldowns {
+        Cooldowns { q: q.to_vec(), w: w.to_vec(), e: e.to_vec(), r: vec![120.0, 100.0, 80.0] }
+    }
+
     fn fixture() -> Fixture {
         let roles = |r: &[&str]| r.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         Fixture {
@@ -461,13 +481,24 @@ mod tests {
                 (1, roles(&["mage"])),
                 (12, roles(&["tank", "support"])),
                 (21, roles(&["marksman"])),
+                (50, roles(&["mage", "support"])),
                 (62, roles(&["fighter", "tank"])),
+                (122, roles(&["fighter", "tank"])),
                 (126, roles(&["fighter", "marksman"])),
             ]),
             cooldowns: BTreeMap::from([
                 (1, cd(4.0, 8.0, 14.0)),
-                (12, cd(10.0, 10.0, 12.0)),
+                (12, ranked([14.0, 13.0, 12.0, 11.0, 10.0], [14.0, 13.0, 12.0, 11.0, 10.0], [12.0; 5])),
                 (21, cd(7.0, 12.0, 14.0)),
+                (
+                    50,
+                    ranked(
+                        [7.0, 6.0, 5.0, 4.0, 3.0],
+                        [20.0, 19.0, 18.0, 17.0, 16.0],
+                        [12.0, 11.5, 11.0, 10.5, 10.0],
+                    ),
+                ),
+                (122, ranked([9.0, 7.75, 6.5, 5.25, 4.0], [5.0; 5], [26.0, 23.5, 21.0, 18.5, 16.0])),
                 (126, cd(4.0, 6.0, 8.0)),
             ]),
             values: HashMap::from([
@@ -583,6 +614,42 @@ mod tests {
         assert_eq!(built.review, vec!["archmage-loop: Jayce (transforms)"]);
         assert_eq!(style.goal, Some(Goal::SpellLoop { loop_s: 0.75, refund: 0.3 }));
         assert_eq!(style.skip, vec![62]);
+    }
+
+    #[test]
+    fn a_loop_target_keeps_the_ranks_that_need_less_haste() {
+        let built = run(EDITS, None).unwrap();
+        let style = built.styles.style("archmage-loop").unwrap();
+        let held =
+            |id| style.targets[&id].hold.clone().map(|h| (h.ranks.into_iter().collect::<Vec<_>>(), h.value));
+        // Swain Q + E: 510 at max ranks, 255 with Q at rank 1.
+        assert_eq!((style.targets[&50].spells.join("+"), style.targets[&50].value), ("Q+E".into(), 510.0));
+        assert_eq!(held(50), Some((vec![("Q".to_string(), 1)], 255.0)));
+        // Darius Q + W: Q at rank 4 saves 25. Kept; Augur shows holds that save 50 or more.
+        assert_eq!(style.targets[&122].value, 160.0);
+        assert_eq!(held(122), Some((vec![("Q".to_string(), 4)], 135.0)));
+        // Alistar: nothing beats max ranks. Annie: flat cooldowns.
+        assert_eq!((style.targets[&12].value, held(12)), (170.0, None));
+        assert_eq!(held(1), None);
+    }
+
+    #[test]
+    fn a_hand_set_target_has_no_hold() {
+        let edits = EDITS
+            .replace(r#""Wukong": {"skip": true}"#, r#""Wukong": {"skip": true}, "Swain": {"target": 300}"#);
+        let built = run(&edits, None).unwrap();
+        let t = &built.styles.style("archmage-loop").unwrap().targets[&50];
+        assert_eq!((t.value, &t.hold), (300.0, &None));
+    }
+
+    #[test]
+    fn a_hold_names_only_the_spells_below_their_top_rank() {
+        let spells = ["Q".to_string(), "E".to_string()];
+        let (q, e) = ([19.0, 16.5, 14.0, 11.5, 9.0], [13.0, 12.25, 11.5, 10.75, 10.0]); // Thresh
+        let both = loop_hold(&spells, &q, &e, 190.0, 0.3, 0.75).unwrap();
+        assert_eq!(both.ranks, BTreeMap::from([("E".to_string(), 3), ("Q".to_string(), 4)]));
+        assert_eq!(both.value, 175.0);
+        assert_eq!(loop_hold(&spells, &[4.0; 5], &[7.0; 5], 260.0, 0.3, 0.75), None, "max ranks are best");
     }
 
     #[test]
