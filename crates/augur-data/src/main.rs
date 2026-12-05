@@ -12,6 +12,8 @@ mod card_reasons;
 mod chains;
 mod champdata;
 mod combos;
+#[allow(dead_code)]
+mod deeparam;
 mod items;
 mod kiwi;
 mod style_build;

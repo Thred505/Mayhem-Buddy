@@ -20,6 +20,38 @@ Augment pairs per champion: ARAMKit (https://aramkit.com). Its terms
 Augur keeps only which pairs do much better together than its other pairs for that champion; no
 rates are stored or shown.
 
+## DeepARAM
+
+Card reasons read DeepARAM's augment catalog (what each augment gives and what it uses) and its
+per-champion kit numbers (dash count, on-hit hits, armor and magic resist ratios, ultimate
+cooldown), from github.com/nicothomas02/DeepARAM at version 0347a6b; credited "DeepARAM (MIT)".
+Augur keeps only yes/no facts and counts from them and writes its own lines; none of DeepARAM's
+text is copied. Used under the MIT License:
+
+```
+MIT License
+
+Copyright (c) 2026 Nico Thomas
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## CommunityDragon
 
 Augment names, rarities, text and champion lists come from CommunityDragon

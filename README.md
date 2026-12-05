@@ -193,5 +193,6 @@ Data credits (each line includes what `augur --data` prints):
 - Augment stats: AramHex (github.com/czgreat/aramhex-data), CC BY-NC 4.0
 - Augment chains: Data: arammayhem.com (CC BY 4.0), https://arammayhem.com/data/
 - Augment pairs: Data: aramkit.com, https://aramkit.com
+- Card reasons: DeepARAM (MIT), https://github.com/nicothomas02/DeepARAM
 
 See `THIRD-PARTY-NOTICES.md` for data and art credits.

@@ -5,6 +5,7 @@ pub const CREDITS: &[&str] = &[
     "Augment stats: AramHex (github.com/czgreat/aramhex-data), CC BY-NC 4.0",
     "Data: arammayhem.com (CC BY 4.0)",
     "Data: aramkit.com",
+    "DeepARAM (MIT)",
 ];
 
 #[cfg(test)]
@@ -13,9 +14,12 @@ mod tests {
 
     #[test]
     fn names_every_data_source_with_its_license() {
-        for (source, license) in
-            [("AramHex", Some("CC BY-NC 4.0")), ("arammayhem.com", Some("CC BY 4.0")), ("aramkit.com", None)]
-        {
+        for (source, license) in [
+            ("AramHex", Some("CC BY-NC 4.0")),
+            ("arammayhem.com", Some("CC BY 4.0")),
+            ("aramkit.com", None),
+            ("DeepARAM", Some("MIT")),
+        ] {
             let line =
                 CREDITS.iter().find(|c| c.contains(source)).unwrap_or_else(|| panic!("{source} is credited"));
             if let Some(license) = license {
