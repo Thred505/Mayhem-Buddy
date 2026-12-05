@@ -11,7 +11,7 @@ use augur_core::game::Status;
 use augur_core::icons::Icons;
 use augur_core::overlay::Overlay;
 use augur_core::pack::DataPack;
-use augur_core::reasons::{self, Reasons};
+use augur_core::reasons::Reasons;
 use augur_core::refresh::Sources;
 use augur_core::styles::StylePack;
 use augur_core::update;
@@ -38,6 +38,7 @@ const OVERLAY_WAIT: Duration = Duration::from_secs(5);
 pub fn run(
     pack: DataPack,
     styles: StylePack,
+    reasons: Reasons,
     icons: Icons,
     logs: &Path,
     loop_failed: Arc<AtomicBool>,
@@ -84,7 +85,7 @@ pub fn run(
             Shared::lock(&shared).startup = Startup::new(Instant::now());
             fonts::install(&ctx, UiFaces::segoe(&windows_fonts()));
             ctx.send_viewport_cmd(ViewportCommand::SetTheme(SystemTheme::Dark));
-            start_workers(&ctx, &shared, pack, styles, &logs, said, loop_failed);
+            start_workers(&ctx, &shared, pack, styles, reasons, &logs, said, loop_failed);
             Ok(Box::new(App { shell: Shell::new(shared.clone()), shared, overlay, icons, logs, log }))
         }),
     )
@@ -277,11 +278,13 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// it publishes. The game loop also says the lines on `said`, and sets `loop_failed` when it
 /// stops on an error or a panic. They name the main window: a bare `request_repaint` from here
 /// would go to whichever window's pass is running, maybe the overlay's.
+#[allow(clippy::too_many_arguments)] // the window, the data to start with, then the game loop's ends
 fn start_workers(
     ctx: &egui::Context,
     shared: &Arc<Mutex<Shared>>,
     pack: DataPack,
     styles: StylePack,
+    reasons: Reasons,
     logs: &Path,
     said: mpsc::Receiver<String>,
     loop_failed: Arc<AtomicBool>,
@@ -297,8 +300,6 @@ fn start_workers(
                     Shared::lock(&shared).startup.progress(progress);
                     ctx.request_repaint_of(ViewportId::ROOT);
                 };
-                // The cached card reasons or none, until the game loop takes them.
-                let reasons = reasons::load(&paths::data_dir(), &Reasons::default());
                 let mut ready = None;
                 let u = update::run(
                     &Http::new(),

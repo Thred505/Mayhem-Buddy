@@ -34,6 +34,7 @@ mod win;
 use augur_core::fetch::Http;
 use augur_core::icons::Icons;
 use augur_core::pack::DataPack;
+use augur_core::reasons::{self, Reasons};
 use augur_core::refresh::{self, Sources};
 use augur_core::styles::{self, StylePack};
 use augur_core::update::{self, Progress};
@@ -48,6 +49,8 @@ const STARTER: &str = include_str!("../../../data/starter.json");
 /// The play-style list and its item icons, also from `augur-data build`.
 const STYLES: &str = include_str!("../../../data/styles.json");
 const ICONS: &[u8] = include_bytes!("../../../data/icons.bin");
+/// The card reasons, also from `augur-data build`.
+const REASONS: &str = include_str!("../../../data/reasons.json");
 
 fn main() -> ExitCode {
     #[cfg(windows)]
@@ -78,6 +81,7 @@ fn main() -> ExitCode {
         None => app::run(
             pack,
             list,
+            reasons::load(&paths::data_dir(), &built_in_reasons()),
             styles::load_icons(&paths::data_dir(), &built_in_icons()),
             &paths::logs_dir(),
             loop_failed.clone(),
@@ -138,13 +142,17 @@ fn built_in_icons() -> Icons {
     Icons::decode(ICONS).expect("the built-in icons are valid")
 }
 
+fn built_in_reasons() -> Reasons {
+    Reasons::from_json(REASONS).expect("the built-in card reasons are valid")
+}
+
 fn summary(current: DataPack, current_list: StylePack) {
     let data = paths::data_dir();
     let mut report = |p| match p {
         Progress::Checking => println!("Checking for new game data..."),
         Progress::Step { what, n, m } => println!("Downloading {what} ({n} of {m})."),
     };
-    let reasons = augur_core::reasons::load(&data, &augur_core::reasons::Reasons::default());
+    let reasons = reasons::load(&data, &built_in_reasons());
     let mut ready = None;
     let u = update::run(
         &Http::new(),
@@ -246,5 +254,10 @@ mod tests {
         let mut fitted = list.clone();
         let trimmed = fitted.retain_known(&DataPack::from_json(STARTER).unwrap());
         assert!(trimmed.is_empty(), "{trimmed:?}");
+    }
+
+    #[test]
+    fn the_built_in_card_reasons_load() {
+        assert!(built_in_reasons().version > 0);
     }
 }
