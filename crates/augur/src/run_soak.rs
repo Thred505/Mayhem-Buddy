@@ -240,9 +240,9 @@ fn borderless_mid_game_starts_reading() {
     run_until(&mut r, &mut e, t0, &mut at, 12_000);
     assert_eq!(r.status(), Status::InGame);
     assert!(e.captures > 0);
-    // Read every 10 s only while in Fullscreen.
+    // Read every 10 s in a game: at 0, 10, 20, 30, 40 and 50 s.
     run_until(&mut r, &mut e, t0, &mut at, 60_000);
-    assert_eq!(settings_reads(&e), 2);
+    assert_eq!(settings_reads(&e), 6);
     let game = read_log(&dir, "game-");
     assert_eq!(game.matches("League is in Borderless now").count(), 1, "{game}");
     assert!(!e.hooked && !r.tracker.cards_up(), "no cards came up:\n{game}");

@@ -42,9 +42,11 @@ const BANDS_PER_GAME: u32 = 5;
 const UNREAD_SAY_EVERY: Duration = Duration::from_secs(60);
 /// Your build from the Live Client is used for this long; after that its numbers are left out.
 const BUILD_FRESH: Duration = Duration::from_secs(10);
-/// While League is in Fullscreen, its window mode is read again this often: the player may follow
-/// the advice mid-game.
+/// In a game, League's window mode is read again this often: the player may switch it mid-game.
 const SETTINGS_EVERY: Duration = Duration::from_secs(10);
+/// What Augur asks for while League is in Fullscreen.
+const SET_BORDERLESS: &str =
+    "Set it to Borderless (Settings > Video > Window Mode) so Augur can read the cards";
 /// Captures failing for this long slow the reader to the heartbeat until one works.
 const FAILING_SLOW: Duration = Duration::from_secs(5);
 
@@ -101,7 +103,7 @@ pub struct Runner<'a> {
     puuid: Option<String>,
     shown: Option<Status>,
     fullscreen: bool,
-    /// When to read the window mode again while `fullscreen`.
+    /// When to read the window mode again, in a game.
     next_settings: Instant,
     tracker: Tracker,
     history: Option<HistoryCheck>,
@@ -421,17 +423,22 @@ impl<'a> Runner<'a> {
         ok_text(env.lcu(&lock, GAME_SETTINGS)).and_then(|m| riot::parse_window_mode(&m))
     }
 
-    /// While League is in Fullscreen, read its window mode again every `SETTINGS_EVERY`; once it is
-    /// Windowed or Borderless, the cards can be read.
+    /// In a game, read League's window mode again every `SETTINGS_EVERY`. Once it is Windowed or
+    /// Borderless the cards can be read; once it is Fullscreen the overlay hides.
     fn recheck_window_mode(&mut self, env: &mut dyn Env, now: Instant) {
-        if !self.fullscreen || now < self.next_settings {
+        if self.watcher.game().is_none() || now < self.next_settings {
             return;
         }
         self.next_settings = now + SETTINGS_EVERY;
         let mode = match self.window_mode(env) {
-            Some(WindowMode::Windowed) => "Windowed",
-            Some(WindowMode::Borderless) => "Borderless",
-            Some(WindowMode::Fullscreen) | None => return,
+            Some(WindowMode::Fullscreen) if !self.fullscreen => {
+                self.fullscreen = true;
+                self.say(&format!("League is in Fullscreen now. {SET_BORDERLESS}"));
+                return;
+            }
+            Some(WindowMode::Windowed) if self.fullscreen => "Windowed",
+            Some(WindowMode::Borderless) if self.fullscreen => "Borderless",
+            _ => return,
         };
         self.fullscreen = false;
         self.say(&format!("League is in {mode} now, so Augur can read the cards"));
@@ -528,7 +535,7 @@ impl<'a> Runner<'a> {
         self.fullscreen = self.window_mode(env) == Some(WindowMode::Fullscreen);
         self.next_settings = now + SETTINGS_EVERY;
         if self.fullscreen {
-            self.say("League is in Fullscreen. Set it to Borderless (Settings > Video > Window Mode) so Augur can read the cards");
+            self.say(&format!("League is in Fullscreen. {SET_BORDERLESS}"));
         }
     }
 
@@ -1243,6 +1250,32 @@ pub(crate) mod tests {
         r.tick(&mut env, t0);
         assert_eq!(r.status(), Status::SetBorderless);
         assert!(read_log(&dir, "augur.log").contains("Status: Set League to Borderless"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fullscreen_chosen_mid_game_hides_the_overlay_and_says_so() {
+        let dir = logs_dir("fullscreen-mid-game");
+        let ocr = three_cards();
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut env = FakeEnv::default();
+        overlay_game(&mut r, &mut env, false, true);
+        env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));
+        r.tick(&mut env, t0);
+        assert!(r.overlay().dead.is_some());
+        env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":0}}"#.into()));
+        r.tick(&mut env, ms(t0, 8000));
+        assert!(r.overlay().dead.is_some(), "read again 10 s after the start");
+        r.tick(&mut env, ms(t0, 10_000));
+        assert_eq!(r.status(), Status::SetBorderless);
+        assert_eq!(r.overlay(), Overlay::default());
+        assert_eq!(env.asked.iter().filter(|a| *a == GAME_SETTINGS).count(), 2);
+        let game = read_log(&dir, "game-");
+        let line = "League is in Fullscreen now. Set it to Borderless (Settings > Video > Window Mode) so Augur can read the cards";
+        assert_eq!(game.matches(line).count(), 1, "{game}");
+        r.tick(&mut env, ms(t0, 20_000));
+        assert_eq!(read_log(&dir, "game-").matches(line).count(), 1, "said once");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
