@@ -1,4 +1,4 @@
-//! The windows' colors and sizes, from the design mocks.
+//! The windows' and the overlay's colors and sizes, from the design mocks.
 
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Color32, FontId, Galley, Ui};
@@ -6,8 +6,12 @@ use std::sync::Arc;
 
 /// The red brush ink, the same as the overlay's.
 pub const INK: Color32 = Color32::from_rgb(0xff, 0x4a, 0x3d);
-/// Dark outline under the pen stroke.
+/// The ink's dry state: the "?" grade and "few games".
+pub const FADED: Color32 = Color32::from_rgb(0xd9, 0xb3, 0xad);
+/// Dark outline under the pen stroke and around the overlay's letters.
 pub const OUTLINE: Color32 = Color32::from_rgb(0x05, 0x09, 0x0c);
+/// The overlay's scrim and shades, always at partial alpha.
+pub const SCRIM: Color32 = Color32::from_rgb(0x04, 0x0a, 0x0e);
 /// Window body.
 pub const BG: Color32 = Color32::from_rgb(0x0c, 0x11, 0x16);
 /// Status line.

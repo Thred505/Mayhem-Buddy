@@ -1,0 +1,481 @@
+//! The overlay, marked in ink: on each card a scrim rising from its bottom edge, a pen stroke, the
+//! grade at −3° and a margin note; under the cards, two lines on an edgeless shade. Every effect is
+//! plain egui: meshes with vertex colors, triangle strips and offset copies of the text, no blur.
+//! `paint` draws an `Overlay` on the overlay window's painter.
+
+use crate::place::{self, NOTE_ROW, Scale};
+use crate::theme::{FADED, INK, OUTLINE, SCRIM};
+use crate::{brand, fonts};
+use augur_core::geometry;
+use augur_core::overlay::{Card, Grade, Overlay};
+use egui::epaint::{Mesh, TextShape};
+use egui::text::{LayoutJob, TextFormat};
+use egui::{Align2, Color32, Galley, Painter, Pos2, Rect, Shape, Vec2, pos2, vec2};
+use std::f32::consts::FRAC_PI_2;
+use std::sync::Arc;
+
+/// The grade's tilt, in degrees.
+const TILT: f32 = -3.0;
+/// The scrim's alpha down the strip: (fraction of its height, alpha), top to bottom.
+const SCRIM_RAMP: [(f32, f32); 5] =
+    [(0.0, 0.0), (12.8 / 107.0, 0.14), (26.8 / 107.0, 0.38), (48.2 / 107.0, 0.62), (1.0, 0.72)];
+/// The edgeless shades' alpha in their middle.
+const SHADE: f32 = 0.55;
+
+/// A hard outline: a black drop copy `drop` below, then 8 dark copies `axial` and `diagonal` away.
+#[derive(Clone, Copy)]
+struct Outline {
+    axial: f32,
+    diagonal: f32,
+    drop: f32,
+    drop_alpha: u8,
+}
+
+/// Around a grade: 2 and 1.5 px, and a drop at 4 px, 55 %.
+const GRADE_OUTLINE: Outline = Outline { axial: 2.0, diagonal: 1.5, drop: 4.0, drop_alpha: 140 };
+/// Around every line of handwriting: 1.5 and 1 px, and a drop at 3 px, 50 %.
+const HAND_OUTLINE: Outline = Outline { axial: 1.5, diagonal: 1.0, drop: 3.0, drop_alpha: 128 };
+
+impl Outline {
+    fn offsets(self, s: Scale) -> [Vec2; 8] {
+        let (a, d) = (s.len(self.axial), s.len(self.diagonal));
+        [
+            vec2(a, 0.0),
+            vec2(-a, 0.0),
+            vec2(0.0, a),
+            vec2(0.0, -a),
+            vec2(d, d),
+            vec2(-d, d),
+            vec2(d, -d),
+            vec2(-d, -d),
+        ]
+    }
+}
+
+/// Paint `overlay` on `painter`, the overlay window's, which covers League's client area.
+pub fn paint(painter: &Painter, overlay: &Overlay) {
+    let s = Scale::new(overlay.client.h, painter.pixels_per_point());
+    for card in &overlay.cards {
+        paint_card(painter, card, s);
+    }
+    if let Some(row) = overlay.row
+        && !overlay.cards.is_empty()
+        && !overlay.under.is_empty()
+    {
+        paint_under(painter, row, &overlay.under, s);
+    }
+}
+
+/// `galley` at `pos`, outlined: its drop copy, its 8 dark copies, then the ink. A nonzero `angle`
+/// turns every copy about its own center.
+fn outlined(
+    painter: &Painter,
+    galley: &Arc<Galley>,
+    pos: Pos2,
+    color: Color32,
+    outline: Outline,
+    angle: f32,
+    s: Scale,
+) {
+    let copy = |at: Pos2, c: Color32| {
+        let t = TextShape::new(at, galley.clone(), c).with_override_text_color(c);
+        Shape::Text(if angle == 0.0 { t } else { t.with_angle_and_anchor(angle, Align2::CENTER_CENTER) })
+    };
+    painter.add(copy(pos + vec2(0.0, s.len(outline.drop)), Color32::from_black_alpha(outline.drop_alpha)));
+    for offset in outline.offsets(s) {
+        painter.add(copy(pos + offset, OUTLINE));
+    }
+    painter.add(copy(pos, color));
+}
+
+/// `text` in Caveat at `size` points, in line boxes `row` points high: one row per line of `text`.
+/// It's never wrapped here; `cut` and `balance` decide the lines.
+fn hand(painter: &Painter, text: &str, size: f32, row: f32, color: Color32) -> Arc<Galley> {
+    let format =
+        TextFormat { font_id: fonts::hand(size), color, line_height: Some(row), ..Default::default() };
+    painter.layout_job(LayoutJob::single_section(text.to_string(), format))
+}
+
+/// How wide `text` is in Caveat at `size` points.
+fn measure(painter: &Painter, size: f32) -> impl Fn(&str) -> f32 + '_ {
+    let font = fonts::hand(size);
+    move |text| painter.layout_no_wrap(text.to_string(), font.clone(), INK).size().x
+}
+
+/// `text` on one line of `max`: whole if it fits, else cut after the last whole word that fits,
+/// with "…" right after it. A first word too long for the line is cut inside.
+fn cut(text: &str, max: f32, width: impl Fn(&str) -> f32) -> String {
+    if width(text) <= max {
+        return text.to_string();
+    }
+    let fits = |head: &str| width(&format!("{head}…")) <= max;
+    let mut words = text.match_indices(' ').map(|(i, _)| text[..i].trim_end()).rev();
+    let head = words.find(|h| !h.is_empty() && fits(h)).or_else(|| {
+        let mut chars = text.char_indices().map(|(i, _)| &text[..i]).rev();
+        chars.find(|h| fits(h))
+    });
+    format!("{}…", head.unwrap_or(""))
+}
+
+/// `text` as a note shows it, in at most two lines of `max`: one line if it fits; else broken at
+/// the space that makes its two lines the most even, when both then fit; else as many words as
+/// fit on line 1, and the rest cut on line 2.
+fn balance(text: &str, max: f32, width: impl Fn(&str) -> f32) -> String {
+    if width(text) <= max {
+        return text.to_string();
+    }
+    let splits = || text.match_indices(' ').map(|(i, _)| (text[..i].trim_end(), text[i + 1..].trim_start()));
+    let even = splits()
+        .map(|(a, b)| (width(a).max(width(b)), a, b))
+        .filter(|(w, _, _)| *w <= max)
+        .min_by(|x, y| x.0.total_cmp(&y.0));
+    if let Some((_, a, b)) = even {
+        return format!("{a}\n{b}");
+    }
+    match splits().filter(|(a, _)| !a.is_empty() && width(a) <= max).last() {
+        Some((a, b)) => format!("{a}\n{}", cut(b, max, &width)),
+        None => cut(text, max, width),
+    }
+}
+
+fn paint_card(painter: &Painter, card: &Card, s: Scale) {
+    let m = place::card(card.frame, s);
+    painter.add(Shape::mesh(scrim(m.scrim, m.corner)));
+    let (letter, color) = match card.grade {
+        Grade::Letter(l) => (l, INK),
+        Grade::FewGames => ('?', FADED),
+    };
+    if color == INK {
+        brand::pen_stroke(painter, m.stroke, s.len(1.0));
+    }
+    let grade = painter.layout_no_wrap(letter.to_string(), fonts::brush(s.len(76.0)), color);
+    let at = m.grade - grade.size() / 2.0;
+    outlined(painter, &grade, at, color, GRADE_OUTLINE, TILT.to_radians(), s);
+    let (size, row, width) = (s.len(23.0), s.len(NOTE_ROW), m.note.width());
+    let measure = measure(painter, size);
+    match card.grade {
+        // "few games" on line 1 and the note on line 2, each on one line.
+        Grade::FewGames => {
+            let few = hand(painter, &cut("few games", width, &measure), size, row, FADED);
+            outlined(painter, &few, m.note.min, FADED, HAND_OUTLINE, 0.0, s);
+            if let Some(note) = &card.note {
+                let line = hand(painter, &cut(note, width, &measure), size, row, INK);
+                outlined(painter, &line, m.note.min + vec2(0.0, row), INK, HAND_OUTLINE, 0.0, s);
+            }
+        }
+        Grade::Letter(_) => {
+            if let Some(note) = &card.note {
+                let lines = hand(painter, &balance(note, width, &measure), size, row, INK);
+                outlined(painter, &lines, m.note.min, INK, HAND_OUTLINE, 0.0, s);
+            }
+        }
+    }
+}
+
+fn paint_under(painter: &Painter, row: geometry::Rect, lines: &[String], s: Scale) {
+    let place = place::under(row, lines.len(), s);
+    painter.add(Shape::mesh(shade(place.shade)));
+    for ((text, (top, height)), size) in lines.iter().zip(&place.rows).zip([26.0, 24.0]) {
+        let text = cut(text, place.width, measure(painter, s.len(size)));
+        let line = hand(painter, &text, s.len(size), *height, INK);
+        let at = pos2(place.center - line.size().x / 2.0, *top);
+        outlined(painter, &line, at, INK, HAND_OUTLINE, 0.0, s);
+    }
+}
+
+fn scrim_color(alpha: f32) -> Color32 {
+    Color32::from_rgba_unmultiplied(SCRIM.r(), SCRIM.g(), SCRIM.b(), (alpha * 255.0).round() as u8)
+}
+
+/// The scrim in `rect`: 5 rows of vertex colors down `SCRIM_RAMP`, clear at the top, with its two
+/// lower corners rounded by `corner` (a short fan of extra vertices at the bottom).
+fn scrim(rect: Rect, corner: f32) -> Mesh {
+    let alpha = |y: f32| {
+        let f = ((y - rect.top()) / rect.height()).clamp(0.0, 1.0);
+        let k = SCRIM_RAMP.windows(2).position(|w| f <= w[1].0).unwrap_or(3);
+        let ((f0, a0), (f1, a1)) = (SCRIM_RAMP[k], SCRIM_RAMP[k + 1]);
+        a0 + (a1 - a0) * (f - f0) / (f1 - f0)
+    };
+    let corner = corner.clamp(0.0, rect.height() * (1.0 - SCRIM_RAMP[3].0));
+    let mut ys: Vec<f32> = SCRIM_RAMP[..4].iter().map(|(f, _)| rect.top() + f * rect.height()).collect();
+    ys.push(rect.bottom() - corner);
+    let mut mesh = Mesh::default();
+    for y in &ys {
+        mesh.colored_vertex(pos2(rect.left(), *y), scrim_color(alpha(*y)));
+        mesh.colored_vertex(pos2(rect.right(), *y), scrim_color(alpha(*y)));
+    }
+    for k in (0..2 * (ys.len() as u32 - 1)).step_by(2) {
+        mesh.add_triangle(k, k + 1, k + 2);
+        mesh.add_triangle(k + 1, k + 3, k + 2);
+    }
+    // The bottom band, round one corner, along the bottom and round the other, as a fan from the
+    // band's top-left vertex (the band is convex).
+    let (first, last) = (2 * (ys.len() as u32 - 1), 2 * (ys.len() as u32 - 1) + 1);
+    let steps = 4;
+    let arc = |i: usize| i as f32 / steps as f32 * FRAC_PI_2;
+    let left = (1..=steps).map(|i| {
+        pos2(rect.left() + corner * (1.0 - arc(i).cos()), rect.bottom() - corner * (1.0 - arc(i).sin()))
+    });
+    let right = (0..steps).map(|i| {
+        pos2(rect.right() - corner * (1.0 - arc(i).sin()), rect.bottom() - corner * (1.0 - arc(i).cos()))
+    });
+    let mut ids = Vec::new();
+    for p in left.chain(right) {
+        ids.push(mesh.vertices.len() as u32);
+        mesh.colored_vertex(p, scrim_color(alpha(p.y)));
+    }
+    ids.push(last);
+    for w in ids.windows(2) {
+        mesh.add_triangle(first, w[0], w[1]);
+    }
+    mesh
+}
+
+/// An edgeless shade in `rect`: a 3 × 3 mesh of vertex colors, clear on every edge and `SHADE` in
+/// the middle. Every triangle touches the middle, so it fades evenly to each edge.
+fn shade(rect: Rect) -> Mesh {
+    let mut mesh = Mesh::default();
+    for j in 0..3 {
+        for i in 0..3 {
+            let p = pos2(
+                rect.left() + rect.width() * i as f32 / 2.0,
+                rect.top() + rect.height() * j as f32 / 2.0,
+            );
+            mesh.colored_vertex(p, scrim_color(if (i, j) == (1, 1) { SHADE } else { 0.0 }));
+        }
+    }
+    for [a, b] in [[0, 1], [1, 2], [2, 5], [5, 8], [8, 7], [7, 6], [6, 3], [3, 0]] {
+        mesh.add_triangle(4, a, b);
+    }
+    mesh
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fonts::UiFaces;
+    use augur_core::geometry::{Layout, card_frames};
+    use egui::{Context, RawInput, ViewportId};
+
+    const CLIENT: geometry::Rect = geometry::Rect { x: 0, y: 0, w: 1920, h: 1080 };
+
+    fn frames(layout: Layout) -> Vec<geometry::Rect> {
+        card_frames(CLIENT, layout)
+    }
+
+    fn one_card(grade: Grade, note: Option<&str>) -> Overlay {
+        let frame = frames(Layout::Three)[1];
+        Overlay {
+            client: CLIENT,
+            cards: vec![Card { frame, grade, note: note.map(String::from) }],
+            row: Some(geometry::Rect { x: 443, w: 1034, ..frame }),
+            ..Overlay::default()
+        }
+    }
+
+    /// What `paint` adds, at `ppp` pixels per point, on a 1920 × 1080 client.
+    fn painted(overlay: &Overlay, ppp: f32) -> Vec<Shape> {
+        let ctx = Context::default();
+        fonts::install(&ctx, UiFaces::default());
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0) / ppp)),
+            ..Default::default()
+        };
+        input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| paint(ui.painter(), overlay));
+            out.textures_delta.clear();
+            shapes = out.shapes.into_iter().map(|c| c.shape).collect();
+        }
+        shapes
+    }
+
+    fn texts(shapes: &[Shape]) -> Vec<&TextShape> {
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Text(t) => Some(t),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn chars(text: &str) -> f32 {
+        text.chars().count() as f32
+    }
+
+    /// The text a galley shows, row by row.
+    fn shown(galley: &Galley) -> Vec<String> {
+        galley.rows.iter().map(|r| r.glyphs.iter().map(|g| g.chr).collect()).collect()
+    }
+
+    /// The text of each outlined galley, once (the ink copy is every 10th shape).
+    fn inked(shapes: &[Shape]) -> Vec<(String, Color32)> {
+        texts(shapes)
+            .chunks(10)
+            .map(|c| (c[9].galley.text().to_string(), c[9].override_text_color.unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn a_lettered_card_paints_scrim_stroke_grade_then_note() {
+        let shapes = painted(&one_card(Grade::Letter('S'), Some("Fits Back To Basics")), 1.0);
+        let first = |s: &Shape| match s {
+            Shape::Mesh(m) => Some(m.vertices[0].color),
+            _ => None,
+        };
+        let meshes: Vec<_> = shapes[..3].iter().map(first).collect();
+        let clear = Color32::from_rgba_unmultiplied(SCRIM.r(), SCRIM.g(), SCRIM.b(), 0);
+        assert_eq!(meshes, vec![Some(clear), Some(OUTLINE), Some(INK)], "scrim, stroke underlay, stroke ink");
+        let texts = texts(&shapes);
+        assert_eq!(texts.len(), 20, "the grade and the note, each with a drop and 8 outline copies");
+        let colors: Vec<Color32> = texts[..10].iter().map(|t| t.override_text_color.unwrap()).collect();
+        assert_eq!(colors[0], Color32::from_black_alpha(140));
+        assert!(colors[1..9].iter().all(|c| *c == OUTLINE) && colors[9] == INK);
+        assert!(texts[..10].iter().all(|t| (t.angle - TILT.to_radians()).abs() < 1e-6));
+        assert!(texts[10..].iter().all(|t| t.angle == 0.0));
+        assert_eq!(texts[10].override_text_color, Some(Color32::from_black_alpha(128)));
+        assert_eq!(inked(&shapes), vec![("S".into(), INK), ("Fits Back To Basics".into(), INK)]);
+    }
+
+    #[test]
+    fn the_grade_turns_about_the_middle_of_its_cell() {
+        let shapes = painted(&one_card(Grade::Letter('B'), None), 1.0);
+        let ink = texts(&shapes)[9];
+        let center =
+            ink.pos + egui::emath::Rot2::from_angle(ink.angle) * (ink.galley.rect.center().to_vec2());
+        let cell = place::card(frames(Layout::Three)[1], Scale::new(1080, 1.0)).grade;
+        assert!((center - cell).length() < 0.01, "{center:?} {cell:?}");
+        // The drop copy sits 4 px straight below the ink.
+        assert!((texts(&shapes)[0].pos - ink.pos - vec2(0.0, 4.0)).length() < 1e-4);
+    }
+
+    #[test]
+    fn a_few_games_card_has_no_stroke_and_two_single_lines() {
+        let shapes = painted(&one_card(Grade::FewGames, Some("Fits Upgrade Sword of Blossoming Dawn")), 1.0);
+        assert_eq!(shapes.iter().filter(|s| matches!(s, Shape::Mesh(_))).count(), 1, "the scrim only");
+        let lines = inked(&shapes);
+        assert_eq!((lines[0].0.as_str(), lines[0].1), ("?", FADED));
+        assert_eq!((lines[1].0.as_str(), lines[1].1), ("few games", FADED));
+        let fit = texts(&shapes)[29];
+        assert_eq!(fit.override_text_color, Some(INK));
+        assert_eq!(shown(&fit.galley), vec!["Fits Upgrade Sword…"], "cut at a word, as in the mock");
+        assert!((fit.pos.y - texts(&shapes)[19].pos.y - NOTE_ROW).abs() < 0.01, "line 2 is one row down");
+        let alone = painted(&one_card(Grade::FewGames, None), 1.0);
+        assert_eq!(inked(&alone).len(), 2, "no fit: only the line that says so");
+    }
+
+    #[test]
+    fn a_long_note_balances_onto_two_lines_and_is_cut_after_the_second() {
+        let s = painted(&one_card(Grade::Letter('B'), Some("Fits Upgrade Sword of Blossoming Dawn")), 1.0);
+        let note = texts(&s)[19];
+        assert_eq!(shown(&note.galley), vec!["Fits Upgrade Sword", "of Blossoming Dawn"]);
+        assert!((note.galley.rows[1].pos.y - NOTE_ROW).abs() < 0.6, "rows a note row apart");
+        let long = "Builds Spellblade and every other style it starts on the way (2 of 3)";
+        let s = painted(&one_card(Grade::Letter('B'), Some(long)), 1.0);
+        let note = texts(&s)[19];
+        let rows = shown(&note.galley);
+        assert!(rows.len() == 2 && rows[1].ends_with('…') && !rows[1].ends_with(" …"), "{rows:?}");
+        assert!(note.galley.size().x <= 170.0);
+    }
+
+    #[test]
+    fn cut_ends_after_the_last_whole_word_that_fits() {
+        assert_eq!(cut("Fits Heavy Hitter", 17.0, chars), "Fits Heavy Hitter");
+        assert_eq!(cut("Fits Upgrade Sword of Blossoming Dawn", 20.0, chars), "Fits Upgrade Sword…");
+        assert_eq!(
+            cut("Unlocks Archmage loop", 18.0, chars),
+            "Unlocks Archmage…",
+            "no space before the dots"
+        );
+        assert_eq!(
+            cut("Supercalifragilistic", 8.0, chars),
+            "Superca…",
+            "a first word too long is cut inside"
+        );
+    }
+
+    #[test]
+    fn balance_breaks_at_the_most_even_space_that_fits() {
+        assert_eq!(balance("Fits Heavy Hitter", 20.0, chars), "Fits Heavy Hitter", "fits on one line");
+        assert_eq!(balance("Builds Archmage loop (2 of 3)", 16.0, chars), "Builds Archmage\nloop (2 of 3)");
+        assert_eq!(
+            balance("+60 haste → 145 / 220", 12.0, chars),
+            "+60 haste\n→ 145 / 220",
+            "the first of a tie"
+        );
+        let long = "Builds Spellblade and every other style it starts (2 of 3)";
+        assert_eq!(
+            balance(long, 20.0, chars),
+            "Builds Spellblade\nand every other…",
+            "too long for two lines"
+        );
+        assert_eq!(balance("Unbreakable everlasting", 10.0, chars), "Unbreakab…", "no word fits");
+    }
+    #[test]
+    fn the_scrim_ramps_down_its_rows_and_rounds_its_lower_corners() {
+        let rect = Rect::from_min_max(pos2(815.0, 580.0), pos2(1105.0, 687.0));
+        let m = scrim(rect, 8.0);
+        assert!(m.is_valid());
+        let rows: Vec<(f32, u8)> =
+            m.vertices.iter().step_by(2).take(4).map(|v| (v.pos.y, v.color.a())).collect();
+        assert_eq!(rows, vec![(580.0, 0), (592.8, 36), (606.8, 97), (628.2, 158)]);
+        assert!(m.vertices.iter().all(|v| rect.expand(1e-3).contains(v.pos)));
+        let bottom: Vec<_> = m.vertices.iter().filter(|v| (v.pos.y - 687.0).abs() < 1e-3).collect();
+        assert!(bottom.len() >= 2 && bottom.iter().all(|v| v.color.a() == 184), "0.72 at the bottom");
+        // The lower corners are cut round: nothing at the rect's own bottom corners.
+        assert!(m.vertices.iter().all(|v| (v.pos - rect.left_bottom()).length() > 2.0));
+        for v in m.vertices.iter().filter(|v| v.pos.y > 679.0 && v.pos.x < 823.0) {
+            assert!(((v.pos - pos2(823.0, 679.0)).length() - 8.0).abs() < 1e-3, "{:?}", v.pos);
+        }
+    }
+
+    #[test]
+    fn the_shade_is_clear_on_every_edge_and_darkest_in_the_middle() {
+        let rect = Rect::from_center_size(pos2(960.0, 800.0), vec2(1120.0, 112.0));
+        let m = shade(rect);
+        assert_eq!((m.vertices.len(), m.indices.len()), (9, 24));
+        let edge = m.vertices.iter().filter(|v| v.pos != rect.center());
+        assert!(edge.clone().count() == 8 && edge.into_iter().all(|v| v.color.a() == 0));
+        assert_eq!(m.vertices[4].color.a(), 140);
+        assert!(m.indices.chunks(3).all(|t| t.contains(&4)));
+    }
+
+    #[test]
+    fn the_lines_under_the_cards_center_on_the_row_one_line_each() {
+        let mut o = one_card(Grade::Letter('A'), None);
+        o.under = vec![
+            "Archmage loop: Alternate your two loop spells; keep the others ready so every refund lands on \
+             the loop, and buy the haste items first."
+                .into(),
+            "haste 85 / 220 · E 4.9 s, Q 5.4 s".into(),
+        ];
+        let s = painted(&o, 1.0);
+        let meshes = s.iter().filter(|s| matches!(s, Shape::Mesh(_))).count();
+        assert_eq!(meshes, 4, "scrim, two stroke strips, then the shade");
+        let t = texts(&s);
+        let (one, two) = (t[19], t[29]);
+        let (cut_line, whole) = (shown(&one.galley), shown(&two.galley));
+        assert!(
+            cut_line.len() == 1 && cut_line[0].ends_with("and buy the…") && one.galley.size().x <= 1034.0
+        );
+        assert_eq!(whole, vec!["haste 85 / 220 · E 4.9 s, Q 5.4 s"]);
+        for line in [one, two] {
+            assert!((line.pos.x + line.galley.size().x / 2.0 - 960.0).abs() < 0.01);
+        }
+        assert!((one.pos.y - 770.0).abs() < 0.01 && (two.pos.y - 799.9).abs() < 0.01);
+        o.cards.clear();
+        assert!(painted(&o, 1.0).is_empty(), "no marks, no lines");
+    }
+
+    #[test]
+    fn at_150_percent_everything_is_two_thirds_the_points() {
+        let o = one_card(Grade::Letter('S'), Some("Fits Back To Basics"));
+        let (px, pt) = (painted(&o, 1.0), painted(&o, 1.5));
+        let (a, b) = (texts(&px)[19], texts(&pt)[19]);
+        assert!((b.pos - a.pos.to_vec2().to_pos2() / 1.5).length() < 0.01);
+        let size = |t: &TextShape| t.galley.job.sections[0].format.font_id.size;
+        assert!((size(b) - 23.0 / 1.5).abs() < 1e-4);
+    }
+}
