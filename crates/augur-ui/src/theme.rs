@@ -19,7 +19,7 @@ pub const TEXT: Color32 = Color32::from_rgb(0xf2, 0xed, 0xe8);
 /// Sub-line and detail line.
 pub const SUB: Color32 = Color32::from_rgb(0x9a, 0xa5, 0xab);
 /// The data line.
-pub const DATA: Color32 = Color32::from_rgb(0x6e, 0x7a, 0x81);
+pub const DATA: Color32 = Color32::from_rgb(0x76, 0x82, 0x8a);
 /// Quiet button fill, its text, and the empty part of the step bar.
 pub const BUTTON: Color32 = Color32::from_rgb(0x18, 0x21, 0x28);
 pub const BUTTON_TEXT: Color32 = Color32::from_rgb(0xdf, 0xe4, 0xe7);
@@ -39,4 +39,31 @@ pub fn lines(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32, rows
         overflow_character: Some('…'),
     };
     ui.painter().layout_job(job)
+}
+
+#[cfg(test)]
+mod contrast_tests {
+    use super::*;
+
+    /// WCAG relative luminance of an sRGB color.
+    fn luminance(c: Color32) -> f64 {
+        let lin = |v: u8| {
+            let v = f64::from(v) / 255.0;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+    }
+
+    fn contrast(a: Color32, b: Color32) -> f64 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn the_window_texts_are_readable_on_the_window_ground() {
+        for (name, color) in [("TEXT", TEXT), ("SUB", SUB), ("DATA", DATA)] {
+            let ratio = contrast(color, BG);
+            assert!(ratio >= 4.5, "{name} is {ratio:.2}:1 on the window ground");
+        }
+    }
 }
