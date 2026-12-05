@@ -4,5 +4,6 @@
 
 pub mod facts;
 pub mod kit;
+pub mod rules;
 pub mod tables;
 pub mod text;
