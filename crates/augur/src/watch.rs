@@ -67,8 +67,8 @@ impl Watch {
         let since = |at: Instant| now.saturating_duration_since(at);
         // The pixel check says no: no cards, unless it has said so for `FULL_READ_EVERY` and a full
         // read finds them.
-        let full = !self.overruled && !cards_visible(bgra, w, h);
-        if full {
+        let pixel_no = !self.overruled && !cards_visible(bgra, w, h);
+        if pixel_no {
             let unseen_since = *self.unseen_since.get_or_insert(now);
             self.forget();
             if since(unseen_since) < FULL_READ_EVERY {
@@ -79,6 +79,8 @@ impl Watch {
             // It sees cards: the count starts again at its next "no".
             self.unseen_since = None;
         }
+        // Still here though the pixel check said no: this look is a full read.
+        let full_read = pixel_no;
         let sig = band_signature(bgra, w, h);
         let key = (sig, w, h);
         let read_fresh = sig.is_some() && self.read.is_some_and(|(k, at)| k == key && since(at) < REUSE_MAX);
@@ -94,9 +96,9 @@ impl Watch {
         if r.cards_up() {
             (self.unread, self.unread_reads, self.unread_streak) = (None, 0, 0);
             self.read = (sig.is_some() && !r.engine_failed).then_some((key, now));
-            self.overruled |= full;
-            Seen::Read { reading: r, overruled: full }
-        } else if full || self.overruled {
+            self.overruled |= full_read;
+            Seen::Read { reading: r, overruled: full_read }
+        } else if full_read || self.overruled {
             // A full read that found nothing, or the cards the pixel check missed are gone.
             self.forget();
             Seen::NoCards
