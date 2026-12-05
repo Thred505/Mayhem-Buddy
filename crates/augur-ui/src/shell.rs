@@ -127,8 +127,8 @@ pub struct Frame {
 pub struct Shell {
     shared: Arc<Mutex<Shared>>,
     screen: Screen,
-    /// The window's center in the last frame it wasn't minimized (minimized, Windows parks it
-    /// far off-screen).
+    /// The window's center in the last frame it wasn't minimized. A minimized window's rect is
+    /// useless: Windows parks it far off-screen.
     center: Option<Pos2>,
     /// The startup window's center, kept for the main window once it has its size.
     recenter: Option<Pos2>,

@@ -8,7 +8,8 @@ use egui::epaint::TextShape;
 use egui::{Align, Color32, Galley, Layout, Pos2, RichText, Sense, Shape, Ui, Vec2, vec2};
 use std::sync::Arc;
 
-/// The sub-line wraps at this width, 14 points inside the 344-point column, as in the window's mock.
+/// The sub-line's width: it wraps 14 points short of the 344-point text column, so a long line
+/// ends clear of the window's right edge.
 const SUB_WIDTH: f32 = 330.0;
 
 /// Everything the main window shows.
