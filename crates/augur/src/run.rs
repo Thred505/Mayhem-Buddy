@@ -99,7 +99,8 @@ pub struct Runner<'a> {
     matcher: Matcher,
     logs: PathBuf,
     /// `augur.log`: everything, started fresh at each run; the last run's is `augur.old.log`.
-    log: Log,
+    /// `None` when the logs folder or the file couldn't be made: the logs are off for this run.
+    log: Option<Log>,
     /// `game-<time>.log`: one game, from its start to its pick check.
     game_log: Option<Log>,
     /// The size at which augur.log and each game log roll over: `LOG_CAP`, smaller in tests.
@@ -167,11 +168,15 @@ fn ok_text(r: Result<Response, String>) -> Option<String> {
 }
 
 impl<'a> Runner<'a> {
-    pub fn new(ocr: &'a dyn Ocr, pack: DataPack, logs: &Path, now: Instant) -> Result<Runner<'a>, String> {
-        std::fs::create_dir_all(logs).map_err(|e| format!("{}: {e}", logs.display()))?;
+    /// A loop that writes its logs to `logs`. Following League needs no file, so logs that can't
+    /// be written are left off, and the main window says so.
+    pub fn new(ocr: &'a dyn Ocr, pack: DataPack, logs: &Path, now: Instant) -> Runner<'a> {
         // The last run's lines, which may say why it stopped, are kept in augur.old.log. Echoed to
         // the terminal, except in tests, whose output stays readable.
-        let log = Log::fresh(&logs.join("augur.log"), !cfg!(test))?.capped(LOG_CAP);
+        let log = std::fs::create_dir_all(logs)
+            .ok()
+            .and_then(|()| Log::fresh(&logs.join("augur.log"), !cfg!(test)).ok())
+            .map(|log| log.capped(LOG_CAP));
         let mut runner = Runner {
             ocr,
             matcher: Matcher::from_pack(&pack),
@@ -216,13 +221,13 @@ impl<'a> Runner<'a> {
         };
         // Images kept from a run that didn't end its game (a crash, or Augur closed mid-game).
         runner.cleared_bands();
-        Ok(runner)
+        runner
     }
 
     /// Roll augur.log and the game logs over at `cap` bytes, so a test sees rollovers quickly.
     #[cfg(test)]
     fn with_log_cap(mut self, cap: u64) -> Runner<'a> {
-        self.log = self.log.capped(cap);
+        self.log = self.log.map(|log| log.capped(cap));
         self.log_cap = cap;
         self
     }
@@ -292,12 +297,16 @@ impl<'a> Runner<'a> {
     /// What the main window shows now.
     pub fn view(&self) -> View {
         let champion = self.watcher.game().and_then(|g| g.champion);
+        let mut data = data_line(&self.pack.patch, self.styles_all.as_ref().map(|s| s.version));
+        if self.log.is_none() {
+            data.push_str(" · logs off");
+        }
         View {
             status: self.status(),
             champion: champion
                 .and_then(|id| self.pack.champions.iter().find(|c| c.id == id))
                 .map(|c| c.name.clone()),
-            data: data_line(&self.pack.patch, self.styles_all.as_ref().map(|s| s.version)),
+            data,
         }
     }
 
@@ -377,7 +386,9 @@ impl<'a> Runner<'a> {
     }
 
     fn say(&mut self, line: &str) {
-        self.log.say(line);
+        if let Some(log) = self.log.as_mut() {
+            log.say(line);
+        }
         if let Some(g) = self.game_log.as_mut() {
             g.say(line);
         }
@@ -952,7 +963,7 @@ pub fn run(
     let (ocr_log, ocr_said) = std::sync::mpsc::channel();
     let ocr = crate::win::ocr::WinOcr::english(ocr_log).ok_or(crate::check::NO_ENGLISH_OCR)?;
     let mut env = crate::win::env::WinEnv::new();
-    let mut runner = Runner::new(&ocr, pack, logs, Instant::now())?;
+    let mut runner = Runner::new(&ocr, pack, logs, Instant::now());
     runner.say(&format!(
         "Augur {}: following League. Logs go to {}.",
         env!("CARGO_PKG_VERSION"),
@@ -1187,7 +1198,7 @@ pub(crate) mod tests {
         let dir = logs_dir("stages");
         let ocr = FakeOcr(None);
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv::default();
         assert_eq!(r.tick(&mut env, t0), ms(t0, 5000), "no client: look again in 5 s");
         assert_eq!(r.status(), Status::WaitingForLeague);
@@ -1224,7 +1235,7 @@ pub(crate) mod tests {
         let dir = logs_dir("view");
         let ocr = FakeOcr(None);
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let v = r.view();
         assert_eq!((v.status, v.champion, v.data.as_str()), (Status::WaitingForLeague, None, "Data 16.22"));
         r.swap_styles(styles(), "built in", &[]);
@@ -1245,7 +1256,7 @@ pub(crate) mod tests {
         let dir = logs_dir("aram");
         let ocr = FakeOcr(None);
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
         env.session("InProgress", 450, 5);
         env.level(3);
@@ -1262,7 +1273,7 @@ pub(crate) mod tests {
         let dir = logs_dir("game");
         let ocr = FakeOcr(None);
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
         env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));
         env.session("InProgress", 2400, 77);
@@ -1313,7 +1324,7 @@ pub(crate) mod tests {
         let dir = logs_dir("giveup");
         let ocr = FakeOcr(None);
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
         env.session("InProgress", 2400, 77);
         r.tick(&mut env, t0);
@@ -1334,7 +1345,7 @@ pub(crate) mod tests {
         let dir = logs_dir("fullscreen");
         let ocr = FakeOcr(None);
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
         env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":0}}"#.into()));
         env.session("InProgress", 2400, 77);
@@ -1349,7 +1360,7 @@ pub(crate) mod tests {
         let dir = logs_dir("fullscreen-mid-game");
         let ocr = three_cards();
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv::default();
         overlay_game(&mut r, &mut env, false, true);
         env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));
@@ -1404,7 +1415,7 @@ pub(crate) mod tests {
         let t0 = Instant::now();
         let mut rated = pack();
         rated.rates = [(1, vec![5420, 4980, 0, 5130])].into_iter().collect();
-        let mut r = Runner::new(&ocr, rated, &dir, t0).unwrap();
+        let mut r = Runner::new(&ocr, rated, &dir, t0);
         let mut env = FakeEnv::default();
         in_mayhem_game(&mut env);
         let (cards, _, _) = capture_of(&screen_with_cards(true));
@@ -1461,7 +1472,7 @@ pub(crate) mod tests {
         let dir = logs_dir("reroll");
         let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv::default();
         in_mayhem_game(&mut env);
         env.screen = Some(capture_of(&screen_with_cards(true)).0);
@@ -1495,7 +1506,7 @@ pub(crate) mod tests {
             line("Symphony of War", 0.74),
         ]));
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
         r.swap_styles(styles(), "built in", &[]);
         let mut env = FakeEnv::default();
         in_mayhem_game(&mut env);
@@ -1538,7 +1549,7 @@ pub(crate) mod tests {
         let dir = logs_dir("stats-wait");
         let ocr = FakeOcr(None);
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv::default();
         in_mayhem_game(&mut env);
         r.tick(&mut env, t0);
@@ -1561,7 +1572,7 @@ pub(crate) mod tests {
             line("Symphony of War", 0.74),
         ]));
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
         r.swap_styles(styles(), "built in", &[]);
         let mut env = FakeEnv::default();
         in_mayhem_game(&mut env);
@@ -1597,7 +1608,7 @@ pub(crate) mod tests {
         }
         let ocr = FakeOcr(None);
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
         assert!(!dir.join("band-001.png").exists(), "leftovers from an earlier run go at startup");
         assert!(read_log(&dir, "augur.log").contains("Removed 2 saved card images"));
         let mut env = FakeEnv::default();
@@ -1623,7 +1634,7 @@ pub(crate) mod tests {
             line("Blade Waltz", 0.859),
         ]));
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv::default();
         in_mayhem_game(&mut env);
         env.screen = Some(capture_of(&screen_with_cards(true)).0);
@@ -1647,7 +1658,7 @@ pub(crate) mod tests {
         let dir = logs_dir("idle");
         let ocr = three_cards();
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv::default();
         in_mayhem_game(&mut env);
         env.live = None;
@@ -1666,7 +1677,7 @@ pub(crate) mod tests {
         let dir = logs_dir("background");
         let ocr = three_cards();
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv::default();
         in_mayhem_game(&mut env);
         env.screen = Some(capture_of(&screen_with_cards(true)).0);
@@ -1688,7 +1699,7 @@ pub(crate) mod tests {
         let dir = logs_dir("hook");
         let ocr = three_cards();
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv { refuse_hook: true, ..FakeEnv::default() };
         in_mayhem_game(&mut env);
         env.screen = Some(capture_of(&screen_with_cards(true)).0);
@@ -1709,7 +1720,7 @@ pub(crate) mod tests {
     fn lines_from_the_window_thread_go_to_augur_log_once() {
         let dir = logs_dir("window-lines");
         let ocr = FakeOcr(None);
-        let mut r = Runner::new(&ocr, pack(), &dir, Instant::now()).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, Instant::now());
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send("The overlay window couldn't be created".to_string()).unwrap();
         tx.send("The overlay couldn't be placed over League".to_string()).unwrap();
@@ -1742,7 +1753,7 @@ pub(crate) mod tests {
         let dir = logs_dir("overlay-cards");
         let ocr = three_cards();
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv::default();
         overlay_game(&mut r, &mut env, true, false);
         r.tick(&mut env, t0);
@@ -1766,7 +1777,7 @@ pub(crate) mod tests {
         let dir = logs_dir("overlay-empty");
         let ocr = three_cards();
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv::default();
         overlay_game(&mut r, &mut env, true, false);
         r.tick(&mut env, t0);
@@ -1784,7 +1795,7 @@ pub(crate) mod tests {
         r.fullscreen = true;
         assert_eq!(r.overlay(), Overlay::default(), "Fullscreen");
         // Alive with no cards: nothing to draw, and no rect either, so a moving League publishes nothing.
-        let mut calm = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut calm = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv::default();
         overlay_game(&mut calm, &mut env, false, false);
         calm.tick(&mut env, t0);
@@ -1797,7 +1808,7 @@ pub(crate) mod tests {
         let dir = logs_dir("overlay-marks-go");
         let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv::default();
         overlay_game(&mut r, &mut env, true, false);
         r.tick(&mut env, t0);
@@ -1829,7 +1840,7 @@ pub(crate) mod tests {
         let dir = logs_dir("overlay-dead");
         let ocr = three_cards();
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv::default();
         overlay_game(&mut r, &mut env, true, false);
         r.tick(&mut env, t0);
@@ -1854,7 +1865,7 @@ pub(crate) mod tests {
         let dir = logs_dir("overlay-respawn");
         let ocr = three_cards();
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv::default();
         overlay_game(&mut r, &mut env, false, true);
         r.tick(&mut env, t0);
@@ -1882,7 +1893,7 @@ pub(crate) mod tests {
         let dir = logs_dir("overlay-core");
         let ocr = three_cards();
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv::default();
         overlay_game(&mut r, &mut env, false, true);
         r.tick(&mut env, t0);
@@ -1901,7 +1912,7 @@ pub(crate) mod tests {
         let dir = logs_dir("overlay-dead-cards");
         let ocr = three_cards();
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv::default();
         overlay_game(&mut r, &mut env, true, true);
         r.tick(&mut env, t0);
@@ -1915,7 +1926,7 @@ pub(crate) mod tests {
         let dir = logs_dir("overlay-once");
         let ocr = three_cards();
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv::default();
         overlay_game(&mut r, &mut env, true, false);
         // The window starts with nothing to show.
@@ -1936,7 +1947,7 @@ pub(crate) mod tests {
         let dir = logs_dir("pixel-missed");
         let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv::default();
         in_mayhem_game(&mut env);
         // Cards up that the pixel check doesn't see.
@@ -2001,7 +2012,7 @@ pub(crate) mod tests {
         let dir = logs_dir("overlay-follows");
         let ocr = three_cards();
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv::default();
         overlay_game(&mut r, &mut env, false, true);
         let next = r.tick(&mut env, t0);
@@ -2025,7 +2036,7 @@ pub(crate) mod tests {
         let ocr = three_cards();
         for (cards, dead) in [(true, false), (false, true)] {
             let t0 = Instant::now();
-            let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+            let mut r = Runner::new(&ocr, pack(), &dir, t0);
             let mut env = FakeEnv::default();
             overlay_game(&mut r, &mut env, cards, dead);
             let mut shown = Some(Overlay::default());
@@ -2050,7 +2061,7 @@ pub(crate) mod tests {
         let dir = logs_dir("clicks");
         let ocr = three_cards();
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv::default();
         in_mayhem_game(&mut env);
         env.screen = Some(capture_of(&screen_with_cards(true)).0);
@@ -2071,7 +2082,7 @@ pub(crate) mod tests {
         let dir = logs_dir("restart");
         let ocr = FakeOcr(None);
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
         env.session("InProgress", 2400, 77);
         r.tick(&mut env, t0);
@@ -2110,7 +2121,7 @@ pub(crate) mod tests {
         let dir = logs_dir("keep");
         let ocr = FakeOcr(None);
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
         for g in 0..22u64 {
             env.session("InProgress", 2400, 0);
@@ -2125,6 +2136,34 @@ pub(crate) mod tests {
             .count();
         assert_eq!(games, 20);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_logs_folder_that_cant_be_made_leaves_the_logs_off_and_the_game_followed() {
+        let root = logs_dir("logs-off");
+        std::fs::create_dir_all(&root).unwrap();
+        // A regular file in the logs folder's path: the folder can't be made.
+        std::fs::write(root.join("file"), "not a folder").unwrap();
+        let dir = root.join("file").join("logs");
+        let ocr = three_cards();
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        assert_eq!(r.view().data, "Data 16.22 · logs off");
+        r.swap_styles(styles(), "built in", &[]);
+        assert_eq!(r.view().data, "Data 16.22 · Play styles v3 · logs off");
+        let mut env = FakeEnv::default();
+        in_mayhem_game(&mut env);
+        env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        r.tick(&mut env, t0);
+        assert_eq!(r.status(), Status::ReadingCards);
+        assert!(r.game_log.is_none(), "no game log either");
+        env.clicks = vec![(960, 450)];
+        r.tick(&mut env, ms(t0, 200));
+        close_cards(&mut r, &mut env, t0, 200);
+        assert_eq!(r.tracker.picks(), &[Pick::Known(2)]);
+        assert!(!dir.exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The names of the files in `dir`, sorted.
@@ -2146,19 +2185,19 @@ pub(crate) mod tests {
         };
         std::fs::write(&log, "2026-12-05 21:04:09 the last run stopped here\n").unwrap();
         let ocr = FakeOcr(None);
-        let mut r = Runner::new(&ocr, pack(), &dir, Instant::now()).unwrap();
+        let mut r = Runner::new(&ocr, pack(), &dir, Instant::now());
         r.say("this run");
         assert_eq!(lines(&old), ["the last run stopped here"]);
         assert_eq!(lines(&log), ["this run"]);
         // The next start keeps this run's lines in its place.
         drop(r);
-        Runner::new(&ocr, pack(), &dir, Instant::now()).unwrap().say("the next run");
+        Runner::new(&ocr, pack(), &dir, Instant::now()).say("the next run");
         assert_eq!(lines(&old), ["this run"]);
         assert_eq!(lines(&log), ["the next run"]);
         // A last log that can't be moved aside (a folder in the way) is started over.
         std::fs::remove_file(&old).unwrap();
         std::fs::create_dir(&old).unwrap();
-        Runner::new(&ocr, pack(), &dir, Instant::now()).unwrap().say("a run after that");
+        Runner::new(&ocr, pack(), &dir, Instant::now()).say("a run after that");
         assert_eq!(lines(&log), ["a run after that"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2168,7 +2207,7 @@ pub(crate) mod tests {
         let dir = logs_dir("game-cap");
         let ocr = FakeOcr(None);
         let t0 = Instant::now();
-        let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap().with_log_cap(300);
+        let mut r = Runner::new(&ocr, pack(), &dir, t0).with_log_cap(300);
         let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
         env.session("InProgress", 2400, 77);
         r.tick(&mut env, t0);

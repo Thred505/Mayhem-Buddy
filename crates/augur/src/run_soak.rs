@@ -145,7 +145,7 @@ fn three_failed_session_reads_keep_the_game() {
     let dir = logs_dir("flap");
     let ocr = Lines(RefCell::new(three_names()));
     let t0 = Instant::now();
-    let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
     let mut e = Counted::default();
     in_game(&mut e.env, 77);
     e.env.screen = Some(cards());
@@ -175,7 +175,7 @@ fn a_closed_client_leaves_the_game_to_the_live_client() {
     let dir = logs_dir("client-gone");
     let ocr = Lines(RefCell::new(three_names()));
     let t0 = Instant::now();
-    let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
     let mut e = Counted::default();
     in_game(&mut e.env, 77);
     e.env.screen = Some(no_cards());
@@ -225,7 +225,7 @@ fn borderless_mid_game_starts_reading() {
     // The screen never shows cards, so there are no names to read.
     let ocr = Lines(RefCell::new(vec![]));
     let t0 = Instant::now();
-    let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
     let mut e = Counted::default();
     in_game(&mut e.env, 77);
     e.env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":0}}"#.into()));
@@ -268,7 +268,7 @@ impl Ocr for Blind {
 fn unread_cards_for(dir: &Path, millis: u64, window: Window, screens: &[Vec<u8>]) -> usize {
     let ocr = Blind(Cell::new(0));
     let t0 = Instant::now();
-    let mut r = Runner::new(&ocr, pack(), dir, t0).unwrap();
+    let mut r = Runner::new(&ocr, pack(), dir, t0);
     let mut e = Counted::default();
     in_game(&mut e.env, 77);
     e.env.window = Some(window);
@@ -316,7 +316,7 @@ fn an_unreadable_first_look_is_read_again_at_the_next_look() {
     let dir = logs_dir("fade-in");
     let ocr = Lines(RefCell::new(vec![]));
     let t0 = Instant::now();
-    let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
     let mut e = Counted::default();
     in_game(&mut e.env, 77);
     e.env.screen = Some(cards_unreadable());
@@ -342,7 +342,7 @@ fn one_unreadable_look_keeps_the_cards_up() {
     let dir = logs_dir("hover");
     let ocr = Lines(RefCell::new(three_names()));
     let t0 = Instant::now();
-    let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
     let mut e = Counted::default();
     in_game(&mut e.env, 77);
     e.env.screen = Some(cards());
@@ -391,7 +391,7 @@ fn failing_captures_keep_the_hook_and_slow_the_reader() {
     let dir = logs_dir("no-look-capture");
     let ocr = Lines(RefCell::new(three_names()));
     let t0 = Instant::now();
-    let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
     let mut e = Counted::default();
     in_game(&mut e.env, 77);
     e.env.screen = Some(cards());
@@ -419,7 +419,7 @@ fn league_back_in_front_gets_the_hook_back_at_once() {
     let dir = logs_dir("back-in-front");
     let ocr = Lines(RefCell::new(three_names()));
     let t0 = Instant::now();
-    let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
     let mut e = Counted::default();
     in_game(&mut e.env, 77);
     e.env.screen = Some(cards());
@@ -445,7 +445,7 @@ fn league_behind_drops_the_hook() {
     let dir = logs_dir("no-look-behind");
     let ocr = Lines(RefCell::new(three_names()));
     let t0 = Instant::now();
-    let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
     let mut e = Counted::default();
     in_game(&mut e.env, 77);
     e.env.screen = Some(cards());
@@ -470,7 +470,7 @@ fn fullscreen_with_the_cards_up_stops_the_hook_and_drops_its_clicks() {
     let dir = logs_dir("fullscreen-cards-up");
     let ocr = Lines(RefCell::new(three_names()));
     let t0 = Instant::now();
-    let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
     let mut e = Counted::default();
     in_game(&mut e.env, 77);
     e.env.screen = Some(cards());
@@ -506,7 +506,7 @@ fn deleted_logs_folder_gets_game_logs() {
     let dir = logs_dir("deleted");
     let ocr = Lines(RefCell::new(three_names()));
     let t0 = Instant::now();
-    let mut r = Runner::new(&ocr, pack(), &dir, t0).unwrap();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
     std::fs::remove_dir_all(&dir).unwrap();
     let mut e = Counted::default();
     in_game(&mut e.env, 77);
@@ -532,7 +532,7 @@ fn fifty_games_with_restarts_stay_bounded() {
     let dir = logs_dir("soak");
     let ocr = Lines(RefCell::new(vec![]));
     let t0 = Instant::now();
-    let mut r = Runner::new(&ocr, soak_pack(), &dir, t0).unwrap();
+    let mut r = Runner::new(&ocr, soak_pack(), &dir, t0);
     r.swap_styles(super::tests::styles(), "built in", &[]);
     let mut e = Counted::default();
     let (cards, w, h) = capture_of(&screen_sized(480, 270, true));
