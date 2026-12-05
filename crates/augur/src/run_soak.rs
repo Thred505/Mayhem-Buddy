@@ -189,6 +189,32 @@ fn count(dir: &Path, prefix: &str) -> usize {
     entries.filter(|e| e.as_ref().is_ok_and(|e| e.file_name().to_string_lossy().starts_with(prefix))).count()
 }
 
+/// The files in the logs folder, by name, with their sizes.
+fn files_in(dir: &Path) -> Vec<(String, u64)> {
+    let mut files: Vec<(String, u64)> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap())
+        .map(|e| (e.file_name().into_string().unwrap(), e.metadata().unwrap().len()))
+        .collect();
+    files.sort();
+    files
+}
+
+/// A name the app writes in the logs folder: augur.log and the last one, game logs with their
+/// rolled-over parts, and saved title bands.
+fn ours(name: &str) -> bool {
+    let stamped = |rest: Option<&str>, ends: &[&str]| {
+        rest.is_some_and(|rest| {
+            ends.iter().any(|end| {
+                rest.strip_suffix(end).is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+            })
+        })
+    };
+    matches!(name, "augur.log" | "augur.old.log")
+        || stamped(name.strip_prefix("game-"), &[".log", ".old.log"])
+        || stamped(name.strip_prefix("band-"), &[".png"])
+}
+
 #[test]
 fn three_failed_session_reads_keep_the_game() {
     let dir = logs_dir("flap");
@@ -954,6 +980,12 @@ fn fifty_games_moving_fullscreen_and_swapping() {
         if g % 4 == 1 {
             assert_eq!(game.matches("took over 0.75 s").count(), 1, "game {g}:\n{game}");
         }
+        // The logs folder holds only the app's files, within two augur.log's worth and twenty games.
+        let files = files_in(&dir);
+        assert!(files.iter().all(|(name, _)| ours(name)), "game {g}: {files:?}");
+        let largest = files.iter().filter(|(name, _)| name.starts_with("game-")).map(|f| f.1).max().unwrap();
+        let total: u64 = files.iter().map(|f| f.1).sum();
+        assert!(total <= 2 * LOG_CAP + 20 * largest, "game {g}: {total} bytes in {files:?}");
         // What a game costs, the ones with Fullscreen the most: 9 to 11 overlays published, 25 to 49
         // requests to the local APIs and 24 to 69 captures.
         let requests = e.env.asked.iter().filter(|a| *a != "capture").count();
@@ -964,5 +996,73 @@ fn fifty_games_moving_fullscreen_and_swapping() {
     }
     // The hook came on with each game's cards, and again after each Fullscreen.
     assert_eq!((e.starts, e.stops), (60, 60));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fifty_games_with_a_small_log_cap_keep_each_log_and_its_last_part() {
+    let dir = logs_dir("soak-rollover");
+    // Under one game's lines: augur.log and every game log roll over in every game.
+    const CAP: u64 = 500;
+    let ocr = Lines(RefCell::new(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0).with_log_cap(CAP);
+    r.swap_styles(super::tests::styles(), "built in", &[]);
+    let mut e = like_app();
+    e.env.lock = Some(lockfile(50_000));
+    e.env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));
+    e.env.session("Lobby", 2400, 0);
+    e.env.window = Some(SMALL);
+    let mut at = 0;
+    run_like_app(&mut r, &mut e, t0, &mut at, 5_000);
+    let (mut old, mut rolled) = (String::new(), 0);
+    for g in 0..50u64 {
+        let id = 3000 + g as i64;
+        history(&mut e.env, id, &[2]);
+        e.env.session("InProgress", 2400, id);
+        e.env.build(3, false);
+        e.env.screen = Some(small_no_cards());
+        run_like_app(&mut r, &mut e, t0, &mut at, 2_500);
+        *ocr.0.borrow_mut() = three_names();
+        e.env.screen = Some(small_cards());
+        run_like_app(&mut r, &mut e, t0, &mut at, 1_000);
+        e.env.clicks = vec![MIDDLE_CARD];
+        run_like_app(&mut r, &mut e, t0, &mut at, 600);
+        ocr.0.borrow_mut().clear();
+        e.env.screen = Some(small_no_cards());
+        run_like_app(&mut r, &mut e, t0, &mut at, 1_500);
+        e.env.build(3, true);
+        run_like_app(&mut r, &mut e, t0, &mut at, 1_500);
+        e.env.build(3, false);
+        run_like_app(&mut r, &mut e, t0, &mut at, 1_000);
+        e.env.session("EndOfGame", 2400, id);
+        run_like_app(&mut r, &mut e, t0, &mut at, 7_000);
+        e.env.session("Lobby", 2400, 0);
+        run_like_app(&mut r, &mut e, t0, &mut at, 2_000);
+        assert!(r.game_log.is_none(), "game {g}: checked");
+        let files = files_in(&dir);
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+        for (name, _) in &files {
+            assert!(ours(name) && !name.starts_with("band-"), "game {g}: {name}");
+            // A file rolls over at the first line after it reaches the cap: all but its last line fit.
+            let text = read(name);
+            let last = text.trim_end_matches('\n').rsplit('\n').next().unwrap_or("");
+            assert!(text.len() - last.len() - 1 < CAP as usize, "game {g}: {name} has {} bytes", text.len());
+        }
+        // The newest lines are in the files being written, not in their last parts.
+        let augur = read("augur.log");
+        assert!(augur.ends_with(" Status: In lobby\n"), "game {g}: augur.log:\n{augur}");
+        let mut games =
+            files.iter().map(|f| &f.0).filter(|n| n.starts_with("game-") && !n.ends_with(".old.log"));
+        let game = read(games.next_back().unwrap());
+        assert!(game.ends_with(" 1. Sneakerhead: match\n"), "game {g}: its log:\n{game}");
+        // Twenty game logs and parts are kept at each game's start; then that game's log rolls over.
+        let games = files.iter().filter(|f| f.0.starts_with("game-")).count();
+        assert!(games <= GAME_LOGS + 1, "game {g}: {games} game logs");
+        let now = read("augur.old.log");
+        rolled += usize::from(now != old);
+        old = now;
+    }
+    assert_eq!(rolled, 50, "augur.log rolled over in every game");
     let _ = std::fs::remove_dir_all(&dir);
 }

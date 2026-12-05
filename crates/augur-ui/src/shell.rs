@@ -536,6 +536,114 @@ mod tests {
         assert_eq!(overlay_steps(&overlay_at(r, false, true), placed), vec![Show, Paint]);
     }
 
+    /// The overlay window after `steps`: a hide forgets its place.
+    fn after(mut at: OverlayAt, steps: &[OverlayStep]) -> OverlayAt {
+        for step in steps {
+            match *step {
+                OverlayStep::Hide => at = OverlayAt::default(),
+                OverlayStep::Place(client) => at.placed = Some(client),
+                OverlayStep::Show => at.shown = true,
+                OverlayStep::Paint => {}
+            }
+        }
+        at
+    }
+
+    /// A tiny seeded generator (xorshift64*), so a long run is the same every time.
+    struct Seeded(u64);
+
+    impl Seeded {
+        fn below(&mut self, n: u64) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) % n
+        }
+    }
+
+    #[test]
+    fn ten_thousand_overlays_place_show_and_hide_the_window_once_each() {
+        use OverlayStep::{Hide, Paint, Place, Show};
+        let mut rng = Seeded(0x5eed_f0a4_c4c4);
+        let sizes = [(480, 270), (1920, 1080), (2560, 1440)];
+        let spot = |rng: &mut Seeded| {
+            let (w, h) = sizes[rng.below(3) as usize];
+            // A monitor left of the main one is at x < 0.
+            let (x, y) = (rng.below(5120) as i32 - 2560, rng.below(400) as i32);
+            augur_core::geometry::Rect { x, y, w, h }
+        };
+        let mut client = spot(&mut rng);
+        let (mut shown, mut at) = (Overlay::default(), OverlayAt::default());
+        let (mut shows, mut hides, mut moves) = (0, 0, 0);
+        let mut all = Vec::new();
+        for i in 0..10_000 {
+            let next = match rng.below(6) {
+                // The cards close, a respawn, alt-tab, Fullscreen, the game's end.
+                0 => Overlay::default(),
+                1 => overlay_at(client, true, false),
+                2 => overlay_at(client, false, true),
+                // League's window moves a little, with the marks or the panel up.
+                3 => {
+                    client.x += 3;
+                    let cards = rng.below(2) == 0;
+                    overlay_at(client, cards, !cards)
+                }
+                // The next game, somewhere else.
+                4 => {
+                    client = spot(&mut rng);
+                    overlay_at(client, true, false)
+                }
+                _ => shown.clone(),
+            };
+            // Published only when it changed.
+            if next == shown {
+                continue;
+            }
+            // A pass for the publish, one more after a placement, then one with nothing new. A
+            // window shows only once an earlier pass has placed it at the new rect, so it never shows
+            // at its old size.
+            let mut steps = Vec::new();
+            for pass in 0..2 {
+                let these = overlay_steps(&next, at);
+                if these.contains(&Show) {
+                    assert_eq!(at.placed, Some(next.client), "overlay {i}: shown before it was placed");
+                }
+                at = after(at, &these);
+                let placed = these.iter().any(|s| matches!(s, Place(_)));
+                steps.extend(these);
+                if pass == 0 && !placed {
+                    break;
+                }
+            }
+            let idle = overlay_steps(&next, at);
+            let count = |want: fn(&OverlayStep) -> bool| steps.iter().filter(|s| want(s)).count();
+            let (places, show, hide) =
+                (count(|s| matches!(s, Place(_))), count(|s| *s == Show), count(|s| *s == Hide));
+            if next.is_empty() {
+                assert_eq!(steps, if shown.is_empty() { vec![] } else { vec![Hide] }, "overlay {i}");
+                assert_eq!(idle, vec![], "overlay {i}");
+                hides += hide;
+            } else {
+                let appears = shown.is_empty();
+                let moved = !appears && shown.client != next.client;
+                assert_eq!(show, usize::from(appears), "overlay {i}: {steps:?}");
+                assert_eq!(places, usize::from(appears || moved), "overlay {i}: {steps:?}");
+                assert_eq!(hide, 0, "overlay {i}: {steps:?}");
+                assert_eq!(at, OverlayAt { placed: Some(next.client), shown: true }, "overlay {i}");
+                assert_eq!(idle, vec![Paint], "overlay {i}");
+                (shows, moves) = (shows + show, moves + usize::from(moved));
+            }
+            all.extend(steps);
+            shown = next;
+        }
+        // Every kind of change came many times.
+        assert!(shows > 1000 && hides > 1000 && moves > 1000, "{shows} shows, {hides} hides, {moves} moves");
+        let places = all.iter().filter(|s| matches!(s, Place(_))).count();
+        assert_eq!(places, shows + moves);
+        assert_eq!(all.iter().filter(|s| **s == Show).count(), shows);
+        assert_eq!(all.iter().filter(|s| **s == Hide).count(), hides);
+    }
+
     #[test]
     fn thousands_of_frames_stay_flat() {
         let t = Instant::now();
