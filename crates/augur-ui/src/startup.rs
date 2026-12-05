@@ -1,4 +1,4 @@
-//! The startup window: "Checking for new game data…", then "Updating game data…" with the step in
+//! The startup window: "Checking for updates…", then "Updating game data…" with the step in
 //! progress, then it hands over to the main window. Offline it says so and continues after 3 s.
 //! The state here is pure (times are passed in); `draw` paints it.
 
@@ -87,7 +87,7 @@ impl Startup {
         }
         match &self.progress {
             Progress::Checking => Lines {
-                status: "Checking for new game data…".into(),
+                status: "Checking for updates…".into(),
                 detail: "Tier stats, augments and play styles.".into(),
                 bar: None,
                 button: "Use saved data",
@@ -161,7 +161,7 @@ mod tests {
     fn checking_then_a_step_then_done_after_the_minimum_time() {
         let t = t0();
         let mut s = Startup::new(t);
-        assert_eq!(s.lines(t).status, "Checking for new game data…");
+        assert_eq!(s.lines(t).status, "Checking for updates…");
         assert_eq!((s.lines(t).button, s.lines(t).quiet), ("Use saved data", true));
         s.progress(Progress::Step { what: "tier stats for patch 16.24".into(), n: 1, m: 2 });
         let l = s.lines(t);
@@ -228,6 +228,29 @@ mod tests {
                 assert_eq!(fills(&lines).contains(&BUTTON), !quiet, "{button:?}, quiet {quiet}");
             }
         }
+    }
+
+    #[test]
+    fn every_heading_fits_one_row_at_the_window_width() {
+        let t = t0();
+        let mut checking = Startup::new(t);
+        let mut offline = Startup::new(t);
+        offline.finish(Finish::Offline { saved_patch: "16.23".into() }, t);
+        let mut step = Startup::new(t);
+        step.progress(Progress::Step { what: "the augment and champion lists".into(), n: 2, m: 3 });
+        checking.progress(Progress::Checking);
+        // Segoe UI is wider or narrower than egui's font, so keep 24 points spare.
+        let width = STARTUP_WIDTH - 56.0 - 24.0;
+        let ctx = egui::Context::default();
+        fonts::install(&ctx, fonts::UiFaces::default());
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for s in [&checking, &step, &offline] {
+                let status = s.lines(t).status;
+                let galley = theme::lines(ui, &status, fonts::strong(18.0), TEXT, width, 1);
+                assert!(!galley.elided && galley.rows.len() == 1, "{status:?} is {} wide", galley.size().x);
+            }
+        });
+        out.textures_delta.clear();
     }
 
     #[test]
