@@ -109,6 +109,12 @@ pub enum Screen {
     Main,
 }
 
+/// What one frame draws.
+enum Content {
+    Startup(startup::Lines),
+    Main(View),
+}
+
 /// One frame's result.
 #[derive(Debug, PartialEq)]
 pub struct Frame {
@@ -142,23 +148,27 @@ impl Shell {
             let v = i.viewport();
             ((v.inner_rect, v.outer_rect), v.minimized == Some(true))
         });
-        {
-            let mut shared = Shared::lock(&self.shared);
+        // A copy of what this frame shows, so the workers can publish while it paints.
+        let content = {
+            let shared = Shared::lock(&self.shared);
             if self.screen == Screen::Startup && shared.startup.done(now) {
                 self.screen = Screen::Main;
                 self.recenter = viewport.1.map(|r| r.center());
                 commands.push(ViewportCommand::Decorations(true));
             }
             match self.screen {
-                Screen::Startup => {
-                    let lines = shared.startup.lines(now);
-                    if startup::draw(ui, &lines) {
-                        shared.startup.skip();
-                        skipped = true;
-                    }
-                }
-                Screen::Main => action = status::draw(ui, &shared.view),
+                Screen::Startup => Content::Startup(shared.startup.lines(now)),
+                Screen::Main => Content::Main(shared.view.clone()),
             }
+        };
+        match content {
+            Content::Startup(lines) => {
+                if startup::draw(ui, &lines) {
+                    Shared::lock(&self.shared).startup.skip();
+                    skipped = true;
+                }
+            }
+            Content::Main(view) => action = status::draw(ui, &view),
         }
         let width = if self.screen == Screen::Startup { STARTUP_WIDTH } else { MAIN_WIDTH };
         let want = vec2(width, ui.min_rect().max.y.ceil());
@@ -187,7 +197,7 @@ impl Shell {
 mod tests {
     use super::*;
     use crate::fonts::{self, UiFaces};
-    use crate::startup::{Finish, MIN_SHOWN};
+    use crate::startup::{Finish, MIN_SHOWN, Progress};
     use augur_core::game::Status;
     use egui::{Context, RawInput, Rect, ViewportId};
 
@@ -359,6 +369,32 @@ mod tests {
         Shared::lock(&data).startup.skip();
         let f = frame(&ctx, &mut shell, t, None, 0.0);
         assert_eq!((shell.screen(), size_asked(&f).map(|s| s.x)), (Screen::Main, Some(MAIN_WIDTH)));
+    }
+
+    #[test]
+    fn the_frame_paints_without_holding_the_lock() {
+        // A paint that panics (on a glyph no font has, with egui told to panic on those) would
+        // leave the lock poisoned if the frame held it while painting.
+        let t = Instant::now();
+        for screen in [Screen::Startup, Screen::Main] {
+            let data = shared(t);
+            {
+                let mut shared = Shared::lock(&data);
+                shared.startup.progress(Progress::Step { what: "\u{10FFFD}".into(), n: 1, m: 1 });
+                shared.view.status = Status::InGame;
+                shared.view.champion = Some("\u{10FFFD}".into());
+                if screen == Screen::Main {
+                    shared.startup.skip();
+                }
+            }
+            let (ctx, mut shell) = (ctx(), Shell::new(data.clone()));
+            ctx.set_missing_glyph_policy(egui::epaint::text::MissingGlyphPolicy::Panic);
+            let paint = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                frame(&ctx, &mut shell, t, None, 0.0);
+            }));
+            assert!(paint.is_err() && shell.screen() == screen, "{screen:?}: the paint panics");
+            assert!(!data.is_poisoned(), "{screen:?}: the lock was free while painting");
+        }
     }
 
     #[test]
