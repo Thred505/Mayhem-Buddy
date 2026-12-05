@@ -67,9 +67,26 @@ pub fn clear_bands(dir: &Path) -> usize {
 
 /// Milliseconds since 1970, zero-padded, for file names that sort by time.
 pub fn stamp() -> String {
-    let millis =
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
-    format!("{millis:015}")
+    format!("{:015}", millis())
+}
+
+/// `stamp`, for a new file in `dir` named `<prefix><stamp>…`. When the clock is behind the newest
+/// such file (it was set back since), one past that file's: the new file still sorts last, so
+/// `keep_newest` never takes it for an old one.
+pub fn stamp_after(dir: &Path, prefix: &str) -> String {
+    let newest = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter_map(|n| n.strip_prefix(prefix)?.split('.').next()?.parse::<u128>().ok())
+        .max();
+    let now = millis();
+    format!("{:015}", newest.map_or(now, |n| now.max(n.saturating_add(1))))
+}
+
+/// Milliseconds since 1970 on this machine's clock.
+fn millis() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis())
 }
 
 /// Year, month, day, hour, minute, second.

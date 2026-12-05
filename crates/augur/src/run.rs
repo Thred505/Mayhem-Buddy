@@ -3,7 +3,7 @@
 //! its own thread and publishes what the main window shows; the game logs carry the rest. The
 //! Windows calls sit behind `Env`, so the whole loop runs with fakes on Linux.
 
-use crate::report::{LOG_CAP, Log, clear_bands, keep_newest, save_band, stamp};
+use crate::report::{LOG_CAP, Log, clear_bands, keep_newest, save_band, stamp_after};
 use crate::watch::{Seen, Watch};
 use augur_core::game::{Change, HEARTBEAT, Status, Watcher, scan_pause};
 use augur_core::geometry::{Layout, Rect, capture_rect, card_frames};
@@ -550,7 +550,7 @@ impl<'a> Runner<'a> {
         }
         // The folder may have been deleted while Augur ran; a failure shows as the log's.
         let _ = std::fs::create_dir_all(&self.logs);
-        let path = self.logs.join(format!("game-{}.log", stamp()));
+        let path = self.logs.join(format!("game-{}.log", stamp_after(&self.logs, "game-")));
         match Log::at(&path, false, false) {
             Ok(log) => {
                 self.game_log = Some(log.capped(self.log_cap));
@@ -2199,6 +2199,38 @@ pub(crate) mod tests {
         std::fs::create_dir(&old).unwrap();
         Runner::new(&ocr, pack(), &dir, Instant::now()).say("a run after that");
         assert_eq!(lines(&log), ["a run after that"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_clock_set_back_keeps_the_new_games_logs() {
+        let dir = logs_dir("clock-back");
+        std::fs::create_dir_all(&dir).unwrap();
+        // Twenty game logs from later than now: the clock was set back since.
+        let later: Vec<String> = (0..20).map(|i| format!("game-9{i:014}.log")).collect();
+        for name in &later {
+            std::fs::write(dir.join(name), "later\n").unwrap();
+        }
+        let ocr = FakeOcr(None);
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+        // Two games, each with no game id, so its log closes at its end.
+        for g in 0..2 {
+            env.session("InProgress", 2400, 0);
+            r.tick(&mut env, ms(t0, g * 10_000));
+            env.session("EndOfGame", 2400, 0);
+            r.tick(&mut env, ms(t0, g * 10_000 + 2000));
+        }
+        let games: Vec<String> = names(&dir).into_iter().filter(|n| n.starts_with("game-")).collect();
+        assert_eq!(games.len(), 20, "{games:?}");
+        assert_eq!(games[..18], later[2..], "the two oldest went");
+        // The two games' logs sort last, in the order they were made, each from its first line.
+        for name in &games[18..] {
+            let game = std::fs::read_to_string(dir.join(name)).unwrap();
+            assert_eq!(game.lines().next().map(|l| &l[20..]), Some("Mayhem game started"), "{name}: {game}");
+            assert!(game.contains("Game over"), "{name}: {game}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
