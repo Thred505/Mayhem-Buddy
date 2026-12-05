@@ -144,8 +144,19 @@ fn summary(current: DataPack, current_list: StylePack) {
         Progress::Checking => println!("Checking for new game data..."),
         Progress::Step { what, n, m } => println!("Downloading {what} ({n} of {m})."),
     };
-    let u = update::run(&Http::new(), &Sources::default(), &data, current, &current_list, &mut report);
-    let pack = u.pack;
+    let reasons = augur_core::reasons::load(&data, &augur_core::reasons::Reasons::default());
+    let mut ready = None;
+    let u = update::run(
+        &Http::new(),
+        &Sources::default(),
+        &data,
+        current,
+        &current_list,
+        &reasons,
+        &mut report,
+        &mut |p, o| ready = Some((p, o)),
+    );
+    let (pack, pack_outcome) = ready.expect("update::run always hands the pack over");
     println!(
         "Augur {}: data from patch {} (AramHex #{}), {} augments, {} champions. Refresh: {:?}",
         env!("CARGO_PKG_VERSION"),
@@ -153,7 +164,7 @@ fn summary(current: DataPack, current_list: StylePack) {
         pack.aramhex_seq,
         pack.augments.len(),
         pack.champions.len(),
-        u.pack_outcome
+        pack_outcome
     );
     let r = u.styles;
     let icons = r.icons.unwrap_or_else(|| styles::load_icons(&data, &built_in_icons()));

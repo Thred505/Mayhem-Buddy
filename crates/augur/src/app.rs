@@ -11,6 +11,7 @@ use augur_core::game::Status;
 use augur_core::icons::Icons;
 use augur_core::overlay::Overlay;
 use augur_core::pack::DataPack;
+use augur_core::reasons::{self, Reasons};
 use augur_core::refresh::Sources;
 use augur_core::styles::StylePack;
 use augur_core::update;
@@ -296,10 +297,23 @@ fn start_workers(
                     Shared::lock(&shared).startup.progress(progress);
                     ctx.request_repaint_of(ViewportId::ROOT);
                 };
-                update::run(&Http::new(), &Sources::default(), &paths::data_dir(), pack, &styles, &mut report)
+                // The cached card reasons or none, until the game loop takes them.
+                let reasons = reasons::load(&paths::data_dir(), &Reasons::default());
+                let mut ready = None;
+                let u = update::run(
+                    &Http::new(),
+                    &Sources::default(),
+                    &paths::data_dir(),
+                    pack,
+                    &styles,
+                    &reasons,
+                    &mut report,
+                    &mut |p, o| ready = Some((p, o)),
+                );
+                (ready.expect("update::run always hands the pack over"), u)
             }));
             match ran {
-                Ok(mut u) => {
+                Ok(((pack, pack_outcome), mut u)) => {
                     let finish = if u.offline { Finish::Offline { saved_patch } } else { Finish::Done };
                     Shared::lock(&shared).startup.finish(finish, Instant::now());
                     ctx.request_repaint_of(ViewportId::ROOT);
@@ -308,7 +322,7 @@ fn start_workers(
                         Shared::lock(&shared).icons = Some(icons);
                         ctx.request_repaint_of(overlay_id());
                     }
-                    let _ = tx.send(u);
+                    let _ = tx.send((pack, pack_outcome, u));
                 }
                 // The window moves on as if offline; the game loop keeps the data it has.
                 Err(_) => {

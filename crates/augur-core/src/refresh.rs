@@ -13,7 +13,7 @@ pub const CACHE_FILE: &str = "pack.json";
 pub struct Sources {
     pub aramhex: String,
     pub cdragon: String,
-    /// Our repo's data folder, for the play-style list.
+    /// Our repo's data folder, for the play-style list and the card reasons.
     pub styles: String,
 }
 
@@ -23,7 +23,7 @@ impl Default for Sources {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
     Unchanged,
     Updated,

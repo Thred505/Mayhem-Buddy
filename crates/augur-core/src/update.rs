@@ -1,9 +1,10 @@
-//! The startup update: ask AramHex and our repo what's new, then fetch it one step at a time and
+//! The startup update: ask AramHex and our repo what's new (tiers, the play-style list, the card reasons), then fetch it one step at a time and
 //! say which step is running, so the startup window can show it. Every failure keeps what Augur
 //! already has; only when neither source answers does the window say it couldn't check.
 
 use crate::fetch::Fetch;
 use crate::pack::DataPack;
+use crate::reasons::{self, Reasons};
 use crate::refresh::{self, Outcome, Sources};
 use crate::styles::{self, Refreshed, StylePack};
 use std::path::Path;
@@ -46,37 +47,54 @@ pub enum Progress {
 }
 
 pub struct Updated {
-    pub pack: DataPack,
-    pub pack_outcome: Outcome,
     /// The list to use, as `styles::apply` explains.
     pub styles: Refreshed,
-    /// Neither AramHex nor our repo could be checked.
+    /// The card reasons to use: the newer file when one came, else the ones passed in.
+    pub reasons: Reasons,
+    pub reasons_outcome: Outcome,
+    /// None of AramHex, the play-style list and the card reasons could be checked.
     pub offline: bool,
 }
 
-/// Check both sources at once (so being offline costs one timeout, not two), then fetch what they
-/// have that's newer. `report` hears `Checking` first, then each download as it starts.
+/// Check AramHex and our repo at once (so being offline costs one timeout, not two), then fetch
+/// what they have that's newer. `report` hears `Checking` first, then each download as it starts.
+/// `pack_ready` gets the data pack, new or kept, once, on this thread, as soon as the AramHex
+/// step is done and before the play-style and card-reason steps.
+#[allow(clippy::too_many_arguments)] // the startup's inputs, then its two listeners
 pub fn run(
     fetch: &(dyn Fetch + Sync),
     sources: &Sources,
     cache_dir: &Path,
     pack: DataPack,
     list: &StylePack,
+    reasons: &Reasons,
     report: &mut dyn FnMut(Progress),
+    pack_ready: &mut dyn FnMut(DataPack, Outcome),
 ) -> Updated {
     report(Progress::Checking);
-    let (data, found) = std::thread::scope(|s| {
-        let found = s.spawn(|| styles::find_newer(fetch, &sources.styles, list));
+    let (data, found, found_reasons) = std::thread::scope(|s| {
+        // Our repo's two files, one after the other, beside AramHex's check.
+        let ours = s.spawn(|| {
+            (
+                styles::find_newer(fetch, &sources.styles, list),
+                reasons::find_newer(fetch, &sources.styles, reasons),
+            )
+        });
         let data = refresh::find_newer(fetch, sources, &pack);
-        let found = found.join().unwrap_or_else(|_| Err("the play-style check stopped".into()));
-        (data, found)
+        let (found, found_reasons) = ours.join().unwrap_or_else(|_| {
+            (Err("the play-style check stopped".into()), Err("the card reasons check stopped".into()))
+        });
+        (data, found, found_reasons)
     });
-    let offline = data.is_err() && found.is_err();
+    let offline = data.is_err() && found.is_err() && found_reasons.is_err();
     let mut planned = Vec::new();
     if let Ok(Some(newer)) = &data {
         planned.extend(newer.steps(&pack));
     }
     if let Ok(Some(newer)) = &found {
+        planned.push(newer.step());
+    }
+    if let Ok(Some(newer)) = &found_reasons {
         planned.push(newer.step());
     }
     let mut steps = Steps { planned, started: Vec::new(), unplanned: 0, last: 0, report };
@@ -85,6 +103,7 @@ pub fn run(
         Err(e) => (pack, Outcome::Failed(e)),
         Ok(Some(newer)) => refresh::apply(fetch, sources, cache_dir, pack, newer, &mut |s| steps.start(s)),
     };
+    pack_ready(pack, pack_outcome);
     let styles = match found {
         Ok(None) => styles::keep(list, Outcome::Unchanged),
         Err(e) => styles::keep(list, Outcome::Failed(e)),
@@ -93,7 +112,15 @@ pub fn run(
             styles::apply(fetch, &sources.styles, cache_dir, newer)
         }
     };
-    Updated { pack, pack_outcome, styles, offline }
+    let (reasons, reasons_outcome) = match found_reasons {
+        Ok(None) => (reasons.clone(), Outcome::Unchanged),
+        Err(e) => (reasons.clone(), Outcome::Failed(e)),
+        Ok(Some(newer)) => {
+            steps.start(newer.step());
+            reasons::apply(cache_dir, newer)
+        }
+    };
+    Updated { styles, reasons, reasons_outcome, offline }
 }
 
 /// Numbers the downloads. A step the check didn't foresee (the lists, for an augment the stats
@@ -130,14 +157,34 @@ mod tests {
     use super::*;
     use crate::icons::sample_icons;
     use crate::pack::sample_pack;
+    use crate::reasons::sample_reasons;
     use crate::refresh::tests::{network, sources};
     use crate::styles::sample_styles;
     use crate::testkit::{FakeFetch, temp_dir};
+    use std::cell::RefCell;
 
-    fn heard(fetch: &FakeFetch, pack: DataPack, list: &StylePack, dir: &Path) -> (Updated, Vec<Progress>) {
+    /// The update with card reasons v2 in hand: what came back, the pack handed over (checked to
+    /// come exactly once), and the progress heard.
+    fn heard(
+        fetch: &FakeFetch,
+        pack: DataPack,
+        list: &StylePack,
+        dir: &Path,
+    ) -> (Updated, (DataPack, Outcome), Vec<Progress>) {
         let mut heard = Vec::new();
-        let updated = run(fetch, &sources(), dir, pack, list, &mut |p| heard.push(p));
-        (updated, heard)
+        let mut ready = Vec::new();
+        let updated = run(
+            fetch,
+            &sources(),
+            dir,
+            pack,
+            list,
+            &sample_reasons(2),
+            &mut |p| heard.push(p),
+            &mut |p, o| ready.push((p, o)),
+        );
+        assert_eq!(ready.len(), 1, "the pack is handed over exactly once");
+        (updated, ready.pop().expect("one pack"), heard)
     }
 
     fn step(what: &str, n: u32, m: u32) -> Progress {
@@ -147,40 +194,46 @@ mod tests {
     #[test]
     fn nothing_new_only_checks() {
         let dir = temp_dir("update-nothing");
-        let net = network(18, "16.22").with("GH/styles.json", &sample_styles(4).to_json());
-        let (u, heard) = heard(&net, sample_pack(), &sample_styles(4), &dir);
+        let net = network(18, "16.22")
+            .with("GH/styles.json", &sample_styles(4).to_json())
+            .with("GH/reasons.json", &sample_reasons(2).to_json());
+        let (u, (_, pack_outcome), heard) = heard(&net, sample_pack(), &sample_styles(4), &dir);
         assert_eq!(heard, vec![Progress::Checking]);
         assert_eq!(
-            (u.pack_outcome, u.styles.outcome, u.offline),
-            (Outcome::Unchanged, Outcome::Unchanged, false)
+            (pack_outcome, u.styles.outcome, u.reasons_outcome, u.offline),
+            (Outcome::Unchanged, Outcome::Unchanged, Outcome::Unchanged, false)
         );
         assert!(!net.was_asked("GH/icons.bin"));
+        assert_eq!(u.reasons, sample_reasons(2));
     }
 
     #[test]
-    fn a_new_patch_and_a_new_list_are_three_steps() {
-        let dir = temp_dir("update-three");
+    fn a_new_patch_a_new_list_and_new_reasons_are_four_steps() {
+        let dir = temp_dir("update-four");
         let mut current = sample_pack();
         current.tiers.clear(); // no champion-count guard to trip
         let net = network(19, "16.23")
             .with("GH/styles.json", &sample_styles(5).to_json())
-            .with_bytes("GH/icons.bin", sample_icons(5).encode());
-        let (u, heard) = heard(&net, current, &sample_styles(4), &dir);
+            .with_bytes("GH/icons.bin", sample_icons(5).encode())
+            .with("GH/reasons.json", &sample_reasons(3).to_json());
+        let (u, (pack, pack_outcome), heard) = heard(&net, current, &sample_styles(4), &dir);
         assert_eq!(
             heard,
             vec![
                 Progress::Checking,
-                step("tier stats for patch 16.23", 1, 3),
-                step("the augment and champion lists", 2, 3),
-                step("play styles v5", 3, 3),
+                step("tier stats for patch 16.23", 1, 4),
+                step("the augment and champion lists", 2, 4),
+                step("play styles v5", 3, 4),
+                step("card reasons v3", 4, 4),
             ]
         );
         assert_eq!(
-            (u.pack_outcome, u.styles.outcome, u.offline),
-            (Outcome::Updated, Outcome::Updated, false)
+            (pack_outcome, u.styles.outcome, u.reasons_outcome, u.offline),
+            (Outcome::Updated, Outcome::Updated, Outcome::Updated, false)
         );
-        assert_eq!(u.pack.patch, "16.23");
-        assert_eq!(u.styles.styles.version, 5);
+        assert_eq!(pack.patch, "16.23");
+        assert_eq!((u.styles.styles.version, u.reasons.version), (5, 3));
+        assert_eq!(crate::reasons::load(&dir, &sample_reasons(2)).version, 3, "the new reasons are cached");
     }
 
     #[test]
@@ -188,18 +241,21 @@ mod tests {
         let dir = temp_dir("update-skipped");
         let mut current = sample_pack();
         current.tiers.clear();
-        // A new patch plans the stats and the lists; the stats download fails, so the lists never start.
+        // A new patch plans the stats and the lists; the stats download fails, so the lists never
+        // start. Our repo has no card reasons file yet.
         let net = network(19, "16.23")
             .without("HX/data-v19/p/hero_augments.json")
             .with("GH/styles.json", &sample_styles(5).to_json())
             .with_bytes("GH/icons.bin", sample_icons(5).encode());
-        let (u, heard) = heard(&net, current, &sample_styles(4), &dir);
+        let (u, (_, pack_outcome), heard) = heard(&net, current, &sample_styles(4), &dir);
         assert_eq!(
             heard,
             vec![Progress::Checking, step("tier stats for patch 16.23", 1, 3), step("play styles v5", 3, 3)]
         );
-        assert!(matches!(u.pack_outcome, Outcome::Failed(_)));
+        assert!(matches!(pack_outcome, Outcome::Failed(_)));
         assert_eq!(u.styles.outcome, Outcome::Updated);
+        assert!(matches!(u.reasons_outcome, Outcome::Failed(ref e) if e.contains("404")));
+        assert_eq!(u.reasons, sample_reasons(2), "the reasons in hand stay");
     }
 
     #[test]
@@ -226,6 +282,71 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_pack_is_handed_over_before_the_play_style_and_reason_steps() {
+        let dir = temp_dir("update-pack-first");
+        let mut current = sample_pack();
+        current.tiers.clear();
+        // No icons file: the play-style step fails after the pack is handed over.
+        let net = network(19, "16.23")
+            .with("GH/styles.json", &sample_styles(5).to_json())
+            .with("GH/reasons.json", &sample_reasons(3).to_json());
+        let heard = RefCell::new(Vec::new());
+        let mut at_ready = None;
+        let u = run(
+            &net,
+            &sources(),
+            &dir,
+            current,
+            &sample_styles(4),
+            &sample_reasons(2),
+            &mut |p| heard.borrow_mut().push(p),
+            &mut |pack, outcome| {
+                at_ready = Some((pack.patch, outcome, net.was_asked("GH/icons.bin"), heard.borrow().len()))
+            },
+        );
+        let (patch, outcome, icons_asked, progress_heard) = at_ready.expect("the pack was handed over");
+        assert_eq!((patch.as_str(), outcome), ("16.23", Outcome::Updated));
+        assert!(!icons_asked, "the icons come after the pack");
+        assert_eq!(progress_heard, 3, "checking and the two AramHex steps, not the play styles yet");
+        assert!(net.was_asked("GH/icons.bin"));
+        assert!(matches!(u.styles.outcome, Outcome::Failed(ref e) if e.contains("icons")));
+        assert_eq!((u.reasons.version, u.reasons_outcome), (3, Outcome::Updated));
+    }
+
+    #[test]
+    fn the_pack_is_handed_over_once_even_when_aramhex_fails() {
+        let dir = temp_dir("update-pack-failed");
+        let mut calls = Vec::new();
+        let u = run(
+            &FakeFetch::new(),
+            &sources(),
+            &dir,
+            sample_pack(),
+            &sample_styles(4),
+            &sample_reasons(2),
+            &mut |_| {},
+            &mut |p, o| calls.push((p, o)),
+        );
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, sample_pack());
+        assert!(matches!(calls[0].1, Outcome::Failed(ref e) if e.contains("404")));
+        assert!(u.offline);
+        assert_eq!(u.reasons, sample_reasons(2));
+    }
+
+    #[test]
+    fn new_card_reasons_alone_are_one_step() {
+        let dir = temp_dir("update-reasons-only");
+        let net = network(18, "16.22")
+            .with("GH/styles.json", &sample_styles(4).to_json())
+            .with("GH/reasons.json", &sample_reasons(3).to_json());
+        let (u, (_, pack_outcome), heard) = heard(&net, sample_pack(), &sample_styles(4), &dir);
+        assert_eq!(heard, vec![Progress::Checking, step("card reasons v3", 1, 1)]);
+        assert_eq!(pack_outcome, Outcome::Unchanged);
+        assert_eq!((u.reasons.version, u.reasons_outcome), (3, Outcome::Updated));
+    }
+
     /// Fails every request, but only after waiting (up to 5 s) for a second request to arrive, and
     /// notes whether one did: two checks made one after the other never meet.
     struct Rendezvous {
@@ -247,7 +368,7 @@ mod tests {
     }
 
     #[test]
-    fn the_two_checks_run_at_the_same_time() {
+    fn the_checks_run_at_the_same_time() {
         let dir = temp_dir("update-parallel");
         let net = Rendezvous {
             arrived: std::sync::Mutex::new(0),
@@ -255,20 +376,32 @@ mod tests {
             met: std::sync::Mutex::new(Vec::new()),
         };
         let started = std::time::Instant::now();
-        let u = run(&net, &sources(), &dir, sample_pack(), &sample_styles(4), &mut |_| {});
+        let u = run(
+            &net,
+            &sources(),
+            &dir,
+            sample_pack(),
+            &sample_styles(4),
+            &sample_reasons(2),
+            &mut |_| {},
+            &mut |_, _| {},
+        );
         assert!(u.offline);
-        assert_eq!(*net.met.lock().unwrap(), vec![true, true], "each check met the other");
+        let met = net.met.lock().unwrap();
+        assert_eq!(met.len(), 3, "AramHex, the play-style list and the card reasons");
+        assert!(met.iter().all(|m| *m), "AramHex's check met our repo's: {met:?}");
         assert!(started.elapsed() < std::time::Duration::from_secs(4));
     }
 
     #[test]
     fn neither_source_answering_is_offline() {
         let dir = temp_dir("update-offline");
-        let (u, heard) = heard(&FakeFetch::new(), sample_pack(), &sample_styles(4), &dir);
+        let (u, (pack, _), heard) = heard(&FakeFetch::new(), sample_pack(), &sample_styles(4), &dir);
         assert_eq!(heard, vec![Progress::Checking]);
         assert!(u.offline);
-        assert_eq!(u.pack, sample_pack());
+        assert_eq!(pack, sample_pack());
         assert_eq!(u.styles.styles, sample_styles(4));
+        assert_eq!(u.reasons, sample_reasons(2));
     }
 
     #[test]
@@ -277,10 +410,10 @@ mod tests {
         let net = FakeFetch::new()
             .with("GH/styles.json", &sample_styles(5).to_json())
             .with_bytes("GH/icons.bin", sample_icons(5).encode());
-        let (u, heard) = heard(&net, sample_pack(), &sample_styles(4), &dir);
+        let (u, (_, pack_outcome), heard) = heard(&net, sample_pack(), &sample_styles(4), &dir);
         assert_eq!(heard, vec![Progress::Checking, step("play styles v5", 1, 1)]);
         assert!(!u.offline);
-        assert!(matches!(u.pack_outcome, Outcome::Failed(ref e) if e.contains("404")));
+        assert!(matches!(pack_outcome, Outcome::Failed(ref e) if e.contains("404")));
         assert_eq!(u.styles.outcome, Outcome::Updated);
     }
 
@@ -294,7 +427,7 @@ mod tests {
             .with("GH/styles.json", &sample_styles(4).to_json());
         let mut current = sample_pack();
         current.tiers.clear();
-        let (_, heard) = heard(&net, current, &sample_styles(4), &dir);
+        let (_, _, heard) = heard(&net, current, &sample_styles(4), &dir);
         assert_eq!(
             heard,
             vec![

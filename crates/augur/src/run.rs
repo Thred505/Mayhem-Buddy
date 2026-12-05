@@ -925,7 +925,7 @@ pub fn run(
     pack: DataPack,
     styles: StylePack,
     logs: &Path,
-    updated: std::sync::mpsc::Receiver<augur_core::update::Updated>,
+    updated: std::sync::mpsc::Receiver<(DataPack, augur_core::refresh::Outcome, augur_core::update::Updated)>,
     said: std::sync::mpsc::Receiver<String>,
     windows: &mut impl AppWindows,
 ) -> Result<(), String> {
@@ -947,8 +947,8 @@ pub fn run(
     // When something to draw was last published, and whether the window not drawing it was said.
     let (mut drawn_at, mut undrawn_said) = (None, false);
     loop {
-        if let Ok(u) = updated.try_recv() {
-            runner.swap_pack(u.pack, &format!("{:?}", u.pack_outcome));
+        if let Ok((pack, pack_outcome, u)) = updated.try_recv() {
+            runner.swap_pack(pack, &format!("{pack_outcome:?}"));
             // The list to use even when the outcome is Failed (its icons didn't arrive).
             runner.swap_styles(
                 u.styles.styles,
