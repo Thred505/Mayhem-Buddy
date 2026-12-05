@@ -4,6 +4,7 @@
 
 pub mod brand;
 pub mod fonts;
+pub mod lobby;
 pub mod overlay;
 pub mod place;
 pub mod shell;

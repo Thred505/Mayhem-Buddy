@@ -10,6 +10,7 @@ pub mod game;
 pub mod geometry;
 pub mod goals;
 pub mod icons;
+pub mod lobby;
 pub mod localapi;
 pub mod matcher;
 pub mod notes;

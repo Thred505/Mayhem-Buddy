@@ -47,6 +47,18 @@ pub fn phase_of(name: &str) -> Phase {
     }
 }
 
+/// The client's champion-select session.
+pub const CHAMP_SELECT: &str = "/lol-champ-select/v1/session";
+
+/// Your champion in champion select: the champion in your own cell (`localPlayerCellId` in
+/// `myTeam`). `None` before you have one (the client sends 0) or when the session doesn't read.
+pub fn champ_select_champion(json: &str) -> Option<i64> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let cell = v["localPlayerCellId"].as_i64()?;
+    let me = v["myTeam"].as_array()?.iter().find(|p| p["cellId"].as_i64() == Some(cell))?;
+    me["championId"].as_i64().filter(|&id| id > 0)
+}
+
 /// What the client's gameflow session says.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Session {
@@ -306,6 +318,20 @@ mod tests {
         assert_eq!(history_picks(game, "p-nobody"), None);
         assert_eq!(parse_puuid(r#"{"puuid":"p-me","gameName":"Me"}"#).as_deref(), Some("p-me"));
         assert_eq!(parse_puuid(r#"{"puuid":""}"#), None);
+    }
+
+    #[test]
+    fn reads_your_champion_in_champion_select() {
+        let session = |picks: &str| format!(r#"{{"localPlayerCellId": 2, "myTeam": [{picks}]}}"#);
+        let two = r#"{"cellId": 1, "championId": 99}, {"cellId": 2, "championId": 157}"#;
+        assert_eq!(champ_select_champion(&session(two)), Some(157), "your cell, not a teammate's");
+        let swapped = r#"{"cellId": 1, "championId": 157}, {"cellId": 2, "championId": 22}"#;
+        assert_eq!(champ_select_champion(&session(swapped)), Some(22), "after a bench swap");
+        let empty = r#"{"cellId": 2, "championId": 0}"#;
+        assert_eq!(champ_select_champion(&session(empty)), None, "no champion yet");
+        assert_eq!(champ_select_champion(&session(r#"{"cellId": 1, "championId": 99}"#)), None);
+        assert_eq!(champ_select_champion("{}"), None);
+        assert_eq!(champ_select_champion("not json"), None);
     }
 
     #[test]
