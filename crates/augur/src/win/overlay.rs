@@ -245,14 +245,11 @@ impl Affinity for OverlayWindow {
         // affinity back to none, so the window is captured as it is and its marks get blanked.
         let mut affinity = 0u32;
         let read = unsafe { GetWindowDisplayAffinity(hwnd, &raw mut affinity) };
-        if read.is_err() || affinity != WDA_EXCLUDEFROMCAPTURE.0 {
-            unsafe {
-                let _ = SetWindowDisplayAffinity(hwnd, WDA_NONE);
-            }
-        }
+        let kept = read.is_ok() && affinity == WDA_EXCLUDEFROMCAPTURE.0;
+        let reset = kept || unsafe { SetWindowDisplayAffinity(hwnd, WDA_NONE) }.is_ok();
         match read {
-            Err(e) => Outcome::Refused(code(&e)),
-            Ok(()) if affinity != WDA_EXCLUDEFROMCAPTURE.0 => Outcome::Other(affinity),
+            Err(e) => Outcome::Refused(format!("read back {}", code(&e))),
+            Ok(()) if !kept => Outcome::Other { affinity, reset },
             Ok(()) => Outcome::Excluded,
         }
     }

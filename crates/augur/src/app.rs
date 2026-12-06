@@ -316,11 +316,11 @@ impl OverlayState {
     }
 
     /// Hide (`None`), or cover `target`, show and say to paint. After a placement, `ctx` is asked
-    /// for one more pass, at the new size, and that pass is when a window still in screen captures
-    /// is tried again: it's been shown for a frame. Whether to paint.
+    /// for one more pass, at the new size. A shown window is then tried or checked as due
+    /// (`exclude`), after the steps, so a window shown in this pass counts as shown. Whether to
+    /// paint.
     fn show(&mut self, target: Option<Rect>, now: Instant, ctx: &egui::Context) -> bool {
         self.look(now);
-        self.exclude(now);
         let Some(window) = self.window.as_mut() else { return false };
         let mut paint = false;
         for step in overlay_steps(target, window.at(now)) {
@@ -351,6 +351,7 @@ impl OverlayState {
                 OverlayStep::Paint => paint = true,
             }
         }
+        self.exclude(now);
         paint
     }
 }

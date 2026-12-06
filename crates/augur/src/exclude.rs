@@ -22,12 +22,13 @@ pub const RETRY_EVERY: Duration = Duration::from_secs(1);
 pub enum Outcome {
     /// Kept out of captures: the window reads back WDA_EXCLUDEFROMCAPTURE.
     Excluded,
-    /// Windows refused the call, with this error code (like 0x80070008).
+    /// Windows refused: the call's error code (like 0x80070008), or "read back" and the code when
+    /// the affinity couldn't be read back.
     Refused(String),
-    /// The call worked but the window reads back another affinity (`0x1`, WDA_MONITOR, on Windows
-    /// before 10 version 2004), which would show it black in captures; it was set back to none.
-    /// Asking again can't change that.
-    Other(u32),
+    /// The call worked but the window reads back another `affinity` (`0x1`, WDA_MONITOR, on Windows
+    /// before 10 version 2004), which would show it black in captures; it was set back to none,
+    /// unless Windows refused that too (`reset` false). Asking again can't change that.
+    Other { affinity: u32, reset: bool },
 }
 
 /// The overlay window, as far as its capture affinity goes.
@@ -106,9 +107,11 @@ impl Exclusion {
                 );
             }
             Outcome::Refused(code) => code.clone(),
-            Outcome::Other(affinity) => {
+            Outcome::Other { affinity, reset } => {
                 self.attempts = ATTEMPTS;
-                format!("it reads back affinity {affinity:#x}, set back to none")
+                let back =
+                    if *reset { "set back to none" } else { "and Windows refused to set it back to none" };
+                format!("it reads back affinity {affinity:#x}, {back}")
             }
         };
         let next =
@@ -224,7 +227,8 @@ mod tests {
             ]
         );
         w.shown.set(true);
-        let lines = passes(&mut e, &w, t0, 100, TEN_MINUTES);
+        // The fifth try comes 4 s in; then ten minutes more.
+        let lines = passes(&mut e, &w, t0, 100, 4_100 + TEN_MINUTES);
         assert_eq!(w.tries.get(), 5, "exactly five calls");
         assert_eq!(lines.len(), 4, "one line per try: {lines:?}");
         assert!(lines[0].contains("(try 2 of 5, shown: 0x80070008;"), "{}", lines[0]);
@@ -314,9 +318,28 @@ mod tests {
     }
 
     #[test]
+    fn the_line_says_when_the_affinity_couldn_t_be_set_back_or_read_back() {
+        let t0 = Instant::now();
+        let (mut e, w) =
+            (Exclusion::default(), FakeWindow::new(&[Outcome::Other { affinity: 1, reset: false }]));
+        let lines = e.pass(&w, t0);
+        assert!(
+            lines[0].contains(
+                "(try 1 of 5, hidden: it reads back affinity 0x1, and Windows refused to set it back to none;"
+            ),
+            "{lines:?}"
+        );
+        let (mut e, w) =
+            (Exclusion::default(), FakeWindow::new(&[Outcome::Refused("read back 0x80070005".into())]));
+        let lines = e.pass(&w, t0);
+        assert!(lines[0].contains("(try 1 of 5, hidden: read back 0x80070005;"), "{lines:?}");
+    }
+
+    #[test]
     fn another_affinity_read_back_ends_the_tries_at_once() {
         let t0 = Instant::now();
-        let (mut e, w) = (Exclusion::default(), FakeWindow::new(&[Outcome::Other(1)]));
+        let (mut e, w) =
+            (Exclusion::default(), FakeWindow::new(&[Outcome::Other { affinity: 1, reset: true }]));
         let lines = e.pass(&w, t0);
         assert!(
             lines[0].contains("(try 1 of 5, hidden: it reads back affinity 0x1, set back to none;"),
