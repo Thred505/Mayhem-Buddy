@@ -21,6 +21,17 @@ pub struct Lines {
 pub fn lines(status: &Status) -> Lines {
     let version = status.version;
     match status.phase() {
+        // Skip (or Cancel) was asked: the download stops at its next piece, or when it times out.
+        Phase::Downloading if status.skip_asked() => Lines {
+            status: if status.first_install {
+                "Cancelling…".into()
+            } else {
+                "Skipping the update…".into()
+            },
+            detail: format!("{} of {} MB", mb(status.done()), mb(status.total)),
+            bar: (status.done() as f32 / status.total.max(1) as f32).clamp(0.0, 1.0),
+            button: None,
+        },
         Phase::Downloading => Lines {
             status: if status.first_install {
                 format!("Installing Augur v{version}")
@@ -87,6 +98,21 @@ mod tests {
         let l = lines(&status(true));
         assert_eq!(l.status, "Installing Augur v0.5.0");
         assert_eq!((l.detail.as_str(), l.bar, l.button), ("0.0 of 11.1 MB", 0.0, Some("Cancel")));
+    }
+
+    #[test]
+    fn after_skip_or_cancel_it_says_so_and_the_button_goes() {
+        let s = status(false);
+        s.set_done(4_200_000);
+        s.ask_skip();
+        let l = lines(&s);
+        assert_eq!(
+            (l.status.as_str(), l.detail.as_str(), l.button),
+            ("Skipping the update…", "4.2 of 11.1 MB", None)
+        );
+        let first = status(true);
+        first.ask_skip();
+        assert_eq!((lines(&first).status.as_str(), lines(&first).button), ("Cancelling…", None));
     }
 
     #[test]

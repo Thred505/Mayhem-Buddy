@@ -111,11 +111,18 @@ impl System for Windows {
     }
 
     /// The work runs on its own thread; this one shows the splash until the work says it's over.
+    /// Without a thread for it, the work runs here, with no splash.
     fn with_splash(&self, status: &Status, work: &mut (dyn FnMut() + Send)) {
-        std::thread::scope(|s| {
-            s.spawn(work);
-            splash::show(status);
+        let spawned = std::thread::scope(|s| match std::thread::Builder::new().spawn_scoped(s, &mut *work) {
+            Ok(_) => {
+                splash::show(status);
+                true
+            }
+            Err(_) => false,
         });
+        if !spawned {
+            work();
+        }
     }
 }
 

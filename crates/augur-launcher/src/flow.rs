@@ -138,7 +138,8 @@ impl Launcher<'_> {
         if let Err(e) = install::download(self.net, self.layout, manifest, &mut progress) {
             // The splash goes before anything else is shown or watched.
             status.finish();
-            if e == STOPPED {
+            // After a Skip, a download that fails before it notices is the Skip all the same.
+            if e == STOPPED || status.skip_asked() {
                 self.log.line("the update was skipped");
                 return self.run_installed(None);
             }
@@ -668,6 +669,20 @@ mod tests {
         let system = Observer { status: &status, seen: Mutex::new(Vec::new()) };
         assert!(w.launcher(&net, &system).download_and_run(Some(v("0.4.1")), &manifest, b"{}", &status));
         assert_eq!(*system.seen.lock().unwrap(), [("start", Phase::Finished)]);
+    }
+
+    #[test]
+    fn a_cancel_whose_download_then_fails_says_nothing() {
+        // Cancel on a first install while the download hangs: it then fails (here a 404) rather
+        // than stopping, and that's the Cancel, not a reason for a message.
+        let manifest = Manifest::for_app(b"MZ app 0.5.0", v("0.5.0"));
+        let w = World::new("flow-cancel-then-fail");
+        let status = Status::new(v("0.5.0"), true, manifest.size);
+        status.ask_skip();
+        let system = Observer { status: &status, seen: Mutex::new(Vec::new()) };
+        assert!(!w.launcher(&FakeNet::new(), &system).download_and_run(None, &manifest, b"{}", &status));
+        assert!(system.seen.lock().unwrap().is_empty());
+        assert!(w.log_text().contains("the update was skipped"));
     }
 
     #[test]
