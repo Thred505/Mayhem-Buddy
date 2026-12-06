@@ -73,6 +73,31 @@ impl LocalApi {
         password: Option<&str>,
         deadline: Duration,
     ) -> Result<Response, String> {
+        self.request("GET", port, path, password, None, deadline)
+    }
+
+    /// PATCH `path` on 127.0.0.1:`port` with the JSON body `json`, as `get` does its GET.
+    pub fn patch(
+        &self,
+        port: u16,
+        path: &str,
+        password: Option<&str>,
+        json: &str,
+        deadline: Duration,
+    ) -> Result<Response, String> {
+        self.request("PATCH", port, path, password, Some(json), deadline)
+    }
+
+    /// `method` on 127.0.0.1:`port`, checked against Riot's root, with a JSON `body` when there is one.
+    fn request(
+        &self,
+        method: &str,
+        port: u16,
+        path: &str,
+        password: Option<&str>,
+        body: Option<&str>,
+        deadline: Duration,
+    ) -> Result<Response, String> {
         let end = Instant::now() + deadline;
         let at = format!("127.0.0.1:{port}{path}");
         let fail = |e: String| format!("{at}: {e}");
@@ -85,8 +110,12 @@ impl LocalApi {
         let auth = password
             .map(|p| format!("Authorization: Basic {}\r\n", base64(format!("riot:{p}").as_bytes())))
             .unwrap_or_default();
+        let content = body
+            .map(|b| format!("Content-Type: application/json\r\nContent-Length: {}\r\n", b.len()))
+            .unwrap_or_default();
         let request = format!(
-            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\n{auth}Connection: close\r\n\r\n"
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\n{content}{auth}Connection: close\r\n\r\n{}",
+            body.unwrap_or_default()
         );
         tls.write_all(request.as_bytes()).map_err(|e| fail(e.to_string()))?;
         read_response(&mut tls).map_err(fail)
@@ -691,7 +720,7 @@ mod tests {
             let mut tls = rustls::StreamOwned::new(rustls::ServerConnection::new(config).unwrap(), socket);
             let mut request = Vec::new();
             let mut buf = [0u8; 1024];
-            while find(&request, b"\r\n\r\n").is_none() {
+            while find(&request, b"\r\n\r\n").is_none() || request.len() < head_and_body(&request) {
                 match tls.read(&mut buf) {
                     Ok(0) | Err(_) => return,
                     Ok(n) => request.extend_from_slice(&buf[..n]),
@@ -716,6 +745,61 @@ mod tests {
             let _ = tls.flush();
         });
         (port, rx)
+    }
+
+    /// The length of a request's head plus the body its Content-Length names; the head alone
+    /// until the head is all there.
+    fn head_and_body(request: &[u8]) -> usize {
+        let Some(end) = find(request, b"\r\n\r\n") else { return usize::MAX };
+        let head = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+        let body = head
+            .lines()
+            .find_map(|l| l.strip_prefix("content-length: "))
+            .and_then(|n| n.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        end + 4 + body
+    }
+
+    #[test]
+    fn get_sends_the_same_request_as_before() {
+        let api = LocalApi::with_root(&fixture("root.pem")).unwrap();
+        let (port, request) =
+            serve("leaf-v3-sha256.pem", true, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        api.get(port, "/lol-gameflow/v1/session", Some("pw"), SLOW).unwrap();
+        assert_eq!(
+            request.recv().unwrap(),
+            format!(
+                "GET /lol-gameflow/v1/session HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\n\
+                 Authorization: Basic cmlvdDpwdw==\r\nConnection: close\r\n\r\n"
+            )
+        );
+    }
+
+    #[test]
+    fn patch_sends_json_with_its_length_and_basic_auth() {
+        let api = LocalApi::with_root(&fixture("root.pem")).unwrap();
+        let (port, request) = serve("leaf-v3-sha256.pem", true, "HTTP/1.1 204 No Content\r\n\r\n");
+        let body = r#"{"spell1Id":4,"spell2Id":32}"#;
+        let r = api.patch(port, "/lol-champ-select/v1/session/my-selection", Some("pw"), body, SLOW).unwrap();
+        assert_eq!((r.status, r.text().as_str()), (204, ""));
+        assert_eq!(
+            request.recv().unwrap(),
+            format!(
+                "PATCH /lol-champ-select/v1/session/my-selection HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+                 Accept: application/json\r\nContent-Type: application/json\r\nContent-Length: 28\r\n\
+                 Authorization: Basic cmlvdDpwdw==\r\nConnection: close\r\n\r\n{body}"
+            )
+        );
+        assert_eq!(body.len(), 28);
+    }
+
+    #[test]
+    fn patch_refuses_a_server_whose_certificate_the_root_didnt_sign() {
+        let api = LocalApi::with_root(&fixture("root.pem")).unwrap();
+        let (port, _) = serve("leaf-impostor.pem", true, "HTTP/1.1 204 No Content\r\n\r\n");
+        let err = api.patch(port, "/x", Some("secret-pw"), "{}", SLOW).unwrap_err();
+        assert!(err.starts_with(&format!("127.0.0.1:{port}/x: ")), "{err}");
+        assert!(!err.contains("secret-pw"), "{err}");
     }
 
     #[test]
