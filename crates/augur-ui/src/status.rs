@@ -149,24 +149,43 @@ pub fn draw(ui: &mut Ui, view: &View) -> Action {
         ui.allocate_ui_with_layout(vec2(width, 30.0), Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
             ui.spacing_mut().button_padding = vec2(12.0, 4.0);
-            let quit = egui::Button::new(RichText::new("Quit").font(fonts::ui(13.0)).color(SUB))
-                .fill(egui::Color32::TRANSPARENT)
-                .stroke(egui::Stroke::NONE)
-                .min_size(vec2(0.0, 30.0));
-            if ui.add(quit).clicked() {
+            let quit =
+                egui::Button::new(RichText::new("Quit").font(fonts::ui(13.0))).min_size(vec2(0.0, 30.0));
+            if ui.scope(|ui| colours(ui, Color32::TRANSPARENT, SUB).add(quit)).inner.clicked() {
                 action = Action::Quit;
             }
-            let logs = egui::Button::new(RichText::new("Open logs").font(fonts::ui(13.0)).color(BUTTON_TEXT))
-                .fill(BUTTON)
-                .stroke(egui::Stroke::NONE)
+            let logs = egui::Button::new(RichText::new("Open logs").font(fonts::ui(13.0)))
                 .corner_radius(6.0)
                 .min_size(vec2(0.0, 30.0));
-            if ui.add(logs).clicked() {
+            if ui.scope(|ui| colours(ui, BUTTON, BUTTON_TEXT).add(logs)).inner.clicked() {
                 action = Action::OpenLogs;
             }
         });
     });
     action
+}
+
+/// A button's look in `ui`: `ground` and `label` at rest; under the pointer, and pressed, a
+/// lighter ground and the bright text colour. No outline and no growth in any state: egui makes
+/// room for those, and a button that changes them moves the buttons beside it in their row.
+fn colours(ui: &mut Ui, ground: Color32, label: Color32) -> &mut Ui {
+    let lighter = |c: Color32, by: u8| {
+        if c.a() == 0 {
+            c
+        } else {
+            Color32::from_rgb(c.r().saturating_add(by), c.g().saturating_add(by), c.b().saturating_add(by))
+        }
+    };
+    let widgets = &mut ui.visuals_mut().widgets;
+    for (state, ground, label) in [
+        (&mut widgets.inactive, ground, label),
+        (&mut widgets.hovered, lighter(ground, 10), TEXT),
+        (&mut widgets.active, lighter(ground, 20), TEXT),
+    ] {
+        (state.bg_stroke, state.expansion) = (egui::Stroke::NONE, 0.0);
+        (state.weak_bg_fill, state.bg_fill, state.fg_stroke.color) = (ground, ground, label);
+    }
+    ui
 }
 
 #[cfg(test)]
@@ -189,6 +208,69 @@ mod tests {
         Status::ReadingCards,
         Status::SetBorderless,
     ];
+
+    /// The buttons' labels and the Open logs ground as painted in a frame with the pointer at
+    /// `pointer`, after the frames before it on `ctx`: where each is, and its colour.
+    fn painted_buttons(ctx: &egui::Context, pointer: Option<Pos2>) -> Vec<(String, egui::Rect, Color32)> {
+        let view = View { status: Status::InLobby, champion: None, data: "Patch 16.23".into() };
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(MAIN_WIDTH, 400.0))),
+            ..Default::default()
+        };
+        input.events.push(match pointer {
+            Some(p) => egui::Event::PointerMoved(p),
+            None => egui::Event::PointerGone,
+        });
+        let mut out = ctx.run_ui(input, |ui| {
+            draw(ui, &view);
+        });
+        out.textures_delta.clear();
+        let mut found = Vec::new();
+        for clipped in &out.shapes {
+            match &clipped.shape {
+                Shape::Text(t) if ["Open logs", "Quit"].contains(&t.galley.text()) => {
+                    let color = t.fallback_color;
+                    found.push((
+                        t.galley.text().to_string(),
+                        egui::Rect::from_min_size(t.pos, t.galley.size()),
+                        color,
+                    ));
+                }
+                Shape::Rect(r) if r.fill.a() > 0 && r.rect.height() <= 30.5 => {
+                    found.push(("ground".into(), r.rect, r.fill));
+                }
+                _ => {}
+            }
+        }
+        found
+    }
+
+    /// Where each is, without its colour.
+    fn places(painted: &[(String, egui::Rect, Color32)]) -> Vec<(String, egui::Rect)> {
+        painted.iter().map(|(name, rect, _)| (name.clone(), *rect)).collect()
+    }
+
+    #[test]
+    fn the_buttons_stay_put_under_the_pointer_and_only_change_colour() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx, fonts::UiFaces::default());
+        painted_buttons(&ctx, None);
+        let rest = painted_buttons(&ctx, None);
+        assert_eq!(rest.len(), 3, "two labels and the Open logs ground: {rest:?}");
+        for (name, rect, _) in rest.clone() {
+            if name == "ground" {
+                continue;
+            }
+            for _ in 0..2 {
+                painted_buttons(&ctx, Some(rect.center()));
+            }
+            let hovered = painted_buttons(&ctx, Some(rect.center()));
+            assert_eq!(places(&hovered), places(&rest), "hovering {name}");
+            assert_ne!(hovered, rest, "hovering {name} changes a colour");
+        }
+        painted_buttons(&ctx, None);
+        assert_eq!(painted_buttons(&ctx, None), rest, "and after the pointer leaves");
+    }
 
     #[test]
     fn no_champion_cuts_its_sub_line() {
