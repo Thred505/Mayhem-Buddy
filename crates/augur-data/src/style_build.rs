@@ -129,6 +129,8 @@ pub struct GameData<'a> {
     pub main_build: &'a BTreeMap<i64, Family>,
     /// Champion id -> its ARAMKit builds (`aramkit::Digest::builds`).
     pub builds: &'a BTreeMap<i64, ChampionBuilds>,
+    /// Champion id -> the cards that lean to each of its builds, in the builds' order (`leans::cards`).
+    pub cards: &'a BTreeMap<i64, Vec<Vec<i64>>>,
     /// Chains made from published data (`chains::build`), and their traps.
     pub auto: &'a Auto,
 }
@@ -169,7 +171,7 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
             _ => items::damage(&core_items, game.items, &roles),
         };
         let cooldowns = game.cooldowns.get(&c.id).cloned().unwrap_or_default();
-        let builds = options(game.builds.get(&c.id), game.items);
+        let builds = options(game.builds.get(&c.id), game.cards.get(&c.id), game.items);
         champions.insert(c.id, ChampionData { roles, damage, core_items, cooldowns, builds });
     }
 
@@ -283,21 +285,27 @@ pub fn file_text(styles: &StylePack) -> String {
     layout::one_line_lists(&styles.to_json()) + "\n"
 }
 
-/// A champion's builds for the list. A digest can be older than this patch's items, so only items
-/// the Abyss still sells, never boots, and no build left without items.
-fn options(builds: Option<&ChampionBuilds>, items: &Items) -> Vec<BuildOption> {
+/// A champion's builds for the list, each with the cards that lean to it. A digest can be older
+/// than this patch's items, so only items the Abyss still sells, never boots, and no build left
+/// without items.
+fn options(
+    builds: Option<&ChampionBuilds>,
+    cards: Option<&Vec<Vec<i64>>>,
+    items: &Items,
+) -> Vec<BuildOption> {
     let sold = |ids: &[i64]| -> Vec<i64> {
         ids.iter().copied().filter(|id| items.by_id.get(id).is_some_and(|i| !i.boots)).collect()
     };
     builds
         .into_iter()
         .flat_map(|c| &c.builds)
-        .map(|b| BuildOption {
+        .enumerate()
+        .map(|(k, b)| BuildOption {
             family: b.family,
             items: sold(&b.items),
             next: sold(&b.next),
             sets: b.sets.iter().map(|s| sold(s)).filter(|s| !s.is_empty()).collect(),
-            cards: Vec::new(),
+            cards: cards.and_then(|c| c.get(k)).cloned().unwrap_or_default(),
         })
         .filter(|b| !b.items.is_empty())
         .collect()
@@ -564,6 +572,7 @@ mod tests {
         core_builds: BTreeMap<i64, Vec<i64>>,
         main_build: BTreeMap<i64, Family>,
         builds: BTreeMap<i64, ChampionBuilds>,
+        cards: BTreeMap<i64, Vec<Vec<i64>>>,
     }
 
     fn cd(q: f64, w: f64, e: f64) -> Cooldowns {
@@ -615,6 +624,7 @@ mod tests {
             core_builds: BTreeMap::from([(1, vec![3118, 4629, 3161, 9999])]),
             main_build: BTreeMap::new(),
             builds: BTreeMap::new(),
+            cards: BTreeMap::new(),
         }
     }
 
@@ -648,6 +658,7 @@ mod tests {
             core_builds: &f.core_builds,
             main_build: &f.main_build,
             builds: &f.builds,
+            cards: &f.cards,
             auto,
         };
         build(&load_edits(edits)?, &game, previous)
@@ -702,7 +713,7 @@ mod tests {
     }}"#;
 
     /// Annie (1) with an AP build that names boots and an unknown item, and an AD build of only an
-    /// unknown item.
+    /// unknown item; a card leans to each.
     fn with_builds() -> Fixture {
         use augur_core::styles::Family::{Ad, Ap};
         let build = |family, items: &[i64], next: &[i64], sets: &[&[i64]]| crate::builds::Build {
@@ -723,6 +734,7 @@ mod tests {
         Fixture {
             items: Items::parse(BUILD_ITEMS).unwrap(),
             builds: BTreeMap::from([(1, annie)]),
+            cards: BTreeMap::from([(1, vec![vec![1068], vec![1388]])]),
             ..fixture()
         }
     }
@@ -736,7 +748,7 @@ mod tests {
             items: vec![3118, 4629],
             next: vec![3161],
             sets: vec![vec![3118, 4629], vec![3118, 7050]],
-            cards: vec![],
+            cards: vec![1068],
         };
         assert_eq!(s.champions[&1].builds, vec![ap], "no boots or unknown items, no build left empty");
         assert!(s.champions[&122].builds.is_empty(), "none in the digest, none in the list");

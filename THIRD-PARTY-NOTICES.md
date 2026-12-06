@@ -17,10 +17,11 @@ against AramHex tiers and combines them with ARAMKit's pairs; that is a change t
 
 ## ARAMKit
 
-Augment pairs per champion: ARAMKit (https://aramkit.com). Its terms
-(https://aramkit.com/en-US/terms) allow republishing its data with credit: Data: aramkit.com.
-Augur keeps only which pairs do much better together than its other pairs for that champion; no
-rates are stored or shown.
+Augment pairs, build items and card-to-item links per champion: ARAMKit (https://aramkit.com). Its
+terms (https://aramkit.com/en-US/terms) allow republishing its data with credit: Data: aramkit.com.
+Augur keeps only which pairs do much better together than its other pairs for that champion, each
+build's item ids in order, and which cards go with each build; no counts or rates are stored or
+shown.
 
 ## DeepARAM
 

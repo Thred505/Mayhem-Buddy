@@ -406,7 +406,7 @@ pub(crate) mod tests {
         format!(r#"{{"key": "{key}", "sampleCount": {games}, "profiles": [{}]}}"#, profiles.join(","))
     }
 
-    fn read_file(json: &str) -> Option<ChampionBuilds> {
+    pub(crate) fn read_file(json: &str) -> Option<ChampionBuilds> {
         #[derive(Deserialize)]
         struct File {
             #[serde(default)]
@@ -585,7 +585,7 @@ pub(crate) mod tests {
     // Cut down from ARAMKit's 16.23 champion files (Data: aramkit.com): their builds with each
     // set's most-played route, the later items of each archetype's top set, and the links of a
     // few augments.
-    const ASHE: &str = include_str!("../testdata/aramkit-ashe.json");
+    pub(crate) const ASHE: &str = include_str!("../testdata/aramkit-ashe.json");
     const KAYLE: &str = include_str!("../testdata/aramkit-kayle.json");
 
     #[test]

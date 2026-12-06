@@ -14,6 +14,7 @@ mod deeparam;
 mod items;
 mod kiwi;
 mod layout;
+mod leans;
 mod style_build;
 mod summoner;
 mod tags;
@@ -207,6 +208,17 @@ fn build_styles(
     let sources = serde_json::to_string_pretty(&auto.review).expect("review serializes") + "\n";
     write(&review_file("style-auto-sources.json"), &sources)?;
 
+    println!(
+        "Card leans and reasons: DeepARAM's augment catalog and kit numbers (commit {})…",
+        &deeparam::COMMIT[..7]
+    );
+    let catalog = deeparam::catalog(
+        &http.get_capped(&deeparam::url(deeparam::CATALOG_FILE), deeparam::CATALOG_MAX_BYTES)?,
+    )?;
+    let kits =
+        deeparam::kits(&http.get_capped(&deeparam::url(deeparam::KITS_FILE), deeparam::KITS_MAX_BYTES)?)?;
+    let cards = leans::cards(&digest.builds, pack, &leans::augment_facts(pack, texts, &catalog));
+
     let patch: String = version.split('.').take(2).collect::<Vec<_>>().join(".");
     let previous = match std::fs::read_to_string(dir.join(styles::STYLES_FILE)) {
         Ok(s) => Some(s),
@@ -224,6 +236,7 @@ fn build_styles(
         core_builds: &core_builds,
         main_build: &digest.main_build,
         builds: &digest.builds,
+        cards: &cards,
         auto: &auto,
     };
     let built = style_build::build(&edits, &game, previous.as_deref())?;
@@ -236,12 +249,6 @@ fn build_styles(
         ));
     }
 
-    println!("Card reasons: DeepARAM's augment catalog and kit numbers (commit {})…", &deeparam::COMMIT[..7]);
-    let catalog = deeparam::catalog(
-        &http.get_capped(&deeparam::url(deeparam::CATALOG_FILE), deeparam::CATALOG_MAX_BYTES)?,
-    )?;
-    let kits =
-        deeparam::kits(&http.get_capped(&deeparam::url(deeparam::KITS_FILE), deeparam::KITS_MAX_BYTES)?)?;
     let ranked: Vec<Champion> =
         pack.champions.iter().filter(|c| pack.tiers.contains_key(&c.id)).cloned().collect();
     println!("CommunityDragon champion files for {} champions (one a second)…", ranked.len());

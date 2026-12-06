@@ -16,6 +16,7 @@ static ATTACKS: LazyLock<Regex> =
 static CRIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bcrit").expect("crit regex"));
 static ALLY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bally\b").expect("ally regex"));
 static RESETS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"resets? the cooldown").expect("resets regex"));
+static ARMOR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\barmor\b").expect("armor regex"));
 
 /// What an augment does, as the rules read it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -40,6 +41,10 @@ pub struct AugmentFacts {
     pub small: bool,
     /// "Replace a Summoner Spell".
     pub loses_summoner: bool,
+    /// Turns attack damage into ability power or back (ADAPt, escAPADe): either damage works.
+    pub converts: bool,
+    /// Health, armor or magic resist.
+    pub bulk: bool,
 }
 
 impl AugmentFacts {
@@ -81,6 +86,16 @@ impl AugmentFacts {
             takedown: has("takedown") || uses("takedown"),
             small: has("become tiny") || has("shrink") || gives("small"),
             loses_summoner: has("replace a summoner spell"),
+            converts: has("convert bonus attack damage to ability power")
+                || has("convert ability power to bonus attack damage"),
+            bulk: has("max health")
+                || has("bonus health")
+                || has("gain n health")
+                || ARMOR.is_match(&t)
+                || has("magic resist")
+                || gives("health")
+                || gives("armor")
+                || gives("magic_resist"),
         }
     }
 }
@@ -306,6 +321,19 @@ mod tests {
         assert!(AugmentFacts::new("Your basic attacks hit harder.", None).onhit);
         assert!(AugmentFacts::new("Your critical strikes burn.", None).crit);
         assert!(AugmentFacts::new("x", Some(&entry(&[], &[], "heals or shields on allies"))).ally_hs);
+    }
+
+    #[test]
+    fn converters_and_bulk_for_the_build_leans() {
+        let adapt =
+            AugmentFacts::new("Convert Bonus Attack Damage to Ability Power. Gain N% Ability Power.", None);
+        let escapade =
+            AugmentFacts::new("Convert Ability Power to Bonus Attack Damage. Gain N% Attack Damage.", None);
+        assert!(adapt.converts && escapade.converts && !adapt.ap_only && !escapade.ad_only);
+        assert!(AugmentFacts::new("Gain N Health.", None).bulk);
+        assert!(AugmentFacts::new("Gain N Armor and Magic Resist.", None).bulk);
+        assert!(!AugmentFacts::new("Armored foes take more damage.", None).bulk, "armored isn't armor");
+        assert!(AugmentFacts::new("Become large.", Some(&entry(&["health", "big"], &[], ""))).bulk);
     }
 
     fn data(roles: &[&str], damage: Damage, q: &[f64], w: &[f64], e: &[f64], core: &[i64]) -> ChampionData {
