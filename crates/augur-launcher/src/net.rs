@@ -34,9 +34,13 @@ impl Http {
         Http {
             // The check runs before the app starts: offline costs at most this.
             check: agent(|b| b.timeout_global(Some(Duration::from_secs(5)))),
+            // As the app's downloads: a server that goes quiet for 30 s is dropped, however big the
+            // file; a slow one that keeps sending has 10 minutes.
             download: agent(|b| {
-                b.timeout_connect(Some(Duration::from_secs(15)))
+                b.timeout_resolve(Some(Duration::from_secs(10)))
+                    .timeout_connect(Some(Duration::from_secs(10)))
                     .timeout_recv_response(Some(Duration::from_secs(30)))
+                    .timeout_per_read(Some(Duration::from_secs(30)))
                     .timeout_recv_body(Some(Duration::from_secs(600)))
             }),
         }

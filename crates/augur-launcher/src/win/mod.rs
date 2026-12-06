@@ -21,6 +21,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, w};
 
+mod splash;
+
 pub fn main() -> ExitCode {
     unsafe {
         let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
@@ -108,8 +110,12 @@ impl System for Windows {
         }
     }
 
-    fn with_splash(&self, _status: &Status, work: &mut (dyn FnMut() + Send)) {
-        work();
+    /// The work runs on its own thread; this one shows the splash until the work says it's over.
+    fn with_splash(&self, status: &Status, work: &mut (dyn FnMut() + Send)) {
+        std::thread::scope(|s| {
+            s.spawn(work);
+            splash::show(status);
+        });
     }
 }
 

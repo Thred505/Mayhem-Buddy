@@ -9,6 +9,7 @@ pub mod install;
 pub mod layout;
 pub mod log;
 pub mod net;
+pub mod splash;
 pub mod status;
 #[cfg(test)]
 pub(crate) mod testkit;
