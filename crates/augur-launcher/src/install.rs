@@ -101,9 +101,18 @@ impl Write for Hashing {
 
 /// Put the checked download in the app's place. The app it replaces becomes the old app, unless an
 /// old app is already there: then the current one never started, and the old one, the last known
-/// to start, is kept. `manifest` is the manifest file as signed. If a step fails, what moved is put
-/// back.
+/// to start, is kept. `manifest` is the manifest file as signed. On any failure, the old app, if
+/// there is one, is put back in the app's place.
 pub fn swap(layout: &Layout, manifest: &[u8]) -> Result<(), String> {
+    let result = move_in(layout, manifest);
+    if result.is_err() && layout.old_app().exists() {
+        let _ = remove(&layout.app());
+        let _ = put_back(layout);
+    }
+    result
+}
+
+fn move_in(layout: &Layout, manifest: &[u8]) -> Result<(), String> {
     if layout.old_app().exists() {
         remove(&layout.app())?;
         remove(&layout.manifest())?;
@@ -113,10 +122,7 @@ pub fn swap(layout: &Layout, manifest: &[u8]) -> Result<(), String> {
             rename(&layout.manifest(), &layout.old_manifest())?;
         }
     }
-    if let Err(e) = rename(&layout.download(), &layout.app()) {
-        let _ = put_back(layout);
-        return Err(e);
-    }
+    rename(&layout.download(), &layout.app())?;
     write_manifest(layout, manifest)
 }
 
@@ -338,6 +344,35 @@ mod tests {
         assert_eq!(read(&l.app()), b"MZ newer");
         assert_eq!(read(&l.old_app()), b"MZ old");
         assert_eq!(Manifest::parse(&read(&l.old_manifest())).unwrap().version, v("0.4.1"));
+    }
+
+    #[test]
+    fn a_swap_whose_manifest_move_fails_puts_the_old_app_back() {
+        let l = layout("swap-manifest-move");
+        let pair = generate().unwrap();
+        put(&l, "0.4.1", b"MZ old");
+        // The old manifest's path is taken by a folder, so moving the manifest onto it fails.
+        fs::create_dir_all(l.old_manifest().join("taken")).unwrap();
+        fs::write(l.download(), b"MZ new").unwrap();
+        let (manifest, _) = signed(&pair, "0.5.0", b"MZ new");
+        assert!(swap(&l, &manifest).is_err());
+        assert_eq!(read(&l.app()), b"MZ old");
+        assert_eq!(installed(&l), Some(v("0.4.1")));
+    }
+
+    #[test]
+    fn a_swap_whose_manifest_write_fails_puts_the_old_app_back() {
+        let l = layout("swap-manifest-write");
+        let pair = generate().unwrap();
+        put(&l, "0.4.1", b"MZ old");
+        // The temporary manifest's path is taken by a folder, so writing it fails.
+        fs::create_dir_all(l.app_dir().join("augur-app.json.new").join("taken")).unwrap();
+        fs::write(l.download(), b"MZ new").unwrap();
+        let (manifest, _) = signed(&pair, "0.5.0", b"MZ new");
+        assert!(swap(&l, &manifest).is_err());
+        assert_eq!(read(&l.app()), b"MZ old");
+        assert_eq!(installed(&l), Some(v("0.4.1")));
+        assert!(!l.old_app().exists());
     }
 
     #[test]
