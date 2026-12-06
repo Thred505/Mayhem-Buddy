@@ -450,7 +450,11 @@ pub fn load_noted(cache_dir: &Path, starter: &StylePack) -> (StylePack, Option<S
             .map_err(|e| format!("cached {STYLES_FILE} refused: {e}"))
     });
     match cached {
-        Ok(c) if c.version > starter.version => (c, None),
+        // A list from before spell names loses to a built-in one that has them, as a pack without
+        // rates or spell pairs does (see `refresh::load`).
+        Ok(c) if c.version > starter.version && (!c.spells.is_empty() || starter.spells.is_empty()) => {
+            (c, None)
+        }
         Ok(_) => (starter.clone(), None),
         Err(e) => (starter.clone(), Some(e)),
     }
@@ -505,7 +509,20 @@ pub fn find_newer(fetch: &dyn Fetch, base: &str, current: &StylePack) -> Result<
     let bytes = fetch.get_capped(&format!("{base}/{STYLES_FILE}"), MAX_STYLES_BYTES as u64)?;
     let json = text(bytes)?;
     let (list, warnings) = StylePack::from_json(&json)?;
-    Ok((list.version > current.version).then_some(Newer { json, list, warnings }))
+    if list.version <= current.version {
+        return Ok(None);
+    }
+    // A list that parses but carries nothing would take away what the current one gives.
+    if list.styles.is_empty() && !current.styles.is_empty() {
+        return Err(format!("the newer list (v{}) has no styles; keeping the current list", list.version));
+    }
+    if list.spells.is_empty() && !current.spells.is_empty() {
+        return Err(format!(
+            "the newer list (v{}) has no spell names; keeping the current list",
+            list.version
+        ));
+    }
+    Ok(Some(Newer { json, list, warnings }))
 }
 
 /// Fetch the new list's icons and cache both. A list whose icons fail is kept in memory but not
@@ -1035,6 +1052,52 @@ pub(crate) mod tests {
         assert!(note.unwrap().contains("refused"));
         std::fs::write(dir.join(ICONS_FILE), sample_icons(4).encode()).unwrap();
         assert_eq!(load_icons_noted(&dir, &starter), (sample_icons(4), None), "a newer cache is used");
+    }
+
+    fn without_styles(version: u64) -> StylePack {
+        StylePack { styles: vec![], ..sample_styles(version) }
+    }
+
+    fn without_spell_names(version: u64) -> StylePack {
+        StylePack { spells: BTreeMap::new(), ..sample_styles(version) }
+    }
+
+    #[test]
+    fn an_empty_newer_list_is_refused() {
+        let dir = temp_dir("styles-refresh-empty");
+        let net = network(&without_styles(5), &sample_icons(5));
+        let r = refresh(&net, "GH", &dir, &sample_styles(4));
+        assert!(
+            matches!(&r.outcome, Outcome::Failed(e) if e.contains("keeping the current list")),
+            "{:?}",
+            r.outcome
+        );
+        assert_eq!(r.styles, sample_styles(4));
+        assert!(r.icons.is_none());
+        assert!(!dir.join(STYLES_FILE).exists() && !dir.join(ICONS_FILE).exists());
+    }
+
+    #[test]
+    fn a_newer_list_without_spell_names_is_refused() {
+        let dir = temp_dir("styles-refresh-no-spells");
+        let net = network(&without_spell_names(5), &sample_icons(5));
+        let r = refresh(&net, "GH", &dir, &sample_styles(4));
+        assert!(
+            matches!(&r.outcome, Outcome::Failed(e) if e.contains("keeping the current list")),
+            "{:?}",
+            r.outcome
+        );
+        assert_eq!(r.styles, sample_styles(4));
+        assert!(!dir.join(STYLES_FILE).exists() && !dir.join(ICONS_FILE).exists());
+    }
+
+    #[test]
+    fn a_cached_list_without_spell_names_loses_to_the_built_in_one() {
+        let dir = temp_dir("styles-load-no-spells");
+        std::fs::write(dir.join(STYLES_FILE), without_spell_names(4).to_json()).unwrap();
+        assert_eq!(load(&dir, &sample_styles(3)), sample_styles(3));
+        let plain = without_spell_names(3);
+        assert_eq!(load(&dir, &plain).version, 4, "unless the built-in list has none either");
     }
 
     #[test]

@@ -165,6 +165,23 @@ fn newer_pack(
             current.tiers.len()
         ));
     }
+    // The same rule for the augment list, when the current pack has tiers (a pack whose tiers were
+    // cleared is rebuilt on purpose, and may change size). A cut-short list would leave the cards
+    // of the missing augments without a mark.
+    if !current.tiers.is_empty() && pack.augments.len() * 10 < current.augments.len() * 9 {
+        return Err(format!(
+            "CommunityDragon's lists have {} augments, down from {}; keeping the old data",
+            pack.augments.len(),
+            current.augments.len()
+        ));
+    }
+    // And for stats that name no letters at all (every tier cell a dash or a question mark).
+    let (new_cells, old_cells) = (lettered_cells(&pack), lettered_cells(current));
+    if new_cells * 2 < old_cells {
+        return Err(format!(
+            "AramHex's stats give {new_cells} lettered cells, down from {old_cells}; keeping the old data"
+        ));
+    }
     // Spell pairs are best-effort. When they failed, or cover far fewer champions, the current ones
     // stay (trimmed to the new champion list) and the tiers still update. Never an empty map: a
     // cache without spells would lose to a starter that has them.
@@ -185,6 +202,15 @@ fn newer_pack(
     // What gets cached must load again at the next start.
     pack.validate()?;
     Ok(pack)
+}
+
+/// How many tier cells carry a letter from S to D, over every champion.
+fn lettered_cells(pack: &DataPack) -> usize {
+    pack.tiers
+        .values()
+        .flat_map(|row| row.chars())
+        .filter(|c| matches!(c, 'S' | 'A' | 'B' | 'C' | 'D'))
+        .count()
 }
 
 #[cfg(test)]
@@ -376,6 +402,34 @@ pub(crate) mod tests {
         let (pack, outcome) = refresh(&FakeFetch::new(), &sources(), &dir, sample_pack());
         assert!(matches!(outcome, Outcome::Failed(ref e) if e.contains("404")));
         assert_eq!(pack, sample_pack());
+    }
+
+    #[test]
+    fn a_cut_short_augment_list_keeps_the_current_pack() {
+        let dir = temp_dir("refresh-cut-short");
+        let one =
+            r#"[{"augmentList": ["Maps/ModeSpecificData/Augments/VeilOfWarding"], "modeName": "KIWI"}]"#;
+        let net = network(19, "16.23").with("CD/augment-lists.json", one);
+        let (pack, outcome) = refresh(&net, &sources(), &dir, sample_pack());
+        assert!(
+            matches!(&outcome, Outcome::Failed(e) if e.contains("1 augments, down from 4") && e.contains("keeping the old data")),
+            "{outcome:?}"
+        );
+        assert_eq!(pack, sample_pack());
+        assert!(!dir.join(CACHE_FILE).exists());
+    }
+
+    #[test]
+    fn stats_without_letters_keep_the_current_pack() {
+        let dir = temp_dir("refresh-letterless");
+        let net = network_with_total(19, "16.22", r#"{"1": {}, "62": {}}"#);
+        let (pack, outcome) = refresh(&net, &sources(), &dir, sample_pack());
+        assert!(
+            matches!(&outcome, Outcome::Failed(e) if e.contains("0 lettered cells, down from 6") && e.contains("keeping the old data")),
+            "{outcome:?}"
+        );
+        assert_eq!(pack, sample_pack());
+        assert!(!dir.join(CACHE_FILE).exists());
     }
 
     #[test]

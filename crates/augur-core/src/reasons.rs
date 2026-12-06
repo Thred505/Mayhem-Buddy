@@ -151,7 +151,17 @@ pub fn find_newer(fetch: &dyn Fetch, base: &str, current: &Reasons) -> Result<Op
     let bytes = fetch.get_capped(&format!("{base}/{REASONS_FILE}"), MAX_REASONS_BYTES as u64)?;
     let json = text(bytes)?;
     let reasons = Reasons::from_json(&json)?;
-    Ok((reasons.version > current.version).then_some(Newer { json, reasons }))
+    if reasons.version <= current.version {
+        return Ok(None);
+    }
+    // Reasons that parse but carry no line would take away every line the current ones give.
+    if reasons.strings.is_empty() && !current.strings.is_empty() {
+        return Err(format!(
+            "the newer card reasons (v{}) have no lines; keeping the current card reasons",
+            reasons.version
+        ));
+    }
+    Ok(Some(Newer { json, reasons }))
 }
 
 /// Cache what `find_newer` found. The new reasons are the ones to use even when saving fails.
@@ -343,6 +353,21 @@ mod tests {
         let offline = refresh(&FakeFetch::new(), &dir, &sample_reasons(4));
         assert!(matches!(offline.1, Outcome::Failed(ref e) if e.contains("404")));
         assert_eq!(offline.0, sample_reasons(4));
+        assert!(!dir.join(REASONS_FILE).exists());
+    }
+
+    #[test]
+    fn empty_newer_reasons_are_refused() {
+        let dir = temp_dir("reasons-empty");
+        let empty =
+            Reasons { strings: vec![], ..Reasons::from_json(r#"{"schema": 1, "version": 5}"#).unwrap() };
+        let net = FakeFetch::new().with("GH/reasons.json", &empty.to_json());
+        let (r, outcome) = refresh(&net, &dir, &sample_reasons(4));
+        assert!(
+            matches!(&outcome, Outcome::Failed(e) if e.contains("keeping the current card reasons")),
+            "{outcome:?}"
+        );
+        assert_eq!(r, sample_reasons(4));
         assert!(!dir.join(REASONS_FILE).exists());
     }
 
