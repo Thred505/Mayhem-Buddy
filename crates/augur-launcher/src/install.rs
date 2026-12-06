@@ -1,0 +1,381 @@
+//! The app's files: which version is installed, a download checked against its manifest, the swap
+//! that replaces the app in place, and the way back when a new app won't start.
+//!
+//! Errors name files by their file name only, so the log never holds the user's folder.
+
+use crate::check::app_url;
+use crate::layout::Layout;
+use crate::net::Net;
+use augur_sign::{Manifest, Version};
+use ring::digest::{Context, SHA256};
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::Path;
+use std::time::Duration;
+
+/// The installed app's version: None without an app; `Version::ZERO` for an app whose manifest is
+/// missing or unreadable, so any release replaces it.
+pub fn installed(layout: &Layout) -> Option<Version> {
+    if !layout.app().is_file() {
+        return None;
+    }
+    let manifest = fs::read(layout.manifest()).ok().and_then(|bytes| Manifest::parse(&bytes).ok());
+    Some(manifest.map_or(Version::ZERO, |m| m.version))
+}
+
+/// The version that failed to start here, if any.
+pub fn skip_version(layout: &Layout) -> Option<Version> {
+    fs::read_to_string(layout.skip()).ok().and_then(|text| Version::parse(text.trim()).ok())
+}
+
+/// Clear up after a launcher that was cut off: a leftover download goes, and an app moved aside by a
+/// swap that never finished comes back. Returns lines for the log.
+pub fn tidy(layout: &Layout) -> Vec<String> {
+    let mut said = Vec::new();
+    if layout.download().exists() {
+        match fs::remove_file(layout.download()) {
+            Ok(()) => said.push("removed a leftover download".to_string()),
+            Err(e) => said.push(format!("couldn't remove a leftover download: {e}")),
+        }
+    }
+    if !layout.app().exists() && layout.old_app().exists() {
+        match put_back(layout) {
+            Ok(()) => said.push("put the old app back, as an update was cut off".to_string()),
+            Err(e) => said.push(format!("couldn't put the old app back: {e}")),
+        }
+    }
+    said
+}
+
+/// Download the app `manifest` names into the download file, and check its size and SHA-256.
+/// `progress` hears the bytes so far and returns false to stop. On any failure nothing is left.
+pub fn download(
+    net: &dyn Net,
+    layout: &Layout,
+    manifest: &Manifest,
+    progress: &mut dyn FnMut(u64) -> bool,
+) -> Result<(), String> {
+    fs::create_dir_all(layout.app_dir()).map_err(|e| format!("can't make the app folder: {e}"))?;
+    let result = fetch_checked(net, layout, manifest, progress);
+    if result.is_err() {
+        let _ = fs::remove_file(layout.download());
+    }
+    result
+}
+
+fn fetch_checked(
+    net: &dyn Net,
+    layout: &Layout,
+    manifest: &Manifest,
+    progress: &mut dyn FnMut(u64) -> bool,
+) -> Result<(), String> {
+    let file = File::create(layout.download()).map_err(|e| format!("augur-app.download: {e}"))?;
+    let mut out = Hashing { file, hash: Context::new(&SHA256), size: 0 };
+    net.download(&app_url(manifest.version), manifest.size, &mut out, progress)?;
+    out.file.sync_all().map_err(|e| format!("augur-app.download: {e}"))?;
+    if !manifest.matches(out.size, out.hash.finish().as_ref()) {
+        return Err("the download doesn't match its manifest (size or sha256)".into());
+    }
+    Ok(())
+}
+
+/// A file that hashes and counts what is written to it.
+struct Hashing {
+    file: File,
+    hash: Context,
+    size: u64,
+}
+
+impl Write for Hashing {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.file.write(buf)?;
+        self.hash.update(&buf[..n]);
+        self.size += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+/// Put the checked download in the app's place. The app it replaces becomes the old app, unless an
+/// old app is already there: then the current one never started, and the old one, the last known
+/// to start, is kept. `manifest` is the manifest file as signed. If a step fails, what moved is put
+/// back.
+pub fn swap(layout: &Layout, manifest: &[u8]) -> Result<(), String> {
+    if layout.old_app().exists() {
+        remove(&layout.app())?;
+        remove(&layout.manifest())?;
+    } else if layout.app().exists() {
+        rename(&layout.app(), &layout.old_app())?;
+        if layout.manifest().exists() {
+            rename(&layout.manifest(), &layout.old_manifest())?;
+        }
+    }
+    if let Err(e) = rename(&layout.download(), &layout.app()) {
+        let _ = put_back(layout);
+        return Err(e);
+    }
+    write_manifest(layout, manifest)
+}
+
+/// The new app has started once: the old one isn't needed, and nothing is skipped any more.
+pub fn confirm(layout: &Layout) -> Result<(), String> {
+    remove(&layout.old_app())?;
+    remove(&layout.old_manifest())?;
+    remove(&layout.skip())
+}
+
+/// The new app, `failed`, didn't start: the old one takes its place again, and `failed` is never
+/// installed again.
+pub fn roll_back(layout: &Layout, failed: Version) -> Result<(), String> {
+    if !layout.old_app().exists() {
+        return Err("there's no old app to go back to".into());
+    }
+    remove(&layout.app())?;
+    remove(&layout.manifest())?;
+    put_back(layout)?;
+    fs::write(layout.skip(), format!("{failed}\n")).map_err(|e| format!("augur-app.skip: {e}"))
+}
+
+/// The old app (and its manifest, if any) back in the app's place.
+fn put_back(layout: &Layout) -> Result<(), String> {
+    rename(&layout.old_app(), &layout.app())?;
+    if layout.old_manifest().exists() {
+        rename(&layout.old_manifest(), &layout.manifest())?;
+    }
+    Ok(())
+}
+
+/// Written beside it first, then renamed, so a cut-off write never leaves half a manifest.
+fn write_manifest(layout: &Layout, manifest: &[u8]) -> Result<(), String> {
+    let temp = layout.app_dir().join("augur-app.json.new");
+    fs::write(&temp, manifest).map_err(|e| format!("augur-app.json.new: {e}"))?;
+    rename(&temp, &layout.manifest())
+}
+
+/// Tries this often, this far apart: an antivirus scan can hold a fresh file for a moment.
+const TRIES: u32 = 5;
+const PAUSE: Duration = Duration::from_millis(200);
+
+fn rename(from: &Path, to: &Path) -> Result<(), String> {
+    retry(|| fs::rename(from, to)).map_err(|e| format!("can't move {} to {}: {e}", name(from), name(to)))
+}
+
+/// Gone already is fine.
+fn remove(path: &Path) -> Result<(), String> {
+    retry(|| match fs::remove_file(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    })
+    .map_err(|e| format!("can't remove {}: {e}", name(path)))
+}
+
+fn retry(mut step: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    let mut tries = 1;
+    loop {
+        match step() {
+            Err(_) if tries < TRIES => {
+                tries += 1;
+                std::thread::sleep(PAUSE);
+            }
+            other => return other,
+        }
+    }
+}
+
+fn name(path: &Path) -> String {
+    path.file_name().map_or_else(|| "?".into(), |n| n.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::STOPPED;
+    use crate::testkit::{FakeNet, signed, temp_dir, v};
+    use augur_sign::key::generate;
+
+    fn layout(name: &str) -> Layout {
+        let layout = Layout::new(temp_dir(name));
+        fs::create_dir_all(layout.app_dir()).unwrap();
+        layout
+    }
+
+    /// The app as installed by `version`'s release.
+    fn put(layout: &Layout, version: &str, app: &[u8]) {
+        fs::write(layout.app(), app).unwrap();
+        fs::write(layout.manifest(), Manifest::for_app(app, v(version)).to_json()).unwrap();
+    }
+
+    fn read(path: &Path) -> Vec<u8> {
+        fs::read(path).unwrap()
+    }
+
+    #[test]
+    fn the_installed_version_comes_from_the_manifest() {
+        let l = layout("installed");
+        assert_eq!(installed(&l), None);
+        fs::write(l.app(), b"MZ app").unwrap();
+        assert_eq!(installed(&l), Some(Version::ZERO), "an app without its manifest");
+        fs::write(l.manifest(), "garbage").unwrap();
+        assert_eq!(installed(&l), Some(Version::ZERO));
+        put(&l, "0.4.1", b"MZ app");
+        assert_eq!(installed(&l), Some(v("0.4.1")));
+    }
+
+    #[test]
+    fn the_skip_file_holds_one_version() {
+        let l = layout("skip");
+        assert_eq!(skip_version(&l), None);
+        fs::write(l.skip(), "0.5.0\n").unwrap();
+        assert_eq!(skip_version(&l), Some(v("0.5.0")));
+        fs::write(l.skip(), "nonsense").unwrap();
+        assert_eq!(skip_version(&l), None);
+    }
+
+    #[test]
+    fn tidy_removes_a_leftover_download_and_puts_a_moved_app_back() {
+        let l = layout("tidy");
+        assert!(tidy(&l).is_empty(), "nothing to do");
+        fs::write(l.download(), b"half").unwrap();
+        fs::write(l.old_app(), b"MZ old").unwrap();
+        fs::write(l.old_manifest(), Manifest::for_app(b"MZ old", v("0.4.1")).to_json()).unwrap();
+        let said = tidy(&l);
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(!l.download().exists());
+        assert_eq!(read(&l.app()), b"MZ old");
+        assert_eq!(installed(&l), Some(v("0.4.1")));
+        assert!(!l.old_app().exists());
+    }
+
+    #[test]
+    fn tidy_leaves_an_unconfirmed_update_alone() {
+        let l = layout("tidy-unconfirmed");
+        put(&l, "0.5.0", b"MZ new");
+        fs::write(l.old_app(), b"MZ old").unwrap();
+        assert!(tidy(&l).is_empty());
+        assert_eq!(read(&l.app()), b"MZ new");
+        assert!(l.old_app().exists());
+    }
+
+    #[test]
+    fn a_download_that_matches_its_manifest_is_kept() {
+        let l = layout("download");
+        let pair = generate().unwrap();
+        let net = FakeNet::release(&pair, "0.5.0", b"MZ new app");
+        let manifest = Manifest::for_app(b"MZ new app", v("0.5.0"));
+        let mut seen = Vec::new();
+        download(&net, &l, &manifest, &mut |done| {
+            seen.push(done);
+            true
+        })
+        .unwrap();
+        assert_eq!(read(&l.download()), b"MZ new app");
+        assert_eq!(seen, [4, 8, 10], "progress after each piece");
+        assert_eq!(net.asked(), [app_url(v("0.5.0"))]);
+    }
+
+    #[test]
+    fn a_wrong_size_a_wrong_hash_a_stop_or_a_404_leaves_nothing() {
+        let l = layout("download-bad");
+        let pair = generate().unwrap();
+        let tampered = FakeNet::release(&pair, "0.5.0", b"MZ other!!");
+        let manifest = Manifest::for_app(b"MZ new app", v("0.5.0"));
+        let err = download(&tampered, &l, &manifest, &mut |_| true).unwrap_err();
+        assert!(err.contains("doesn't match"), "{err}");
+        assert!(!l.download().exists());
+
+        let bigger = FakeNet::release(&pair, "0.5.0", b"MZ new app and more");
+        assert!(download(&bigger, &l, &manifest, &mut |_| true).unwrap_err().contains("over"));
+        assert!(!l.download().exists());
+
+        let good = FakeNet::release(&pair, "0.5.0", b"MZ new app");
+        assert_eq!(download(&good, &l, &manifest, &mut |done| done < 8), Err(STOPPED.into()));
+        assert!(!l.download().exists());
+
+        assert!(download(&FakeNet::new(), &l, &manifest, &mut |_| true).unwrap_err().contains("404"));
+        assert!(!l.download().exists());
+    }
+
+    #[test]
+    fn a_first_install_puts_the_app_and_its_manifest_in_place() {
+        let l = layout("swap-first");
+        let pair = generate().unwrap();
+        let (manifest, _) = signed(&pair, "0.5.0", b"MZ new");
+        fs::write(l.download(), b"MZ new").unwrap();
+        swap(&l, &manifest).unwrap();
+        assert_eq!(read(&l.app()), b"MZ new");
+        assert_eq!(read(&l.manifest()), manifest);
+        assert!(!l.old_app().exists() && !l.download().exists());
+        assert_eq!(installed(&l), Some(v("0.5.0")));
+    }
+
+    #[test]
+    fn an_update_keeps_the_app_it_replaces_as_the_old_one() {
+        let l = layout("swap-update");
+        let pair = generate().unwrap();
+        put(&l, "0.4.1", b"MZ old");
+        let (manifest, _) = signed(&pair, "0.5.0", b"MZ new");
+        fs::write(l.download(), b"MZ new").unwrap();
+        swap(&l, &manifest).unwrap();
+        assert_eq!(read(&l.app()), b"MZ new");
+        assert_eq!(read(&l.old_app()), b"MZ old");
+        assert_eq!(Manifest::parse(&read(&l.old_manifest())).unwrap().version, v("0.4.1"));
+        assert_eq!(installed(&l), Some(v("0.5.0")));
+    }
+
+    #[test]
+    fn an_update_over_an_unconfirmed_one_keeps_the_old_app_that_last_started() {
+        let l = layout("swap-unconfirmed");
+        let pair = generate().unwrap();
+        put(&l, "0.5.0", b"MZ never started");
+        fs::write(l.old_app(), b"MZ old").unwrap();
+        fs::write(l.old_manifest(), Manifest::for_app(b"MZ old", v("0.4.1")).to_json()).unwrap();
+        let (manifest, _) = signed(&pair, "0.5.1", b"MZ newer");
+        fs::write(l.download(), b"MZ newer").unwrap();
+        swap(&l, &manifest).unwrap();
+        assert_eq!(read(&l.app()), b"MZ newer");
+        assert_eq!(read(&l.old_app()), b"MZ old");
+        assert_eq!(Manifest::parse(&read(&l.old_manifest())).unwrap().version, v("0.4.1"));
+    }
+
+    #[test]
+    fn a_swap_without_a_download_puts_everything_back() {
+        let l = layout("swap-fail");
+        put(&l, "0.4.1", b"MZ old");
+        let err = swap(&l, b"{}").unwrap_err();
+        assert!(err.contains("augur-app.download"), "{err}");
+        assert!(!err.contains(&l.app_dir().display().to_string()), "file names only: {err}");
+        assert_eq!(read(&l.app()), b"MZ old");
+        assert_eq!(installed(&l), Some(v("0.4.1")));
+        assert!(!l.old_app().exists());
+    }
+
+    #[test]
+    fn confirming_removes_the_old_app_and_the_skip() {
+        let l = layout("confirm");
+        put(&l, "0.5.1", b"MZ new");
+        fs::write(l.old_app(), b"MZ old").unwrap();
+        fs::write(l.old_manifest(), "{}").unwrap();
+        fs::write(l.skip(), "0.5.0").unwrap();
+        confirm(&l).unwrap();
+        assert!(!l.old_app().exists() && !l.old_manifest().exists() && !l.skip().exists());
+        assert_eq!(read(&l.app()), b"MZ new");
+        confirm(&l).unwrap();
+    }
+
+    #[test]
+    fn rolling_back_restores_the_old_app_and_skips_the_new_version() {
+        let l = layout("rollback");
+        put(&l, "0.5.0", b"MZ broken");
+        fs::write(l.old_app(), b"MZ old").unwrap();
+        fs::write(l.old_manifest(), Manifest::for_app(b"MZ old", v("0.4.1")).to_json()).unwrap();
+        roll_back(&l, v("0.5.0")).unwrap();
+        assert_eq!(read(&l.app()), b"MZ old");
+        assert_eq!(installed(&l), Some(v("0.4.1")));
+        assert_eq!(skip_version(&l), Some(v("0.5.0")));
+        assert!(!l.old_app().exists() && !l.old_manifest().exists());
+        assert!(roll_back(&l, v("0.4.1")).unwrap_err().contains("no old app"));
+    }
+}

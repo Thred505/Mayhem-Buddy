@@ -1,0 +1,11 @@
+[package]
+name = "augur-launcher"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+augur-sign = { path = "../augur-sign" }
+ring.workspace = true
+# The launcher trusts Windows' own certificate store, so a launcher from years ago still connects
+# after the roots bundled with it would have gone stale.
+ureq = { workspace = true, features = ["platform-verifier"] }
