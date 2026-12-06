@@ -151,7 +151,13 @@ pub fn draw_with_spells(ui: &mut Ui, view: &View, spells: Option<(&LobbySpells, 
         ui.painter().galley(area.min + sub.rest_at, sub.rest, SUB);
         if let Some((spells, icons)) = spells {
             let (rect, _) = ui.allocate_exact_size(lobby::panel_size(spells), Sense::hover());
-            lobby::paint(&mut ui.new_child(UiBuilder::new().max_rect(rect)), spells, icons);
+            lobby::paint(
+                &mut ui.new_child(UiBuilder::new().max_rect(rect)),
+                spells,
+                lobby::Layout::Panel,
+                &[],
+                icons,
+            );
         }
         ui.add_space(26.0);
         let data = theme::lines(ui, &view.data, fonts::ui(12.0), DATA, width, 1);

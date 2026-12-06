@@ -264,7 +264,9 @@ pub fn lobby(out: &Path, scale: f32, faces: UiFaces) {
     let size = lobby::panel_size(&spells);
     let img = raster::render_window(lobby::WIDTH, scale, Color32::TRANSPARENT, faces, |ui| {
         let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| lobby::paint(ui, &spells, &mut icons));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+            lobby::paint(ui, &spells, lobby::Layout::Panel, &[], &mut icons);
+        });
     });
     img.save(out.join("lobby-spells.png")).expect("save the PNG");
 }

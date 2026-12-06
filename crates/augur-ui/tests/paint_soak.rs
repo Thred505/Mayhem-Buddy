@@ -173,7 +173,9 @@ fn two_thousand_passes_keep_textures_galleys_memory_and_heap_flat() {
 
     let panel = egui::Rect::from_min_size(pos2(1600.0, 100.0), augur_ui::lobby::panel_size(&spells));
     soak("lobby panel", |_, ui, icons| {
-        ui.scope_builder(UiBuilder::new().max_rect(panel), |ui| augur_ui::lobby::paint(ui, &spells, icons));
+        ui.scope_builder(UiBuilder::new().max_rect(panel), |ui| {
+            augur_ui::lobby::paint(ui, &spells, augur_ui::lobby::Layout::Panel, &[], icons);
+        });
     });
 
     let notes = [

@@ -30,16 +30,73 @@ const ICON_CORNER: f32 = 4.0;
 const ICON_GAP: f32 = 4.0;
 const TEXT_GAP: f32 = 10.0;
 
-/// The size `paint` needs for `spells`, in points: give it at least this much.
+/// How the spells window lays the pairs out: the column beside the client, or one row (a strip)
+/// above, below or over its corner when there's no room beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    Panel,
+    Strip,
+}
+
+/// How a pair's row looks: at rest, under the pointer, pressed (the pointer down on it, or its
+/// spells being set), then "Set" or "Couldn't set" for a moment after a click.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RowState {
+    #[default]
+    Rest,
+    Hover,
+    Pressed,
+    Set,
+    Failed,
+}
+
+/// The strip's full height, in points: 8 above and below a 24 px icon row.
+pub const STRIP_HEIGHT: f32 = 40.0;
+
+/// The size `paint` needs for `spells` in the panel, in points: give it at least this much.
 pub fn panel_size(spells: &LobbySpells) -> Vec2 {
     vec2(WIDTH, 2.0 * PAD + HEADER + ROW * spells.pairs.len() as f32)
+}
+
+/// The size `paint` needs for `spells` laid out as `layout`, in points. The strip's width depends on
+/// the fonts: call it during a pass.
+pub fn size(ctx: &egui::Context, spells: &LobbySpells, layout: Layout) -> Vec2 {
+    let _ = ctx;
+    match layout {
+        Layout::Panel => panel_size(spells),
+        // Until the strip is drawn: the panel's width, one row high.
+        Layout::Strip => vec2(WIDTH, STRIP_HEIGHT),
+    }
+}
+
+/// Draw `spells` as `layout` from the top-left of `ui.max_rect()`, each pair's row as its state in
+/// `states` says (a missing one is at rest). Each pair's row rect, in order, in the `Ui`'s points:
+/// what a click hits. Until the strip and the states are drawn, every layout draws the panel.
+pub fn paint(
+    ui: &mut Ui,
+    spells: &LobbySpells,
+    layout: Layout,
+    states: &[RowState],
+    icons: &mut ItemIcons,
+) -> Vec<Rect> {
+    let _ = (layout, states);
+    paint_panel(ui, spells, icons);
+    let area = ui.max_rect();
+    (0..spells.pairs.len())
+        .map(|i| {
+            Rect::from_min_size(
+                pos2(area.left() + PAD, area.top() + PAD + HEADER + ROW * i as f32),
+                vec2(WIDTH - 2.0 * PAD, ROW),
+            )
+        })
+        .collect()
 }
 
 /// Draw `spells` from the top-left of `ui.max_rect()`, inside `panel_size(spells)`: the ground,
 /// "Best spells · <champion>" with the champion in ink, then a row per pair, its two icons and
 /// "Flash + Mark 52.1%". A spell without an icon leaves its place empty; when no spell has one,
 /// the names start at the left edge.
-pub fn paint(ui: &mut Ui, spells: &LobbySpells, icons: &mut ItemIcons) {
+fn paint_panel(ui: &mut Ui, spells: &LobbySpells, icons: &mut ItemIcons) {
     let area = ui.max_rect();
     let painter = ui.painter();
     painter.rect_filled(area, CORNER, BG);
@@ -153,7 +210,9 @@ mod tests {
         let mut shapes = Vec::new();
         for _ in 0..2 {
             let mut out = ctx.run_ui(input.clone(), |ui| {
-                ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| paint(ui, spells, icons));
+                ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+                    paint(ui, spells, Layout::Panel, &[], icons);
+                });
             });
             out.textures_delta.clear();
             shapes = out.shapes.into_iter().map(|c| c.shape).collect();
@@ -188,6 +247,55 @@ mod tests {
     }
 
     #[test]
+    fn paint_gives_each_pair_s_row_rect_in_order() {
+        let spells = annie();
+        let rect = Rect::from_min_size(pos2(100.0, 50.0), panel_size(&spells));
+        let ctx = Context::default();
+        fonts::install(&ctx, UiFaces::default());
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 400.0))),
+            ..Default::default()
+        };
+        let mut rows = Vec::new();
+        let mut icons = icons_for(&[4, 6, 13, 32]);
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+                    rows = paint(ui, &spells, Layout::Panel, &[RowState::Hover], &mut icons);
+                });
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(rows.len(), 3, "one per pair, a missing state counting as rest");
+        for (i, r) in rows.iter().enumerate() {
+            let want = Rect::from_min_size(
+                pos2(100.0 + PAD, 50.0 + PAD + HEADER + ROW * i as f32),
+                vec2(WIDTH - 2.0 * PAD, ROW),
+            );
+            assert_eq!(*r, want, "row {i}");
+            assert!(rect.contains_rect(*r));
+        }
+    }
+
+    #[test]
+    fn the_size_is_the_panel_s_or_a_strip_s_one_row() {
+        let ctx = Context::default();
+        fonts::install(&ctx, UiFaces::default());
+        let spells = annie();
+        let mut sizes = (Vec2::ZERO, Vec2::ZERO);
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(RawInput::default(), |ui| {
+                sizes = (size(ui.ctx(), &spells, Layout::Panel), size(ui.ctx(), &spells, Layout::Strip));
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(sizes.0, panel_size(&spells));
+        assert_eq!(sizes.1.y, STRIP_HEIGHT);
+        assert_eq!(STRIP_HEIGHT, 40.0, "8 above and below a 24 px icon row");
+        assert_eq!(RowState::default(), RowState::Rest);
+    }
+
+    #[test]
     fn the_panel_grows_a_row_per_pair() {
         let (one, three) = (panel_size(&spells(1)), panel_size(&spells(3)));
         assert_eq!(one.x, WIDTH);
@@ -205,7 +313,9 @@ mod tests {
         let mut icons = ItemIcons::new(Icons::default());
         let mut shapes = Vec::new();
         for _ in 0..2 {
-            let mut out = ctx.run_ui(input.clone(), |ui| paint(ui, &spells(3), &mut icons));
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                paint(ui, &spells(3), Layout::Panel, &[], &mut icons);
+            });
             out.textures_delta.clear();
             shapes = out.shapes;
         }
@@ -346,7 +456,9 @@ mod tests {
         let input = RawInput { screen_rect: Some(panel(&spells)), ..Default::default() };
         let mut icons = icons_for(&[4, 6, 13, 32]);
         let mut frame = || {
-            let mut out = ctx.run_ui(input.clone(), |ui| paint(ui, &spells, &mut icons));
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                paint(ui, &spells, Layout::Panel, &[], &mut icons);
+            });
             out.textures_delta.clear();
             out.shapes.len()
         };

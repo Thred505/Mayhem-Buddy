@@ -207,7 +207,13 @@ pub fn main_spells(lobby: Option<&Lobby>, overlay_failed: bool) -> Option<&Lobby
 pub fn paint_panel(ui: &mut Ui, rect: Rect, spells: &LobbySpells, icons: &mut ItemIcons) {
     let size = vec2(rect.w as f32, rect.h as f32) / ui.ctx().pixels_per_point();
     let panel = egui::Rect::from_min_size(ui.max_rect().min, size);
-    lobby::paint(&mut ui.new_child(UiBuilder::new().max_rect(panel)), spells, icons);
+    lobby::paint(
+        &mut ui.new_child(UiBuilder::new().max_rect(panel)),
+        spells,
+        lobby::Layout::Panel,
+        &[],
+        icons,
+    );
 }
 
 /// What the workers publish.
