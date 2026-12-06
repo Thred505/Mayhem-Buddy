@@ -695,6 +695,17 @@ mod tests {
             }
         }
         assert!(heights.windows(2).all(|w| w[0] == w[1]), "{heights:?}");
+        // The data line went onto the button row: 26 points, its own row and 14 points shorter
+        // than the 276 points it was.
+        let mut line = 0.0;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            line =
+                crate::theme::lines(ui, "Patch 16.23", crate::fonts::ui(12.0), crate::theme::DATA, 344.0, 1)
+                    .size()
+                    .y;
+        });
+        out.textures_delta.clear();
+        assert_eq!(heights[0], (276.0 - 26.0 - line - 14.0_f32).ceil(), "{heights:?}");
     }
 
     #[test]

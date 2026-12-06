@@ -6,12 +6,14 @@ use crate::theme::{self, BUTTON, BUTTON_TEXT, DATA, INK, MAIN_WIDTH, SUB, TEXT};
 use crate::{brand, fonts};
 use augur_core::game::Status;
 use egui::epaint::TextShape;
-use egui::{Align, Color32, Galley, Layout, Pos2, RichText, Sense, Shape, Ui, Vec2, vec2};
+use egui::{Align, Color32, Galley, Layout, Pos2, RichText, Sense, Shape, Ui, Vec2, pos2, vec2};
 use std::sync::Arc;
 
 /// The sub-line's width: it wraps 14 points short of the 344-point text column, so a long line
 /// ends clear of the window's right edge.
 const SUB_WIDTH: f32 = 330.0;
+/// The least space between the data line and the Open logs button.
+const DATA_GAP: f32 = 12.0;
 
 /// Everything the main window shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -65,11 +67,13 @@ pub fn lines(status: Status, champion: Option<&str>) -> Lines {
     }
 }
 
-/// "Data 16.23 · Play styles v1", or "Data 16.23" before a play-style list is loaded.
-pub fn data_line(patch: &str, styles_version: Option<u64>) -> String {
-    match styles_version {
-        Some(v) => format!("Data {patch} · Play styles v{v}"),
-        None => format!("Data {patch}"),
+/// "Patch 16.23 · 248 play styles": the data's patch and how many play styles the loaded list
+/// has, or "Patch 16.23" before a list is loaded. The list's version goes to augur.log instead.
+pub fn data_line(patch: &str, styles: Option<usize>) -> String {
+    match styles {
+        Some(1) => format!("Patch {patch} · 1 play style"),
+        Some(n) => format!("Patch {patch} · {n} play styles"),
+        None => format!("Patch {patch}"),
     }
 }
 
@@ -141,11 +145,6 @@ pub fn draw(ui: &mut Ui, view: &View) -> Action {
             brushed(ui, name, area.min, INK, 2.0);
         }
         ui.painter().galley(area.min + sub.rest_at, sub.rest, SUB);
-        ui.add_space(26.0);
-        let data = theme::lines(ui, &view.data, fonts::ui(12.0), DATA, width, 1);
-        let (rect, _) = ui.allocate_exact_size(vec2(width, data.size().y), Sense::hover());
-        ui.painter().galley(rect.min, data, DATA);
-        ui.add_space(14.0);
         ui.allocate_ui_with_layout(vec2(width, 30.0), Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
             ui.spacing_mut().button_padding = vec2(12.0, 4.0);
@@ -160,6 +159,12 @@ pub fn draw(ui: &mut Ui, view: &View) -> Action {
             if ui.scope(|ui| button_look(ui, BUTTON, BUTTON_TEXT).add(logs)).inner.clicked() {
                 action = Action::OpenLogs;
             }
+            // The data line left of the buttons, centred on their row: it wraps to a second row
+            // rather than reach Open logs.
+            let (row, left) = (ui.max_rect(), ui.available_rect_before_wrap());
+            let room = (left.right() - row.left() - DATA_GAP).max(0.0);
+            let data = theme::lines(ui, &view.data, fonts::ui(12.0), DATA, room, 2);
+            ui.painter().galley(pos2(row.left(), row.center().y - data.size().y / 2.0), data, DATA);
         });
     });
     action
@@ -337,16 +342,12 @@ mod tests {
     }
 
     #[test]
-    fn the_data_line_with_logs_off_fits_one_row_beside_the_longest_name() {
+    fn the_sub_line_fits_beside_the_longest_name() {
         // Segoe UI is wider or narrower than egui's font, so everything has to fit 40 points short.
         let spare = 40.0;
         let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
         let longest = pack.champions.iter().map(|c| c.name.as_str()).max_by_key(|n| n.chars().count());
         with_ui(|ui| {
-            let data = format!("{} · logs off", data_line("16.23", Some(1)));
-            assert_eq!(data, "Data 16.23 · Play styles v1 · logs off");
-            let row = theme::lines(ui, &data, fonts::ui(12.0), DATA, MAIN_WIDTH - 56.0 - spare, 1);
-            assert!(!row.elided && row.rows.len() == 1, "the data line is {} wide", row.size().x);
             for status in STATUSES {
                 let sub = sub_line(ui, &lines(status, longest), SUB_WIDTH - spare);
                 assert!(!sub.name.as_ref().is_some_and(|n| n.elided) && !sub.rest.elided, "{status:?}");
@@ -356,7 +357,60 @@ mod tests {
 
     #[test]
     fn the_data_line() {
-        assert_eq!(data_line("16.23", Some(1)), "Data 16.23 · Play styles v1");
-        assert_eq!(data_line("16.23", None), "Data 16.23");
+        assert_eq!(data_line("16.23", Some(248)), "Patch 16.23 · 248 play styles");
+        assert_eq!(data_line("16.23", Some(1)), "Patch 16.23 · 1 play style");
+        assert_eq!(data_line("16.23", None), "Patch 16.23");
+    }
+
+    /// The data line's text and the Open logs ground as painted, at `ppp` pixels per point.
+    fn data_and_button(data: &str, ppp: f32) -> (egui::Rect, usize, egui::Rect) {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx, fonts::UiFaces::default());
+        let view =
+            View { status: Status::InLobby, champion: Some("Nunu & Willump".into()), data: data.into() };
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(MAIN_WIDTH, 400.0))),
+            ..Default::default()
+        };
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+        let mut found = (None, None);
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                draw(ui, &view);
+            });
+            out.textures_delta.clear();
+            for c in &out.shapes {
+                match &c.shape {
+                    Shape::Text(t) if t.galley.text().starts_with("Patch") => {
+                        found.0 =
+                            Some((egui::Rect::from_min_size(t.pos, t.galley.size()), t.galley.rows.len()));
+                    }
+                    Shape::Rect(r) if r.fill == BUTTON => found.1 = Some(r.rect),
+                    _ => {}
+                }
+            }
+        }
+        let ((text, rows), ground) = (found.0.expect("the data line"), found.1.expect("Open logs"));
+        (text, rows, ground)
+    }
+
+    #[test]
+    fn the_data_line_sits_left_on_the_button_row_and_never_reaches_open_logs() {
+        for ppp in [1.0, 1.5] {
+            for (data, rows) in [("Patch 16.23", 1), ("Patch 16.23 · 9999 play styles · logs off", 2)] {
+                let (text, got, ground) = data_and_button(data, ppp);
+                assert!(got <= rows, "{data} at {ppp}: {got} rows");
+                assert_eq!(text.left(), 28.0, "{data} at {ppp}: at the text column's left");
+                assert!(text.right() + 6.0 <= ground.left(), "{data} at {ppp}: {text:?} reaches {ground:?}");
+                assert!(
+                    (text.center().y - ground.center().y).abs() <= 1.0,
+                    "{data} at {ppp}: centred on the row"
+                );
+                assert!(
+                    text.top() >= ground.top() - 0.5 && text.bottom() <= ground.bottom() + 0.5,
+                    "{data} at {ppp}"
+                );
+            }
+        }
     }
 }

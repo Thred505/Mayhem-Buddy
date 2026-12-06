@@ -395,7 +395,7 @@ impl<'a> Runner<'a> {
     /// What the main window shows now.
     pub fn view(&self) -> View {
         let champion = self.watcher.game().and_then(|g| g.champion);
-        let mut data = data_line(&self.pack.patch, self.styles_all.as_ref().map(|s| s.version));
+        let mut data = data_line(&self.pack.patch, self.styles_all.as_ref().map(|s| s.styles.len()));
         if self.log.is_none() {
             data.push_str(" · logs off");
         }
@@ -1627,7 +1627,7 @@ pub(crate) mod tests {
         let t0 = Instant::now();
         let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let v = r.view();
-        assert_eq!((v.status, v.champion, v.data.as_str()), (Status::WaitingForLeague, None, "Data 16.22"));
+        assert_eq!((v.status, v.champion, v.data.as_str()), (Status::WaitingForLeague, None, "Patch 16.22"));
         r.swap_styles(styles(), "built in", &[]);
         let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
         env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));
@@ -1637,7 +1637,7 @@ pub(crate) mod tests {
         let v = r.view();
         assert_eq!(v.status, Status::InGame);
         assert_eq!(v.champion.as_deref(), Some("Annie"));
-        assert_eq!(v.data, "Data 16.22 · Play styles v3");
+        assert_eq!(v.data, "Patch 16.22 · 1 play style");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1662,7 +1662,7 @@ pub(crate) mod tests {
         let mut newer = pack();
         (newer.patch, newer.aramhex_seq) = ("16.23".into(), 19);
         r.take(FromUpdate::Pack(newer, Outcome::Updated));
-        assert_eq!(r.view().data, "Data 16.23 · Play styles v3");
+        assert_eq!(r.view().data, "Patch 16.23 · 1 play style");
         let log = read_log(&dir, "augur.log");
         assert!(log.contains("Data: patch 16.23 (AramHex #19); refresh: Updated"), "{log}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -1676,6 +1676,10 @@ pub(crate) mod tests {
         r.swap_styles(styles(), "built in", &[]);
         let mut newer = styles();
         newer.version = 4;
+        // A newer list with one more style: the count follows it.
+        let mut more = newer.styles[0].clone();
+        more.id = "punch-loop-two".into();
+        newer.styles.push(more);
         let refreshed = Refreshed { styles: newer, icons: None, outcome: Outcome::Updated, warnings: vec![] };
         let reasons = crate::built_in_reasons();
         let v = reasons.version;
@@ -1685,10 +1689,10 @@ pub(crate) mod tests {
             reasons_outcome: Outcome::Updated,
             offline: false,
         }));
-        assert_eq!(r.view().data, "Data 16.22 · Play styles v4");
+        assert_eq!(r.view().data, "Patch 16.22 · 2 play styles");
         assert_eq!(r.reasons.version, v);
         let log = read_log(&dir, "augur.log");
-        assert!(log.contains("Play styles: v4 (1 styles); refresh: Updated"), "{log}");
+        assert!(log.contains("Play styles: v4 (2 styles); refresh: Updated"), "{log}");
         assert!(log.contains(&format!("Card reasons: v{v}; refresh: Updated")), "{log}");
         assert!(!log.contains("Data: patch"), "the pack came on its own: {log}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -3556,9 +3560,9 @@ pub(crate) mod tests {
         let ocr = three_cards();
         let t0 = Instant::now();
         let mut r = Runner::new(&ocr, pack(), &dir, t0);
-        assert_eq!(r.view().data, "Data 16.22 · logs off");
+        assert_eq!(r.view().data, "Patch 16.22 · logs off");
         r.swap_styles(styles(), "built in", &[]);
-        assert_eq!(r.view().data, "Data 16.22 · Play styles v3 · logs off");
+        assert_eq!(r.view().data, "Patch 16.22 · 1 play style · logs off");
         let mut env = FakeEnv::default();
         in_mayhem_game(&mut env);
         env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));

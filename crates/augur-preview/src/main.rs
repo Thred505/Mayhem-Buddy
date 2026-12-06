@@ -62,7 +62,7 @@ fn main() {
         img.save(out.join(format!("{name}.png"))).expect("save the PNG");
     }
 
-    let data = status::data_line("16.23", Some(1));
+    let data = status::data_line("16.23", Some(248));
     for (name, st) in [
         ("main-waiting", Status::WaitingForLeague),
         ("main-league-open", Status::LeagueOpen),

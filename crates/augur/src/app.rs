@@ -53,7 +53,7 @@ pub fn run(
     let view = View {
         status: Status::WaitingForLeague,
         champion: None,
-        data: data_line(&pack.patch, Some(styles.version)),
+        data: data_line(&pack.patch, Some(styles.styles.len())),
     };
     let shared = Arc::new(Mutex::new(Shared {
         startup: Startup::new(Instant::now()),
