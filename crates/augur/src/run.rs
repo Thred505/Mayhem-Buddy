@@ -891,10 +891,11 @@ impl<'a> Runner<'a> {
         let (w, h) = (cap.w as u32, cap.h as u32);
         // What the overlay draws now and drew a moment ago, followed even while it's kept out of
         // captures, so a change of that is known. While its marks show in captures, they're
-        // blanked first, and the cards' marks stand in for the pixel check.
+        // blanked first; while card marks are blanked, carried ones too, the band stands in for
+        // the pixel check, whose rows they cover.
         let on_screen = self.overlay();
         let ink = self.ink.at(&on_screen, now);
-        let marks_up = self.ink_in_captures && !on_screen.cards.is_empty();
+        let marks_up = self.ink_in_captures && self.ink.cards_blanked();
         if self.ink_in_captures {
             ink::blank(&mut bgra, w, &ink::in_capture(&ink, cap));
         }
@@ -2690,13 +2691,19 @@ pub(crate) mod tests {
     /// The capture of a 1920x1080 screen with cards at `offsets` (card pitches from the middle),
     /// drawn as `screen_with_cards` draws its three.
     fn cards_at(offsets: &[f32]) -> Vec<u8> {
+        cards_drawn(offsets, true)
+    }
+
+    /// The same, with a light rim round each card's body or without one: then only the body
+    /// tells the pixel check the cards are up.
+    fn cards_drawn(offsets: &[f32], rim: bool) -> Vec<u8> {
         let img = image::RgbaImage::from_fn(1920, 1080, |x, y| {
             let n = ((x * 7 + y * 13) % 40) as u8;
             let mut px = [60 + n, 100 + n, 90 + n, 255];
             for k in offsets {
                 let dx = (x as f32 - (960.0 + k * 368.0)).abs();
                 if dx <= 160.0 && (193.0..=718.0).contains(&(y as f32)) {
-                    px = if dx >= 138.0 { [190, 190, 190, 255] } else { [1, 15, 16, 255] };
+                    px = if rim && dx >= 138.0 { [190, 190, 190, 255] } else { [1, 15, 16, 255] };
                 }
             }
             image::Rgba(px)
@@ -2748,6 +2755,41 @@ pub(crate) mod tests {
         // Kept out of captures, the reader is as before: this screen's notes would read.
         let (log, _) = notes_under_a_flip(false);
         assert!(log.contains("Blade Waltz"), "{log}");
+    }
+
+    #[test]
+    fn one_unread_look_with_the_marks_up_doesn_t_close_the_cards() {
+        // The marks go with a look that reads fewer than two cards, but their ink stays blanked
+        // for a second: meanwhile the pixel check would read blanked card bodies, so the band
+        // decides, as while the marks were up.
+        let dir = logs_dir("ink-unread");
+        let ocr = PixelOcr(vec![(MP, "Mystic Punch"), (SH, "Sneakerhead"), (SW, "Symphony of War")]);
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        r.set_ink_in_captures(true);
+        let mut env = FakeEnv::default();
+        overlay_game(&mut r, &mut env, true, false);
+        let mut cards = cards_drawn(&[-1.0, 0.0, 1.0], false);
+        for (slot, rgb) in [MP, SH, SW].into_iter().enumerate() {
+            paint_at(&mut cards, 1536, title_block(Layout::Three, slot), rgb);
+        }
+        env.screen = Some(cards.clone());
+        r.tick(&mut env, t0);
+        let mut hovered = cards_drawn(&[-1.0, 0.0, 1.0], false);
+        paint_at(&mut hovered, 1536, title_block(Layout::Three, 1), SH);
+        env.screen = Some(hovered);
+        r.tick(&mut env, ms(t0, 200));
+        assert!(r.overlay().cards.is_empty(), "fewer than two read: the marks go");
+        env.screen = Some(cards);
+        r.tick(&mut env, ms(t0, 400));
+        assert_eq!(r.overlay().cards.len(), 3, "read again at the next look");
+        for at in (600..=3000).step_by(200) {
+            r.tick(&mut env, ms(t0, at));
+            assert!(r.tracker.cards_up(), "still up at {at} ms");
+        }
+        let game = read_log(&dir, "game-");
+        assert!(!game.contains("Cards closed"), "{game}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

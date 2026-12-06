@@ -6,7 +6,7 @@
 //! Pure: rects in screen pixels, then in a capture's pixels.
 
 use augur_core::geometry::Rect;
-use augur_core::overlay::Overlay;
+use augur_core::overlay::{Card, DeadPanel, Overlay};
 use augur_ui::place::{self, RATE_SIZE, Scale};
 use egui::{pos2, vec2};
 use std::time::{Duration, Instant};
@@ -28,7 +28,9 @@ pub fn of(overlay: &Overlay) -> Vec<Rect> {
     let at = |r: egui::Rect| screen(r.expand(s.len(MARGIN)), *client);
     let mut ink = Vec::new();
     for card in cards {
-        let m = place::card(card.frame, s);
+        // A card's strip holds all of its marks, whatever they say.
+        let Card { frame, grade: _, win_rate: _, note: _ } = card;
+        let m = place::card(*frame, s);
         let grade = egui::Rect::from_center_size(m.grade, vec2(s.len(70.0), s.len(76.0)));
         let stroke = egui::Rect::from_min_size(m.stroke, vec2(s.len(80.0), s.len(18.0)));
         let rate = egui::Rect::from_min_size(m.rate, vec2(s.len(80.0), s.len(RATE_SIZE)));
@@ -49,8 +51,9 @@ pub fn of(overlay: &Overlay) -> Vec<Rect> {
     if cards.is_empty()
         && let Some(panel) = dead
     {
-        let goal = panel.goal.iter().flat_map(|g| g.split(" · ")).count();
-        let d = place::dead(goal, panel.items.len(), s);
+        let DeadPanel { title: _, goal, items } = panel;
+        let goal = goal.iter().flat_map(|g| g.split(" · ")).count();
+        let d = place::dead(goal, items.len(), s);
         let lines = d.goal.iter().fold(d.shade.union(d.title), |all, r| all.union(*r));
         // An icon's outline and drop reach a few pixels past it; the margin holds them.
         let all = d.items.iter().fold(lines, |all, row| all.union(row.icon).union(row.name));
@@ -86,8 +89,9 @@ pub fn blank(bgra: &mut [u8], w: u32, rects: &[Rect]) {
     let w = w as usize;
     let h = bgra.len() / 4 / w.max(1);
     for r in rects {
-        let (x0, x1) = ((r.x.max(0) as usize).min(w), (r.x.saturating_add(r.w).max(0) as usize).min(w));
-        let (y0, y1) = ((r.y.max(0) as usize).min(h), (r.y.saturating_add(r.h).max(0) as usize).min(h));
+        let (x0, y0) = ((r.x.max(0) as usize).min(w), (r.y.max(0) as usize).min(h));
+        let x1 = (r.x.saturating_add(r.w).max(0) as usize).clamp(x0, w);
+        let y1 = (r.y.saturating_add(r.h).max(0) as usize).clamp(y0, h);
         for y in y0..y1 {
             for px in bgra[(y * w + x0) * 4..(y * w + x1) * 4].chunks_exact_mut(4) {
                 px.copy_from_slice(&[0, 0, 0, 255]);
@@ -122,6 +126,12 @@ impl Ink {
         ink.extend(self.carried.iter().rev().flat_map(|(rects, _, _)| rects.iter().copied()));
         ink
     }
+
+    /// Whether the last `at` blanks card marks: the overlay's now, or ones still carried. Their
+    /// strips cover the rows the pixel check reads.
+    pub fn cards_blanked(&self) -> bool {
+        !self.shown.cards.is_empty() || self.carried.iter().any(|(_, _, with_cards)| *with_cards)
+    }
 }
 
 #[cfg(test)]
@@ -129,7 +139,7 @@ mod tests {
     use super::*;
     use augur_core::geometry::{Layout, band_rows, capture_rect, card_frames};
     use augur_core::icons::Icons;
-    use augur_core::overlay::{Card, DeadPanel, Grade, Item};
+    use augur_core::overlay::{Grade, Item};
     use augur_ui::fonts::{self, UiFaces};
     use augur_ui::overlay::{ItemIcons, paint};
     use egui::{Context, Pos2, RawInput, Shape, ViewportId};
@@ -308,7 +318,15 @@ mod tests {
     fn blanking_blacks_out_only_the_rects() {
         let (w, h) = (6u32, 4u32);
         let mut bgra = vec![200u8; (w * h * 4) as usize];
-        blank(&mut bgra, w, &[Rect { x: 1, y: 1, w: 2, h: 2 }, Rect { x: 5, y: 3, w: 4, h: 4 }]);
+        blank(
+            &mut bgra,
+            w,
+            &[
+                Rect { x: 1, y: 1, w: 2, h: 2 },
+                Rect { x: 5, y: 3, w: 4, h: 4 },
+                Rect { x: 4, y: 0, w: -3, h: -2 },
+            ],
+        );
         let px = |x: u32, y: u32| &bgra[((y * w + x) * 4) as usize..((y * w + x) * 4 + 4) as usize];
         for (x, y) in [(1, 1), (2, 1), (1, 2), (2, 2), (5, 3)] {
             assert_eq!(px(x, y), [0, 0, 0, 255], "{x},{y}");
@@ -342,6 +360,26 @@ mod tests {
         ink.at(&cards, ms(11_000));
         let both = ink.at(&rerolled, ms(11_200));
         assert_eq!(both, [of(&rerolled), of(&cards)].concat());
+    }
+
+    #[test]
+    fn card_ink_counts_as_blanked_while_it_s_carried() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let c = client(1920, 1080);
+        let (cards, panel) = (with_cards(c, Layout::Three), dead(c));
+        let empty = Overlay { client: c, ..Overlay::default() };
+        let mut ink = Ink::default();
+        ink.at(&panel, t0);
+        assert!(!ink.cards_blanked(), "the panel isn't card ink");
+        ink.at(&cards, ms(100));
+        assert!(ink.cards_blanked());
+        ink.at(&empty, ms(200));
+        assert!(ink.cards_blanked(), "the marks' ink is carried");
+        ink.at(&empty, ms(1_199));
+        assert!(ink.cards_blanked());
+        ink.at(&empty, ms(1_200));
+        assert!(!ink.cards_blanked(), "a second on");
     }
 
     #[test]
