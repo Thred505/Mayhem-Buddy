@@ -547,7 +547,7 @@ mod tests {
 
     fn ctx() -> Context {
         let ctx = Context::default();
-        fonts::install(&ctx, UiFaces { regular: None, semibold: None });
+        fonts::install(&ctx, UiFaces::default());
         ctx
     }
 

@@ -1,7 +1,8 @@
 //! Fonts: Caveat Brush for the wordmark and the grades, and Caveat SemiBold for the overlay's
 //! handwriting (both bundled, SIL Open Font License; see THIRD-PARTY-NOTICES.md), and the Windows
-//! UI faces Segoe UI and Segoe UI Semibold for the text, read from the system at startup. A face
-//! that can't be read falls back to egui's default.
+//! UI faces Segoe UI, Segoe UI Semibold and Segoe UI Semibold Italic for the text, read from the
+//! system at startup. A face that can't be read falls back to egui's default (the italic to the
+//! semibold, which the tracker then slants).
 
 use egui::{FontData, FontDefinitions, FontFamily, FontId};
 use std::sync::Arc;
@@ -15,6 +16,7 @@ pub const BRUSH: &str = "caveat-brush";
 pub const HAND: &str = "caveat";
 pub const UI: &str = "ui";
 pub const UI_STRONG: &str = "ui-strong";
+pub const UI_STRONG_ITALIC: &str = "ui-strong-italic";
 /// egui's own monospace face, the last stop for a glyph no other face has (Caveat has no "→").
 const LAST: &str = "Hack";
 
@@ -23,14 +25,17 @@ const LAST: &str = "Hack";
 pub struct UiFaces {
     pub regular: Option<Vec<u8>>,
     pub semibold: Option<Vec<u8>>,
+    pub semibold_italic: Option<Vec<u8>>,
 }
 
 impl UiFaces {
-    /// Segoe UI and Segoe UI Semibold from a Windows fonts folder (`C:\Windows\Fonts`).
+    /// Segoe UI, Segoe UI Semibold and Segoe UI Semibold Italic from a Windows fonts folder
+    /// (`C:\Windows\Fonts`).
     pub fn segoe(fonts_dir: &std::path::Path) -> UiFaces {
         UiFaces {
             regular: std::fs::read(fonts_dir.join("segoeui.ttf")).ok(),
             semibold: std::fs::read(fonts_dir.join("seguisb.ttf")).ok(),
+            semibold_italic: std::fs::read(fonts_dir.join("seguisbi.ttf")).ok(),
         }
     }
 }
@@ -51,6 +56,13 @@ pub fn install(ctx: &egui::Context, faces: UiFaces) {
         }
         defs.families.insert(FontFamily::Name(name.into()), family);
     }
+    // The italic, else the semibold (slanted where it's used), else egui's own.
+    let mut italic = defs.families[&FontFamily::Name(UI_STRONG.into())].clone();
+    if let Some(bytes) = faces.semibold_italic {
+        defs.font_data.insert(UI_STRONG_ITALIC.into(), Arc::new(FontData::from_owned(bytes)));
+        italic.insert(0, UI_STRONG_ITALIC.to_string());
+    }
+    defs.families.insert(FontFamily::Name(UI_STRONG_ITALIC.into()), italic);
     // Caveat, then a face with the arrows and dots Caveat lacks: Segoe UI Semibold when there.
     defs.font_data.insert(HAND.into(), Arc::new(FontData::from_static(CAVEAT)));
     let mut hand = vec![HAND.to_string()];
@@ -61,20 +73,31 @@ pub fn install(ctx: &egui::Context, faces: UiFaces) {
     ctx.set_fonts(defs);
 }
 
+/// Caveat SemiBold at `size` points: the overlay's handwriting.
 pub fn hand(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(HAND.into()))
 }
 
+/// Caveat Brush at `size` points: the wordmark, the status line, the grades and the tracker's title.
 pub fn brush(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(BRUSH.into()))
 }
 
+/// Segoe UI at `size` points.
 pub fn ui(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(UI.into()))
 }
 
+/// Segoe UI Semibold at `size` points.
 pub fn strong(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(UI_STRONG.into()))
+}
+
+/// Segoe UI Semibold Italic at `size` points, and whether that face is missing, so the text has to
+/// be slanted by hand (egui's `TextFormat::italics`).
+pub fn strong_italic(ctx: &egui::Context, size: f32) -> (FontId, bool) {
+    let has = ctx.fonts(|f| f.definitions().font_data.contains_key(UI_STRONG_ITALIC));
+    (FontId::new(size, FontFamily::Name(UI_STRONG_ITALIC.into())), !has)
 }
 
 #[cfg(test)]
@@ -100,7 +123,9 @@ mod tests {
 
     #[test]
     fn the_hand_family_is_caveat_first_and_has_every_glyph_the_notes_use() {
-        for faces in [UiFaces::default(), UiFaces { regular: None, semibold: Some(CAVEAT_BRUSH.to_vec()) }] {
+        for faces in
+            [UiFaces::default(), UiFaces { semibold: Some(CAVEAT_BRUSH.to_vec()), ..UiFaces::default() }]
+        {
             let strong = faces.semibold.is_some();
             let ctx = egui::Context::default();
             install(&ctx, faces);
@@ -112,5 +137,32 @@ mod tests {
             let text = "+60 haste → 145 / 220 · E 4.9 s, Luden's Echo… 25% ?";
             assert!(ctx.fonts_mut(|f| f.has_glyphs(&hand(23.0), text)), "{family:?}");
         }
+    }
+
+    #[test]
+    fn the_italic_is_its_own_face_when_there_else_the_semibold_slanted() {
+        let installed = |faces| {
+            let ctx = egui::Context::default();
+            install(&ctx, faces);
+            ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+            let family =
+                ctx.fonts(|f| f.definitions().families[&FontFamily::Name(UI_STRONG_ITALIC.into())].clone());
+            (family, strong_italic(&ctx, 18.0).1)
+        };
+        let both = UiFaces {
+            semibold: Some(CAVEAT_BRUSH.to_vec()),
+            semibold_italic: Some(CAVEAT.to_vec()),
+            ..UiFaces::default()
+        };
+        let (family, slant) = installed(both);
+        assert_eq!(
+            (&family[..2], slant),
+            (&[UI_STRONG_ITALIC.to_string(), UI_STRONG.to_string()][..], false)
+        );
+        let (family, slant) =
+            installed(UiFaces { semibold: Some(CAVEAT_BRUSH.to_vec()), ..UiFaces::default() });
+        assert_eq!((family[0].as_str(), slant), (UI_STRONG, true), "no italic: the semibold, slanted");
+        let (_, slant) = installed(UiFaces::default());
+        assert!(slant);
     }
 }

@@ -28,7 +28,11 @@ fn dejavu(name: &str) -> Option<Vec<u8>> {
 fn faces(dir: Option<&Path>) -> UiFaces {
     match dir {
         Some(d) => UiFaces::segoe(d),
-        None => UiFaces { regular: dejavu("DejaVuSans.ttf"), semibold: dejavu("DejaVuSans-Bold.ttf") },
+        None => UiFaces {
+            regular: dejavu("DejaVuSans.ttf"),
+            semibold: dejavu("DejaVuSans-Bold.ttf"),
+            semibold_italic: dejavu("DejaVuSans-BoldOblique.ttf"),
+        },
     }
 }
 

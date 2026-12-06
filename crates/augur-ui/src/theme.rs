@@ -12,6 +12,15 @@ pub const FADED: Color32 = Color32::from_rgb(0xd9, 0xb3, 0xad);
 pub const OUTLINE: Color32 = Color32::from_rgb(0x05, 0x09, 0x0c);
 /// The overlay's scrim and shades, always at partial alpha.
 pub const SCRIM: Color32 = Color32::from_rgb(0x04, 0x0a, 0x0e);
+/// The tracker's words around a value: "haste", "/ 255", "needs", "or AD:".
+pub const QUIET: Color32 = Color32::from_rgb(0xc3, 0xcb, 0xd0);
+/// The tracker's progress, by how far along it is: far (the ink, lifted to hold AA at 18 px), near
+/// (amber, the tracker's accent) and reached (teal).
+pub const FAR: Color32 = Color32::from_rgb(0xff, 0x7a, 0x6b);
+pub const NEAR: Color32 = Color32::from_rgb(0xff, 0xc1, 0x4f);
+pub const REACHED: Color32 = Color32::from_rgb(0x5e, 0xe3, 0xd2);
+/// The tracker's condition, a rule to keep: "Keep E at rank 1".
+pub const CONDITION: Color32 = Color32::from_rgb(0xc9, 0xb6, 0xff);
 /// Window body.
 pub const BG: Color32 = Color32::from_rgb(0x0c, 0x11, 0x16);
 /// Status line.

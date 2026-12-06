@@ -3,6 +3,7 @@
 //! `Ui` or `Painter`, and `augur-preview` renders them to PNG on Linux.
 
 pub mod brand;
+pub mod combo;
 pub mod fonts;
 pub mod lobby;
 pub mod overlay;

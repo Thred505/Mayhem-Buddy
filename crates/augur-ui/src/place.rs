@@ -7,6 +7,7 @@
 //! The mock cards have a 2 px border, and the marks sit inside it. Two marks differ from the mocks:
 //! the notes sit 12 px higher, and the win rate goes at the grade's foot. Both came with the win rates.
 
+use augur_core::combo::Combo;
 use augur_core::geometry;
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
 
@@ -176,6 +177,128 @@ pub fn dead(goal_rows: usize, items: usize, s: Scale) -> DeadColumn {
     DeadColumn { title, goal, items, shade }
 }
 
+/// The tracker's text column at placement A: its left edge, its top and its width.
+pub const COMBO_LEFT: f32 = 34.0;
+pub const COMBO_TOP: f32 = 300.0;
+pub const COMBO_WIDTH: f32 = 330.0;
+/// The tracker's rows: the title (Caveat Brush 28 px), the progress line (its number 23 px) and a
+/// body line (18 px: the condition, each line of the tip).
+pub const COMBO_TITLE: f32 = 36.0;
+pub const COMBO_TRACK: f32 = 28.0;
+pub const COMBO_LINE: f32 = 24.0;
+/// The tracker's item icons in both sizes, and the other build's.
+pub const COMBO_ICON: f32 = 40.0;
+pub const COMBO_ALT_ICON: f32 = 32.0;
+/// Space above the condition, the compact icon row, each expanded item row and the other row.
+const COMBO_GAPS: [f32; 4] = [2.0, 10.0, 8.0, 16.0];
+/// The icons and the other row sit 2 px inside the column; icons 8 px apart in the compact row; a
+/// name 12 px after its icon.
+const COMBO_INSET: f32 = 2.0;
+const COMBO_ICON_GAP: f32 = 8.0;
+const COMBO_NAME_GAP: f32 = 12.0;
+/// The condition's margin rule: a 12 × 24 box, 17 px left of the column.
+const COMBO_RULE: (f32, f32, f32) = (17.0, 12.0, 24.0);
+/// The shade: an ellipse centered 110 px into the column and on the block, 260 px across, and
+/// 90 px taller than the block on each side.
+const COMBO_SHADE: (f32, f32, f32) = (110.0, 260.0, 90.0);
+/// The outlines reach this far past a mark: the drop's 3 px under the brush, plus its outline.
+const COMBO_INK_MARGIN: f32 = 5.0;
+
+/// Where the tracker's marks go. Every rect is a line box; text sits in it, icons fill it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComboPlace {
+    pub title: Rect,
+    pub track: Option<Rect>,
+    pub condition: Option<Rect>,
+    /// The condition's margin rule, left of the column.
+    pub rule: Option<Rect>,
+    /// The tip, one row per line.
+    pub tip: Option<Rect>,
+    /// The item icons: one row of them in the compact, one per item row expanded.
+    pub icons: Vec<Rect>,
+    /// Expanded: each item's name, beside its icon and as tall. Empty in the compact.
+    pub names: Vec<Rect>,
+    /// Expanded with another build: its row, the "or AD:" label at its left, then the icons.
+    pub other: Option<Rect>,
+    /// The ellipse the shade fills.
+    pub shade: Rect,
+    /// Everything inked, outlines and drops included (not the shade).
+    pub ink: Rect,
+}
+
+/// The tracker `combo`, with its tip in `tip_lines` lines (0 without a tip).
+pub fn combo(c: &Combo, tip_lines: usize, s: Scale) -> ComboPlace {
+    let left = s.len(COMBO_LEFT);
+    let width = s.len(COMBO_WIDTH);
+    let row = |top: f32, h: f32| Rect::from_min_size(pos2(left, top), vec2(width, s.len(h)));
+    let mut y = s.len(COMBO_TOP);
+    let mut next = |h: f32, gap: f32| {
+        y += s.len(gap);
+        let r = row(y, h);
+        y = r.bottom();
+        r
+    };
+    let title = next(COMBO_TITLE, 0.0);
+    let track = c.track.is_some().then(|| next(COMBO_TRACK, 0.0));
+    let condition = c.condition.is_some().then(|| next(COMBO_LINE, COMBO_GAPS[0]));
+    let tip = (c.tip.is_some() && tip_lines > 0).then(|| next(COMBO_LINE * tip_lines as f32, 0.0));
+    let inset = left + s.len(COMBO_INSET);
+    let (mut icons, mut names, mut other) = (Vec::new(), Vec::new(), None);
+    if c.expanded {
+        for _ in &c.items {
+            let r = next(COMBO_ICON, COMBO_GAPS[2]);
+            let icon = Rect::from_min_size(pos2(inset, r.top()), Vec2::splat(s.len(COMBO_ICON)));
+            names.push(Rect::from_min_max(pos2(icon.right() + s.len(COMBO_NAME_GAP), r.top()), r.max));
+            icons.push(icon);
+        }
+        other = c.other.is_some().then(|| {
+            let r = next(COMBO_ALT_ICON, COMBO_GAPS[3]);
+            Rect::from_min_max(pos2(inset, r.top()), r.max)
+        });
+    } else if !c.items.is_empty() {
+        let r = next(COMBO_ICON, COMBO_GAPS[1]);
+        let step = s.len(COMBO_ICON + COMBO_ICON_GAP);
+        icons = (0..c.items.len())
+            .map(|k| {
+                Rect::from_min_size(pos2(inset + k as f32 * step, r.top()), Vec2::splat(s.len(COMBO_ICON)))
+            })
+            .collect();
+    }
+    let top = title.top();
+    let (dx, rx, ry) = COMBO_SHADE;
+    let shade = Rect::from_center_size(
+        pos2(left + s.len(dx), (top + y) / 2.0),
+        vec2(2.0 * s.len(rx), y - top + 2.0 * s.len(ry)),
+    );
+    let rule = condition.map(|r| {
+        let (dx, w, h) = COMBO_RULE;
+        Rect::from_min_size(pos2(left - s.len(dx), r.top()), vec2(s.len(w), s.len(h)))
+    });
+    let mut ink = Rect::from_min_max(pos2(left, top), pos2(left + width, y));
+    if let Some(r) = rule {
+        ink = ink.union(r);
+    }
+    ComboPlace {
+        title,
+        track,
+        condition,
+        rule,
+        tip,
+        icons,
+        names,
+        other,
+        shade,
+        ink: ink.expand(s.len(COMBO_INK_MARGIN)),
+    }
+}
+
+/// Everything the tracker `combo` changes on screen, its shade included, for masking it out of
+/// captures: the bounds with a two-line tip, never smaller than what's drawn.
+pub fn combo_bounds(c: &Combo, s: Scale) -> Rect {
+    let p = combo(c, if c.tip.is_some() { 2 } else { 0 }, s);
+    p.ink.union(p.shade)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,6 +446,99 @@ mod tests {
         }
     }
 
+    /// Ashe's Archmage loop from the mocks: a goal, a held rank and four items.
+    fn ashe(expanded: bool) -> Combo {
+        use augur_core::combo::{OtherBuild, Progress, Track};
+        use augur_core::overlay::Item;
+        let item = |id| Item { id, name: format!("item {id}") };
+        Combo {
+            title: "Archmage loop".into(),
+            star: false,
+            track: Some(Track::Stat {
+                label: "haste".into(),
+                now: "85".into(),
+                target: "255".into(),
+                progress: Progress::Far,
+            }),
+            condition: Some("Keep E at rank 1".into()),
+            tip: None,
+            items: vec![item(4629), item(3118), item(4005), item(4628)],
+            other: Some(OtherBuild { name: "AD".into(), items: vec![item(3032), item(3085)] }),
+            expanded,
+        }
+    }
+
+    #[test]
+    fn the_compact_tracker_at_1080p_matches_the_mock() {
+        let p = combo(&ashe(false), 0, Scale::new(1080, 1.0));
+        assert_eq!(p.title, Rect::from_min_size(pos2(34.0, 300.0), vec2(330.0, 36.0)));
+        assert_eq!(p.track, Some(Rect::from_min_size(pos2(34.0, 336.0), vec2(330.0, 28.0))));
+        assert_eq!(
+            p.condition,
+            Some(Rect::from_min_size(pos2(34.0, 366.0), vec2(330.0, 24.0))),
+            "2 px above"
+        );
+        assert_eq!(p.rule, Some(Rect::from_min_size(pos2(17.0, 366.0), vec2(12.0, 24.0))));
+        let lefts: Vec<f32> = p.icons.iter().map(|r| r.left()).collect();
+        assert_eq!(lefts, vec![36.0, 84.0, 132.0, 180.0], "2 px in, 8 px apart");
+        assert!(p.icons.iter().all(|r| r.top() == 400.0 && r.width() == 40.0 && r.height() == 40.0));
+        assert!(
+            p.names.is_empty() && p.other.is_none() && p.tip.is_none(),
+            "names and the other build: expanded only"
+        );
+        assert_eq!(p.shade, Rect::from_center_size(pos2(144.0, 370.0), vec2(520.0, 320.0)));
+        assert_eq!(p.ink, Rect::from_min_max(pos2(12.0, 295.0), pos2(369.0, 445.0)));
+    }
+
+    #[test]
+    fn the_expanded_tracker_names_each_item_then_the_other_build() {
+        let p = combo(&ashe(true), 0, Scale::new(1080, 1.0));
+        let tops: Vec<f32> = p.icons.iter().map(|r| r.top()).collect();
+        assert_eq!(tops, vec![398.0, 446.0, 494.0, 542.0], "8 px between rows");
+        assert!(p.icons.iter().all(|r| r.left() == 36.0 && r.width() == 40.0));
+        assert_eq!(
+            p.names[0],
+            Rect::from_min_max(pos2(88.0, 398.0), pos2(364.0, 438.0)),
+            "12 px after the icon"
+        );
+        assert_eq!(p.other, Some(Rect::from_min_max(pos2(36.0, 598.0), pos2(364.0, 630.0))), "16 px above");
+        assert_eq!(p.shade.center().y, (300.0 + 630.0) / 2.0);
+        let mut core = ashe(true);
+        (core.track, core.condition, core.other) = (None, None, None);
+        let p = combo(&core, 0, Scale::new(1080, 1.0));
+        assert_eq!((p.track, p.condition, p.rule, p.other), (None, None, None, None));
+        assert_eq!(p.icons[0].top(), 344.0, "the items move up under the title");
+    }
+
+    #[test]
+    fn a_tip_takes_a_row_per_line_and_the_largest_tracker_clears_the_chat() {
+        let mut big = ashe(true);
+        big.tip = Some("Grow huge; with AP, Q reaches from far".into());
+        let p = combo(&big, 2, Scale::new(1080, 1.0));
+        assert_eq!(p.tip, Some(Rect::from_min_size(pos2(34.0, 390.0), vec2(330.0, 48.0))));
+        assert_eq!(p.icons[0].top(), 446.0);
+        assert_eq!(p.other.unwrap().bottom(), 678.0, "the largest block");
+        assert_eq!(combo(&big, 0, Scale::new(1080, 1.0)).tip, None, "no lines, no row");
+        for (_, h) in SCREENS {
+            let u = h as f32 / 1080.0;
+            let p = combo(&big, 2, Scale::new(h, 1.0));
+            assert!(p.ink.bottom() < 820.0 * u, "{h}: above the chat");
+            assert!(near(p.title.left(), 34.0 * u) && near(p.other.unwrap().bottom(), 678.0 * u), "{h}");
+        }
+    }
+
+    #[test]
+    fn the_capture_bounds_cover_the_ink_the_shade_and_a_two_line_tip() {
+        let mut c = ashe(false);
+        c.tip = Some("Grow huge".into());
+        let s = Scale::new(1080, 1.0);
+        let b = combo_bounds(&c, s);
+        let p = combo(&c, 2, s);
+        assert!(b.contains_rect(p.ink) && b.contains_rect(p.shade) && b.contains_rect(p.rule.unwrap()));
+        assert!(b.contains_rect(combo(&c, 1, s).ink), "a one-line tip draws less");
+        assert!(b.left() < 0.0, "the shade runs off the screen's left edge");
+    }
+
     #[test]
     fn points_divide_out_the_windows_scale() {
         let f = frames(1920, 1080, Layout::Three)[1];
@@ -331,5 +547,10 @@ mod tests {
         assert!(near(pt.note.width(), 170.0 / 1.5) && near(pt.corner, 8.0 / 1.5));
         let d = dead(1, 3, Scale::new(1440, 2.0));
         assert!(near(d.title.left(), 34.0 * 1440.0 / 1080.0 / 2.0));
+        let p = combo(&ashe(false), 0, Scale::new(1440, 2.0));
+        assert!(
+            near(p.title.left(), 34.0 * 1440.0 / 1080.0 / 2.0)
+                && near(p.icons[0].width(), 40.0 * 1440.0 / 1080.0 / 2.0)
+        );
     }
 }

@@ -32,17 +32,17 @@ const SHADE: f32 = 0.55;
 
 /// A hard outline: a black drop copy `drop` below, then 8 dark copies `axial` and `diagonal` away.
 #[derive(Clone, Copy)]
-struct Outline {
-    axial: f32,
-    diagonal: f32,
-    drop: f32,
-    drop_alpha: u8,
+pub(crate) struct Outline {
+    pub(crate) axial: f32,
+    pub(crate) diagonal: f32,
+    pub(crate) drop: f32,
+    pub(crate) drop_alpha: u8,
 }
 
 /// Around a grade: 2 and 1.5 px, and a drop at 4 px, 55 %.
 const GRADE_OUTLINE: Outline = Outline { axial: 2.0, diagonal: 1.5, drop: 4.0, drop_alpha: 140 };
 /// Around every line of handwriting: 1.5 and 1 px, and a drop at 3 px, 50 %.
-const HAND_OUTLINE: Outline = Outline { axial: 1.5, diagonal: 1.0, drop: 3.0, drop_alpha: 128 };
+pub(crate) const HAND_OUTLINE: Outline = Outline { axial: 1.5, diagonal: 1.0, drop: 3.0, drop_alpha: 128 };
 
 impl Outline {
     fn offsets(self, s: Scale) -> [Vec2; 8] {
@@ -126,15 +126,32 @@ fn outlined(
     angle: f32,
     s: Scale,
 ) {
-    let copy = |at: Pos2, c: Color32| {
-        let t = TextShape::new(at, galley.clone(), c).with_override_text_color(c);
-        Shape::Text(if angle == 0.0 { t } else { t.with_angle_and_anchor(angle, Align2::CENTER_CENTER) })
-    };
+    outlined_at(painter, galley, pos, Some(color), outline, (angle, Align2::CENTER_CENTER), s);
+}
+
+/// `galley` at `pos`, outlined: its drop copy, its 8 dark copies, then the ink, in `ink` or, with
+/// `None`, in each section's own color. Every copy turns by `turn`'s angle about its anchor.
+pub(crate) fn outlined_at(
+    painter: &Painter,
+    galley: &Arc<Galley>,
+    pos: Pos2,
+    ink: Option<Color32>,
+    outline: Outline,
+    turn: (f32, Align2),
+    s: Scale,
+) {
+    let turned =
+        |t: TextShape| Shape::Text(if turn.0 == 0.0 { t } else { t.with_angle_and_anchor(turn.0, turn.1) });
+    let copy =
+        |at: Pos2, c: Color32| turned(TextShape::new(at, galley.clone(), c).with_override_text_color(c));
     painter.add(copy(pos + vec2(0.0, s.len(outline.drop)), Color32::from_black_alpha(outline.drop_alpha)));
     for offset in outline.offsets(s) {
         painter.add(copy(pos + offset, OUTLINE));
     }
-    painter.add(copy(pos, color));
+    painter.add(match ink {
+        Some(c) => copy(pos, c),
+        None => turned(TextShape::new(pos, galley.clone(), INK)),
+    });
 }
 
 /// `text` in Caveat at `size` points, in line boxes `row` points high: one row per line of `text`.
@@ -153,7 +170,7 @@ fn measure(painter: &Painter, size: f32) -> impl Fn(&str) -> f32 + '_ {
 
 /// `text` on one line of `max`: whole if it fits, else cut after the last whole word that fits,
 /// with "…" right after it. A first word too long for the line is cut inside.
-fn cut(text: &str, max: f32, width: impl Fn(&str) -> f32) -> String {
+pub(crate) fn cut(text: &str, max: f32, width: impl Fn(&str) -> f32) -> String {
     if width(text) <= max {
         return text.to_string();
     }
@@ -169,7 +186,7 @@ fn cut(text: &str, max: f32, width: impl Fn(&str) -> f32) -> String {
 /// `text` as a note shows it, in at most two lines of `max`: one line if it fits; else broken at
 /// the space that makes its two lines the most even, when both then fit; else as many words as
 /// fit on line 1, and the rest cut on line 2.
-fn balance(text: &str, max: f32, width: impl Fn(&str) -> f32) -> String {
+pub(crate) fn balance(text: &str, max: f32, width: impl Fn(&str) -> f32) -> String {
     if width(text) <= max {
         return text.to_string();
     }
@@ -254,7 +271,7 @@ fn paint_dead(painter: &Painter, panel: &DeadPanel, s: Scale, icons: &mut ItemIc
     for (item, row) in panel.items.iter().zip(&column.items) {
         let name = match icons.texture(painter.ctx(), item.id) {
             Some(texture) => {
-                icon(painter, row.icon, texture, s);
+                icon(painter, row.icon, texture, 4.0, s);
                 row.name
             }
             // No icon: the name alone, at the column's edge.
@@ -264,9 +281,10 @@ fn paint_dead(painter: &Painter, panel: &DeadPanel, s: Scale, icons: &mut ItemIc
     }
 }
 
-/// An item icon in `rect`: its 4 px corners, a 2 px dark outline and a 3 px drop below.
-fn icon(painter: &Painter, rect: Rect, texture: TextureId, s: Scale) {
-    let (corner, ring) = (s.len(4.0), s.len(2.0));
+/// An item icon in `rect`: its `corner` px corners (at 1080p), a 2 px dark outline and a 3 px
+/// drop below.
+pub(crate) fn icon(painter: &Painter, rect: Rect, texture: TextureId, corner: f32, s: Scale) {
+    let (corner, ring) = (s.len(corner), s.len(2.0));
     let around = rect.expand(ring);
     let drop = Color32::from_black_alpha(128);
     painter.add(RectShape::filled(around.translate(vec2(0.0, s.len(3.0))), corner + ring, drop));
@@ -275,7 +293,7 @@ fn icon(painter: &Painter, rect: Rect, texture: TextureId, s: Scale) {
     painter.add(RectShape::filled(rect, corner, Color32::WHITE).with_texture(texture, whole));
 }
 
-fn scrim_color(alpha: f32) -> Color32 {
+pub(crate) fn scrim_color(alpha: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(SCRIM.r(), SCRIM.g(), SCRIM.b(), (alpha * 255.0).round() as u8)
 }
 
