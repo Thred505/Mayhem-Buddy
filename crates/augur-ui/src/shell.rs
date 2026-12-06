@@ -4,7 +4,7 @@
 //! window's settings, which egui needs every pass, and what it covers: the game's marks, or in
 //! champion select the spells panel beside the League client.
 
-use crate::lobby::{self, Layout};
+use crate::lobby;
 use crate::overlay::ItemIcons;
 use crate::startup::{self, Startup};
 use crate::status::{self, Action, View};
@@ -174,10 +174,10 @@ pub enum Where {
 
 impl Where {
     /// The panel beside the client; the strip elsewhere.
-    pub fn layout(self) -> Layout {
+    pub fn layout(self) -> lobby::Layout {
         match self {
-            Where::Left | Where::Right => Layout::Panel,
-            Where::Above | Where::Below | Where::Corner => Layout::Strip,
+            Where::Left | Where::Right => lobby::Layout::Panel,
+            Where::Above | Where::Below | Where::Corner => lobby::Layout::Strip,
         }
     }
 
@@ -244,18 +244,20 @@ pub fn spells_rect(at: Where, client: &ClientAt, size: Vec2) -> Rect {
     // Kept inside [lo, hi - len], the low edge winning when it doesn't fit.
     let keep = |v: i32, lo: i32, hi: i32, len: i32| v.min(hi.saturating_sub(len)).max(lo);
     let level = keep(c.y, work.y, bottom, h);
-    let centred = keep(c.x.saturating_add((c.w - w) / 2), work.x, right, w);
+    let centred = keep(c.x.saturating_add(c.w.saturating_sub(w) / 2), work.x, right, w);
     let (x, y) = match at {
         Where::Left => (c.x.saturating_sub(gap).saturating_sub(w), level),
         Where::Right => (c.x.saturating_add(c.w).saturating_add(gap), level),
         Where::Above => (centred, c.y.saturating_sub(gap).saturating_sub(h)),
         Where::Below => (centred, c.y.saturating_add(c.h).saturating_add(gap)),
+        // Not left of the client, and on its monitor even when the client is partly off it.
         Where::Corner => {
             let x =
                 c.x.saturating_add(c.w)
                     .saturating_sub((CORNER_RIGHT * scale).round() as i32)
                     .saturating_sub(w);
-            (x.max(c.x), c.y.saturating_add((CORNER_TOP * scale).round() as i32))
+            let y = c.y.saturating_add((CORNER_TOP * scale).round() as i32);
+            (keep(x.max(c.x), work.x, right, w), keep(y, work.y, bottom, h))
         }
     };
     Rect { x, y, w, h }
@@ -1329,7 +1331,7 @@ mod spells_place_tests {
     /// Where the spells go, and the window's rect there with the layout's size.
     fn placed(client: ClientAt, panel: Vec2) -> (Where, Rect) {
         let w = spells_where(&client, panel, STRIP.y);
-        let size = if w.layout() == Layout::Panel { panel } else { STRIP };
+        let size = if w.layout() == lobby::Layout::Panel { panel } else { STRIP };
         (w, spells_rect(w, &client, size))
     }
 
@@ -1380,6 +1382,37 @@ mod spells_place_tests {
     }
 
     #[test]
+    fn right_and_below_at_150_percent_and_the_below_boundary() {
+        let work = rect(0, 0, 2880, 1560);
+        let near = at(rect(400, 150, 1920, 1080), work, 1.5);
+        // 400 - 12 - 450 < 0; 2320 + 12 + 450 = 2782 <= 2880.
+        assert_eq!(placed(near, PANEL), (Where::Right, rect(2332, 150, 450, 600)));
+        let top = at(rect(240, 0, 2400, 1350), work, 1.5);
+        // 1560 - 1350 = 210 >= 84: below, 12 px under the client.
+        assert_eq!(placed(top, PANEL), (Where::Below, rect(765, 1362, 1350, 60)));
+        let low = at(rect(160, 0, 1600, 984), WORK, 1.0);
+        assert_eq!(spells_where(&low, PANEL, STRIP.y), Where::Below, "1040 - 984 = 56");
+        let lower = at(rect(160, 0, 1600, 985), WORK, 1.0);
+        assert_eq!(spells_where(&lower, PANEL, STRIP.y), Where::Corner);
+    }
+
+    #[test]
+    fn the_strip_keeps_to_the_work_area_at_its_left_edge_and_when_wider_than_it() {
+        let client = at(rect(0, 300, 500, 400), WORK, 1.0);
+        assert_eq!(placed(client, TALL), (Where::Above, rect(0, 252, 900, 40)), "at the left edge");
+        let small = rect(0, 0, 800, 600);
+        let client = at(rect(0, 100, 800, 300), small, 1.0);
+        assert_eq!(placed(client, TALL), (Where::Above, rect(0, 52, 900, 40)), "wider than the work area");
+    }
+
+    #[test]
+    fn the_corner_strip_stays_on_the_monitor_when_the_client_is_partly_off_it() {
+        // Dragged up and right past the work area's edges: 2400 - 160 - 900 = 1340 > 1920 - 900.
+        let off = at(rect(800, -20, 1600, 1100), WORK, 1.0);
+        assert_eq!(placed(off, TALL), (Where::Corner, rect(1020, 0, 900, 40)));
+    }
+
+    #[test]
     fn a_strip_wider_than_the_client_stays_on_its_monitor() {
         let client = at(rect(1400, 300, 500, 400), WORK, 1.0);
         assert_eq!(placed(client, TALL), (Where::Above, rect(1020, 252, 900, 40)));
@@ -1391,10 +1424,10 @@ mod spells_place_tests {
 
     #[test]
     fn the_panel_beside_the_client_the_strip_elsewhere_and_what_the_log_says() {
-        assert_eq!(Where::Left.layout(), Layout::Panel);
-        assert_eq!(Where::Right.layout(), Layout::Panel);
+        assert_eq!(Where::Left.layout(), lobby::Layout::Panel);
+        assert_eq!(Where::Right.layout(), lobby::Layout::Panel);
         for w in [Where::Above, Where::Below, Where::Corner] {
-            assert_eq!(w.layout(), Layout::Strip);
+            assert_eq!(w.layout(), lobby::Layout::Strip);
         }
         assert_eq!(Where::Left.text(), "beside the client (left)");
         assert_eq!(Where::Above.text(), "in a strip above the client");

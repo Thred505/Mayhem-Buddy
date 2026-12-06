@@ -58,20 +58,23 @@ pub fn panel_size(spells: &LobbySpells) -> Vec2 {
     vec2(WIDTH, 2.0 * PAD + HEADER + ROW * spells.pairs.len() as f32)
 }
 
+/// Until the strip is drawn for real: each pair's cell in it, in points.
+const CELL: f32 = 190.0;
+
 /// The size `paint` needs for `spells` laid out as `layout`, in points. The strip's width depends on
 /// the fonts: call it during a pass.
 pub fn size(ctx: &egui::Context, spells: &LobbySpells, layout: Layout) -> Vec2 {
     let _ = ctx;
     match layout {
         Layout::Panel => panel_size(spells),
-        // Until the strip is drawn: the panel's width, one row high.
-        Layout::Strip => vec2(WIDTH, STRIP_HEIGHT),
+        Layout::Strip => vec2(2.0 * PAD + CELL * spells.pairs.len() as f32, STRIP_HEIGHT),
     }
 }
 
 /// Draw `spells` as `layout` from the top-left of `ui.max_rect()`, each pair's row as its state in
 /// `states` says (a missing one is at rest). Each pair's row rect, in order, in the `Ui`'s points:
-/// what a click hits. Until the strip and the states are drawn, every layout draws the panel.
+/// what a click hits. Until the strip and the states are drawn for real, the strip is the pairs'
+/// lines side by side, and the states don't change the look.
 pub fn paint(
     ui: &mut Ui,
     spells: &LobbySpells,
@@ -79,24 +82,54 @@ pub fn paint(
     states: &[RowState],
     icons: &mut ItemIcons,
 ) -> Vec<Rect> {
-    let _ = (layout, states);
-    paint_panel(ui, spells, icons);
+    let _ = states;
     let area = ui.max_rect();
-    (0..spells.pairs.len())
-        .map(|i| {
-            Rect::from_min_size(
-                pos2(area.left() + PAD, area.top() + PAD + HEADER + ROW * i as f32),
-                vec2(WIDTH - 2.0 * PAD, ROW),
-            )
-        })
-        .collect()
+    match layout {
+        Layout::Panel => {
+            paint_column(ui, spells, icons);
+            (0..spells.pairs.len())
+                .map(|i| {
+                    Rect::from_min_size(
+                        pos2(area.left() + PAD, area.top() + PAD + HEADER + ROW * i as f32),
+                        vec2(WIDTH - 2.0 * PAD, ROW),
+                    )
+                })
+                .collect()
+        }
+        Layout::Strip => {
+            ui.painter().rect_filled(
+                Rect::from_min_size(area.min, size(ui.ctx(), spells, layout)),
+                CORNER,
+                BG,
+            );
+            let cells: Vec<Rect> = (0..spells.pairs.len())
+                .map(|i| {
+                    Rect::from_min_size(
+                        pos2(area.left() + PAD + CELL * i as f32, area.top()),
+                        vec2(CELL, STRIP_HEIGHT),
+                    )
+                })
+                .collect();
+            for (pair, cell) in spells.pairs.iter().zip(&cells) {
+                let text = line(ui, &[(&pair_text(pair), TEXT)], fonts::ui(14.0), CELL - TEXT_GAP);
+                ui.painter().galley(pos2(cell.left(), cell.center().y - text.size().y / 2.0), text, TEXT);
+            }
+            cells
+        }
+    }
+}
+
+/// "Flash + Mark 52.1%", or "Flash + Mark few games" without a number.
+fn pair_text(pair: &augur_core::lobby::SpellPair) -> String {
+    let rate = if pair.win_rate > 0.0 { percent(pair.win_rate) } else { "few games".into() };
+    format!("{} + {} {rate}", pair.names[0], pair.names[1])
 }
 
 /// Draw `spells` from the top-left of `ui.max_rect()`, inside `panel_size(spells)`: the ground,
 /// "Best spells · <champion>" with the champion in ink, then a row per pair, its two icons and
 /// "Flash + Mark 52.1%". A spell without an icon leaves its place empty; when no spell has one,
 /// the names start at the left edge.
-fn paint_panel(ui: &mut Ui, spells: &LobbySpells, icons: &mut ItemIcons) {
+fn paint_column(ui: &mut Ui, spells: &LobbySpells, icons: &mut ItemIcons) {
     let area = ui.max_rect();
     let painter = ui.painter();
     painter.rect_filled(area, CORNER, BG);
@@ -291,8 +324,39 @@ mod tests {
         }
         assert_eq!(sizes.0, panel_size(&spells));
         assert_eq!(sizes.1.y, STRIP_HEIGHT);
-        assert_eq!(STRIP_HEIGHT, 40.0, "8 above and below a 24 px icon row");
         assert_eq!(RowState::default(), RowState::Rest);
+    }
+
+    #[test]
+    fn a_strip_gives_each_pair_a_cell_side_by_side() {
+        let spells = annie();
+        let ctx = Context::default();
+        fonts::install(&ctx, UiFaces::default());
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 200.0))),
+            ..Default::default()
+        };
+        let (mut rows, mut strip) = (Vec::new(), Vec2::ZERO);
+        let mut icons = icons_for(&[]);
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                strip = size(ui.ctx(), &spells, Layout::Strip);
+                let rect = Rect::from_min_size(pos2(10.0, 20.0), strip);
+                ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+                    rows = paint(ui, &spells, Layout::Strip, &[], &mut icons);
+                });
+            });
+            out.textures_delta.clear();
+        }
+        let area = Rect::from_min_size(pos2(10.0, 20.0), strip);
+        assert_eq!(rows.len(), 3);
+        for (i, r) in rows.iter().enumerate() {
+            assert!(area.contains_rect(*r), "{r:?} in {area:?}");
+            assert_eq!((r.top(), r.height()), (area.top(), STRIP_HEIGHT), "the strip's whole height");
+            if i > 0 {
+                assert!(r.left() >= rows[i - 1].right(), "side by side, left to right");
+            }
+        }
     }
 
     #[test]
