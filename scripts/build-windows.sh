@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Cross-compile augur.exe for Windows (x86_64-pc-windows-gnu) with zig as the linker.
-# Paths from this machine (the home folder, the cargo and rustup folders, the repo) are rewritten
-# in the exe to ~, /cargo, /rustup, /rustc/<commit> and /augur, so an exe built here names no
-# user. The build fails if one is still there.
+# Paths from this machine (the home folder, the cargo and rustup folders, the standard library's
+# sources, the repo) are rewritten in the exe to ~, /cargo, /rustup, /rustc/<commit> and /augur,
+# so an exe built here names no user. The build fails if one is still there.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+rustc=${RUSTC:-rustc}
 
 # Each folder is remapped in both spellings: as given, and with symlinks resolved. When several
 # remaps match a path, rustc applies the last one, so the home folder comes first.
@@ -21,30 +22,48 @@ remap() {
     private_dirs+=("$real")
   fi
 }
-sysroot=$(mise exec -- rustc --print sysroot)
-commit=$(mise exec -- rustc -vV | sed -n 's/^commit-hash: //p')
-remap "$HOME" "~"
-remap "${CARGO_HOME:-$HOME/.cargo}" /cargo
-remap "${RUSTUP_HOME:-$HOME/.rustup}" /rustup
-# The standard library's sources, as rustc's own builds name them.
+sysroot=$(mise exec -- "$rustc" --print sysroot)
+commit=$(mise exec -- "$rustc" -vV | sed -n 's/^commit-hash: //p')
+home=${HOME:-}
+remap "$home" "~"
+remap "${CARGO_HOME:-$home/.cargo}" /cargo
+remap "${RUSTUP_HOME:-$home/.rustup}" /rustup
+# Only there when the rust-src component is installed (not in CI).
 remap "$sysroot/lib/rustlib/src/rust" "/rustc/${commit:-unknown}"
 remap "$(pwd)" /augur
 
-# The remaps go after any flags the caller set, in cargo's \x1f-separated form so paths with
-# spaces survive.
-flags=()
-if [ -n "${CARGO_ENCODED_RUSTFLAGS+set}" ]; then
-  [ -z "$CARGO_ENCODED_RUSTFLAGS" ] || IFS=$'\x1f' read -r -a flags <<<"$CARGO_ENCODED_RUSTFLAGS"
-elif [ -n "${RUSTFLAGS:-}" ]; then
-  read -r -a flags <<<"$RUSTFLAGS"
+# RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS override every other rustflags source in cargo, so when
+# the caller set one, the remaps are added to it. Otherwise they go in as build.rustflags, which
+# cargo merges with build.rustflags from config files and CARGO_BUILD_RUSTFLAGS.
+config=()
+if [ -n "${CARGO_ENCODED_RUSTFLAGS+set}" ] || [ -n "${RUSTFLAGS+set}" ]; then
+  flags=()
+  if [ -n "${CARGO_ENCODED_RUSTFLAGS+set}" ]; then
+    IFS=$'\x1f' read -r -d '' -a flags < <(printf '%s' "$CARGO_ENCODED_RUSTFLAGS") || true
+  else
+    read -r -d '' -a flags <<<"$RUSTFLAGS" || true
+  fi
+  flags+=("${remaps[@]}")
+  CARGO_ENCODED_RUSTFLAGS=$(IFS=$'\x1f'; printf '%s' "${flags[*]}")
+  export CARGO_ENCODED_RUSTFLAGS
+  unset RUSTFLAGS
+else
+  list=""
+  for flag in "${remaps[@]}"; do
+    # TOML literal strings, which take any character but ' and a line break.
+    case $flag in *"'"* | *$'\n'*)
+      echo "error: can't pass a path with ' or a line break to cargo: $flag" >&2
+      exit 1
+    esac
+    list+="${list:+, }'$flag'"
+  done
+  config=(--config "build.rustflags = [$list]")
 fi
-flags+=("${remaps[@]}")
-CARGO_ENCODED_RUSTFLAGS=$(IFS=$'\x1f'; printf '%s' "${flags[*]}")
-export CARGO_ENCODED_RUSTFLAGS
-unset RUSTFLAGS
 
-mise exec -- cargo zigbuild --release --target x86_64-pc-windows-gnu -p augur
 exe=target/x86_64-pc-windows-gnu/release/augur.exe
+rm -f "$exe.paths-left"
+# (The ${config[@]+...} form keeps bash before 4.4 from calling an empty array unbound.)
+mise exec -- cargo zigbuild --release --target x86_64-pc-windows-gnu -p augur ${config[@]+"${config[@]}"}
 file "$exe"
 ls -la "$exe"
 
@@ -56,4 +75,17 @@ for dir in "${private_dirs[@]}"; do
     leaked=1
   fi
 done
+# Off CI, the user name must not be there at all, for example in a path outside the home folder.
+# CI's "runner" is too common a word to look for, and short names likewise.
+user=$(id -un 2>/dev/null || true)
+if [ -z "${GITHUB_ACTIONS:-}" ] && [ "${#user}" -ge 5 ] && LC_ALL=C grep -a -F -w -q -- "$user" "$exe"; then
+  echo "error: $exe still contains the user name $user" >&2
+  leaked=1
+fi
+if [ "$leaked" -ne 0 ]; then
+  echo "(One cause: a target.<triple> or target.'cfg(...)' rustflags setting, or" >&2
+  echo "CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS, makes cargo ignore build.rustflags and so the" >&2
+  echo "remaps; set RUSTFLAGS instead.) The exe is kept as $exe.paths-left, not to be handed out." >&2
+  mv -f "$exe" "$exe.paths-left"
+fi
 exit "$leaked"
