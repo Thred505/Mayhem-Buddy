@@ -126,6 +126,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "augur-sign"
+version = "0.4.0"
+dependencies = [
+ "ring",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "augur-ui"
 version = "0.4.1"
 dependencies = [

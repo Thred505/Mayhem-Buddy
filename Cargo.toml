@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/augur-core", "crates/augur-data", "crates/augur", "crates/augur-ui", "crates/augur-preview"]
+members = ["crates/augur-core", "crates/augur-data", "crates/augur", "crates/augur-ui", "crates/augur-preview", "crates/augur-sign"]
 
 [workspace.package]
 version = "0.4.1"
