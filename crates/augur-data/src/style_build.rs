@@ -549,6 +549,40 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_shipped_list_carries_builds_with_named_items_and_icons() {
+        use augur_core::icons::Icons;
+        use augur_core::styles::Family::{Ad, Ap};
+        let (list, warnings) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        assert!(warnings.is_empty(), "every build item is named: {warnings:?}");
+        let icons = Icons::decode(include_bytes!("../../../data/icons.bin")).unwrap();
+        let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
+        let families = |name: &str| -> Vec<augur_core::styles::Family> {
+            let id = pack.champion_by_name(name).unwrap_or_else(|| panic!("{name} is in the pack")).id;
+            list.champions[&id].builds.iter().map(|b| b.family).collect()
+        };
+        assert_eq!(families("Kayle"), vec![Ap], "her on-hit builds join her AP build");
+        assert_eq!(families("Ashe"), vec![Ap, Ad]);
+        let with = list.champions.values().filter(|c| !c.builds.is_empty()).count();
+        let multi = list.champions.values().filter(|c| c.builds.len() > 1).count();
+        assert!(
+            with * 20 >= list.champions.len() * 19,
+            "{with} of {} champions have builds",
+            list.champions.len()
+        );
+        assert!((25..=50).contains(&multi), "{multi} champions with two or more builds");
+        for (id, c) in &list.champions {
+            for b in &c.builds {
+                let mut shown = b.items.iter().chain(&b.next).chain(b.sets.iter().flatten());
+                assert!(shown.all(|i| icons.png.contains_key(i)), "champion {id}: an item without an icon");
+                assert!(c.builds.len() > 1 || b.cards.is_empty(), "champion {id}: cards on a single build");
+            }
+        }
+        for (part, made) in &list.parts {
+            assert!(list.item_gold.contains_key(part) && made.iter().all(|f| list.item_gold.contains_key(f)));
+        }
+    }
+
     const PACK: &str = r#"{"patch": "16.23", "aramhex_seq": 24,
       "augments": [{"id": 1068, "name": "Recursion", "rarity": "gold"},
                    {"id": 1388, "name": "Infinite Recursion", "rarity": "prismatic"},
