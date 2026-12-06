@@ -141,3 +141,50 @@ pub fn hud(painter: &Painter, h: f32) {
         );
     }
 }
+
+/// The shop as the mocks draw it while dead, at x 380 (the tracker must fade out before it).
+pub fn shop(painter: &Painter, h: f32) {
+    let u = h / 1080.0;
+    let rect = Rect::from_min_size(pos2(380.0, 110.0) * u, vec2(1160.0, 790.0) * u);
+    painter.rect_filled(rect, 4.0 * u, Color32::from_rgb(0x0c, 0x12, 0x16));
+    painter.rect_stroke(
+        rect,
+        4.0 * u,
+        Stroke::new(2.0 * u, Color32::from_rgb(0x4a, 0x56, 0x5c)),
+        StrokeKind::Inside,
+    );
+    painter.rect_filled(
+        Rect::from_min_max(
+            rect.min + vec2(20.0, 70.0) * u,
+            pos2(rect.left() + 190.0 * u, rect.bottom() - 20.0 * u),
+        ),
+        0.0,
+        Color32::from_rgb(0x12, 0x1a, 0x1f),
+    );
+    let cell = (1160.0 - 260.0 - 7.0 * 18.0) / 8.0;
+    for k in 0..48 {
+        let (i, j) = ((k % 8) as f32, (k / 8) as f32);
+        let at = rect.min + vec2(220.0 + i * (cell + 18.0), 70.0 + j * (cell + 18.0)) * u;
+        let r = Rect::from_min_size(at, vec2(cell, cell) * u);
+        painter.rect_filled(r, 3.0 * u, Color32::from_rgb(0x1d, 0x27, 0x2c));
+    }
+    painter.text(
+        rect.min + vec2(20.0, 22.0) * u,
+        Align2::LEFT_TOP,
+        "stand-in shop",
+        fonts::ui(15.0 * u),
+        Color32::from_white_alpha(128),
+    );
+}
+
+/// The respawn timer in the middle of the screen while dead with the shop closed.
+pub fn timer(painter: &Painter, w: f32, h: f32, seconds: u32) {
+    let u = h / 1080.0;
+    painter.text(
+        pos2(w / 2.0, 420.0 * u),
+        Align2::CENTER_TOP,
+        seconds.to_string(),
+        fonts::strong(56.0 * u),
+        Color32::from_white_alpha(178),
+    );
+}

@@ -5,6 +5,7 @@
 
 use crate::raster;
 use crate::stand_in::{self, GOLD, PRISMATIC, StandIn};
+use augur_core::combo::{Combo, OtherBuild, Progress, Track};
 use augur_core::geometry::{self, Layout, card_frames};
 use augur_core::icons::Icons;
 use augur_core::lobby::{LobbySpells, SpellPair};
@@ -12,6 +13,7 @@ use augur_core::overlay::{Card, DeadPanel, Grade, Item, Overlay};
 use augur_ui::fonts::UiFaces;
 use augur_ui::lobby;
 use augur_ui::overlay::{self, ItemIcons};
+use augur_ui::place::Scale;
 use egui::Color32;
 use std::path::Path;
 
@@ -269,4 +271,86 @@ pub fn lobby(out: &Path, scale: f32, faces: UiFaces) {
         });
     });
     img.save(out.join("lobby-spells.png")).expect("save the PNG");
+}
+
+/// The combo tracker after the step 5 v3 mocks: Ashe's Archmage loop far, near and reached, fighting
+/// and dead with the shop open; ✦ Big Tahm one pick from done, fighting and dead with the timer;
+/// Ezreal's build after respawn with the other build's row. Returns how many.
+pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
+    let icons = Icons::decode(ICONS).expect("the built-in icons are valid");
+    let item = |id, name: &str| Item { id, name: name.into() };
+    let ids = |list: &[i64]| list.iter().map(|id| item(*id, "")).collect::<Vec<_>>();
+    let ashe = |now: &str, progress, expanded| Combo {
+        title: "Archmage loop".into(),
+        star: false,
+        track: Some(Track::Stat { label: "haste".into(), now: now.into(), target: "255".into(), progress }),
+        condition: Some("Keep E at rank 1".into()),
+        tip: None,
+        items: vec![
+            item(4629, "Cosmic Drive"),
+            item(3118, "Malignance"),
+            item(4005, "Imperial Mandate"),
+            item(4628, "Horizon Focus"),
+        ],
+        other: Some(OtherBuild { name: "AD".into(), items: ids(&[3032, 3085, 3153, 3031]) }),
+        expanded,
+    };
+    let tahm = |expanded| Combo {
+        title: "Big Tahm".into(),
+        star: true,
+        track: Some(Track::Needs { picks: vec!["Tank Engine".into()], progress: Progress::Near }),
+        condition: None,
+        tip: Some("Grow huge; with AP, Q reaches from far".into()),
+        items: vec![
+            item(4633, "Riftmaker"),
+            item(6653, "Liandry's Torment"),
+            item(3116, "Rylai's Crystal Scepter"),
+            item(3065, "Spirit Visage"),
+        ],
+        other: Some(OtherBuild { name: "Tank".into(), items: ids(&[3084, 3083, 2502, 6665]) }),
+        expanded,
+    };
+    let ezreal = Combo {
+        title: "AP build".into(),
+        star: false,
+        track: None,
+        condition: None,
+        tip: None,
+        items: vec![
+            item(3118, "Malignance"),
+            item(4645, "Shadowflame"),
+            item(3089, "Rabadon's Deathcap"),
+            item(3135, "Void Staff"),
+        ],
+        other: Some(OtherBuild { name: "AD".into(), items: ids(&[3078, 3004, 3161, 6694]) }),
+        expanded: true,
+    };
+    // name, combo, the HUD while dead (grey), the shop, the timer
+    let shots = [
+        ("combo-ashe-far-compact", ashe("85", Progress::Far, false), false, false, false),
+        ("combo-ashe-near-compact", ashe("210", Progress::Near, false), false, false, false),
+        ("combo-ashe-reached-compact", ashe("260", Progress::Reached, false), false, false, false),
+        ("combo-ashe-far-expanded", ashe("85", Progress::Far, true), true, true, false),
+        ("combo-ashe-near-expanded", ashe("210", Progress::Near, true), true, true, false),
+        ("combo-ashe-reached-expanded", ashe("260", Progress::Reached, true), true, true, false),
+        ("combo-tahm-compact", tahm(false), false, false, false),
+        ("combo-tahm-expanded", tahm(true), true, false, true),
+        ("combo-ezreal-expanded", ezreal, false, true, false),
+    ];
+    for (name, combo, grey, shop, timer) in &shots {
+        let mut icons = ItemIcons::new(icons.clone());
+        let img = raster::render_screen(1920, 1080, Color32::BLACK, faces(), |ui| {
+            stand_in::backdrop(ui.painter(), 1920.0, 1080.0, *grey);
+            if *shop {
+                stand_in::shop(ui.painter(), 1080.0);
+            }
+            if *timer {
+                stand_in::timer(ui.painter(), 1920.0, 1080.0, 11);
+            }
+            stand_in::hud(ui.painter(), 1080.0);
+            augur_ui::combo::paint(ui.painter(), combo, Scale::new(1080, 1.0), &mut icons);
+        });
+        img.save(out.join(format!("{name}.png"))).expect("save the PNG");
+    }
+    shots.len()
 }
