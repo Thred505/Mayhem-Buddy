@@ -273,4 +273,19 @@ mod tests {
         styles.styles[1].source = Source::Auto;
         assert_eq!(tip(&styles, 62, &[1002]), None, "an auto chain has no line of its own");
     }
+
+    #[test]
+    fn the_tracker_stays_the_same_value_while_nothing_it_shows_changes() {
+        let (pack, styles) = (sample_pack(), sample_styles(1));
+        let at = |haste: f64, crit: f64| {
+            let mut b = build(haste, false);
+            b.stats.insert("critChance".into(), crit);
+            Combo::new(&scene(&pack, &styles, 1, &[1001], Some(&b)), false)
+        };
+        let first = at(85.0, 0.0);
+        assert!(first.is_some());
+        assert_eq!(at(85.3, 0.0), first, "haste jitter under the shown whole number");
+        assert_eq!(at(85.0, 0.25), first, "a stat the tracker doesn't show");
+        assert_ne!(at(86.0, 0.0), first, "a change on screen is a new value");
+    }
 }
