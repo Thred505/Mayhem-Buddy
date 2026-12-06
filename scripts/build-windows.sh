@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cross-compile augur.exe for Windows (x86_64-pc-windows-gnu) with zig as the linker.
+# Cross-compile the app, augur-app.exe, for Windows (x86_64-pc-windows-gnu) with zig as the linker.
 # Paths from this machine (the home folder, the cargo and rustup folders, the standard library's
 # sources, the repo) are rewritten in the exe to ~, /cargo, /rustup, /rustc/<commit> and /augur,
 # so an exe built here names no user. The build fails if one is still there.
@@ -60,7 +60,7 @@ else
   config=(--config "build.rustflags = [$list]")
 fi
 
-exe=target/x86_64-pc-windows-gnu/release/augur.exe
+exe=target/x86_64-pc-windows-gnu/release/augur-app.exe
 rm -f "$exe.paths-left"
 # (The ${config[@]+...} form keeps bash before 4.4 from calling an empty array unbound.)
 mise exec -- cargo zigbuild --release --target x86_64-pc-windows-gnu -p augur ${config[@]+"${config[@]}"}

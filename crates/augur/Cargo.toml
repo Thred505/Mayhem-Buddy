@@ -3,6 +3,11 @@ name = "augur"
 version.workspace = true
 edition.workspace = true
 
+# The app. augur.exe is the launcher (crates/augur-launcher) that installs, updates and runs it.
+[[bin]]
+name = "augur-app"
+path = "src/main.rs"
+
 [dependencies]
 augur-core.workspace = true
 augur-ui = { path = "../augur-ui" }

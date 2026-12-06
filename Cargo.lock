@@ -117,7 +117,7 @@ dependencies = [
 
 [[package]]
 name = "augur-launcher"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "augur-sign",
  "ring",
@@ -136,7 +136,7 @@ dependencies = [
 
 [[package]]
 name = "augur-sign"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "ring",
  "serde",

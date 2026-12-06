@@ -52,7 +52,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: augur-exe
-          path: target/x86_64-pc-windows-gnu/release/augur.exe
+          path: target/x86_64-pc-windows-gnu/release/augur-app.exe
           if-no-files-found: error
           retention-days: 90
 
@@ -75,4 +75,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" augur.exe THIRD-PARTY-NOTICES.md RUST-CRATES.md --repo "$GITHUB_REPOSITORY" --title "Augur $TAG" --generate-notes
+        run: gh release create "$TAG" augur-app.exe THIRD-PARTY-NOTICES.md RUST-CRATES.md --repo "$GITHUB_REPOSITORY" --title "Augur $TAG" --generate-notes

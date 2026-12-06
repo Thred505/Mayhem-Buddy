@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 pub const MIN_SHOWN: Duration = Duration::from_secs(1);
 /// After a failed check, continue on our own after this long.
 pub const OFFLINE_WAIT: Duration = Duration::from_secs(3);
+/// Just after an update, shown at least this long, so "Updated to v…" can be read.
+pub const UPDATED_SHOWN: Duration = Duration::from_millis(2500);
 
 pub use augur_core::update::Progress;
 
@@ -30,6 +32,8 @@ pub struct Startup {
     progress: Progress,
     finished: Option<(Finish, Instant)>,
     skipped: bool,
+    /// "v0.5.0" when the launcher has just updated the app to it.
+    updated_to: Option<String>,
 }
 
 /// The window's text for one moment.
@@ -47,7 +51,20 @@ pub struct Lines {
 
 impl Startup {
     pub fn new(now: Instant) -> Startup {
-        Startup { shown_at: now, progress: Progress::Checking, finished: None, skipped: false }
+        Startup {
+            shown_at: now,
+            progress: Progress::Checking,
+            finished: None,
+            skipped: false,
+            updated_to: None,
+        }
+    }
+
+    /// The launcher has just updated the app to `version` ("v0.5.0"): the sub-line says so while the
+    /// window checks, and the window stays up a little longer.
+    pub fn updated_to(mut self, version: Option<String>) -> Startup {
+        self.updated_to = version;
+        self
     }
 
     pub fn progress(&mut self, p: Progress) {
@@ -67,7 +84,9 @@ impl Startup {
     pub fn done(&self, now: Instant) -> bool {
         match &self.finished {
             _ if self.skipped => true,
-            Some((Finish::Done, _)) => now >= self.shown_at + MIN_SHOWN,
+            Some((Finish::Done, _)) => {
+                now >= self.shown_at + if self.updated_to.is_some() { UPDATED_SHOWN } else { MIN_SHOWN }
+            }
             Some((Finish::Offline { .. }, at)) => now >= *at + OFFLINE_WAIT,
             None => false,
         }
@@ -88,7 +107,10 @@ impl Startup {
         match &self.progress {
             Progress::Checking => Lines {
                 status: "Checking for updates…".into(),
-                detail: "Tier stats, augments and play styles.".into(),
+                detail: match &self.updated_to {
+                    Some(version) => format!("Updated to {version}."),
+                    None => "Tier stats, augments and play styles.".into(),
+                },
                 bar: None,
                 button: "Use saved data",
                 quiet: true,
@@ -167,6 +189,21 @@ mod tests {
         s.finish(Finish::Done, t + Duration::from_millis(300));
         assert!(!s.done(t + Duration::from_millis(400)), "shown at least a second");
         assert!(s.done(t + MIN_SHOWN));
+    }
+
+    #[test]
+    fn just_after_an_update_the_sub_line_says_so_and_the_window_stays_longer() {
+        let t = t0();
+        let mut s = Startup::new(t).updated_to(Some("v0.5.0".into()));
+        let l = s.lines(t);
+        assert_eq!((l.status.as_str(), l.detail.as_str()), ("Checking for updates…", "Updated to v0.5.0."));
+        s.progress(Progress::Step { what: "play styles v7".into(), n: 1, m: 1 });
+        assert_eq!(s.lines(t).detail, "Downloading play styles v7\u{a0}(1\u{a0}of\u{a0}1).");
+        s.finish(Finish::Done, t);
+        assert!(!s.done(t + MIN_SHOWN), "longer than usual");
+        assert!(s.done(t + UPDATED_SHOWN));
+        // Without an update, nothing changes.
+        assert_eq!(Startup::new(t).updated_to(None), Startup::new(t));
     }
 
     #[test]

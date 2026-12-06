@@ -143,6 +143,18 @@ fn look_for<T>(mut find: impl FnMut() -> Option<T>, mut sleep: impl FnMut(Durati
     }
 }
 
+/// "v0.5.0", this version, when the launcher has just updated the app: it says what it replaced in
+/// `AUGUR_UPDATED_FROM`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn just_updated_to() -> Option<String> {
+    updated_to(std::env::var_os("AUGUR_UPDATED_FROM"))
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn updated_to(from: Option<std::ffi::OsString>) -> Option<String> {
+    from.filter(|old| !old.is_empty()).map(|_| format!("v{}", env!("CARGO_PKG_VERSION")))
+}
+
 fn built_in_styles() -> StylePack {
     StylePack::from_json(STYLES).expect("the built-in play-style list is valid").0
 }
@@ -243,6 +255,14 @@ mod tests {
         );
         assert_eq!(found, Some(4));
         assert_eq!(slept.iter().sum::<Duration>(), Duration::from_millis(300));
+    }
+
+    #[test]
+    fn the_launcher_s_note_turns_into_updated_to_this_version() {
+        let this = format!("v{}", env!("CARGO_PKG_VERSION"));
+        assert_eq!(updated_to(Some("0.4.1".into())), Some(this));
+        assert_eq!(updated_to(Some("".into())), None);
+        assert_eq!(updated_to(None), None);
     }
 
     #[test]

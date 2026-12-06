@@ -1,4 +1,4 @@
-//! Gives augur.exe its file icon and version info when building for Windows.
+//! Gives augur-app.exe its file icon and version info when building for Windows.
 //!
 //! The resource script is compiled with the resource compiler built into zig
 //! (`zig rc`), and the resulting .res file is linked into the exe. If zig can't
@@ -20,7 +20,7 @@ fn main() {
     }
     match compile_resources() {
         Ok(res) => println!("cargo:rustc-link-arg-bins={}", res.display()),
-        Err(reason) => println!("cargo:warning=augur.exe gets no icon or version info: {reason}"),
+        Err(reason) => println!("cargo:warning=augur-app.exe gets no icon or version info: {reason}"),
     }
 }
 
@@ -78,7 +78,7 @@ BEGIN
             VALUE "FileDescription", "Augur"
             VALUE "FileVersion", "{version}"
             VALUE "LegalCopyright", "Augur contributors"
-            VALUE "OriginalFilename", "augur.exe"
+            VALUE "OriginalFilename", "augur-app.exe"
             VALUE "ProductName", "Augur"
             VALUE "ProductVersion", "{version}"
         END
