@@ -1,0 +1,201 @@
+//! The launcher on Windows: its locks, the game check, starting and watching the app, a message
+//! box, the console and the clock. The steps themselves are in `augur_launcher::flow`.
+
+use augur_launcher::flow::{Child, Launcher, System, Watch};
+use augur_launcher::layout::Layout;
+use augur_launcher::log::Log;
+use augur_launcher::net::Http;
+use augur_launcher::status::Status;
+use augur_sign::Version;
+use std::path::Path;
+use std::process::{Command, ExitCode};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::Threading::{CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowExW, GetWindowThreadProcessId, IsWindowVisible, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND,
+    MessageBoxW,
+};
+use windows::core::{HSTRING, w};
+
+pub fn main() -> ExitCode {
+    unsafe {
+        let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+            windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        );
+    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let layout = Layout::from_env();
+    let log = Log::new(layout.log(), stamp);
+    let net = Http::new();
+    let launcher =
+        Launcher { layout: &layout, net: &net, system: &Windows, keys: augur_sign::KEYS, log: &log };
+    if !args.is_empty() {
+        attach_console();
+        return match launcher.pass_through(&args) {
+            Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    // A second double-click while the first launcher downloads: that one starts the app.
+    if !first_launcher() {
+        return ExitCode::SUCCESS;
+    }
+    if launcher.start() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+struct Windows;
+
+impl System for Windows {
+    fn app_running(&self) -> bool {
+        // The app's own single-instance lock. Access denied means an elevated app holds it.
+        match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, w!("Local\\Augur-MayhemBuddy")) } {
+            Ok(lock) => {
+                let _ = unsafe { CloseHandle(lock) };
+                true
+            }
+            Err(e) => e.code() == ERROR_ACCESS_DENIED.to_hresult(),
+        }
+    }
+
+    fn game_running(&self) -> bool {
+        process_running("League of Legends.exe")
+    }
+
+    fn start(&self, app: &Path, updated_from: Option<Version>) -> Result<Box<dyn Child>, String> {
+        let mut command = Command::new(app);
+        if let Some(dir) = app.parent() {
+            command.current_dir(dir);
+        }
+        if let Some(old) = updated_from {
+            command.env("AUGUR_UPDATED_FROM", old.to_string());
+        }
+        // A fresh exe can be held for a moment by an antivirus scan, as the renames allow for.
+        let mut tries = 1;
+        loop {
+            match command.spawn() {
+                Ok(child) => return Ok(Box::new(AppProcess(child))),
+                Err(_) if tries < SPAWN_TRIES => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+    }
+
+    fn run_with_args(&self, app: &Path, args: &[String]) -> Result<i32, String> {
+        let status = Command::new(app).args(args).status().map_err(|e| e.to_string())?;
+        Ok(status.code().unwrap_or(1))
+    }
+
+    fn tell(&self, text: &str) {
+        unsafe {
+            MessageBoxW(None, &HSTRING::from(text), w!("Augur"), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+        }
+    }
+
+    fn with_splash(&self, _status: &Status, work: &mut (dyn FnMut() + Send)) {
+        work();
+    }
+}
+
+/// Starting the app is tried this often, 200 ms apart.
+const SPAWN_TRIES: u32 = 5;
+
+/// The started app.
+struct AppProcess(std::process::Child);
+
+impl Child for AppProcess {
+    fn watch(&mut self, timeout: Duration) -> Watch {
+        let pid = self.0.id();
+        let since = Instant::now();
+        loop {
+            if shows_main_window(pid) {
+                return Watch::Window;
+            }
+            match self.0.try_wait() {
+                Ok(Some(status)) => return Watch::Exited(status.code().unwrap_or(-1)),
+                Ok(None) => {}
+                Err(_) => return Watch::StillStarting,
+            }
+            if since.elapsed() >= timeout {
+                return Watch::StillStarting;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+/// At most this many windows with the app's class and title are looked through.
+const LOOK_AT: usize = 16;
+
+/// The app's main window (class "Window Class", as winit names it, and title "Augur") is up and
+/// belongs to process `pid`.
+fn shows_main_window(pid: u32) -> bool {
+    let mut after = None;
+    for _ in 0..LOOK_AT {
+        let Ok(hwnd) = (unsafe { FindWindowExW(None, after, w!("Window Class"), w!("Augur")) }) else {
+            return false;
+        };
+        if hwnd.is_invalid() {
+            return false;
+        }
+        let mut owner = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut owner)) };
+        if owner == pid && unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            return true;
+        }
+        after = Some(hwnd);
+    }
+    false
+}
+
+fn process_running(exe: &str) -> bool {
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return false };
+        let mut entry =
+            PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut found = false;
+        let mut more = Process32FirstW(snap, &mut entry).is_ok();
+        while more && !found {
+            let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            found = String::from_utf16_lossy(&entry.szExeFile[..len]).eq_ignore_ascii_case(exe);
+            more = Process32NextW(snap, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(snap);
+        found
+    }
+}
+
+/// One launcher at a time. The handle is never closed: it is the lock, freed when the process ends.
+fn first_launcher() -> bool {
+    unsafe {
+        match CreateMutexW(None, false, w!("Local\\Augur-Launcher")) {
+            Ok(_) => GetLastError() != ERROR_ALREADY_EXISTS,
+            Err(_) => true,
+        }
+    }
+}
+
+/// Print to the terminal the launcher was started from, if any; the app it runs attaches to the
+/// same one.
+fn attach_console() {
+    unsafe {
+        let _ = windows::Win32::System::Console::AttachConsole(
+            windows::Win32::System::Console::ATTACH_PARENT_PROCESS,
+        );
+    }
+}
+
+/// The local time, for the log.
+fn stamp() -> String {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+}

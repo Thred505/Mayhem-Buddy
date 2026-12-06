@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Cross-compile the app, augur-app.exe, for Windows (x86_64-pc-windows-gnu) with zig as the linker.
+# Cross-compile the app (augur-app.exe) and the launcher (augur.exe) for Windows
+# (x86_64-pc-windows-gnu) with zig as the linker.
 # Paths from this machine (the home folder, the cargo and rustup folders, the standard library's
 # sources, the repo) are rewritten in the exe to ~, /cargo, /rustup, /rustc/<commit> and /augur,
 # so an exe built here names no user. The build fails if one is still there.
@@ -60,32 +61,46 @@ else
   config=(--config "build.rustflags = [$list]")
 fi
 
-exe=target/x86_64-pc-windows-gnu/release/augur-app.exe
-rm -f "$exe.paths-left"
-# (The ${config[@]+...} form keeps bash before 4.4 from calling an empty array unbound.)
-mise exec -- cargo zigbuild --release --target x86_64-pc-windows-gnu -p augur ${config[@]+"${config[@]}"}
-file "$exe"
-ls -la "$exe"
+release=target/x86_64-pc-windows-gnu/release
+exes=("$release/augur-app.exe" "$release/augur.exe")
+for exe in "${exes[@]}"; do
+  rm -f "$exe.paths-left"
+done
+# The app and the launcher are built in separate runs: in one run cargo would give the app the
+# launcher's ureq features too. (The ${config[@]+...} form keeps bash before 4.4 from calling an
+# empty array unbound.)
+for package in augur augur-launcher; do
+  mise exec -- cargo zigbuild --release --target x86_64-pc-windows-gnu -p "$package" ${config[@]+"${config[@]}"}
+done
 
 leaked=0
-for dir in "${private_dirs[@]}"; do
-  [ "${#dir}" -gt 1 ] || continue
-  if LC_ALL=C grep -a -F -q -- "$dir/" "$exe"; then
-    echo "error: $exe still contains the path $dir/" >&2
-    leaked=1
-  fi
-done
 # Off CI, the user name must not be there at all, for example in a path outside the home folder.
 # CI's "runner" is too common a word to look for, and short names likewise.
 user=$(id -un 2>/dev/null || true)
-if [ -z "${GITHUB_ACTIONS:-}" ] && [ "${#user}" -ge 5 ] && LC_ALL=C grep -a -F -w -q -- "$user" "$exe"; then
-  echo "error: $exe still contains the user name $user" >&2
-  leaked=1
-fi
+for exe in "${exes[@]}"; do
+  file "$exe"
+  ls -la "$exe"
+  left=0
+  for dir in "${private_dirs[@]}"; do
+    [ "${#dir}" -gt 1 ] || continue
+    if LC_ALL=C grep -a -F -q -- "$dir/" "$exe"; then
+      echo "error: $exe still contains the path $dir/" >&2
+      left=1
+    fi
+  done
+  if [ -z "${GITHUB_ACTIONS:-}" ] && [ "${#user}" -ge 5 ] && LC_ALL=C grep -a -F -w -q -- "$user" "$exe"; then
+    echo "error: $exe still contains the user name $user" >&2
+    left=1
+  fi
+  if [ "$left" -ne 0 ]; then
+    mv -f "$exe" "$exe.paths-left"
+    echo "  $exe is kept as $exe.paths-left, not to be handed out." >&2
+    leaked=1
+  fi
+done
 if [ "$leaked" -ne 0 ]; then
   echo "(One cause: a target.<triple> or target.'cfg(...)' rustflags setting, or" >&2
   echo "CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS, makes cargo ignore build.rustflags and so the" >&2
-  echo "remaps; set RUSTFLAGS instead.) The exe is kept as $exe.paths-left, not to be handed out." >&2
-  mv -f "$exe" "$exe.paths-left"
+  echo "remaps; set RUSTFLAGS instead.)" >&2
 fi
 exit "$leaked"
