@@ -30,6 +30,11 @@ pub fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let layout = Layout::from_env();
     let log = Log::new(layout.log(), stamp);
+    // A panic would end the launcher without a word (it has no console), so it goes to the log.
+    let log_path = layout.log();
+    std::panic::set_hook(Box::new(move |info| {
+        Log::new(log_path.clone(), stamp).line(&format!("the launcher stopped: {info}"));
+    }));
     let net = Http::new();
     let launcher =
         Launcher { layout: &layout, net: &net, system: &Windows, keys: augur_sign::KEYS, log: &log };
@@ -73,9 +78,11 @@ impl System for Windows {
         if let Some(dir) = app.parent() {
             command.current_dir(dir);
         }
-        if let Some(old) = updated_from {
-            command.env("AUGUR_UPDATED_FROM", old.to_string());
-        }
+        match updated_from {
+            Some(old) => command.env("AUGUR_UPDATED_FROM", old.to_string()),
+            // Not one the launcher itself was started with, either.
+            None => command.env_remove("AUGUR_UPDATED_FROM"),
+        };
         // A fresh exe can be held for a moment by an antivirus scan, as the renames allow for.
         let mut tries = 1;
         loop {
@@ -179,7 +186,9 @@ fn first_launcher() -> bool {
     unsafe {
         match CreateMutexW(None, false, w!("Local\\Augur-Launcher")) {
             Ok(_) => GetLastError() != ERROR_ALREADY_EXISTS,
-            Err(_) => true,
+            // A launcher running elevated holds the lock, and a normal one is refused it. Any other
+            // error lets this one go ahead rather than start nothing.
+            Err(e) => e.code() != ERROR_ACCESS_DENIED.to_hresult(),
         }
     }
 }

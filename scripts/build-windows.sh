@@ -62,25 +62,14 @@ else
 fi
 
 release=target/x86_64-pc-windows-gnu/release
-exes=("$release/augur-app.exe" "$release/augur.exe")
-for exe in "${exes[@]}"; do
-  rm -f "$exe.paths-left"
-done
-# The app and the launcher are built in separate runs: in one run cargo would give the app the
-# launcher's ureq features too. (The ${config[@]+...} form keeps bash before 4.4 from calling an
-# empty array unbound.)
-for package in augur augur-launcher; do
-  mise exec -- cargo zigbuild --release --target x86_64-pc-windows-gnu -p "$package" ${config[@]+"${config[@]}"}
-done
-
 leaked=0
 # Off CI, the user name must not be there at all, for example in a path outside the home folder.
 # CI's "runner" is too common a word to look for, and short names likewise.
 user=$(id -un 2>/dev/null || true)
-for exe in "${exes[@]}"; do
+check() {
+  local exe=$1 left=0
   file "$exe"
   ls -la "$exe"
-  left=0
   for dir in "${private_dirs[@]}"; do
     [ "${#dir}" -gt 1 ] || continue
     if LC_ALL=C grep -a -F -q -- "$dir/" "$exe"; then
@@ -97,7 +86,20 @@ for exe in "${exes[@]}"; do
     echo "  $exe is kept as $exe.paths-left, not to be handed out." >&2
     leaked=1
   fi
+}
+
+# The app and the launcher are built in separate runs: in one run cargo would give the app the
+# launcher's ureq features too. Each exe is checked as soon as it's built, so a failed second build
+# never leaves an unchecked first one. (The ${config[@]+...} form keeps bash before 4.4 from calling
+# an empty array unbound.)
+for build in augur:augur-app.exe augur-launcher:augur.exe; do
+  package=${build%%:*}
+  exe=$release/${build#*:}
+  rm -f "$exe.paths-left"
+  mise exec -- cargo zigbuild --release --target x86_64-pc-windows-gnu -p "$package" ${config[@]+"${config[@]}"}
+  check "$exe"
 done
+
 if [ "$leaked" -ne 0 ]; then
   echo "(One cause: a target.<triple> or target.'cfg(...)' rustflags setting, or" >&2
   echo "CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS, makes cargo ignore build.rustflags and so the" >&2
