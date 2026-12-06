@@ -8,8 +8,15 @@ use crate::reasons::Reasons;
 use crate::riot::Build;
 use crate::styles::{Damage, Goal, Hold, Kind, SLOTS, Source, Style, StylePack};
 
-/// The most item suggestions shown while you're dead.
-pub const DEAD_ITEMS: usize = 3;
+/// The title while you're dead with no style started.
+pub const CORE_BUILD: &str = "Core build";
+/// The most items suggested at once, while fighting and while dead.
+pub const ITEMS: usize = 4;
+/// Every item Data Dragon 16.23.1 tags "Boots", by base id. They're never suggested.
+pub const BOOTS: [i64; 21] = [
+    1001, 1111, 2422, 3005, 3006, 3008, 3009, 3010, 3013, 3020, 3047, 3111, 3117, 3158, 3168, 3170, 3171,
+    3173, 3174, 3175, 3176,
+];
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Note {
@@ -46,7 +53,7 @@ impl Note {
     }
 }
 
-/// What shows while you're dead: the style and its goal, and up to `DEAD_ITEMS` item ids.
+/// What shows while you're dead: the style and its goal, and up to `ITEMS` item ids.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dead {
     pub title: String,
@@ -72,7 +79,7 @@ pub fn base_item(id: i64) -> i64 {
     if id >= 10000 { id % 10000 } else { id }
 }
 
-fn label(stat: &str) -> &str {
+pub(crate) fn label(stat: &str) -> &str {
     match stat {
         "attack-speed" => "attack speed",
         "ap" => "AP",
@@ -83,11 +90,19 @@ fn label(stat: &str) -> &str {
 
 /// Crit is a fraction in the game (0.25) and a percent on screen; attack speed keeps two decimals;
 /// everything else is a whole number.
-fn amount(stat: &str, x: f64) -> String {
+pub(crate) fn amount(stat: &str, x: f64) -> String {
     match stat {
         "crit" => format!("{:.0}%", x * 100.0),
         "attack-speed" => format!("{x:.2}"),
         _ => format!("{x:.0}"),
+    }
+}
+
+/// `x` rounded the way `amount` writes it, so a ratio of two shown numbers matches the screen.
+pub(crate) fn shown(stat: &str, x: f64) -> f64 {
+    match stat {
+        "crit" | "attack-speed" => (x * 100.0).round() / 100.0,
+        _ => x.round(),
     }
 }
 
@@ -171,7 +186,7 @@ impl Scene<'_> {
 
     /// The running goal: its style, stat, your value now and your champion's target (the held one
     /// when its hold shows).
-    fn goal(&self) -> Option<(&Style, &str, f64, f64)> {
+    pub(crate) fn goal(&self) -> Option<(&Style, &str, f64, f64)> {
         let style = self.active()?;
         let c = self.champion?;
         let goal = style.goal.as_ref()?;
@@ -262,13 +277,7 @@ impl Scene<'_> {
     pub fn under(&self) -> Vec<String> {
         let Some(style) = self.active() else { return Vec::new() };
         let first = if style.play.trim().is_empty() {
-            let left: Vec<&str> = style
-                .core
-                .iter()
-                .chain(&style.support)
-                .filter(|id| !self.picks.contains(id) && !self.is_trap(**id))
-                .filter_map(|id| self.pack.augment(*id).map(|a| a.name.as_str()))
-                .collect();
+            let left = self.left(style);
             if left.is_empty() { style.name.clone() } else { format!("{}: {}", style.name, left.join(", ")) }
         } else {
             format!("{}: {}", style.name, style.play)
@@ -285,6 +294,24 @@ impl Scene<'_> {
             lines.push(line);
         }
         lines
+    }
+
+    /// The names of `style`'s members you haven't picked yet, in list order, traps on your
+    /// champion left out.
+    pub(crate) fn left(&self, style: &Style) -> Vec<String> {
+        style
+            .core
+            .iter()
+            .chain(&style.support)
+            .filter(|id| !self.picks.contains(id) && !self.is_trap(**id))
+            .filter_map(|id| self.pack.augment(*id).map(|a| a.name.clone()))
+            .collect()
+    }
+
+    /// "Keep Q at rank 1": the ranks to hold, when `style`'s hold shows for your champion.
+    pub(crate) fn hold_line(&self, style: &Style) -> Option<String> {
+        let t = style.targets.get(&self.champion?)?;
+        Some(keep(&t.spells, t.shown_hold()?))
     }
 
     /// "Q 2.1 s" for each loop spell, at your current rank and haste.
@@ -321,38 +348,48 @@ impl Scene<'_> {
         }
     }
 
-    /// While you're dead: with a style started, the style (and goal) and items for it you don't
-    /// own yet, topped up from your champion's core build. With none started, "Core build" and the
-    /// core items you don't own yet; `None` when there are none left.
-    pub fn dead(&self) -> Option<Dead> {
-        let build = self.build.filter(|b| b.dead)?;
-        let style = self.active();
-        let title = match (style, self.goal_line()) {
-            (Some(style), Some(goal)) => format!("{} · {goal}", style.name),
-            (Some(style), None) => style.name.clone(),
-            (None, _) => "Core build".to_string(),
-        };
+    /// Up to `ITEMS` items you don't own yet, in order: the active style's own items (your
+    /// champion's, else its AP or AD list by your champion's damage), then your champion's core
+    /// build. Boots, repeats and items the list has no name for are left out; without a build you
+    /// own nothing yet.
+    pub fn items_left(&self) -> Vec<i64> {
         let data = self.champion.and_then(|c| self.styles.champions.get(&c));
-        let for_style = match (style, data) {
-            (None, _) => &[],
-            (Some(style), data) => match (self.champion.and_then(|c| style.champion_items.get(&c)), data) {
+        let for_style = match self.active() {
+            None => &[][..],
+            Some(style) => match (self.champion.and_then(|c| style.champion_items.get(&c)), data) {
                 (Some(own), _) => own.as_slice(),
                 (None, Some(d)) if d.damage == Damage::Ad => style.items.ad.as_slice(),
                 (None, _) => style.items.ap.as_slice(),
             },
         };
         let core = data.map(|d| d.core_items.as_slice()).unwrap_or(&[]);
-        let owned: Vec<i64> = build.items.iter().map(|i| base_item(*i)).collect();
+        let owned: Vec<i64> =
+            self.build.map(|b| b.items.iter().map(|i| base_item(*i)).collect()).unwrap_or_default();
         let mut items: Vec<i64> = Vec::new();
         for id in for_style.iter().chain(core) {
-            if items.len() < DEAD_ITEMS
+            if items.len() < ITEMS
                 && !owned.contains(id)
                 && !items.contains(id)
+                && !BOOTS.contains(&base_item(*id))
                 && self.styles.items.contains_key(id)
             {
                 items.push(*id);
             }
         }
+        items
+    }
+
+    /// While you're dead: with a style started, the style (and goal) and `items_left`. With none
+    /// started, "Core build" and `items_left`; `None` when there are none left.
+    pub fn dead(&self) -> Option<Dead> {
+        self.build.filter(|b| b.dead)?;
+        let style = self.active();
+        let title = match (style, self.goal_line()) {
+            (Some(style), Some(goal)) => format!("{} · {goal}", style.name),
+            (Some(style), None) => style.name.clone(),
+            (None, _) => CORE_BUILD.to_string(),
+        };
+        let items = self.items_left();
         if style.is_none() && items.is_empty() {
             return None;
         }
@@ -707,7 +744,7 @@ mod tests {
     }
 
     #[test]
-    fn while_dead_an_ad_champion_gets_the_ad_list_then_core_items_up_to_three() {
+    fn while_dead_an_ad_champion_gets_the_ad_list_then_core_items_up_to_four() {
         let pack = sample_pack();
         let mut styles = sample_styles(1);
         for (id, name) in [
@@ -727,12 +764,40 @@ mod tests {
         let w = scene(&pack, &styles, 62, &[1001], Some(&b));
         assert_eq!(
             w.dead().unwrap().items,
-            vec![3161, 6694, 3078],
-            "style's AD items, then core, three at most"
+            vec![3161, 6694, 3078, 6610],
+            "style's AD items, then core, four at most"
         );
         b.items = vec![776694]; // a mode copy of Serylda's Grudge
         let w = scene(&pack, &styles, 62, &[1001], Some(&b));
-        assert_eq!(w.dead().unwrap().items, vec![3161, 3078, 6610]);
+        assert_eq!(w.dead().unwrap().items, vec![3161, 3078, 6610, 3071]);
+        assert_eq!(w.items_left(), w.dead().unwrap().items, "the same list while fighting");
+        let unknown = scene(&pack, &styles, 62, &[1001], None);
+        assert_eq!(unknown.items_left(), vec![3161, 6694, 3078, 6610], "no build: nothing owned yet");
+    }
+
+    #[test]
+    fn boots_are_never_suggested() {
+        let pack = sample_pack();
+        let mut styles = sample_styles(1);
+        styles.items.insert(3158, "Ionian Boots of Lucidity".into());
+        styles.styles[0].items.ap = vec![3158, 3118];
+        styles.champions.get_mut(&1).unwrap().core_items = vec![3020, 3118];
+        styles.items.insert(3020, "Sorcerer's Shoes".into());
+        let s = scene(&pack, &styles, 1, &[1001], None);
+        assert_eq!(s.items_left(), vec![3118]);
+    }
+
+    #[test]
+    fn the_built_in_play_styles_list_no_boots() {
+        let (styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        let lists = styles
+            .styles
+            .iter()
+            .flat_map(|s| s.items.ap.iter().chain(&s.items.ad).chain(s.champion_items.values().flatten()));
+        let core = styles.champions.values().flat_map(|c| &c.core_items);
+        let boots: Vec<&i64> = lists.chain(core).filter(|id| BOOTS.contains(&base_item(**id))).collect();
+        assert!(boots.is_empty(), "{boots:?}");
+        assert!(BOOTS.iter().all(|id| !styles.items.contains_key(id)), "no boots in the item names either");
     }
 
     /// Waltz Wukong as an auto chain: no play line, made from data.

@@ -3,7 +3,7 @@
 //! window paints it. Card frames are in pixels of the game's client area, from its top-left corner.
 
 use crate::geometry::{Layout, Rect, card_frames};
-use crate::notes::{DEAD_ITEMS, Scene};
+use crate::notes::{CORE_BUILD, ITEMS, Scene};
 use crate::pack::Tier;
 
 /// The tier mark on a card.
@@ -107,12 +107,12 @@ fn dead(scene: &Scene) -> Option<DeadPanel> {
     let items = d
         .items
         .iter()
-        .take(DEAD_ITEMS)
+        .take(ITEMS)
         .filter_map(|id| scene.styles.items.get(id).map(|name| Item { id: *id, name: name.clone() }))
         .collect();
     let (title, goal) = match scene.active() {
         Some(style) => (style.name.clone(), scene.goal_line()),
-        None => ("Core build".to_string(), None),
+        None => (CORE_BUILD.to_string(), None),
     };
     Some(DeadPanel { title, goal, items })
 }

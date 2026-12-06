@@ -5,6 +5,7 @@ pub mod aramhex;
 pub mod band;
 pub mod cache;
 pub mod cdragon;
+pub mod combo;
 pub mod credits;
 pub mod fetch;
 pub mod game;
