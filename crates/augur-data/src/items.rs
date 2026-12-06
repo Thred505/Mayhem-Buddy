@@ -297,6 +297,25 @@ mod tests {
     }
 
     #[test]
+    fn parts_reach_down_the_recipe_tree_and_leave_boots_out() {
+        // Zeal Blade (3999) is made of a Cinder (500 gold, too cheap) and Boots (3006); the Cinder
+        // is made of a Furnace (900 gold) two levels down from the blade.
+        let items = Items::parse(
+            r#"{"data": {
+              "3999": {"name": "Zeal Blade", "maps": {"12": true}, "gold": {"purchasable": true, "total": 3000},
+                       "from": ["1500", "3006"], "stats": {"FlatPhysicalDamageMod": 50}},
+              "1500": {"name": "Cinder", "maps": {"12": true}, "gold": {"purchasable": true, "total": 500},
+                       "from": ["1900"]},
+              "1900": {"name": "Furnace", "maps": {"12": true}, "gold": {"purchasable": true, "total": 900}},
+              "3006": {"name": "Berserker's Greaves", "maps": {"12": true},
+                       "gold": {"purchasable": true, "total": 1100}, "tags": ["Boots"]}
+            }}"#,
+        )
+        .unwrap();
+        assert_eq!(items.parts(3999), BTreeSet::from([1900]), "two levels down, no boots, none too cheap");
+    }
+
+    #[test]
     fn an_abyss_copy_stands_in_for_an_item_only_it_has() {
         let items = Items::parse(RECIPES).unwrap();
         let hubris = &items.by_id[&6697];

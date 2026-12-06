@@ -3,7 +3,7 @@
 //! champion, so Augur only looks things up during a game.
 
 use crate::aramkit::Family;
-use crate::builds::ChampionBuilds;
+use crate::builds::{ChampionBuilds, same_items};
 use crate::chains::Auto;
 use crate::champdata::ROLES;
 use crate::items::{self, Items};
@@ -296,19 +296,33 @@ fn options(
     let sold = |ids: &[i64]| -> Vec<i64> {
         ids.iter().copied().filter(|id| items.by_id.get(id).is_some_and(|i| !i.boots)).collect()
     };
-    builds
+    let mut options: Vec<BuildOption> = builds
         .into_iter()
         .flat_map(|c| &c.builds)
         .enumerate()
-        .map(|(k, b)| BuildOption {
-            family: b.family,
-            items: sold(&b.items),
-            next: sold(&b.next),
-            sets: b.sets.iter().map(|s| sold(s)).filter(|s| !s.is_empty()).collect(),
-            cards: cards.and_then(|c| c.get(k)).cloned().unwrap_or_default(),
+        .map(|(k, b)| {
+            // Two sets that differed only in items no longer sold are now one: the first stays.
+            let mut sets: Vec<Vec<i64>> = Vec::new();
+            for s in b.sets.iter().map(|s| sold(s)).filter(|s| !s.is_empty()) {
+                if !sets.iter().any(|kept| same_items(kept, &s)) {
+                    sets.push(s);
+                }
+            }
+            BuildOption {
+                family: b.family,
+                items: sold(&b.items),
+                next: sold(&b.next),
+                sets,
+                cards: cards.and_then(|c| c.get(k)).cloned().unwrap_or_default(),
+            }
         })
         .filter(|b| !b.items.is_empty())
-        .collect()
+        .collect();
+    // Cards say which of several builds an augment leans to: a lone build has none.
+    if let [only] = options.as_mut_slice() {
+        only.cards.clear();
+    }
+    options
 }
 
 /// Every item a build names: its items, next items and sets.
@@ -748,9 +762,13 @@ mod tests {
             items: vec![3118, 4629],
             next: vec![3161],
             sets: vec![vec![3118, 4629], vec![3118, 7050]],
-            cards: vec![1068],
+            cards: vec![],
         };
-        assert_eq!(s.champions[&1].builds, vec![ap], "no boots or unknown items, no build left empty");
+        assert_eq!(
+            s.champions[&1].builds,
+            vec![ap],
+            "no boots or unknown items, no build left empty, and a lone build has no cards"
+        );
         assert!(s.champions[&122].builds.is_empty(), "none in the digest, none in the list");
         assert_eq!(s.items[&7050], "Twin", "a set's items are named too");
         assert_eq!(
@@ -759,6 +777,26 @@ mod tests {
             "finished items and their parts; Twin is neither"
         );
         assert_eq!(s.parts, BTreeMap::from([(3802, vec![3118])]));
+    }
+
+    #[test]
+    fn cards_stay_only_on_champions_with_two_or_more_builds_and_repeated_sets_are_dropped() {
+        // 9998 and 9999 aren't sold. The second set, after dropping them, repeats the first.
+        let mut f = with_builds();
+        f.builds.get_mut(&1).unwrap().builds[0].sets =
+            vec![vec![3118, 4629, 9999], vec![3118, 4629, 9998], vec![3118, 7050]];
+        f.builds.get_mut(&1).unwrap().builds[1].items = vec![3161];
+        let built = run_fixture(EDITS, None, &Auto::default(), &f).unwrap();
+        let builds = &built.styles.champions[&1].builds;
+        assert_eq!(builds.len(), 2);
+        assert_eq!(builds[0].sets, vec![vec![3118, 4629], vec![3118, 7050]]);
+        assert_eq!((&builds[0].cards, &builds[1].cards), (&vec![1068], &vec![1388]));
+        // The second build loses every item: one build is left, with no cards.
+        f.builds.get_mut(&1).unwrap().builds[1].items = vec![9999];
+        let built = run_fixture(EDITS, None, &Auto::default(), &f).unwrap();
+        let builds = &built.styles.champions[&1].builds;
+        assert_eq!(builds.len(), 1);
+        assert!(builds[0].cards.is_empty());
     }
 
     #[test]

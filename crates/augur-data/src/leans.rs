@@ -11,7 +11,8 @@ use augur_core::styles::Family;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-/// Other champions' links decide once at least this many champions link the card to one family…
+/// Other champions' links decide once at least this many other champions with a real choice link
+/// the card to one family, and the runner-up family has at most half as many.
 pub const MIN_OTHERS: usize = 3;
 
 /// Every augment's text facts, as the card reasons read them.
@@ -238,6 +239,26 @@ mod tests {
         assert_eq!(from_text(&both, &ashe.builds), None, "two ways");
         let tank = champion(vec![build(Tank, &["tank"], &[]), build(Ad, &["bruiser"], &[])]);
         assert_eq!(from_text(&speed, &tank.builds), Some(Ad), "no on-hit or crit archetype: AD");
+    }
+
+    #[test]
+    fn text_rules_keep_their_order() {
+        let ashe = champion(vec![build(Ap, &["ap"], &[]), build(Ad, &["crit", "on_hit"], &[])]);
+        let tank = champion(vec![build(Ap, &["ap"], &[]), build(Tank, &["tank"], &[])]);
+        let none = AugmentFacts::default();
+        let ap_and_bulk = AugmentFacts { ap_only: true, bulk: true, ..none.clone() };
+        assert_eq!(
+            from_text(&ap_and_bulk, &tank.builds),
+            Some(Ap),
+            "bulk is read only when nothing else votes"
+        );
+        let bulk = AugmentFacts { bulk: true, ..none.clone() };
+        assert_eq!(from_text(&bulk, &tank.builds), Some(Tank));
+        // Spells lean AP when the AD build is crit-led; an on-hit card is read as attacks instead.
+        let casts = AugmentFacts { casts: true, ..none.clone() };
+        assert_eq!(from_text(&casts, &ashe.builds), Some(Ap));
+        let onhit_casts = AugmentFacts { onhit: true, casts: true, ..none };
+        assert_eq!(from_text(&onhit_casts, &ashe.builds), Some(Ad), "the spells vote is skipped");
     }
 
     #[test]

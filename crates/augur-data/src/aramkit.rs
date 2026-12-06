@@ -1,7 +1,7 @@
 //! ARAMKit (aramkit.com) public data. Its terms allow republishing its data with credit ("Data:
 //! aramkit.com") and ask for no heavy load, so champion files are fetched one a second and only
 //! when ARAMKit publishes a new data set; a download that stops part way resumes where it stopped.
-//! Rates are compared here and never leave this module.
+//! Rates are compared here and in `builds`, and never leave those two modules.
 
 use crate::builds::{self, ChampionBuilds};
 use crate::items::Items;
@@ -35,10 +35,11 @@ const VERSIONS_MAX_BYTES: u64 = 64 * 1024;
 /// `champion-rankings.json` is under 100 KiB.
 const RANKINGS_MAX_BYTES: u64 = 4 * 1024 * 1024;
 
-/// What the build keeps from one ARAMKit data set: no rates, only the pairs that passed.
+/// What the build keeps from one ARAMKit data set: no rates, only the pairs that passed and each
+/// champion's builds as ids.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Digest {
-    /// The pair rule that made it (`RULE`).
+    /// The pair rule and build rule that made it (`RULE`).
     #[serde(default)]
     pub rule: u32,
     /// ARAMKit's data set, e.g. "data/16.23-20261202-0210df8b018f".
@@ -170,7 +171,8 @@ pub fn synergy_pairs(details_json: &str) -> Result<Vec<[i64; 2]>, String> {
 
 /// The pairs in one champion file with `MIN_GAMES` or more ("judged"), measured against the
 /// median lift of the judged pairs: those that clear the chain bar and those that clear the lower
-/// row-3 bar. A champion with fewer than `MIN_PAIRS_TO_JUDGE` judged pairs gets neither.
+/// row-3 bar. A champion with fewer than `MIN_PAIRS_TO_JUDGE` judged pairs gets neither. It also
+/// reads the champion's builds (`builds::read`) and its main build family.
 pub fn judge(details_json: &str, items: &Items) -> Result<Judged, String> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]

@@ -204,6 +204,8 @@ pub fn read(archetypes: &[Archetype], slots: &SlotScope, items: &Items) -> Optio
         .collect();
     let links = links(archetypes, &families, slots);
     let mut builds: Vec<Build> = kept.iter().map(|g| build(archetypes, &g.2, g.0, items)).collect();
+    // A family whose every set is off the Abyss or unknown has no items to show: not a build.
+    builds.retain(|b| !b.items.is_empty());
     let mut split = Vec::new();
     if builds.len() > 1 {
         let kept: Vec<Family> = builds.iter().map(|b| b.family).collect();
@@ -303,7 +305,7 @@ fn known(ids: impl Iterator<Item = i64>, items: &Items) -> Vec<i64> {
     out
 }
 
-fn same_items(a: &[i64], b: &[i64]) -> bool {
+pub(crate) fn same_items(a: &[i64], b: &[i64]) -> bool {
     a.iter().collect::<BTreeSet<_>>() == b.iter().collect::<BTreeSet<_>>()
 }
 
@@ -569,6 +571,22 @@ pub(crate) mod tests {
             c.links,
             BTreeMap::from([(Family::Ap, vec![1001, 1002, 1007]), (Family::Ad, vec![1001, 1002, 1003])])
         );
+    }
+
+    #[test]
+    fn a_family_with_no_items_the_abyss_sells_is_not_a_build_and_takes_no_links() {
+        // The second family's items are unknown (99999) and boots (3006): no build, so the AP build
+        // has nobody to be measured against and nothing is split or linked.
+        let json = r#"{"builds": {"unfiltered": {"archetypes": [
+              {"key": "ap", "sampleCount": 500000, "profiles": [{"sampleCount": 500000,
+                "itemSet": [{"id": 3089, "augmentSpecific": [{"id": 1001, "sampleCount": 5000, "pickRate": 0.4, "slot": 1}]}]}]},
+              {"key": "crit", "sampleCount": 400000, "profiles": [{"sampleCount": 400000,
+                "itemSet": [{"id": 99999, "augmentSpecific": [{"id": 1002, "sampleCount": 5000, "pickRate": 0.4, "slot": 1}]}, {"id": 3006}]}]}]}},
+            "items": {"unfiltered": {"slots": {"1": [{"id": 3089, "pickRate": 0.1}, {"id": 99999, "pickRate": 0.1}]}}}}"#;
+        let c = read_file(json).unwrap();
+        assert_eq!(families(&c), vec![Family::Ap], "the family left with no items is dropped");
+        assert_eq!(c.builds[0].linked, Vec::<i64>::new());
+        assert!(c.split.is_empty());
     }
 
     #[test]

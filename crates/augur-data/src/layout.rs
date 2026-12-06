@@ -51,4 +51,20 @@ mod tests {
         assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), v);
         assert!(text.len() < pretty.len());
     }
+
+    #[test]
+    fn strings_that_look_like_layout_and_empty_lists_survive() {
+        let v = json!({
+            "brackets": ["]", "[", "],\n["],
+            "wide": ["日本\u{2028}", "a\nb"],
+            "nested": [[], [[]]],
+            "after": [1, 2]
+        });
+        let pretty = serde_json::to_string_pretty(&v).unwrap();
+        assert!(pretty.contains(r#""],\n[""#), "the JSON string holds an escaped newline: {pretty}");
+        let text = one_line_lists(&pretty);
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), v, "{text}");
+        assert!(text.contains(r#""brackets": ["]", "[", "],\n["]"#), "{text}");
+        assert!(text.contains(r#""after": [1, 2]"#), "{text}");
+    }
 }

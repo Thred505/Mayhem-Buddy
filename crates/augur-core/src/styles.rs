@@ -231,8 +231,15 @@ pub struct ChampionData {
     pub cooldowns: Cooldowns,
     /// The champion's builds from ARAMKit, the most-played first. Lists from before builds have
     /// none, and Augurs from before builds skip the field.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_builds")]
     pub builds: Vec<BuildOption>,
+}
+
+/// Reads the builds this Augur understands and skips the rest (a family a newer list adds), so
+/// one unreadable build never fails the whole list.
+fn lenient_builds<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<BuildOption>, D::Error> {
+    let raw = Vec::<Value>::deserialize(d)?;
+    Ok(raw.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1239,6 +1246,21 @@ pub(crate) mod tests {
         for field in ["builds", "item_gold", "parts", "next", "sets", "cards"] {
             assert!(!plain.contains(&format!("\"{field}\"")), "{field} isn't written when empty");
         }
+    }
+
+    #[test]
+    fn a_build_with_a_family_this_augur_does_not_know_is_skipped() {
+        let mut json: Value = serde_json::from_str(&with_builds().to_json()).unwrap();
+        json["champions"]["1"]["builds"] = serde_json::json!([
+            {"family": "mage", "items": [3118]},
+            {"family": "ad", "items": [3161]},
+        ]);
+        let (back, _) = StylePack::from_json(&json.to_string()).unwrap();
+        let annie = &back.champions[&1];
+        assert_eq!(annie.builds.len(), 1);
+        assert_eq!((annie.builds[0].family, &annie.builds[0].items), (Family::Ad, &vec![3161]));
+        assert_eq!(back.champions.len(), with_builds().champions.len());
+        assert_eq!(back.items, with_builds().items);
     }
 
     #[test]
