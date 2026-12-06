@@ -2,6 +2,7 @@
 //! and the goal some of them chase. `augur-data build` writes it to `data/styles.json` with the
 //! game data it needs; Augur embeds that copy and refreshes it from our GitHub repo at startup.
 
+use crate::cache;
 use crate::fetch::{Fetch, text};
 use crate::goals::HOLD_MIN;
 use crate::icons::Icons;
@@ -432,22 +433,46 @@ fn hold_ok(t: &Target, h: &Hold) -> bool {
 /// This does not call `retain_known`. The caller runs it on whichever list it ends up with
 /// (built-in, cached or refreshed), against the current `DataPack`.
 pub fn load(cache_dir: &Path, starter: &StylePack) -> StylePack {
-    let cached = std::fs::read_to_string(cache_dir.join(STYLES_FILE))
-        .ok()
-        .and_then(|s| StylePack::from_json(&s).ok())
-        .map(|(pack, _)| pack);
+    load_noted(cache_dir, starter).0
+}
+
+/// `load`, and when a cache file was there but refused, a note saying why. No cache file, and a
+/// cache that is simply not newer, give no note.
+pub fn load_noted(cache_dir: &Path, starter: &StylePack) -> (StylePack, Option<String>) {
+    let path = cache_dir.join(STYLES_FILE);
+    if !path.exists() {
+        return (starter.clone(), None);
+    }
+    let cached = cache::read_capped(&path, MAX_STYLES_BYTES).and_then(|bytes| {
+        let json = String::from_utf8(bytes).map_err(|_| format!("cached {STYLES_FILE} isn't text"))?;
+        StylePack::from_json(&json)
+            .map(|(pack, _)| pack)
+            .map_err(|e| format!("cached {STYLES_FILE} refused: {e}"))
+    });
     match cached {
-        Some(c) if c.version > starter.version => c,
-        _ => starter.clone(),
+        Ok(c) if c.version > starter.version => (c, None),
+        Ok(_) => (starter.clone(), None),
+        Err(e) => (starter.clone(), Some(e)),
     }
 }
 
 /// The icons to start with: the cache when it decodes and is strictly newer than the built-in copy.
 pub fn load_icons(cache_dir: &Path, starter: &Icons) -> Icons {
-    let cached = std::fs::read(cache_dir.join(ICONS_FILE)).ok().and_then(|b| Icons::decode(&b).ok());
+    load_icons_noted(cache_dir, starter).0
+}
+
+/// `load_icons`, and when a cache file was there but refused, a note saying why.
+pub fn load_icons_noted(cache_dir: &Path, starter: &Icons) -> (Icons, Option<String>) {
+    let path = cache_dir.join(ICONS_FILE);
+    if !path.exists() {
+        return (starter.clone(), None);
+    }
+    let cached = cache::read_capped(&path, MAX_ICONS_BYTES)
+        .and_then(|b| Icons::decode(&b).map_err(|e| format!("cached {ICONS_FILE} refused: {e}")));
     match cached {
-        Some(c) if c.version > starter.version => c,
-        _ => starter.clone(),
+        Ok(c) if c.version > starter.version => (c, None),
+        Ok(_) => (starter.clone(), None),
+        Err(e) => (starter.clone(), Some(e)),
     }
 }
 
@@ -499,8 +524,8 @@ pub fn apply(fetch: &dyn Fetch, base: &str, cache_dir: &Path, newer: Newer) -> R
     let icons = fetch_icons(fetch, base, next.version);
     // Nothing is cached unless the icons arrived, so a failed icons fetch is retried at next start.
     let saved = match &icons {
-        Ok(i) => save_file(cache_dir, ICONS_FILE, &i.encode())
-            .and_then(|()| save_file(cache_dir, STYLES_FILE, json.as_bytes())),
+        Ok(i) => cache::save_file(cache_dir, ICONS_FILE, &i.encode())
+            .and_then(|()| cache::save_file(cache_dir, STYLES_FILE, json.as_bytes())),
         Err(_) => Ok(()),
     };
     let outcome = match (&icons, saved) {
@@ -526,16 +551,6 @@ fn fetch_icons(fetch: &dyn Fetch, base: &str, version: u64) -> Result<Icons, Str
         return Err(format!("{ICONS_FILE} is for v{}, not v{version}", icons.version));
     }
     Ok(icons)
-}
-
-pub(crate) fn save_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let tmp = dir.join(format!("{name}.tmp"));
-    let saved = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, dir.join(name)));
-    if saved.is_err() {
-        let _ = std::fs::remove_file(&tmp); // never leave a half-written file behind
-    }
-    saved.map_err(|e| e.to_string())
 }
 
 /// A small list for tests: one loop style with a target for Annie (1), one champion style for
@@ -882,16 +897,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_failed_save_leaves_no_temporary_file() {
-        let dir = temp_dir("styles-save-blocked");
-        std::fs::create_dir_all(dir.join(STYLES_FILE)).unwrap(); // a folder where the file goes
-        assert!(save_file(&dir, STYLES_FILE, b"{}").is_err());
-        assert!(!dir.join(format!("{STYLES_FILE}.tmp")).exists());
-        save_file(&dir, ICONS_FILE, b"x").unwrap();
-        assert_eq!(std::fs::read(dir.join(ICONS_FILE)).unwrap(), b"x");
-    }
-
-    #[test]
     fn cooldowns_by_slot() {
         let c = &sample_styles(1).champions[&1].cooldowns;
         assert_eq!(c.slot("W").unwrap()[4], 10.0);
@@ -986,6 +991,56 @@ pub(crate) mod tests {
         let r = refresh(&broken, "GH", &dir, &sample_styles(4));
         assert!(matches!(r.outcome, Outcome::Failed(ref e) if e.contains("version")));
         assert!(!dir.join(STYLES_FILE).exists());
+    }
+
+    fn sparse(path: &std::path::Path, len: usize) {
+        std::fs::File::create(path).unwrap().set_len(len as u64).unwrap();
+    }
+
+    #[test]
+    fn a_styles_cache_over_the_size_cap_is_not_read() {
+        let dir = temp_dir("styles-load-big");
+        let starter = sample_styles(3);
+        sparse(&dir.join(STYLES_FILE), MAX_STYLES_BYTES + 1);
+        let (pack, note) = load_noted(&dir, &starter);
+        assert_eq!(pack, starter);
+        assert!(note.unwrap().contains("cap"));
+    }
+
+    #[test]
+    fn an_icons_cache_over_the_size_cap_is_not_read() {
+        let dir = temp_dir("icons-load-big");
+        let starter = sample_icons(3);
+        sparse(&dir.join(ICONS_FILE), MAX_ICONS_BYTES + 1);
+        let (icons, note) = load_icons_noted(&dir, &starter);
+        assert_eq!(icons, starter);
+        assert!(note.unwrap().contains("cap"));
+    }
+
+    #[test]
+    fn load_noted_says_why_a_styles_cache_is_refused_and_is_quiet_otherwise() {
+        let dir = temp_dir("styles-load-noted");
+        let starter = sample_styles(3);
+        assert_eq!(load_noted(&dir, &starter), (starter.clone(), None), "no cache");
+        std::fs::write(dir.join(STYLES_FILE), "not json").unwrap();
+        let (pack, note) = load_noted(&dir, &starter);
+        assert_eq!(pack, starter);
+        assert!(note.unwrap().contains("refused"));
+        std::fs::write(dir.join(STYLES_FILE), sample_styles(4).to_json()).unwrap();
+        assert_eq!(load_noted(&dir, &starter), (sample_styles(4), None), "a newer cache is used");
+    }
+
+    #[test]
+    fn load_icons_noted_says_why_an_icons_cache_is_refused_and_is_quiet_otherwise() {
+        let dir = temp_dir("icons-load-noted");
+        let starter = sample_icons(3);
+        assert_eq!(load_icons_noted(&dir, &starter), (starter.clone(), None), "no cache");
+        std::fs::write(dir.join(ICONS_FILE), b"junk").unwrap();
+        let (icons, note) = load_icons_noted(&dir, &starter);
+        assert_eq!(icons, starter);
+        assert!(note.unwrap().contains("refused"));
+        std::fs::write(dir.join(ICONS_FILE), sample_icons(4).encode()).unwrap();
+        assert_eq!(load_icons_noted(&dir, &starter), (sample_icons(4), None), "a newer cache is used");
     }
 
     #[test]

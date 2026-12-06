@@ -3,6 +3,7 @@
 
 pub mod aramhex;
 pub mod band;
+pub mod cache;
 pub mod cdragon;
 pub mod credits;
 pub mod fetch;

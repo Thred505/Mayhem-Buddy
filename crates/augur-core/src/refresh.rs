@@ -3,6 +3,7 @@
 //! Augur already has, except that spell pairs that can't be had keep the old pairs while the
 //! tiers update. `update::run` drives `find_newer` and `apply`.
 
+use crate::cache;
 use crate::fetch::{Fetch, text};
 use crate::pack::DataPack;
 use crate::update::Step;
@@ -11,6 +12,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 pub const CACHE_FILE: &str = "pack.json";
+/// The most a cached pack may be. A real one is far smaller; anything bigger is not ours.
+pub const MAX_PACK_BYTES: usize = 4 * 1024 * 1024;
 
 pub struct Sources {
     pub aramhex: String,
@@ -39,10 +42,22 @@ pub enum Outcome {
 /// from before win rates (no `rates`) or before spell pairs (no `spells`) loses to a starter that has
 /// them, so they show at once. If AramHex is newer still, the usual startup check fetches it.
 pub fn load(cache_dir: &Path, starter: &DataPack) -> DataPack {
-    let cached =
-        std::fs::read_to_string(cache_dir.join(CACHE_FILE)).ok().and_then(|s| DataPack::from_json(&s).ok());
+    load_noted(cache_dir, starter).0
+}
+
+/// `load`, and when a cache file was there but refused, a note saying why. No cache file, and a
+/// cache that is simply not newer, give no note.
+pub fn load_noted(cache_dir: &Path, starter: &DataPack) -> (DataPack, Option<String>) {
+    let path = cache_dir.join(CACHE_FILE);
+    if !path.exists() {
+        return (starter.clone(), None);
+    }
+    let cached = cache::read_capped(&path, MAX_PACK_BYTES).and_then(|bytes| {
+        let json = String::from_utf8(bytes).map_err(|_| format!("cached {CACHE_FILE} isn't text"))?;
+        DataPack::from_json(&json).map_err(|e| format!("cached {CACHE_FILE} refused: {e}"))
+    });
     match cached {
-        Some(mut c)
+        Ok(mut c)
             if c.aramhex_seq > starter.aramhex_seq
                 && (!c.rates.is_empty() || starter.rates.is_empty())
                 && (!c.spells.is_empty() || starter.spells.is_empty()) =>
@@ -52,9 +67,10 @@ pub fn load(cache_dir: &Path, starter: &DataPack) -> DataPack {
                     a.tags = s.tags.clone();
                 }
             }
-            c
+            (c, None)
         }
-        _ => starter.clone(),
+        Ok(_) => (starter.clone(), None),
+        Err(e) => (starter.clone(), Some(e)),
     }
 }
 
@@ -93,7 +109,7 @@ pub fn apply(
     step: &mut dyn FnMut(Step),
 ) -> (DataPack, Outcome) {
     match newer_pack(fetch, sources, &current, newer.latest, step) {
-        Ok(next) => match save(cache_dir, &next) {
+        Ok(next) => match cache::save_file(cache_dir, CACHE_FILE, next.to_json().as_bytes()) {
             Ok(()) => (next, Outcome::Updated),
             Err(e) => (next, Outcome::Failed(format!("updated, but saving the cache failed: {e}"))),
         },
@@ -167,19 +183,6 @@ fn newer_pack(
     // What gets cached must load again at the next start.
     pack.validate()?;
     Ok(pack)
-}
-
-/// Write the cache through a temporary file, so a crash never leaves half a pack. The temporary
-/// file is removed when the write or the rename fails.
-fn save(dir: &Path, pack: &DataPack) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let tmp = dir.join(format!("{CACHE_FILE}.tmp"));
-    let saved =
-        std::fs::write(&tmp, pack.to_json()).and_then(|()| std::fs::rename(&tmp, dir.join(CACHE_FILE)));
-    if saved.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    saved.map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -383,6 +386,35 @@ pub(crate) mod tests {
         let (pack, outcome) = refresh(&network(19, "16.22"), &sources(), &dir, current.clone());
         assert!(matches!(outcome, Outcome::Failed(ref e) if e.contains("keeping the old data")));
         assert_eq!(pack, current);
+    }
+
+    #[test]
+    fn a_pack_cache_over_the_size_cap_is_not_read() {
+        let dir = temp_dir("refresh-load-big");
+        let starter = sample_pack();
+        std::fs::File::create(dir.join(CACHE_FILE)).unwrap().set_len(MAX_PACK_BYTES as u64 + 1).unwrap();
+        let (pack, note) = load_noted(&dir, &starter);
+        assert_eq!(pack, starter);
+        assert!(note.unwrap().contains("cap"));
+    }
+
+    #[test]
+    fn load_noted_says_why_a_cache_is_refused_and_is_quiet_otherwise() {
+        let dir = temp_dir("refresh-load-noted");
+        let starter = sample_pack();
+        assert_eq!(load_noted(&dir, &starter), (starter.clone(), None), "no cache");
+        std::fs::write(dir.join(CACHE_FILE), "not json").unwrap();
+        let (pack, note) = load_noted(&dir, &starter);
+        assert_eq!(pack, starter);
+        assert!(note.unwrap().contains("refused"));
+        let mut newer = sample_pack();
+        newer.aramhex_seq = 25;
+        std::fs::write(dir.join(CACHE_FILE), newer.to_json()).unwrap();
+        assert_eq!(load_noted(&dir, &starter), (newer, None), "a newer cache is used");
+        let mut older = sample_pack();
+        older.aramhex_seq = 17;
+        std::fs::write(dir.join(CACHE_FILE), older.to_json()).unwrap();
+        assert_eq!(load_noted(&dir, &starter), (starter.clone(), None), "an older cache is normal");
     }
 
     #[test]

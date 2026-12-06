@@ -3,9 +3,9 @@
 //! `data/reasons.json` with every line worked out; Augur takes a newer copy from our repo at
 //! startup and only looks lines up, in memory.
 
+use crate::cache::{self, save_file};
 use crate::fetch::{Fetch, text};
 use crate::refresh::Outcome;
-use crate::styles::save_file;
 use crate::update::Step;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -111,15 +111,24 @@ impl Reasons {
 
 /// The reasons to start with: the cache when it loads and is strictly newer than `built_in`.
 pub fn load(cache_dir: &Path, built_in: &Reasons) -> Reasons {
+    load_noted(cache_dir, built_in).0
+}
+
+/// `load`, and when a cache file was there but refused, a note saying why. No cache file, and a
+/// cache that is simply not newer, give no note.
+pub fn load_noted(cache_dir: &Path, built_in: &Reasons) -> (Reasons, Option<String>) {
     let path = cache_dir.join(REASONS_FILE);
-    let small = std::fs::metadata(&path).is_ok_and(|m| m.len() <= MAX_REASONS_BYTES as u64);
-    let cached = small
-        .then(|| std::fs::read_to_string(&path).ok())
-        .flatten()
-        .and_then(|s| Reasons::from_json(&s).ok());
+    if !path.exists() {
+        return (built_in.clone(), None);
+    }
+    let cached = cache::read_capped(&path, MAX_REASONS_BYTES).and_then(|bytes| {
+        let json = String::from_utf8(bytes).map_err(|_| format!("cached {REASONS_FILE} isn't text"))?;
+        Reasons::from_json(&json).map_err(|e| format!("cached {REASONS_FILE} refused: {e}"))
+    });
     match cached {
-        Some(c) if c.version > built_in.version => c,
-        _ => built_in.clone(),
+        Ok(c) if c.version > built_in.version => (c, None),
+        Ok(_) => (built_in.clone(), None),
+        Err(e) => (built_in.clone(), Some(e)),
     }
 }
 
@@ -263,6 +272,31 @@ mod tests {
         assert_eq!(load(&dir, &built_in), built_in);
         std::fs::write(dir.join(REASONS_FILE), &json).unwrap();
         assert_eq!(load(&dir, &built_in).version, 4, "the same file within the cap loads");
+    }
+
+    #[test]
+    fn a_huge_sparse_reasons_cache_gives_a_note_naming_the_cap() {
+        let dir = temp_dir("reasons-load-sparse");
+        let built_in = sample_reasons(3);
+        std::fs::File::create(dir.join(REASONS_FILE)).unwrap().set_len(MAX_REASONS_BYTES as u64 + 1).unwrap();
+        let (r, note) = load_noted(&dir, &built_in);
+        assert_eq!(r, built_in);
+        assert!(note.unwrap().contains("cap"));
+    }
+
+    #[test]
+    fn load_noted_says_why_a_cache_is_refused_and_is_quiet_otherwise() {
+        let dir = temp_dir("reasons-load-noted");
+        let built_in = sample_reasons(3);
+        assert_eq!(load_noted(&dir, &built_in), (built_in.clone(), None), "no cache");
+        std::fs::write(dir.join(REASONS_FILE), "not json").unwrap();
+        let (r, note) = load_noted(&dir, &built_in);
+        assert_eq!(r, built_in);
+        assert!(note.unwrap().contains("refused"));
+        std::fs::write(dir.join(REASONS_FILE), sample_reasons(2).to_json()).unwrap();
+        assert_eq!(load_noted(&dir, &built_in), (built_in.clone(), None), "an older cache is normal");
+        std::fs::write(dir.join(REASONS_FILE), sample_reasons(4).to_json()).unwrap();
+        assert_eq!(load_noted(&dir, &built_in), (sample_reasons(4), None), "a newer cache is used");
     }
 
     #[test]
