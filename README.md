@@ -188,7 +188,9 @@ waits for it, and in PowerShell so does
 
 Augur talks only to Riot's local APIs on 127.0.0.1, and checks their certificates against Riot's
 root (`crates/augur-core/certs/riotgames.pem`). While the cards are up it records where you click,
-with a low-level mouse hook. It never sends input and never reads game memory.
+with a low-level mouse hook. In champion select it can set your summoner spells when you click a
+suggestion (the client's own local API, the same one rune and spell import tools use). It never
+sends game input and never reads game memory.
 
 ## Reading the cards (build step 2)
 

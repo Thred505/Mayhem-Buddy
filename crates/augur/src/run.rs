@@ -677,9 +677,9 @@ impl<'a> Runner<'a> {
     }
 
     /// Say a champion's spells once per champion select ("Spells: Annie — Flash + Mark 52.1% /
-    /// ...", or "few games" for a pair without a win rate), the client window once (where it is, its monitor's work area and scale), and where
-    /// the panel goes whenever that changes, with why when it's in the main window. Behind another
-    /// window it is still beside the client, only hidden.
+    /// ...", or "few games" for a pair without a win rate), the client window once (where it is, its
+    /// monitor's work area and scale), and where the spells window goes whenever that changes, or
+    /// why it's hidden. Behind another window it keeps its place, only hidden.
     fn say_lobby(&mut self) {
         let Some(lobby) = self.lobby() else { return };
         if self.spells_said.as_ref() != Some(&lobby.spells) {
@@ -1259,8 +1259,7 @@ pub trait AppWindows {
     fn view(&mut self, view: &View);
     /// Draw `overlay` in the overlay window.
     fn overlay(&mut self, overlay: &Overlay);
-    /// Show `lobby`'s spells panel, beside the League client or in the main window; `None` takes
-    /// it away.
+    /// Show `lobby`'s spells in the spells window beside the League client; `None` takes it away.
     fn lobby(&mut self, lobby: Option<&Lobby>);
     /// When the overlay window last ran a pass; `None` before its first.
     fn overlay_pass(&self) -> Option<Instant>;
@@ -2065,6 +2064,19 @@ pub(crate) mod tests {
             "{log}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_readme_says_what_a_spells_click_does() {
+        let readme = include_str!("../../../README.md").split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            readme.contains(
+                "In champion select it can set your summoner spells when you click a suggestion (the client's \
+                 own local API, the same one rune and spell import tools use). It never sends game input and \
+                 never reads game memory."
+            ),
+            "README.md"
+        );
     }
 
     #[test]

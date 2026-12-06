@@ -1,7 +1,6 @@
-//! The lobby panel: in champion select, the summoner spells that do best on your champion. The
-//! same function draws it docked beside the League client and, when there's no room there, inside
-//! Augur's main window. It paints its own dark ground over the `Ui`'s whole rect, so it reads on a
-//! see-through window too.
+//! The lobby panel: in champion select, the summoner spells that do best on your champion, in the
+//! spells window beside the League client: a column, or a one-row strip when there's no room
+//! beside it. It paints its own dark ground, so it reads on a see-through window.
 
 use crate::fonts;
 use crate::overlay::ItemIcons;

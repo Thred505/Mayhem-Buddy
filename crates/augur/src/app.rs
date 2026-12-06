@@ -1,8 +1,8 @@
 //! The app: the main window on the main thread, showing the startup view and then the main view
-//! (`augur_ui::shell`), and the overlay window, which exists from the start and stays hidden while
-//! it has nothing to show: the game's marks over League in a game, the spells panel beside the
-//! League client in champion select. The startup update and the game-following loop run on their
-//! own threads and publish into `Shared`.
+//! (`augur_ui::shell`); the overlay window, which exists from the start and stays hidden while it
+//! has nothing to show, for the game's marks over League; and in a Mayhem champion select the
+//! spells window beside the League client (`spells_window`). The startup update and the
+//! game-following loop run on their own threads and publish into `Shared`.
 
 use crate::exclude::Exclusion;
 use crate::paths;
@@ -97,8 +97,8 @@ pub fn run(
             ctx.send_viewport_cmd(ViewportCommand::SetTheme(SystemTheme::Dark));
             start_workers(&ctx, &shared, pack, styles, reasons, &logs, said, loop_failed);
             let shell = Shell::new(shared.clone());
-            // Filled from `Shared.icons` by the overlay window's passes, and by the main window's
-            // while it shows the spells panel; both draw with them.
+            // Filled from `Shared.icons` by the overlay window's and the spells window's passes;
+            // both draw with them.
             let icons = shell.icons();
             Ok(Box::new(App { shell, shared, overlay, spells, icons, logs, log }))
         }),

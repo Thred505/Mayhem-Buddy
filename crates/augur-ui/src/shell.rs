@@ -1,8 +1,8 @@
 //! The main window: the startup view first, then the main view. Worker threads write `Shared`;
 //! each frame reads it, paints, and says what the window has to do: fit its content, gain its
 //! title bar when the main view takes over, and keep its place on screen. Also the overlay
-//! window's settings, which egui needs every pass, and what it covers: the game's marks, or in
-//! champion select the spells panel beside the League client.
+//! window's and the spells window's settings, which egui needs every pass, what the overlay covers
+//! (the game's marks), and where the spells window goes beside the League client.
 
 use crate::lobby;
 use crate::overlay::ItemIcons;
@@ -311,8 +311,7 @@ pub struct Shared {
     pub overlay: Overlay,
     /// The spells panel, in a Mayhem champion select. Only the game loop writes it.
     pub lobby: Option<Lobby>,
-    /// The overlay window can't show anything: it never came, or it can't be made safe. The spells
-    /// panel then shows in the main window, which takes the icons too.
+    /// The overlay window can't show anything: it never came, or it can't be made safe.
     pub overlay_failed: bool,
     /// Windows keeps the overlay window out of screen captures. Until then the game loop's reader
     /// blanks the overlay's marks in its captures. Only the overlay window's code writes it.
@@ -324,7 +323,7 @@ pub struct Shared {
     /// adds to it, and only the game loop takes from it.
     pub spell_clicks: Vec<[i64; 2]>,
     /// Item icons for the overlay, new since its last pass: the startup ones, then the update's.
-    /// The overlay window takes them, or the main window while it shows the spells panel.
+    /// The overlay window or the spells window takes them, whichever passes first.
     pub icons: Option<Icons>,
 }
 
@@ -364,7 +363,7 @@ pub struct Shell {
     center: Option<Pos2>,
     /// The startup window's center, kept for the main window once it has its size.
     recenter: Option<Pos2>,
-    /// The item and spell icons' textures, shared with the overlay window: see `icons`.
+    /// The item and spell icons' textures, shared with the overlay and spells windows: see `icons`.
     icons: Arc<Mutex<ItemIcons>>,
 }
 
