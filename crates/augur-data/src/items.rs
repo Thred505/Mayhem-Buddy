@@ -2,7 +2,7 @@
 
 use augur_core::styles::Damage;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const VERSIONS_URL: &str = "https://ddragon.leagueoflegends.com/api/versions.json";
 /// Download caps. `versions.json` is about 100 KiB, `item.json` about 700 KiB, an icon a few KiB.
@@ -11,6 +11,10 @@ pub const ITEM_MAX_BYTES: u64 = 8 * 1024 * 1024;
 pub const ICON_MAX_BYTES: u64 = 1024 * 1024;
 /// Icons are scaled to this many pixels square before they are bundled.
 pub const ICON_SIZE: u32 = 48;
+/// An item that costs this much or more in all, boots aside, is a finished item.
+pub const FINISHED_GOLD: u32 = 2000;
+/// A component that costs this much or more already says which build it's for.
+pub const PART_GOLD: u32 = 800;
 /// Howling Abyss copies of items have ids from here up to `ABYSS_COPIES + 9999`.
 const ABYSS_COPIES: i64 = 120_000;
 
@@ -116,6 +120,26 @@ impl Items {
     /// An item by its id or a mode copy's id.
     pub fn get(&self, id: i64) -> Option<&Item> {
         self.by_id.get(&base_id(id))
+    }
+
+    /// `FINISHED_GOLD` or more in all, and not boots.
+    pub fn finished(&self, id: i64) -> bool {
+        self.get(id).is_some_and(|i| !i.boots && i.gold >= FINISHED_GOLD)
+    }
+
+    /// The components in an item's recipe, and in theirs, that cost from `PART_GOLD` up to below
+    /// `FINISHED_GOLD` and aren't boots.
+    pub fn parts(&self, id: i64) -> BTreeSet<i64> {
+        let mut seen = BTreeSet::new();
+        let mut todo: Vec<i64> = self.get(id).map(|i| i.from.clone()).unwrap_or_default();
+        while let Some(part) = todo.pop() {
+            match self.by_id.get(&part) {
+                Some(item) if seen.insert(part) => todo.extend(&item.from),
+                _ => {}
+            }
+        }
+        seen.retain(|p| self.by_id[p].gold >= PART_GOLD && !self.by_id[p].boots && !self.finished(*p));
+        seen
     }
 
     /// Exact name, ignoring case. Two items with one name is an error, so a list can't silently
@@ -257,6 +281,19 @@ mod tests {
         assert_eq!((edge.gold, edge.boots, edge.from.clone()), (3500, false, vec![1038, 1037, 1018]));
         assert!(items.by_id[&3006].boots);
         assert_eq!(items.by_id[&1038].from, vec![1036, 1036]);
+    }
+
+    #[test]
+    fn finished_items_and_the_parts_they_are_made_of() {
+        let items = Items::parse(RECIPES).unwrap();
+        assert!(items.finished(3031) && items.finished(126697));
+        assert!(
+            !items.finished(3006) && !items.finished(1038) && !items.finished(9999),
+            "boots, a part, unknown"
+        );
+        assert_eq!(items.parts(3031), BTreeSet::from([1037, 1038]), "800 gold and up, below finished");
+        assert_eq!(items.parts(6697), BTreeSet::from([3134]));
+        assert!(items.parts(1036).is_empty() && items.parts(9999).is_empty());
     }
 
     #[test]

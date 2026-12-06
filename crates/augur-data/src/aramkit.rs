@@ -84,7 +84,8 @@ pub struct Stopped {
 
 impl Digest {
     pub fn to_json(&self) -> String {
-        serde_json::to_string_pretty(self).expect("a digest always serializes") + "\n"
+        let pretty = serde_json::to_string_pretty(self).expect("a digest always serializes");
+        crate::layout::one_line_lists(&pretty) + "\n"
     }
 
     pub fn from_json(json: &str) -> Result<Digest, String> {

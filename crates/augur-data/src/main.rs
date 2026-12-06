@@ -13,6 +13,7 @@ mod combos;
 mod deeparam;
 mod items;
 mod kiwi;
+mod layout;
 mod style_build;
 mod summoner;
 mod tags;
@@ -222,10 +223,11 @@ fn build_styles(
         spells: &spell_names,
         core_builds: &core_builds,
         main_build: &digest.main_build,
+        builds: &digest.builds,
         auto: &auto,
     };
     let built = style_build::build(&edits, &game, previous.as_deref())?;
-    let json = built.styles.to_json() + "\n";
+    let json = built.json.clone();
     if json.len() > MAX_LIST_BYTES {
         return Err(format!(
             "styles.json would be {} KB, over {} KB",
@@ -290,6 +292,17 @@ fn build_styles(
         built.styles.items.len(),
         built.styles.spells.len(),
         built.styles.grants.len()
+    ));
+    let builds: Vec<&[styles::BuildOption]> =
+        built.styles.champions.values().map(|c| c.builds.as_slice()).filter(|b| !b.is_empty()).collect();
+    let has = |b: &[styles::BuildOption], f: styles::Family| b.iter().any(|o| o.family == f);
+    wrote.push(format!(
+        "Builds: {} champions, {} with two or more ({} AP and AD); gold for {} items, {} of them parts.",
+        builds.len(),
+        builds.iter().filter(|b| b.len() > 1).count(),
+        builds.iter().filter(|b| has(b, styles::Family::Ap) && has(b, styles::Family::Ad)).count(),
+        built.styles.item_gold.len(),
+        built.styles.parts.len()
     ));
     wrote.push(format!("Wrote data/icons.bin ({} KB).", icon_bytes.len() / 1024));
     let lines: usize =

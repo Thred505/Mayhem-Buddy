@@ -3,14 +3,16 @@
 //! champion, so Augur only looks things up during a game.
 
 use crate::aramkit::Family;
+use crate::builds::ChampionBuilds;
 use crate::chains::Auto;
 use crate::champdata::ROLES;
 use crate::items::{self, Items};
+use crate::layout;
 use augur_core::goals::{best_ranks, loop_target};
 use augur_core::pack::DataPack;
 use augur_core::styles::{
-    ChampionData, Cooldowns, Damage, Goal, Hold, Kind, SCHEMA, SLOTS, Source, Style, StyleItems, StylePack,
-    Target,
+    BuildOption, ChampionData, Cooldowns, Damage, Goal, Hold, Kind, SCHEMA, SLOTS, Source, Style, StyleItems,
+    StylePack, Target,
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -125,12 +127,16 @@ pub struct GameData<'a> {
     pub core_builds: &'a BTreeMap<i64, Vec<i64>>,
     /// Champion id -> the family of its most-played ARAMKit build (`aramkit::Digest::main_build`).
     pub main_build: &'a BTreeMap<i64, Family>,
+    /// Champion id -> its ARAMKit builds (`aramkit::Digest::builds`).
+    pub builds: &'a BTreeMap<i64, ChampionBuilds>,
     /// Chains made from published data (`chains::build`), and their traps.
     pub auto: &'a Auto,
 }
 
 pub struct Built {
     pub styles: StylePack,
+    /// What goes into `data/styles.json` (`file_text`).
+    pub json: String,
     /// "style: Champion (why)" for every champion a loop suits but got no target. An override
     /// with `spells` or `target` fixes one.
     pub review: Vec<String>,
@@ -163,7 +169,8 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
             _ => items::damage(&core_items, game.items, &roles),
         };
         let cooldowns = game.cooldowns.get(&c.id).cloned().unwrap_or_default();
-        champions.insert(c.id, ChampionData { roles, damage, core_items, cooldowns, builds: Vec::new() });
+        let builds = options(game.builds.get(&c.id), game.items);
+        champions.insert(c.id, ChampionData { roles, damage, core_items, cooldowns, builds });
     }
 
     let mut grants: BTreeMap<i64, BTreeMap<String, f64>> = BTreeMap::new();
@@ -230,9 +237,11 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
         .iter()
         .flat_map(|s| s.items.ap.iter().chain(&s.items.ad).chain(s.champion_items.values().flatten()))
         .chain(champions.values().flat_map(|c| &c.core_items))
+        .chain(champions.values().flat_map(|c| &c.builds).flat_map(build_items))
         .copied()
         .collect();
     let items = used.into_iter().map(|id| (id, game.items.by_id[&id].name.clone())).collect();
+    let (item_gold, parts) = gold_and_parts(&champions, game.items);
 
     let mut next = StylePack {
         schema: SCHEMA,
@@ -244,8 +253,8 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
         items,
         spells: game.spells.clone(),
         traps: game.auto.traps.clone(),
-        item_gold: BTreeMap::new(),
-        parts: BTreeMap::new(),
+        item_gold,
+        parts,
     };
     let prev =
         previous.map(StylePack::from_json).transpose().map_err(|e| format!("previous styles.json: {e}"))?;
@@ -256,13 +265,70 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
         }
     }
 
-    // What Augur will load must load whole.
-    let (mut check, warnings) = StylePack::from_json(&next.to_json())?;
+    // What Augur will load must load whole, and the file's layout must change nothing in it.
+    let json = file_text(&next);
+    let (mut check, warnings) = StylePack::from_json(&json)?;
+    if check != StylePack::from_json(&next.to_json())?.0 {
+        return Err("styles.json's layout changed what it holds".into());
+    }
     let trimmed = check.retain_known(pack);
     if let Some(w) = warnings.iter().chain(&trimmed).next() {
         return Err(format!("the built list doesn't load cleanly: {w}"));
     }
-    Ok(Built { styles: next, review, log })
+    Ok(Built { styles: next, json, review, log })
+}
+
+/// The list as `data/styles.json` holds it (`layout::one_line_lists`).
+pub fn file_text(styles: &StylePack) -> String {
+    layout::one_line_lists(&styles.to_json()) + "\n"
+}
+
+/// A champion's builds for the list. A digest can be older than this patch's items, so only items
+/// the Abyss still sells, never boots, and no build left without items.
+fn options(builds: Option<&ChampionBuilds>, items: &Items) -> Vec<BuildOption> {
+    let sold = |ids: &[i64]| -> Vec<i64> {
+        ids.iter().copied().filter(|id| items.by_id.get(id).is_some_and(|i| !i.boots)).collect()
+    };
+    builds
+        .into_iter()
+        .flat_map(|c| &c.builds)
+        .map(|b| BuildOption {
+            family: b.family,
+            items: sold(&b.items),
+            next: sold(&b.next),
+            sets: b.sets.iter().map(|s| sold(s)).filter(|s| !s.is_empty()).collect(),
+            cards: Vec::new(),
+        })
+        .filter(|b| !b.items.is_empty())
+        .collect()
+}
+
+/// Every item a build names: its items, next items and sets.
+fn build_items(b: &BuildOption) -> impl Iterator<Item = &i64> {
+    b.items.iter().chain(&b.next).chain(b.sets.iter().flatten())
+}
+
+/// Gold for each finished item in any build and for each part (`Items::parts`) of one, and the
+/// finished items each part goes into.
+fn gold_and_parts(
+    champions: &BTreeMap<i64, ChampionData>,
+    items: &Items,
+) -> (BTreeMap<i64, u32>, BTreeMap<i64, Vec<i64>>) {
+    let finished: BTreeSet<i64> = champions
+        .values()
+        .flat_map(|c| &c.builds)
+        .flat_map(build_items)
+        .copied()
+        .filter(|id| items.finished(*id))
+        .collect();
+    let mut parts: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
+    for id in &finished {
+        for part in items.parts(*id) {
+            parts.entry(part).or_default().push(*id);
+        }
+    }
+    let gold = finished.iter().chain(parts.keys()).map(|id| (*id, items.by_id[id].gold)).collect();
+    (gold, parts)
 }
 
 fn augment_id(pack: &DataPack, name: &str) -> Result<i64, String> {
@@ -497,6 +563,7 @@ mod tests {
         items: Items,
         core_builds: BTreeMap<i64, Vec<i64>>,
         main_build: BTreeMap<i64, Family>,
+        builds: BTreeMap<i64, ChampionBuilds>,
     }
 
     fn cd(q: f64, w: f64, e: f64) -> Cooldowns {
@@ -547,6 +614,7 @@ mod tests {
             items: Items::parse(ITEMS_SAMPLE).unwrap(),
             core_builds: BTreeMap::from([(1, vec![3118, 4629, 3161, 9999])]),
             main_build: BTreeMap::new(),
+            builds: BTreeMap::new(),
         }
     }
 
@@ -564,7 +632,10 @@ mod tests {
         auto: &Auto,
         main_build: BTreeMap<i64, Family>,
     ) -> Result<Built, String> {
-        let f = Fixture { main_build, ..fixture() };
+        run_fixture(edits, previous, auto, &Fixture { main_build, ..fixture() })
+    }
+
+    fn run_fixture(edits: &str, previous: Option<&str>, auto: &Auto, f: &Fixture) -> Result<Built, String> {
         let spells = BTreeMap::from([(4, "Flash".to_string()), (32, "Mark".to_string())]);
         let game = GameData {
             pack: &f.pack,
@@ -576,6 +647,7 @@ mod tests {
             spells: &spells,
             core_builds: &f.core_builds,
             main_build: &f.main_build,
+            builds: &f.builds,
             auto,
         };
         build(&load_edits(edits)?, &game, previous)
@@ -613,6 +685,89 @@ mod tests {
         for unsure in [Family::Tank, Family::Mix] {
             assert_eq!(damage(&[(1, unsure), (122, unsure)]), (Damage::Ap, Damage::Ad), "{unsure:?}");
         }
+    }
+
+    /// Items with gold and a recipe, under the names `EDITS` uses: Malignance (3118) from Lost
+    /// Chapter (3802), Cosmic Drive (4629), Spear of Shojin (3161), Ionian Boots (3158) and Twin
+    /// (7050), a 1500-gold item.
+    const BUILD_ITEMS: &str = r#"{"data": {
+      "3118": {"name": "Malignance", "maps": {"12": true}, "gold": {"purchasable": true, "total": 2700},
+               "from": ["3802"], "stats": {"FlatMagicDamageMod": 90}},
+      "3802": {"name": "Lost Chapter", "maps": {"12": true}, "gold": {"purchasable": true, "total": 1200}},
+      "4629": {"name": "Cosmic Drive", "maps": {"12": true}, "gold": {"purchasable": true, "total": 3000}},
+      "3161": {"name": "Spear of Shojin", "maps": {"12": true}, "gold": {"purchasable": true, "total": 3100}},
+      "3158": {"name": "Ionian Boots of Lucidity", "maps": {"12": true},
+               "gold": {"purchasable": true, "total": 900}, "tags": ["Boots"]},
+      "7050": {"name": "Twin", "maps": {"12": true}, "gold": {"purchasable": true, "total": 1500}}
+    }}"#;
+
+    /// Annie (1) with an AP build that names boots and an unknown item, and an AD build of only an
+    /// unknown item.
+    fn with_builds() -> Fixture {
+        use augur_core::styles::Family::{Ad, Ap};
+        let build = |family, items: &[i64], next: &[i64], sets: &[&[i64]]| crate::builds::Build {
+            family,
+            keys: vec![],
+            items: items.to_vec(),
+            next: next.to_vec(),
+            sets: sets.iter().map(|s| s.to_vec()).collect(),
+            linked: vec![],
+        };
+        let annie = ChampionBuilds {
+            builds: vec![
+                build(Ap, &[3118, 4629], &[3158, 9999, 3161], &[&[3118, 4629], &[3118, 7050], &[9999]]),
+                build(Ad, &[9999], &[], &[]),
+            ],
+            ..ChampionBuilds::default()
+        };
+        Fixture {
+            items: Items::parse(BUILD_ITEMS).unwrap(),
+            builds: BTreeMap::from([(1, annie)]),
+            ..fixture()
+        }
+    }
+
+    #[test]
+    fn builds_bring_their_item_names_gold_and_parts() {
+        let built = run_fixture(EDITS, None, &Auto::default(), &with_builds()).unwrap();
+        let s = &built.styles;
+        let ap = BuildOption {
+            family: augur_core::styles::Family::Ap,
+            items: vec![3118, 4629],
+            next: vec![3161],
+            sets: vec![vec![3118, 4629], vec![3118, 7050]],
+            cards: vec![],
+        };
+        assert_eq!(s.champions[&1].builds, vec![ap], "no boots or unknown items, no build left empty");
+        assert!(s.champions[&122].builds.is_empty(), "none in the digest, none in the list");
+        assert_eq!(s.items[&7050], "Twin", "a set's items are named too");
+        assert_eq!(
+            s.item_gold,
+            BTreeMap::from([(3118, 2700), (3161, 3100), (3802, 1200), (4629, 3000)]),
+            "finished items and their parts; Twin is neither"
+        );
+        assert_eq!(s.parts, BTreeMap::from([(3802, vec![3118])]));
+    }
+
+    #[test]
+    fn the_file_keeps_each_list_of_plain_values_on_one_line() {
+        let built = run_fixture(EDITS, None, &Auto::default(), &with_builds()).unwrap();
+        let json = &built.json;
+        for want in [
+            r#""support": [1068, 1388]"#,
+            r#""roles": ["mage", "tank", "marksman"]"#,
+            r#""items": [3118, 4629]"#,
+        ] {
+            assert!(json.contains(want), "{want} in {json}");
+        }
+        assert!(json.lines().any(|l| l.trim() == "[3118, 7050]"), "a list of lists keeps a line each");
+        assert!(json.ends_with("}\n") && json.len() < built.styles.to_json().len());
+        assert_eq!(StylePack::from_json(json).unwrap().0, built.styles);
+        let mut odd = built.styles.clone();
+        odd.champions.get_mut(&1).unwrap().roles.push(r#"a "quoted", role"#.into());
+        let text = file_text(&odd);
+        assert!(text.contains(r#""roles": ["mage", "a \"quoted\", role"]"#), "{text}");
+        assert_eq!(StylePack::from_json(&text).unwrap().0, odd);
     }
 
     #[test]
