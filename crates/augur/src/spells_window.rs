@@ -9,8 +9,11 @@
 use crate::win::overlay::OverlayWindow;
 use augur_ui::lobby;
 use augur_ui::overlay::ItemIcons;
-use augur_ui::shell::{SPELLS_TITLE, Shared, row_at, row_states, spells_id, spells_rect, spells_where};
-use eframe::egui::{self, UiBuilder};
+use augur_ui::shell::{
+    OverlayStep, RowPress, SPELLS_TITLE, Shared, overlay_steps, row_at, row_states, spells_id, spells_rect,
+    spells_where,
+};
+use eframe::egui::{self, PointerButton, UiBuilder};
 use std::sync::{Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 
@@ -30,8 +33,8 @@ pub struct SpellsWindow {
     place_said: bool,
     /// The rows' rects as last painted, for the pointer.
     rows: Vec<egui::Rect>,
-    /// The row the primary button went down on.
-    down: Option<usize>,
+    /// The primary button on the rows.
+    press: RowPress,
     /// The pair clicked and waiting for the game loop's answer, and since when.
     in_flight: Option<([i64; 2], Instant)>,
     /// To augur.log, through the game loop.
@@ -47,7 +50,7 @@ impl SpellsWindow {
             missing_said: false,
             place_said: false,
             rows: Vec::new(),
-            down: None,
+            press: RowPress::default(),
             in_flight: None,
             log,
         }
@@ -70,10 +73,12 @@ impl SpellsWindow {
         match OverlayWindow::find(SPELLS_TITLE) {
             Some(mut window) => match window.protect() {
                 Ok(()) => self.window = Some(window),
-                Err(line) => {
+                Err(why) => {
                     window.hide();
                     self.unfit = true;
-                    let _ = self.log.send(line.replace("The overlay window", "The spells window"));
+                    let _ = self
+                        .log
+                        .send(format!("The spells window can't be shown safely, so it stays hidden: {why}"));
                 }
             },
             None if !self.missing_said && now.saturating_duration_since(since) >= WAIT => {
@@ -84,8 +89,16 @@ impl SpellsWindow {
         }
     }
 
+    /// While the window is still awaited at `now`: how long until it counts as never made.
+    fn waiting(&self, now: Instant) -> Option<Duration> {
+        let since = self.since?;
+        let awaited = self.window.is_none() && !self.unfit && !self.missing_said;
+        awaited.then(|| WAIT.saturating_sub(now.saturating_duration_since(since)))
+    }
+
     /// One pass of the window: hide it unless the League client is in front and not minimized;
-    /// else place it where `spells_where` says, show it, take the pointer and paint the rows.
+    /// else place it where `spells_where` says, show it on the pass after a placement (as the
+    /// overlay window does, so it shows at its new size), take the pointer and paint the rows.
     pub fn pass(&mut self, ui: &mut egui::Ui, shared: &Mutex<Shared>, icons: &Mutex<ItemIcons>) {
         let now = Instant::now();
         // The lock goes before any Win32 call or painting. New icons are taken by whichever of this
@@ -99,8 +112,10 @@ impl SpellsWindow {
         }
         self.look(now);
         if self.window.is_none() {
-            // Looked for again by the end of the wait.
-            ui.ctx().request_repaint_after(Duration::from_millis(250));
+            // Looked for again by the end of the wait; after that, no more passes for it.
+            if let Some(left) = self.waiting(now) {
+                ui.ctx().request_repaint_after(left.max(Duration::from_millis(250)));
+            }
             return;
         }
         let client = lobby.as_ref().and_then(|l| l.client).filter(|c| c.foreground && !c.minimized);
@@ -108,49 +123,60 @@ impl SpellsWindow {
             if let Some(window) = self.window.as_mut() {
                 window.hide();
             }
-            (self.down, self.rows) = (None, Vec::new());
+            (self.press, self.rows) = (RowPress::default(), Vec::new());
             return;
         };
         let at = spells_where(&client, lobby::panel_size(&lobby.spells), lobby::STRIP_HEIGHT);
         let layout = at.layout();
         let size = lobby::size(ui.ctx(), &lobby.spells, layout);
         let rect = spells_rect(at, &client, size);
-        if window.at(now).placed != Some(rect) {
-            if let Err(code) = window.place(rect) {
-                window.hide();
-                if !self.place_said {
-                    self.place_said = true;
-                    let _ = self
-                        .log
-                        .send(format!("The spells window couldn't be placed beside the client ({code})"));
+        let mut paint = false;
+        for step in overlay_steps(Some(rect), window.at(now)) {
+            match step {
+                OverlayStep::Hide => window.hide(),
+                OverlayStep::Place(rect) => {
+                    if let Err(code) = window.place(rect) {
+                        window.hide();
+                        if !self.place_said {
+                            self.place_said = true;
+                            let _ = self.log.send(format!(
+                                "The spells window couldn't be placed beside the client ({code})"
+                            ));
+                        }
+                        return;
+                    }
+                    // The next pass shows it, at its new size.
+                    ui.ctx().request_repaint_of(spells_id());
                 }
-                return;
+                OverlayStep::Show if !window.show() => return,
+                OverlayStep::Show => {}
+                OverlayStep::Paint => paint = true,
             }
-            // Another pass, at the new size.
-            ui.ctx().request_repaint_of(spells_id());
         }
-        if !window.show() {
+        if !paint {
             return;
         }
         // The pointer, against the rows as last painted: a click is a press and a release on the
-        // same row.
-        let (pos, held, released) =
-            ui.input(|i| (i.pointer.hover_pos(), i.pointer.primary_down(), i.pointer.primary_released()));
-        let hover = pos.and_then(|p| row_at(&self.rows, p));
-        if held && self.down.is_none() {
-            self.down = hover;
-        }
-        if released {
-            if let (Some(down), Some(up)) = (self.down, hover)
-                && down == up
-                && let Some(pair) = lobby.spells.pairs.get(down)
-            {
-                Shared::lock(shared).spell_clicks.push(pair.spells);
-                self.in_flight = Some((pair.spells, now));
-            }
-            self.down = None;
-        } else if !held {
-            self.down = None;
+        // same row, read from this pass's events so a quick one isn't missed.
+        let (hover, events) = ui.input(|i| {
+            let events: Vec<(egui::Pos2, bool)> = i
+                .events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, .. } => {
+                        Some((*pos, *pressed))
+                    }
+                    _ => None,
+                })
+                .collect();
+            (i.pointer.hover_pos(), events)
+        });
+        let hover = hover.and_then(|p| row_at(&self.rows, p));
+        if let Some(row) = self.press.take(&self.rows, &events)
+            && let Some(pair) = lobby.spells.pairs.get(row)
+        {
+            Shared::lock(shared).spell_clicks.push(pair.spells);
+            self.in_flight = Some((pair.spells, now));
         }
         if self.in_flight.is_some_and(|(pair, at)| {
             lobby.set.is_some_and(|(set, _)| set == pair) || now.saturating_duration_since(at) >= IN_FLIGHT
@@ -159,8 +185,7 @@ impl SpellsWindow {
         }
         let flying =
             self.in_flight.and_then(|(pair, _)| lobby.spells.pairs.iter().position(|p| p.spells == pair));
-        let pressed = flying.or(self.down.filter(|_| held));
-        let states = row_states(&lobby.spells, lobby.set, hover, pressed);
+        let states = row_states(&lobby.spells, lobby.set, hover, flying.or(self.press.held()));
         let area = egui::Rect::from_min_size(ui.max_rect().min, size);
         self.rows = lobby::paint(
             &mut ui.new_child(UiBuilder::new().max_rect(area)),
@@ -169,9 +194,9 @@ impl SpellsWindow {
             &states,
             &mut lock(icons),
         );
-        // A click waiting for its answer: come back to let it go if none comes.
-        if self.in_flight.is_some() {
-            ui.ctx().request_repaint_after(IN_FLIGHT);
+        // A click waiting for its answer: come back when its time is up, if none comes.
+        if let Some((_, at)) = self.in_flight {
+            ui.ctx().request_repaint_after(IN_FLIGHT.saturating_sub(now.saturating_duration_since(at)));
         }
     }
 }

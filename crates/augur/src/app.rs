@@ -164,12 +164,11 @@ impl App {
             overlay.look(now);
             (overlay.failed(), overlay.exclusion.excluded(), overlay.waiting(now))
         };
-        // Until then, this window looks again by the end of the wait: a lobby it doesn't show
-        // doesn't redraw it.
+        // Until then, this window looks again by the end of the wait.
         if let Some(left) = waiting {
             ctx.request_repaint_after_for(left, ViewportId::ROOT);
         }
-        sync_state(ctx, &self.shared, failed, excluded);
+        sync_state(&self.shared, failed, excluded);
         let (shared, overlay, icons) = (self.shared.clone(), self.overlay.clone(), self.icons.clone());
         ctx.show_viewport_deferred(overlay_id(), overlay_viewport(), move |ui, _| {
             overlay_pass(ui, &shared, &overlay, &icons);
@@ -181,6 +180,9 @@ impl App {
             ctx.show_viewport_deferred(spells_id(), spells_viewport(), move |ui, _| {
                 lock(&spells).pass(ui, &shared, &icons);
             });
+            // A window made in this pass gets its first pass from this, not only from the resize
+            // that comes with it: a lobby that doesn't change wouldn't ask again.
+            ctx.request_repaint_of(spells_id());
         } else {
             lock(&self.spells).forget();
         }
@@ -188,9 +190,8 @@ impl App {
 }
 
 /// One pass of the overlay window, on the UI thread: take what the workers left, then hide, or
-/// place, show and paint: the game's marks when there are any, else the spells panel when it docks
-/// beside the client. It asks for another pass only after a placement, so a hidden overlay costs
-/// nothing.
+/// place, show and paint the game's marks. It asks for another pass only after a placement, so a
+/// hidden overlay costs nothing.
 fn overlay_pass(
     ui: &mut egui::Ui,
     shared: &Mutex<Shared>,
@@ -219,7 +220,7 @@ fn overlay_pass(
         let overlay = lock(overlay);
         (overlay.failed(), overlay.exclusion.excluded())
     };
-    sync_state(ui.ctx(), shared, failed, excluded);
+    sync_state(shared, failed, excluded);
     if !paint {
         return;
     }
@@ -229,16 +230,11 @@ fn overlay_pass(
 }
 
 /// Copy into `Shared` whether the overlay window can't show anything (`failed`), and whether
-/// Windows keeps it out of screen captures (`excluded`). With `failed` the main window shows the
-/// spells panel, and draws again when that flips; until `excluded`, the game loop's reader blanks
-/// the overlay's marks in its captures. Take no other lock around it.
-fn sync_state(ctx: &egui::Context, shared: &Mutex<Shared>, failed: bool, excluded: bool) {
+/// Windows keeps it out of screen captures (`excluded`): until it's kept out, and while it can show
+/// marks, the game loop's reader blanks them in its captures. Take no other lock around it.
+fn sync_state(shared: &Mutex<Shared>, failed: bool, excluded: bool) {
     let mut shared = Shared::lock(shared);
-    shared.overlay_excluded = excluded;
-    if std::mem::replace(&mut shared.overlay_failed, failed) != failed {
-        drop(shared);
-        ctx.request_repaint_of(ViewportId::ROOT);
-    }
+    (shared.overlay_failed, shared.overlay_excluded) = (failed, excluded);
 }
 
 /// The overlay window as the UI thread knows it: its HWND once found, whether Windows keeps it out
@@ -276,7 +272,7 @@ impl OverlayState {
     }
 
     /// The window can't show anything: it never came, or it can't be made safe. Staying in screen
-    /// captures doesn't count: the spells panel never depends on it.
+    /// captures doesn't count.
     fn failed(&self) -> bool {
         self.unfit || (self.window.is_none() && self.missing_said)
     }
@@ -483,9 +479,6 @@ impl AppWindows for Windows {
         self.ctx.request_repaint_of(overlay_id());
     }
 
-    /// The panel goes in the overlay window, or in the main window when it can't dock beside the
-    /// client. The overlay window redraws; the main window only when its part changes, not at each
-    /// move of a client it docks beside.
     /// The spells window redraws; the main window only when the lobby comes or goes, as its pass
     /// makes or closes the spells window.
     fn lobby(&mut self, lobby: Option<&Lobby>) {

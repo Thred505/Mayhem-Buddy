@@ -199,8 +199,10 @@ pub struct Runner<'a> {
     spells: Option<LobbySpells>,
     /// The League client window, read on every pass while there are spells to show.
     client: Option<ClientWindow>,
-    /// The pair last clicked, whether the client took it, and when.
+    /// The pair last clicked, whether the client took it, and when: the pass after the answer.
     set: Option<([i64; 2], bool, Instant)>,
+    /// An answer came since the last pass: the next pass stamps `set` with its time.
+    set_answered: bool,
     /// Said in this champion select: the last spells, where the panel went, and the client window.
     spells_said: Option<LobbySpells>,
     panel_said: Option<&'static str>,
@@ -290,6 +292,7 @@ impl<'a> Runner<'a> {
             spells: None,
             client: None,
             set: None,
+            set_answered: false,
             spells_said: None,
             panel_said: None,
             client_said: false,
@@ -454,15 +457,14 @@ impl<'a> Runner<'a> {
         let name = |id: i64| shown.names[usize::from(shown.spells[1] == id)].clone();
         let read = self.lcu(env, &lock, riot::CHAMP_SELECT);
         let held = read.ok().filter(|r| r.status == 200).and_then(|r| riot::champ_select_spells(&r.text()));
-        // The mark's time counts from the answer: a slow client still gets it shown its while.
-        let answered = || now.max(Instant::now());
+        self.set_answered = true;
         let Some(held) = held else {
-            self.set = Some((pair, false, answered()));
+            self.set = Some((pair, false, now));
             self.say("Couldn't set the spells: champion select didn't answer");
             return;
         };
         let Some(keys) = riot::keys_kept(held, pair) else {
-            self.set = Some((pair, true, answered()));
+            self.set = Some((pair, true, now));
             self.say(&format!("Spells already set: {} + {}", shown.names[0], shown.names[1]));
             return;
         };
@@ -483,7 +485,7 @@ impl<'a> Runner<'a> {
                 false
             }
         };
-        self.set = Some((pair, ok, answered()));
+        self.set = Some((pair, ok, now));
     }
 
     /// What Augur is doing now.
@@ -498,6 +500,12 @@ impl<'a> Runner<'a> {
     /// One pass: does what is due at `now`, and says when the next pass is due.
     pub fn tick(&mut self, env: &mut dyn Env, now: Instant) -> Instant {
         self.clock = now;
+        // The mark's two seconds count from the pass after the answer, however long it took.
+        if std::mem::take(&mut self.set_answered)
+            && let Some((_, _, at)) = self.set.as_mut()
+        {
+            *at = now;
+        }
         if self.set.is_some_and(|(_, _, at)| now.saturating_duration_since(at) >= SET_SHOWN) {
             self.set = None;
         }
@@ -1220,8 +1228,8 @@ fn publish_changed<T: PartialEq>(shown: &mut Option<T>, value: T, publish: &mut 
 }
 
 /// While the overlay shows something or a lobby is published, the loop wakes at least this often,
-/// so the overlay and the spells panel follow League's windows (alt-tab, minimizing, a move)
-/// within this long.
+/// so the overlay and the spells window follow League's windows (alt-tab, minimizing, a move)
+/// within this long, and a click on the spells is sent within it.
 #[cfg(any(windows, test))]
 const OVERLAY_TICK: Duration = Duration::from_millis(100);
 /// The loop's shortest sleep between two passes.
@@ -1300,8 +1308,8 @@ pub fn run(
     // The overlay window starts with nothing to show, and no lobby.
     let mut overlay_shown = Some(Overlay::default());
     let mut lobby_shown = Some(None);
-    // When something to draw was last published, and whether the window not drawing it was said.
-    // A lobby counts: its publish asks the overlay window for a pass too, wherever the panel goes.
+    // When something for the overlay window to draw was last published, and whether the window not
+    // drawing it was said. A lobby doesn't count: the spells window draws it.
     let (mut drawn_at, mut undrawn_said) = (None, false);
     loop {
         for msg in updated.try_iter() {
@@ -1322,11 +1330,9 @@ pub fn run(
         let published =
             publish_changed(&mut overlay_shown, runner.overlay(), &mut |o: &Overlay| windows.overlay(o));
         let drawn = overlay_shown.as_ref().is_some_and(|o| !o.is_empty());
-        let lobby_published = publish_changed(&mut lobby_shown, runner.lobby(), &mut |l: &Option<Lobby>| {
-            windows.lobby(l.as_ref())
-        });
+        publish_changed(&mut lobby_shown, runner.lobby(), &mut |l: &Option<Lobby>| windows.lobby(l.as_ref()));
         let lobby = lobby_shown.as_ref().is_some_and(Option::is_some);
-        if (published && drawn) || (lobby_published && lobby) {
+        if published && drawn {
             drawn_at = Some(at);
         }
         if !undrawn_said && overlay_undrawn(drawn_at, windows.overlay_pass(), Instant::now()) {
@@ -1957,7 +1963,11 @@ pub(crate) mod tests {
         );
         assert_eq!(set_of(&r), Some(([FLASH, MARK], true)));
         assert!(read_log(&dir, "augur").contains("Spells set: Mark (D) + Flash (F)"));
-        // The mark shows for two seconds.
+        // The mark shows for two seconds from the pass after the answer, which the loop runs at once.
+        r.tick(&mut env, ms(t0, 100));
+        let lobby = r.lobby();
+        r.tick(&mut env, ms(t0, 1_000));
+        assert_eq!(r.lobby(), lobby, "the same lobby: published once");
         r.tick(&mut env, ms(t0, 2_099));
         assert_eq!(set_of(&r), Some(([FLASH, MARK], true)));
         r.tick(&mut env, ms(t0, 2_100));
@@ -2013,14 +2023,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_mark_shows_two_seconds_from_the_answer_not_from_the_click() {
-        let (dir, ocr) = (logs_dir("spells-answer-time"), three_cards());
-        // A click taken 5 s before its answer came, as with a slow client.
-        let t0 = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
+    fn the_mark_shows_two_seconds_from_the_pass_after_the_answer() {
+        let (dir, ocr, t0) = (logs_dir("spells-answer-time"), three_cards(), Instant::now());
         let (mut r, mut env) = clicking(&ocr, &dir, t0, [IGNITE, FLASH], (204, ""));
-        r.click_spells(&mut env, [FLASH, MARK], t0);
-        r.tick(&mut env, ms(t0, 2_500));
-        assert_eq!(set_of(&r), Some(([FLASH, MARK], true)), "still shown: the answer came later");
+        r.click_spells(&mut env, [FLASH, MARK], ms(t0, 100));
+        // A slow client: the next pass comes 1.5 s after the click.
+        r.tick(&mut env, ms(t0, 1_600));
+        r.tick(&mut env, ms(t0, 3_599));
+        assert_eq!(set_of(&r), Some(([FLASH, MARK], true)), "still shown: its time counts from 1.6 s");
+        r.tick(&mut env, ms(t0, 3_600));
+        assert_eq!(set_of(&r), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2042,8 +2054,8 @@ pub(crate) mod tests {
     fn the_client_s_answer_is_logged_on_one_line_and_cut_at_200_characters() {
         let (dir, ocr, t0) = (logs_dir("spells-answer-cut"), three_cards(), Instant::now());
         let long = format!("{{\"message\":\"bad\r\nrequest\tnow\"}}{}", "x".repeat(300));
-        let leaked: &'static str = Box::leak(long.into_boxed_str());
-        let (mut r, mut env) = clicking(&ocr, &dir, t0, [IGNITE, FLASH], (400, leaked));
+        let (mut r, mut env) = clicking(&ocr, &dir, t0, [IGNITE, FLASH], (400, ""));
+        env.patch.insert(riot::MY_SELECTION.into(), (400, long));
         r.click_spells(&mut env, [FLASH, MARK], ms(t0, 100));
         let log = read_log(&dir, "augur");
         let line = log.lines().find(|l| l.contains("Couldn't set the spells: 400 ")).expect(&log);

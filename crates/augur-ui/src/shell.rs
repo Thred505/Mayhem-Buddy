@@ -111,6 +111,41 @@ pub fn row_at(rows: &[egui::Rect], pos: Pos2) -> Option<usize> {
     rows.iter().rposition(|r| r.contains(pos))
 }
 
+/// The primary button on the spells window's rows, across passes: the row it went down on, if
+/// any, while it's down.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RowPress {
+    /// The button is down: on this row, or off the rows (`None`).
+    down: Option<Option<usize>>,
+}
+
+impl RowPress {
+    /// Take a pass's primary-button events, in order: where each was, and whether it pressed or
+    /// released. The row clicked, if one was: a press and a release on the same row, even within
+    /// one pass. A press off the rows clicks none, wherever it's released; a new press replaces one
+    /// whose release never came.
+    pub fn take(&mut self, rows: &[egui::Rect], events: &[(Pos2, bool)]) -> Option<usize> {
+        let mut clicked = None;
+        for &(pos, pressed) in events {
+            let row = row_at(rows, pos);
+            if pressed {
+                self.down = Some(row);
+            } else {
+                if self.down.flatten().is_some_and(|down| row == Some(down)) {
+                    clicked = row;
+                }
+                self.down = None;
+            }
+        }
+        clicked
+    }
+
+    /// The row held down now, if the press was on one.
+    pub fn held(&self) -> Option<usize> {
+        self.down.flatten()
+    }
+}
+
 /// Where the overlay window is, as its last pass left it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OverlayAt {
@@ -309,7 +344,7 @@ pub struct Shared {
     pub view: View,
     /// What the overlay window draws. Only the game loop writes it; it starts empty.
     pub overlay: Overlay,
-    /// The spells panel, in a Mayhem champion select. Only the game loop writes it.
+    /// The spells window's content, in a Mayhem champion select. Only the game loop writes it.
     pub lobby: Option<Lobby>,
     /// The overlay window can't show anything: it never came, or it can't be made safe.
     pub overlay_failed: bool,
@@ -1127,6 +1162,50 @@ mod spells_window_tests {
         assert_eq!(row_states(&s, Some(([6, 32], false)), Some(2), None), vec![Rest, Rest, Failed]);
         // A pair no longer shown (after a reroll) marks nothing.
         assert_eq!(row_states(&s, Some(([14, 3], true)), None, None), vec![Rest, Rest, Rest]);
+    }
+
+    fn rows() -> Vec<egui::Rect> {
+        (0..3)
+            .map(|i| egui::Rect::from_min_size(Pos2::new(12.0, 38.0 + 32.0 * i as f32), vec2(256.0, 32.0)))
+            .collect()
+    }
+
+    #[test]
+    fn a_click_is_a_press_and_a_release_on_the_same_row_even_within_one_pass() {
+        let (rows, on) = (rows(), |row: f32| Pos2::new(100.0, 50.0 + 32.0 * row));
+        let mut press = RowPress::default();
+        // A quick click: both in one pass.
+        assert_eq!(press.take(&rows, &[(on(1.0), true), (on(1.0), false)]), Some(1));
+        assert_eq!(press.held(), None);
+        // Across passes, held meanwhile.
+        assert_eq!(press.take(&rows, &[(on(2.0), true)]), None);
+        assert_eq!(press.held(), Some(2));
+        assert_eq!(press.take(&rows, &[]), None);
+        assert_eq!(press.take(&rows, &[(on(2.0), false)]), Some(2));
+        // Down on one row, up on another: nothing.
+        assert_eq!(press.take(&rows, &[(on(0.0), true), (on(2.0), false)]), None);
+    }
+
+    #[test]
+    fn a_press_off_the_rows_never_clicks_one() {
+        let rows = rows();
+        let mut press = RowPress::default();
+        let header = Pos2::new(100.0, 10.0);
+        assert_eq!(press.take(&rows, &[(header, true)]), None);
+        assert_eq!(press.held(), None, "nothing shows pressed");
+        assert_eq!(press.take(&rows, &[(Pos2::new(100.0, 50.0), false)]), None, "dragged onto a row");
+    }
+
+    #[test]
+    fn a_new_press_replaces_one_whose_release_never_came() {
+        let rows = rows();
+        let mut press = RowPress::default();
+        // Released outside the window, where it isn't seen.
+        press.take(&rows, &[(Pos2::new(100.0, 50.0), true)]);
+        assert_eq!(
+            press.take(&rows, &[(Pos2::new(100.0, 82.0), true), (Pos2::new(100.0, 82.0), false)]),
+            Some(1)
+        );
     }
 
     #[test]

@@ -226,7 +226,8 @@ fn read_response(r: &mut impl Read) -> Result<Response, String> {
         .and_then(|s| s.parse().ok())
         .ok_or("no status line")?;
     // These end at their head (RFC 9112 6.3): a client keeping the connection open sends no more.
-    if (100..200).contains(&status) || status == 204 || status == 304 {
+    // (An interim 1xx isn't one to stop at; nothing here asks for one.)
+    if status == 204 || status == 304 {
         return Ok(Response { status, body: Vec::new() });
     }
     let (mut length, mut chunked) = (None, false);
@@ -816,6 +817,16 @@ mod tests {
         let r =
             api.patch(port, "/lol-champ-select/v1/session/my-selection", Some("pw"), "{}", QUICK).unwrap();
         assert_eq!((r.status, r.body.len()), (204, 0));
+        assert!(start.elapsed() < QUICK / 3, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn a_304_ends_at_its_head_on_a_connection_kept_open() {
+        let api = LocalApi::with_root(&fixture("root.pem")).unwrap();
+        let (port, _) = serve_held("HTTP/1.1 304 Not Modified\r\nContent-Length: 12\r\n\r\n", SLOW);
+        let start = Instant::now();
+        let r = api.get(port, "/x", Some("pw"), QUICK).unwrap();
+        assert_eq!((r.status, r.body.len()), (304, 0));
         assert!(start.elapsed() < QUICK / 3, "{:?}", start.elapsed());
     }
 
