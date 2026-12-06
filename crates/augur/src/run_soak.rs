@@ -55,6 +55,9 @@ impl Env for Counted {
     fn lcu(&mut self, lock: &Lockfile, path: &str) -> Result<Response, String> {
         self.env.lcu(lock, path)
     }
+    fn lcu_patch(&mut self, lock: &Lockfile, path: &str, json: &str) -> Result<Response, String> {
+        self.env.lcu_patch(lock, path, json)
+    }
     fn live(&mut self, path: &str) -> Result<Response, String> {
         self.env.live(path)
     }

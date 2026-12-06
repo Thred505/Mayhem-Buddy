@@ -21,7 +21,8 @@ use augur_core::refresh::Outcome;
 use augur_core::riot::{self, Build, Lockfile, Phase, Session, WindowMode};
 use augur_core::styles::StylePack;
 use augur_core::update::Updated;
-use augur_ui::shell::{ClientAt, Dock, Lobby, panel_dock};
+use augur_ui::lobby;
+use augur_ui::shell::{ClientAt, Lobby, spells_where};
 use augur_ui::status::{View, data_line};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -61,6 +62,8 @@ const FAILING_SLOW: Duration = Duration::from_secs(5);
 /// In a Mayhem champion select, read the champion you hold this often: a reroll or a swap shows
 /// within about this long.
 const LOBBY_EVERY: Duration = Duration::from_secs(1);
+/// After a click on a pair, its row says "Set" or "Couldn't set" this long.
+pub const SET_SHOWN: Duration = Duration::from_secs(2);
 
 const SESSION: &str = "/lol-gameflow/v1/session";
 const GAME_SETTINGS: &str = "/lol-game-settings/v1/game-settings";
@@ -84,6 +87,8 @@ pub trait Env {
     fn lockfile(&mut self) -> Option<Lockfile>;
     /// GET on the League Client API.
     fn lcu(&mut self, lock: &Lockfile, path: &str) -> Result<Response, String>;
+    /// PATCH with the JSON body `json` on the League Client API.
+    fn lcu_patch(&mut self, lock: &Lockfile, path: &str, json: &str) -> Result<Response, String>;
     /// GET on the game's Live Client Data API.
     fn live(&mut self, path: &str) -> Result<Response, String>;
     fn game_window(&mut self) -> Option<Window>;
@@ -194,6 +199,8 @@ pub struct Runner<'a> {
     spells: Option<LobbySpells>,
     /// The League client window, read on every pass while there are spells to show.
     client: Option<ClientWindow>,
+    /// The pair last clicked, whether the client took it, and when.
+    set: Option<([i64; 2], bool, Instant)>,
     /// Said in this champion select: the last spells, where the panel went, and the client window.
     spells_said: Option<LobbySpells>,
     panel_said: Option<&'static str>,
@@ -282,6 +289,7 @@ impl<'a> Runner<'a> {
             next_lobby: now,
             spells: None,
             client: None,
+            set: None,
             spells_said: None,
             panel_said: None,
             client_said: false,
@@ -424,7 +432,49 @@ impl<'a> Runner<'a> {
     /// without spell data for it.
     pub fn lobby(&self) -> Option<Lobby> {
         let spells = self.spells.clone()?;
-        Some(Lobby { spells, client: self.client })
+        let set = self.set.filter(|(pair, ..)| spells.pairs.iter().any(|p| p.spells == *pair));
+        Some(Lobby { spells, client: self.client, set: set.map(|(pair, ok, _)| (pair, ok)) })
+    }
+
+    /// A click on the pair `pair` in the spells window, at `now`: set your summoner spells to it,
+    /// keeping a spell you hold on its key. Only one of the pairs shown, in your own Mayhem champion
+    /// select: the session is read again first, and without it (or without your cell) nothing is
+    /// sent. The pair held already sends nothing. The client's answer goes to augur.log.
+    pub fn click_spells(&mut self, env: &mut dyn Env, pair: [i64; 2], now: Instant) {
+        let shown = self.spells.as_ref().and_then(|s| s.pairs.iter().find(|p| p.spells == pair)).cloned();
+        let (Some(shown), true, Some(lock)) = (shown, self.champ_select, self.lock.clone()) else {
+            self.say("Spell click ignored: not one of the pairs shown");
+            return;
+        };
+        let name = |id: i64| shown.names[usize::from(shown.spells[1] == id)].clone();
+        let read = self.lcu(env, &lock, riot::CHAMP_SELECT);
+        let held = read.ok().filter(|r| r.status == 200).and_then(|r| riot::champ_select_spells(&r.text()));
+        let Some(held) = held else {
+            self.set = Some((pair, false, now));
+            self.say("Couldn't set the spells: champion select didn't answer");
+            return;
+        };
+        let Some(keys) = riot::keys_kept(held, pair) else {
+            self.set = Some((pair, true, now));
+            self.say(&format!("Spells already set: {} + {}", shown.names[0], shown.names[1]));
+            return;
+        };
+        let ok = match env.lcu_patch(&lock, riot::MY_SELECTION, &riot::selection_body(keys)) {
+            Ok(r) if (200..300).contains(&r.status) => {
+                self.say(&format!("Spells set: {} (D) + {} (F)", name(keys[0]), name(keys[1])));
+                true
+            }
+            Ok(r) => {
+                let answer: String = r.text().chars().take(200).collect();
+                self.say(&format!("Couldn't set the spells: {} {answer}", r.status));
+                false
+            }
+            Err(e) => {
+                self.say(&format!("Couldn't set the spells: {e}"));
+                false
+            }
+        };
+        self.set = Some((pair, ok, now));
     }
 
     /// What Augur is doing now.
@@ -439,6 +489,9 @@ impl<'a> Runner<'a> {
     /// One pass: does what is due at `now`, and says when the next pass is due.
     pub fn tick(&mut self, env: &mut dyn Env, now: Instant) -> Instant {
         self.clock = now;
+        if self.set.is_some_and(|(_, _, at)| now.saturating_duration_since(at) >= SET_SHOWN) {
+            self.set = None;
+        }
         self.window_read = false;
         self.poll_client(env, now);
         self.poll_lobby(env, now);
@@ -577,6 +630,7 @@ impl<'a> Runner<'a> {
         self.next_lobby = now;
         if !on {
             (self.spells, self.client, self.spells_said, self.panel_said) = (None, None, None, None);
+            self.set = None;
             self.client_said = false;
         }
     }
@@ -648,12 +702,10 @@ impl<'a> Runner<'a> {
                 c.scale * 100.0
             ));
         }
-        let place = match (panel_dock(&lobby), lobby.client) {
-            (Dock::Left(_), _) => "beside the client (left)",
-            (Dock::Right(_), _) => "beside the client (right)",
-            (Dock::Main, None) => "in the main window (no client window)",
-            (Dock::Main, Some(c)) if c.minimized => "in the main window (client minimized)",
-            (Dock::Main, Some(_)) => "in the main window (no room beside the client)",
+        let place = match lobby.client {
+            None => "hidden (no client window)",
+            Some(c) if c.minimized => "hidden (client minimized)",
+            Some(c) => spells_where(&c, lobby::panel_size(&lobby.spells), lobby::STRIP_HEIGHT).text(),
         };
         if self.panel_said != Some(place) {
             self.panel_said = Some(place);
@@ -1198,6 +1250,8 @@ pub trait AppWindows {
     fn lobby(&mut self, lobby: Option<&Lobby>);
     /// When the overlay window last ran a pass; `None` before its first.
     fn overlay_pass(&self) -> Option<Instant>;
+    /// The pairs clicked in the spells window since the last call, oldest first.
+    fn spell_clicks(&mut self) -> Vec<[i64; 2]>;
     /// Whether the overlay's marks show in screen captures: while its window can show them and
     /// Windows doesn't keep it out.
     fn overlay_in_captures(&self) -> bool;
@@ -1242,6 +1296,9 @@ pub fn run(
         }
         runner.say_sent(&said);
         runner.say_sent(&ocr_said);
+        for pair in windows.spell_clicks() {
+            runner.click_spells(&mut env, pair, Instant::now());
+        }
         runner.set_ink_in_captures(windows.overlay_in_captures());
         let next = runner.tick(&mut env, Instant::now());
         let view = runner.view();
@@ -1332,6 +1389,8 @@ pub(crate) mod tests {
         pub asked: Vec<String>,
         /// Paths whose requests, on either API, run out the game loop's deadline.
         pub timed_out: Vec<String>,
+        /// Path to (status, body) for a PATCH on the League Client API.
+        pub patch: HashMap<String, (u16, String)>,
     }
 
     impl FakeEnv {
@@ -1364,6 +1423,16 @@ pub(crate) mod tests {
             match &self.live {
                 Some((status, body)) => Ok(Response { status: *status, body: body.clone().into_bytes() }),
                 None => Err("connection refused".into()),
+            }
+        }
+        fn lcu_patch(&mut self, lock: &Lockfile, path: &str, json: &str) -> Result<Response, String> {
+            self.asked.push(format!("PATCH {path} {json}"));
+            if let Some(e) = self.timed_out(lock.port, path) {
+                return Err(e);
+            }
+            match self.patch.get(path) {
+                Some((status, body)) => Ok(Response { status: *status, body: body.clone().into_bytes() }),
+                None => Err(format!("{path}: connection refused")),
             }
         }
         fn game_window(&mut self) -> Option<Window> {
@@ -1415,6 +1484,21 @@ pub(crate) mod tests {
             self.live = Some((200, body));
         }
         /// The champion-select session, with `champion` in your cell (0 before you have one).
+        /// Your cell holds `champion` with `spells` on D and F.
+        pub fn holding(&mut self, champion: i64, spells: [i64; 2]) {
+            let body = format!(
+                r#"{{"localPlayerCellId":2,"myTeam":[{{"cellId":1,"championId":99,"spell1Id":4,"spell2Id":7}},
+                    {{"cellId":2,"championId":{champion},"spell1Id":{},"spell2Id":{}}}]}}"#,
+                spells[0], spells[1]
+            );
+            self.lcu.insert(riot::CHAMP_SELECT.into(), (200, body));
+        }
+
+        /// The PATCH requests made, as "PATCH <path> <body>".
+        pub fn patches(&self) -> Vec<&str> {
+            self.asked.iter().filter(|a| a.starts_with("PATCH ")).map(String::as_str).collect()
+        }
+
         pub fn champion(&mut self, champion: i64) {
             let body = format!(
                 r#"{{"localPlayerCellId":2,"myTeam":[{{"cellId":1,"championId":99}},
@@ -1802,6 +1886,125 @@ pub(crate) mod tests {
         (r, env)
     }
 
+    const FLASH: i64 = 4;
+    const MARK: i64 = 32;
+    const IGNITE: i64 = 14;
+
+    /// In a Mayhem champion select holding Annie with `held`, the client answering a PATCH with
+    /// `answer`; the spells read.
+    fn clicking<'a>(
+        ocr: &'a FakeOcr,
+        dir: &Path,
+        t0: Instant,
+        held: [i64; 2],
+        answer: (u16, &str),
+    ) -> (Runner<'a>, FakeEnv) {
+        let (mut r, mut env) = in_champ_select(ocr, dir, t0, 2400, 1);
+        env.holding(1, held);
+        env.patch.insert(riot::MY_SELECTION.into(), (answer.0, answer.1.into()));
+        r.tick(&mut env, t0);
+        assert!(r.lobby().is_some());
+        (r, env)
+    }
+
+    fn set_of(r: &Runner) -> Option<([i64; 2], bool)> {
+        r.lobby().and_then(|l| l.set)
+    }
+
+    #[test]
+    fn nothing_is_sent_without_a_click() {
+        let (dir, ocr, t0) = (logs_dir("spells-no-click"), three_cards(), Instant::now());
+        let (mut r, mut env) = clicking(&ocr, &dir, t0, [IGNITE, FLASH], (204, ""));
+        for k in 1..60 {
+            r.tick(&mut env, ms(t0, k * 500));
+        }
+        assert!(env.patches().is_empty());
+        assert_eq!(set_of(&r), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_click_sets_the_pair_keeping_a_held_spell_on_its_key() {
+        let (dir, ocr, t0) = (logs_dir("spells-click"), three_cards(), Instant::now());
+        let (mut r, mut env) = clicking(&ocr, &dir, t0, [IGNITE, FLASH], (204, ""));
+        env.asked.clear();
+        r.click_spells(&mut env, [FLASH, MARK], ms(t0, 100));
+        assert_eq!(
+            env.asked,
+            vec![
+                riot::CHAMP_SELECT.to_string(),
+                format!("PATCH {} {}", riot::MY_SELECTION, r#"{"spell1Id":32,"spell2Id":4}"#)
+            ],
+            "the session read again first, then Flash kept on F"
+        );
+        assert_eq!(set_of(&r), Some(([FLASH, MARK], true)));
+        assert!(read_log(&dir, "augur").contains("Spells set: Mark (D) + Flash (F)"));
+        // The mark shows for two seconds.
+        r.tick(&mut env, ms(t0, 2_099));
+        assert_eq!(set_of(&r), Some(([FLASH, MARK], true)));
+        r.tick(&mut env, ms(t0, 2_100));
+        assert_eq!(set_of(&r), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_pair_held_already_sends_nothing_and_shows_set() {
+        let (dir, ocr, t0) = (logs_dir("spells-held"), three_cards(), Instant::now());
+        let (mut r, mut env) = clicking(&ocr, &dir, t0, [MARK, FLASH], (204, ""));
+        r.click_spells(&mut env, [FLASH, MARK], ms(t0, 100));
+        assert!(env.patches().is_empty());
+        assert_eq!(set_of(&r), Some(([FLASH, MARK], true)));
+        assert!(read_log(&dir, "augur").contains("Spells already set: Flash + Mark"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_refused_request_shows_couldn_t_set_and_logs_the_answer() {
+        for (status, body) in [(400, r#"{"message":"Invalid spell"}"#), (500, "oops")] {
+            let (dir, ocr, t0) =
+                (logs_dir(&format!("spells-refused-{status}")), three_cards(), Instant::now());
+            let (mut r, mut env) = clicking(&ocr, &dir, t0, [IGNITE, FLASH], (status, body));
+            r.click_spells(&mut env, [FLASH, MARK], ms(t0, 100));
+            assert_eq!(env.patches().len(), 1);
+            assert_eq!(set_of(&r), Some(([FLASH, MARK], false)));
+            let log = read_log(&dir, "augur");
+            assert!(log.contains(&format!("Couldn't set the spells: {status} {body}")), "{log}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn no_request_without_your_champion_select_session() {
+        let (dir, ocr, t0) = (logs_dir("spells-gone"), three_cards(), Instant::now());
+        let (mut r, mut env) = clicking(&ocr, &dir, t0, [IGNITE, FLASH], (204, ""));
+        // The session is gone between the last read and the click.
+        env.lcu.insert(riot::CHAMP_SELECT.into(), (404, String::new()));
+        r.click_spells(&mut env, [FLASH, MARK], ms(t0, 100));
+        assert!(env.patches().is_empty());
+        assert_eq!(set_of(&r), Some(([FLASH, MARK], false)));
+        assert!(read_log(&dir, "augur").contains("Couldn't set the spells: champion select didn't answer"));
+        // In game: no lobby, and a late click sends nothing.
+        env.session("InProgress", 2400, 77);
+        r.tick(&mut env, ms(t0, 3_000));
+        assert!(r.lobby().is_none());
+        env.asked.clear();
+        r.click_spells(&mut env, [FLASH, MARK], ms(t0, 3_100));
+        assert!(env.asked.is_empty(), "{:?}", env.asked);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_click_on_a_pair_no_longer_shown_sends_nothing() {
+        let (dir, ocr, t0) = (logs_dir("spells-stale"), three_cards(), Instant::now());
+        let (mut r, mut env) = clicking(&ocr, &dir, t0, [IGNITE, FLASH], (204, ""));
+        env.asked.clear();
+        r.click_spells(&mut env, [IGNITE, MARK], ms(t0, 100));
+        assert!(env.asked.is_empty(), "{:?}", env.asked);
+        assert_eq!(set_of(&r), None);
+        assert!(read_log(&dir, "augur").contains("Spell click ignored: not one of the pairs shown"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn champion_of(r: &Runner) -> Option<String> {
         r.lobby().map(|l| l.spells.champion)
     }
@@ -2003,7 +2206,7 @@ pub(crate) mod tests {
         let (left, right, main) = (
             "Spells panel: beside the client (left)",
             "Spells panel: beside the client (right)",
-            "Spells panel: in the main window (no room beside the client)",
+            "Spells panel: in a strip over the client's top right (no room around it)",
         );
         r.tick(&mut env, t0);
         run_to(&mut r, &mut env, 3000);
@@ -2055,7 +2258,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn augur_log_says_why_the_panel_is_in_the_main_window_and_the_client_window_once() {
+    fn augur_log_says_why_the_spells_are_hidden_or_in_a_strip_and_the_client_window_once() {
         let dir = logs_dir("lobby-log-why");
         let ocr = FakeOcr(None);
         let t0 = Instant::now();
@@ -2065,20 +2268,25 @@ pub(crate) mod tests {
         let client = "Client window 1280x720 at 500,100, work area 1920x1040 at 0,0, scale 100%";
         env.client = None;
         r.tick(&mut env, t0);
-        assert_eq!(count("Spells panel: in the main window (no client window)"), 1, "{}", log());
+        assert_eq!(count("Spells panel: hidden (no client window)"), 1, "{}", log());
         assert_eq!(count("Client window "), 0, "no client window to say");
         // Windows parks a minimized window far off-screen: not worth saying.
         let parked = Rect { x: -32000, y: -32000, w: 160, h: 28 };
         env.client = Some(ClientWindow { rect: parked, minimized: true, ..CLIENT_WINDOW });
         r.tick(&mut env, ms(t0, 100));
-        assert_eq!(count("Spells panel: in the main window (client minimized)"), 1, "{}", log());
+        assert_eq!(count("Spells panel: hidden (client minimized)"), 1, "{}", log());
         assert_eq!(count("Client window "), 0);
         env.client = Some(CLIENT_WINDOW);
         r.tick(&mut env, ms(t0, 200));
         let maximized = ClientWindow { rect: CLIENT_WINDOW.work, scale: 1.5, ..CLIENT_WINDOW };
         env.client = Some(maximized);
         r.tick(&mut env, ms(t0, 300));
-        assert_eq!(count("Spells panel: in the main window (no room beside the client)"), 1, "{}", log());
+        assert_eq!(
+            count("Spells panel: in a strip over the client's top right (no room around it)"),
+            1,
+            "{}",
+            log()
+        );
         assert_eq!(count(client), 1, "{}", log());
         assert_eq!(count("Client window "), 1, "once per champion select");
         // The client line comes before where the panel goes.
@@ -2113,7 +2321,9 @@ pub(crate) mod tests {
             assert!(pair.names.iter().all(|n| !n.is_empty()), "{pair:?}");
             assert!((30.0..70.0).contains(&pair.win_rate), "{pair:?}");
         }
-        assert!(matches!(panel_dock(&lobby), Dock::Left(_)), "{:?}", panel_dock(&lobby));
+        let client = lobby.client.expect("the client window");
+        let at = spells_where(&client, lobby::panel_size(&lobby.spells), lobby::STRIP_HEIGHT);
+        assert_eq!(at, augur_ui::shell::Where::Left);
         let cover = augur_ui::shell::overlay_cover(&Overlay::default(), Some(&lobby));
         assert!(matches!(cover, augur_ui::shell::Cover::Panel(_)), "{cover:?}");
         let log = read_log(&dir, "augur.log");

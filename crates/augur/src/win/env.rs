@@ -29,6 +29,10 @@ impl Env for WinEnv {
         self.api.get(lock.port, path, Some(&lock.password), deadline)
     }
 
+    fn lcu_patch(&mut self, lock: &Lockfile, path: &str, json: &str) -> Result<Response, String> {
+        self.api.patch(lock.port, path, Some(&lock.password), json, QUICK)
+    }
+
     fn live(&mut self, path: &str) -> Result<Response, String> {
         self.api.get(LIVE_PORT, path, None, QUICK)
     }

@@ -108,6 +108,9 @@ pub struct Lobby {
     pub spells: LobbySpells,
     /// `None` while the client window isn't there or isn't visible.
     pub client: Option<ClientAt>,
+    /// A pair just clicked, and whether the client took it: the row says "Set" or "Couldn't set"
+    /// for a moment.
+    pub set: Option<([i64; 2], bool)>,
 }
 
 /// Where the spells panel goes beside League's client window.
@@ -333,6 +336,9 @@ pub struct Shared {
     /// When the overlay window's last pass ran. When none follows something to draw, the game loop
     /// says the window couldn't be drawn.
     pub overlay_pass: Option<Instant>,
+    /// The pairs clicked in the spells window, for the game loop to set. Only the spells window
+    /// adds to it, and only the game loop takes from it.
+    pub spell_clicks: Vec<[i64; 2]>,
     /// Item icons for the overlay, new since its last pass: the startup ones, then the update's.
     /// The overlay window takes them, or the main window while it shows the spells panel.
     pub icons: Option<Icons>,
@@ -485,6 +491,7 @@ mod tests {
             overlay: Overlay::default(),
             lobby: None,
             overlay_failed: false,
+            spell_clicks: Vec::new(),
             overlay_excluded: false,
             overlay_pass: None,
             icons: None,
@@ -822,7 +829,7 @@ mod tests {
     };
 
     fn lobby(client: Option<ClientAt>) -> Lobby {
-        Lobby { spells: spells(3), client }
+        Lobby { spells: spells(3), client, set: None }
     }
 
     /// The panel's size for `spells(3)` at `scale`, in whole pixels.
@@ -1027,8 +1034,11 @@ mod tests {
             ..client
         };
         let minimized = ClientAt { minimized: true, ..CLIENT };
-        let zed =
-            || Lobby { spells: LobbySpells { champion: "Zed".into(), ..spells(3) }, client: Some(minimized) };
+        let zed = || Lobby {
+            spells: LobbySpells { champion: "Zed".into(), ..spells(3) },
+            client: Some(minimized),
+            set: None,
+        };
         let part = |lobby: &Lobby, failed| main_spells(Some(lobby), failed).cloned();
         // A docked client that moves: the main window shows nothing either way.
         assert_eq!(part(&lobby(Some(CLIENT)), false), None);

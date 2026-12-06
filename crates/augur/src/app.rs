@@ -60,6 +60,7 @@ pub fn run(
         overlay: Overlay::default(),
         lobby: None,
         overlay_failed: false,
+        spell_clicks: Vec::new(),
         overlay_excluded: false,
         overlay_pass: None,
         icons: Some(icons),
@@ -497,6 +498,10 @@ impl AppWindows for Windows {
 
     fn overlay_pass(&self) -> Option<Instant> {
         Shared::lock(&self.shared).overlay_pass
+    }
+
+    fn spell_clicks(&mut self) -> Vec<[i64; 2]> {
+        std::mem::take(&mut Shared::lock(&self.shared).spell_clicks)
     }
 
     /// A window that can't show anything draws no marks to blank.
