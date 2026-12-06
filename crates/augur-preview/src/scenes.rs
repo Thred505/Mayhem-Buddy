@@ -1,7 +1,7 @@
 //! The overlay previews, after the design mocks: the three reference pick screens (gold, prismatic,
 //! and the stress screen with long notes over bright card art), the lines under the cards, a
-//! four-card screen at 1440p, and the panel while dead. Every letter carries a sample win rate.
-//! Also the lobby panel, as the window docked beside the League client shows it.
+//! four-card screen at 1440p, and the combo tracker fighting and dead. Every letter carries a
+//! sample win rate. Also the lobby panel, as the window docked beside the League client shows it.
 
 use crate::raster;
 use crate::stand_in::{self, GOLD, PRISMATIC, StandIn};
@@ -9,7 +9,7 @@ use augur_core::combo::{Combo, OtherBuild, Progress, Track};
 use augur_core::geometry::{self, Layout, card_frames};
 use augur_core::icons::Icons;
 use augur_core::lobby::{LobbySpells, SpellPair};
-use augur_core::overlay::{Card, DeadPanel, Grade, Item, Overlay};
+use augur_core::overlay::{Card, Grade, Item, Overlay};
 use augur_ui::fonts::UiFaces;
 use augur_ui::lobby;
 use augur_ui::overlay::{self, ItemIcons};
@@ -61,7 +61,7 @@ fn on_cards(w: i32, h: i32, layout: Layout, marks: &[(Grade, Option<&str>)], und
         })
         .collect();
     let under = under.iter().map(|l| l.to_string()).collect();
-    Overlay { client, cards, row: Some(row), under, dead: None }
+    Overlay { client, cards, row: Some(row), under, combo: None }
 }
 
 /// Render every overlay preview into `out`; `faces` gives the UI fonts. Returns how many.
@@ -202,51 +202,7 @@ pub fn overlays(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         });
         img.save(out.join(format!("{}.png", pick.name))).expect("save the PNG");
     }
-    let item = |id, name: &str| Item { id, name: name.into() };
-    let dead_titled = |title: &str, goal: Option<&str>, items: Vec<Item>| Overlay {
-        client: geometry::Rect { x: 0, y: 0, w: 1920, h: 1080 },
-        dead: Some(DeadPanel { title: title.into(), goal: goal.map(String::from), items }),
-        ..Overlay::default()
-    };
-    let dead = |goal: Option<&str>, items: Vec<Item>| dead_titled("Archmage loop", goal, items);
-    let panels = [
-        (
-            "overlay-dead",
-            dead(
-                Some("haste 85 / 220"),
-                vec![item(4629, "Cosmic Drive"), item(3118, "Malignance"), item(6655, "Luden's Echo")],
-            ),
-        ),
-        // Held ranks: the hold and the numbers on a row each.
-        (
-            "overlay-dead-held",
-            dead(
-                Some("Keep Q at rank 1 · haste 85 / 255 (510 maxed)"),
-                vec![item(4629, "Cosmic Drive"), item(3118, "Malignance"), item(6655, "Luden's Echo")],
-            ),
-        ),
-        // No goal line, and an item without an icon: its name shows alone.
-        ("overlay-dead-plain", dead(None, vec![item(4629, "Cosmic Drive"), item(1, "Item without an icon")])),
-        // No style started: the core build, with no goal line.
-        (
-            "overlay-dead-core-build",
-            dead_titled(
-                "Core build",
-                None,
-                vec![item(4629, "Cosmic Drive"), item(3118, "Malignance"), item(6655, "Luden's Echo")],
-            ),
-        ),
-    ];
-    for (name, o) in &panels {
-        let mut icons = ItemIcons::new(icons.clone());
-        let img = raster::render_screen(1920, 1080, Color32::BLACK, faces(), |ui| {
-            stand_in::backdrop(ui.painter(), 1920.0, 1080.0, true);
-            stand_in::hud(ui.painter(), 1080.0);
-            overlay::paint(ui.painter(), o, &mut icons);
-        });
-        img.save(out.join(format!("{name}.png"))).expect("save the PNG");
-    }
-    picks.len() + panels.len()
+    picks.len()
 }
 
 /// The lobby panel for Annie on patch 16.23 (her three best pairs with their icons and win

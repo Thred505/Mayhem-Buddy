@@ -1,9 +1,10 @@
-//! What the overlay window draws at one moment: a mark on each card while the cards are up, the
-//! lines under them, and the item panel while you're dead. Pure: the game loop builds it and the
-//! window paints it. Card frames are in pixels of the game's client area, from its top-left corner.
+//! What the overlay window draws at one moment: a mark on each card while the cards are up and the
+//! lines under them, else the combo tracker. Pure: the game loop builds it and the window paints
+//! it. Card frames are in pixels of the game's client area, from its top-left corner.
 
+use crate::combo::Combo;
 use crate::geometry::{Layout, Rect, card_frames};
-use crate::notes::{CORE_BUILD, ITEMS, Scene};
+use crate::notes::Scene;
 use crate::pack::Tier;
 
 /// The tier mark on a card.
@@ -43,18 +44,6 @@ pub struct Item {
     pub name: String,
 }
 
-/// The panel while you're dead.
-#[derive(Clone, Debug, PartialEq)]
-pub struct DeadPanel {
-    /// The style's name, or "Core build" with no style started.
-    pub title: String,
-    /// "haste 85 / 220", when the style has a goal and the stats are fresh. With held ranks:
-    /// "Keep Q at rank 1 · haste 85 / 255 (510 maxed)", and each " · " part is a row of its own.
-    pub goal: Option<String>,
-    /// Up to three items to buy, in order.
-    pub items: Vec<Item>,
-}
-
 /// Everything the overlay shows. The default shows nothing.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Overlay {
@@ -67,17 +56,17 @@ pub struct Overlay {
     pub row: Option<Rect>,
     /// The lines under the cards: none, one or two. Only with card marks.
     pub under: Vec<String>,
-    /// While dead: the active style's panel, or Core build; never with the cards (they win).
-    pub dead: Option<DeadPanel>,
+    /// The combo tracker; never while the cards are up (they win).
+    pub combo: Option<Combo>,
 }
 
 impl Overlay {
     /// The overlay for `scene`. `cards` is the augment in each slot of the cards that are up (`None`
     /// while they aren't): three slots, or four on a Maestro screen. `client` is League's client
-    /// area on screen.
-    pub fn new(scene: &Scene, cards: Option<&[Option<i64>]>, client: Rect) -> Overlay {
+    /// area on screen. `expanded`: you're dead, or just respawned (the tracker names its items).
+    pub fn new(scene: &Scene, cards: Option<&[Option<i64>]>, client: Rect, expanded: bool) -> Overlay {
         let Some(slots) = cards else {
-            return Overlay { client, dead: dead(scene), ..Overlay::default() };
+            return Overlay { client, combo: Combo::new(scene, expanded), ..Overlay::default() };
         };
         let layout = if slots.len() == 4 { Layout::Four } else { Layout::Three };
         let frames = card_frames(Rect { x: 0, y: 0, w: client.w, h: client.h }, layout);
@@ -93,28 +82,13 @@ impl Overlay {
             })
             .collect();
         let under = if cards.is_empty() { Vec::new() } else { scene.under() };
-        Overlay { client, cards, row, under, dead: None }
+        Overlay { client, cards, row, under, combo: None }
     }
 
     /// Nothing to draw: the overlay window can hide.
     pub fn is_empty(&self) -> bool {
-        self.cards.is_empty() && self.dead.is_none()
+        self.cards.is_empty() && self.combo.is_none()
     }
-}
-
-fn dead(scene: &Scene) -> Option<DeadPanel> {
-    let d = scene.dead()?;
-    let items = d
-        .items
-        .iter()
-        .take(ITEMS)
-        .filter_map(|id| scene.styles.items.get(id).map(|name| Item { id: *id, name: name.clone() }))
-        .collect();
-    let (title, goal) = match scene.active() {
-        Some(style) => (style.name.clone(), scene.goal_line()),
-        None => (CORE_BUILD.to_string(), None),
-    };
-    Some(DeadPanel { title, goal, items })
 }
 
 #[cfg(test)]
@@ -123,7 +97,7 @@ mod tests {
     use crate::pack::{DataPack, sample_pack};
     use crate::reasons::Reasons;
     use crate::riot::Build;
-    use crate::styles::{Hold, StylePack, sample_styles};
+    use crate::styles::{StylePack, sample_styles};
     use std::collections::BTreeMap;
     use std::sync::LazyLock;
 
@@ -157,7 +131,7 @@ mod tests {
     fn each_card_read_gets_its_grade_and_note_on_its_frame_in_client_pixels() {
         let (pack, styles) = (sample_pack(), sample_styles(1));
         let s = scene(&pack, &styles, Some(1), &[], None);
-        let o = Overlay::new(&s, Some(&[Some(1001), Some(1002), Some(1003)]), CLIENT);
+        let o = Overlay::new(&s, Some(&[Some(1001), Some(1002), Some(1003)]), CLIENT, false);
         assert_eq!(o.client, CLIENT);
         let frames: Vec<i32> = o.cards.iter().map(|c| c.frame.x).collect();
         assert_eq!(frames, vec![443, 811, 1179], "from the client's corner, not the screen's");
@@ -172,19 +146,19 @@ mod tests {
         );
         assert_eq!(o.cards[0].note.as_deref(), Some("Unlocks Missile loop"));
         assert_eq!((o.cards[1].note.as_ref(), o.cards[2].note.as_ref()), (None, None));
-        assert!(o.under.is_empty() && o.dead.is_none() && !o.is_empty(), "{o:?}");
+        assert!(o.under.is_empty() && o.combo.is_none() && !o.is_empty(), "{o:?}");
     }
 
     #[test]
     fn a_card_not_read_gets_no_mark_and_no_data_reads_as_few_games() {
         let (pack, styles) = (sample_pack(), sample_styles(1));
         let s = scene(&pack, &styles, Some(1), &[], None);
-        let o = Overlay::new(&s, Some(&[Some(1001), None, Some(1004)]), CLIENT);
+        let o = Overlay::new(&s, Some(&[Some(1001), None, Some(1004)]), CLIENT, false);
         let marks: Vec<(i32, Grade)> = o.cards.iter().map(|c| (c.frame.x, c.grade)).collect();
         assert_eq!(marks, vec![(443, Grade::Letter('S')), (1179, Grade::FewGames)]);
         assert_eq!(o.row, Some(Rect { x: 443, y: 227, w: 1034, h: 464 }), "the row counts every card");
         let none = scene(&pack, &styles, None, &[], None);
-        let o = Overlay::new(&none, Some(&[Some(1001), Some(1002), Some(1003)]), CLIENT);
+        let o = Overlay::new(&none, Some(&[Some(1001), Some(1002), Some(1003)]), CLIENT, false);
         assert!(o.cards.iter().all(|c| c.grade == Grade::FewGames), "no champion yet");
         assert!(o.cards.iter().all(|c| c.win_rate.is_none()), "no champion, no numbers");
     }
@@ -193,7 +167,7 @@ mod tests {
     fn four_slots_are_the_maestro_screen() {
         let (pack, styles) = (sample_pack(), sample_styles(1));
         let s = scene(&pack, &styles, Some(62), &[], None);
-        let o = Overlay::new(&s, Some(&[Some(1001), Some(1002), Some(1003), Some(1004)]), CLIENT);
+        let o = Overlay::new(&s, Some(&[Some(1001), Some(1002), Some(1003), Some(1004)]), CLIENT, false);
         let centers: Vec<i32> = o.cards.iter().map(|c| c.frame.x + c.frame.w / 2).collect();
         assert_eq!(centers, vec![408, 776, 1144, 1512]);
         assert_eq!(o.row.map(|r| (r.x, r.w)), Some((259, 1402)));
@@ -213,74 +187,64 @@ mod tests {
         let (pack, styles) = (sample_pack(), sample_styles(1));
         let b = build(false);
         let s = scene(&pack, &styles, Some(1), &[1001], Some(&b));
-        let o = Overlay::new(&s, Some(&[Some(1002), Some(1003), Some(1004)]), CLIENT);
+        let o = Overlay::new(&s, Some(&[Some(1002), Some(1003), Some(1004)]), CLIENT, false);
         assert_eq!(o.cards[1].note.as_deref(), Some("+60 haste → 145 / 135"));
         assert_eq!(o.under, vec!["Missile loop: Alternate Q and W.", "haste 85 / 135 · Q 2.2 s, W 7.6 s"]);
-        let unread = Overlay::new(&s, Some(&[None, None, None]), CLIENT);
+        let unread = Overlay::new(&s, Some(&[None, None, None]), CLIENT, false);
         assert!(unread.cards.is_empty() && unread.under.is_empty(), "no marks, no lines");
         assert!(unread.is_empty() && unread.row.is_some());
-        let gone = Overlay::new(&s, None, CLIENT);
+        let gone = Overlay::new(&s, None, CLIENT, false);
         assert!(gone.under.is_empty() && gone.row.is_none(), "no cards, no lines");
     }
 
     #[test]
-    fn while_dead_the_panel_shows_unless_the_cards_are_up() {
+    fn without_cards_the_combo_tracker_shows_expanded_while_dead() {
         let (pack, styles) = (sample_pack(), sample_styles(1));
         let b = build(true);
         let s = scene(&pack, &styles, Some(1), &[1001], Some(&b));
-        let o = Overlay::new(&s, None, CLIENT);
-        let panel = DeadPanel {
-            title: "Missile loop".into(),
-            goal: Some("haste 85 / 135".into()),
-            items: vec![Item { id: 3118, name: "Malignance".into() }],
-        };
-        assert_eq!(o.dead, Some(panel));
-        assert!(o.cards.is_empty() && !o.is_empty());
-        let both = Overlay::new(&s, Some(&[Some(1002), Some(1003), Some(1004)]), CLIENT);
-        assert!(both.dead.is_none() && !both.cards.is_empty(), "the cards win");
+        let o = Overlay::new(&s, None, CLIENT, true);
+        assert_eq!(o.combo, Combo::new(&s, true));
+        let combo = o.combo.as_ref().expect("dead with a style");
+        assert_eq!((combo.title.as_str(), combo.expanded), ("Missile loop", true));
+        assert_eq!(combo.items, vec![Item { id: 3118, name: "Malignance".into() }]);
+        assert!(o.cards.is_empty() && o.under.is_empty() && !o.is_empty());
         let fresh = build(true);
         let none = scene(&pack, &styles, Some(1), &[], Some(&fresh));
-        let o = Overlay::new(&none, None, CLIENT);
-        let core = DeadPanel {
-            title: "Core build".into(),
-            goal: None,
-            items: vec![Item { id: 3118, name: "Malignance".into() }],
-        };
-        assert_eq!(o.dead, Some(core), "no style started: the core build");
-        assert!(!o.is_empty());
-        let wukong = scene(&pack, &styles, Some(62), &[1002], Some(&b));
-        let o = Overlay::new(&wukong, None, CLIENT);
-        let panel = o.dead.expect("Waltz Wukong is started");
-        assert_eq!((panel.title.as_str(), panel.goal), ("Waltz Wukong", None), "a style without a goal");
-        assert_eq!(panel.items, vec![Item { id: 4629, name: "Cosmic Drive".into() }]);
-    }
-
-    #[test]
-    fn a_hold_reaches_the_lines_under_the_cards_and_the_panel() {
-        let pack = sample_pack();
-        let mut styles = sample_styles(1);
-        let hold = Hold { ranks: BTreeMap::from([("W".to_string(), 1)]), value: 75.0 };
-        styles.styles[0].targets.get_mut(&1).unwrap().hold = Some(hold);
+        let core = Overlay::new(&none, None, CLIENT, true).combo.expect("no style: the core build");
+        assert_eq!((core.title.as_str(), core.track), ("Core build", None));
         let alive = build(false);
-        let s = scene(&pack, &styles, Some(1), &[1001], Some(&alive));
-        let o = Overlay::new(&s, Some(&[Some(1002), Some(1003), Some(1004)]), CLIENT);
-        assert_eq!(o.under[1], "Keep W at rank 1 · haste 85 / 75 (135 maxed) · Q 2.2 s, W 7.6 s");
-        let dead = build(true);
-        let s = scene(&pack, &styles, Some(1), &[1001], Some(&dead));
-        let panel = Overlay::new(&s, None, CLIENT).dead.unwrap();
-        assert_eq!(panel.title, "Missile loop");
-        assert_eq!(panel.goal.as_deref(), Some("Keep W at rank 1 · haste 85 / 75 (135 maxed)"));
+        let fighting = scene(&pack, &styles, Some(1), &[1001], Some(&alive));
+        let compact = Overlay::new(&fighting, None, CLIENT, false).combo.expect("a goal to track");
+        assert!(!compact.expanded && compact.track.is_some());
     }
 
     #[test]
-    fn alive_without_cards_there_is_nothing_to_draw() {
+    fn the_combo_tracker_never_shows_while_card_slots_are_up() {
+        let (pack, styles) = (sample_pack(), sample_styles(1));
+        for dead in [false, true] {
+            let b = build(dead);
+            let s = scene(&pack, &styles, Some(1), &[1001], Some(&b));
+            assert!(Combo::new(&s, dead).is_some(), "it would show");
+            let slots: [&[Option<i64>]; 3] =
+                [&[Some(1002), Some(1003), Some(1004)], &[None, None, None], &[None, Some(1002), None, None]];
+            for slots in slots {
+                for expanded in [false, true] {
+                    let o = Overlay::new(&s, Some(slots), CLIENT, expanded);
+                    assert_eq!(o.combo, None, "{slots:?}, dead {dead}, expanded {expanded}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn alive_without_cards_or_anything_to_track_there_is_nothing_to_draw() {
         let (pack, styles) = (sample_pack(), sample_styles(1));
         let b = build(false);
-        let s = scene(&pack, &styles, Some(1), &[1001], Some(&b));
-        assert!(Overlay::new(&s, None, CLIENT).is_empty());
+        let s = scene(&pack, &styles, Some(1), &[], Some(&b));
+        assert!(Overlay::new(&s, None, CLIENT, false).is_empty(), "no style started");
         let owns_core = Build { dead: true, items: vec![3118], ..build(false) };
         let s = scene(&pack, &styles, Some(1), &[], Some(&owns_core));
-        assert!(Overlay::new(&s, None, CLIENT).is_empty(), "dead, no style, every core item owned");
+        assert!(Overlay::new(&s, None, CLIENT, true).is_empty(), "dead, no style, every core item owned");
         assert!(Overlay::default().is_empty());
     }
 }

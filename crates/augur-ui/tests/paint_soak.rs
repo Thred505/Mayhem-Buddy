@@ -2,10 +2,11 @@
 //!
 //! The counting allocator below counts the whole process, so this file holds exactly one `#[test]`.
 
+use augur_core::combo::{Combo, Progress, Track};
 use augur_core::geometry::{Layout, Rect, card_frames};
 use augur_core::icons::Icons;
 use augur_core::lobby::LobbySpells;
-use augur_core::overlay::{Card, DeadPanel, Grade, Item, Overlay};
+use augur_core::overlay::{Card, Grade, Item, Overlay};
 use augur_core::pack::DataPack;
 use augur_core::styles::StylePack;
 use augur_ui::fonts::{self, UiFaces};
@@ -80,19 +81,30 @@ fn cards_scene(rate: f32, last_note: &str) -> Overlay {
         ],
         row: Some(Rect { x: f[0].x, w: f[2].x + f[2].w - f[0].x, ..f[0] }),
         under: vec!["Archmage loop: alternate Q and E".into(), "+60 haste → 145 / 220 (255 maxed)".into()],
-        dead: None,
+        combo: None,
     }
 }
 
-/// The dead panel: a title, a two-part goal and one line per item id.
-fn dead_scene(item_ids: &[i64]) -> Overlay {
+/// The combo tracker: a goal at `haste` of 255, the rank to hold, and one icon (and, expanded, a
+/// name) per item id.
+fn tracker_scene(item_ids: &[i64], haste: u32, expanded: bool) -> Overlay {
     let items = item_ids.iter().map(|id| Item { id: *id, name: format!("Item number {id}") }).collect();
     Overlay {
         client: CLIENT,
-        dead: Some(DeadPanel {
+        combo: Some(Combo {
             title: "Archmage loop".into(),
-            goal: Some("Keep Q at rank 1 · haste 85 / 255 (510 maxed)".into()),
+            star: false,
+            track: Some(Track::Stat {
+                label: "haste".into(),
+                now: haste.to_string(),
+                target: "255".into(),
+                progress: Progress::of(haste.into(), 255.0),
+            }),
+            condition: Some("Keep Q at rank 1".into()),
+            tip: None,
             items,
+            other: None,
+            expanded,
         }),
         ..Overlay::default()
     }
@@ -163,13 +175,19 @@ fn two_thousand_passes_keep_textures_galleys_memory_and_heap_flat() {
     let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
     let (styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
     let spells = LobbySpells::new(&pack, &styles, 1).expect("Annie's spells");
-    let item_ids: Vec<i64> = styles.items.keys().take(3).copied().collect();
+    let item_ids: Vec<i64> = styles.items.keys().take(4).copied().collect();
 
     let cards = cards_scene(54.2, "Wants autos; you cast spells, and this note runs long enough to balance");
     soak("three cards + under lines", |_, ui, icons| paint(ui.painter(), &cards, icons));
 
-    let dead = dead_scene(&item_ids);
-    soak("dead panel, 3 icons", |_, ui, icons| paint(ui.painter(), &dead, icons));
+    let dead = tracker_scene(&item_ids, 85, true);
+    soak("tracker while dead, 4 items", |_, ui, icons| paint(ui.painter(), &dead, icons));
+
+    // Alive, the haste goes up as you buy: a new number, and a new colour now and then.
+    soak("compact tracker, haste changing every pass", |pass, ui, icons| {
+        let overlay = tracker_scene(&item_ids, 60 + (pass % 211) as u32, false);
+        paint(ui.painter(), &overlay, icons);
+    });
 
     let panel = egui::Rect::from_min_size(pos2(1600.0, 100.0), augur_ui::lobby::panel_size(&spells));
     soak("lobby panel", |_, ui, icons| {

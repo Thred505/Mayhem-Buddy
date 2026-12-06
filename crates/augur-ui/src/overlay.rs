@@ -1,8 +1,7 @@
 //! The overlay, marked in ink: on each card a scrim rising from its bottom edge, a pen stroke, the
 //! grade at −3° with its win rate at its foot, and a margin note; under the cards, two lines on an
-//! edgeless shade; while dead, the style, its goal and up to three items with their icons at the
-//! left edge. Every effect is plain egui: meshes with vertex colors, triangle strips and offset
-//! copies of the text, no blur.
+//! edgeless shade; without cards, the combo tracker at the left edge (`combo`). Every effect is
+//! plain egui: meshes with vertex colors, triangle strips and offset copies of the text, no blur.
 //! `paint` draws an `Overlay` on the overlay window's painter.
 
 use crate::place::{self, NOTE_ROW, RATE_SIZE, Scale};
@@ -10,7 +9,7 @@ use crate::theme::{FADED, INK, OUTLINE, SCRIM};
 use crate::{brand, fonts};
 use augur_core::geometry;
 use augur_core::icons::Icons;
-use augur_core::overlay::{Card, DeadPanel, Grade, Overlay};
+use augur_core::overlay::{Card, Grade, Overlay};
 use augur_core::pack::percent;
 use egui::epaint::{Mesh, RectShape, TextShape};
 use egui::text::{LayoutJob, TextFormat};
@@ -96,7 +95,7 @@ impl ItemIcons {
 }
 
 /// Paint `overlay` on `painter`, the overlay window's, which covers League's client area. The
-/// cards win: with card marks up, the panel while dead isn't drawn.
+/// cards win: with card marks up, the tracker isn't drawn.
 pub fn paint(painter: &Painter, overlay: &Overlay, icons: &mut ItemIcons) {
     let s = Scale::new(overlay.client.h, painter.pixels_per_point());
     for card in &overlay.cards {
@@ -109,9 +108,9 @@ pub fn paint(painter: &Painter, overlay: &Overlay, icons: &mut ItemIcons) {
         paint_under(painter, row, &overlay.under, s);
     }
     if overlay.cards.is_empty()
-        && let Some(panel) = &overlay.dead
+        && let Some(combo) = &overlay.combo
     {
-        paint_dead(painter, panel, s, icons);
+        crate::combo::paint(painter, combo, s, icons);
     }
 }
 
@@ -254,33 +253,6 @@ fn paint_under(painter: &Painter, row: geometry::Rect, lines: &[String], s: Scal
     }
 }
 
-fn paint_dead(painter: &Painter, panel: &DeadPanel, s: Scale, icons: &mut ItemIcons) {
-    // Each " · " part of the goal is a row: "Keep Q at rank 1", then "haste 85 / 255 (510 maxed)".
-    let goal: Vec<&str> = panel.goal.iter().flat_map(|g| g.split(" · ")).collect();
-    let column = place::dead(goal.len(), panel.items.len(), s);
-    painter.add(Shape::mesh(shade(column.shade)));
-    let line = |text: &str, size: f32, rect: Rect| {
-        let text = cut(text, rect.width(), measure(painter, s.len(size)));
-        let galley = hand(painter, &text, s.len(size), rect.height(), INK);
-        outlined(painter, &galley, rect.min, INK, HAND_OUTLINE, 0.0, s);
-    };
-    line(&panel.title, 26.0, column.title);
-    for (text, rect) in goal.iter().zip(&column.goal) {
-        line(text, 23.0, *rect);
-    }
-    for (item, row) in panel.items.iter().zip(&column.items) {
-        let name = match icons.texture(painter.ctx(), item.id) {
-            Some(texture) => {
-                icon(painter, row.icon, texture, 4.0, s);
-                row.name
-            }
-            // No icon: the name alone, at the column's edge.
-            None => Rect::from_min_max(pos2(row.icon.left(), row.name.top()), row.name.max),
-        };
-        line(&item.name, 23.0, name);
-    }
-}
-
 /// An item icon in `rect`: its `corner` px corners (at 1080p), a 2 px dark outline and a 3 px
 /// drop below.
 pub(crate) fn icon(painter: &Painter, rect: Rect, texture: TextureId, corner: f32, s: Scale) {
@@ -364,6 +336,7 @@ fn shade(rect: Rect) -> Mesh {
 mod tests {
     use super::*;
     use crate::fonts::UiFaces;
+    use augur_core::combo::Combo;
     use augur_core::geometry::{Layout, card_frames};
     use augur_core::overlay::Item;
     use egui::{Context, RawInput, ViewportId};
@@ -628,12 +601,6 @@ mod tests {
         assert!(painted(&o, 1.0).is_empty(), "no marks, no lines");
     }
 
-    fn panel(items: &[(i64, &str)]) -> Overlay {
-        let items = items.iter().map(|(id, name)| Item { id: *id, name: name.to_string() }).collect();
-        let dead = DeadPanel { title: "Archmage loop".into(), goal: Some("haste 85 / 220".into()), items };
-        Overlay { client: CLIENT, dead: Some(dead), ..Overlay::default() }
-    }
-
     fn rects(shapes: &[Shape]) -> Vec<&RectShape> {
         shapes
             .iter()
@@ -644,71 +611,38 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn while_dead_the_panel_paints_its_lines_then_each_icon_and_name() {
-        let o = panel(&[(4629, "Cosmic Drive"), (3118, "Malignance"), (6655, "Luden's Echo")]);
-        let shapes = painted(&o, 1.0);
-        assert!(matches!(shapes[0], Shape::Mesh(_)), "the shade first");
-        let lines: Vec<String> = inked(&shapes).into_iter().map(|(t, _)| t).collect();
-        assert_eq!(
-            lines,
-            vec!["Archmage loop", "haste 85 / 220", "Cosmic Drive", "Malignance", "Luden's Echo"]
-        );
-        let t = texts(&shapes);
-        assert!((t[9].pos - pos2(34.0, 300.0)).length() < 0.01 && (t[19].pos.y - 330.6).abs() < 0.01);
-        // Two icons, each a drop, a dark outline and the picture with its 4 px corners.
-        let r = rects(&shapes);
-        assert_eq!(r.len(), 6);
-        let icon = Rect::from_min_size(pos2(34.0, 369.9), vec2(48.0, 48.0));
-        assert!((r[2].rect.min - icon.min).length() < 0.01 && r[2].corner_radius.nw == 4);
-        assert!(r[2].brush.is_some() && r[0].brush.is_none() && r[1].fill == OUTLINE);
-        assert!((r[1].rect.min - icon.expand(2.0).min).length() < 0.01);
-        assert!((r[0].rect.min - (icon.expand(2.0).min + vec2(0.0, 3.0))).length() < 0.01);
-        assert_eq!(r[0].fill, Color32::from_black_alpha(128));
-        // Names sit 14 px right of their icon; Luden's Echo has none, so its name starts the row.
-        assert!((t[29].pos.x - 96.0).abs() < 0.01 && (t[49].pos.x - 34.0).abs() < 0.01);
+    /// The overlay without cards: the tracker, compact or expanded.
+    fn tracker(expanded: bool, items: &[(i64, &str)]) -> Overlay {
+        let items = items.iter().map(|(id, name)| Item { id: *id, name: name.to_string() }).collect();
+        let combo = Combo {
+            title: "Archmage loop".into(),
+            star: false,
+            track: None,
+            condition: None,
+            tip: None,
+            items,
+            other: None,
+            expanded,
+        };
+        Overlay { client: CLIENT, combo: Some(combo), ..Overlay::default() }
     }
 
     #[test]
-    fn a_goal_with_held_ranks_takes_a_row_for_each_part() {
-        let mut o = panel(&[(4629, "Cosmic Drive")]);
-        o.dead.as_mut().unwrap().goal = Some("Keep Q at rank 1 · haste 85 / 255 (510 maxed)".into());
-        let shapes = painted(&o, 1.0);
-        let lines: Vec<String> = inked(&shapes).into_iter().map(|(t, _)| t).collect();
-        assert_eq!(
-            lines,
-            vec!["Archmage loop", "Keep Q at rank 1", "haste 85 / 255 (510 maxed)", "Cosmic Drive"]
-        );
-        let t = texts(&shapes);
-        assert!((t[19].pos.y - 330.6).abs() < 0.01 && (t[29].pos.y - 355.9).abs() < 0.01);
-        assert!((rects(&shapes)[2].rect.top() - 395.2).abs() < 0.01, "the icon moves down a row");
-    }
-
-    #[test]
-    fn the_panel_without_a_goal_or_items_is_just_its_title() {
-        let mut o = panel(&[]);
-        o.dead.as_mut().unwrap().goal = None;
-        let shapes = painted(&o, 1.0);
-        assert_eq!(inked(&shapes), vec![("Archmage loop".into(), INK)]);
-        assert!(rects(&shapes).is_empty());
-    }
-
-    #[test]
-    fn the_core_build_while_dead_paints_its_title_and_items_and_no_goal_line() {
-        let items = vec![
-            Item { id: 4629, name: "Cosmic Drive".into() },
-            Item { id: 3118, name: "Malignance".into() },
-        ];
-        let dead = DeadPanel { title: "Core build".into(), goal: None, items };
-        let o = Overlay { client: CLIENT, dead: Some(dead), ..Overlay::default() };
+    fn without_cards_the_tracker_is_painted() {
+        let o = tracker(true, &[(4629, "Cosmic Drive"), (3118, "Malignance")]);
         let lines: Vec<String> = inked(&painted(&o, 1.0)).into_iter().map(|(t, _)| t).collect();
-        assert_eq!(lines, vec!["Core build", "Cosmic Drive", "Malignance"]);
+        assert_eq!(lines, vec!["Archmage loop", "Cosmic Drive", "Malignance"]);
+        let compact: Vec<String> = inked(&painted(&tracker(false, &[(4629, "Cosmic Drive")]), 1.0))
+            .into_iter()
+            .map(|(t, _)| t)
+            .collect();
+        assert_eq!(compact, vec!["Archmage loop"], "the compact names no items");
     }
 
     #[test]
-    fn the_cards_win_over_the_dead_panel() {
+    fn the_cards_win_over_the_tracker() {
         let mut o = one_card(Grade::Letter('S'), None);
-        o.dead = panel(&[(4629, "Cosmic Drive")]).dead;
+        o.combo = tracker(true, &[(4629, "Cosmic Drive")]).combo;
         let lines: Vec<String> = inked(&painted(&o, 1.0)).into_iter().map(|(t, _)| t).collect();
         assert_eq!(lines, vec!["S"]);
     }
@@ -728,7 +662,7 @@ mod tests {
             (None, None, None)
         );
         assert_eq!(icons.loaded.len(), 4, "the misses are kept too, so they're not tried again");
-        let o = panel(&[(1, "Cosmic Drive")]);
+        let o = tracker(false, &[(1, "Cosmic Drive")]);
         let shapes = painted_with(&o, 1.0, &mut icons);
         assert!(rects(&shapes).iter().any(|r| r.brush.as_ref().is_some_and(|b| b.fill_texture_id == first)));
     }

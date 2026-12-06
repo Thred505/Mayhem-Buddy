@@ -790,7 +790,8 @@ mod tests {
     }
 
     fn overlay_at(client: augur_core::geometry::Rect, cards: bool, dead: bool) -> Overlay {
-        use augur_core::overlay::{Card, DeadPanel, Grade};
+        use augur_core::combo::Combo;
+        use augur_core::overlay::{Card, Grade};
         let frame = augur_core::geometry::Rect { x: 443, y: 227, w: 298, h: 464 };
         Overlay {
             client,
@@ -799,7 +800,16 @@ mod tests {
             } else {
                 vec![]
             },
-            dead: dead.then(|| DeadPanel { title: "Core build".into(), goal: None, items: vec![] }),
+            combo: dead.then(|| Combo {
+                title: "Core build".into(),
+                star: false,
+                track: None,
+                condition: None,
+                tip: None,
+                items: vec![],
+                other: None,
+                expanded: true,
+            }),
             ..Overlay::default()
         }
     }
@@ -1115,10 +1125,15 @@ mod spells_window_tests {
         let client = Rect { x: 100, y: 50, w: 1920, h: 1080 };
         let marks = Overlay {
             client,
-            dead: Some(augur_core::overlay::DeadPanel {
+            combo: Some(augur_core::combo::Combo {
                 title: "Core build".into(),
-                goal: None,
+                star: false,
+                track: None,
+                condition: None,
+                tip: None,
                 items: vec![],
+                other: None,
+                expanded: true,
             }),
             ..Overlay::default()
         };

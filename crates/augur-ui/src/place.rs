@@ -21,17 +21,6 @@ pub const UNDER_ROWS: [f32; 2] = [26.0 * 1.15, 24.0 * 1.15];
 pub const NOTE_ROW: f32 = 23.0 * 1.05;
 /// The win rate's type size and line box, at 1080p: about 40 % of the 76 px grade.
 pub const RATE_SIZE: f32 = 28.0;
-/// The panel while dead: its left edge and its title's top.
-pub const DEAD_LEFT: f32 = 34.0;
-pub const DEAD_TOP: f32 = 300.0;
-/// The panel's line boxes: the title (26 px) and the goal (23 px) at line height 1.1, and an item
-/// name (23 px) at line height 1.
-pub const DEAD_ROWS: [f32; 2] = [26.0 * 1.1, 23.0 * 1.1];
-pub const ITEM_ROW: f32 = 23.0;
-pub const ICON: f32 = 48.0;
-/// The widest any of the panel's lines gets before it's cut with "…".
-pub const DEAD_WIDTH: f32 = 320.0;
-
 /// From game pixels to window points: `unit` game pixels per 1080p pixel, and the window's
 /// pixels per point.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -126,55 +115,6 @@ pub fn under(row: geometry::Rect, lines: usize, s: Scale) -> UnderLines {
     let shade =
         Rect::from_center_size(pos2(center, (first + top) / 2.0), vec2(width + s.len(86.0), s.len(112.0)));
     UnderLines { center, width, rows, shade }
-}
-
-/// One item row of the panel while dead.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ItemRow {
-    pub icon: Rect,
-    /// The name's line box, centered on the icon.
-    pub name: Rect,
-}
-
-/// The panel while dead, in a column at the left edge.
-#[derive(Clone, Debug, PartialEq)]
-pub struct DeadColumn {
-    pub title: Rect,
-    /// One line box per goal row, top to bottom; none without a goal.
-    pub goal: Vec<Rect>,
-    pub items: Vec<ItemRow>,
-    pub shade: Rect,
-}
-
-/// The panel with its title, `goal_rows` goal rows, and `items` item rows (three at most).
-pub fn dead(goal_rows: usize, items: usize, s: Scale) -> DeadColumn {
-    let left = s.len(DEAD_LEFT);
-    let line = |top: f32, h: f32, inset: f32| {
-        Rect::from_min_size(pos2(left + inset, top), vec2(s.len(DEAD_WIDTH) - inset, h))
-    };
-    let title = line(s.len(DEAD_TOP), s.len(DEAD_ROWS[0]), 0.0);
-    let mut y = title.bottom();
-    if goal_rows > 0 {
-        y += s.len(2.0);
-    }
-    let goal: Vec<Rect> = (0..goal_rows)
-        .map(|_| {
-            let r = line(y, s.len(DEAD_ROWS[1]), 0.0);
-            y = r.bottom();
-            r
-        })
-        .collect();
-    let items: Vec<ItemRow> = (0..items.min(3))
-        .map(|_| {
-            let icon = Rect::from_min_size(pos2(left, y + s.len(14.0)), Vec2::splat(s.len(ICON)));
-            let name_top = icon.center().y - s.len(ITEM_ROW) / 2.0;
-            y = icon.bottom();
-            ItemRow { icon, name: line(name_top, s.len(ITEM_ROW), s.len(ICON + 14.0)) }
-        })
-        .collect();
-    let shade =
-        Rect::from_center_size(pos2(s.len(174.0), (title.top() + y) / 2.0), vec2(s.len(400.0), s.len(330.0)));
-    DeadColumn { title, goal, items, shade }
 }
 
 /// The tracker's text column at placement A: its left edge, its top and its width.
@@ -399,53 +339,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_dead_panel_sits_at_the_left_edge_above_the_chat() {
-        let s = Scale::new(1080, 1.0);
-        let d = dead(1, 3, s);
-        assert_eq!(d.title.min, pos2(34.0, 300.0));
-        assert!(near(d.title.height(), 28.6) && near(d.title.width(), 320.0));
-        let goal = d.goal[0];
-        assert!(near(goal.top(), 330.6) && near(goal.height(), 25.3));
-        let tops: Vec<f32> = d.items.iter().map(|r| r.icon.top()).collect();
-        assert!(near(tops[0], 369.9) && near(tops[1], 431.9) && near(tops[2], 493.9), "{tops:?}");
-        let first = d.items[0];
-        assert_eq!((first.icon.left(), first.icon.width(), first.icon.height()), (34.0, 48.0, 48.0));
-        assert_eq!(first.name.left(), 96.0);
-        assert!(near(first.name.center().y, first.icon.center().y) && near(first.name.height(), 23.0));
-        assert!(near(d.shade.width(), 400.0) && near(d.shade.center().x, 174.0));
-        assert!(near(d.shade.center().y, (300.0 + 541.9) / 2.0));
-        // The chat starts at 820: the panel ends well above it.
-        assert!(d.items[2].icon.bottom() < 560.0);
-        let short = dead(0, 1, s);
-        assert!(
-            short.goal.is_empty() && near(short.items[0].icon.top(), 342.6),
-            "no goal line: items move up"
-        );
-        assert_eq!(dead(1, 7, s).items.len(), 3);
-    }
-
-    #[test]
-    fn a_second_goal_row_goes_under_the_first_and_moves_the_items_down() {
-        let d = dead(2, 3, Scale::new(1080, 1.0));
-        assert_eq!(d.goal.len(), 2);
-        assert!(
-            near(d.goal[0].top(), 330.6) && near(d.goal[1].top(), 355.9) && near(d.goal[1].height(), 25.3)
-        );
-        assert!(near(d.items[0].icon.top(), 395.2), "{:?}", d.items[0]);
-        assert!(d.items[2].icon.bottom() < 820.0, "still above the chat");
-    }
-
-    #[test]
-    fn the_dead_panel_scales_with_the_height_from_the_left_edge() {
-        for (_, h) in SCREENS {
-            let u = h as f32 / 1080.0;
-            let d = dead(1, 3, Scale::new(h, 1.0));
-            assert!(near(d.title.left(), 34.0 * u) && near(d.title.top(), 300.0 * u), "{h}");
-            assert!(near(d.items[2].icon.bottom(), 541.9 * u) && near(d.items[0].icon.width(), 48.0 * u));
-        }
-    }
-
     /// Ashe's Archmage loop from the mocks: a goal, a held rank and four items.
     fn ashe(expanded: bool) -> Combo {
         use augur_core::combo::{OtherBuild, Progress, Track};
@@ -545,8 +438,6 @@ mod tests {
         let (px, pt) = (card(f, Scale::new(1080, 1.0)), card(f, Scale::new(1080, 1.5)));
         assert_eq!(pt.grade, px.grade / 1.5);
         assert!(near(pt.note.width(), 170.0 / 1.5) && near(pt.corner, 8.0 / 1.5));
-        let d = dead(1, 3, Scale::new(1440, 2.0));
-        assert!(near(d.title.left(), 34.0 * 1440.0 / 1080.0 / 2.0));
         let p = combo(&ashe(false), 0, Scale::new(1440, 2.0));
         assert!(
             near(p.title.left(), 34.0 * 1440.0 / 1080.0 / 2.0)

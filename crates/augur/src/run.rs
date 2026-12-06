@@ -429,7 +429,8 @@ impl<'a> Runner<'a> {
             return Overlay::default();
         };
         let slots = self.tracker.slots().filter(|_| !self.cards_gone);
-        self.with_scene(|s| Overlay::new(s, slots.as_deref(), w.rect))
+        let expanded = self.build.as_ref().is_some_and(|(b, _)| b.dead);
+        self.with_scene(|s| Overlay::new(s, slots.as_deref(), w.rect, expanded))
             .filter(|o| !o.is_empty())
             .unwrap_or_default()
     }
@@ -1366,7 +1367,7 @@ pub(crate) mod tests {
     use crate::watch::tests::{FakeOcr, capture_of, line, screen_with_cards};
     use augur_core::geometry::{Layout, card_frames};
     use augur_core::lobby::SpellPair;
-    use augur_core::overlay::{DeadPanel, Grade, Item};
+    use augur_core::overlay::{Grade, Item};
     use augur_core::pack::{Augment, Champion, Rarity};
     use augur_core::styles::Refreshed;
     use std::collections::HashMap;
@@ -1832,10 +1833,10 @@ pub(crate) mod tests {
         overlay_game(&mut r, &mut env, false, true);
         env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));
         r.tick(&mut env, t0);
-        assert!(r.overlay().dead.is_some());
+        assert!(r.overlay().combo.is_some());
         env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":0}}"#.into()));
         r.tick(&mut env, ms(t0, 8000));
-        assert!(r.overlay().dead.is_some(), "read again 10 s after the start");
+        assert!(r.overlay().combo.is_some(), "read again 10 s after the start");
         r.tick(&mut env, ms(t0, 10_000));
         assert_eq!(r.status(), Status::SetBorderless);
         assert_eq!(r.overlay(), Overlay::default());
@@ -2888,7 +2889,7 @@ pub(crate) mod tests {
         assert_eq!(grades, vec![Grade::Letter('S'), Grade::Letter('B'), Grade::FewGames]);
         let notes: Vec<Option<&str>> = o.cards.iter().map(|c| c.note.as_deref()).collect();
         assert_eq!(notes, vec![Some("Unlocks Punch loop"), None, None]);
-        assert!(o.dead.is_none());
+        assert!(o.combo.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3193,9 +3194,9 @@ pub(crate) mod tests {
         let mut env = FakeEnv::default();
         overlay_game(&mut r, &mut env, false, true);
         r.tick(&mut env, t0);
-        assert!(r.overlay().dead.is_some(), "the panel while dead");
-        // A Maestro screen comes up while dead. Its left title sits where the panel is drawn
-        // (x 330 to 370; the panel reaches 374), so it can't be read through the panel.
+        assert!(r.overlay().combo.as_ref().is_some_and(|c| c.expanded), "the tracker while dead");
+        // A Maestro screen comes up while dead. Its left title sits where the tracker is drawn
+        // (x 330 to 370; the tracker's shade reaches 404), so it can't be read through it.
         let mut four = cards_at(&[-1.5, -0.5, 0.5, 1.5]);
         paint_at(&mut four, 1536, title_at(350), MP);
         for (slot, rgb) in [(1, SH), (2, SW), (3, BW)] {
@@ -3226,13 +3227,11 @@ pub(crate) mod tests {
         assert!(read_log(&dir, "game-").contains("Picked Mystic Punch"));
         env.build(3, true);
         r.tick(&mut env, ms(t0, at + 2000));
-        let panel = DeadPanel {
-            title: "Punch loop".into(),
-            goal: Some("haste 85 / 135".into()),
-            items: vec![Item { id: 3118, name: "Malignance".into() }],
-        };
         let o = r.overlay();
-        assert_eq!((o.dead, o.cards.len(), o.client), (Some(panel), 0, CLIENT));
+        assert_eq!((o.cards.len(), o.client), (0, CLIENT));
+        let combo = o.combo.expect("the tracker while dead");
+        assert_eq!((combo.title.as_str(), combo.expanded), ("Punch loop", true));
+        assert_eq!(combo.items, vec![Item { id: 3118, name: "Malignance".into() }]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3245,11 +3244,11 @@ pub(crate) mod tests {
         let mut env = FakeEnv::default();
         overlay_game(&mut r, &mut env, false, true);
         r.tick(&mut env, t0);
-        assert!(r.overlay().dead.is_some());
+        assert!(r.overlay().combo.is_some());
         // Respawned just after that answer.
         env.build(3, false);
         r.tick(&mut env, ms(t0, 400));
-        assert!(r.overlay().dead.is_some(), "asked again half a second after the last answer");
+        assert!(r.overlay().combo.is_some(), "asked again half a second after the last answer");
         r.tick(&mut env, ms(t0, 500));
         assert_eq!(r.overlay(), Overlay::default());
         // Alive: every 2 s again.
@@ -3273,13 +3272,10 @@ pub(crate) mod tests {
         let mut env = FakeEnv::default();
         overlay_game(&mut r, &mut env, false, true);
         r.tick(&mut env, t0);
-        let core = DeadPanel {
-            title: "Core build".into(),
-            goal: None,
-            items: vec![Item { id: 3118, name: "Malignance".into() }],
-        };
         let o = r.overlay();
-        assert_eq!((o.dead, o.cards.len()), (Some(core), 0));
+        let combo = o.combo.expect("the tracker while dead");
+        assert_eq!((combo.title.as_str(), combo.track, o.cards.len()), ("Core build", None, 0));
+        assert_eq!(combo.items, vec![Item { id: 3118, name: "Malignance".into() }]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3293,7 +3289,7 @@ pub(crate) mod tests {
         overlay_game(&mut r, &mut env, true, true);
         r.tick(&mut env, t0);
         let o = r.overlay();
-        assert_eq!((o.cards.len(), o.dead), (3, None));
+        assert_eq!((o.cards.len(), o.combo), (3, None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3392,7 +3388,7 @@ pub(crate) mod tests {
         let mut env = FakeEnv::default();
         overlay_game(&mut r, &mut env, false, true);
         let next = r.tick(&mut env, t0);
-        assert!(r.overlay().dead.is_some());
+        assert!(r.overlay().combo.is_some());
         assert!(next > ms(t0, 200), "no look and no poll due for the next two ticks");
         env.window = Some(Window { rect: CLIENT, foreground: false });
         r.tick(&mut env, ms(t0, 100));
@@ -3401,7 +3397,7 @@ pub(crate) mod tests {
         env.window = Some(Window { rect: moved, foreground: true });
         r.tick(&mut env, ms(t0, 200));
         assert_eq!(r.overlay().client, moved);
-        assert!(r.overlay().dead.is_some());
+        assert!(r.overlay().combo.is_some());
         assert_eq!(env.asked.iter().filter(|a| *a == "capture").count(), 1, "one look, at the start");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3426,7 +3422,7 @@ pub(crate) mod tests {
             publish_changed(&mut shown, r.overlay(), &mut publish);
             let published = published.into_inner();
             assert_eq!(published.len(), 2, "cards {cards}, dead {dead}");
-            assert_eq!((published[0].cards.len(), published[0].dead.is_some()), (3 * cards as usize, dead));
+            assert_eq!((published[0].cards.len(), published[0].combo.is_some()), (3 * cards as usize, dead));
             assert_eq!(published[1], Overlay::default(), "cards {cards}, dead {dead}");
         }
         let _ = std::fs::remove_dir_all(&dir);

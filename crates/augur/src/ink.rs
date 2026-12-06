@@ -5,8 +5,9 @@
 //!
 //! Pure: rects in screen pixels, then in a capture's pixels.
 
+use augur_core::combo::Combo;
 use augur_core::geometry::Rect;
-use augur_core::overlay::{Card, DeadPanel, Overlay};
+use augur_core::overlay::{Card, Overlay};
 use augur_ui::place::{self, RATE_SIZE, Scale};
 use egui::{pos2, vec2};
 use std::time::{Duration, Instant};
@@ -20,10 +21,10 @@ pub const CARRY: Duration = Duration::from_secs(1);
 
 /// Every rect `overlay` paints in, in screen pixels, each grown by `MARGIN`. It goes by the same
 /// rules as the painter (`augur_ui::overlay::paint`): a strip per card, the lines under the cards
-/// with cards, the panel while dead without them.
+/// with cards, the combo tracker without them.
 pub fn of(overlay: &Overlay) -> Vec<Rect> {
     // Every part of the model, named: a part added to `Overlay` doesn't build until its ink is here.
-    let Overlay { client, cards, row, under, dead } = overlay;
+    let Overlay { client, cards, row, under, combo } = overlay;
     let s = Scale::new(client.h, 1.0);
     let at = |r: egui::Rect| screen(r.expand(s.len(MARGIN)), *client);
     let mut ink = Vec::new();
@@ -49,15 +50,13 @@ pub fn of(overlay: &Overlay) -> Vec<Rect> {
         ink.push(at(text));
     }
     if cards.is_empty()
-        && let Some(panel) = dead
+        && let Some(tracker) = combo
     {
-        let DeadPanel { title: _, goal, items } = panel;
-        let goal = goal.iter().flat_map(|g| g.split(" · ")).count();
-        let d = place::dead(goal, items.len(), s);
-        let lines = d.goal.iter().fold(d.shade.union(d.title), |all, r| all.union(*r));
-        // An icon's outline and drop reach a few pixels past it; the margin holds them.
-        let all = d.items.iter().fold(lines, |all, row| all.union(row.icon).union(row.name));
-        ink.push(at(all));
+        // Every part of the tracker, named, for the same reason: `combo_bounds` has to hold it.
+        let Combo { title: _, star: _, track: _, condition: _, tip: _, items: _, other: _, expanded: _ } =
+            tracker;
+        // Its shade too, which runs off the screen's left edge; `in_capture` cuts it.
+        ink.push(at(place::combo_bounds(tracker, s)));
     }
     ink
 }
@@ -137,6 +136,7 @@ impl Ink {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use augur_core::combo::{OtherBuild, Progress, Track};
     use augur_core::geometry::{Layout, band_rows, capture_rect, card_frames};
     use augur_core::icons::Icons;
     use augur_core::overlay::{Grade, Item};
@@ -177,23 +177,38 @@ mod tests {
                 "Unlocks Punch loop with Mystic Punch".into(),
                 "Builds Missile loop · haste 85 / 220".into(),
             ],
-            dead: None,
+            combo: None,
         }
     }
 
-    /// While dead: the panel with a two-row goal and three items.
-    fn dead(c: Rect) -> Overlay {
+    /// The combo tracker at its largest when `expanded` (a ✦ style, a goal, the rank to hold, a
+    /// long tip, four items and the other build), and compact while fighting.
+    fn tracker(c: Rect, expanded: bool) -> Overlay {
         let item = |id, name: &str| Item { id, name: name.into() };
         Overlay {
             client: c,
-            dead: Some(DeadPanel {
-                title: "Missile loop with a long style name".into(),
-                goal: Some("Keep Q at rank 1 · haste 85 / 255 (510 maxed)".into()),
+            combo: Some(Combo {
+                title: "Missile loop with a long style name that runs past the column".into(),
+                star: true,
+                track: Some(Track::Stat {
+                    label: "haste".into(),
+                    now: "85".into(),
+                    target: "255".into(),
+                    progress: Progress::Far,
+                }),
+                condition: Some("Keep Q at rank 1".into()),
+                tip: Some(NOTE.repeat(2)),
                 items: vec![
                     item(4629, "Cosmic Drive"),
                     item(3118, "Malignance"),
-                    item(3089, "Rabadon's Deathcap"),
+                    item(3089, "Rabadon's Deathcap and a name too long for the column"),
+                    item(3157, "Zhonya's Hourglass"),
                 ],
+                other: Some(OtherBuild {
+                    name: "AD".into(),
+                    items: vec![item(4629, "Cosmic Drive"), item(3118, "Malignance")],
+                }),
+                expanded,
             }),
             ..Overlay::default()
         }
@@ -239,7 +254,7 @@ mod tests {
             // Off the main monitor's corner, so the rects come out in screen pixels.
             let c = Rect { x: -w, y: 40, w, h };
             let mut overlays: Vec<Overlay> = [Layout::Three, Layout::Four].map(|l| with_cards(c, l)).into();
-            overlays.push(dead(c));
+            overlays.extend([tracker(c, true), tracker(c, false)]);
             for o in overlays {
                 let ink = of(&o);
                 assert!(!ink.is_empty());
@@ -277,21 +292,36 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_while_dead_reaches_into_the_title_band_at_the_left_on_16_9_and_21_9() {
-        // Why the panel is blanked: its lines sit level with the card titles, and over the left
-        // card of a Maestro screen on a 16:9 one.
+    fn the_tracker_reaches_into_the_title_band_at_the_left_on_16_9_and_21_9() {
+        // Why the tracker is blanked: its lines sit level with the card titles, and over the left
+        // card of a Maestro screen on a 16:9 one. Compact too: it shows all fight long.
         for (w, h) in [(1920, 1080), (2560, 1080)] {
-            let cap = capture_rect(client(w, h));
-            let (top, rows) = band_rows(cap.h as u32);
-            let ink = in_capture(&of(&dead(client(w, h))), cap);
-            assert_eq!(ink.len(), 1);
-            let r = ink[0];
-            assert!(r.x == 0 && r.w > 0, "{w}x{h}: from the capture's left edge: {r:?}");
-            assert!(r.y < (top + rows) as i32 && r.y + r.h > top as i32, "{w}x{h}: {r:?}");
+            for expanded in [true, false] {
+                let cap = capture_rect(client(w, h));
+                let (top, rows) = band_rows(cap.h as u32);
+                let ink = in_capture(&of(&tracker(client(w, h), expanded)), cap);
+                assert_eq!(ink.len(), 1);
+                let r = ink[0];
+                assert!(r.x == 0 && r.w > 0, "{w}x{h}: from the capture's left edge: {r:?}");
+                assert!(r.y < (top + rows) as i32 && r.y + r.h > top as i32, "{w}x{h}: {r:?}");
+            }
         }
         let maestro_left = card_frames(client(1920, 1080), Layout::Four)[0];
-        let panel = of(&dead(client(1920, 1080)))[0];
-        assert!(panel.x + panel.w > maestro_left.x, "{panel:?} over {maestro_left:?}");
+        let compact = of(&tracker(client(1920, 1080), false))[0];
+        assert!(compact.x + compact.w > maestro_left.x, "{compact:?} over {maestro_left:?}");
+    }
+
+    #[test]
+    fn the_tracker_is_blanked_whole_and_only_without_cards() {
+        let c = client(1920, 1080);
+        for expanded in [true, false] {
+            let o = tracker(c, expanded);
+            let bounds = place::combo_bounds(o.combo.as_ref().unwrap(), Scale::new(c.h, 1.0));
+            assert_eq!(of(&o), vec![screen(bounds.expand(MARGIN), c)], "the ink and the shade, grown");
+            // The painter draws nothing else with the cards, so neither does the ink.
+            let with = Overlay { combo: o.combo.clone(), ..with_cards(c, Layout::Four) };
+            assert_eq!(of(&with), of(&with_cards(c, Layout::Four)));
+        }
     }
 
     #[test]
@@ -341,11 +371,11 @@ mod tests {
         let t0 = Instant::now();
         let ms = |n| t0 + Duration::from_millis(n);
         let c = client(1920, 1080);
-        let (cards, panel) = (with_cards(c, Layout::Three), dead(c));
+        let (cards, panel) = (with_cards(c, Layout::Three), tracker(c, true));
         let mut ink = Ink::default();
         assert_eq!(ink.at(&panel, t0), of(&panel));
         assert_eq!(ink.at(&panel, ms(5_000)), of(&panel), "the same overlay carries nothing");
-        // Respawned: the panel's ink stays a second.
+        // Respawned with nothing to track: the tracker's ink stays a second.
         let empty = Overlay { client: c, ..Overlay::default() };
         assert_eq!(ink.at(&empty, ms(6_000)), of(&panel));
         assert_eq!(ink.at(&empty, ms(6_999)), of(&panel));
@@ -367,11 +397,11 @@ mod tests {
         let t0 = Instant::now();
         let ms = |n| t0 + Duration::from_millis(n);
         let c = client(1920, 1080);
-        let (cards, panel) = (with_cards(c, Layout::Three), dead(c));
+        let (cards, panel) = (with_cards(c, Layout::Three), tracker(c, true));
         let empty = Overlay { client: c, ..Overlay::default() };
         let mut ink = Ink::default();
         ink.at(&panel, t0);
-        assert!(!ink.cards_blanked(), "the panel isn't card ink");
+        assert!(!ink.cards_blanked(), "the tracker isn't card ink");
         ink.at(&cards, ms(100));
         assert!(ink.cards_blanked());
         ink.at(&empty, ms(200));
@@ -384,11 +414,11 @@ mod tests {
 
     #[test]
     fn ink_drawn_without_cards_is_dropped_once_the_cards_are_up() {
-        // The cards win: the panel goes as they come, and their titles must be read at once, also
-        // the left Maestro card's under where the panel was.
+        // The cards win: the tracker goes as they come, and their titles must be read at once, also
+        // the left Maestro card's under where the tracker was.
         let t0 = Instant::now();
         let c = client(1920, 1080);
-        let (cards, panel) = (with_cards(c, Layout::Four), dead(c));
+        let (cards, panel) = (with_cards(c, Layout::Four), tracker(c, false));
         let mut ink = Ink::default();
         ink.at(&panel, t0);
         assert_eq!(ink.at(&cards, t0 + Duration::from_millis(200)), of(&cards));

@@ -696,9 +696,9 @@ fn fifty_games_with_restarts_stay_bounded() {
     assert_eq!(count(&dir, "game-"), 20);
     // The overlay: card marks and the panel while dead both came up, and never in one value.
     let published = &e.published;
-    assert!(published.iter().all(|o| o.cards.is_empty() || o.dead.is_none()), "marks and panel at once");
+    assert!(published.iter().all(|o| o.cards.is_empty() || o.combo.is_none()), "marks and panel at once");
     let marks = published.iter().filter(|o| !o.cards.is_empty()).count();
-    let panels = published.iter().filter(|o| o.dead.is_some()).count();
+    let panels = published.iter().filter(|o| o.combo.is_some()).count();
     assert!(marks >= 100 && panels >= 50, "{marks} with marks, {panels} with the panel");
     assert_eq!(e.starts, e.stops);
     assert!(e.starts >= 100 && !e.hooked, "{} hook starts", e.starts);
@@ -761,7 +761,7 @@ fn each_state_wakes_the_loop_within_its_budget() {
     // Dead for a minute: the panel comes up once and the overlay follows League at its tick.
     e.env.build(3, true);
     let (wakes, _, published) = a_minute(&mut r, &mut e, t0, &mut at);
-    assert!(on_screen(&e).is_some_and(|o| o.dead.is_some()), "the panel is up");
+    assert!(on_screen(&e).is_some_and(|o| o.combo.is_some()), "the panel is up");
     assert!(wakes <= 610 && published <= 2, "dead: {wakes} wakes, {published} published");
     // Alive at level 7, the next cards up; then League goes behind.
     e.env.build(7, false);
@@ -954,11 +954,11 @@ fn fifty_games_moving_fullscreen_and_swapping() {
         // One click counted: none from Fullscreen.
         let game = read_log(&dir, "game-");
         assert_eq!(game.matches("Clicked card").count(), 1, "game {g}:\n{game}");
-        // Dead: the style's panel, or the core build.
+        // Dead (the next 2 s poll tells): the tracker expanded, the style's or the core build.
         e.env.build(3, true);
-        run_like_app(&mut r, &mut e, t0, &mut at, 1_500);
-        let panel = on_screen(&e).and_then(|o| o.dead.clone());
-        assert_eq!(panel.as_ref().map(|p| p.title.as_str()), Some(title), "game {g}");
+        run_like_app(&mut r, &mut e, t0, &mut at, 2_500);
+        let panel = on_screen(&e).and_then(|o| o.combo.clone());
+        assert_eq!(panel.as_ref().map(|p| (p.title.as_str(), p.expanded)), Some((title, true)), "game {g}");
         if g % 7 == 0 {
             // Data swapped in while the panel is up: it stays as it is.
             let published = e.published.len();
@@ -966,11 +966,13 @@ fn fifty_games_moving_fullscreen_and_swapping() {
             r.swap_styles(super::tests::styles(), "refresh: Updated", &[]);
             run_like_app(&mut r, &mut e, t0, &mut at, 1_000);
             assert_eq!(e.published.len(), published, "game {g}");
-            assert_eq!(on_screen(&e).and_then(|o| o.dead.clone()), panel, "game {g}");
+            assert_eq!(on_screen(&e).and_then(|o| o.combo.clone()), panel, "game {g}");
         }
+        // Respawned: the compact while the style's goal runs, else nothing.
         e.env.build(3, false);
         run_like_app(&mut r, &mut e, t0, &mut at, 1_000);
-        assert!(on_screen(&e).is_none(), "game {g}: respawned");
+        let compact = on_screen(&e).and_then(|o| o.combo.as_ref().map(|c| c.expanded));
+        assert_eq!(compact, (g % 2 == 0).then_some(false), "game {g}: respawned");
         // The game ends; the match history has it at the first try.
         e.env.session("EndOfGame", 2400, id);
         run_like_app(&mut r, &mut e, t0, &mut at, 7_000);
