@@ -3,6 +3,7 @@
 //! when ARAMKit publishes a new data set; a download that stops part way resumes where it stopped.
 //! Rates are compared here and never leave this module.
 
+use crate::builds::{self, ChampionBuilds};
 use crate::items::Items;
 use augur_core::fetch::{Fetch, text};
 use serde::{Deserialize, Serialize};
@@ -25,9 +26,9 @@ pub const STRONG_LIFT_OVER_MEDIAN: f64 = 0.015;
 pub const MIN_PAIRS_TO_JUDGE: usize = 5;
 /// The most pairs kept per champion, best lift first.
 pub const MAX_PAIRS: usize = 3;
-/// Goes up whenever the pair rule above changes, so a saved digest made by an older rule is
-/// read again instead of reused.
-pub const RULE: u32 = 4;
+/// Goes up whenever the pair rule above or the build rule (`builds`) changes, so a saved digest
+/// made by an older rule is read again instead of reused.
+pub const RULE: u32 = 5;
 const MAX_FILE: usize = 2 * 1024 * 1024;
 /// `data/versions.json` is a few hundred bytes.
 const VERSIONS_MAX_BYTES: u64 = 64 * 1024;
@@ -58,6 +59,9 @@ pub struct Digest {
     /// champions without a readable build are left out.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub main_build: BTreeMap<i64, Family>,
+    /// Champion id -> its builds and the augments measured with them (`builds::read`). Ids only.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub builds: BTreeMap<i64, ChampionBuilds>,
 }
 
 /// What a build's items add up to, judged from the items and not from ARAMKit's own build names
@@ -153,6 +157,8 @@ pub struct Judged {
     pub strong: Vec<[i64; 2]>,
     /// The family of the champion's most-played build kind; `None` when the file lists no builds.
     pub main_build: Option<Family>,
+    /// The champion's builds; `None` when the file lists no builds.
+    pub builds: Option<ChampionBuilds>,
 }
 
 /// The chain pairs of one champion file (`judge`); only the tests read them alone now.
@@ -172,39 +178,9 @@ pub fn judge(details_json: &str, items: &Items) -> Result<Judged, String> {
         #[serde(default)]
         augment_combinations: Vec<Pair>,
         #[serde(default)]
-        builds: Builds,
-    }
-    #[derive(Default, Deserialize)]
-    struct Builds {
+        builds: builds::Scopes,
         #[serde(default)]
-        unfiltered: Scope,
-    }
-    #[derive(Default, Deserialize)]
-    struct Scope {
-        #[serde(default)]
-        archetypes: Vec<Archetype>,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Archetype {
-        #[serde(default)]
-        key: String,
-        #[serde(default)]
-        sample_count: u64,
-        #[serde(default)]
-        profiles: Vec<Profile>,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Profile {
-        #[serde(default)]
-        sample_count: u64,
-        #[serde(default)]
-        item_set: Vec<Piece>,
-    }
-    #[derive(Deserialize)]
-    struct Piece {
-        id: i64,
+        items: builds::ItemScopes,
     }
     #[derive(Deserialize)]
     struct Augments {
@@ -224,17 +200,11 @@ pub fn judge(details_json: &str, items: &Items) -> Result<Judged, String> {
         win_rate: f64,
     }
     let d: Details = parse(details_json, "champion file")?;
+    let archetypes = &d.builds.unfiltered.archetypes;
     let main_build = main_family(
-        d.builds
-            .unfiltered
-            .archetypes
-            .iter()
-            .map(|a| {
-                let sets = a.profiles.iter().map(|p| (p.sample_count, p.item_set.iter().map(|i| i.id)));
-                (archetype_family(&a.key, sets, items), a.sample_count)
-            })
-            .collect(),
+        archetypes.iter().map(|a| (archetype_family(&a.key, a.sets(), items), a.sample_count)).collect(),
     );
+    let builds = builds::read(archetypes, &d.items.unfiltered, items);
     let alone: HashMap<i64, f64> = d.augments.all.iter().map(|a| (a.id, a.win_rate)).collect();
     let mut judged: Vec<([i64; 2], f64)> = Vec::new();
     for p in d.augment_combinations.iter().filter(|p| p.sample_count >= MIN_GAMES) {
@@ -246,7 +216,7 @@ pub fn judge(details_json: &str, items: &Items) -> Result<Judged, String> {
         }
     }
     if judged.len() < MIN_PAIRS_TO_JUDGE {
-        return Ok(Judged { main_build, ..Judged::default() });
+        return Ok(Judged { main_build, builds, ..Judged::default() });
     }
     let mut lifts: Vec<f64> = judged.iter().map(|j| j.1).collect();
     lifts.sort_by(f64::total_cmp);
@@ -264,14 +234,14 @@ pub fn judge(details_json: &str, items: &Items) -> Result<Judged, String> {
         .take(MAX_PAIRS)
         .collect();
     chains.sort();
-    Ok(Judged { chains, strong, main_build })
+    Ok(Judged { chains, strong, main_build, builds })
 }
 
 /// One archetype's family from its items, not its key. `sets` are its profiles: games and item
 /// ids. Each item counts for AP or AD (`Items::damage_weight`) as many times as its profile was
 /// played. The `tank` key, or items that give neither, make a tank build; one side must reach 1.5
 /// times the other to win, else the build is a mix.
-fn archetype_family(
+pub(crate) fn archetype_family(
     key: &str,
     sets: impl Iterator<Item = (u64, impl Iterator<Item = i64>)>,
     items: &Items,
@@ -279,14 +249,7 @@ fn archetype_family(
     if key == "tank" {
         return Family::Tank;
     }
-    let (mut ap, mut ad) = (0.0, 0.0);
-    for (games, ids) in sets {
-        for id in ids {
-            let (a, d) = items.damage_weight(id);
-            ap += a * games as f64;
-            ad += d * games as f64;
-        }
-    }
+    let (ap, ad) = weights(sets, items);
     if ap == 0.0 && ad == 0.0 {
         Family::Tank
     } else if ap >= 1.5 * ad {
@@ -296,6 +259,22 @@ fn archetype_family(
     } else {
         Family::Mix
     }
+}
+
+/// An archetype's AP and AD weight: each item's `Items::damage_weight` times its profile's games.
+pub(crate) fn weights(
+    sets: impl Iterator<Item = (u64, impl Iterator<Item = i64>)>,
+    items: &Items,
+) -> (f64, f64) {
+    let (mut ap, mut ad) = (0.0, 0.0);
+    for (games, ids) in sets {
+        for id in ids {
+            let (a, d) = items.damage_weight(id);
+            ap += a * games as f64;
+            ad += d * games as f64;
+        }
+    }
+    (ap, ad)
 }
 
 /// The family with the most games over a champion's archetypes `(family, games)`. A tie goes to
@@ -343,6 +322,7 @@ pub fn fetch_digest(
         pairs: BTreeMap::new(),
         strong: BTreeMap::new(),
         main_build: BTreeMap::new(),
+        builds: BTreeMap::new(),
     });
     let rankings = format!("{base}/{data_path}/stats/all/champion-rankings.json");
     let ids = fetch
@@ -367,6 +347,9 @@ pub fn fetch_digest(
                 }
                 if let Some(family) = found.main_build {
                     digest.main_build.insert(id, family);
+                }
+                if let Some(builds) = found.builds {
+                    digest.builds.insert(id, builds);
                 }
                 digest.done.push(id);
             }
@@ -715,6 +698,32 @@ mod tests {
         let (a, b) = (judge(ASHE, &items()).unwrap(), judge(&with, &items()).unwrap());
         assert_eq!((&a.chains, &a.strong), (&b.chains, &b.strong));
         assert_eq!((a.main_build, b.main_build), (None, Some(Family::Ap)));
+    }
+
+    #[test]
+    fn the_digest_keeps_each_champions_builds_as_ids_only() {
+        let mut f = fake();
+        let p = "B/data/16.23-20261202-0210df8b018f/stats/all";
+        let kayle = include_str!("../testdata/aramkit-kayle.json");
+        f.bodies.insert(format!("{p}/champion-details/1.json"), kayle.to_string());
+        let d = fetch_digest(&f, "B", None, Duration::ZERO, &crate::builds::tests::items()).unwrap();
+        assert_eq!(d.builds[&1].builds[0].items, vec![3115, 2510, 3124]);
+        assert_eq!(d.main_build[&1], Family::Mix, "the main build word still reads a mix as a mix");
+        assert!(!d.builds.contains_key(&22), "a file without builds has none");
+        // Every number kept is a whole number: ids, the rule and nothing measured.
+        fn whole(v: &serde_json::Value) -> bool {
+            match v {
+                serde_json::Value::Number(n) => n.is_i64(),
+                serde_json::Value::Array(a) => a.iter().all(whole),
+                serde_json::Value::Object(o) => o.values().all(whole),
+                _ => true,
+            }
+        }
+        let json = d.to_json();
+        assert!(whole(&serde_json::from_str(&json).unwrap()) && !json.contains("sample"), "{json}");
+        assert_eq!(Digest::from_json(&json).unwrap(), d);
+        let before = Digest::from_json(r#"{"rule": 4, "data_path": "data/x", "pairs": {}}"#).unwrap();
+        assert!(before.builds.is_empty() && !before.to_json().contains("builds"));
     }
 
     #[test]

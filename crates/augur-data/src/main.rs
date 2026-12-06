@@ -5,6 +5,7 @@
 
 mod aramkit;
 mod bins;
+mod builds;
 mod card_reasons;
 mod chains;
 mod champdata;

@@ -1,0 +1,18 @@
+{"champion": {"id": 10}, "augments": {"all": []},
+ "builds": {"unfiltered": {"archetypes": [
+  {"key": "ap", "sampleCount": 507351, "profiles": [
+    {"sampleCount": 177059, "itemSet": [{"id": 3115}, {"id": 2510}, {"id": 3089, "augmentSpecific": [{"id": 1030, "sampleCount": 9760, "pickRate": 0.1848, "slot": 3}]}], "routes": [{"sampleCount": 120812, "purchaseOrder": [{"id": 3115}, {"id": 2510}, {"id": 3089}]}]},
+    {"sampleCount": 52806, "itemSet": [{"id": 3115}, {"id": 3089}, {"id": 4645}], "routes": [{"sampleCount": 36674, "purchaseOrder": [{"id": 3115}, {"id": 4645}, {"id": 3089}]}]},
+    {"sampleCount": 20986, "itemSet": [{"id": 3115}, {"id": 2510}, {"id": 4633}], "routes": [{"sampleCount": 11312, "purchaseOrder": [{"id": 3115}, {"id": 2510}, {"id": 4633}]}]},
+    {"sampleCount": 17197, "itemSet": [{"id": 3115}, {"id": 3100}, {"id": 4645}], "routes": [{"sampleCount": 9248, "purchaseOrder": [{"id": 3115}, {"id": 3100}, {"id": 4645}]}]},
+    {"sampleCount": 182104, "itemSet": [{"id": 3115}, {"id": 2510}, {"id": 4645}], "routes": [{"sampleCount": 105988, "purchaseOrder": [{"id": 3115}, {"id": 2510}, {"id": 4645}], "laterItems": [{"sampleCount": 67103, "item": {"id": 3089}}, {"sampleCount": 20622, "item": {"id": 3135}}, {"sampleCount": 9102, "item": {"id": 3302}}, {"sampleCount": 8814, "item": {"id": 4633}}]}]}
+  ]},
+  {"key": "on_hit", "sampleCount": 1436370, "profiles": [
+    {"sampleCount": 232052, "itemSet": [{"id": 3115}, {"id": 2510}, {"id": 3124}], "routes": [{"sampleCount": 98795, "purchaseOrder": [{"id": 3115}, {"id": 2510}, {"id": 3124}], "laterItems": [{"sampleCount": 39946, "item": {"id": 3089}}, {"sampleCount": 24520, "item": {"id": 3153}}, {"sampleCount": 17436, "item": {"id": 3302}}, {"sampleCount": 16263, "item": {"id": 4645}}]}]},
+    {"sampleCount": 224501, "itemSet": [{"id": 3153}, {"id": 3124}, {"id": 3302}], "routes": [{"sampleCount": 154015, "purchaseOrder": [{"id": 3153}, {"id": 3124}, {"id": 3302}]}]},
+    {"sampleCount": 173499, "itemSet": [{"id": 3153}, {"id": 3124}, {"id": 3115}], "routes": [{"sampleCount": 43617, "purchaseOrder": [{"id": 3153}, {"id": 3124}, {"id": 3115}]}]},
+    {"sampleCount": 75898, "itemSet": [{"id": 3153}, {"id": 3124}, {"id": 6672}], "routes": [{"sampleCount": 24888, "purchaseOrder": [{"id": 3153}, {"id": 3124}, {"id": 6672}]}]},
+    {"sampleCount": 70053, "itemSet": [{"id": 3153}, {"id": 3091}, {"id": 3124}], "routes": [{"sampleCount": 35518, "purchaseOrder": [{"id": 3153}, {"id": 3124}, {"id": 3091}]}]}
+  ]}
+ ]}},
+ "items": {"unfiltered": {"slots": {"3": [{"id": 3089, "pickRate": 0.0642}]}}}}
