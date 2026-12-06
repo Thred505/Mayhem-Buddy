@@ -76,22 +76,23 @@ fn main() -> ExitCode {
         win::attach_console();
         win::init_winrt();
     }
-    let starter = DataPack::from_json(STARTER).expect("the built-in data pack is valid");
-    let pack = refresh::load(&paths::data_dir(), &starter);
-    let list = styles::load(&paths::data_dir(), &built_in_styles());
+    // The built-in copies are temporaries of this block, so they are dropped once the data is
+    // loaded and don't stay in memory for the whole session.
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    let (pack, list, reasons, icons) = {
+        let starter = DataPack::from_json(STARTER).expect("the built-in data pack is valid");
+        let pack = refresh::load(&paths::data_dir(), &starter);
+        let list = styles::load(&paths::data_dir(), &built_in_styles());
+        let reasons = reasons::load(&paths::data_dir(), &built_in_reasons());
+        let icons = styles::load_icons(&paths::data_dir(), &built_in_icons(), list.version);
+        (pack, list, reasons, icons)
+    };
     // Set by the app's game loop when it stops on an error or a panic, which it shows in its own
     // box before it closes the window.
     let loop_failed = Arc::new(AtomicBool::new(false));
     let result = match args.first().map(String::as_str) {
         #[cfg(windows)]
-        None => app::run(
-            pack,
-            list,
-            reasons::load(&paths::data_dir(), &built_in_reasons()),
-            styles::load_icons(&paths::data_dir(), &built_in_icons()),
-            &paths::logs_dir(),
-            loop_failed.clone(),
-        ),
+        None => app::run(pack, list, reasons, icons, &paths::logs_dir(), loop_failed.clone()),
         #[cfg(not(windows))]
         None => {
             summary(pack, list);
@@ -181,7 +182,7 @@ fn summary(current: DataPack, current_list: StylePack) {
         pack_outcome
     );
     let r = u.styles;
-    let icons = r.icons.unwrap_or_else(|| styles::load_icons(&data, &built_in_icons()));
+    let icons = r.icons.unwrap_or_else(|| styles::load_icons(&data, &built_in_icons(), r.styles.version));
     let mut list = r.styles;
     let mut warnings = r.warnings;
     warnings.extend(list.retain_known(&pack));

@@ -460,13 +460,14 @@ pub fn load_noted(cache_dir: &Path, starter: &StylePack) -> (StylePack, Option<S
     }
 }
 
-/// The icons to start with: the cache when it decodes and is strictly newer than the built-in copy.
-pub fn load_icons(cache_dir: &Path, starter: &Icons) -> Icons {
-    load_icons_noted(cache_dir, starter).0
+/// The icons to start with: the cache when it decodes, is strictly newer than the built-in copy
+/// and is for `list_version`, the version of the play-style list they go with.
+pub fn load_icons(cache_dir: &Path, starter: &Icons, list_version: u64) -> Icons {
+    load_icons_noted(cache_dir, starter, list_version).0
 }
 
 /// `load_icons`, and when a cache file was there but refused, a note saying why.
-pub fn load_icons_noted(cache_dir: &Path, starter: &Icons) -> (Icons, Option<String>) {
+pub fn load_icons_noted(cache_dir: &Path, starter: &Icons, list_version: u64) -> (Icons, Option<String>) {
     let path = cache_dir.join(ICONS_FILE);
     if !path.exists() {
         return (starter.clone(), None);
@@ -474,6 +475,10 @@ pub fn load_icons_noted(cache_dir: &Path, starter: &Icons) -> (Icons, Option<Str
     let cached = cache::read_capped(&path, MAX_ICONS_BYTES)
         .and_then(|b| Icons::decode(&b).map_err(|e| format!("cached {ICONS_FILE} refused: {e}")));
     match cached {
+        Ok(c) if c.version != list_version => {
+            let note = format!("cached {ICONS_FILE} is v{}, the list is v{list_version}", c.version);
+            (starter.clone(), Some(note))
+        }
         Ok(c) if c.version > starter.version => (c, None),
         Ok(_) => (starter.clone(), None),
         Err(e) => (starter.clone(), Some(e)),
@@ -537,6 +542,9 @@ pub fn apply(fetch: &dyn Fetch, base: &str, cache_dir: &Path, newer: Newer) -> R
     let Newer { json, list: next, warnings } = newer;
     let icons = fetch_icons(fetch, base, next.version);
     // Nothing is cached unless the icons arrived, so a failed icons fetch is retried at next start.
+    // The icons are saved before the list: a list without its icons is worse. If the second save
+    // fails, icons.bin is ahead of styles.json, and `load_icons` catches that mismatch at load and
+    // uses the built-in icons.
     let saved = match &icons {
         Ok(i) => cache::save_file(cache_dir, ICONS_FILE, &i.encode())
             .and_then(|()| cache::save_file(cache_dir, STYLES_FILE, json.as_bytes())),
@@ -941,7 +949,7 @@ pub(crate) mod tests {
         assert_eq!(r.styles.version, 5);
         assert_eq!(r.icons, Some(sample_icons(5)));
         assert_eq!(load(&dir, &sample_styles(4)).version, 5);
-        assert_eq!(load_icons(&dir, &sample_icons(4)), sample_icons(5));
+        assert_eq!(load_icons(&dir, &sample_icons(4), 5), sample_icons(5));
     }
 
     #[test]
@@ -1023,7 +1031,7 @@ pub(crate) mod tests {
         let dir = temp_dir("icons-load-big");
         let starter = sample_icons(3);
         sparse(&dir.join(ICONS_FILE), MAX_ICONS_BYTES + 1);
-        let (icons, note) = load_icons_noted(&dir, &starter);
+        let (icons, note) = load_icons_noted(&dir, &starter, 4);
         assert_eq!(icons, starter);
         assert!(note.unwrap().contains("cap"));
     }
@@ -1045,13 +1053,33 @@ pub(crate) mod tests {
     fn load_icons_noted_says_why_an_icons_cache_is_refused_and_is_quiet_otherwise() {
         let dir = temp_dir("icons-load-noted");
         let starter = sample_icons(3);
-        assert_eq!(load_icons_noted(&dir, &starter), (starter.clone(), None), "no cache");
+        assert_eq!(load_icons_noted(&dir, &starter, 4), (starter.clone(), None), "no cache");
         std::fs::write(dir.join(ICONS_FILE), b"junk").unwrap();
-        let (icons, note) = load_icons_noted(&dir, &starter);
+        let (icons, note) = load_icons_noted(&dir, &starter, 4);
         assert_eq!(icons, starter);
         assert!(note.unwrap().contains("refused"));
         std::fs::write(dir.join(ICONS_FILE), sample_icons(4).encode()).unwrap();
-        assert_eq!(load_icons_noted(&dir, &starter), (sample_icons(4), None), "a newer cache is used");
+        assert_eq!(load_icons_noted(&dir, &starter, 4), (sample_icons(4), None), "a newer cache is used");
+    }
+
+    #[test]
+    fn cached_icons_for_another_list_version_are_not_used() {
+        let dir = temp_dir("icons-load-mismatch");
+        let starter = sample_icons(3);
+        std::fs::write(dir.join(ICONS_FILE), sample_icons(4).encode()).unwrap();
+        let (icons, note) = load_icons_noted(&dir, &starter, 5);
+        assert_eq!(icons, starter);
+        assert_eq!(note.as_deref(), Some("cached icons.bin is v4, the list is v5"));
+        assert_eq!(load_icons(&dir, &starter, 5), starter);
+    }
+
+    #[test]
+    fn cached_icons_for_this_list_version_are_used() {
+        let dir = temp_dir("icons-load-match");
+        std::fs::write(dir.join(ICONS_FILE), sample_icons(5).encode()).unwrap();
+        assert_eq!(load_icons_noted(&dir, &sample_icons(3), 5), (sample_icons(5), None));
+        // Newer than the built-in is still required.
+        assert_eq!(load_icons_noted(&dir, &sample_icons(5), 5), (sample_icons(5), None));
     }
 
     fn without_styles(version: u64) -> StylePack {
@@ -1110,7 +1138,7 @@ pub(crate) mod tests {
         std::fs::write(dir.join(STYLES_FILE), sample_styles(3).to_json()).unwrap();
         assert_eq!(load(&dir, &starter), starter); // same version: the built-in copy wins
         std::fs::write(dir.join(ICONS_FILE), b"junk").unwrap();
-        assert_eq!(load_icons(&dir, &sample_icons(3)), sample_icons(3));
+        assert_eq!(load_icons(&dir, &sample_icons(3), 3), sample_icons(3));
     }
 
     #[test]
