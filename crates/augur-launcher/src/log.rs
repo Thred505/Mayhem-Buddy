@@ -72,6 +72,7 @@ mod tests {
         assert!(text.len() as u64 <= CAP + 200, "{}", text.len());
         assert!(text.starts_with("T "), "starts on a whole line");
         assert!(text.ends_with(&format!("02999 {line}\n")), "the newest line is kept");
+        assert!(text.len() as u64 > CAP / 2, "the newer half stays: {}", text.len());
         assert!(!text.contains("T 00000 "), "the oldest lines went");
     }
 }

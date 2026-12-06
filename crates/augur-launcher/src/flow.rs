@@ -10,7 +10,7 @@ use crate::net::{Net, STOPPED};
 use crate::status::Status;
 use augur_sign::{Manifest, Version};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long a new app has to show its window before the launcher stops watching.
 pub const WATCH: Duration = Duration::from_secs(60);
@@ -60,24 +60,25 @@ pub struct Launcher<'a> {
 impl Launcher<'_> {
     /// A start with no arguments. True when an app was started.
     pub fn start(&self) -> bool {
+        self.log.line(&format!("launcher {} started", env!("CARGO_PKG_VERSION")));
         for line in install::tidy(self.layout) {
             self.log.line(&line);
         }
         let installed = install::installed(self.layout);
-        self.log.line(&format!(
-            "launcher {} started; installed app: {}",
-            env!("CARGO_PKG_VERSION"),
-            installed.map_or("none".to_string(), |v| format!("v{v}"))
-        ));
-        if self.system.app_running() {
-            self.log.line("Augur is already running, so no update check");
-            return self.run_installed(None);
+        self.log
+            .line(&format!("installed app: {}", installed.map_or("none".to_string(), |v| format!("v{v}"))));
+        // With nothing installed yet there's nothing else to run, so these don't hold an install up.
+        if installed.is_some() {
+            if self.system.app_running() {
+                self.log.line("Augur is already running, so no update check");
+                return self.run_installed(None);
+            }
+            if self.system.game_running() {
+                self.log.line("a game is running, so no update check");
+                return self.run_installed(None);
+            }
         }
-        if self.system.game_running() {
-            self.log.line("a game is running, so no update check");
-            return self.run_installed(None);
-        }
-        let skip = install::skip_version(self.layout);
+        let skip = installed.and(install::skip_version(self.layout));
         match check::check(self.net, installed, skip, self.keys) {
             Check::Newer { manifest, bytes } => self.update(installed, &manifest, &bytes),
             Check::UpToDate(latest) => {
@@ -90,7 +91,7 @@ impl Launcher<'_> {
             }
             Check::Failed(e) => {
                 self.log.line(&format!("couldn't check for an update: {e}"));
-                self.run_installed(Some(e))
+                self.run_installed(Some(couldnt_download(&e)))
             }
         }
     }
@@ -98,6 +99,10 @@ impl Launcher<'_> {
     /// `augur.exe --check` and the like: the app runs with the same arguments, and its exit code
     /// is ours. Never an update.
     pub fn pass_through(&self, args: &[String]) -> Result<i32, String> {
+        self.log.line(&format!(
+            "launcher {} started with arguments, so no update check",
+            env!("CARGO_PKG_VERSION")
+        ));
         let app = self.layout.app();
         if !app.is_file() {
             return Err(NOT_INSTALLED.into());
@@ -106,12 +111,12 @@ impl Launcher<'_> {
     }
 
     fn update(&self, installed: Option<Version>, manifest: &Manifest, bytes: &[u8]) -> bool {
-        let version = manifest.version;
-        let status = Status::new(version, installed.is_none(), manifest.size);
+        let status = Status::new(manifest.version, installed.is_none(), manifest.size);
         let mut started = false;
         self.system.with_splash(&status, &mut || {
+            // However the work ends, even in a panic, the splash hears that it's over.
+            let _over = Over(&status);
             started = self.download_and_run(installed, manifest, bytes, &status);
-            status.finish();
         });
         started
     }
@@ -125,50 +130,60 @@ impl Launcher<'_> {
     ) -> bool {
         let version = manifest.version;
         self.log.line(&format!("downloading v{version} ({} bytes)", manifest.size));
+        let began = Instant::now();
         let mut progress = |done| {
             status.set_done(done);
             !status.skip_asked()
         };
         if let Err(e) = install::download(self.net, self.layout, manifest, &mut progress) {
+            // The splash goes before anything else is shown or watched.
+            status.finish();
             if e == STOPPED {
                 self.log.line("the update was skipped");
                 return self.run_installed(None);
             }
             self.log.line(&format!("the download failed: {e}"));
-            return self.run_installed(Some(e));
+            return self.run_installed(Some(couldnt_download(&e)));
         }
+        self.log.line(&format!(
+            "downloaded {} bytes in {:.1} s",
+            manifest.size,
+            began.elapsed().as_secs_f32()
+        ));
         if let Err(e) = install::swap(self.layout, bytes) {
+            status.finish();
             self.log.line(&format!("couldn't install v{version}: {e}"));
-            return self.run_installed(Some(e));
+            return self.run_installed(Some(couldnt_download(&e)));
         }
         self.log.line(&format!("installed v{version}"));
         status.starting();
         self.run(installed)
     }
 
-    /// Run the installed app. With none, say why when there's a reason (the user's own Cancel
-    /// isn't one).
-    fn run_installed(&self, problem: Option<String>) -> bool {
+    /// Run the installed app. With none, show `tell` when there's something to say (the user's own
+    /// Cancel isn't).
+    fn run_installed(&self, tell: Option<String>) -> bool {
         if self.layout.app().is_file() {
             return self.run(None);
         }
-        if let Some(problem) = problem {
-            self.system.tell(&format!(
-                "Augur couldn't download the app. Check the internet connection and start Augur \
-                 again.\n\n{problem}"
-            ));
+        if let Some(text) = tell {
+            self.system.tell(&text);
         }
         false
     }
 
     /// Start the app; while an old app is kept (the current one hasn't started yet), watch it,
-    /// and go back to the old one if it ends before its window shows.
+    /// and go back to the old one if it can't start or ends before its window shows.
     fn run(&self, updated_from: Option<Version>) -> bool {
         let watching = self.layout.old_app().exists();
+        let version = install::installed(self.layout).unwrap_or(Version::ZERO);
         let mut child = match self.system.start(&self.layout.app(), updated_from) {
             Ok(child) => child,
             Err(e) => {
                 self.log.line(&format!("couldn't start the app: {e}"));
+                if watching {
+                    return self.go_back(version);
+                }
                 self.system.tell(&format!("Augur couldn't start the app: {e}"));
                 return false;
             }
@@ -177,7 +192,6 @@ impl Launcher<'_> {
         if !watching {
             return true;
         }
-        let version = install::installed(self.layout).unwrap_or(Version::ZERO);
         match child.watch(WATCH) {
             Watch::Window => {
                 self.log.line(&format!("v{version} started, so the old app goes"));
@@ -192,19 +206,44 @@ impl Launcher<'_> {
             }
             Watch::Exited(code) => {
                 self.log.line(&format!("v{version} ended (exit code {code}) before its window showed"));
-                match install::roll_back(self.layout, version) {
-                    Ok(()) => {
-                        self.log.line("went back to the old app");
-                        // No old app now, so this run isn't watched: no loop.
-                        self.run(None)
-                    }
-                    Err(e) => {
-                        self.log.line(&format!("couldn't go back to the old app: {e}"));
-                        false
-                    }
+                self.go_back(version)
+            }
+        }
+    }
+
+    /// `failed` didn't start: the old app takes its place and runs. No old app is kept after that,
+    /// so this run isn't watched, and there's no loop.
+    fn go_back(&self, failed: Version) -> bool {
+        match install::roll_back(self.layout, failed) {
+            Ok(()) => {
+                self.log.line("went back to the old app");
+                self.run(None)
+            }
+            Err(e) => {
+                self.log.line(&format!("couldn't go back to the old app: {e}"));
+                // The old app may be back all the same, with only the skip file missing.
+                if self.layout.app().is_file() && !self.layout.old_app().exists() {
+                    self.run(None)
+                } else {
+                    false
                 }
             }
         }
+    }
+}
+
+fn couldnt_download(problem: &str) -> String {
+    format!(
+        "Augur couldn't download the app. Check the internet connection and start Augur again.\n\n{problem}"
+    )
+}
+
+/// Tells the splash the update is over when dropped.
+struct Over<'a>(&'a Status);
+
+impl Drop for Over<'_> {
+    fn drop(&mut self) {
+        self.0.finish();
     }
 }
 
@@ -217,6 +256,7 @@ mod tests {
     use std::collections::VecDeque;
     use std::fs;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Windows as the tests see it: what started, what was said, what the splash showed.
     #[derive(Default)]
@@ -227,7 +267,8 @@ mod tests {
         fates: Mutex<VecDeque<Watch>>,
         /// Clicks Skip on the splash before the download starts.
         skip: bool,
-        fail_start: bool,
+        /// This many starts fail before they work.
+        fail_starts: AtomicUsize,
         /// (the app's bytes when it started, updated_from)
         started: Mutex<Vec<(Vec<u8>, Option<Version>)>>,
         with_args: Mutex<Vec<Vec<String>>>,
@@ -239,7 +280,8 @@ mod tests {
     struct FakeChild(Watch);
 
     impl Child for FakeChild {
-        fn watch(&mut self, _: Duration) -> Watch {
+        fn watch(&mut self, timeout: Duration) -> Watch {
+            assert_eq!(timeout, WATCH);
             self.0
         }
     }
@@ -254,7 +296,8 @@ mod tests {
         }
 
         fn start(&self, app: &Path, updated_from: Option<Version>) -> Result<Box<dyn Child>, String> {
-            if self.fail_start {
+            if self.fail_starts.load(Ordering::Relaxed) > 0 {
+                self.fail_starts.fetch_sub(1, Ordering::Relaxed);
                 return Err("access denied".into());
             }
             self.started.lock().unwrap().push((fs::read(app).unwrap(), updated_from));
@@ -303,15 +346,18 @@ mod tests {
         layout: Layout,
         log: Log,
         pair: KeyPair,
+        keys: [[u8; 32]; 1],
     }
 
     impl World {
         fn new(name: &str) -> World {
             let root = temp_dir(name);
+            let pair = generate().unwrap();
             World {
                 log: Log::new(root.join("logs").join("launcher.log"), || "T".into()),
                 layout: Layout::new(root),
-                pair: generate().unwrap(),
+                keys: [pair.public],
+                pair,
             }
         }
 
@@ -334,10 +380,12 @@ mod tests {
             FakeNet::release(&self.pair, version, app)
         }
 
+        fn launcher<'a>(&'a self, net: &'a FakeNet, system: &'a dyn System) -> Launcher<'a> {
+            Launcher { layout: &self.layout, net, system, keys: &self.keys, log: &self.log }
+        }
+
         fn start(&self, net: &FakeNet, system: &FakeSystem) -> bool {
-            let keys = [self.pair.public];
-            let launcher = Launcher { layout: &self.layout, net, system, keys: &keys, log: &self.log };
-            launcher.start()
+            self.launcher(net, system).start()
         }
 
         fn app(&self) -> Vec<u8> {
@@ -513,7 +561,7 @@ mod tests {
         let w = World::new("flow-start-fails");
         w.install("0.5.0", b"MZ app 0.5.0");
         let net = w.github("0.5.0", b"MZ app 0.5.0");
-        let system = FakeSystem { fail_start: true, ..Default::default() };
+        let system = FakeSystem { fail_starts: AtomicUsize::new(usize::MAX), ..Default::default() };
         assert!(!w.start(&net, &system));
         assert_eq!(system.told(), ["Augur couldn't start the app: access denied"]);
     }
@@ -523,13 +571,130 @@ mod tests {
         let w = World::new("flow-args");
         let net = FakeNet::new();
         let system = FakeSystem::default();
-        let keys = [w.pair.public];
-        let launcher = Launcher { layout: &w.layout, net: &net, system: &system, keys: &keys, log: &w.log };
+        let launcher = w.launcher(&net, &system);
         let args = vec!["--check".to_string()];
         assert_eq!(launcher.pass_through(&args), Err(NOT_INSTALLED.into()));
         w.install("0.5.0", b"MZ app 0.5.0");
         assert_eq!(launcher.pass_through(&args), Ok(3));
         assert_eq!(*system.with_args.lock().unwrap(), [args]);
         assert!(net.asked().is_empty(), "never an update");
+    }
+
+    #[test]
+    fn a_first_install_goes_ahead_while_a_game_or_an_old_augur_runs() {
+        for system in [
+            FakeSystem { app_running: true, ..Default::default() },
+            FakeSystem { game_running: true, ..Default::default() },
+        ] {
+            let w = World::new("flow-first-busy");
+            let net = w.github("0.5.0", b"MZ app 0.5.0");
+            assert!(w.start(&net, &system));
+            assert_eq!(system.started(), [(b"MZ app 0.5.0".to_vec(), None)]);
+        }
+    }
+
+    #[test]
+    fn a_skip_file_without_an_app_doesn_t_stop_an_install() {
+        let w = World::new("flow-first-skip");
+        fs::create_dir_all(w.layout.app_dir()).unwrap();
+        fs::write(w.layout.skip(), "0.5.0\n").unwrap();
+        let net = w.github("0.5.0", b"MZ app 0.5.0");
+        assert!(w.start(&net, &FakeSystem::default()));
+        assert_eq!(w.app(), b"MZ app 0.5.0");
+    }
+
+    #[test]
+    fn a_new_app_that_can_t_be_started_is_replaced_by_the_old_one() {
+        let w = World::new("flow-cant-start");
+        w.install("0.4.1", b"MZ app 0.4.1");
+        let net = w.github("0.5.0", b"MZ app 0.5.0");
+        let system = FakeSystem { fail_starts: AtomicUsize::new(1), ..Default::default() };
+        assert!(w.start(&net, &system));
+        assert_eq!(system.started(), [(b"MZ app 0.4.1".to_vec(), None)]);
+        assert_eq!(w.app(), b"MZ app 0.4.1");
+        assert_eq!(install::skip_version(&w.layout), Some(v("0.5.0")));
+        assert!(system.told().is_empty());
+    }
+
+    /// Notes the splash's phase each time the flow shows a message or starts the app.
+    struct Observer<'a> {
+        status: &'a Status,
+        seen: Mutex<Vec<(&'static str, Phase)>>,
+    }
+
+    impl System for Observer<'_> {
+        fn app_running(&self) -> bool {
+            false
+        }
+
+        fn game_running(&self) -> bool {
+            false
+        }
+
+        fn start(&self, _: &Path, _: Option<Version>) -> Result<Box<dyn Child>, String> {
+            self.seen.lock().unwrap().push(("start", self.status.phase()));
+            Ok(Box::new(FakeChild(Watch::StillStarting)))
+        }
+
+        fn run_with_args(&self, _: &Path, _: &[String]) -> Result<i32, String> {
+            Ok(0)
+        }
+
+        fn tell(&self, _: &str) {
+            self.seen.lock().unwrap().push(("tell", self.status.phase()));
+        }
+
+        fn with_splash(&self, _: &Status, work: &mut (dyn FnMut() + Send)) {
+            work();
+        }
+    }
+
+    #[test]
+    fn the_splash_is_over_before_a_fallback_message_or_app() {
+        let manifest = Manifest::for_app(b"MZ app 0.5.0", v("0.5.0"));
+        // A first install that can't download: its message comes once the splash is over.
+        let w = World::new("flow-fallback-first");
+        let status = Status::new(v("0.5.0"), true, manifest.size);
+        let system = Observer { status: &status, seen: Mutex::new(Vec::new()) };
+        assert!(!w.launcher(&FakeNet::new(), &system).download_and_run(None, &manifest, b"{}", &status));
+        assert_eq!(*system.seen.lock().unwrap(), [("tell", Phase::Finished)]);
+
+        // A skipped update with a kept old app: the installed app is started, and watched, after it.
+        let w = World::new("flow-fallback-skip");
+        w.install("0.4.1", b"MZ app 0.4.1").keep_old("0.4.0", b"MZ app 0.4.0");
+        let net = w.github("0.5.0", b"MZ app 0.5.0");
+        let status = Status::new(v("0.5.0"), false, manifest.size);
+        status.ask_skip();
+        let system = Observer { status: &status, seen: Mutex::new(Vec::new()) };
+        assert!(w.launcher(&net, &system).download_and_run(Some(v("0.4.1")), &manifest, b"{}", &status));
+        assert_eq!(*system.seen.lock().unwrap(), [("start", Phase::Finished)]);
+    }
+
+    #[test]
+    fn the_splash_hears_the_work_is_over_even_after_a_panic() {
+        let status = Status::new(v("0.5.0"), false, 1);
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _over = Over(&status);
+            // A panic without the panic hook's message on stderr.
+            std::panic::resume_unwind(Box::new("the work broke"));
+        }));
+        assert!(ended.is_err());
+        assert_eq!(status.phase(), Phase::Finished);
+    }
+
+    #[test]
+    fn the_log_says_when_each_start_began_and_how_the_download_went() {
+        let w = World::new("flow-log");
+        fs::create_dir_all(w.layout.app_dir()).unwrap();
+        fs::write(w.layout.download(), b"half").unwrap();
+        let net = w.github("0.5.0", b"MZ app 0.5.0");
+        assert!(w.start(&net, &FakeSystem::default()));
+        let log = w.log_text();
+        let lines: Vec<&str> = log.lines().collect();
+        assert!(lines[0].ends_with(" started"), "{log}");
+        assert_eq!(lines[1], "T removed a leftover download", "this start's tidying follows its first line");
+        assert!(log.contains("downloaded 12 bytes in "), "{log}");
+        w.launcher(&net, &FakeSystem::default()).pass_through(&["--check".to_string()]).unwrap();
+        assert!(w.log_text().contains("started with arguments, so no update check"));
     }
 }
