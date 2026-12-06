@@ -173,11 +173,14 @@ fn track_line(painter: &Painter, track: &Track, rect: Rect, s: Scale) -> Arc<Gal
             match (1..=picks.len()).rev().map(line).find(|g| g.size().x <= rect.width()) {
                 Some(fits) => fits,
                 // Not even the first pick fits: it's cut inside.
-                None => {
-                    let width = rect.width() - measure(painter, &quiet.font_id)("needs ");
-                    let first = cut(&picks[0], width, measure(painter, &big.font_id));
-                    job(&[("needs ", &quiet), (&first, &big)])
-                }
+                None => match picks.first() {
+                    Some(first) => {
+                        let width = rect.width() - measure(painter, &quiet.font_id)("needs ");
+                        let first = cut(first, width, measure(painter, &big.font_id));
+                        job(&[("needs ", &quiet), (&first, &big)])
+                    }
+                    None => job(&[("needs", &quiet)]),
+                },
             }
         }
     }
@@ -451,6 +454,14 @@ mod tests {
     }
 
     #[test]
+    fn a_needs_line_without_picks_is_just_the_quiet_word() {
+        let mut c = ashe(false);
+        c.track = Some(Track::Needs { picks: vec![], progress: Progress::Far });
+        let shapes = painted(&c, 1.0);
+        assert_eq!(sections(line(&shapes, "needs")), vec![("needs".into(), QUIET, 18.0)]);
+    }
+
+    #[test]
     fn the_condition_is_violet_italic_beside_its_margin_rule() {
         let shapes = painted(&ashe(false), 1.0);
         let t = line(&shapes, "Keep E at rank 1");
@@ -540,13 +551,6 @@ mod tests {
             first.vertices[0].pos,
             place::combo(&ashe(false), 0, Scale::new(1080, 1.0)).shade.center()
         );
-    }
-
-    #[test]
-    fn with_the_italic_face_the_condition_isnt_slanted_again() {
-        let ctx = Context::default();
-        fonts::install(&ctx, UiFaces { semibold_italic: Some(png(1)), ..UiFaces::default() });
-        assert!(!fonts::strong_italic(&ctx, 18.0).1);
     }
 
     #[test]

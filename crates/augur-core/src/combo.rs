@@ -88,6 +88,7 @@ impl Combo {
         let items: Vec<Item> = scene
             .items_left()
             .into_iter()
+            // `items_left` only gives named ids, so the lookup reads the name.
             .filter_map(|id| Some(Item { id, name: scene.styles.items.get(&id)?.clone() }))
             .collect();
         if style.is_none() && items.is_empty() {
@@ -95,9 +96,8 @@ impl Combo {
         }
         let tip = style
             .filter(|s| s.source == Source::Hand && s.kind == Kind::Champion)
-            .map(|s| s.play.trim())
-            .filter(|play| !play.is_empty())
-            .map(String::from);
+            .map(|s| s.play.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|play| !play.is_empty());
         Some(Combo {
             title: style.map_or_else(|| CORE_BUILD.to_string(), |s| s.name.clone()),
             star: false,
@@ -272,6 +272,37 @@ mod tests {
         styles.styles[1].play = "Dash in, waltz out.".into();
         styles.styles[1].source = Source::Auto;
         assert_eq!(tip(&styles, 62, &[1002]), None, "an auto chain has no line of its own");
+    }
+
+    #[test]
+    fn a_tip_is_one_line_of_words_even_with_newlines_in_it() {
+        let pack = sample_pack();
+        let mut styles = sample_styles(1);
+        styles.styles[1].play = "Grow huge;\nwith AP,\n\n  Q reaches far".into();
+        let b = build(0.0, false);
+        let c = Combo::new(&scene(&pack, &styles, 62, &[1002], Some(&b)), true).unwrap();
+        assert_eq!(c.tip.as_deref(), Some("Grow huge; with AP, Q reaches far"));
+    }
+
+    #[test]
+    fn a_champions_hand_style_gives_its_tip_only_to_that_champion() {
+        let pack = sample_pack();
+        let styles = sample_styles(1);
+        let b = build(0.0, false);
+        let annie = scene(&pack, &styles, 1, &[1002], Some(&b));
+        assert_eq!(annie.active(), None, "Wukong's style doesn't start for Annie");
+        assert_eq!(Combo::new(&annie, true).and_then(|c| c.tip), None);
+        let wukong = scene(&pack, &styles, 62, &[1002], Some(&b));
+        assert_eq!(wukong.active().map(|s| s.name.as_str()), Some("Waltz Wukong"));
+        assert_eq!(Combo::new(&wukong, true).and_then(|c| c.tip).as_deref(), Some("Dash in, waltz out."));
+    }
+
+    #[test]
+    fn at_an_exact_half_the_number_and_the_colour_agree() {
+        let (pack, styles) = (sample_pack(), sample_styles(1));
+        let b = build(134.5, false);
+        let c = Combo::new(&scene(&pack, &styles, 1, &[1001], Some(&b)), false).unwrap();
+        assert_eq!(c.track, stat("135", "135", Progress::Reached));
     }
 
     #[test]

@@ -231,7 +231,8 @@ pub fn lobby(out: &Path, scale: f32, faces: UiFaces) {
 
 /// The combo tracker after the step 5 v3 mocks: Ashe's Archmage loop far, near and reached, fighting
 /// and dead with the shop open; ✦ Big Tahm one pick from done, fighting and dead with the timer;
-/// Ezreal's build after respawn with the other build's row. Returns how many.
+/// a chain with two picks left (far, red); Ezreal's build after respawn, at the shop, with the other
+/// build's row. Returns how many.
 pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
     let icons = Icons::decode(ICONS).expect("the built-in icons are valid");
     let item = |id, name: &str| Item { id, name: name.into() };
@@ -281,6 +282,9 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         other: Some(OtherBuild { name: "AD".into(), items: ids(&[3078, 3004, 3161, 6694]) }),
         expanded: true,
     };
+    let mut tahm_two_left = tahm(false);
+    tahm_two_left.track =
+        Some(Track::Needs { picks: vec!["Tank Engine".into(), "Goliath".into()], progress: Progress::Far });
     // name, combo, the HUD while dead (grey), the shop, the timer
     let shots = [
         ("combo-ashe-far-compact", ashe("85", Progress::Far, false), false, false, false),
@@ -290,6 +294,7 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         ("combo-ashe-near-expanded", ashe("210", Progress::Near, true), true, true, false),
         ("combo-ashe-reached-expanded", ashe("260", Progress::Reached, true), true, true, false),
         ("combo-tahm-compact", tahm(false), false, false, false),
+        ("combo-tahm-two-left-compact", tahm_two_left, false, false, false),
         ("combo-tahm-expanded", tahm(true), true, false, true),
         ("combo-ezreal-expanded", ezreal, false, true, false),
     ];

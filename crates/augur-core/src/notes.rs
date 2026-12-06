@@ -92,9 +92,9 @@ pub(crate) fn label(stat: &str) -> &str {
 /// everything else is a whole number.
 pub(crate) fn amount(stat: &str, x: f64) -> String {
     match stat {
-        "crit" => format!("{:.0}%", x * 100.0),
-        "attack-speed" => format!("{x:.2}"),
-        _ => format!("{x:.0}"),
+        "crit" => format!("{:.0}%", shown(stat, x) * 100.0),
+        "attack-speed" => format!("{:.2}", shown(stat, x)),
+        _ => format!("{:.0}", shown(stat, x)),
     }
 }
 
@@ -155,7 +155,7 @@ impl Scene<'_> {
         self.styles
             .styles
             .iter()
-            .filter(|s| s.source == Source::Hand || self.suits(s))
+            .filter(|s| (s.source == Source::Hand && s.kind != Kind::Champion) || self.suits(s))
             .filter(|s| self.picks.iter().any(|p| s.core.contains(p)))
             .filter_map(|s| {
                 let held = self.picks.iter().filter(|p| Self::is_member(s, **p)).count() as u32;
@@ -399,6 +399,13 @@ impl Scene<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn amount_writes_the_value_shown_rounds_at_a_tie() {
+        assert_eq!(super::amount("haste", 134.5), "135");
+        assert_eq!(super::amount("crit", 0.125), "13%");
+        assert_eq!(super::amount("attack-speed", 1.125), "1.13");
+    }
+
     use super::*;
     use crate::pack::sample_pack;
     use crate::reasons::{Reasons, sample_reasons};

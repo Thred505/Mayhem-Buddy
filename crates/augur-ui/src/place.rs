@@ -233,7 +233,8 @@ pub fn combo(c: &Combo, tip_lines: usize, s: Scale) -> ComboPlace {
 }
 
 /// Everything the tracker `combo` changes on screen, its shade included, for masking it out of
-/// captures: the bounds with a two-line tip, never smaller than what's drawn.
+/// captures: the bounds with a two-line tip, never smaller than what's drawn. The -2° title can lift
+/// its right end about 1 px above `ink` (measured at 720p); the margin and the shade hold it.
 pub fn combo_bounds(c: &Combo, s: Scale) -> Rect {
     let p = combo(c, if c.tip.is_some() { 2 } else { 0 }, s);
     p.ink.union(p.shade)

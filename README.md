@@ -17,7 +17,7 @@ card stands out for your champion or goes with what you already took. It never s
     cargo run -p augur-preview -- <folder> [<fonts folder>]   # the windows and the app icon as PNGs
 
 `augur-preview` draws the windows exactly as the app lays them out, without a display. Give it a
-folder holding `segoeui.ttf` and `seguisb.ttf` to preview them in Segoe UI; otherwise DejaVu Sans
+folder holding `segoeui.ttf`, `seguisb.ttf` and `seguisbi.ttf` to preview them in Segoe UI; otherwise DejaVu Sans
 stands in. Its `icon-256.png` is the one in `crates/augur/assets/`.
 
 ## Data

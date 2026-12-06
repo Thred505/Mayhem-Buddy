@@ -63,7 +63,7 @@ are kept.
 
 ## Caveat Brush
 
-The brush lettering in Augur's windows, the overlay's grade letters and the app icon is Caveat
+The brush lettering in Augur's windows, the overlay's grade letters, the combo tracker's title and the app icon is Caveat
 Brush by Pablo Impallari, from Google Fonts, bundled as
 `crates/augur-ui/fonts/CaveatBrush-Regular.ttf`. Copyright 2015 Google Inc. Used under the SIL
 Open Font License 1.1, in `crates/augur-ui/fonts/OFL-CaveatBrush.txt`.
@@ -71,7 +71,7 @@ Open Font License 1.1, in `crates/augur-ui/fonts/OFL-CaveatBrush.txt`.
 ## Caveat
 
 The overlay's handwriting (the note beside each grade, the win rate at its foot, the lines under
-the cards and the panel while you're dead) is Caveat SemiBold by Pablo Impallari, from Google Fonts, bundled as
+the cards) is Caveat SemiBold by Pablo Impallari, from Google Fonts, bundled as
 `crates/augur-ui/fonts/Caveat-SemiBold.ttf`. Copyright 2014 The Caveat Project Authors
 (https://github.com/googlefonts/caveat). Used under the SIL Open Font License 1.1, in
 `crates/augur-ui/fonts/OFL-Caveat.txt`.

@@ -371,14 +371,14 @@ mod tests {
         let t0 = Instant::now();
         let ms = |n| t0 + Duration::from_millis(n);
         let c = client(1920, 1080);
-        let (cards, panel) = (with_cards(c, Layout::Three), tracker(c, true));
+        let (cards, combo) = (with_cards(c, Layout::Three), tracker(c, true));
         let mut ink = Ink::default();
-        assert_eq!(ink.at(&panel, t0), of(&panel));
-        assert_eq!(ink.at(&panel, ms(5_000)), of(&panel), "the same overlay carries nothing");
+        assert_eq!(ink.at(&combo, t0), of(&combo));
+        assert_eq!(ink.at(&combo, ms(5_000)), of(&combo), "the same overlay carries nothing");
         // Respawned with nothing to track: the tracker's ink stays a second.
         let empty = Overlay { client: c, ..Overlay::default() };
-        assert_eq!(ink.at(&empty, ms(6_000)), of(&panel));
-        assert_eq!(ink.at(&empty, ms(6_999)), of(&panel));
+        assert_eq!(ink.at(&empty, ms(6_000)), of(&combo));
+        assert_eq!(ink.at(&empty, ms(6_999)), of(&combo));
         assert!(ink.at(&empty, ms(7_000)).is_empty());
         // Cards up, then gone: their marks stay a second.
         ink.at(&cards, ms(8_000));
@@ -397,10 +397,10 @@ mod tests {
         let t0 = Instant::now();
         let ms = |n| t0 + Duration::from_millis(n);
         let c = client(1920, 1080);
-        let (cards, panel) = (with_cards(c, Layout::Three), tracker(c, true));
+        let (cards, combo) = (with_cards(c, Layout::Three), tracker(c, true));
         let empty = Overlay { client: c, ..Overlay::default() };
         let mut ink = Ink::default();
-        ink.at(&panel, t0);
+        ink.at(&combo, t0);
         assert!(!ink.cards_blanked(), "the tracker isn't card ink");
         ink.at(&cards, ms(100));
         assert!(ink.cards_blanked());
@@ -418,9 +418,9 @@ mod tests {
         // the left Maestro card's under where the tracker was.
         let t0 = Instant::now();
         let c = client(1920, 1080);
-        let (cards, panel) = (with_cards(c, Layout::Four), tracker(c, false));
+        let (cards, combo) = (with_cards(c, Layout::Four), tracker(c, false));
         let mut ink = Ink::default();
-        ink.at(&panel, t0);
+        ink.at(&combo, t0);
         assert_eq!(ink.at(&cards, t0 + Duration::from_millis(200)), of(&cards));
     }
 }
