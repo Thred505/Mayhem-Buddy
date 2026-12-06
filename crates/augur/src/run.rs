@@ -441,21 +441,28 @@ impl<'a> Runner<'a> {
     /// select: the session is read again first, and without it (or without your cell) nothing is
     /// sent. The pair held already sends nothing. The client's answer goes to augur.log.
     pub fn click_spells(&mut self, env: &mut dyn Env, pair: [i64; 2], now: Instant) {
-        let shown = self.spells.as_ref().and_then(|s| s.pairs.iter().find(|p| p.spells == pair)).cloned();
-        let (Some(shown), true, Some(lock)) = (shown, self.champ_select, self.lock.clone()) else {
+        let (true, Some(lock)) = (self.champ_select, self.lock.clone()) else {
+            self.say("Spell click ignored: not in champion select");
+            return;
+        };
+        let Some(shown) =
+            self.spells.as_ref().and_then(|s| s.pairs.iter().find(|p| p.spells == pair)).cloned()
+        else {
             self.say("Spell click ignored: not one of the pairs shown");
             return;
         };
         let name = |id: i64| shown.names[usize::from(shown.spells[1] == id)].clone();
         let read = self.lcu(env, &lock, riot::CHAMP_SELECT);
         let held = read.ok().filter(|r| r.status == 200).and_then(|r| riot::champ_select_spells(&r.text()));
+        // The mark's time counts from the answer: a slow client still gets it shown its while.
+        let answered = || now.max(Instant::now());
         let Some(held) = held else {
-            self.set = Some((pair, false, now));
+            self.set = Some((pair, false, answered()));
             self.say("Couldn't set the spells: champion select didn't answer");
             return;
         };
         let Some(keys) = riot::keys_kept(held, pair) else {
-            self.set = Some((pair, true, now));
+            self.set = Some((pair, true, answered()));
             self.say(&format!("Spells already set: {} + {}", shown.names[0], shown.names[1]));
             return;
         };
@@ -465,7 +472,9 @@ impl<'a> Runner<'a> {
                 true
             }
             Ok(r) => {
-                let answer: String = r.text().chars().take(200).collect();
+                // One line of augur.log, however the client lays its answer out.
+                let answer: String =
+                    r.text().chars().map(|c| if c.is_control() { ' ' } else { c }).take(200).collect();
                 self.say(&format!("Couldn't set the spells: {} {answer}", r.status));
                 false
             }
@@ -474,7 +483,7 @@ impl<'a> Runner<'a> {
                 false
             }
         };
-        self.set = Some((pair, ok, now));
+        self.set = Some((pair, ok, answered()));
     }
 
     /// What Augur is doing now.
@@ -649,9 +658,14 @@ impl<'a> Runner<'a> {
             match read {
                 // Your champion, or none yet (the client sends 0).
                 Some(Ok(r)) if r.status == 200 => {
-                    self.spells = riot::champ_select_champion(&r.text())
+                    let spells = riot::champ_select_champion(&r.text())
                         .zip(self.styles.as_ref())
                         .and_then(|(id, styles)| (self.spells_for)(&self.pack, styles, id));
+                    // A mark was for the champion it was set on.
+                    if spells.as_ref().map(|s| &s.champion) != self.spells.as_ref().map(|s| &s.champion) {
+                        self.set = None;
+                    }
+                    self.spells = spells;
                 }
                 // No champion-select session.
                 Some(Ok(r)) if r.status == 404 => self.spells = None,
@@ -1296,7 +1310,8 @@ pub fn run(
         }
         runner.say_sent(&said);
         runner.say_sent(&ocr_said);
-        for pair in windows.spell_clicks() {
+        // Clicks queued meanwhile: the last one is what's wanted, and each costs two requests.
+        if let Some(pair) = windows.spell_clicks().pop() {
             runner.click_spells(&mut env, pair, Instant::now());
         }
         runner.set_ink_in_captures(windows.overlay_in_captures());
@@ -1990,6 +2005,65 @@ pub(crate) mod tests {
         env.asked.clear();
         r.click_spells(&mut env, [FLASH, MARK], ms(t0, 3_100));
         assert!(env.asked.is_empty(), "{:?}", env.asked);
+        assert!(read_log(&dir, "augur").contains("Spell click ignored: not in champion select"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_mark_shows_two_seconds_from_the_answer_not_from_the_click() {
+        let (dir, ocr) = (logs_dir("spells-answer-time"), three_cards());
+        // A click taken 5 s before its answer came, as with a slow client.
+        let t0 = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
+        let (mut r, mut env) = clicking(&ocr, &dir, t0, [IGNITE, FLASH], (204, ""));
+        r.click_spells(&mut env, [FLASH, MARK], t0);
+        r.tick(&mut env, ms(t0, 2_500));
+        assert_eq!(set_of(&r), Some(([FLASH, MARK], true)), "still shown: the answer came later");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_reroll_takes_the_mark_away() {
+        let (dir, ocr, t0) = (logs_dir("spells-reroll-mark"), three_cards(), Instant::now());
+        let (mut r, mut env) = clicking(&ocr, &dir, t0, [IGNITE, FLASH], (400, "no"));
+        r.click_spells(&mut env, [FLASH, MARK], ms(t0, 100));
+        assert_eq!(set_of(&r), Some(([FLASH, MARK], false)));
+        // Zed has Flash + Mark too: the mark was for Annie's.
+        env.holding(2, [IGNITE, FLASH]);
+        r.tick(&mut env, ms(t0, 1_100));
+        assert_eq!(champion_of(&r).as_deref(), Some("Zed"));
+        assert_eq!(set_of(&r), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_client_s_answer_is_logged_on_one_line_and_cut_at_200_characters() {
+        let (dir, ocr, t0) = (logs_dir("spells-answer-cut"), three_cards(), Instant::now());
+        let long = format!("{{\"message\":\"bad\r\nrequest\tnow\"}}{}", "x".repeat(300));
+        let leaked: &'static str = Box::leak(long.into_boxed_str());
+        let (mut r, mut env) = clicking(&ocr, &dir, t0, [IGNITE, FLASH], (400, leaked));
+        r.click_spells(&mut env, [FLASH, MARK], ms(t0, 100));
+        let log = read_log(&dir, "augur");
+        let line = log.lines().find(|l| l.contains("Couldn't set the spells: 400 ")).expect(&log);
+        assert!(line.contains(r#"{"message":"bad  request now"}"#), "{line}");
+        let answer = line.split("Couldn't set the spells: 400 ").nth(1).unwrap();
+        assert_eq!(answer.chars().count(), 200, "{answer}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_request_that_fails_says_why() {
+        let (dir, ocr, t0) = (logs_dir("spells-error"), three_cards(), Instant::now());
+        let (mut r, mut env) = clicking(&ocr, &dir, t0, [IGNITE, FLASH], (204, ""));
+        env.patch.clear();
+        r.click_spells(&mut env, [FLASH, MARK], ms(t0, 100));
+        assert_eq!(set_of(&r), Some(([FLASH, MARK], false)));
+        let log = read_log(&dir, "augur");
+        assert!(
+            log.contains(
+                "Couldn't set the spells: /lol-champ-select/v1/session/my-selection: connection refused"
+            ),
+            "{log}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -225,6 +225,10 @@ fn read_response(r: &mut impl Read) -> Result<Response, String> {
         .and_then(|l| l.split(' ').nth(1))
         .and_then(|s| s.parse().ok())
         .ok_or("no status line")?;
+    // These end at their head (RFC 9112 6.3): a client keeping the connection open sends no more.
+    if (100..200).contains(&status) || status == 204 || status == 304 {
+        return Ok(Response { status, body: Vec::new() });
+    }
     let (mut length, mut chunked) = (None, false);
     for (key, value) in lines.filter_map(|l| l.split_once(':')) {
         let (key, value) = (key.trim(), value.trim());
@@ -688,7 +692,13 @@ mod tests {
     /// A one-request HTTPS server on 127.0.0.1 with the leaf certificate `cert`. It answers `reply`
     /// and sends the request it got back on the channel.
     fn serve(cert: &str, tls13: bool, reply: &'static str) -> (u16, mpsc::Receiver<String>) {
-        serve_paced(cert, tls13, reply, None)
+        serve_paced(cert, tls13, reply, None, None)
+    }
+
+    /// `serve`, holding the connection open for `hold` after the reply, as a keep-alive server
+    /// would.
+    fn serve_held(reply: &'static str, hold: Duration) -> (u16, mpsc::Receiver<String>) {
+        serve_paced("leaf-v3-sha256.pem", true, reply, None, Some(hold))
     }
 
     /// `serve`, sending the reply a byte at a time with `pace` between bytes when there is one.
@@ -697,6 +707,7 @@ mod tests {
         tls13: bool,
         reply: &'static str,
         pace: Option<Duration>,
+        hold: Option<Duration>,
     ) -> (u16, mpsc::Receiver<String>) {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let key = provider
@@ -740,6 +751,10 @@ mod tests {
                         std::thread::sleep(pace);
                     }
                 }
+            }
+            let _ = tls.flush();
+            if let Some(hold) = hold {
+                std::thread::sleep(hold);
             }
             tls.conn.send_close_notify();
             let _ = tls.flush();
@@ -791,6 +806,28 @@ mod tests {
             )
         );
         assert_eq!(body.len(), 28);
+    }
+
+    #[test]
+    fn a_204_ends_at_its_head_on_a_connection_kept_open() {
+        let api = LocalApi::with_root(&fixture("root.pem")).unwrap();
+        let (port, _) = serve_held("HTTP/1.1 204 No Content\r\nConnection: keep-alive\r\n\r\n", SLOW);
+        let start = Instant::now();
+        let r =
+            api.patch(port, "/lol-champ-select/v1/session/my-selection", Some("pw"), "{}", QUICK).unwrap();
+        assert_eq!((r.status, r.body.len()), (204, 0));
+        assert!(start.elapsed() < QUICK / 3, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn a_200_ends_at_its_content_length_on_a_connection_kept_open() {
+        let api = LocalApi::with_root(&fixture("root.pem")).unwrap();
+        let (port, _) =
+            serve_held("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok", SLOW);
+        let start = Instant::now();
+        let r = api.get(port, "/x", Some("pw"), QUICK).unwrap();
+        assert_eq!((r.status, r.text().as_str()), (200, "ok"));
+        assert!(start.elapsed() < QUICK / 3, "{:?}", start.elapsed());
     }
 
     #[test]
@@ -865,7 +902,8 @@ mod tests {
         let api = LocalApi::with_root(&fixture("root.pem")).unwrap();
         // A byte every 200 ms: each read gets one in good time, but the whole answer takes 8 s.
         let reply = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
-        let (port, _) = serve_paced("leaf-v3-sha256.pem", true, reply, Some(Duration::from_millis(200)));
+        let (port, _) =
+            serve_paced("leaf-v3-sha256.pem", true, reply, Some(Duration::from_millis(200)), None);
         let start = Instant::now();
         let r = api.get(port, "/lol-gameflow/v1/session", Some("pw"), QUICK);
         assert_timed_out(start, r);
