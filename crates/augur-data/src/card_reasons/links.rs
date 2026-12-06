@@ -2,7 +2,7 @@
 //! measures strong for a champion (`aramkit::STRONG_LIFT_OVER_MEDIAN`), and one card feeding
 //! another (DeepARAM's catalog: what one gives, the other uses).
 
-use super::rules::{MAX_CHARS, fit};
+use super::rules::{MAX_CHARS, clean, fit};
 use crate::deeparam::Entry;
 use augur_core::pack::DataPack;
 use augur_core::styles::{Style, StylePack};
@@ -49,6 +49,8 @@ pub struct PairCounts {
     pub capped: usize,
     /// Lines over 38 characters, dropped.
     pub too_long: usize,
+    /// Log lines for links whose text fails the clean rule (a stray or double space), dropped.
+    pub unclean: Vec<String>,
 }
 
 fn member(s: &Style, id: i64) -> bool {
@@ -82,7 +84,11 @@ pub fn strong_pairs(
             kept += 1;
             for (offer, pick) in [(a, second), (b, first)] {
                 let text = format!("Strong with {}", pick.name);
-                if text.chars().count() <= MAX_CHARS {
+                if !clean(&text) {
+                    counts.unclean.push(format!(
+                        "reasons: dropped the link {text:?}: it isn't trimmed or has a double space"
+                    ));
+                } else if text.chars().count() <= MAX_CHARS {
                     out.entry(*champion).or_default().push(Link { offer, pick: pick.id, text });
                 } else {
                     counts.too_long += 1;
@@ -177,7 +183,18 @@ mod tests {
             ],
             "\"Strong with Upgrade Sword of Blossoming Dawn\" is too long; 9999 isn't an augment"
         );
-        assert_eq!(counts, PairCounts { kept: 2, chains: 1, capped: 0, too_long: 1 });
+        assert_eq!(counts, PairCounts { kept: 2, chains: 1, capped: 0, too_long: 1, unclean: vec![] });
+    }
+
+    #[test]
+    fn a_name_with_a_double_space_gives_no_link_and_one_log_line() {
+        let (_, styles) = fixture();
+        let pack = DataPack::from_json(&PACK.replace("Draw Your Sword", "Draw  Your Sword")).unwrap();
+        let measured = BTreeMap::from([(223, vec![[1041, 1134]])]);
+        let (links, counts) = strong_pairs(&pack, &styles, &measured);
+        assert_eq!(links[&223], vec![link(1134, 1041, "Strong with Goliath")]);
+        assert_eq!(counts.unclean.len(), 1, "{:?}", counts.unclean);
+        assert!(counts.unclean[0].contains("Draw  Your Sword"), "{:?}", counts.unclean);
     }
 
     #[test]

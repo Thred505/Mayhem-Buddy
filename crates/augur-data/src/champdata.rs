@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 /// Data Dragon's champion tags, lowercased. A generic style's roles must come from this list.
 pub const ROLES: [&str; 6] = ["assassin", "fighter", "mage", "marksman", "support", "tank"];
 
-/// `championFull.json` is about 4 MiB.
+/// `championFull.json` is about 2.1 MiB.
 pub const FULL_MAX_BYTES: u64 = 24 * 1024 * 1024;
 
 pub fn full_url(version: &str) -> String {

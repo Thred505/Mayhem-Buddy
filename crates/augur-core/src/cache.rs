@@ -30,6 +30,11 @@ pub fn read_capped(path: &Path, max: usize) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// The temporary's name: the process id keeps two Augur processes apart.
+fn temp_name(name: &str) -> String {
+    format!("{name}.{}.tmp", std::process::id())
+}
+
 /// Write `dir/name` through a temporary file named for this process, so a crash never leaves half
 /// a file and two Augur processes never share a temporary. Leftover `{name}.*.tmp` files (and the
 /// old fixed `{name}.tmp`) are removed first. The temporary is removed when the write or the
@@ -37,7 +42,7 @@ pub fn read_capped(path: &Path, max: usize) -> Result<Vec<u8>, String> {
 pub fn save_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     sweep(dir, name);
-    let tmp = dir.join(format!("{name}.{}.tmp", std::process::id()));
+    let tmp = dir.join(temp_name(name));
     let saved = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, dir.join(name)));
     if saved.is_err() {
         let _ = std::fs::remove_file(&tmp); // never leave a half-written file behind
@@ -62,6 +67,13 @@ fn sweep(dir: &Path, name: &str) {
 mod tests {
     use super::*;
     use crate::testkit::temp_dir;
+
+    #[test]
+    fn the_temporary_name_has_the_process_id_and_ends_tmp() {
+        let n = temp_name("pack.json");
+        assert!(n.contains(&std::process::id().to_string()), "{n}");
+        assert!(n.starts_with("pack.json.") && n.ends_with(".tmp"), "{n}");
+    }
 
     fn sparse(path: &Path, len: u64) {
         std::fs::File::create(path).unwrap().set_len(len).unwrap();

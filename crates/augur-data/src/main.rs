@@ -100,8 +100,8 @@ fn build(dir: &Path) -> Result<(), String> {
     }
     let json = pack.to_json();
     DataPack::from_json(&json)?; // what Augur will load must load
-    // The play-style stage downloads the most and fails the most; it goes first so the starter and
-    // the tags are written only once it has worked.
+    // The play-style stage downloads the most and fails the most; it goes first so all five files
+    // are written together once every stage has worked.
     let styled = build_styles(dir, &http, &pack, &latest, &kiwi_bin, &texts)?;
     let starter = json + "\n";
     let mut files: Vec<(&str, &[u8])> =
@@ -300,7 +300,8 @@ fn build_styles(
         reasons.reasons.strings.len()
     ));
     for w in &reasons.log {
-        println!("reasons: {w}");
+        // Some lines already carry the prefix.
+        println!("{}{w}", if w.starts_with("reasons:") { "" } else { "reasons: " });
     }
     for line in &built.log {
         println!("{line}");
@@ -343,7 +344,8 @@ fn read_optional(path: &Path) -> Result<Option<String>, String> {
 }
 
 /// Writes every file as `<name>.tmp`, then renames them all, so a failure part way leaves each target as
-/// it was. A rename needs no disk space, which keeps the window where only some are new small.
+/// it was. A rename failing after the first one can still leave a mix of old and new files; the
+/// window is tiny, because a rename needs no disk space.
 fn write_all(dir: &Path, files: &[(&str, &[u8])]) -> Result<(), String> {
     let temp = |name: &str| dir.join(format!("{name}.tmp"));
     let mut made: Vec<PathBuf> = Vec::new();

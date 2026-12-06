@@ -126,6 +126,7 @@ pub fn build(input: &Inputs, previous: Option<&str>) -> Result<Built, String> {
     }
 
     let (pairs, pair_counts) = links::strong_pairs(pack, input.styles, input.strong_pairs);
+    log.extend(pair_counts.unclean.iter().cloned());
     let (feeds, feeds_too_long) = links::feeds(pack, &entries);
     for link in pairs.values().flatten().chain(&feeds) {
         rules::check_line(&link.text).map_err(|e| format!("card reasons: {e}"))?;

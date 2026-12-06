@@ -109,12 +109,27 @@ pub fn apply(
     step: &mut dyn FnMut(Step),
 ) -> (DataPack, Outcome) {
     match newer_pack(fetch, sources, &current, newer.latest, step) {
-        Ok(next) => match cache::save_file(cache_dir, CACHE_FILE, next.to_json().as_bytes()) {
-            Ok(()) => (next, Outcome::Updated),
-            Err(e) => (next, Outcome::Failed(format!("updated, but saving the cache failed: {e}"))),
-        },
+        Ok(next) => {
+            let json = next.to_json();
+            // A cache the next start would refuse to read is not worth writing.
+            match cache_size_ok(json.len())
+                .and_then(|()| cache::save_file(cache_dir, CACHE_FILE, json.as_bytes()))
+            {
+                Ok(()) => (next, Outcome::Updated),
+                Err(e) => (next, Outcome::Failed(format!("updated, but saving the cache failed: {e}"))),
+            }
+        }
         Err(e) => (current, Outcome::Failed(e)),
     }
+}
+
+/// The pack is loaded with a size cap (`MAX_PACK_BYTES`); one over it would be refused at the next
+/// start, so it is not cached. (A function, because the cap is a const and a test can't shrink it.)
+fn cache_size_ok(len: usize) -> Result<(), String> {
+    if len > MAX_PACK_BYTES {
+        return Err(format!("the pack is {len} bytes, over the {MAX_PACK_BYTES} byte cache limit"));
+    }
+    Ok(())
 }
 
 fn newer_pack(
@@ -165,19 +180,21 @@ fn newer_pack(
             current.tiers.len()
         ));
     }
-    // The same rule for the augment list, when the current pack has tiers (a pack whose tiers were
-    // cleared is rebuilt on purpose, and may change size). A cut-short list would leave the cards
-    // of the missing augments without a mark.
-    if !current.tiers.is_empty() && pack.augments.len() * 10 < current.augments.len() * 9 {
+    // The same idea for the augment list and the letters, with looser bars. These guards compare
+    // with the current data, so a refusal lasts until the next release: a cut-short list (under
+    // half the augments) or letterless stats (under a tenth of the letters) are caught, while a
+    // real pool rework of up to half the augments, or a thin first seq of a patch, passes. The
+    // augment guard applies only when the current pack has tiers (a pack whose tiers were cleared
+    // is rebuilt on purpose, and may change size).
+    if !current.tiers.is_empty() && pack.augments.len() * 2 < current.augments.len() {
         return Err(format!(
             "CommunityDragon's lists have {} augments, down from {}; keeping the old data",
             pack.augments.len(),
             current.augments.len()
         ));
     }
-    // And for stats that name no letters at all (every tier cell a dash or a question mark).
     let (new_cells, old_cells) = (lettered_cells(&pack), lettered_cells(current));
-    if new_cells * 2 < old_cells {
+    if new_cells * 10 < old_cells {
         return Err(format!(
             "AramHex's stats give {new_cells} lettered cells, down from {old_cells}; keeping the old data"
         ));
@@ -420,6 +437,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_pool_rework_dropping_thirty_percent_of_the_augments_is_taken() {
+        let dir = temp_dir("refresh-rework");
+        let mut current = sample_pack();
+        let template = current.augments[0].clone();
+        current.augments =
+            (0..10).map(|i| crate::pack::Augment { id: 9000 + i, ..template.clone() }).collect();
+        // The new lists name 7 of them (ids 1001..=1007), down from 10.
+        let cherry: Vec<String> = (1001..=1007)
+            .map(|id| format!(r#"{{"id": {id}, "augmentNameId": "A{id}", "nameTRA": "Augment {id}", "rarity": "kGold"}}"#))
+            .collect();
+        let listed: Vec<String> =
+            (1001..=1007).map(|id| format!(r#""Maps/ModeSpecificData/Augments/A{id}""#)).collect();
+        let net =
+            network(19, "16.23").with("CD/cherry-augments.json", &format!("[{}]", cherry.join(","))).with(
+                "CD/augment-lists.json",
+                &format!(r#"[{{"augmentList": [{}], "modeName": "KIWI"}}]"#, listed.join(",")),
+            );
+        let (pack, outcome) = refresh(&net, &sources(), &dir, current);
+        assert_eq!(outcome, Outcome::Updated);
+        assert_eq!(pack.augments.len(), 7);
+    }
+
+    #[test]
+    fn a_thin_first_seq_with_a_third_of_the_letters_is_taken() {
+        let dir = temp_dir("refresh-thin");
+        let mut current = sample_pack();
+        current.tiers.insert(1, "ABCDABCD".into());
+        current.tiers.insert(62, "ABCDABCD".into());
+        // The new stats give a handful of letters, a quarter of the old 16, fewer than half.
+        let (_, outcome) = refresh(&network(19, "16.22"), &sources(), &dir, current);
+        assert_eq!(outcome, Outcome::Updated);
+    }
+
+    #[test]
     fn stats_without_letters_keep_the_current_pack() {
         let dir = temp_dir("refresh-letterless");
         let net = network_with_total(19, "16.22", r#"{"1": {}, "62": {}}"#);
@@ -442,6 +493,13 @@ pub(crate) mod tests {
         let (pack, outcome) = refresh(&network(19, "16.22"), &sources(), &dir, current.clone());
         assert!(matches!(outcome, Outcome::Failed(ref e) if e.contains("keeping the old data")));
         assert_eq!(pack, current);
+    }
+
+    #[test]
+    fn a_pack_over_the_cache_cap_is_not_saved() {
+        assert!(cache_size_ok(MAX_PACK_BYTES).is_ok());
+        let e = cache_size_ok(MAX_PACK_BYTES + 1).unwrap_err();
+        assert!(e.contains("over the"), "{e}");
     }
 
     #[test]

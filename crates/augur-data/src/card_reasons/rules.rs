@@ -42,7 +42,7 @@ pub fn check_line(text: &str) -> Result<(), String> {
 
 /// Text with no stray space at either end and no double space. A spell name that went missing
 /// leaves exactly that behind ("Empowers your E, ").
-fn clean(text: &str) -> bool {
+pub fn clean(text: &str) -> bool {
     text.trim() == text && !text.contains("  ")
 }
 

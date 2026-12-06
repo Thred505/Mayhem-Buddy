@@ -16,9 +16,9 @@ pub const CORE_BUILDS_FILE: &str = "core_builds.json";
 pub const SPELLS_FILE: &str = "bands/casual/hero_spells.json";
 
 /// Download caps. Each is a few times today's file, so growth is fine and a wrong file is not.
-/// `latest.json` is under 1 KiB.
+/// `latest.json` is about 4 KiB.
 pub const LATEST_MAX_BYTES: u64 = 64 * 1024;
-/// Each `hero_augments.json` is about 6 MiB.
+/// Each `hero_augments.json` is about 2.4 MiB.
 pub const STATS_MAX_BYTES: u64 = 24 * 1024 * 1024;
 /// `hero_spells.json` is under 1 MiB.
 pub const SPELLS_MAX_BYTES: u64 = 4 * 1024 * 1024;
