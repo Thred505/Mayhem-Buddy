@@ -11,6 +11,8 @@ pub const ITEM_MAX_BYTES: u64 = 8 * 1024 * 1024;
 pub const ICON_MAX_BYTES: u64 = 1024 * 1024;
 /// Icons are scaled to this many pixels square before they are bundled.
 pub const ICON_SIZE: u32 = 48;
+/// Howling Abyss copies of items have ids from here up to `ABYSS_COPIES + 9999`.
+const ABYSS_COPIES: i64 = 120_000;
 
 pub fn item_url(version: &str) -> String {
     format!("https://ddragon.leagueoflegends.com/cdn/{version}/data/en_US/item.json")
@@ -26,19 +28,32 @@ pub fn latest_version(versions_json: &str) -> Result<String, String> {
     all.into_iter().next().ok_or("versions.json is empty".into())
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Item {
     pub name: String,
     /// Gives ability power / attack damage.
     pub ap: bool,
     pub ad: bool,
+    /// What it costs in all, its components included.
+    pub gold: u32,
+    pub boots: bool,
+    /// The items it's made from, by base id.
+    pub from: Vec<i64>,
 }
 
 /// Items you can buy on Howling Abyss (map 12), by id. Only base ids (under 10000) are kept: Riot
 /// also lists mode copies of most items (771004 for 1004, 223084 for 3084) under the same names.
+/// A few items are on the Abyss only as their Abyss copy (126697 for Hubris, whose 6697 isn't):
+/// those are kept under the base id.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Items {
     pub by_id: BTreeMap<i64, Item>,
+}
+
+/// The id a mode copy (id 10000 and up) stands for: 126697 is 6697. The rule lives in one place,
+/// `augur_core::notes::base_item`.
+pub fn base_id(id: i64) -> i64 {
+    augur_core::notes::base_item(id)
 }
 
 impl Items {
@@ -46,25 +61,39 @@ impl Items {
         let root: Value = serde_json::from_str(item_json).map_err(|e| format!("item.json: {e}"))?;
         let data = root.get("data").and_then(Value::as_object).ok_or("item.json has no data")?;
         let mut by_id = BTreeMap::new();
+        let mut copies = BTreeMap::new();
         for (id, v) in data {
             let Ok(id) = id.parse::<i64>() else { continue };
             let on_abyss = v.pointer("/maps/12").and_then(Value::as_bool) == Some(true);
             let buyable = v.pointer("/gold/purchasable").and_then(Value::as_bool) == Some(true)
                 && v.get("inStore").and_then(Value::as_bool) != Some(false);
             let name = v.get("name").and_then(Value::as_str).unwrap_or("").trim();
-            if id >= 10000 || !on_abyss || !buyable || name.is_empty() {
+            let abyss_copy = (ABYSS_COPIES..ABYSS_COPIES + 10000).contains(&id);
+            if (id >= 10000 && !abyss_copy) || !on_abyss || !buyable || name.is_empty() {
                 continue;
             }
             let stat =
                 |key: &str| v.pointer(&format!("/stats/{key}")).and_then(Value::as_f64).unwrap_or(0.0) > 0.0;
-            by_id.insert(
-                id,
-                Item {
-                    name: name.to_string(),
-                    ap: stat("FlatMagicDamageMod"),
-                    ad: stat("FlatPhysicalDamageMod"),
-                },
-            );
+            let from = v.get("from").and_then(Value::as_array).into_iter().flatten();
+            let item = Item {
+                name: name.to_string(),
+                ap: stat("FlatMagicDamageMod"),
+                ad: stat("FlatPhysicalDamageMod"),
+                gold: v.pointer("/gold/total").and_then(Value::as_u64).unwrap_or(0) as u32,
+                boots: v
+                    .get("tags")
+                    .and_then(Value::as_array)
+                    .is_some_and(|t| t.iter().any(|x| x == "Boots")),
+                from: from.filter_map(|x| x.as_str()?.parse().ok()).map(base_id).collect(),
+            };
+            if abyss_copy {
+                copies.insert(base_id(id), item);
+            } else {
+                by_id.insert(id, item);
+            }
+        }
+        for (id, item) in copies {
+            by_id.entry(id).or_insert(item);
         }
         if by_id.is_empty() {
             return Err("item.json has no Howling Abyss items".into());
@@ -76,13 +105,17 @@ impl Items {
     /// point to the one it gives, none for neither. Mode copies (id 10000 and up) weigh like their
     /// base item; an item not on the Abyss weighs nothing.
     pub fn damage_weight(&self, id: i64) -> (f64, f64) {
-        let base = if id >= 10000 { id % 10000 } else { id };
-        match self.by_id.get(&base) {
+        match self.get(id) {
             Some(Item { ap: true, ad: true, .. }) => (0.5, 0.5),
             Some(Item { ap: true, .. }) => (1.0, 0.0),
             Some(Item { ad: true, .. }) => (0.0, 1.0),
             _ => (0.0, 0.0),
         }
+    }
+
+    /// An item by its id or a mode copy's id.
+    pub fn get(&self, id: i64) -> Option<&Item> {
+        self.by_id.get(&base_id(id))
     }
 
     /// Exact name, ignoring case. Two items with one name is an error, so a list can't silently
@@ -194,6 +227,52 @@ mod tests {
         assert_eq!(items.damage_weight(3047), (0.0, 0.0));
         assert_eq!(items.damage_weight(223031), (0.0, 1.0), "a mode copy weighs like its base item");
         assert_eq!(items.damage_weight(777), (0.0, 0.0), "unknown items weigh nothing");
+    }
+
+    /// Infinity Edge (3031) from B. F. Sword (1038), Pickaxe (1037) and Cloak of Agility (1018); B. F.
+    /// Sword from two Long Swords (1036); Berserker's Greaves (3006); Hubris only as its Abyss copy
+    /// (126697, from 3134), and an Abyss copy (123031) of an item the Abyss has anyway.
+    const RECIPES: &str = r#"{"data": {
+      "3031": {"name": "Infinity Edge", "maps": {"12": true}, "gold": {"purchasable": true, "total": 3500},
+               "tags": ["CriticalStrike", "Damage"], "from": ["1038", "1037", "1018"],
+               "stats": {"FlatPhysicalDamageMod": 75}},
+      "123031": {"name": "Infinity Edge", "maps": {"12": true}, "gold": {"purchasable": true, "total": 3400}},
+      "1038": {"name": "B. F. Sword", "maps": {"12": true}, "gold": {"purchasable": true, "total": 1300},
+               "from": ["1036", "1036"], "into": ["3031"]},
+      "1037": {"name": "Pickaxe", "maps": {"12": true}, "gold": {"purchasable": true, "total": 875}},
+      "1018": {"name": "Cloak of Agility", "maps": {"12": true}, "gold": {"purchasable": true, "total": 600}},
+      "1036": {"name": "Long Sword", "maps": {"12": true}, "gold": {"purchasable": true, "total": 350}},
+      "3006": {"name": "Berserker's Greaves", "maps": {"12": true}, "gold": {"purchasable": true, "total": 1100},
+               "tags": ["AttackSpeed", "Boots"]},
+      "6697": {"name": "Hubris", "maps": {"12": false}, "gold": {"purchasable": true, "total": 2800}},
+      "126697": {"name": "Hubris", "maps": {"12": true}, "gold": {"purchasable": true, "total": 2950},
+                 "from": ["3134"], "stats": {"FlatPhysicalDamageMod": 60}},
+      "3134": {"name": "Serrated Dirk", "maps": {"12": true}, "gold": {"purchasable": true, "total": 1000}}
+    }}"#;
+
+    #[test]
+    fn items_know_their_gold_boots_and_recipe() {
+        let items = Items::parse(RECIPES).unwrap();
+        let edge = &items.by_id[&3031];
+        assert_eq!((edge.gold, edge.boots, edge.from.clone()), (3500, false, vec![1038, 1037, 1018]));
+        assert!(items.by_id[&3006].boots);
+        assert_eq!(items.by_id[&1038].from, vec![1036, 1036]);
+    }
+
+    #[test]
+    fn an_abyss_copy_stands_in_for_an_item_only_it_has() {
+        let items = Items::parse(RECIPES).unwrap();
+        let hubris = &items.by_id[&6697];
+        assert_eq!(
+            (hubris.name.as_str(), hubris.gold, hubris.ad),
+            ("Hubris", 2950, true),
+            "the copy's numbers"
+        );
+        assert_eq!(items.get(126697), Some(hubris));
+        assert_eq!(hubris.from, vec![3134]);
+        assert_eq!(items.by_id[&3031].gold, 3500, "the base item wins over its copy");
+        assert_eq!(items.damage_weight(126697), (0.0, 1.0));
+        assert!(!items.by_id.contains_key(&123031) && !items.by_id.contains_key(&126697));
     }
 
     #[test]
