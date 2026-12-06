@@ -1,24 +1,27 @@
 //! The overlay window's HWND. eframe makes the window (`augur_ui::shell::overlay_viewport`); this
-//! finds it, keeps it out of screen captures and from ever taking the focus, and places, shows
-//! and hides it, with no line, shadow or rounded corners around it. It remembers what it did last,
-//! so asking again for the same costs nothing. Use it on the UI thread only.
+//! finds it, keeps it from ever taking the focus, asks Windows to keep it out of screen captures,
+//! and places, shows and hides it, with no line, shadow or rounded corners around it. It remembers
+//! what it did last, so asking again for the same costs nothing. Use it on the UI thread only.
 
+use crate::exclude::{Affinity, Outcome};
 use crate::place;
 use augur_core::geometry::Rect;
 use augur_ui::shell::OverlayAt;
 use std::time::Instant;
+use windows::Wdk::System::SystemServices::RtlGetVersion;
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
     DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
     DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{ClientToScreen, CreateRectRgn, DeleteObject, SetWindowRgn};
+use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GWL_EXSTYLE, GetClientRect, GetWindowDisplayAffinity, GetWindowLongPtrW,
     GetWindowThreadProcessId, HWND_TOPMOST, IsWindowVisible, LWA_ALPHA, SW_HIDE, SW_SHOWNOACTIVATE,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetLayeredWindowAttributes,
-    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE,
+    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     WINDOW_EX_STYLE, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{HSTRING, w};
@@ -84,29 +87,18 @@ impl OverlayWindow {
         HWND(self.hwnd as *mut _)
     }
 
-    /// Keep the window out of every screen capture (Augur's own reader included), and from ever
-    /// taking League's focus, and ask for no shadow or rounded corners. On an error, the line to
-    /// log: the window must then stay hidden.
+    /// Keep the window from ever taking League's focus, make it see-through, and ask for no shadow
+    /// or rounded corners. On an error, the line to log: the window must then stay hidden. Keeping it
+    /// out of screen captures comes after, from `exclude`.
     pub fn protect(&self) -> Result<(), String> {
         let hwnd = self.hwnd();
-        let captured = |detail: String| {
-            format!("Windows can't keep the overlay out of screen captures; it stays hidden ({detail})")
-        };
-        unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) }.map_err(|e| captured(code(&e)))?;
-        // Before Windows 10 version 2004 the call works but acts as WDA_MONITOR, which shows the
-        // window black in captures: the reader would see black cards. Read back, in case that
-        // Windows says so.
-        let mut affinity = 0u32;
-        unsafe { GetWindowDisplayAffinity(hwnd, &raw mut affinity) }.map_err(|e| captured(code(&e)))?;
-        if affinity != WDA_EXCLUDEFROMCAPTURE.0 {
-            return Err(captured(format!("affinity {affinity:#x}")));
-        }
         let Some(style) = self.keep_styles() else {
             return Err("The overlay window can't be kept from taking the focus; it stays hidden".into());
         };
         // A layered window draws nothing until its layered attributes are set, and winit makes it
-        // layered for mouse passthrough without setting them (egui issue 2537). Fully opaque: the
-        // see-through comes from the window's own alpha.
+        // layered for mouse passthrough without setting them (egui issue 2537): it adds
+        // WS_EX_LAYERED with SetWindowLong once the window exists. Fully opaque: the see-through
+        // comes from the window's own alpha.
         if style.contains(WS_EX_LAYERED) {
             unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA) }.map_err(|e| {
                 format!("The overlay window can't be made see-through; it stays hidden ({})", code(&e))
@@ -231,6 +223,57 @@ impl OverlayWindow {
             self.shown = false;
             self.placed = None;
         }
+    }
+}
+
+impl Affinity for OverlayWindow {
+    fn shown(&self) -> bool {
+        self.shown
+    }
+
+    /// Ask Windows to keep the window out of every screen capture, Augur's own reader included.
+    /// Only after `protect`: a window made layered with SetWindowLong, as winit does, is refused
+    /// with ERROR_NOT_ENOUGH_MEMORY (0x80070008) until its layered attributes are set (Microsoft's
+    /// answer on the MSDN forum, 2019, "[Win32] SetWindowDisplayAffinity").
+    fn exclude(&self) -> Outcome {
+        let hwnd = self.hwnd();
+        if let Err(e) = unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) } {
+            return Outcome::Refused(code(&e));
+        }
+        // Before Windows 10 version 2004 the call works but acts as WDA_MONITOR, which shows the
+        // window black in captures: the reader would see black cards. Read back, and set any other
+        // affinity back to none, so the window is captured as it is and its marks get blanked.
+        let mut affinity = 0u32;
+        let read = unsafe { GetWindowDisplayAffinity(hwnd, &raw mut affinity) };
+        if read.is_err() || affinity != WDA_EXCLUDEFROMCAPTURE.0 {
+            unsafe {
+                let _ = SetWindowDisplayAffinity(hwnd, WDA_NONE);
+            }
+        }
+        match read {
+            Err(e) => Outcome::Refused(code(&e)),
+            Ok(()) if affinity != WDA_EXCLUDEFROMCAPTURE.0 => Outcome::Other(affinity),
+            Ok(()) => Outcome::Excluded,
+        }
+    }
+
+    fn kept_out(&self) -> bool {
+        let mut affinity = 0u32;
+        unsafe { GetWindowDisplayAffinity(self.hwnd(), &raw mut affinity) }.is_ok()
+            && affinity == WDA_EXCLUDEFROMCAPTURE.0
+    }
+
+    /// "Windows 10.0.19045, ex-style 0x080800a8".
+    fn system(&self) -> String {
+        let mut v =
+            OSVERSIONINFOW { dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32, ..Default::default() };
+        let build = if unsafe { RtlGetVersion(&raw mut v) }.is_ok() {
+            format!("Windows {}.{}.{}", v.dwMajorVersion, v.dwMinorVersion, v.dwBuildNumber)
+        } else {
+            "Windows build unknown".to_string()
+        };
+        let style = unsafe { GetWindowLongPtrW(self.hwnd(), GWL_EXSTYLE) } as u32;
+        format!("{build}, ex-style {style:#010x}")
     }
 }
 

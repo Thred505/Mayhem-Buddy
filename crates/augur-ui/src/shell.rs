@@ -221,6 +221,9 @@ pub struct Shared {
     /// The overlay window can't show anything: it never came, or it can't be made safe. The spells
     /// panel then shows in the main window, which takes the icons too.
     pub overlay_failed: bool,
+    /// Windows keeps the overlay window out of screen captures. Until then the game loop's reader
+    /// blanks the overlay's marks in its captures. Only the overlay window's code writes it.
+    pub overlay_excluded: bool,
     /// When the overlay window's last pass ran. When none follows something to draw, the game loop
     /// says the window couldn't be drawn.
     pub overlay_pass: Option<Instant>,
@@ -376,6 +379,7 @@ mod tests {
             overlay: Overlay::default(),
             lobby: None,
             overlay_failed: false,
+            overlay_excluded: false,
             overlay_pass: None,
             icons: None,
         }))

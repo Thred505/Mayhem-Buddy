@@ -4,6 +4,7 @@
 //! League client in champion select. The startup update and the game-following loop run on their
 //! own threads and publish into `Shared`.
 
+use crate::exclude::Exclusion;
 use crate::paths;
 use crate::run::{AppWindows, FromUpdate};
 use crate::win::overlay::OverlayWindow;
@@ -59,6 +60,7 @@ pub fn run(
         overlay: Overlay::default(),
         lobby: None,
         overlay_failed: false,
+        overlay_excluded: false,
         overlay_pass: None,
         icons: Some(icons),
     }));
@@ -152,17 +154,17 @@ impl App {
     fn keep_overlay(&self, ctx: &egui::Context) {
         // Found, and made safe, while it's still hidden; and a window that never came gets said.
         let now = Instant::now();
-        let (failed, waiting) = {
+        let (failed, excluded, waiting) = {
             let mut overlay = lock(&self.overlay);
             overlay.look(now);
-            (overlay.failed(), overlay.waiting(now))
+            (overlay.failed(), overlay.exclusion.excluded(), overlay.waiting(now))
         };
         // Until then, this window looks again by the end of the wait: a lobby it doesn't show
         // doesn't redraw it.
         if let Some(left) = waiting {
             ctx.request_repaint_after_for(left, ViewportId::ROOT);
         }
-        sync_failed(ctx, &self.shared, failed);
+        sync_state(ctx, &self.shared, failed, excluded);
         let (shared, overlay, icons) = (self.shared.clone(), self.overlay.clone(), self.icons.clone());
         ctx.show_viewport_deferred(overlay_id(), overlay_viewport(), move |ui, _| {
             overlay_pass(ui, &shared, &overlay, &icons);
@@ -201,8 +203,11 @@ fn overlay_pass(
     let paint = lock(overlay).show(cover.rect(), Instant::now(), ui.ctx());
     // A window found here after the wait ends the main window's stand-in for it at once, so the
     // panel can't show in both.
-    let failed = lock(overlay).failed();
-    sync_failed(ui.ctx(), shared, failed);
+    let (failed, excluded) = {
+        let overlay = lock(overlay);
+        (overlay.failed(), overlay.exclusion.excluded())
+    };
+    sync_state(ui.ctx(), shared, failed, excluded);
     if !paint {
         return;
     }
@@ -213,22 +218,31 @@ fn overlay_pass(
     }
 }
 
-/// Copy whether the overlay window can't show anything (`failed`) into `Shared`: the main window
-/// then shows the spells panel, and draws again when that flips. Take no other lock around it.
-fn sync_failed(ctx: &egui::Context, shared: &Mutex<Shared>, failed: bool) {
-    if std::mem::replace(&mut Shared::lock(shared).overlay_failed, failed) != failed {
+/// Copy into `Shared` whether the overlay window can't show anything (`failed`), and whether
+/// Windows keeps it out of screen captures (`excluded`). With `failed` the main window shows the
+/// spells panel, and draws again when that flips; until `excluded`, the game loop's reader blanks
+/// the overlay's marks in its captures. Take no other lock around it.
+fn sync_state(ctx: &egui::Context, shared: &Mutex<Shared>, failed: bool, excluded: bool) {
+    let mut shared = Shared::lock(shared);
+    shared.overlay_excluded = excluded;
+    if std::mem::replace(&mut shared.overlay_failed, failed) != failed {
+        drop(shared);
         ctx.request_repaint_of(ViewportId::ROOT);
     }
 }
 
-/// The overlay window as the UI thread knows it: its HWND once found, and what went wrong. Each
-/// failure is said once, and leaves the overlay hidden.
+/// The overlay window as the UI thread knows it: its HWND once found, whether Windows keeps it out
+/// of screen captures, and what went wrong. Each failure is said once, and leaves the overlay
+/// hidden; staying in captures isn't one: it shows anyway, and the reader blanks its marks.
 struct OverlayState {
     window: Option<OverlayWindow>,
     /// The first look for the window.
     since: Option<Instant>,
-    /// It has to stay hidden for good: Windows can't keep it out of captures, or from the focus.
+    /// It has to stay hidden for good: Windows can't keep it from the focus, or make it
+    /// see-through.
     unfit: bool,
+    /// The tries at keeping it out of screen captures.
+    exclusion: Exclusion,
     /// Said already: the window never came; a placement failed; it lost its styles.
     missing_said: bool,
     place_said: bool,
@@ -243,6 +257,7 @@ impl OverlayState {
             window: None,
             since: None,
             unfit: false,
+            exclusion: Exclusion::default(),
             missing_said: false,
             place_said: false,
             styles_said: false,
@@ -250,7 +265,8 @@ impl OverlayState {
         }
     }
 
-    /// The window can't show anything: it never came, or it can't be made safe.
+    /// The window can't show anything: it never came, or it can't be made safe. Staying in screen
+    /// captures doesn't count: the spells panel never depends on it.
     fn failed(&self) -> bool {
         self.unfit || (self.window.is_none() && self.missing_said)
     }
@@ -262,7 +278,8 @@ impl OverlayState {
         awaited.then(|| OVERLAY_WAIT.saturating_sub(now.saturating_duration_since(since)))
     }
 
-    /// Until the window is found: look for it, and make it safe to show.
+    /// Until the window is found: look for it, and make it safe to show. Then, once, the first try
+    /// at keeping it out of screen captures, made after `protect` set its layered attributes.
     fn look(&mut self, now: Instant) {
         if self.window.is_some() || self.unfit {
             return;
@@ -270,7 +287,10 @@ impl OverlayState {
         let since = *self.since.get_or_insert(now);
         match OverlayWindow::find() {
             Some(mut window) => match window.protect() {
-                Ok(()) => self.window = Some(window),
+                Ok(()) => {
+                    self.window = Some(window);
+                    self.exclude(now);
+                }
                 Err(line) => {
                     window.hide();
                     self.unfit = true;
@@ -285,10 +305,22 @@ impl OverlayState {
         }
     }
 
+    /// Ask Windows to keep the window out of screen captures, and check a shown one that was, as
+    /// `Exclusion::pass` says. Each try, and a lost affinity, go to augur.log.
+    fn exclude(&mut self, now: Instant) {
+        if let Some(window) = self.window.as_ref() {
+            for line in self.exclusion.pass(window, now) {
+                let _ = self.log.send(line);
+            }
+        }
+    }
+
     /// Hide (`None`), or cover `target`, show and say to paint. After a placement, `ctx` is asked
-    /// for one more pass, at the new size. Whether to paint.
+    /// for one more pass, at the new size, and that pass is when a window still in screen captures
+    /// is tried again: it's been shown for a frame. Whether to paint.
     fn show(&mut self, target: Option<Rect>, now: Instant, ctx: &egui::Context) -> bool {
         self.look(now);
+        self.exclude(now);
         let Some(window) = self.window.as_mut() else { return false };
         let mut paint = false;
         for step in overlay_steps(target, window.at(now)) {

@@ -14,6 +14,9 @@
 #[cfg(windows)]
 mod app;
 mod check;
+// Used by the Windows overlay window; on Linux its tests only.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod exclude;
 mod paths;
 // Used by the Windows capture; on Linux its test only.
 #[cfg_attr(not(windows), allow(dead_code))]
