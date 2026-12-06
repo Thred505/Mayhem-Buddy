@@ -1,0 +1,190 @@
+//! Soak test: 2,000 paint passes of the overlay and the lobby panel keep memory, textures and galleys flat.
+//!
+//! The counting allocator below counts the whole process, so this file holds exactly one `#[test]`.
+
+use augur_core::geometry::{Layout, Rect, card_frames};
+use augur_core::icons::Icons;
+use augur_core::lobby::LobbySpells;
+use augur_core::overlay::{Card, DeadPanel, Grade, Item, Overlay};
+use augur_core::pack::DataPack;
+use augur_core::styles::StylePack;
+use augur_ui::fonts::{self, UiFaces};
+use augur_ui::overlay::{ItemIcons, paint};
+use egui::{Context, Pos2, RawInput, UiBuilder, ViewportId, pos2, vec2};
+use std::alloc::{GlobalAlloc, Layout as AllocLayout, System};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::time::Instant;
+
+/// Passes per scene, and the pass after which everything must have settled.
+const PASSES: usize = 2000;
+const WARM_UP: usize = 100;
+/// Room for allocator noise; the measured heap change is 0.
+const HEAP_SLACK: usize = 64 * 1024;
+
+/// The system allocator plus a count of the bytes that are live right now.
+struct Counting;
+
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+
+// SAFETY (whole impl): every call is forwarded unchanged to `System`, which upholds the `GlobalAlloc` contract.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: AllocLayout) -> *mut u8 {
+        // SAFETY: the caller's layout is passed straight to the system allocator.
+        let ptr = unsafe { System.alloc(layout) };
+        if !ptr.is_null() {
+            LIVE.fetch_add(layout.size(), Relaxed);
+        }
+        ptr
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: AllocLayout) {
+        // SAFETY: `ptr` and `layout` come from the caller, who got them from this allocator.
+        unsafe { System.dealloc(ptr, layout) };
+        LIVE.fetch_sub(layout.size(), Relaxed);
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: AllocLayout, new_size: usize) -> *mut u8 {
+        // SAFETY: `ptr`, `layout` and `new_size` come from the caller, who got `ptr` from this allocator.
+        let moved = unsafe { System.realloc(ptr, layout, new_size) };
+        if !moved.is_null() {
+            if new_size >= layout.size() {
+                LIVE.fetch_add(new_size - layout.size(), Relaxed);
+            } else {
+                LIVE.fetch_sub(layout.size() - new_size, Relaxed);
+            }
+        }
+        moved
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+const CLIENT: Rect = Rect { x: 0, y: 0, w: 1920, h: 1080 };
+
+/// Three cards and the two under lines. `rate` and `last_note` are the parts a scene can vary.
+fn cards_scene(rate: f32, last_note: &str) -> Overlay {
+    let f = card_frames(CLIENT, Layout::Three);
+    let card = |i: usize, grade, win_rate, note: &str| Card {
+        frame: f[i],
+        grade,
+        win_rate,
+        note: Some(note.into()),
+    };
+    Overlay {
+        client: CLIENT,
+        cards: vec![
+            card(0, Grade::Letter('S'), Some(rate), "Strong with Goliath"),
+            card(1, Grade::FewGames, None, "Feeds Draw Your Sword: on-hit"),
+            card(2, Grade::Letter('D'), Some(46.1), last_note),
+        ],
+        row: Some(Rect { x: f[0].x, w: f[2].x + f[2].w - f[0].x, ..f[0] }),
+        under: vec!["Archmage loop: alternate Q and E".into(), "+60 haste → 145 / 220 (255 maxed)".into()],
+        dead: None,
+    }
+}
+
+/// The dead panel: a title, a two-part goal and one line per item id.
+fn dead_scene(item_ids: &[i64]) -> Overlay {
+    let items = item_ids.iter().map(|id| Item { id: *id, name: format!("Item number {id}") }).collect();
+    Overlay {
+        client: CLIENT,
+        dead: Some(DeadPanel {
+            title: "Archmage loop".into(),
+            goal: Some("Keep Q at rank 1 · haste 85 / 255 (510 maxed)".into()),
+            items,
+        }),
+        ..Overlay::default()
+    }
+}
+
+/// A 1920 x 1080 frame at one pixel per point.
+fn frame_input() -> RawInput {
+    let screen = egui::Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0));
+    let mut input = RawInput { screen_rect: Some(screen), ..Default::default() };
+    input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(1.0);
+    input
+}
+
+/// What must stay flat: live heap bytes, textures, cached galleys and egui's memory map.
+struct Sample {
+    heap: usize,
+    textures: usize,
+    galleys: usize,
+    memory: usize,
+}
+
+fn sample(ctx: &Context) -> Sample {
+    Sample {
+        heap: LIVE.load(Relaxed),
+        textures: ctx.tex_manager().read().num_allocated(),
+        galleys: ctx.fonts(|f| f.num_galleys_in_cache()),
+        memory: ctx.memory(|m| m.data.len()),
+    }
+}
+
+/// Runs `scene` for `PASSES` passes the way eframe does (run, drop texture uploads, tessellate), then
+/// checks that nothing grew after the warm-up. Prints one line for the scene.
+fn soak(name: &str, mut scene: impl FnMut(usize, &mut egui::Ui, &mut ItemIcons)) {
+    let started = Instant::now();
+    let ctx = Context::default();
+    fonts::install(&ctx, UiFaces::default());
+    let mut icons = ItemIcons::new(Icons::decode(include_bytes!("../../../data/icons.bin")).unwrap());
+    let (mut settled, mut peak) = (None, 0);
+    for pass in 1..=PASSES {
+        let mut out = ctx.run_ui(frame_input(), |ui| scene(pass, ui, &mut icons));
+        out.textures_delta.clear();
+        drop(ctx.tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point));
+        drop(out);
+        if pass == WARM_UP {
+            settled = Some(sample(&ctx));
+        } else if pass > WARM_UP {
+            peak = peak.max(LIVE.load(Relaxed));
+        }
+    }
+    let (settled, end) = (settled.unwrap(), sample(&ctx));
+    let ms = started.elapsed().as_secs_f64() * 1000.0 / PASSES as f64;
+    println!(
+        "{name}: heap {} -> {} B (peak {peak} B), textures {} -> {}, galleys {} -> {}, {ms:.2} ms per pass",
+        settled.heap, end.heap, settled.textures, end.textures, settled.galleys, end.galleys,
+    );
+    assert_eq!(end.textures, settled.textures, "{name}: texture count rose");
+    assert_eq!(end.memory, settled.memory, "{name}: egui memory entries rose");
+    assert!(end.galleys <= settled.galleys, "{name}: galley cache rose");
+    assert!(end.heap <= settled.heap + HEAP_SLACK, "{name}: live heap rose by more than {HEAP_SLACK} B");
+    assert!(
+        peak <= settled.heap + HEAP_SLACK,
+        "{name}: heap peaked more than {HEAP_SLACK} B above pass {WARM_UP}"
+    );
+}
+
+#[test]
+fn two_thousand_passes_keep_textures_galleys_memory_and_heap_flat() {
+    let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
+    let (styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+    let spells = LobbySpells::new(&pack, &styles, 1).expect("Annie's spells");
+    let item_ids: Vec<i64> = styles.items.keys().take(3).copied().collect();
+
+    let cards = cards_scene(54.2, "Wants autos; you cast spells, and this note runs long enough to balance");
+    soak("three cards + under lines", |_, ui, icons| paint(ui.painter(), &cards, icons));
+
+    let dead = dead_scene(&item_ids);
+    soak("dead panel, 3 icons", |_, ui, icons| paint(ui.painter(), &dead, icons));
+
+    let panel = egui::Rect::from_min_size(pos2(1600.0, 100.0), augur_ui::lobby::panel_size(&spells));
+    soak("lobby panel", |_, ui, icons| {
+        ui.scope_builder(UiBuilder::new().max_rect(panel), |ui| augur_ui::lobby::paint(ui, &spells, icons));
+    });
+
+    let notes = [
+        "Strong with Goliath",
+        "Feeds Draw Your Sword: on-hit",
+        "AP augment, you're AD",
+        "Only empowers your R, Final Spark",
+        "Snowballs off your takedowns",
+    ];
+    soak("cards, text changing every pass", |pass, ui, icons| {
+        let overlay = cards_scene(50.0 + (pass % 97) as f32 / 10.0, notes[pass % notes.len()]);
+        paint(ui.painter(), &overlay, icons);
+    });
+}
