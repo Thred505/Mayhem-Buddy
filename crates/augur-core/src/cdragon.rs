@@ -9,6 +9,8 @@ pub const BASE: &str =
 pub const CHERRY: &str = "cherry-augments.json";
 pub const LISTS: &str = "augment-lists.json";
 pub const CHAMPIONS: &str = "champion-summary.json";
+/// Cap for each of the three files; the largest is under 1 MiB.
+pub const MAX_BYTES: u64 = 4 * 1024 * 1024;
 /// Mayhem's codename in Riot's data.
 pub const MAYHEM_MODE: &str = "KIWI";
 

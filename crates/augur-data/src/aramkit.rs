@@ -29,6 +29,10 @@ pub const MAX_PAIRS: usize = 3;
 /// read again instead of reused.
 pub const RULE: u32 = 4;
 const MAX_FILE: usize = 2 * 1024 * 1024;
+/// `data/versions.json` is a few hundred bytes.
+const VERSIONS_MAX_BYTES: u64 = 64 * 1024;
+/// `champion-rankings.json` is under 100 KiB.
+const RANKINGS_MAX_BYTES: u64 = 4 * 1024 * 1024;
 
 /// What the build keeps from one ARAMKit data set: no rates, only the pairs that passed.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -322,7 +326,10 @@ pub fn fetch_digest(
     items: &Items,
 ) -> Result<Digest, Stopped> {
     let stop = |error: String| Stopped { partial: None, error };
-    let versions = fetch.get(&format!("{base}/data/versions.json")).and_then(text).map_err(stop)?;
+    let versions = fetch
+        .get_capped(&format!("{base}/data/versions.json"), VERSIONS_MAX_BYTES)
+        .and_then(text)
+        .map_err(stop)?;
     let data_path = data_path(&versions).map_err(stop)?;
     let same = previous.filter(|p| p.data_path == data_path && p.rule == RULE);
     if let Some(p) = same.filter(|p| p.complete) {
@@ -338,7 +345,11 @@ pub fn fetch_digest(
         main_build: BTreeMap::new(),
     });
     let rankings = format!("{base}/{data_path}/stats/all/champion-rankings.json");
-    let ids = fetch.get(&rankings).and_then(text).and_then(|t| champion_ids(&t)).map_err(stop)?;
+    let ids = fetch
+        .get_capped(&rankings, RANKINGS_MAX_BYTES)
+        .and_then(text)
+        .and_then(|t| champion_ids(&t))
+        .map_err(stop)?;
     let todo: Vec<i64> = ids.into_iter().filter(|id| !digest.done.contains(id)).collect();
     let mut first = true;
     for id in todo {
@@ -379,10 +390,7 @@ fn read_champion(
     id: i64,
     items: &Items,
 ) -> Result<Judged, String> {
-    let bytes = fetch.get(&champion_url(base, data_path, id))?;
-    if bytes.len() > MAX_FILE {
-        return Err(format!("{} bytes, over the {MAX_FILE}-byte cap", bytes.len()));
-    }
+    let bytes = fetch.get_capped(&champion_url(base, data_path, id), MAX_FILE as u64)?;
     judge(&text(bytes)?, items)
 }
 
@@ -463,9 +471,15 @@ mod tests {
     struct Fake {
         bodies: HashMap<String, String>,
         asked: RefCell<Vec<String>>,
+        caps: RefCell<Vec<(String, u64)>>,
     }
 
     impl Fetch for Fake {
+        fn get_capped(&self, url: &str, max: u64) -> Result<Vec<u8>, String> {
+            self.caps.borrow_mut().push((url.to_string(), max));
+            self.get(url)
+        }
+
         fn get(&self, url: &str) -> Result<Vec<u8>, String> {
             self.asked.borrow_mut().push(url.to_string());
             self.bodies.get(url).map(|b| b.as_bytes().to_vec()).ok_or_else(|| format!("{url}: 404"))
@@ -483,6 +497,7 @@ mod tests {
         Fake {
             bodies: bodies.into_iter().map(|(u, b)| (u, b.to_string())).collect(),
             asked: RefCell::new(vec![]),
+            caps: RefCell::new(vec![]),
         }
     }
 
@@ -556,6 +571,15 @@ mod tests {
             "the median is 6 points: only 25.7 clears 7.5"
         );
         assert_eq!(f.asked.borrow().len(), 4);
+        let p = "B/data/16.23-20261202-0210df8b018f/stats/all";
+        let want = vec![
+            ("B/data/versions.json".to_string(), VERSIONS_MAX_BYTES),
+            (format!("{p}/champion-rankings.json"), RANKINGS_MAX_BYTES),
+            (format!("{p}/champion-details/22.json"), MAX_FILE as u64),
+            (format!("{p}/champion-details/1.json"), MAX_FILE as u64),
+        ];
+        assert_eq!(*f.caps.borrow(), want, "each file is asked with its own cap");
+        assert_eq!((VERSIONS_MAX_BYTES, RANKINGS_MAX_BYTES, MAX_FILE), (64 * 1024, 4 << 20, 2 << 20));
         let again = fake();
         assert_eq!(fetch_digest(&again, "B", Some(&d), Duration::ZERO, &items()).unwrap(), d);
         assert_eq!(*again.asked.borrow(), vec!["B/data/versions.json"], "same data set: one small file");
@@ -622,7 +646,7 @@ mod tests {
         assert_eq!(resume.asked.borrow().len(), 3, "versions, rankings and the one missing champion");
         assert_eq!((d.complete, d.done.len()), (true, 0));
         assert_eq!(d.pairs, BTreeMap::from([(22, vec![[1388, 2087]])]));
-        let none = Fake { bodies: HashMap::new(), asked: RefCell::new(vec![]) };
+        let none = Fake { bodies: HashMap::new(), asked: RefCell::new(vec![]), caps: RefCell::new(vec![]) };
         assert!(fetch_digest(&none, "B", None, Duration::ZERO, &items()).unwrap_err().partial.is_none());
     }
 

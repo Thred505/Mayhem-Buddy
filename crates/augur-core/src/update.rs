@@ -235,6 +235,44 @@ mod tests {
     }
 
     #[test]
+    fn every_startup_download_has_its_own_cap() {
+        let dir = temp_dir("update-caps");
+        let mut current = sample_pack();
+        current.tiers.clear();
+        let net = network(19, "16.23")
+            .with("GH/styles.json", &sample_styles(5).to_json())
+            .with_bytes("GH/icons.bin", sample_icons(5).encode())
+            .with("GH/reasons.json", &sample_reasons(3).to_json());
+        let (u, (_, pack_outcome), _) = heard(&net, current, &sample_styles(4), &dir);
+        assert_eq!(
+            (pack_outcome, u.styles.outcome, u.reasons_outcome),
+            (Outcome::Updated, Outcome::Updated, Outcome::Updated)
+        );
+        let asks = net.asks();
+        assert!(asks.len() >= 8, "{asks:?}");
+        for (url, cap) in &asks {
+            assert!(cap.is_some_and(|c| c < 64 * 1024 * 1024), "{url} was asked with {cap:?}");
+        }
+        const KIB: u64 = 1024;
+        const MIB: u64 = 1024 * KIB;
+        let caps = [
+            ("HX/main/latest.json", 64 * KIB),
+            ("HX/data-v19/p/hero_augments.json", 24 * MIB),
+            ("HX/data-v19/p/bands/casual/hero_augments.json", 24 * MIB),
+            ("HX/data-v19/p/bands/casual/hero_spells.json", 4 * MIB),
+            ("CD/cherry-augments.json", 4 * MIB),
+            ("CD/augment-lists.json", 4 * MIB),
+            ("CD/champion-summary.json", 4 * MIB),
+            ("GH/styles.json", 512 * KIB),
+            ("GH/icons.bin", 2 * MIB),
+            ("GH/reasons.json", MIB),
+        ];
+        for (url, cap) in caps {
+            assert_eq!(net.cap_for(url), Some(cap), "{url}");
+        }
+    }
+
+    #[test]
     fn a_step_whose_source_failed_first_keeps_the_later_numbers() {
         let dir = temp_dir("update-skipped");
         let mut current = sample_pack();

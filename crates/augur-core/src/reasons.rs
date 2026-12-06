@@ -148,13 +148,7 @@ impl Newer {
 
 /// Ask our repo once whether its card reasons are newer than `current`.
 pub fn find_newer(fetch: &dyn Fetch, base: &str, current: &Reasons) -> Result<Option<Newer>, String> {
-    let bytes = fetch.get(&format!("{base}/{REASONS_FILE}"))?;
-    if bytes.len() > MAX_REASONS_BYTES {
-        return Err(format!(
-            "{REASONS_FILE} is {} bytes, over the {MAX_REASONS_BYTES}-byte cap",
-            bytes.len()
-        ));
-    }
+    let bytes = fetch.get_capped(&format!("{base}/{REASONS_FILE}"), MAX_REASONS_BYTES as u64)?;
     let json = text(bytes)?;
     let reasons = Reasons::from_json(&json)?;
     Ok((reasons.version > current.version).then_some(Newer { json, reasons }))

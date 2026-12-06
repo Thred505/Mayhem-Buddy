@@ -502,10 +502,7 @@ impl Newer {
 
 /// Ask our repo once whether its list is newer than `current`.
 pub fn find_newer(fetch: &dyn Fetch, base: &str, current: &StylePack) -> Result<Option<Newer>, String> {
-    let bytes = fetch.get(&format!("{base}/{STYLES_FILE}"))?;
-    if bytes.len() > MAX_STYLES_BYTES {
-        return Err(format!("{STYLES_FILE} is {} bytes, over the {MAX_STYLES_BYTES}-byte cap", bytes.len()));
-    }
+    let bytes = fetch.get_capped(&format!("{base}/{STYLES_FILE}"), MAX_STYLES_BYTES as u64)?;
     let json = text(bytes)?;
     let (list, warnings) = StylePack::from_json(&json)?;
     Ok((list.version > current.version).then_some(Newer { json, list, warnings }))
@@ -542,10 +539,7 @@ pub fn keep(current: &StylePack, outcome: Outcome) -> Refreshed {
 }
 
 fn fetch_icons(fetch: &dyn Fetch, base: &str, version: u64) -> Result<Icons, String> {
-    let bytes = fetch.get(&format!("{base}/{ICONS_FILE}"))?;
-    if bytes.len() > MAX_ICONS_BYTES {
-        return Err(format!("{ICONS_FILE} is {} bytes, over the {MAX_ICONS_BYTES}-byte cap", bytes.len()));
-    }
+    let bytes = fetch.get_capped(&format!("{base}/{ICONS_FILE}"), MAX_ICONS_BYTES as u64)?;
     let icons = Icons::decode(&bytes)?;
     if icons.version != version {
         return Err(format!("{ICONS_FILE} is for v{}, not v{version}", icons.version));

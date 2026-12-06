@@ -7,6 +7,9 @@ pub const KIWI_BIN_URL: &str =
     "https://raw.communitydragon.org/latest/game/maps/modespecificdata/kiwi.bin.json";
 pub const STRINGTABLE_URL: &str =
     "https://raw.communitydragon.org/latest/game/en_us/data/menu/en_us/lol.stringtable.json";
+/// Download caps. `kiwi.bin.json` is about 10 MiB and the string table about 32 MiB.
+pub const KIWI_BIN_MAX_BYTES: u64 = 64 * 1024 * 1024;
+pub const STRINGTABLE_MAX_BYTES: u64 = 128 * 1024 * 1024;
 
 /// Augment id -> tooltip text with Riot's markup (`<scaleAP>`, `<speed>`, …) still in it.
 ///

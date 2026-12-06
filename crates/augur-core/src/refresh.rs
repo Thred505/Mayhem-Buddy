@@ -135,7 +135,9 @@ fn newer_pack(
         (current.augments.clone(), current.champions.clone())
     } else {
         step(Step::Lists);
-        let get = |file| -> Result<String, String> { text(fetch.get(&cdragon::url(&s.cdragon, file))?) };
+        let get = |file| -> Result<String, String> {
+            text(fetch.get_capped(&cdragon::url(&s.cdragon, file), cdragon::MAX_BYTES)?)
+        };
         let mut augments = cdragon::mayhem_augments(&get(cdragon::CHERRY)?, &get(cdragon::LISTS)?)?;
         // Tags are drafted at build time; keep them for augments that still exist.
         for a in &mut augments {

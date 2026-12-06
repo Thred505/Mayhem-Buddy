@@ -7,6 +7,9 @@ use augur_core::riot::MAYHEM_MODE;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+/// `summoner.json` is under 100 KiB.
+pub const SUMMONER_MAX_BYTES: u64 = 1024 * 1024;
+
 pub fn summoner_url(version: &str) -> String {
     format!("https://ddragon.leagueoflegends.com/cdn/{version}/data/en_US/summoner.json")
 }
@@ -88,7 +91,7 @@ pub fn add_icons(
         }
         let spell =
             spells.by_id.get(id).ok_or_else(|| format!("summoner spell {id} isn't in summoner.json"))?;
-        let png = fetch.get(&icon_url(version, &spell.image))?;
+        let png = fetch.get_capped(&icon_url(version, &spell.image), items::ICON_MAX_BYTES)?;
         let small = items::small_icon(&png).map_err(|e| format!("summoner spell {id}'s icon: {e}"))?;
         icons.png.insert(*id, small);
     }
@@ -112,9 +115,14 @@ mod tests {
       "SummonerBlank": {"key": "91", "name": " ", "image": {"full": "SummonerBlank.png"}, "modes": ["KIWI"]}
     }}"#;
 
-    struct Served(HashMap<String, Vec<u8>>);
+    struct Served(HashMap<String, Vec<u8>>, std::cell::RefCell<Vec<u64>>);
 
     impl Fetch for Served {
+        fn get_capped(&self, url: &str, max: u64) -> Result<Vec<u8>, String> {
+            self.1.borrow_mut().push(max);
+            self.get(url)
+        }
+
         fn get(&self, url: &str) -> Result<Vec<u8>, String> {
             self.0.get(url).cloned().ok_or_else(|| format!("{url}: 404"))
         }
@@ -159,16 +167,21 @@ mod tests {
         let spells = Spells::parse(SUMMONER_SAMPLE).unwrap();
         let names = spells.names([]).unwrap();
         let v = "16.23.1";
-        let served = Served(HashMap::from([
-            (icon_url(v, "SummonerFlash.png"), png()),
-            (icon_url(v, "SummonerSnowball.png"), png()),
-        ]));
+        let served = Served(
+            HashMap::from([
+                (icon_url(v, "SummonerFlash.png"), png()),
+                (icon_url(v, "SummonerSnowball.png"), png()),
+            ]),
+            Default::default(),
+        );
         let mut icons = Icons { version: 5, png: BTreeMap::from([(3118, png())]) };
         add_icons(&mut icons, &spells, &names, &served, v).unwrap();
         assert_eq!(icons.png.keys().copied().collect::<Vec<_>>(), vec![4, 32, 3118]);
         let flash = image::load_from_memory(&icons.png[&4]).unwrap();
         assert_eq!((flash.width(), flash.height()), (items::ICON_SIZE, items::ICON_SIZE));
         assert_eq!(Icons::decode(&icons.encode()).unwrap(), icons, "the file still loads");
+        assert_eq!(*served.1.borrow(), vec![items::ICON_MAX_BYTES; 2], "each icon is asked with its cap");
+        assert_eq!(items::ICON_MAX_BYTES, 1 << 20);
     }
 
     #[test]
@@ -176,7 +189,7 @@ mod tests {
         let spells = Spells::parse(SUMMONER_SAMPLE).unwrap();
         let names = spells.names([]).unwrap();
         let v = "16.23.1";
-        let served = Served(HashMap::from([(icon_url(v, "SummonerFlash.png"), png())]));
+        let served = Served(HashMap::from([(icon_url(v, "SummonerFlash.png"), png())]), Default::default());
         let mut clash = Icons { version: 5, png: BTreeMap::from([(32, png())]) };
         let err = add_icons(&mut clash, &spells, &names, &served, v).unwrap_err();
         assert!(err.contains("summoner spell 32 has the same id as an item icon"), "{err}");

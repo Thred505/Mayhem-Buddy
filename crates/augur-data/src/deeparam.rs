@@ -14,6 +14,9 @@ pub const CATALOG_FILE: &str = "data/estimates/synergy_catalog_augments.json";
 pub const KITS_FILE: &str = "data/estimates/kit_relations.json";
 /// The catalog is 18 KB and the kit file 652 KB.
 pub const MAX_BYTES: usize = 4 * 1024 * 1024;
+/// Download caps: the catalog is a few hundred KiB, the kit numbers about 1 MiB.
+pub const CATALOG_MAX_BYTES: u64 = 1024 * 1024;
+pub const KITS_MAX_BYTES: u64 = MAX_BYTES as u64;
 /// Catalog names no Mayhem augment of ours matches.
 pub const CATALOG_ONLY: &[&str] = &["Guilty Pleasure", "Yowch, My Coins!"];
 /// Our augments the catalog doesn't list.

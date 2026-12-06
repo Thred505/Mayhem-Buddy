@@ -5,6 +5,10 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 pub const VERSIONS_URL: &str = "https://ddragon.leagueoflegends.com/api/versions.json";
+/// Download caps. `versions.json` is about 100 KiB, `item.json` about 700 KiB, an icon a few KiB.
+pub const VERSIONS_MAX_BYTES: u64 = 1024 * 1024;
+pub const ITEM_MAX_BYTES: u64 = 8 * 1024 * 1024;
+pub const ICON_MAX_BYTES: u64 = 1024 * 1024;
 /// Icons are scaled to this many pixels square before they are bundled.
 pub const ICON_SIZE: u32 = 48;
 

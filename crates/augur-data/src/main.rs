@@ -60,16 +60,17 @@ fn main() -> ExitCode {
 
 fn build(dir: &Path) -> Result<(), String> {
     let http = Http::new();
-    let get = |url: &str| -> Result<String, String> { text(http.get(url)?) };
+    let get = |url: &str, max: u64| -> Result<String, String> { text(http.get_capped(url, max)?) };
 
     println!("CommunityDragon augment and champion lists…");
     let cd = |file| cdragon::url(cdragon::BASE, file);
-    let mut augments = cdragon::mayhem_augments(&get(&cd(cdragon::CHERRY))?, &get(&cd(cdragon::LISTS))?)?;
-    let champions = cdragon::champions(&get(&cd(cdragon::CHAMPIONS))?)?;
+    let list = |file| get(&cd(file), cdragon::MAX_BYTES);
+    let mut augments = cdragon::mayhem_augments(&list(cdragon::CHERRY)?, &list(cdragon::LISTS)?)?;
+    let champions = cdragon::champions(&list(cdragon::CHAMPIONS)?)?;
 
     println!("Augment text (about 45 MB)…");
-    let kiwi_bin = get(kiwi::KIWI_BIN_URL)?;
-    let texts = kiwi::augment_texts(&kiwi_bin, &get(kiwi::STRINGTABLE_URL)?)?;
+    let kiwi_bin = get(kiwi::KIWI_BIN_URL, kiwi::KIWI_BIN_MAX_BYTES)?;
+    let texts = kiwi::augment_texts(&kiwi_bin, &get(kiwi::STRINGTABLE_URL, kiwi::STRINGTABLE_MAX_BYTES)?)?;
     let auto = tags::draft_all(&augments, &texts);
     // Written with starter.json once every download has worked, so a failed build changes nothing.
     let auto_json = tags::auto_json(&augments, &auto);
@@ -118,25 +119,32 @@ fn build_styles(
     kiwi_bin: &str,
     texts: &HashMap<i64, String>,
 ) -> Result<(), String> {
-    let get = |url: &str| -> Result<String, String> { text(http.get(url)?) };
+    let get = |url: &str, max: u64| -> Result<String, String> { text(http.get_capped(url, max)?) };
     let edits = style_build::load_edits(&read_or_empty(&dir.join("styles.edits.json"))?)?;
 
     println!("\nPlay styles: Data Dragon items and champions, AramHex core builds…");
-    let version = items::latest_version(&get(items::VERSIONS_URL)?)?;
-    let items = items::Items::parse(&get(&items::item_url(&version))?)?;
-    let summoner = summoner::Spells::parse(&get(&summoner::summoner_url(&version))?)?;
+    let version = items::latest_version(&get(items::VERSIONS_URL, items::VERSIONS_MAX_BYTES)?)?;
+    let items = items::Items::parse(&get(&items::item_url(&version), items::ITEM_MAX_BYTES)?)?;
+    let summoner =
+        summoner::Spells::parse(&get(&summoner::summoner_url(&version), summoner::SUMMONER_MAX_BYTES)?)?;
     let spell_names = summoner.names(pack.spells.values().flatten().flat_map(|p| p.spells))?;
-    let core_bytes = aramhex::download_bytes(http, aramhex::BASE, latest, aramhex::CORE_BUILDS_FILE)?;
+    let core_bytes = aramhex::download_bytes(
+        http,
+        aramhex::BASE,
+        latest,
+        aramhex::CORE_BUILDS_FILE,
+        aramhex::CORE_BUILDS_MAX_BYTES,
+    )?;
     let core_builds = items::core_builds(&text(core_bytes)?)?;
     let values = kiwi::augment_values(kiwi_bin)?;
-    let facts = champdata::champions(&get(&champdata::full_url(&version))?)?;
+    let facts = champdata::champions(&get(&champdata::full_url(&version), champdata::FULL_MAX_BYTES)?)?;
     let roles = facts.iter().map(|(id, f)| (*id, f.roles.clone())).collect();
     let cooldowns = facts.iter().map(|(id, f)| (*id, f.cooldowns.clone())).collect();
     let unread: Vec<&str> =
         pack.champions.iter().filter(|c| !facts.contains_key(&c.id)).map(|c| c.name.as_str()).collect();
 
     println!("arammayhem combos…");
-    let combos = combos::parse(&http.get(combos::URL)?)?;
+    let combos = combos::parse(&http.get_capped(combos::URL, combos::MAX_BYTES as u64)?)?;
     println!("ARAMKit pairs (each champion file a second apart, only for a new ARAMKit data set)…");
     let digest_path = dir.join(aramkit::DIGEST_FILE);
     let previous_digest = match std::fs::read_to_string(&digest_path) {
@@ -214,8 +222,11 @@ fn build_styles(
     }
 
     println!("Card reasons: DeepARAM's augment catalog and kit numbers (commit {})…", &deeparam::COMMIT[..7]);
-    let catalog = deeparam::catalog(&http.get(&deeparam::url(deeparam::CATALOG_FILE))?)?;
-    let kits = deeparam::kits(&http.get(&deeparam::url(deeparam::KITS_FILE))?)?;
+    let catalog = deeparam::catalog(
+        &http.get_capped(&deeparam::url(deeparam::CATALOG_FILE), deeparam::CATALOG_MAX_BYTES)?,
+    )?;
+    let kits =
+        deeparam::kits(&http.get_capped(&deeparam::url(deeparam::KITS_FILE), deeparam::KITS_MAX_BYTES)?)?;
     let ranked: Vec<Champion> =
         pack.champions.iter().filter(|c| pack.tiers.contains_key(&c.id)).cloned().collect();
     println!("CommunityDragon champion files for {} champions (one a second)…", ranked.len());
@@ -244,7 +255,7 @@ fn build_styles(
     );
     let mut icons = Icons { version: built.styles.version, png: BTreeMap::new() };
     for id in built.styles.items.keys() {
-        let png = http.get(&items::icon_url(&version, *id))?;
+        let png = http.get_capped(&items::icon_url(&version, *id), items::ICON_MAX_BYTES)?;
         icons.png.insert(*id, items::small_icon(&png).map_err(|e| format!("item {id}'s icon: {e}"))?);
     }
     summoner::add_icons(&mut icons, &summoner, &built.styles.spells, http, &version)?;

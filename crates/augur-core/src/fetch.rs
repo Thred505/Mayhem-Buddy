@@ -5,10 +5,42 @@ use std::time::Duration;
 pub trait Fetch {
     /// The response body, or an error naming the URL. Non-2xx responses are errors.
     fn get(&self, url: &str) -> Result<Vec<u8>, String>;
+
+    /// The same, refusing a body over `max` bytes. `Http` stops reading at the cap; this default
+    /// reads the body and then refuses it, which is all a stand-in for the network needs.
+    fn get_capped(&self, url: &str, max: u64) -> Result<Vec<u8>, String> {
+        let body = self.get(url)?;
+        if body.len() as u64 > max {
+            return Err(format!("{url}: {} bytes, over the {max}-byte cap", body.len()));
+        }
+        Ok(body)
+    }
 }
 
-/// Bodies above this are refused. The largest file Augur reads is the 32 MB string table.
+/// Bodies above this are refused by `Http::get`, for a download that has no cap of its own.
 const MAX_BODY: u64 = 64 * 1024 * 1024;
+
+/// How long each stage of a download may take before it gives up.
+#[derive(Clone, Copy, Debug)]
+pub struct Timeouts {
+    pub resolve: Duration,
+    pub connect: Duration,
+    /// Each wait for more bytes, so a server that goes quiet is dropped, however big the file.
+    pub per_read: Duration,
+    /// The whole download.
+    pub global: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Timeouts {
+            resolve: Duration::from_secs(10),
+            connect: Duration::from_secs(10),
+            per_read: Duration::from_secs(30),
+            global: Duration::from_secs(120),
+        }
+    }
+}
 
 pub struct Http {
     agent: ureq::Agent,
@@ -16,9 +48,26 @@ pub struct Http {
 
 impl Http {
     pub fn new() -> Http {
+        Http::with_timeouts(Timeouts::default())
+    }
+
+    pub fn with_timeouts(timeouts: Timeouts) -> Http {
+        Http::build(timeouts, true)
+    }
+
+    /// Plain HTTP, so a test can talk to a loopback socket. Never used outside tests.
+    #[cfg(test)]
+    fn unencrypted_for_tests(timeouts: Timeouts) -> Http {
+        Http::build(timeouts, false)
+    }
+
+    fn build(timeouts: Timeouts, https_only: bool) -> Http {
         let agent = ureq::Agent::config_builder()
-            .https_only(true)
-            .timeout_global(Some(Duration::from_secs(120)))
+            .https_only(https_only)
+            .timeout_resolve(Some(timeouts.resolve))
+            .timeout_connect(Some(timeouts.connect))
+            .timeout_per_read(Some(timeouts.per_read))
+            .timeout_global(Some(timeouts.global))
             .user_agent(concat!("Augur/", env!("CARGO_PKG_VERSION")))
             .build()
             .into();
@@ -34,11 +83,100 @@ impl Default for Http {
 
 impl Fetch for Http {
     fn get(&self, url: &str) -> Result<Vec<u8>, String> {
+        self.get_capped(url, MAX_BODY)
+    }
+
+    fn get_capped(&self, url: &str, max: u64) -> Result<Vec<u8>, String> {
         let mut res = self.agent.get(url).call().map_err(|e| format!("{url}: {e}"))?;
-        res.body_mut().with_config().limit(MAX_BODY).read_to_vec().map_err(|e| format!("{url}: {e}"))
+        res.body_mut().with_config().limit(max).read_to_vec().map_err(|e| format!("{url}: {e}"))
     }
 }
 
 pub fn text(bytes: Vec<u8>) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|e| format!("not UTF-8: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testkit::FakeFetch;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::time::Instant;
+
+    /// Only `get` is written, so `get_capped` is the trait's own.
+    struct Plain(Vec<u8>);
+
+    impl Fetch for Plain {
+        fn get(&self, _url: &str) -> Result<Vec<u8>, String> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn get_capped_refuses_a_body_over_the_cap() {
+        let err = Plain(vec![0; 11]).get_capped("u", 10).unwrap_err();
+        assert_eq!(err, "u: 11 bytes, over the 10-byte cap");
+        assert_eq!(Plain(vec![0; 10]).get_capped("u", 10).unwrap().len(), 10);
+        let fake = FakeFetch::new().with("u", "12345678901");
+        assert!(fake.get_capped("u", 10).unwrap_err().contains("over the 10-byte cap"));
+        assert_eq!(fake.get_capped("u", 11).unwrap().len(), 11);
+    }
+
+    /// A loopback server that answers two requests with `body` and closes. Returns its URL.
+    fn serve(body: Vec<u8>) -> (String, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/f", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 2048];
+                let _ = s.read(&mut buf);
+                let head =
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = s.write_all(head.as_bytes());
+                let _ = s.write_all(&body);
+            }
+        });
+        (url, handle)
+    }
+
+    #[test]
+    fn http_never_reads_past_the_cap() {
+        let (url, server) = serve(vec![b'x'; 2000]);
+        let http = Http::unencrypted_for_tests(Timeouts::default());
+        let err = http.get_capped(&url, 1000).unwrap_err();
+        assert!(err.starts_with(&url), "{err}");
+        assert_eq!(http.get_capped(&url, 2000).unwrap().len(), 2000);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_stalled_server_gives_up_within_the_read_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/f", listener.local_addr().unwrap());
+        let (done, finished) = mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let _ = finished.recv(); // holds the connection open, never answers
+            drop(stream);
+        });
+        let timeouts = Timeouts { per_read: Duration::from_secs(1), ..Timeouts::default() };
+        let http = Http::unencrypted_for_tests(timeouts);
+        let start = Instant::now();
+        assert!(http.get_capped(&url, 1000).is_err());
+        assert!(start.elapsed() < Duration::from_secs(5), "took {:?}", start.elapsed());
+        done.send(()).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn the_default_timeouts_are_the_documented_ones() {
+        let t = Timeouts::default();
+        assert_eq!(
+            (t.resolve.as_secs(), t.connect.as_secs(), t.per_read.as_secs(), t.global.as_secs()),
+            (10, 10, 30, 120)
+        );
+    }
 }

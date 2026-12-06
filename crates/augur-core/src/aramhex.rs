@@ -15,6 +15,16 @@ pub const CORE_BUILDS_FILE: &str = "core_builds.json";
 /// Champion id -> summoner-spell pair -> stats, casual band (read by the spell ranking).
 pub const SPELLS_FILE: &str = "bands/casual/hero_spells.json";
 
+/// Download caps. Each is a few times today's file, so growth is fine and a wrong file is not.
+/// `latest.json` is under 1 KiB.
+pub const LATEST_MAX_BYTES: u64 = 64 * 1024;
+/// Each `hero_augments.json` is about 6 MiB.
+pub const STATS_MAX_BYTES: u64 = 24 * 1024 * 1024;
+/// `hero_spells.json` is under 1 MiB.
+pub const SPELLS_MAX_BYTES: u64 = 4 * 1024 * 1024;
+/// `core_builds.json` is under 200 KiB.
+pub const CORE_BUILDS_MAX_BYTES: u64 = 1024 * 1024;
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct FileEntry {
     pub sha256: String,
@@ -94,24 +104,30 @@ pub fn verify(latest: &Latest, file: &str, bytes: &[u8]) -> Result<(), String> {
 }
 
 pub fn fetch_latest(fetch: &dyn Fetch, base: &str) -> Result<Latest, String> {
-    parse_latest(&text(fetch.get(&latest_url(base))?)?)
+    parse_latest(&text(fetch.get_capped(&latest_url(base), LATEST_MAX_BYTES)?)?)
 }
 
-/// Download one file of `latest` and verify it.
-pub fn download_bytes(fetch: &dyn Fetch, base: &str, latest: &Latest, file: &str) -> Result<Vec<u8>, String> {
-    let bytes = fetch.get(&file_url(base, latest, file))?;
+/// Download one file of `latest`, at most `max` bytes, and verify it.
+pub fn download_bytes(
+    fetch: &dyn Fetch,
+    base: &str,
+    latest: &Latest,
+    file: &str,
+    max: u64,
+) -> Result<Vec<u8>, String> {
+    let bytes = fetch.get_capped(&file_url(base, latest, file), max)?;
     verify(latest, file, &bytes)?;
     Ok(bytes)
 }
 
 /// Download one stats file of `latest`, verify it, and parse it.
 pub fn download(fetch: &dyn Fetch, base: &str, latest: &Latest, file: &str) -> Result<HeroAugments, String> {
-    parse_hero_augments(&text(download_bytes(fetch, base, latest, file)?)?)
+    parse_hero_augments(&text(download_bytes(fetch, base, latest, file, STATS_MAX_BYTES)?)?)
 }
 
 /// Download the spell-pair stats of `latest`, verify them, and parse them.
 pub fn download_spells(fetch: &dyn Fetch, base: &str, latest: &Latest) -> Result<HeroSpells, String> {
-    parse_hero_spells(&text(download_bytes(fetch, base, latest, SPELLS_FILE)?)?)
+    parse_hero_spells(&text(download_bytes(fetch, base, latest, SPELLS_FILE, SPELLS_MAX_BYTES)?)?)
 }
 
 #[cfg(test)]

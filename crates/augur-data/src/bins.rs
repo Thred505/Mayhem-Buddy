@@ -94,10 +94,7 @@ pub fn fetch_all(
 }
 
 fn read(fetch: &dyn Fetch, alias: &str) -> Result<SlotTags, String> {
-    let bytes = fetch.get(&url(alias))?;
-    if bytes.len() > MAX_BYTES {
-        return Err(format!("{} bytes, over the {MAX_BYTES}-byte cap", bytes.len()));
-    }
+    let bytes = fetch.get_capped(&url(alias), MAX_BYTES as u64)?;
     slot_tags(&text(bytes)?)
 }
 
@@ -127,6 +124,20 @@ mod tests {
 
     struct Fake(HashMap<String, String>);
 
+    /// Serves one champion file and keeps the cap it was asked with.
+    struct Capped(std::cell::Cell<Option<u64>>);
+
+    impl Fetch for Capped {
+        fn get(&self, _url: &str) -> Result<Vec<u8>, String> {
+            Ok(GRAVES.as_bytes().to_vec())
+        }
+
+        fn get_capped(&self, url: &str, max: u64) -> Result<Vec<u8>, String> {
+            self.0.set(Some(max));
+            self.get(url)
+        }
+    }
+
     impl Fetch for Fake {
         fn get(&self, url: &str) -> Result<Vec<u8>, String> {
             self.0.get(url).map(|b| b.as_bytes().to_vec()).ok_or_else(|| format!("{url}: 404"))
@@ -149,6 +160,14 @@ mod tests {
         assert!(t.passive.is_empty(), "the passive has no tags");
         assert!(slot_tags("{}").unwrap_err().contains("no root CharacterRecord"));
         assert!(slot_tags("[]").is_err());
+    }
+
+    #[test]
+    fn a_champion_file_is_asked_with_its_cap() {
+        let fetch = Capped(std::cell::Cell::new(None));
+        read(&fetch, "Graves").unwrap();
+        assert_eq!(fetch.0.get(), Some(MAX_BYTES as u64));
+        assert_eq!(MAX_BYTES, 2 << 20);
     }
 
     #[test]

@@ -10,11 +10,13 @@ use std::sync::Mutex;
 pub struct FakeFetch {
     bodies: HashMap<String, Vec<u8>>,
     pub asked: Mutex<Vec<String>>,
+    /// Every ask with the cap it carried; `get` has none.
+    asks: Mutex<Vec<(String, Option<u64>)>>,
 }
 
 impl FakeFetch {
     pub fn new() -> FakeFetch {
-        FakeFetch { bodies: HashMap::new(), asked: Mutex::new(Vec::new()) }
+        FakeFetch { bodies: HashMap::new(), asked: Mutex::new(Vec::new()), asks: Mutex::new(Vec::new()) }
     }
 
     /// The same, without `url`: asking for it fails like a 404.
@@ -36,12 +38,35 @@ impl FakeFetch {
     pub fn was_asked(&self, url: &str) -> bool {
         self.asked.lock().unwrap().iter().any(|u| u == url)
     }
+
+    /// Every ask in order, with the cap it was made with (`None` for a plain `get`).
+    pub fn asks(&self) -> Vec<(String, Option<u64>)> {
+        self.asks.lock().unwrap().clone()
+    }
+
+    /// The cap `url` was first asked with, or `None` when it wasn't asked or was asked uncapped.
+    pub fn cap_for(&self, url: &str) -> Option<u64> {
+        self.asks.lock().unwrap().iter().find(|(u, _)| u == url).and_then(|(_, cap)| *cap)
+    }
+
+    fn serve(&self, url: &str, cap: Option<u64>) -> Result<Vec<u8>, String> {
+        self.asked.lock().unwrap().push(url.to_string());
+        self.asks.lock().unwrap().push((url.to_string(), cap));
+        self.bodies.get(url).cloned().ok_or_else(|| format!("{url}: 404"))
+    }
 }
 
 impl Fetch for FakeFetch {
     fn get(&self, url: &str) -> Result<Vec<u8>, String> {
-        self.asked.lock().unwrap().push(url.to_string());
-        self.bodies.get(url).cloned().ok_or_else(|| format!("{url}: 404"))
+        self.serve(url, None)
+    }
+
+    fn get_capped(&self, url: &str, max: u64) -> Result<Vec<u8>, String> {
+        let body = self.serve(url, Some(max))?;
+        if body.len() as u64 > max {
+            return Err(format!("{url}: {} bytes, over the {max}-byte cap", body.len()));
+        }
+        Ok(body)
     }
 }
 
@@ -63,6 +88,15 @@ mod tests {
         assert_eq!(fake.get("u1").unwrap(), b"body");
         assert!(fake.get("u2").unwrap_err().contains("404"));
         assert!(fake.was_asked("u1") && fake.was_asked("u2"));
+    }
+
+    #[test]
+    fn fake_fetch_records_the_cap_each_url_was_asked_with() {
+        let fake = FakeFetch::new().with("a", "x").with("b", "y");
+        fake.get("a").unwrap();
+        fake.get_capped("b", 7).unwrap();
+        assert_eq!((fake.cap_for("a"), fake.cap_for("b"), fake.cap_for("c")), (None, Some(7), None));
+        assert_eq!(fake.asks(), vec![("a".to_string(), None), ("b".to_string(), Some(7))]);
     }
 
     #[test]
