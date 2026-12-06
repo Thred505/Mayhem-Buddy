@@ -44,9 +44,10 @@ pub struct OverlayWindow {
 }
 
 impl OverlayWindow {
-    /// This process's overlay window, once eframe has made it.
-    pub fn find() -> Option<OverlayWindow> {
-        let title = HSTRING::from(augur_ui::shell::OVERLAY_TITLE);
+    /// This process's window titled `title` (the overlay's, or the spells window's), once eframe
+    /// has made it.
+    pub fn find(title: &str) -> Option<OverlayWindow> {
+        let title = HSTRING::from(title);
         let pid = unsafe { GetCurrentProcessId() };
         let mut after = None;
         for _ in 0..LOOK_AT {

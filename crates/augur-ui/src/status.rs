@@ -1,14 +1,12 @@
 //! The main window: the brush wordmark, what Augur is doing (brush-lettered, with your champion in
 //! red ink), the data it uses, and two buttons. Status only: picks and cards belong to the overlay,
-//! and the spells panel shows here only when it has no room beside the League client.
+//! and the spells to their own window beside the League client.
 
-use crate::overlay::ItemIcons;
 use crate::theme::{self, BUTTON, BUTTON_TEXT, DATA, INK, MAIN_WIDTH, SUB, TEXT};
-use crate::{brand, fonts, lobby};
+use crate::{brand, fonts};
 use augur_core::game::Status;
-use augur_core::lobby::LobbySpells;
 use egui::epaint::TextShape;
-use egui::{Align, Color32, Galley, Layout, Pos2, RichText, Sense, Shape, Ui, UiBuilder, Vec2, vec2};
+use egui::{Align, Color32, Galley, Layout, Pos2, RichText, Sense, Shape, Ui, Vec2, vec2};
 use std::sync::Arc;
 
 /// The sub-line's width: it wraps 14 points short of the 344-point text column, so a long line
@@ -118,12 +116,6 @@ fn sub_line(ui: &Ui, text: &Lines, width: f32) -> SubLine {
 
 /// Paint the main window's content.
 pub fn draw(ui: &mut Ui, view: &View) -> Action {
-    draw_with_spells(ui, view, None)
-}
-
-/// Paint the main window's content, with champion select's `spells` panel under the status line
-/// when it's given: the window grows by the panel's height.
-pub fn draw_with_spells(ui: &mut Ui, view: &View, spells: Option<(&LobbySpells, &mut ItemIcons)>) -> Action {
     let (pad_x, pad_top, pad_bottom) = (28.0, 10.0, 22.0);
     let width = MAIN_WIDTH - 2.0 * pad_x;
     let text = lines(view.status, view.champion.as_deref());
@@ -149,16 +141,6 @@ pub fn draw_with_spells(ui: &mut Ui, view: &View, spells: Option<(&LobbySpells, 
             brushed(ui, name, area.min, INK, 2.0);
         }
         ui.painter().galley(area.min + sub.rest_at, sub.rest, SUB);
-        if let Some((spells, icons)) = spells {
-            let (rect, _) = ui.allocate_exact_size(lobby::panel_size(spells), Sense::hover());
-            lobby::paint(
-                &mut ui.new_child(UiBuilder::new().max_rect(rect)),
-                spells,
-                lobby::Layout::Panel,
-                &[],
-                icons,
-            );
-        }
         ui.add_space(26.0);
         let data = theme::lines(ui, &view.data, fonts::ui(12.0), DATA, width, 1);
         let (rect, _) = ui.allocate_exact_size(vec2(width, data.size().y), Sense::hover());

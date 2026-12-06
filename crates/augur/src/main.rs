@@ -32,6 +32,8 @@ mod place;
 mod report;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod run;
+#[cfg(windows)]
+mod spells_window;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod watch;
 #[cfg(windows)]

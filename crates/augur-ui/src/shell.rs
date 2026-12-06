@@ -13,7 +13,7 @@ use augur_core::geometry::Rect;
 use augur_core::icons::Icons;
 use augur_core::lobby::LobbySpells;
 use augur_core::overlay::Overlay;
-use egui::{Pos2, Ui, UiBuilder, Vec2, ViewportBuilder, ViewportCommand, ViewportId, WindowLevel, vec2};
+use egui::{Pos2, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId, WindowLevel, vec2};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -46,6 +46,69 @@ pub fn overlay_viewport() -> ViewportBuilder {
         .with_drag_and_drop(false)
         .with_inner_size([1.0, 1.0])
         .with_position([-32000.0, -32000.0])
+}
+
+/// The spells window's title: not "Augur" (the one-Augur guard), nor the overlay's.
+pub const SPELLS_TITLE: &str = "Augur spells";
+
+/// The spells window's viewport id.
+pub fn spells_id() -> ViewportId {
+    ViewportId::from_hash_of("augur-spells")
+}
+
+/// The spells window, made only while a Mayhem champion select has spells to show: see-through
+/// around its ground, clickable (not click-through), always on top, never active, off the taskbar.
+/// It starts hidden, 1x1 and off-screen; the app places and shows it on its HWND. The same value
+/// every pass, so egui never sends the window a change.
+pub fn spells_viewport() -> ViewportBuilder {
+    ViewportBuilder::default()
+        .with_title(SPELLS_TITLE)
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_mouse_passthrough(false)
+        .with_window_level(WindowLevel::AlwaysOnTop)
+        .with_taskbar(false)
+        .with_active(false)
+        .with_visible(false)
+        .with_resizable(false)
+        .with_drag_and_drop(false)
+        .with_inner_size([1.0, 1.0])
+        .with_position([-32000.0, -32000.0])
+}
+
+/// Each pair's row state, in order: "Set" or "Couldn't set" for the pair in `set`, else pressed
+/// for the row `pressed` (the pointer down on it, or its spells being set), else hover for the row
+/// under the pointer (`hover`), else at rest. A `set` pair no longer shown marks nothing.
+pub fn row_states(
+    spells: &LobbySpells,
+    set: Option<([i64; 2], bool)>,
+    hover: Option<usize>,
+    pressed: Option<usize>,
+) -> Vec<lobby::RowState> {
+    use lobby::RowState::{Failed, Hover, Pressed, Rest, Set};
+    spells
+        .pairs
+        .iter()
+        .enumerate()
+        .map(|(i, pair)| match set {
+            Some((spells, ok)) if spells == pair.spells => {
+                if ok {
+                    Set
+                } else {
+                    Failed
+                }
+            }
+            _ if pressed == Some(i) => Pressed,
+            _ if hover == Some(i) => Hover,
+            _ => Rest,
+        })
+        .collect()
+}
+
+/// The row of `rows` (the painter's rects, in order) that holds `pos`; on an edge two rows share,
+/// the lower one.
+pub fn row_at(rows: &[egui::Rect], pos: Pos2) -> Option<usize> {
+    rows.iter().rposition(|r| r.contains(pos))
 }
 
 /// Where the overlay window is, as its last pass left it.
@@ -111,54 +174,6 @@ pub struct Lobby {
     /// A pair just clicked, and whether the client took it: the row says "Set" or "Couldn't set"
     /// for a moment.
     pub set: Option<([i64; 2], bool)>,
-}
-
-/// Where the spells panel goes beside League's client window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Dock {
-    /// The panel's rect, docked to the client's left edge.
-    Left(Rect),
-    /// The panel's rect, docked to the client's right edge.
-    Right(Rect),
-    /// No room beside the client: the panel goes in Augur's main window.
-    Main,
-}
-
-/// Where a `panel` of that size (width, height) goes beside the `client` window, in screen pixels:
-/// `gap` away from its left edge if it fits in `work`, the work area of the client's monitor,
-/// else `gap` away from its right edge, else in the main window. It is level with the client's top,
-/// moved to stay inside `work`. A panel taller than `work` fits nowhere.
-pub fn dock(client: Rect, work: Rect, panel: (i32, i32), gap: i32) -> Dock {
-    let (w, h) = panel;
-    let bottom = work.y.saturating_add(work.h);
-    if h > work.h || w > work.w {
-        return Dock::Main;
-    }
-    let y = client.y.clamp(work.y, bottom - h);
-    let right = work.x.saturating_add(work.w);
-    let left_x = client.x.saturating_sub(gap).saturating_sub(w);
-    if left_x >= work.x {
-        return Dock::Left(Rect { x: left_x, y, w, h });
-    }
-    let right_x = client.x.saturating_add(client.w).saturating_add(gap);
-    if right_x.saturating_add(w) <= right {
-        return Dock::Right(Rect { x: right_x, y, w, h });
-    }
-    Dock::Main
-}
-
-/// The space between the League client window and the spells panel, in points.
-pub const PANEL_GAP: f32 = 8.0;
-
-/// Where `lobby`'s spells panel goes: beside the client window, at its monitor's scale (the panel's
-/// size rounded up to whole pixels), when the client is there, not minimized, and has room beside
-/// it on its monitor; else in the main window. The overlay window and the main window both ask
-/// this, so they agree.
-pub fn panel_dock(lobby: &Lobby) -> Dock {
-    let Some(client) = lobby.client.filter(|c| !c.minimized) else { return Dock::Main };
-    let size = lobby::panel_size(&lobby.spells) * client.scale;
-    let gap = (PANEL_GAP * client.scale).round() as i32;
-    dock(client.rect, client.work, (size.x.ceil() as i32, size.y.ceil() as i32), gap)
 }
 
 /// Where the spells window goes for the League client: beside it as the panel, or as a one-row
@@ -268,8 +283,6 @@ pub fn spells_rect(at: Where, client: &ClientAt, size: Vec2) -> Rect {
 pub enum Cover {
     /// League's client area, for the game's marks.
     Marks(Rect),
-    /// The spells panel's rect beside the League client.
-    Panel(Rect),
     /// Nothing: the window hides.
     Nothing,
 }
@@ -278,47 +291,16 @@ impl Cover {
     /// The rect the window covers, in screen pixels; `None` when it hides.
     pub fn rect(self) -> Option<Rect> {
         match self {
-            Cover::Marks(r) | Cover::Panel(r) => Some(r),
+            Cover::Marks(r) => Some(r),
             Cover::Nothing => None,
         }
     }
 }
 
-/// What the overlay window covers: the game's marks when there are any; else the spells panel,
-/// docked beside a client window that's in front; else nothing. A panel with no room beside the
-/// client (or no client to dock to) shows in the main window instead; behind another window it
-/// just hides.
-pub fn overlay_cover(overlay: &Overlay, lobby: Option<&Lobby>) -> Cover {
-    if !overlay.is_empty() {
-        return Cover::Marks(overlay.client);
-    }
-    match lobby.filter(|l| l.client.is_some_and(|c| c.foreground)).map(panel_dock) {
-        Some(Dock::Left(r) | Dock::Right(r)) => Cover::Panel(r),
-        Some(Dock::Main) | None => Cover::Nothing,
-    }
-}
-
-/// The spells the main window shows: `lobby`'s, when the overlay window can't show anything
-/// (`overlay_failed`) or the panel has no room or no client to dock beside; else none. The main
-/// window redraws for a lobby only when this changes.
-pub fn main_spells(lobby: Option<&Lobby>, overlay_failed: bool) -> Option<&LobbySpells> {
-    lobby.filter(|l| overlay_failed || panel_dock(l) == Dock::Main).map(|l| &l.spells)
-}
-
-/// Paint `spells` in the overlay window's pass while it covers the panel's `rect` (screen pixels):
-/// in a child `Ui` of exactly that rect, in points, from the window's corner. The window's client
-/// area is a pixel taller (the 1-px fix), and bigger still just after a move onto a monitor with a
-/// higher scale; painted over all of it, the panel's rounded corners would be cut off.
-pub fn paint_panel(ui: &mut Ui, rect: Rect, spells: &LobbySpells, icons: &mut ItemIcons) {
-    let size = vec2(rect.w as f32, rect.h as f32) / ui.ctx().pixels_per_point();
-    let panel = egui::Rect::from_min_size(ui.max_rect().min, size);
-    lobby::paint(
-        &mut ui.new_child(UiBuilder::new().max_rect(panel)),
-        spells,
-        lobby::Layout::Panel,
-        &[],
-        icons,
-    );
+/// What the overlay window covers: the game's marks when there are any, else nothing. The spells
+/// panel has a window of its own (`spells_viewport`).
+pub fn overlay_cover(overlay: &Overlay) -> Cover {
+    if overlay.is_empty() { Cover::Nothing } else { Cover::Marks(overlay.client) }
 }
 
 /// What the workers publish.
@@ -359,11 +341,10 @@ pub enum Screen {
     Main,
 }
 
-/// What one frame draws: the startup view, or the main view with the spells panel when it can't
-/// dock beside the client or the overlay window can't show it.
+/// What one frame draws: the startup view, or the main view.
 enum Content {
     Startup(startup::Lines),
-    Main(View, Option<LobbySpells>),
+    Main(View),
 }
 
 /// One frame's result.
@@ -392,9 +373,9 @@ impl Shell {
         Shell { shared, screen: Screen::Startup, center: None, recenter: None, icons: Arc::default() }
     }
 
-    /// The icons the main window's spells panel draws with, and the overlay window too. Either
-    /// window fills them from `Shared.icons`: the overlay window always, the main window while it
-    /// shows the panel. Both windows share one egui context, so a texture either loads serves both.
+    /// The icons the overlay window and the spells window draw with. Either fills them from
+    /// `Shared.icons`, whichever's pass comes first. The windows share one egui context, so a
+    /// texture either loads serves both.
     pub fn icons(&self) -> Arc<Mutex<ItemIcons>> {
         self.icons.clone()
     }
@@ -415,28 +396,18 @@ impl Shell {
             self.center = Some(outer.center());
         }
         // A copy of what this frame shows, so the workers can publish while it paints.
-        let (content, new_icons) = {
-            let mut shared = Shared::lock(&self.shared);
+        let content = {
+            let shared = Shared::lock(&self.shared);
             if self.screen == Screen::Startup && shared.startup.done(now) {
                 self.screen = Screen::Main;
                 self.recenter = self.center;
                 commands.push(ViewportCommand::Decorations(true));
             }
-            let content = match self.screen {
+            match self.screen {
                 Screen::Startup => Content::Startup(shared.startup.lines(now)),
-                Screen::Main => Content::Main(
-                    shared.view.clone(),
-                    main_spells(shared.lobby.as_ref(), shared.overlay_failed).cloned(),
-                ),
-            };
-            // While it shows the spells panel, new icons are taken by whichever window's pass comes
-            // first: both draw with the same ones, and with no overlay window nobody else would.
-            let shows_panel = matches!(content, Content::Main(_, Some(_)));
-            (content, if shows_panel { shared.icons.take() } else { None })
+                Screen::Main => Content::Main(shared.view.clone()),
+            }
         };
-        if let Some(icons) = new_icons {
-            *self.icons.lock().unwrap_or_else(|e| e.into_inner()) = ItemIcons::new(icons);
-        }
         match content {
             Content::Startup(lines) => {
                 if startup::draw(ui, &lines) {
@@ -444,11 +415,7 @@ impl Shell {
                     skipped = true;
                 }
             }
-            Content::Main(view, None) => action = status::draw(ui, &view),
-            Content::Main(view, Some(spells)) => {
-                let mut icons = self.icons.lock().unwrap_or_else(|e| e.into_inner());
-                action = status::draw_with_spells(ui, &view, Some((&spells, &mut icons)));
-            }
+            Content::Main(view) => action = status::draw(ui, &view),
         }
         let width = if self.screen == Screen::Startup { STARTUP_WIDTH } else { MAIN_WIDTH };
         let want = vec2(width, ui.min_rect().max.y.ceil());
@@ -809,279 +776,6 @@ mod tests {
         assert_eq!(overlay_steps(Some(r), up), vec![Paint]);
         // League moved while it's up: placed again, and painted meanwhile.
         assert_eq!(overlay_steps(Some(moved), up), vec![Place(moved), Paint]);
-        // From the game's client area to the spells panel's rect, the same way.
-        let panel = augur_core::geometry::Rect { x: 212, y: 100, w: 280, h: 146 };
-        assert_eq!(overlay_steps(Some(panel), up), vec![Place(panel), Paint]);
-    }
-
-    fn spells(pairs: usize) -> LobbySpells {
-        use augur_core::lobby::SpellPair;
-        let pair = SpellPair { spells: [4, 32], names: ["Flash".into(), "Mark".into()], win_rate: 52.1 };
-        LobbySpells { champion: "Annie".into(), pairs: vec![pair; pairs] }
-    }
-
-    const WORK: augur_core::geometry::Rect = augur_core::geometry::Rect { x: 0, y: 0, w: 1920, h: 1040 };
-    /// A 1280x720 client in front at 100 %, with room on its left.
-    const CLIENT: ClientAt = ClientAt {
-        rect: augur_core::geometry::Rect { x: 500, y: 100, w: 1280, h: 720 },
-        work: WORK,
-        scale: 1.0,
-        minimized: false,
-        foreground: true,
-    };
-
-    fn lobby(client: Option<ClientAt>) -> Lobby {
-        Lobby { spells: spells(3), client, set: None }
-    }
-
-    /// The panel's size for `spells(3)` at `scale`, in whole pixels.
-    fn panel_px(scale: f32) -> (i32, i32) {
-        let size = crate::lobby::panel_size(&spells(3)) * scale;
-        (size.x.ceil() as i32, size.y.ceil() as i32)
-    }
-
-    #[test]
-    fn the_game_s_marks_win_over_the_spells_panel() {
-        let r = augur_core::geometry::Rect { x: 100, y: 50, w: 1920, h: 1080 };
-        let docked = lobby(Some(CLIENT));
-        for (cards, dead) in [(true, false), (false, true), (true, true)] {
-            let marks = overlay_at(r, cards, dead);
-            assert_eq!(overlay_cover(&marks, Some(&docked)), Cover::Marks(r), "cards {cards}, dead {dead}");
-            assert_eq!(overlay_cover(&marks, None), Cover::Marks(r));
-        }
-        assert_eq!(overlay_cover(&Overlay::default(), None), Cover::Nothing);
-        assert_eq!(Cover::Marks(r).rect(), Some(r));
-        assert_eq!(Cover::Nothing.rect(), None);
-    }
-
-    #[test]
-    fn the_spells_panel_docks_left_of_the_client_in_front_or_right_when_only_the_right_has_room() {
-        let (w, h) = panel_px(1.0);
-        let left = augur_core::geometry::Rect { x: 500 - 8 - w, y: 100, w, h };
-        assert_eq!(panel_dock(&lobby(Some(CLIENT))), Dock::Left(left));
-        assert_eq!(overlay_cover(&Overlay::default(), Some(&lobby(Some(CLIENT)))), Cover::Panel(left));
-        assert_eq!(Cover::Panel(left).rect(), Some(left));
-        // Near the monitor's left edge.
-        let near = ClientAt { rect: augur_core::geometry::Rect { x: 100, ..CLIENT.rect }, ..CLIENT };
-        let right = augur_core::geometry::Rect { x: 100 + 1280 + 8, y: 100, w, h };
-        assert_eq!(panel_dock(&lobby(Some(near))), Dock::Right(right));
-        assert_eq!(overlay_cover(&Overlay::default(), Some(&lobby(Some(near)))), Cover::Panel(right));
-    }
-
-    #[test]
-    fn a_scaled_client_gets_the_panel_and_the_gap_in_its_pixels_rounded_up() {
-        let points = crate::lobby::panel_size(&spells(3));
-        for (scale, gap) in [(1.25, 10), (1.5, 12), (1.75, 14), (2.0, 16)] {
-            let (w, h) = panel_px(scale);
-            assert!(w as f32 >= points.x * scale && (w as f32) < points.x * scale + 1.0, "{scale}");
-            assert!(h as f32 >= points.y * scale && (h as f32) < points.y * scale + 1.0, "{scale}");
-            let work = augur_core::geometry::Rect { x: 0, y: 0, w: 3840, h: 2080 };
-            let rect = augur_core::geometry::Rect { x: 1200, y: 150, w: 1920, h: 1080 };
-            let client = ClientAt { rect, work, scale, ..CLIENT };
-            let want = augur_core::geometry::Rect { x: 1200 - gap - w, y: 150, w, h };
-            assert_eq!(panel_dock(&lobby(Some(client))), Dock::Left(want), "{scale}");
-        }
-    }
-
-    #[test]
-    fn the_spells_panel_goes_to_the_main_window_without_room_a_client_or_with_it_minimized() {
-        let maximized = ClientAt { rect: WORK, ..CLIENT };
-        // Windows parks a minimized window far off-screen.
-        let parked = augur_core::geometry::Rect { x: -32000, y: -32000, w: 160, h: 28 };
-        let minimized = ClientAt { rect: parked, minimized: true, ..CLIENT };
-        for client in [Some(maximized), None, Some(minimized), Some(ClientAt { minimized: true, ..CLIENT })] {
-            assert_eq!(panel_dock(&lobby(client)), Dock::Main, "{client:?}");
-            assert_eq!(
-                overlay_cover(&Overlay::default(), Some(&lobby(client))),
-                Cover::Nothing,
-                "{client:?}"
-            );
-        }
-    }
-
-    /// The spells panel's ground in a frame's shapes: a rect in the window's own color.
-    fn panel_ground(full: &egui::FullOutput) -> Option<Rect> {
-        full.shapes.iter().find_map(|c| match &c.shape {
-            egui::Shape::Rect(r) if r.fill == crate::theme::BG => Some(r.rect),
-            _ => None,
-        })
-    }
-
-    #[test]
-    fn the_main_window_shows_the_spells_panel_under_the_status_when_it_cant_dock_beside_the_client() {
-        let t = Instant::now();
-        let data = shared(t);
-        Shared::lock(&data).startup.skip();
-        Shared::lock(&data).view.status = Status::InLobby;
-        let (ctx, mut shell) = (ctx(), Shell::new(data.clone()));
-        let mut height = |lobby: Option<Lobby>| {
-            Shared::lock(&data).lobby = lobby;
-            let (f, full, _) = run(&ctx, &mut shell, t, None, 0.0, None);
-            (size_asked(&f).expect("asks for its size").y, panel_ground(&full), texts(&full))
-        };
-        let (plain, ground, _) = height(None);
-        assert_eq!(ground, None);
-        let panel = crate::lobby::panel_size(&spells(3));
-        let maximized = ClientAt { rect: WORK, ..CLIENT };
-        let minimized = ClientAt { minimized: true, ..CLIENT };
-        for client in [None, Some(minimized), Some(maximized)] {
-            let (with, ground, texts) = height(Some(lobby(client)));
-            assert_eq!(with, plain + panel.y, "{client:?}: the window grows by the panel");
-            let ground = ground.unwrap_or_else(|| panic!("{client:?}: the panel is painted"));
-            assert_eq!(ground.size(), panel, "{client:?}");
-            let top = |start: &str| texts.iter().find(|(t, _)| t.starts_with(start)).map(|(_, r)| r.top());
-            // Under the status line, above the data line.
-            assert!(top("In lobby").is_some_and(|y| y < ground.top()), "{client:?}");
-            assert!(top("Data 16.23").is_some_and(|y| y >= ground.bottom()), "{client:?}");
-        }
-        // Docked beside the client, in front or behind: the main window stays as it was.
-        for client in [CLIENT, ClientAt { foreground: false, ..CLIENT }] {
-            let (with, ground, _) = height(Some(lobby(Some(client))));
-            assert_eq!((with, ground), (plain, None), "{client:?}");
-        }
-        // The lobby clears: back to its height.
-        height(Some(lobby(None)));
-        assert_eq!(height(None).0, plain);
-    }
-
-    #[test]
-    fn without_an_overlay_window_the_main_window_shows_the_spells_panel_and_takes_the_icons() {
-        let t = Instant::now();
-        let data = shared(t);
-        Shared::lock(&data).startup.skip();
-        let (ctx, mut shell) = (ctx(), Shell::new(data.clone()));
-        let icons = || Some(Icons { version: 1, png: Default::default() });
-        let mut frame_with = |failed: bool| {
-            let mut shared = Shared::lock(&data);
-            (shared.overlay_failed, shared.icons) = (failed, icons());
-            shared.lobby = Some(lobby(Some(CLIENT)));
-            drop(shared);
-            let (f, full, _) = run(&ctx, &mut shell, t, None, 0.0, None);
-            let left = Shared::lock(&data).icons.is_some();
-            (size_asked(&f).expect("asks for its size").y, panel_ground(&full), left)
-        };
-        // Docked beside a client in front: the overlay window shows it, and takes the icons.
-        let (docked, ground, left) = frame_with(false);
-        assert_eq!((ground, left), (None, true));
-        // The overlay window never came or can't be made safe: the main window shows it.
-        let (failed, ground, left) = frame_with(true);
-        assert_eq!(failed, docked + crate::lobby::panel_size(&spells(3)).y);
-        assert!(ground.is_some());
-        assert!(!left, "the main window takes the icons, which nobody else would");
-    }
-
-    #[test]
-    fn the_main_window_takes_new_icons_while_it_shows_the_spells_panel() {
-        let t = Instant::now();
-        let data = shared(t);
-        Shared::lock(&data).startup.skip();
-        let (ctx, mut shell) = (ctx(), Shell::new(data.clone()));
-        let mut taken = |client: Option<ClientAt>| {
-            let mut shared = Shared::lock(&data);
-            shared.icons = Some(Icons { version: 1, png: Default::default() });
-            shared.lobby = Some(lobby(client));
-            drop(shared);
-            run(&ctx, &mut shell, t, None, 0.0, None);
-            Shared::lock(&data).icons.is_none()
-        };
-        // In the main window, with the overlay window fine: it takes them, whichever window's pass
-        // comes first.
-        assert!(taken(None));
-        assert!(taken(Some(ClientAt { minimized: true, ..CLIENT })));
-        // Docked: the overlay window's.
-        assert!(!taken(Some(CLIENT)));
-    }
-
-    /// The full output of an overlay pass at `ppp` on a client area of `window` pixels that covers
-    /// the panel's `rect`: the last of three alike, as a new context asks for another pass after
-    /// each of its first two, whatever they paint.
-    fn panel_pass(window: (f32, f32), ppp: f32, rect: augur_core::geometry::Rect) -> egui::FullOutput {
-        let ctx = ctx();
-        let mut input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(window.0, window.1) / ppp)),
-            ..Default::default()
-        };
-        input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
-        let mut icons = ItemIcons::default();
-        let mut full = None;
-        for _ in 0..3 {
-            let mut out = ctx.run_ui(input.clone(), |ui| paint_panel(ui, rect, &spells(3), &mut icons));
-            out.textures_delta.clear();
-            full = Some(out);
-        }
-        full.expect("the passes ran")
-    }
-
-    #[test]
-    fn the_panel_fills_exactly_its_rect_however_big_the_overlay_window_is() {
-        let points = crate::lobby::panel_size(&spells(3));
-        for ppp in [1.0, 1.5, 2.0] {
-            let (w, h) = ((points.x * ppp).ceil(), (points.y * ppp).ceil());
-            let rect = augur_core::geometry::Rect { x: 212, y: 100, w: w as i32, h: h as i32 };
-            let want = Rect::from_min_size(Pos2::ZERO, vec2(w, h) / ppp);
-            // One pixel taller (the 1-px fix), and half as big again (just after a move onto a
-            // monitor with a higher scale).
-            for window in [(w, h + 1.0), (w * 1.5, (h + 1.0) * 1.5)] {
-                let ground = panel_ground(&panel_pass(window, ppp, rect)).expect("the panel is painted");
-                assert!((ground.min - want.min).length() < 1e-3, "{ppp} {window:?}: {ground:?}");
-                assert!((ground.max - want.max).length() < 1e-3, "{ppp} {window:?}: {ground:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn the_main_window_s_part_changes_only_when_its_panel_comes_goes_or_changes() {
-        let moved = |client: ClientAt, x| ClientAt {
-            rect: augur_core::geometry::Rect { x, ..client.rect },
-            ..client
-        };
-        let minimized = ClientAt { minimized: true, ..CLIENT };
-        let zed = || Lobby {
-            spells: LobbySpells { champion: "Zed".into(), ..spells(3) },
-            client: Some(minimized),
-            set: None,
-        };
-        let part = |lobby: &Lobby, failed| main_spells(Some(lobby), failed).cloned();
-        // A docked client that moves: the main window shows nothing either way.
-        assert_eq!(part(&lobby(Some(CLIENT)), false), None);
-        assert_eq!(part(&lobby(Some(moved(CLIENT, 600))), false), None);
-        // A client that moves while the panel is in the main window: the same part.
-        assert_eq!(part(&lobby(Some(minimized)), false), Some(spells(3)));
-        assert_eq!(part(&lobby(Some(moved(minimized, 600))), false), part(&lobby(Some(minimized)), false));
-        // It changes when the panel goes into the main window, or its spells change there.
-        assert_ne!(part(&lobby(Some(CLIENT)), false), part(&lobby(Some(minimized)), false));
-        assert_ne!(part(&zed(), false), part(&lobby(Some(minimized)), false));
-        // Without an overlay window, the main window always shows it; with no lobby, never.
-        assert_eq!(part(&lobby(Some(CLIENT)), true), Some(spells(3)));
-        assert_eq!(main_spells(None, true), None);
-    }
-
-    #[test]
-    fn painting_the_spells_panel_asks_for_no_more_passes() {
-        // The overlay window: a pass that paints the same panel again asks for nothing.
-        let points = crate::lobby::panel_size(&spells(3));
-        let rect = augur_core::geometry::Rect { x: 212, y: 100, w: points.x as i32, h: points.y as i32 };
-        let full = panel_pass((points.x, points.y + 1.0), 1.0, rect);
-        assert_eq!(full.viewport_output[&ViewportId::ROOT].repaint_delay, Duration::MAX, "overlay");
-        // The main window with the panel in it, fitted to its size.
-        let t = Instant::now();
-        let data = shared(t);
-        Shared::lock(&data).startup.skip();
-        Shared::lock(&data).lobby = Some(lobby(None));
-        let (ctx, mut shell) = (ctx(), Shell::new(data));
-        let size = size_asked(&frame(&ctx, &mut shell, t, None, 0.0)).unwrap();
-        let fitted = Rect::from_min_size(Pos2::new(800.0, 400.0), size);
-        frame(&ctx, &mut shell, t, Some(fitted), 32.0);
-        let (f, full, _) = run(&ctx, &mut shell, t, Some(fitted), 32.0, None);
-        assert!(f.commands.is_empty(), "{:?}", f.commands);
-        assert_eq!(full.viewport_output[&ViewportId::ROOT].repaint_delay, Duration::MAX, "main window");
-    }
-
-    #[test]
-    fn a_client_behind_hides_the_spells_panel_without_moving_it_to_the_main_window() {
-        let behind = ClientAt { foreground: false, ..CLIENT };
-        assert!(matches!(panel_dock(&lobby(Some(behind))), Dock::Left(_)));
-        assert_eq!(overlay_cover(&Overlay::default(), Some(&lobby(Some(behind)))), Cover::Nothing);
     }
 
     /// The overlay window after `steps`: a hide forgets its place.
@@ -1235,82 +929,6 @@ mod tests {
 }
 
 #[cfg(test)]
-mod dock_tests {
-    use super::*;
-
-    const fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
-        Rect { x, y, w, h }
-    }
-
-    const WORK: Rect = rect(0, 0, 1920, 1040);
-    const PANEL: (i32, i32) = (300, 400);
-
-    #[test]
-    fn the_panel_goes_left_of_the_client_when_it_fits_there() {
-        let client = rect(500, 100, 1280, 720);
-        assert_eq!(dock(client, WORK, PANEL, 8), Dock::Left(rect(192, 100, 300, 400)));
-        // Flush with the work area's edge still fits.
-        assert_eq!(dock(rect(308, 100, 1280, 720), WORK, PANEL, 8), Dock::Left(rect(0, 100, 300, 400)));
-    }
-
-    #[test]
-    fn the_panel_goes_right_when_only_the_right_has_room() {
-        // One pixel short on the left.
-        assert_eq!(dock(rect(307, 100, 1280, 720), WORK, PANEL, 8), Dock::Right(rect(1595, 100, 300, 400)));
-        assert_eq!(dock(rect(0, 100, 1280, 720), WORK, PANEL, 8), Dock::Right(rect(1288, 100, 300, 400)));
-        // Flush with the work area's right edge still fits.
-        assert_eq!(dock(rect(100, 0, 1512, 720), WORK, PANEL, 8), Dock::Right(rect(1620, 0, 300, 400)));
-    }
-
-    #[test]
-    fn the_panel_goes_to_the_main_window_when_neither_side_has_room() {
-        // A maximized client is the work area.
-        assert_eq!(dock(WORK, WORK, PANEL, 8), Dock::Main);
-        // One pixel short on the right, too.
-        assert_eq!(dock(rect(307, 100, 1613, 720), WORK, PANEL, 8), Dock::Main);
-    }
-
-    #[test]
-    fn a_client_partly_off_the_work_area_s_top_keeps_the_panel_inside_it() {
-        assert_eq!(dock(rect(500, -30, 1280, 720), WORK, PANEL, 8), Dock::Left(rect(192, 0, 300, 400)));
-        // Near the bottom, the panel moves up to end at the work area's bottom.
-        assert_eq!(dock(rect(500, 900, 1280, 720), WORK, PANEL, 8), Dock::Left(rect(192, 640, 300, 400)));
-        // A work area that doesn't start at 0.
-        let work = rect(0, 30, 1920, 1010);
-        assert_eq!(dock(rect(500, 0, 1280, 720), work, PANEL, 8), Dock::Left(rect(192, 30, 300, 400)));
-    }
-
-    #[test]
-    fn a_monitor_at_negative_coordinates_works_the_same() {
-        let work = rect(-1920, 0, 1920, 1040);
-        assert_eq!(dock(rect(-1500, 50, 1280, 720), work, PANEL, 8), Dock::Left(rect(-1808, 50, 300, 400)));
-        assert_eq!(dock(rect(-1920, 50, 1280, 720), work, PANEL, 8), Dock::Right(rect(-632, 50, 300, 400)));
-        assert_eq!(dock(work, work, PANEL, 8), Dock::Main);
-        // Above the main monitor too.
-        let above = rect(0, -1080, 1920, 1040);
-        assert_eq!(dock(rect(400, -1100, 1280, 720), above, PANEL, 8), Dock::Left(rect(92, -1080, 300, 400)));
-    }
-
-    #[test]
-    fn a_panel_taller_than_the_work_area_fits_nowhere() {
-        assert_eq!(dock(rect(500, 100, 1280, 720), WORK, (300, 1041), 8), Dock::Main);
-        assert_eq!(dock(rect(500, 0, 1280, 720), WORK, (300, 1040), 8), Dock::Left(rect(192, 0, 300, 1040)));
-    }
-
-    #[test]
-    fn a_scaled_client_is_docked_with_the_caller_s_bigger_pixel_sizes() {
-        // At 150 %: a 1920x1080 client, a 450x600 panel and a 12-px gap, on a 3840x2160 monitor.
-        let work = rect(0, 0, 3840, 2080);
-        let client = rect(900, 150, 1920, 1080);
-        assert_eq!(dock(client, work, (450, 600), 12), Dock::Left(rect(438, 150, 450, 600)));
-        assert_eq!(
-            dock(rect(450, 150, 1920, 1080), work, (450, 600), 12),
-            Dock::Right(rect(2382, 150, 450, 600))
-        );
-    }
-}
-
-#[cfg(test)]
 mod spells_place_tests {
     use super::*;
 
@@ -1432,5 +1050,85 @@ mod spells_place_tests {
         assert_eq!(Where::Left.text(), "beside the client (left)");
         assert_eq!(Where::Above.text(), "in a strip above the client");
         assert_eq!(Where::Corner.text(), "in a strip over the client's top right (no room around it)");
+    }
+}
+
+#[cfg(test)]
+mod spells_window_tests {
+    use super::*;
+    use augur_core::lobby::SpellPair;
+    use lobby::RowState::{Failed, Hover, Pressed, Rest, Set};
+
+    fn three() -> LobbySpells {
+        let pair = |spells: [i64; 2]| SpellPair { spells, names: ["A".into(), "B".into()], win_rate: 50.0 };
+        LobbySpells { champion: "Annie".into(), pairs: vec![pair([4, 32]), pair([4, 7]), pair([6, 32])] }
+    }
+
+    #[test]
+    fn the_overlay_window_covers_only_the_game_s_marks() {
+        assert_eq!(overlay_cover(&Overlay::default()), Cover::Nothing);
+        let client = Rect { x: 100, y: 50, w: 1920, h: 1080 };
+        let marks = Overlay {
+            client,
+            dead: Some(augur_core::overlay::DeadPanel {
+                title: "Core build".into(),
+                goal: None,
+                items: vec![],
+            }),
+            ..Overlay::default()
+        };
+        assert_eq!(overlay_cover(&marks), Cover::Marks(client));
+        assert_eq!(Cover::Marks(client).rect(), Some(client));
+        assert_eq!(Cover::Nothing.rect(), None);
+    }
+
+    #[test]
+    fn the_spells_window_is_its_own_clickable_on_top_window_that_never_takes_the_focus() {
+        let want = egui::ViewportBuilder {
+            title: Some("Augur spells".into()),
+            decorations: Some(false),
+            transparent: Some(true),
+            mouse_passthrough: Some(false),
+            window_level: Some(egui::WindowLevel::AlwaysOnTop),
+            taskbar: Some(false),
+            active: Some(false),
+            visible: Some(false),
+            resizable: Some(false),
+            drag_and_drop: Some(false),
+            inner_size: Some(vec2(1.0, 1.0)),
+            position: Some(Pos2::new(-32000.0, -32000.0)),
+            ..Default::default()
+        };
+        assert_eq!(spells_viewport(), want);
+        assert_eq!(spells_viewport(), spells_viewport(), "the same every pass");
+        assert_ne!(SPELLS_TITLE, OVERLAY_TITLE);
+        assert_ne!(SPELLS_TITLE, "Augur", "the one-Augur guard looks for the main window by its title");
+        assert_ne!(spells_id(), overlay_id());
+    }
+
+    #[test]
+    fn a_row_shows_set_or_failed_over_pressed_over_hover() {
+        let s = three();
+        assert_eq!(row_states(&s, None, None, None), vec![Rest, Rest, Rest]);
+        assert_eq!(row_states(&s, None, Some(1), None), vec![Rest, Hover, Rest]);
+        assert_eq!(row_states(&s, None, Some(1), Some(1)), vec![Rest, Pressed, Rest]);
+        assert_eq!(row_states(&s, None, Some(0), Some(2)), vec![Hover, Rest, Pressed]);
+        assert_eq!(row_states(&s, Some(([4, 7], true)), Some(1), Some(1)), vec![Rest, Set, Rest]);
+        assert_eq!(row_states(&s, Some(([6, 32], false)), Some(2), None), vec![Rest, Rest, Failed]);
+        // A pair no longer shown (after a reroll) marks nothing.
+        assert_eq!(row_states(&s, Some(([14, 3], true)), None, None), vec![Rest, Rest, Rest]);
+    }
+
+    #[test]
+    fn a_point_finds_the_row_it_s_in() {
+        let rows: Vec<egui::Rect> = (0..3)
+            .map(|i| egui::Rect::from_min_size(Pos2::new(12.0, 38.0 + 32.0 * i as f32), vec2(256.0, 32.0)))
+            .collect();
+        assert_eq!(row_at(&rows, Pos2::new(20.0, 40.0)), Some(0));
+        assert_eq!(row_at(&rows, Pos2::new(267.9, 101.9)), Some(1));
+        assert_eq!(row_at(&rows, Pos2::new(100.0, 102.0)), Some(2), "a shared edge belongs to the row below");
+        assert_eq!(row_at(&rows, Pos2::new(5.0, 40.0)), None, "the ground's padding");
+        assert_eq!(row_at(&rows, Pos2::new(20.0, 10.0)), None, "the header");
+        assert_eq!(row_at(&rows, Pos2::new(20.0, 200.0)), None);
     }
 }

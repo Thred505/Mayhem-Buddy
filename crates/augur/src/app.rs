@@ -7,6 +7,7 @@
 use crate::exclude::Exclusion;
 use crate::paths;
 use crate::run::{AppWindows, FromUpdate};
+use crate::spells_window::SpellsWindow;
 use crate::win::overlay::OverlayWindow;
 use augur_core::fetch::Http;
 use augur_core::game::Status;
@@ -21,8 +22,8 @@ use augur_core::update;
 use augur_ui::fonts::{self, UiFaces};
 use augur_ui::overlay::ItemIcons;
 use augur_ui::shell::{
-    Cover, Lobby, OverlayStep, Shared, Shell, main_spells, overlay_cover, overlay_id, overlay_steps,
-    overlay_viewport, paint_panel,
+    Cover, Lobby, OverlayStep, Shared, Shell, overlay_cover, overlay_id, overlay_steps, overlay_viewport,
+    spells_id, spells_viewport,
 };
 use augur_ui::startup::{Finish, Startup};
 use augur_ui::status::{Action, View, data_line};
@@ -83,6 +84,7 @@ pub fn run(
     // Lines for augur.log from the window's own code, which has no log; the game loop says them.
     let (window_log, said) = mpsc::channel::<String>();
     let log = window_log.clone();
+    let spells = Arc::new(Mutex::new(SpellsWindow::new(window_log.clone())));
     let overlay = Arc::new(Mutex::new(OverlayState::new(window_log)));
     eframe::run_native(
         "Augur",
@@ -98,7 +100,7 @@ pub fn run(
             // Filled from `Shared.icons` by the overlay window's passes, and by the main window's
             // while it shows the spells panel; both draw with them.
             let icons = shell.icons();
-            Ok(Box::new(App { shell, shared, overlay, icons, logs, log }))
+            Ok(Box::new(App { shell, shared, overlay, spells, icons, logs, log }))
         }),
     )
     .map_err(|e| format!("Augur couldn't open its window: {e}"))
@@ -108,8 +110,10 @@ struct App {
     shell: Shell,
     shared: Arc<Mutex<Shared>>,
     overlay: Arc<Mutex<OverlayState>>,
+    /// The spells window, while a Mayhem champion select has spells to show.
+    spells: Arc<Mutex<SpellsWindow>>,
     /// The item and spell icons' textures, loaded by the overlay window's passes and shared with
-    /// the main window's.
+    /// the main window's and the spells window's.
     icons: Arc<Mutex<ItemIcons>>,
     logs: PathBuf,
     /// To augur.log, through the game loop.
@@ -170,6 +174,16 @@ impl App {
         ctx.show_viewport_deferred(overlay_id(), overlay_viewport(), move |ui, _| {
             overlay_pass(ui, &shared, &overlay, &icons);
         });
+        // The spells window only while there are spells to show: a pass that leaves it out has
+        // egui close it, and its GL memory goes with it.
+        if Shared::lock(&self.shared).lobby.is_some() {
+            let (shared, spells, icons) = (self.shared.clone(), self.spells.clone(), self.icons.clone());
+            ctx.show_viewport_deferred(spells_id(), spells_viewport(), move |ui, _| {
+                lock(&spells).pass(ui, &shared, &icons);
+            });
+        } else {
+            lock(&self.spells).forget();
+        }
     }
 }
 
@@ -184,10 +198,10 @@ fn overlay_pass(
     icons: &Mutex<ItemIcons>,
 ) {
     // The lock goes before any Win32 call or painting.
-    let (drawn, lobby, new_icons) = {
+    let (drawn, new_icons) = {
         let mut shared = Shared::lock(shared);
         shared.overlay_pass = Some(Instant::now());
-        (shared.overlay.clone(), shared.lobby.clone(), shared.icons.take())
+        (shared.overlay.clone(), shared.icons.take())
     };
     if let Some(new_icons) = new_icons {
         *lock(icons) = ItemIcons::new(new_icons);
@@ -198,12 +212,9 @@ fn overlay_pass(
     // gets it only because winit 0.30 never reports occlusion on Windows: that leaves it unknown,
     // which eframe takes as visible. If occlusion starts being reported, the overlay stays hidden
     // for good, with only "couldn't be drawn" in augur.log; then try sending the overlay
-    // `ViewportCommand::RequestPaintWhileHidden` when the game loop publishes (`Windows::overlay`,
-    // `Windows::lobby`).
-    let cover = overlay_cover(&drawn, lobby.as_ref());
+    // `ViewportCommand::RequestPaintWhileHidden` when the game loop publishes (`Windows::overlay`).
+    let cover = overlay_cover(&drawn);
     let paint = lock(overlay).show(cover.rect(), Instant::now(), ui.ctx());
-    // A window found here after the wait ends the main window's stand-in for it at once, so the
-    // panel can't show in both.
     let (failed, excluded) = {
         let overlay = lock(overlay);
         (overlay.failed(), overlay.exclusion.excluded())
@@ -212,10 +223,8 @@ fn overlay_pass(
     if !paint {
         return;
     }
-    match (cover, &lobby) {
-        (Cover::Marks(_), _) => augur_ui::overlay::paint(ui.painter(), &drawn, &mut lock(icons)),
-        (Cover::Panel(rect), Some(lobby)) => paint_panel(ui, rect, &lobby.spells, &mut lock(icons)),
-        _ => {}
+    if let Cover::Marks(_) = cover {
+        augur_ui::overlay::paint(ui.painter(), &drawn, &mut lock(icons));
     }
 }
 
@@ -286,7 +295,7 @@ impl OverlayState {
             return;
         }
         let since = *self.since.get_or_insert(now);
-        match OverlayWindow::find() {
+        match OverlayWindow::find(augur_ui::shell::OVERLAY_TITLE) {
             Some(mut window) => match window.protect() {
                 Ok(()) => {
                     self.window = Some(window);
@@ -408,18 +417,12 @@ fn start_workers(
                     let finish = if u.offline { Finish::Offline { saved_patch } } else { Finish::Done };
                     Shared::lock(&shared).startup.finish(finish, Instant::now());
                     ctx.request_repaint_of(ViewportId::ROOT);
-                    // New icons go to the overlay window, and to the main window while it shows
-                    // the spells panel; the game loop has no use for them.
+                    // New icons go to the overlay window and the spells window; the game loop has
+                    // no use for them.
                     if let Some(icons) = u.styles.icons.take() {
-                        let main = {
-                            let mut shared = Shared::lock(&shared);
-                            shared.icons = Some(icons);
-                            main_spells(shared.lobby.as_ref(), shared.overlay_failed).is_some()
-                        };
+                        Shared::lock(&shared).icons = Some(icons);
                         ctx.request_repaint_of(overlay_id());
-                        if main {
-                            ctx.request_repaint_of(ViewportId::ROOT);
-                        }
+                        ctx.request_repaint_of(spells_id());
                     }
                     let _ = tx.send(FromUpdate::Rest(u));
                 }
@@ -483,15 +486,17 @@ impl AppWindows for Windows {
     /// The panel goes in the overlay window, or in the main window when it can't dock beside the
     /// client. The overlay window redraws; the main window only when its part changes, not at each
     /// move of a client it docks beside.
+    /// The spells window redraws; the main window only when the lobby comes or goes, as its pass
+    /// makes or closes the spells window.
     fn lobby(&mut self, lobby: Option<&Lobby>) {
-        let main_changed = {
+        let came_or_went = {
             let mut shared = Shared::lock(&self.shared);
-            let before = main_spells(shared.lobby.as_ref(), shared.overlay_failed).cloned();
+            let before = shared.lobby.is_some();
             shared.lobby = lobby.cloned();
-            main_spells(shared.lobby.as_ref(), shared.overlay_failed) != before.as_ref()
+            before != shared.lobby.is_some()
         };
-        self.ctx.request_repaint_of(overlay_id());
-        if main_changed {
+        self.ctx.request_repaint_of(spells_id());
+        if came_or_went {
             self.ctx.request_repaint_of(ViewportId::ROOT);
         }
     }

@@ -2324,8 +2324,6 @@ pub(crate) mod tests {
         let client = lobby.client.expect("the client window");
         let at = spells_where(&client, lobby::panel_size(&lobby.spells), lobby::STRIP_HEIGHT);
         assert_eq!(at, augur_ui::shell::Where::Left);
-        let cover = augur_ui::shell::overlay_cover(&Overlay::default(), Some(&lobby));
-        assert!(matches!(cover, augur_ui::shell::Cover::Panel(_)), "{cover:?}");
         let log = read_log(&dir, "augur.log");
         assert!(log.contains("Spells: Annie — "), "{log}");
         assert!(log.contains("Spells panel: beside the client (left)"), "{log}");
