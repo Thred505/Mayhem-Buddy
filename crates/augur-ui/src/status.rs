@@ -12,8 +12,11 @@ use std::sync::Arc;
 /// The sub-line's width: it wraps 14 points short of the 344-point text column, so a long line
 /// ends clear of the window's right edge.
 const SUB_WIDTH: f32 = 330.0;
-/// The least space between the data line and the Open logs button.
+/// The least space between the data line and the Open logs button, on top of the row's 6-point
+/// spacing between items.
 const DATA_GAP: f32 = 12.0;
+/// The data line's row height: two rows fit the buttons' 30-point row in any 12-point face.
+const DATA_ROW: f32 = 14.0;
 
 /// Everything the main window shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -21,7 +24,7 @@ pub struct View {
     pub status: Status,
     /// Your champion's name, once the game says.
     pub champion: Option<String>,
-    /// "Data 16.23 · Play styles v1".
+    /// "Patch 16.23 · 248 play styles", with " · logs off" when they are.
     pub data: String,
 }
 
@@ -163,7 +166,22 @@ pub fn draw(ui: &mut Ui, view: &View) -> Action {
             // rather than reach Open logs.
             let (row, left) = (ui.max_rect(), ui.available_rect_before_wrap());
             let room = (left.right() - row.left() - DATA_GAP).max(0.0);
-            let data = theme::lines(ui, &view.data, fonts::ui(12.0), DATA, room, 2);
+            let mut job = egui::text::LayoutJob::default();
+            job.append(
+                &view.data,
+                0.0,
+                egui::TextFormat {
+                    line_height: Some(DATA_ROW),
+                    ..egui::TextFormat::simple(fonts::ui(12.0), DATA)
+                },
+            );
+            job.wrap = egui::text::TextWrapping {
+                max_width: room,
+                max_rows: 2,
+                break_anywhere: false,
+                overflow_character: Some('…'),
+            };
+            let data = ui.painter().layout_job(job);
             ui.painter().galley(pos2(row.left(), row.center().y - data.size().y / 2.0), data, DATA);
         });
     });
@@ -273,6 +291,27 @@ mod tests {
             let hovered = painted_buttons(&ctx, Some(rect.center()));
             assert_eq!(places(&hovered), places(&rest), "hovering {name}");
             assert_ne!(hovered, rest, "hovering {name} changes a colour");
+        }
+        // Pressed too: down on each button, nothing moves.
+        for (name, rect, _) in rest.clone() {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(MAIN_WIDTH, 400.0))),
+                ..Default::default()
+            };
+            input.events.push(egui::Event::PointerMoved(rect.center()));
+            input.events.push(egui::Event::PointerButton {
+                pos: rect.center(),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            });
+            let view = View { status: Status::InLobby, champion: None, data: "Patch 16.23".into() };
+            let mut out = ctx.run_ui(input, |ui| {
+                draw(ui, &view);
+            });
+            out.textures_delta.clear();
+            let pressed = painted_buttons(&ctx, Some(rect.center()));
+            assert_eq!(places(&pressed), places(&rest), "pressing {name}");
         }
         painted_buttons(&ctx, None);
         assert_eq!(painted_buttons(&ctx, None), rest, "and after the pointer leaves");
@@ -399,9 +438,14 @@ mod tests {
         for ppp in [1.0, 1.5] {
             for (data, rows) in [("Patch 16.23", 1), ("Patch 16.23 · 9999 play styles · logs off", 2)] {
                 let (text, got, ground) = data_and_button(data, ppp);
-                assert!(got <= rows, "{data} at {ppp}: {got} rows");
+                assert_eq!(got, rows, "{data} at {ppp}: wraps rather than cuts");
                 assert_eq!(text.left(), 28.0, "{data} at {ppp}: at the text column's left");
-                assert!(text.right() + 6.0 <= ground.left(), "{data} at {ppp}: {text:?} reaches {ground:?}");
+                assert!(
+                    text.right() + DATA_GAP <= ground.left(),
+                    "{data} at {ppp}: {text:?} reaches {ground:?}"
+                );
+                // Two rows of 14 points: the row holds them in any font of this size.
+                assert!(text.height() <= 2.0 * DATA_ROW + 0.5, "{data} at {ppp}: {text:?}");
                 assert!(
                     (text.center().y - ground.center().y).abs() <= 1.0,
                     "{data} at {ppp}: centred on the row"

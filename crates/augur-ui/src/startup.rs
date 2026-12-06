@@ -265,6 +265,23 @@ mod tests {
             let places = |p: &[(egui::Rect, egui::Color32)]| p.iter().map(|(r, _)| *r).collect::<Vec<_>>();
             assert_eq!(places(&hovered), places(&rest), "{button}");
             assert_ne!(hovered, rest, "{button}: hovering changes a colour");
+            // Pressed: nothing moves either.
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(STARTUP_WIDTH, 300.0))),
+                ..Default::default()
+            };
+            input.events.push(egui::Event::PointerButton {
+                pos: label.center(),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            });
+            let mut full = ctx.run_ui(input, |ui| {
+                draw(ui, &lines);
+            });
+            full.textures_delta.clear();
+            let pressed = painted_button(&ctx, &lines, Some(label.center()));
+            assert_eq!(places(&pressed), places(&rest), "{button}: pressed");
         }
     }
 

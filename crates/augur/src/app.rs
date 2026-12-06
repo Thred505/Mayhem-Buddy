@@ -112,8 +112,8 @@ struct App {
     overlay: Arc<Mutex<OverlayState>>,
     /// The spells window, while a Mayhem champion select has spells to show.
     spells: Arc<Mutex<SpellsWindow>>,
-    /// The item and spell icons' textures, loaded by the overlay window's passes and shared with
-    /// the main window's and the spells window's.
+    /// The item and spell icons' textures, loaded by the overlay window's or the spells window's
+    /// passes, and drawn with by both.
     icons: Arc<Mutex<ItemIcons>>,
     logs: PathBuf,
     /// To augur.log, through the game loop.
