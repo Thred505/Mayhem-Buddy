@@ -102,11 +102,23 @@ fn build(dir: &Path) -> Result<(), String> {
     DataPack::from_json(&json)?; // what Augur will load must load
     // The play-style stage downloads the most and fails the most; it goes first so the starter and
     // the tags are written only once it has worked.
-    build_styles(dir, &http, &pack, &latest, &kiwi_bin, &texts)?;
-    write(&dir.join("tags.auto.json"), &auto_json)?;
-    write(&dir.join("starter.json"), &(json + "\n"))?;
+    let styled = build_styles(dir, &http, &pack, &latest, &kiwi_bin, &texts)?;
+    let starter = json + "\n";
+    let mut files: Vec<(&str, &[u8])> =
+        vec![("tags.auto.json", auto_json.as_bytes()), ("starter.json", starter.as_bytes())];
+    files.extend(styled.files.iter().map(|(name, bytes)| (*name, bytes.as_slice())));
+    write_all(dir, &files)?;
+    for line in &styled.wrote {
+        println!("{line}");
+    }
     report(&pack, &texts, &total, &warnings);
     Ok(())
+}
+
+/// What `build_styles` hands back: the files to write and the "Wrote" lines to print once they are.
+struct Styled {
+    files: Vec<(&'static str, Vec<u8>)>,
+    wrote: Vec<String>,
 }
 
 /// `data/styles.json`, `data/icons.bin` and `data/reasons.json` from `data/styles.edits.json` and
@@ -118,7 +130,7 @@ fn build_styles(
     latest: &aramhex::Latest,
     kiwi_bin: &str,
     texts: &HashMap<i64, String>,
-) -> Result<(), String> {
+) -> Result<Styled, String> {
     let get = |url: &str, max: u64| -> Result<String, String> { text(http.get_capped(url, max)?) };
     let edits = style_build::load_edits(&read_or_empty(&dir.join("styles.edits.json"))?)?;
 
@@ -262,15 +274,13 @@ fn build_styles(
     summoner::add_icons(&mut icons, &summoner, &built.styles.spells, http, &version)?;
     let icon_bytes = icons.encode();
     Icons::decode(&icon_bytes)?; // what Augur will load must load
-    write(&dir.join(styles::STYLES_FILE), &json)?;
-    std::fs::write(dir.join(styles::ICONS_FILE), &icon_bytes).map_err(|e| format!("icons.bin: {e}"))?;
-    write(&dir.join(REASONS_FILE), &reasons.json)?;
 
     let all_targets = || built.styles.styles.iter().flat_map(|s| s.targets.values());
     let targets = all_targets().count();
     let held = all_targets().filter(|t| t.hold.is_some()).count();
     let shown = all_targets().filter(|t| t.shown_hold().is_some()).count();
-    println!(
+    let mut wrote = Vec::new();
+    wrote.push(format!(
         "\nWrote data/styles.json v{} (patch {patch}, {} KB): {} styles, {targets} champion targets \
          ({held} with held ranks, {shown} saving 50+ haste), {} items, {} summoner spells, {} grants.",
         built.styles.version,
@@ -279,16 +289,16 @@ fn build_styles(
         built.styles.items.len(),
         built.styles.spells.len(),
         built.styles.grants.len()
-    );
-    println!("Wrote data/icons.bin ({} KB).", icon_bytes.len() / 1024);
+    ));
+    wrote.push(format!("Wrote data/icons.bin ({} KB).", icon_bytes.len() / 1024));
     let lines: usize =
         reasons.reasons.strong.values().chain(reasons.reasons.weak.values()).map(BTreeMap::len).sum();
-    println!(
+    wrote.push(format!(
         "Wrote data/reasons.json v{} ({} KB): {lines} card lines in {} wordings. Review: target/reasons-review.md (not committed).",
         reasons.reasons.version,
         reasons.json.len() / 1024,
         reasons.reasons.strings.len()
-    );
+    ));
     for w in &reasons.log {
         println!("reasons: {w}");
     }
@@ -306,7 +316,12 @@ fn build_styles(
     if !unread.is_empty() {
         println!("Champions missing from Data Dragon: {unread:?}");
     }
-    Ok(())
+    let files = vec![
+        (styles::STYLES_FILE, json.into_bytes()),
+        (styles::ICONS_FILE, icon_bytes),
+        (REASONS_FILE, reasons.json.into_bytes()),
+    ];
+    Ok(Styled { files, wrote })
 }
 
 /// A file's text, or "{}" when it doesn't exist.
@@ -325,6 +340,33 @@ fn read_optional(path: &Path) -> Result<Option<String>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
+}
+
+/// Writes every file as `<name>.tmp`, then renames them all, so a failure part way leaves each target as
+/// it was. A rename needs no disk space, which keeps the window where only some are new small.
+fn write_all(dir: &Path, files: &[(&str, &[u8])]) -> Result<(), String> {
+    let temp = |name: &str| dir.join(format!("{name}.tmp"));
+    let mut made: Vec<PathBuf> = Vec::new();
+    let undo = |made: &[PathBuf]| made.iter().for_each(|p| drop(std::fs::remove_file(p)));
+    for (name, bytes) in files {
+        let path = temp(name);
+        if let Err(e) = std::fs::write(&path, bytes) {
+            // The failed write may have left a partial file, but only if the path was ours to create.
+            if !path.is_dir() {
+                drop(std::fs::remove_file(&path));
+            }
+            undo(&made);
+            return Err(format!("{}: {e}", path.display()));
+        }
+        made.push(path);
+    }
+    for (i, (name, _)) in files.iter().enumerate() {
+        if let Err(e) = std::fs::rename(temp(name), dir.join(name)) {
+            undo(&made[i..]);
+            return Err(format!("{name}: {e}"));
+        }
+    }
+    Ok(())
 }
 
 fn write(path: &Path, contents: &str) -> Result<(), String> {
@@ -402,4 +444,41 @@ fn score_cmd(dir: &Path, args: &[String]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod write_all_tests {
+    use super::write_all;
+    use std::path::PathBuf;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("augur-data-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn writes_every_file_and_leaves_no_temporary_file() {
+        let dir = temp_dir("all");
+        write_all(&dir, &[("a.json", b"one"), ("b.bin", b"two")]).unwrap();
+        assert_eq!(std::fs::read(dir.join("a.json")).unwrap(), b"one");
+        assert_eq!(std::fs::read(dir.join("b.bin")).unwrap(), b"two");
+        assert!(!dir.join("a.json.tmp").exists() && !dir.join("b.bin.tmp").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failure_on_the_second_file_changes_nothing() {
+        let dir = temp_dir("fail");
+        std::fs::write(dir.join("a.json"), b"old").unwrap();
+        // A folder where the second file's temporary file must go.
+        std::fs::create_dir(dir.join("b.bin.tmp")).unwrap();
+        let result = write_all(&dir, &[("a.json", b"new"), ("b.bin", b"two")]);
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(dir.join("a.json")).unwrap(), b"old");
+        assert!(!dir.join("a.json.tmp").exists());
+        assert!(!dir.join("b.bin").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
