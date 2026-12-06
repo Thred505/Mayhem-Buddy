@@ -24,6 +24,9 @@ static BANNED: LazyLock<Regex> = LazyLock::new(|| {
 
 /// A line fits under a card, never says which card to take and never shows a rate.
 pub fn check_line(text: &str) -> Result<(), String> {
+    if !clean(text) {
+        return Err(format!("{text:?} isn't trimmed or has a double space; a name is probably missing"));
+    }
     let n = text.chars().count();
     if n > MAX_CHARS {
         return Err(format!("{text:?} is {n} characters, over {MAX_CHARS}"));
@@ -37,9 +40,15 @@ pub fn check_line(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The first candidate that fits.
+/// Text with no stray space at either end and no double space. A spell name that went missing
+/// leaves exactly that behind ("Empowers your E, ").
+fn clean(text: &str) -> bool {
+    text.trim() == text && !text.contains("  ")
+}
+
+/// The first candidate that fits and reads clean.
 pub fn fit(candidates: &[String]) -> Option<String> {
-    candidates.iter().find(|c| !c.is_empty() && c.chars().count() <= MAX_CHARS).cloned()
+    candidates.iter().find(|c| !c.is_empty() && clean(c) && c.chars().count() <= MAX_CHARS).cloned()
 }
 
 /// "Swain's", "Graves'".
@@ -358,6 +367,42 @@ mod tests {
         ] {
             assert!(check_line(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn fit_skips_a_name_that_went_missing() {
+        let got = fit(&["Empowers your E, ".into(), "Empowers ".into(), "Haste and damage on your E".into()]);
+        assert_eq!(got, Some("Haste and damage on your E".into()));
+        assert!(check_line("Costs you ").is_err());
+        assert!(check_line("Two  spaces").is_err());
+        assert!(check_line(" comes back sooner").is_err());
+        assert!(check_line("Costs you your ult").is_ok());
+    }
+
+    #[test]
+    fn the_shipped_reasons_pass_the_line_rules() {
+        let text = include_str!("../../../../data/reasons.json");
+        let reasons = augur_core::reasons::Reasons::from_json(text).unwrap();
+        assert!(!reasons.strings.is_empty());
+        for s in &reasons.strings {
+            check_line(s).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_champion_without_spell_names_gets_the_fallback_wording() {
+        let mut t = tahm();
+        t.kit.names = names(["", "", "", ""]);
+        let none = AugmentFacts::default();
+        assert_eq!(
+            said(Strong, &t, 3172, none.clone(), 0.3),
+            line("spell_slot", "Haste and damage on your E")
+        );
+        let no_ult = AugmentFacts { no_ult: true, ..none.clone() };
+        assert_eq!(said(Weak, &t, 1, no_ult, 0.1), line("no_ult_key", "Costs you your ult"));
+        let ult = AugmentFacts { ult: true, ..none };
+        t.ult_cd = 120.0;
+        assert_eq!(said(Strong, &t, 1, ult, 0.1), line("ult_big", "Your big ult comes back sooner"));
     }
 
     #[test]

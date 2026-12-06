@@ -42,6 +42,8 @@ pub struct Inputs<'a> {
     pub strong_pairs: &'a BTreeMap<i64, Vec<[i64; 2]>>,
     /// `styles.edits.json` `reasons`.
     pub hand: &'a BTreeMap<String, BTreeMap<String, String>>,
+    /// Warnings from fetching the CommunityDragon champion files (`bins::fetch_all`).
+    pub bin_warnings: &'a [String],
 }
 
 pub struct Built {
@@ -59,7 +61,8 @@ pub struct Built {
 /// doesn't parse is an error, so a damaged file can't silently reset the version.
 pub fn build(input: &Inputs, previous: Option<&str>) -> Result<Built, String> {
     let pack = input.pack;
-    let mut log = tables::check(pack, &input.styles.items);
+    let mut log = input.bin_warnings.to_vec();
+    log.extend(tables::check(pack, &input.styles.items));
     let (entries, catalog_log) = deeparam::by_augment(pack, input.catalog);
     log.extend(catalog_log);
     let hand = hand::resolve(pack, input.hand)?;
@@ -250,6 +253,7 @@ mod tests {
         kits: BTreeMap<String, DeepKit>,
         strong_pairs: BTreeMap<i64, Vec<[i64; 2]>>,
         hand: BTreeMap<String, BTreeMap<String, String>>,
+        bin_warnings: Vec<String>,
     }
 
     fn spell(name: &str) -> Spell {
@@ -334,6 +338,7 @@ mod tests {
             kits: deeparam::kits(KITS.as_bytes()).unwrap(),
             strong_pairs: BTreeMap::from([(104, vec![[1029, 1134]]), (223, vec![[1019, 1041]])]),
             hand,
+            bin_warnings: vec!["Tahm Kench: no spell tags (HTTP 404)".to_string()],
         }
     }
 
@@ -348,6 +353,7 @@ mod tests {
             kits: &f.kits,
             strong_pairs: &f.strong_pairs,
             hand: &f.hand,
+            bin_warnings: &f.bin_warnings,
         };
         build(&input, previous)
     }
@@ -410,6 +416,14 @@ mod tests {
         assert_eq!(built.reasons.weak(223, 1019), None, "no kit, no computed line");
         assert_eq!(built.reasons.strong(223, 1041), Some("Big Tahm: size for the frontline"));
         assert!(built.log.iter().any(|l| l.starts_with("Tahm Kench: no kit facts")), "{:?}", built.log);
+    }
+
+    #[test]
+    fn the_review_lists_the_builds_bin_warnings() {
+        let built = run(&fixture(), None).unwrap();
+        assert!(built.log.iter().any(|l| l.contains("Tahm Kench: no spell tags (")), "{:?}", built.log);
+        let (_, warnings) = built.review.split_once("## Build warnings").unwrap();
+        assert!(warnings.contains("- Tahm Kench: no spell tags ("), "{warnings}");
     }
 
     #[test]

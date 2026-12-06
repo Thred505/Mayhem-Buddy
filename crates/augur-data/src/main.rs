@@ -243,6 +243,7 @@ fn build_styles(
             kits: &kits,
             strong_pairs: &digest.strong,
             hand: &edits.reasons,
+            bin_warnings: &bin_warnings,
         },
         previous_reasons.as_deref(),
     )?;
@@ -288,7 +289,7 @@ fn build_styles(
         reasons.json.len() / 1024,
         reasons.reasons.strings.len()
     );
-    for w in bin_warnings.iter().chain(&reasons.log) {
+    for w in &reasons.log {
         println!("reasons: {w}");
     }
     for line in &built.log {

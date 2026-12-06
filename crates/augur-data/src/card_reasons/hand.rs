@@ -31,7 +31,13 @@ pub fn resolve(pack: &DataPack, edits: &BTreeMap<String, BTreeMap<String, String
                 check_line(line).map_err(|e| format!("reasons: {champion} / {augment}: {e}"))?;
             }
             let shown = match pack.tier(c.id, a.id) {
-                Tier::S | Tier::A | Tier::D => None,
+                Tier::S | Tier::A => None,
+                Tier::D => {
+                    hand.warnings.push(format!(
+                        "reasons: {champion} / {augment} is D there; its hand line shows as why it's weak"
+                    ));
+                    None
+                }
                 Tier::B => Some("is B"),
                 Tier::C => Some("is C"),
                 Tier::FewGames | Tier::NoData => Some("has few games"),
@@ -78,6 +84,17 @@ mod tests {
         assert!(all.contains("no champion called \"Nobody\""), "{all}");
         assert!(all.contains("no Mayhem augment called \"Goliaths\""), "{all}");
         assert!(all.contains("Draw Your Sword is B there"), "{all}");
+    }
+
+    #[test]
+    fn a_hand_line_on_a_d_card_is_logged() {
+        let pack = DataPack::from_json(&PACK.replace("\"SB\"", "\"DB\"")).unwrap();
+        let hand =
+            resolve(&pack, &edits(r#"{"Tahm Kench": {"Goliath": "Big Tahm: size for the frontline"}}"#))
+                .unwrap();
+        let all = hand.warnings.join("\n");
+        assert!(all.contains("Goliath is D there"), "{all}");
+        assert!(all.contains("its hand line shows as why it's weak"), "{all}");
     }
 
     #[test]
