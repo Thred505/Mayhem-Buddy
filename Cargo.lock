@@ -84,6 +84,7 @@ dependencies = [
  "augur-core",
  "augur-ui",
  "eframe",
+ "egui",
  "image",
  "windows",
  "windows-future",

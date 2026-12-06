@@ -498,6 +498,12 @@ impl AppWindows for Windows {
     fn overlay_pass(&self) -> Option<Instant> {
         Shared::lock(&self.shared).overlay_pass
     }
+
+    /// A window that can't show anything draws no marks to blank.
+    fn overlay_in_captures(&self) -> bool {
+        let shared = Shared::lock(&self.shared);
+        !shared.overlay_excluded && !shared.overlay_failed
+    }
 }
 
 fn icon() -> Option<egui::IconData> {

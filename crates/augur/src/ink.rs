@@ -1,0 +1,358 @@
+//! The overlay's own ink: every rect it paints in, from its model (`Overlay`) and the painter's own
+//! placement (`augur_ui::place`), so the card reader can blank it out of a capture. Windows keeps
+//! the overlay out of captures when it can (`exclude`); when it can't, this keeps the overlay from
+//! ever reading its own marks: a note naming an augment must never count as a card.
+//!
+//! Pure: rects in screen pixels, then in a capture's pixels.
+
+use augur_core::geometry::Rect;
+use augur_core::overlay::Overlay;
+use augur_ui::place::{self, RATE_SIZE, Scale};
+use egui::{pos2, vec2};
+use std::time::{Duration, Instant};
+
+/// Each painted rect grows by this much, at 1080p, for the outlines, the drop copies and the
+/// rounding between points and pixels.
+pub const MARGIN: f32 = 16.0;
+/// After the overlay changes, its old ink is still blanked this long: the overlay window draws the
+/// change a moment after the game loop publishes it.
+pub const CARRY: Duration = Duration::from_secs(1);
+
+/// Every rect `overlay` paints in, in screen pixels, each grown by `MARGIN`. It goes by the same
+/// rules as the painter (`augur_ui::overlay::paint`): a strip per card, the lines under the cards
+/// with cards, the panel while dead without them.
+pub fn of(overlay: &Overlay) -> Vec<Rect> {
+    // Every part of the model, named: a part added to `Overlay` doesn't build until its ink is here.
+    let Overlay { client, cards, row, under, dead } = overlay;
+    let s = Scale::new(client.h, 1.0);
+    let at = |r: egui::Rect| screen(r.expand(s.len(MARGIN)), *client);
+    let mut ink = Vec::new();
+    for card in cards {
+        let m = place::card(card.frame, s);
+        let grade = egui::Rect::from_center_size(m.grade, vec2(s.len(70.0), s.len(76.0)));
+        let stroke = egui::Rect::from_min_size(m.stroke, vec2(s.len(80.0), s.len(18.0)));
+        let rate = egui::Rect::from_min_size(m.rate, vec2(s.len(80.0), s.len(RATE_SIZE)));
+        ink.push(at(m.scrim.union(grade).union(stroke).union(rate).union(m.note)));
+    }
+    if let Some(row) = row
+        && !cards.is_empty()
+        && !under.is_empty()
+    {
+        let u = place::under(*row, under.len(), s);
+        let text = u.rows.iter().fold(u.shade, |all, (top, height)| {
+            let line =
+                egui::Rect::from_min_size(pos2(u.center - u.width / 2.0, *top), vec2(u.width, *height));
+            all.union(line)
+        });
+        ink.push(at(text));
+    }
+    if cards.is_empty()
+        && let Some(panel) = dead
+    {
+        let goal = panel.goal.iter().flat_map(|g| g.split(" · ")).count();
+        let d = place::dead(goal, panel.items.len(), s);
+        let lines = d.goal.iter().fold(d.shade.union(d.title), |all, r| all.union(*r));
+        // An icon's outline and drop reach a few pixels past it; the margin holds them.
+        let all = d.items.iter().fold(lines, |all, row| all.union(row.icon).union(row.name));
+        ink.push(at(all));
+    }
+    ink
+}
+
+/// `r` (client points at 1 pixel per point) in screen pixels, out to whole pixels.
+fn screen(r: egui::Rect, client: Rect) -> Rect {
+    let (x0, y0) = (r.min.x.floor() as i32, r.min.y.floor() as i32);
+    let (x1, y1) = (r.max.x.ceil() as i32, r.max.y.ceil() as i32);
+    Rect { x: client.x + x0, y: client.y + y0, w: x1 - x0, h: y1 - y0 }
+}
+
+/// `rects` (screen pixels) in the pixels of a capture of `cap`, cut to it; those outside it go.
+pub fn in_capture(rects: &[Rect], cap: Rect) -> Vec<Rect> {
+    rects
+        .iter()
+        .filter_map(|r| {
+            let x0 = (r.x - cap.x).clamp(0, cap.w);
+            let y0 = (r.y - cap.y).clamp(0, cap.h);
+            let x1 = (r.x.saturating_add(r.w) - cap.x).clamp(0, cap.w);
+            let y1 = (r.y.saturating_add(r.h) - cap.y).clamp(0, cap.h);
+            (x1 > x0 && y1 > y0).then_some(Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
+        })
+        .collect()
+}
+
+/// Blank `rects` (capture pixels, inside it) to opaque black in `bgra`, a capture `w` pixels wide.
+/// A rect past the buffer is cut to it.
+pub fn blank(bgra: &mut [u8], w: u32, rects: &[Rect]) {
+    let w = w as usize;
+    let h = bgra.len() / 4 / w.max(1);
+    for r in rects {
+        let (x0, x1) = ((r.x.max(0) as usize).min(w), (r.x.saturating_add(r.w).max(0) as usize).min(w));
+        let (y0, y1) = ((r.y.max(0) as usize).min(h), (r.y.saturating_add(r.h).max(0) as usize).min(h));
+        for y in y0..y1 {
+            for px in bgra[(y * w + x0) * 4..(y * w + x1) * 4].chunks_exact_mut(4) {
+                px.copy_from_slice(&[0, 0, 0, 255]);
+            }
+        }
+    }
+}
+
+/// What the overlay drew lately, for the blanking: the overlay on screen now, and the ink of the
+/// ones before it for `CARRY` after each change.
+#[derive(Debug, Default)]
+pub struct Ink {
+    shown: Overlay,
+    /// Old ink, when it went, and whether it was drawn with cards.
+    carried: Vec<(Vec<Rect>, Instant, bool)>,
+}
+
+impl Ink {
+    /// The rects to blank at `now` (screen pixels), with `current` the overlay on screen.
+    /// Ink drawn without cards goes as soon as the cards are up: they win, the overlay draws
+    /// nothing else with them, and their titles have to be read at once, also where the panel was.
+    pub fn at(&mut self, current: &Overlay, now: Instant) -> Vec<Rect> {
+        if *current != self.shown {
+            let old = std::mem::replace(&mut self.shown, current.clone());
+            self.carried.push((of(&old), now, !old.cards.is_empty()));
+        }
+        let cards = !current.cards.is_empty();
+        self.carried.retain(|(_, went, with_cards)| {
+            now.saturating_duration_since(*went) < CARRY && (*with_cards || !cards)
+        });
+        let mut ink = of(current);
+        ink.extend(self.carried.iter().rev().flat_map(|(rects, _, _)| rects.iter().copied()));
+        ink
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use augur_core::geometry::{Layout, band_rows, capture_rect, card_frames};
+    use augur_core::icons::Icons;
+    use augur_core::overlay::{Card, DeadPanel, Grade, Item};
+    use augur_ui::fonts::{self, UiFaces};
+    use augur_ui::overlay::{ItemIcons, paint};
+    use egui::{Context, Pos2, RawInput, Shape, ViewportId};
+    use std::collections::BTreeMap;
+
+    /// 1080p, 1440p, 21:9 and 32:9, as the painter's tests.
+    const SCREENS: [(i32, i32); 5] = [(1920, 1080), (2560, 1440), (2560, 1080), (3440, 1440), (5120, 1440)];
+    /// A long note, so the painter fills both of its rows.
+    const NOTE: &str = "Strong with Goliath and Symphony of War, feeds Mystic Punch";
+
+    fn client(w: i32, h: i32) -> Rect {
+        Rect { x: 0, y: 0, w, h }
+    }
+
+    /// Cards up: every card lettered, rated and noted, and two lines under them.
+    fn with_cards(c: Rect, layout: Layout) -> Overlay {
+        let frames = card_frames(Rect { x: 0, y: 0, ..c }, layout);
+        let row =
+            Rect { w: frames[frames.len() - 1].x + frames[frames.len() - 1].w - frames[0].x, ..frames[0] };
+        let cards = frames
+            .into_iter()
+            .enumerate()
+            .map(|(k, frame)| Card {
+                frame,
+                grade: if k == 1 { Grade::FewGames } else { Grade::Letter('S') },
+                win_rate: Some(54.2),
+                note: Some(NOTE.into()),
+            })
+            .collect();
+        Overlay {
+            client: c,
+            cards,
+            row: Some(row),
+            under: vec![
+                "Unlocks Punch loop with Mystic Punch".into(),
+                "Builds Missile loop · haste 85 / 220".into(),
+            ],
+            dead: None,
+        }
+    }
+
+    /// While dead: the panel with a two-row goal and three items.
+    fn dead(c: Rect) -> Overlay {
+        let item = |id, name: &str| Item { id, name: name.into() };
+        Overlay {
+            client: c,
+            dead: Some(DeadPanel {
+                title: "Missile loop with a long style name".into(),
+                goal: Some("Keep Q at rank 1 · haste 85 / 255 (510 maxed)".into()),
+                items: vec![
+                    item(4629, "Cosmic Drive"),
+                    item(3118, "Malignance"),
+                    item(3089, "Rabadon's Deathcap"),
+                ],
+            }),
+            ..Overlay::default()
+        }
+    }
+
+    fn png(side: u32) -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(side, side, image::Rgba([200, 120, 40, 255]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    /// What the real painter draws for `overlay` at 1 pixel per point: each shape's bounds, in
+    /// client pixels.
+    fn painted(overlay: &Overlay) -> Vec<egui::Rect> {
+        let ctx = Context::default();
+        fonts::install(&ctx, UiFaces::default());
+        let mut icons =
+            ItemIcons::new(Icons { version: 1, png: BTreeMap::from([(4629, png(48)), (3118, png(48))]) });
+        let size = vec2(overlay.client.w as f32, overlay.client.h as f32);
+        let mut input =
+            RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, size)), ..Default::default() };
+        input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(1.0);
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| paint(ui.painter(), overlay, &mut icons));
+            out.textures_delta.clear();
+            shapes = out.shapes.into_iter().map(|c| c.shape).collect::<Vec<Shape>>();
+        }
+        shapes.iter().map(Shape::visual_bounding_rect).filter(|r| r.is_positive()).collect()
+    }
+
+    fn inside(r: egui::Rect, ink: &[Rect], at: (i32, i32)) -> bool {
+        ink.iter().any(|i| {
+            let (x0, y0) = ((i.x - at.0) as f32, (i.y - at.1) as f32);
+            r.min.x >= x0 && r.min.y >= y0 && r.max.x <= x0 + i.w as f32 && r.max.y <= y0 + i.h as f32
+        })
+    }
+
+    #[test]
+    fn the_ink_holds_every_shape_the_painter_draws_at_every_size() {
+        for (w, h) in SCREENS {
+            // Off the main monitor's corner, so the rects come out in screen pixels.
+            let c = Rect { x: -w, y: 40, w, h };
+            let mut overlays: Vec<Overlay> = [Layout::Three, Layout::Four].map(|l| with_cards(c, l)).into();
+            overlays.push(dead(c));
+            for o in overlays {
+                let ink = of(&o);
+                assert!(!ink.is_empty());
+                let shapes = painted(&Overlay { client: client(w, h), ..o.clone() });
+                assert!(shapes.len() > 10, "{w}x{h}: the painter drew {}", shapes.len());
+                for r in shapes {
+                    assert!(inside(r, &ink, (c.x, c.y)), "{w}x{h}: {r:?} outside {ink:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_to_draw_has_no_ink() {
+        assert!(of(&Overlay::default()).is_empty());
+        assert!(of(&Overlay { client: client(1920, 1080), ..Overlay::default() }).is_empty());
+    }
+
+    #[test]
+    fn the_marks_and_the_lines_under_the_cards_stay_below_the_title_band() {
+        for (w, h) in SCREENS {
+            let cap = capture_rect(client(w, h));
+            let (top, rows) = band_rows(cap.h as u32);
+            for layout in [Layout::Three, Layout::Four] {
+                let ink = in_capture(&of(&with_cards(client(w, h), layout)), cap);
+                assert_eq!(ink.len(), layout.cards() + 1, "{w}x{h}: a strip per card and the lines under");
+                for r in ink {
+                    assert!(
+                        r.y >= (top + rows) as i32,
+                        "{w}x{h} {layout:?}: {r:?} reaches the band (rows {top}+{rows})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_panel_while_dead_reaches_into_the_title_band_at_the_left_on_16_9_and_21_9() {
+        // Why the panel is blanked: its lines sit level with the card titles, and over the left
+        // card of a Maestro screen on a 16:9 one.
+        for (w, h) in [(1920, 1080), (2560, 1080)] {
+            let cap = capture_rect(client(w, h));
+            let (top, rows) = band_rows(cap.h as u32);
+            let ink = in_capture(&of(&dead(client(w, h))), cap);
+            assert_eq!(ink.len(), 1);
+            let r = ink[0];
+            assert!(r.x == 0 && r.w > 0, "{w}x{h}: from the capture's left edge: {r:?}");
+            assert!(r.y < (top + rows) as i32 && r.y + r.h > top as i32, "{w}x{h}: {r:?}");
+        }
+        let maestro_left = card_frames(client(1920, 1080), Layout::Four)[0];
+        let panel = of(&dead(client(1920, 1080)))[0];
+        assert!(panel.x + panel.w > maestro_left.x, "{panel:?} over {maestro_left:?}");
+    }
+
+    #[test]
+    fn rects_go_into_the_capture_s_pixels_cut_to_it() {
+        let cap = Rect { x: 100, y: 50, w: 200, h: 100 };
+        let rects = [
+            Rect { x: 110, y: 60, w: 20, h: 10 },
+            Rect { x: 50, y: 40, w: 100, h: 30 },
+            Rect { x: 290, y: 140, w: 50, h: 50 },
+            Rect { x: 400, y: 60, w: 10, h: 10 },
+            Rect { x: 110, y: 60, w: 0, h: 10 },
+        ];
+        assert_eq!(
+            in_capture(&rects, cap),
+            vec![
+                Rect { x: 10, y: 10, w: 20, h: 10 },
+                Rect { x: 0, y: 0, w: 50, h: 20 },
+                Rect { x: 190, y: 90, w: 10, h: 10 },
+            ]
+        );
+    }
+
+    #[test]
+    fn blanking_blacks_out_only_the_rects() {
+        let (w, h) = (6u32, 4u32);
+        let mut bgra = vec![200u8; (w * h * 4) as usize];
+        blank(&mut bgra, w, &[Rect { x: 1, y: 1, w: 2, h: 2 }, Rect { x: 5, y: 3, w: 4, h: 4 }]);
+        let px = |x: u32, y: u32| &bgra[((y * w + x) * 4) as usize..((y * w + x) * 4 + 4) as usize];
+        for (x, y) in [(1, 1), (2, 1), (1, 2), (2, 2), (5, 3)] {
+            assert_eq!(px(x, y), [0, 0, 0, 255], "{x},{y}");
+        }
+        for (x, y) in [(0, 0), (3, 1), (1, 3), (4, 3), (5, 2)] {
+            assert_eq!(px(x, y), [200, 200, 200, 200], "{x},{y}");
+        }
+    }
+
+    #[test]
+    fn the_old_ink_stays_blanked_for_a_second_after_a_change() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let c = client(1920, 1080);
+        let (cards, panel) = (with_cards(c, Layout::Three), dead(c));
+        let mut ink = Ink::default();
+        assert_eq!(ink.at(&panel, t0), of(&panel));
+        assert_eq!(ink.at(&panel, ms(5_000)), of(&panel), "the same overlay carries nothing");
+        // Respawned: the panel's ink stays a second.
+        let empty = Overlay { client: c, ..Overlay::default() };
+        assert_eq!(ink.at(&empty, ms(6_000)), of(&panel));
+        assert_eq!(ink.at(&empty, ms(6_999)), of(&panel));
+        assert!(ink.at(&empty, ms(7_000)).is_empty());
+        // Cards up, then gone: their marks stay a second.
+        ink.at(&cards, ms(8_000));
+        assert_eq!(ink.at(&empty, ms(9_000)), of(&cards));
+        assert!(ink.at(&empty, ms(10_000)).is_empty());
+        // A reroll: the old marks and the new.
+        let mut rerolled = cards.clone();
+        rerolled.cards[0].note = None;
+        ink.at(&cards, ms(11_000));
+        let both = ink.at(&rerolled, ms(11_200));
+        assert_eq!(both, [of(&rerolled), of(&cards)].concat());
+    }
+
+    #[test]
+    fn ink_drawn_without_cards_is_dropped_once_the_cards_are_up() {
+        // The cards win: the panel goes as they come, and their titles must be read at once, also
+        // the left Maestro card's under where the panel was.
+        let t0 = Instant::now();
+        let c = client(1920, 1080);
+        let (cards, panel) = (with_cards(c, Layout::Four), dead(c));
+        let mut ink = Ink::default();
+        ink.at(&panel, t0);
+        assert_eq!(ink.at(&cards, t0 + Duration::from_millis(200)), of(&cards));
+    }
+}

@@ -3,6 +3,7 @@
 //! its own thread and publishes what the main window shows; the game logs carry the rest. The
 //! Windows calls sit behind `Env`, so the whole loop runs with fakes on Linux.
 
+use crate::ink::{self, Ink};
 use crate::report::{LOG_CAP, Log, clear_bands, keep_newest, save_band, stamp_after};
 use crate::watch::{Seen, Watch};
 use augur_core::game::{Change, HEARTBEAT, Status, Watcher, scan_pause};
@@ -144,6 +145,10 @@ pub struct Runner<'a> {
     last_slots: Option<(Layout, Vec<Option<i64>>)>,
     /// The last look's pixel check found no cards: their marks go, though the pick waits.
     cards_gone: bool,
+    /// The overlay's marks show in screen captures, and what it drew lately: blanked from each
+    /// capture while they show.
+    ink_in_captures: bool,
+    ink: Ink,
     /// `None` while the reader is off.
     next_scan: Option<Instant>,
     capture_failed: bool,
@@ -250,6 +255,8 @@ impl<'a> Runner<'a> {
             watch: Watch::default(),
             last_slots: None,
             cards_gone: false,
+            ink_in_captures: false,
+            ink: Ink::default(),
             next_scan: None,
             capture_failed: false,
             failing_since: None,
@@ -391,6 +398,12 @@ impl<'a> Runner<'a> {
                 .map(|c| c.name.clone()),
             data,
         }
+    }
+
+    /// Whether the overlay's marks show in screen captures: Windows doesn't keep its window out of
+    /// them (`exclude`). The reader then blanks them out of each capture before it reads it.
+    pub fn set_ink_in_captures(&mut self, on: bool) {
+        self.ink_in_captures = on;
     }
 
     /// What the overlay shows now: nothing without League in front, in Fullscreen or without a
@@ -862,7 +875,7 @@ impl<'a> Runner<'a> {
         }
         let cap = capture_rect(window.rect);
         let started = std::time::Instant::now();
-        let Some(bgra) = env.capture(cap) else {
+        let Some(mut bgra) = env.capture(cap) else {
             if !self.capture_failed {
                 self.say("Capture failed");
                 self.capture_failed = true;
@@ -876,7 +889,16 @@ impl<'a> Runner<'a> {
         }
         self.failing_since = None;
         let (w, h) = (cap.w as u32, cap.h as u32);
-        let seen = self.watch.step(self.ocr, &self.matcher, &bgra, w, h, now);
+        // What the overlay draws now and drew a moment ago, followed even while it's kept out of
+        // captures, so a change of that is known. While its marks show in captures, they're
+        // blanked first, and the cards' marks stand in for the pixel check.
+        let on_screen = self.overlay();
+        let ink = self.ink.at(&on_screen, now);
+        let marks_up = self.ink_in_captures && !on_screen.cards.is_empty();
+        if self.ink_in_captures {
+            ink::blank(&mut bgra, w, &ink::in_capture(&ink, cap));
+        }
+        let seen = self.watch.look(self.ocr, &self.matcher, &bgra, w, h, now, marks_up);
         let took = started.elapsed();
         let looks = if matches!(seen, Seen::Read { .. } | Seen::Unread { .. }) {
             &mut self.read_looks
@@ -1171,6 +1193,9 @@ pub trait AppWindows {
     fn lobby(&mut self, lobby: Option<&Lobby>);
     /// When the overlay window last ran a pass; `None` before its first.
     fn overlay_pass(&self) -> Option<Instant>;
+    /// Whether the overlay's marks show in screen captures: while its window can show them and
+    /// Windows doesn't keep it out.
+    fn overlay_in_captures(&self) -> bool;
 }
 
 /// Follow League for as long as the app runs. The startup update's pack, then the rest, arrive on
@@ -1212,6 +1237,7 @@ pub fn run(
         }
         runner.say_sent(&said);
         runner.say_sent(&ocr_said);
+        runner.set_ink_in_captures(windows.overlay_in_captures());
         let next = runner.tick(&mut env, Instant::now());
         let view = runner.view();
         publish_changed(&mut shown, view, &mut |v: &View| windows.view(v));
@@ -1243,6 +1269,7 @@ mod soak;
 pub(crate) mod tests {
     use super::*;
     use crate::watch::tests::{FakeOcr, capture_of, line, screen_with_cards};
+    use augur_core::geometry::{Layout, card_frames};
     use augur_core::lobby::SpellPair;
     use augur_core::overlay::{DeadPanel, Grade, Item};
     use augur_core::pack::{Augment, Champion, Rarity};
@@ -2584,6 +2611,175 @@ pub(crate) mod tests {
         env.screen = Some(capture_of(&screen_with_cards(true)).0);
         r.tick(&mut env, ms(t0, 13_400));
         assert_eq!(r.overlay().cards.len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Reads the names painted on a capture: each colour of its list is that name wherever it
+    /// shows, as one line around all of it. Real ink for the reader, unlike `FakeOcr`.
+    struct PixelOcr(Vec<([u8; 3], &'static str)>);
+
+    impl Ocr for PixelOcr {
+        fn recognize(&self, bgra: &[u8], w: u32, h: u32) -> Option<Vec<augur_core::matcher::Line>> {
+            let near = |a: u8, b: u8| a.abs_diff(b) <= 2;
+            let lines = self.0.iter().filter_map(|(rgb, name)| {
+                let (mut x0, mut y0, mut x1, mut y1, mut n) = (u32::MAX, u32::MAX, 0, 0, 0u32);
+                for (i, px) in bgra.chunks_exact(4).enumerate() {
+                    if near(px[2], rgb[0]) && near(px[1], rgb[1]) && near(px[0], rgb[2]) {
+                        let (x, y) = (i as u32 % w, i as u32 / w);
+                        (x0, y0, x1, y1, n) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y), n + 1);
+                    }
+                }
+                (n >= 20).then(|| augur_core::matcher::Line {
+                    text: name.to_string(),
+                    x: (x0 + x1) as f32 / 2.0 / w as f32,
+                    y: (y0 + y1) as f32 / 2.0 / h as f32,
+                    h: (y1 + 1 - y0) as f32 / h as f32,
+                })
+            });
+            Some(lines.collect())
+        }
+        fn max_side(&self) -> u32 {
+            2600
+        }
+    }
+
+    const MP: [u8; 3] = [250, 0, 250];
+    const SH: [u8; 3] = [0, 250, 250];
+    const SW: [u8; 3] = [250, 250, 0];
+    const BW: [u8; 3] = [250, 0, 0];
+    /// The overlay's own notes, naming augments: other colours, the same names.
+    const NOTE_BW: [u8; 3] = [0, 0, 250];
+    const NOTE_MP: [u8; 3] = [0, 250, 0];
+
+    /// The capture of the 1920x1080 client: 1536x712, from (192, 129).
+    const CAPTURE_AT: (i32, i32) = (192, 129);
+
+    fn paint_at(bgra: &mut [u8], w: u32, r: Rect, rgb: [u8; 3]) {
+        for y in r.y..r.y + r.h {
+            for x in r.x..r.x + r.w {
+                let i = ((y as u32 * w + x as u32) * 4) as usize;
+                bgra[i..i + 4].copy_from_slice(&[rgb[2], rgb[1], rgb[0], 255]);
+            }
+        }
+    }
+
+    /// A title in a capture of the 1920x1080 client: a block mid-band at `x` (client pixels).
+    fn title_at(x: i32) -> Rect {
+        let (top, rows) = augur_core::geometry::band_rows(712);
+        Rect { x: x - CAPTURE_AT.0 - 20, y: (top + rows / 2) as i32 - 7, w: 40, h: 14 }
+    }
+
+    /// Card `slot`'s title, at its center.
+    fn title_block(layout: Layout, slot: usize) -> Rect {
+        let f = card_frames(Rect { x: 0, y: 0, w: 1920, h: 1080 }, layout)[slot];
+        title_at(f.x + f.w / 2)
+    }
+
+    /// A block inside card `slot`'s note, where the overlay writes it.
+    fn note_block(layout: Layout, slot: usize) -> Rect {
+        let frame = card_frames(Rect { x: 0, y: 0, w: 1920, h: 1080 }, layout)[slot];
+        let note = augur_ui::place::card(frame, augur_ui::place::Scale::new(1080, 1.0)).note;
+        Rect {
+            x: note.min.x as i32 + 10 - CAPTURE_AT.0,
+            y: note.min.y as i32 + 10 - CAPTURE_AT.1,
+            w: 40,
+            h: 14,
+        }
+    }
+
+    /// The capture of a 1920x1080 screen with cards at `offsets` (card pitches from the middle),
+    /// drawn as `screen_with_cards` draws its three.
+    fn cards_at(offsets: &[f32]) -> Vec<u8> {
+        let img = image::RgbaImage::from_fn(1920, 1080, |x, y| {
+            let n = ((x * 7 + y * 13) % 40) as u8;
+            let mut px = [60 + n, 100 + n, 90 + n, 255];
+            for k in offsets {
+                let dx = (x as f32 - (960.0 + k * 368.0)).abs();
+                if dx <= 160.0 && (193.0..=718.0).contains(&(y as f32)) {
+                    px = if dx >= 138.0 { [190, 190, 190, 255] } else { [1, 15, 16, 255] };
+                }
+            }
+            image::Rgba(px)
+        });
+        capture_of(&img).0
+    }
+
+    /// A reroll's flip under the overlay's marks, with the overlay in captures (`in_captures`) or
+    /// kept out: the game log, and the marks left after it.
+    fn notes_under_a_flip(in_captures: bool) -> (String, usize) {
+        let dir = logs_dir(&format!("ink-notes-{in_captures}"));
+        let ocr = PixelOcr(vec![
+            (MP, "Mystic Punch"),
+            (SH, "Sneakerhead"),
+            (SW, "Symphony of War"),
+            (NOTE_BW, "Blade Waltz"),
+            (NOTE_MP, "Mystic Punch"),
+        ]);
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        r.set_ink_in_captures(in_captures);
+        let mut env = FakeEnv::default();
+        overlay_game(&mut r, &mut env, true, false);
+        let mut cards = cards_at(&[-1.0, 0.0, 1.0]);
+        for (slot, rgb) in [MP, SH, SW].into_iter().enumerate() {
+            paint_at(&mut cards, 1536, title_block(Layout::Three, slot), rgb);
+        }
+        env.screen = Some(cards);
+        r.tick(&mut env, t0);
+        assert_eq!(r.overlay().cards.len(), 3);
+        // Two cards mid-flip, their titles not readable, and the overlay's notes on screen.
+        let mut flip = cards_at(&[-1.0, 0.0, 1.0]);
+        paint_at(&mut flip, 1536, title_block(Layout::Three, 1), SH);
+        paint_at(&mut flip, 1536, note_block(Layout::Three, 0), NOTE_BW);
+        paint_at(&mut flip, 1536, note_block(Layout::Three, 2), NOTE_MP);
+        env.screen = Some(flip);
+        r.tick(&mut env, ms(t0, 200));
+        let (log, marks) = (read_log(&dir, "game-"), r.overlay().cards.len());
+        let _ = std::fs::remove_dir_all(&dir);
+        (log, marks)
+    }
+
+    #[test]
+    fn a_note_naming_augments_never_reads_as_a_card_while_the_overlay_shows_in_captures() {
+        let (log, marks) = notes_under_a_flip(true);
+        assert!(log.contains("Cards: S Mystic Punch"), "{log}");
+        assert!(!log.contains("Blade Waltz"), "the notes are blanked: {log}");
+        assert_eq!(marks, 0, "one card read with the marks up: the cards are gone, and the marks go");
+        // Kept out of captures, the reader is as before: this screen's notes would read.
+        let (log, _) = notes_under_a_flip(false);
+        assert!(log.contains("Blade Waltz"), "{log}");
+    }
+
+    #[test]
+    fn the_panel_while_dead_is_blanked_over_the_maestro_left_card_until_the_cards_come() {
+        let dir = logs_dir("ink-maestro");
+        let ocr = PixelOcr(vec![
+            (MP, "Mystic Punch"),
+            (SH, "Sneakerhead"),
+            (SW, "Symphony of War"),
+            (BW, "Blade Waltz"),
+        ]);
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        r.set_ink_in_captures(true);
+        let mut env = FakeEnv::default();
+        overlay_game(&mut r, &mut env, false, true);
+        r.tick(&mut env, t0);
+        assert!(r.overlay().dead.is_some(), "the panel while dead");
+        // A Maestro screen comes up while dead. Its left title sits where the panel is drawn
+        // (x 330 to 370; the panel reaches 374), so it can't be read through the panel.
+        let mut four = cards_at(&[-1.5, -0.5, 0.5, 1.5]);
+        paint_at(&mut four, 1536, title_at(350), MP);
+        for (slot, rgb) in [(1, SH), (2, SW), (3, BW)] {
+            paint_at(&mut four, 1536, title_block(Layout::Four, slot), rgb);
+        }
+        env.screen = Some(four);
+        r.tick(&mut env, ms(t0, 500));
+        assert_eq!(r.tracker.slots(), Some(vec![None, Some(2), Some(3), Some(4)]), "blanked with the panel");
+        // The cards win, so the panel goes, and its ink isn't carried: the left title reads at the
+        // next look.
+        r.tick(&mut env, ms(t0, 700));
+        assert_eq!(r.tracker.slots(), Some(vec![Some(1), Some(2), Some(3), Some(4)]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

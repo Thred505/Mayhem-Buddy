@@ -63,11 +63,29 @@ pub struct Watch {
 }
 
 impl Watch {
+    /// One look at a capture (BGRA, `w` x `h`) without the overlay's marks in it.
     pub fn step(&mut self, ocr: &dyn Ocr, m: &Matcher, bgra: &[u8], w: u32, h: u32, now: Instant) -> Seen {
+        self.look(ocr, m, bgra, w, h, now, false)
+    }
+
+    /// One look, with `marks_up` when the overlay's card marks show in captures and are blanked
+    /// out of this one (`ink`). Their strips cover the rows the pixel check reads, so it's skipped:
+    /// the cards count as up until a read finds fewer than two, which means they're gone.
+    #[allow(clippy::too_many_arguments)] // `step`'s capture and clock, and whether the marks are up
+    pub fn look(
+        &mut self,
+        ocr: &dyn Ocr,
+        m: &Matcher,
+        bgra: &[u8],
+        w: u32,
+        h: u32,
+        now: Instant,
+        marks_up: bool,
+    ) -> Seen {
         let since = |at: Instant| now.saturating_duration_since(at);
         // The pixel check says no: no cards, unless it has said so for `FULL_READ_EVERY` and a full
         // read finds them.
-        let pixel_no = !self.overruled && !cards_visible(bgra, w, h);
+        let pixel_no = !self.overruled && !marks_up && !cards_visible(bgra, w, h);
         if pixel_no {
             let unseen_since = *self.unseen_since.get_or_insert(now);
             self.forget();
@@ -108,6 +126,10 @@ impl Watch {
         } else if self.overruled {
             // The cards the pixel check missed are gone. Its 30 s start again at its next "no".
             *self = Watch::default();
+            Seen::NoCards
+        } else if marks_up {
+            // Without the pixel check, fewer than two cards read is the cards gone.
+            self.forget();
             Seen::NoCards
         } else {
             let again = self.unread.is_some_and(|(k, _)| k == key);
@@ -338,6 +360,57 @@ pub(crate) mod tests {
         assert_eq!(watch.step(&ocr, &m, &cards, w, h, secs(t0, 12)), Seen::Same);
         assert_eq!(watch.step(&ocr, &m, &empty, w, h, secs(t0, 13)), Seen::NoCards);
         assert!(matches!(watch.step(&ocr, &m, &cards, w, h, secs(t0, 14)), Seen::Read { .. }));
+    }
+
+    #[test]
+    fn with_the_marks_up_the_pixel_check_is_skipped() {
+        // The marks' blanked strips cover the rows the pixel check reads: it would say no.
+        let (empty, w, h) = capture_of(&screen_with_cards(false));
+        let (m, t0) = (matcher(), Instant::now());
+        let mut watch = Watch::default();
+        assert_eq!(watch.step(&three(), &m, &empty, w, h, t0), Seen::NoCards, "the pixel check says no");
+        let mut watch = Watch::default();
+        let seen = watch.look(&three(), &m, &empty, w, h, t0, true);
+        assert!(
+            matches!(seen, Seen::Read { overruled: false, reading: ref r } if r.cards.len() == 3),
+            "{seen:?}"
+        );
+        assert_eq!(
+            watch.look(&three(), &m, &empty, w, h, secs(t0, 1), true),
+            Seen::Same,
+            "the band read is kept"
+        );
+    }
+
+    #[test]
+    fn with_the_marks_up_a_read_of_fewer_than_two_cards_means_the_cards_are_gone() {
+        let ocr = Counted::new(three());
+        let (cards, w, h) = capture_of(&screen_with_cards(true));
+        let picked = retitled(&cards, w, h, 255);
+        assert!(bands_differ(&cards, &picked, w, h));
+        let (m, t0) = (matcher(), Instant::now());
+        let at = |millis| t0 + Duration::from_millis(millis);
+        let one = || FakeOcr(Some(vec![line("Sneakerhead", 0.5)]));
+        // Without marks, one name on a screen the pixel check says has cards is unread: the
+        // marks stay.
+        let mut watch = Watch::default();
+        assert!(matches!(watch.step(&ocr, &m, &cards, w, h, t0), Seen::Read { .. }));
+        ocr.answer(one());
+        assert!(matches!(watch.step(&ocr, &m, &picked, w, h, at(200)), Seen::Unread { .. }));
+        // With them, it's the cards gone, and the next look reads again: no unread wait.
+        let mut watch = Watch::default();
+        ocr.answer(three());
+        assert!(matches!(watch.look(&ocr, &m, &cards, w, h, t0, true), Seen::Read { .. }));
+        ocr.answer(one());
+        assert_eq!(watch.look(&ocr, &m, &picked, w, h, at(200), true), Seen::NoCards);
+        let calls = ocr.calls.get();
+        assert_eq!(watch.look(&ocr, &m, &picked, w, h, at(400), true), Seen::NoCards);
+        assert!(ocr.calls.get() > calls, "read again");
+        // The marks gone, the pixel check is back: no cards on an empty screen, no OCR.
+        let (empty, _, _) = capture_of(&screen_with_cards(false));
+        let calls = ocr.calls.get();
+        assert_eq!(watch.look(&ocr, &m, &empty, w, h, at(600), false), Seen::NoCards);
+        assert_eq!(ocr.calls.get(), calls);
     }
 
     #[test]

@@ -17,6 +17,9 @@ mod check;
 // Used by the Windows overlay window; on Linux its tests only.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod exclude;
+// Used by the game loop's reader; on Linux its tests only.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod ink;
 mod paths;
 // Used by the Windows capture; on Linux its test only.
 #[cfg_attr(not(windows), allow(dead_code))]
