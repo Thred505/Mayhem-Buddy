@@ -181,8 +181,11 @@ impl App {
                 lock(&spells).pass(ui, &shared, &icons);
             });
             // A window made in this pass gets its first pass from this, not only from the resize
-            // that comes with it: a lobby that doesn't change wouldn't ask again.
-            ctx.request_repaint_of(spells_id());
+            // that comes with it: a lobby that doesn't change wouldn't ask again. Once found, its
+            // own changes ask for its passes.
+            if lock(&self.spells).awaited() {
+                ctx.request_repaint_of(spells_id());
+            }
         } else {
             lock(&self.spells).forget();
         }

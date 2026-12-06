@@ -195,8 +195,10 @@ pub struct Runner<'a> {
     champ_select: bool,
     /// When to read the champion-select session again, while in one.
     next_lobby: Instant,
-    /// The spells for the champion you hold, from the last champion-select read.
+    /// The spells for the champion you hold, from the last champion-select read, and that
+    /// champion's id.
     spells: Option<LobbySpells>,
+    spells_champion: Option<i64>,
     /// The League client window, read on every pass while there are spells to show.
     client: Option<ClientWindow>,
     /// The pair last clicked, whether the client took it, and when: the pass after the answer.
@@ -290,6 +292,7 @@ impl<'a> Runner<'a> {
             champ_select: false,
             next_lobby: now,
             spells: None,
+            spells_champion: None,
             client: None,
             set: None,
             set_answered: false,
@@ -455,8 +458,16 @@ impl<'a> Runner<'a> {
             return;
         };
         let name = |id: i64| shown.names[usize::from(shown.spells[1] == id)].clone();
-        let read = self.lcu(env, &lock, riot::CHAMP_SELECT);
-        let held = read.ok().filter(|r| r.status == 200).and_then(|r| riot::champ_select_spells(&r.text()));
+        let read =
+            self.lcu(env, &lock, riot::CHAMP_SELECT).ok().filter(|r| r.status == 200).map(|r| r.text());
+        // The pairs shown were for the champion last read: after a swap since, they aren't yours.
+        if let Some(text) = &read
+            && riot::champ_select_champion(text).is_some_and(|id| Some(id) != self.spells_champion)
+        {
+            self.say("Spell click ignored: your champion changed");
+            return;
+        }
+        let held = read.and_then(|text| riot::champ_select_spells(&text));
         self.set_answered = true;
         let Some(held) = held else {
             self.set = Some((pair, false, now));
@@ -666,7 +677,9 @@ impl<'a> Runner<'a> {
             match read {
                 // Your champion, or none yet (the client sends 0).
                 Some(Ok(r)) if r.status == 200 => {
-                    let spells = riot::champ_select_champion(&r.text())
+                    self.spells_champion = riot::champ_select_champion(&r.text());
+                    let spells = self
+                        .spells_champion
                         .zip(self.styles.as_ref())
                         .and_then(|(id, styles)| (self.spells_for)(&self.pack, styles, id));
                     // A mark was for the champion it was set on.
@@ -2093,6 +2106,19 @@ pub(crate) mod tests {
             ),
             "README.md"
         );
+    }
+
+    #[test]
+    fn a_click_for_a_champion_you_no_longer_hold_sends_nothing() {
+        let (dir, ocr, t0) = (logs_dir("spells-swapped"), three_cards(), Instant::now());
+        let (mut r, mut env) = clicking(&ocr, &dir, t0, [IGNITE, FLASH], (204, ""));
+        // A bench swap to Zed just before the click, not read yet: the shown pairs are Annie's.
+        env.holding(2, [IGNITE, FLASH]);
+        r.click_spells(&mut env, [FLASH, MARK], ms(t0, 100));
+        assert!(env.patches().is_empty());
+        assert_eq!(set_of(&r), None);
+        assert!(read_log(&dir, "augur").contains("Spell click ignored: your champion changed"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

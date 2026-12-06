@@ -31,8 +31,9 @@ pub struct SpellsWindow {
     /// Said already: the window never came; a placement failed.
     missing_said: bool,
     place_said: bool,
-    /// The rows' rects as last painted, for the pointer.
+    /// The rows' rects as last painted, for the pointer, and the pair each showed.
     rows: Vec<egui::Rect>,
+    painted: Vec<[i64; 2]>,
     /// The primary button on the rows.
     press: RowPress,
     /// The pair clicked and waiting for the game loop's answer, and since when.
@@ -50,6 +51,7 @@ impl SpellsWindow {
             missing_said: false,
             place_said: false,
             rows: Vec::new(),
+            painted: Vec::new(),
             press: RowPress::default(),
             in_flight: None,
             log,
@@ -73,12 +75,13 @@ impl SpellsWindow {
         match OverlayWindow::find(SPELLS_TITLE) {
             Some(mut window) => match window.protect() {
                 Ok(()) => self.window = Some(window),
-                Err(why) => {
+                // Not layered, so only the focus styles can fail.
+                Err(_) => {
                     window.hide();
                     self.unfit = true;
-                    let _ = self
-                        .log
-                        .send(format!("The spells window can't be shown safely, so it stays hidden: {why}"));
+                    let _ = self.log.send(
+                        "The spells window can't be kept from taking the focus; it stays hidden".into(),
+                    );
                 }
             },
             None if !self.missing_said && now.saturating_duration_since(since) >= WAIT => {
@@ -87,6 +90,11 @@ impl SpellsWindow {
             }
             None => {}
         }
+    }
+
+    /// The window isn't found yet: eframe may be making it in this pass.
+    pub fn awaited(&self) -> bool {
+        self.window.is_none() && !self.unfit && !self.missing_said
     }
 
     /// While the window is still awaited at `now`: how long until it counts as never made.
@@ -123,7 +131,7 @@ impl SpellsWindow {
             if let Some(window) = self.window.as_mut() {
                 window.hide();
             }
-            (self.press, self.rows) = (RowPress::default(), Vec::new());
+            (self.press, self.rows, self.painted) = (RowPress::default(), Vec::new(), Vec::new());
             return;
         };
         let at = spells_where(&client, lobby::panel_size(&lobby.spells), lobby::STRIP_HEIGHT);
@@ -172,11 +180,12 @@ impl SpellsWindow {
             (i.pointer.hover_pos(), events)
         });
         let hover = hover.and_then(|p| row_at(&self.rows, p));
+        // The pair the clicked row showed, not this pass's: the spells may have changed since.
         if let Some(row) = self.press.take(&self.rows, &events)
-            && let Some(pair) = lobby.spells.pairs.get(row)
+            && let Some(pair) = self.painted.get(row).copied()
         {
-            Shared::lock(shared).spell_clicks.push(pair.spells);
-            self.in_flight = Some((pair.spells, now));
+            Shared::lock(shared).spell_clicks.push(pair);
+            self.in_flight = Some((pair, now));
         }
         if self.in_flight.is_some_and(|(pair, at)| {
             lobby.set.is_some_and(|(set, _)| set == pair) || now.saturating_duration_since(at) >= IN_FLIGHT
@@ -194,6 +203,7 @@ impl SpellsWindow {
             &states,
             &mut lock(icons),
         );
+        self.painted = lobby.spells.pairs.iter().map(|p| p.spells).collect();
         // A click waiting for its answer: come back when its time is up, if none comes.
         if let Some((_, at)) = self.in_flight {
             ui.ctx().request_repaint_after(IN_FLIGHT.saturating_sub(now.saturating_duration_since(at)));
