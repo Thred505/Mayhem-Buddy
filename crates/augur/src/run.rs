@@ -465,6 +465,10 @@ impl<'a> Runner<'a> {
             self.shown = Some(status);
             self.say(&format!("Status: {}", status.text()));
         }
+        // What the loop publishes after this pass, which the window draws until the next: a pass
+        // without a look can change it too (League moved), and the next look blanks it.
+        let published = self.overlay();
+        self.ink.at(&published, now);
         self.next_due(now)
     }
 
@@ -2755,6 +2759,52 @@ pub(crate) mod tests {
         // Kept out of captures, the reader is as before: this screen's notes would read.
         let (log, _) = notes_under_a_flip(false);
         assert!(log.contains("Blade Waltz"), "{log}");
+    }
+
+    #[test]
+    fn marks_published_between_two_looks_are_blanked_at_the_next_one() {
+        // The marks go up with League at p2. A pass without a look follows League to p1, and the
+        // window draws them there; League is back at p2 for the next look, with the p1 marks still
+        // on screen.
+        let dir = logs_dir("ink-between");
+        let ocr = PixelOcr(vec![
+            (MP, "Mystic Punch"),
+            (SH, "Sneakerhead"),
+            (SW, "Symphony of War"),
+            (NOTE_BW, "Blade Waltz"),
+            (NOTE_MP, "Mystic Punch"),
+        ]);
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        r.set_ink_in_captures(true);
+        let mut env = FakeEnv::default();
+        overlay_game(&mut r, &mut env, true, false);
+        let p2 = Rect { x: 0, y: 0, w: 1920, h: 1080 };
+        let p1 = Rect { y: 90, ..p2 };
+        env.window = Some(Window { rect: p2, foreground: true });
+        let mut cards = cards_at(&[-1.0, 0.0, 1.0]);
+        for (slot, rgb) in [MP, SH, SW].into_iter().enumerate() {
+            paint_at(&mut cards, 1536, title_block(Layout::Three, slot), rgb);
+        }
+        env.screen = Some(cards);
+        r.tick(&mut env, t0);
+        assert_eq!(r.overlay().cards.len(), 3);
+        env.window = Some(Window { rect: p1, foreground: true });
+        r.tick(&mut env, ms(t0, 100));
+        assert_eq!(r.overlay().client, p1, "a pass without a look follows League");
+        env.window = Some(Window { rect: p2, foreground: true });
+        // One title readable (a flip), and the notes the window still draws at p1.
+        let mut flip = cards_at(&[-1.0, 0.0, 1.0]);
+        paint_at(&mut flip, 1536, title_block(Layout::Three, 1), SH);
+        for (slot, rgb) in [(0, NOTE_BW), (2, NOTE_MP)] {
+            let b = note_block(Layout::Three, slot);
+            paint_at(&mut flip, 1536, Rect { y: b.y + 90, ..b }, rgb);
+        }
+        env.screen = Some(flip);
+        r.tick(&mut env, ms(t0, 200));
+        let game = read_log(&dir, "game-");
+        assert!(!game.contains("Blade Waltz"), "the p1 notes are blanked: {game}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
