@@ -4,8 +4,11 @@
 //! Linux.
 
 pub mod check;
+pub mod flow;
 pub mod install;
 pub mod layout;
+pub mod log;
 pub mod net;
+pub mod status;
 #[cfg(test)]
 pub(crate) mod testkit;

@@ -1,0 +1,535 @@
+//! A start of the launcher, step by step: tidy, check, update, run, watch, and go back to the old
+//! app if the new one won't start. The Windows parts sit behind `System`, so all of it is tested
+//! here on Linux.
+
+use crate::check::{self, Check};
+use crate::install;
+use crate::layout::Layout;
+use crate::log::Log;
+use crate::net::{Net, STOPPED};
+use crate::status::Status;
+use augur_sign::{Manifest, Version};
+use std::path::Path;
+use std::time::Duration;
+
+/// How long a new app has to show its window before the launcher stops watching.
+pub const WATCH: Duration = Duration::from_secs(60);
+
+/// What became of a started app while it was watched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Watch {
+    /// Its main window showed: it started.
+    Window,
+    /// It ended, with this exit code, before its window showed.
+    Exited(i32),
+    /// Neither, within the time.
+    StillStarting,
+}
+
+/// A started app.
+pub trait Child: Send {
+    fn watch(&mut self, timeout: Duration) -> Watch;
+}
+
+/// What the launcher needs from Windows.
+pub trait System: Sync {
+    /// Augur's app is running (it holds its single-instance lock).
+    fn app_running(&self) -> bool;
+    /// A League game is running.
+    fn game_running(&self) -> bool;
+    /// Start the app. After an update, `updated_from` is the version it replaced.
+    fn start(&self, app: &Path, updated_from: Option<Version>) -> Result<Box<dyn Child>, String>;
+    /// Run the app with `args` in this console and wait: its exit code.
+    fn run_with_args(&self, app: &Path, args: &[String]) -> Result<i32, String>;
+    /// A message box.
+    fn tell(&self, text: &str);
+    /// Run `work` while the splash shows `status`; return once both are done.
+    fn with_splash(&self, status: &Status, work: &mut (dyn FnMut() + Send));
+}
+
+pub const NOT_INSTALLED: &str = "Augur isn't installed yet: start augur.exe once without arguments.";
+
+pub struct Launcher<'a> {
+    pub layout: &'a Layout,
+    pub net: &'a dyn Net,
+    pub system: &'a dyn System,
+    pub keys: &'a [[u8; 32]],
+    pub log: &'a Log,
+}
+
+impl Launcher<'_> {
+    /// A start with no arguments. True when an app was started.
+    pub fn start(&self) -> bool {
+        for line in install::tidy(self.layout) {
+            self.log.line(&line);
+        }
+        let installed = install::installed(self.layout);
+        self.log.line(&format!(
+            "launcher {} started; installed app: {}",
+            env!("CARGO_PKG_VERSION"),
+            installed.map_or("none".to_string(), |v| format!("v{v}"))
+        ));
+        if self.system.app_running() {
+            self.log.line("Augur is already running, so no update check");
+            return self.run_installed(None);
+        }
+        if self.system.game_running() {
+            self.log.line("a game is running, so no update check");
+            return self.run_installed(None);
+        }
+        let skip = install::skip_version(self.layout);
+        match check::check(self.net, installed, skip, self.keys) {
+            Check::Newer { manifest, bytes } => self.update(installed, &manifest, &bytes),
+            Check::UpToDate(latest) => {
+                self.log.line(&format!("up to date (the latest release is v{latest})"));
+                self.run_installed(None)
+            }
+            Check::Skipped(latest) => {
+                self.log.line(&format!("v{latest} didn't start here before, so it isn't installed again"));
+                self.run_installed(None)
+            }
+            Check::Failed(e) => {
+                self.log.line(&format!("couldn't check for an update: {e}"));
+                self.run_installed(Some(e))
+            }
+        }
+    }
+
+    /// `augur.exe --check` and the like: the app runs with the same arguments, and its exit code
+    /// is ours. Never an update.
+    pub fn pass_through(&self, args: &[String]) -> Result<i32, String> {
+        let app = self.layout.app();
+        if !app.is_file() {
+            return Err(NOT_INSTALLED.into());
+        }
+        self.system.run_with_args(&app, args)
+    }
+
+    fn update(&self, installed: Option<Version>, manifest: &Manifest, bytes: &[u8]) -> bool {
+        let version = manifest.version;
+        let status = Status::new(version, installed.is_none(), manifest.size);
+        let mut started = false;
+        self.system.with_splash(&status, &mut || {
+            started = self.download_and_run(installed, manifest, bytes, &status);
+            status.finish();
+        });
+        started
+    }
+
+    fn download_and_run(
+        &self,
+        installed: Option<Version>,
+        manifest: &Manifest,
+        bytes: &[u8],
+        status: &Status,
+    ) -> bool {
+        let version = manifest.version;
+        self.log.line(&format!("downloading v{version} ({} bytes)", manifest.size));
+        let mut progress = |done| {
+            status.set_done(done);
+            !status.skip_asked()
+        };
+        if let Err(e) = install::download(self.net, self.layout, manifest, &mut progress) {
+            if e == STOPPED {
+                self.log.line("the update was skipped");
+                return self.run_installed(None);
+            }
+            self.log.line(&format!("the download failed: {e}"));
+            return self.run_installed(Some(e));
+        }
+        if let Err(e) = install::swap(self.layout, bytes) {
+            self.log.line(&format!("couldn't install v{version}: {e}"));
+            return self.run_installed(Some(e));
+        }
+        self.log.line(&format!("installed v{version}"));
+        status.starting();
+        self.run(installed)
+    }
+
+    /// Run the installed app. With none, say why when there's a reason (the user's own Cancel
+    /// isn't one).
+    fn run_installed(&self, problem: Option<String>) -> bool {
+        if self.layout.app().is_file() {
+            return self.run(None);
+        }
+        if let Some(problem) = problem {
+            self.system.tell(&format!(
+                "Augur couldn't download the app. Check the internet connection and start Augur \
+                 again.\n\n{problem}"
+            ));
+        }
+        false
+    }
+
+    /// Start the app; while an old app is kept (the current one hasn't started yet), watch it,
+    /// and go back to the old one if it ends before its window shows.
+    fn run(&self, updated_from: Option<Version>) -> bool {
+        let watching = self.layout.old_app().exists();
+        let mut child = match self.system.start(&self.layout.app(), updated_from) {
+            Ok(child) => child,
+            Err(e) => {
+                self.log.line(&format!("couldn't start the app: {e}"));
+                self.system.tell(&format!("Augur couldn't start the app: {e}"));
+                return false;
+            }
+        };
+        self.log.line("started the app");
+        if !watching {
+            return true;
+        }
+        let version = install::installed(self.layout).unwrap_or(Version::ZERO);
+        match child.watch(WATCH) {
+            Watch::Window => {
+                self.log.line(&format!("v{version} started, so the old app goes"));
+                if let Err(e) = install::confirm(self.layout) {
+                    self.log.line(&format!("couldn't remove the old app: {e}"));
+                }
+                true
+            }
+            Watch::Exited(0) | Watch::StillStarting => {
+                self.log.line(&format!("can't tell yet whether v{version} starts; the old app stays"));
+                true
+            }
+            Watch::Exited(code) => {
+                self.log.line(&format!("v{version} ended (exit code {code}) before its window showed"));
+                match install::roll_back(self.layout, version) {
+                    Ok(()) => {
+                        self.log.line("went back to the old app");
+                        // No old app now, so this run isn't watched: no loop.
+                        self.run(None)
+                    }
+                    Err(e) => {
+                        self.log.line(&format!("couldn't go back to the old app: {e}"));
+                        false
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::status::Phase;
+    use crate::testkit::{FakeNet, signed, temp_dir, v};
+    use augur_sign::key::{KeyPair, generate};
+    use std::collections::VecDeque;
+    use std::fs;
+    use std::sync::Mutex;
+
+    /// Windows as the tests see it: what started, what was said, what the splash showed.
+    #[derive(Default)]
+    struct FakeSystem {
+        app_running: bool,
+        game_running: bool,
+        /// How each started app fares, in order; then `Window`.
+        fates: Mutex<VecDeque<Watch>>,
+        /// Clicks Skip on the splash before the download starts.
+        skip: bool,
+        fail_start: bool,
+        /// (the app's bytes when it started, updated_from)
+        started: Mutex<Vec<(Vec<u8>, Option<Version>)>>,
+        with_args: Mutex<Vec<Vec<String>>>,
+        told: Mutex<Vec<String>>,
+        /// (version, first install, the phase when the work ended)
+        splashes: Mutex<Vec<(Version, bool, Phase)>>,
+    }
+
+    struct FakeChild(Watch);
+
+    impl Child for FakeChild {
+        fn watch(&mut self, _: Duration) -> Watch {
+            self.0
+        }
+    }
+
+    impl System for FakeSystem {
+        fn app_running(&self) -> bool {
+            self.app_running
+        }
+
+        fn game_running(&self) -> bool {
+            self.game_running
+        }
+
+        fn start(&self, app: &Path, updated_from: Option<Version>) -> Result<Box<dyn Child>, String> {
+            if self.fail_start {
+                return Err("access denied".into());
+            }
+            self.started.lock().unwrap().push((fs::read(app).unwrap(), updated_from));
+            let fate = self.fates.lock().unwrap().pop_front().unwrap_or(Watch::Window);
+            Ok(Box::new(FakeChild(fate)))
+        }
+
+        fn run_with_args(&self, _: &Path, args: &[String]) -> Result<i32, String> {
+            self.with_args.lock().unwrap().push(args.to_vec());
+            Ok(3)
+        }
+
+        fn tell(&self, text: &str) {
+            self.told.lock().unwrap().push(text.to_string());
+        }
+
+        fn with_splash(&self, status: &Status, work: &mut (dyn FnMut() + Send)) {
+            if self.skip {
+                status.ask_skip();
+            }
+            work();
+            self.splashes.lock().unwrap().push((status.version, status.first_install, status.phase()));
+        }
+    }
+
+    impl FakeSystem {
+        fn started(&self) -> Vec<(Vec<u8>, Option<Version>)> {
+            self.started.lock().unwrap().clone()
+        }
+
+        fn told(&self) -> Vec<String> {
+            self.told.lock().unwrap().clone()
+        }
+
+        fn splashes(&self) -> Vec<(Version, bool, Phase)> {
+            self.splashes.lock().unwrap().clone()
+        }
+
+        fn fates(self, fates: &[Watch]) -> FakeSystem {
+            *self.fates.lock().unwrap() = fates.iter().copied().collect();
+            self
+        }
+    }
+
+    struct World {
+        layout: Layout,
+        log: Log,
+        pair: KeyPair,
+    }
+
+    impl World {
+        fn new(name: &str) -> World {
+            let root = temp_dir(name);
+            World {
+                log: Log::new(root.join("logs").join("launcher.log"), || "T".into()),
+                layout: Layout::new(root),
+                pair: generate().unwrap(),
+            }
+        }
+
+        /// The app as installed by `version`'s release.
+        fn install(&self, version: &str, app: &[u8]) -> &World {
+            fs::create_dir_all(self.layout.app_dir()).unwrap();
+            fs::write(self.layout.app(), app).unwrap();
+            fs::write(self.layout.manifest(), Manifest::for_app(app, v(version)).to_json()).unwrap();
+            self
+        }
+
+        /// An old app kept from an update whose app hasn't started yet.
+        fn keep_old(&self, version: &str, app: &[u8]) -> &World {
+            fs::write(self.layout.old_app(), app).unwrap();
+            fs::write(self.layout.old_manifest(), Manifest::for_app(app, v(version)).to_json()).unwrap();
+            self
+        }
+
+        fn github(&self, version: &str, app: &[u8]) -> FakeNet {
+            FakeNet::release(&self.pair, version, app)
+        }
+
+        fn start(&self, net: &FakeNet, system: &FakeSystem) -> bool {
+            let keys = [self.pair.public];
+            let launcher = Launcher { layout: &self.layout, net, system, keys: &keys, log: &self.log };
+            launcher.start()
+        }
+
+        fn app(&self) -> Vec<u8> {
+            fs::read(self.layout.app()).unwrap()
+        }
+
+        fn log_text(&self) -> String {
+            fs::read_to_string(self.layout.log()).unwrap_or_default()
+        }
+    }
+
+    #[test]
+    fn a_first_install_downloads_shows_installing_and_starts_the_app() {
+        let w = World::new("flow-first");
+        let net = w.github("0.5.0", b"MZ app 0.5.0");
+        let system = FakeSystem::default();
+        assert!(w.start(&net, &system));
+        assert_eq!(w.app(), b"MZ app 0.5.0");
+        assert_eq!(system.splashes(), [(v("0.5.0"), true, Phase::Finished)]);
+        // Nothing to go back to, so it isn't watched, and "Updated to" isn't said.
+        assert_eq!(system.started(), [(b"MZ app 0.5.0".to_vec(), None)]);
+        assert!(system.told().is_empty());
+        assert!(w.log_text().contains("installed v0.5.0"), "{}", w.log_text());
+    }
+
+    #[test]
+    fn up_to_date_starts_the_app_at_once_without_a_splash() {
+        let w = World::new("flow-up-to-date");
+        w.install("0.5.0", b"MZ app 0.5.0");
+        let net = w.github("0.5.0", b"MZ app 0.5.0");
+        let system = FakeSystem::default();
+        assert!(w.start(&net, &system));
+        assert!(system.splashes().is_empty());
+        assert_eq!(system.started(), [(b"MZ app 0.5.0".to_vec(), None)]);
+        assert_eq!(net.asked().len(), 1);
+    }
+
+    #[test]
+    fn an_update_replaces_the_app_says_from_what_and_drops_the_old_one_once_it_shows() {
+        let w = World::new("flow-update");
+        w.install("0.4.1", b"MZ app 0.4.1");
+        let net = w.github("0.5.0", b"MZ app 0.5.0");
+        let system = FakeSystem::default();
+        assert!(w.start(&net, &system));
+        assert_eq!(system.splashes(), [(v("0.5.0"), false, Phase::Finished)]);
+        assert_eq!(system.started(), [(b"MZ app 0.5.0".to_vec(), Some(v("0.4.1")))]);
+        assert_eq!(install::installed(&w.layout), Some(v("0.5.0")));
+        assert!(!w.layout.old_app().exists(), "it started, so the old app went");
+    }
+
+    #[test]
+    fn a_new_app_that_ends_before_its_window_is_replaced_by_the_old_one() {
+        let w = World::new("flow-rollback");
+        w.install("0.4.1", b"MZ app 0.4.1");
+        let net = w.github("0.5.0", b"MZ broken 0.5.0");
+        let system = FakeSystem::default().fates(&[Watch::Exited(101)]);
+        assert!(w.start(&net, &system));
+        assert_eq!(
+            system.started(),
+            [(b"MZ broken 0.5.0".to_vec(), Some(v("0.4.1"))), (b"MZ app 0.4.1".to_vec(), None)]
+        );
+        assert_eq!(w.app(), b"MZ app 0.4.1");
+        assert_eq!(install::skip_version(&w.layout), Some(v("0.5.0")));
+        assert!(w.log_text().contains("exit code 101"));
+
+        // The next start doesn't offer it again.
+        let again = FakeSystem::default();
+        assert!(w.start(&net, &again));
+        assert!(again.splashes().is_empty());
+        assert_eq!(again.started(), [(b"MZ app 0.4.1".to_vec(), None)]);
+    }
+
+    #[test]
+    fn exit_0_or_no_window_yet_keeps_the_old_app_and_the_next_start_watches_again() {
+        for fate in [Watch::Exited(0), Watch::StillStarting] {
+            let w = World::new("flow-unsure");
+            w.install("0.4.1", b"MZ app 0.4.1");
+            let net = w.github("0.5.0", b"MZ app 0.5.0");
+            assert!(w.start(&net, &FakeSystem::default().fates(&[fate])));
+            assert!(w.layout.old_app().exists(), "{fate:?}");
+            assert_eq!(install::skip_version(&w.layout), None);
+
+            // Up to date now; still watched, and this time its window shows.
+            let next = FakeSystem::default();
+            assert!(w.start(&net, &next));
+            assert_eq!(next.started(), [(b"MZ app 0.5.0".to_vec(), None)]);
+            assert!(!w.layout.old_app().exists(), "{fate:?}");
+        }
+    }
+
+    #[test]
+    fn with_augur_or_a_game_running_nothing_is_asked_of_github() {
+        for system in [
+            FakeSystem { app_running: true, ..Default::default() },
+            FakeSystem { game_running: true, ..Default::default() },
+        ] {
+            let w = World::new("flow-busy");
+            w.install("0.4.1", b"MZ app 0.4.1");
+            let net = w.github("0.5.0", b"MZ app 0.5.0");
+            assert!(w.start(&net, &system));
+            assert!(net.asked().is_empty());
+            assert_eq!(system.started(), [(b"MZ app 0.4.1".to_vec(), None)]);
+        }
+    }
+
+    #[test]
+    fn offline_runs_the_installed_app_or_says_why_there_is_none() {
+        let w = World::new("flow-offline");
+        w.install("0.4.1", b"MZ app 0.4.1");
+        let system = FakeSystem::default();
+        assert!(w.start(&FakeNet::new(), &system));
+        assert_eq!(system.started().len(), 1);
+        assert!(system.told().is_empty());
+
+        let empty = World::new("flow-offline-first");
+        let system = FakeSystem::default();
+        assert!(!empty.start(&FakeNet::new(), &system));
+        assert!(system.started().is_empty());
+        let told = system.told();
+        assert_eq!(told.len(), 1);
+        assert!(told[0].starts_with("Augur couldn't download the app."), "{told:?}");
+        assert!(told[0].contains("404"));
+    }
+
+    #[test]
+    fn skip_runs_the_installed_app_and_cancel_on_a_first_install_says_nothing() {
+        let w = World::new("flow-skip");
+        w.install("0.4.1", b"MZ app 0.4.1");
+        let net = w.github("0.5.0", b"MZ app 0.5.0");
+        let system = FakeSystem { skip: true, ..Default::default() };
+        assert!(w.start(&net, &system));
+        assert_eq!(system.started(), [(b"MZ app 0.4.1".to_vec(), None)]);
+        assert_eq!(install::installed(&w.layout), Some(v("0.4.1")));
+        assert!(!w.layout.download().exists());
+
+        let empty = World::new("flow-cancel");
+        let net = empty.github("0.5.0", b"MZ app 0.5.0");
+        let system = FakeSystem { skip: true, ..Default::default() };
+        assert!(!empty.start(&net, &system));
+        assert!(system.started().is_empty() && system.told().is_empty());
+    }
+
+    #[test]
+    fn a_bad_download_runs_the_installed_app() {
+        let w = World::new("flow-bad-download");
+        w.install("0.4.1", b"MZ app 0.4.1");
+        // The signed manifest names one app, and GitHub serves another of the same size.
+        let (manifest, sig) = signed(&w.pair, "0.5.0", b"MZ app 0.5.0");
+        let net = FakeNet::new()
+            .with(check::MANIFEST_URL, manifest)
+            .with(check::SIG_URL, sig)
+            .with(&check::app_url(v("0.5.0")), b"MZ evil!!!!!".to_vec());
+        let system = FakeSystem::default();
+        assert!(w.start(&net, &system));
+        assert_eq!(system.started(), [(b"MZ app 0.4.1".to_vec(), None)]);
+        assert!(w.log_text().contains("doesn't match"));
+    }
+
+    #[test]
+    fn a_cut_off_update_is_repaired_before_the_check() {
+        let w = World::new("flow-repair");
+        fs::create_dir_all(w.layout.app_dir()).unwrap();
+        w.keep_old("0.4.1", b"MZ app 0.4.1");
+        let net = w.github("0.4.1", b"MZ app 0.4.1");
+        let system = FakeSystem::default();
+        assert!(w.start(&net, &system));
+        assert_eq!(system.started(), [(b"MZ app 0.4.1".to_vec(), None)]);
+        assert!(w.log_text().contains("put the old app back"));
+    }
+
+    #[test]
+    fn an_app_that_won_t_start_is_reported() {
+        let w = World::new("flow-start-fails");
+        w.install("0.5.0", b"MZ app 0.5.0");
+        let net = w.github("0.5.0", b"MZ app 0.5.0");
+        let system = FakeSystem { fail_start: true, ..Default::default() };
+        assert!(!w.start(&net, &system));
+        assert_eq!(system.told(), ["Augur couldn't start the app: access denied"]);
+    }
+
+    #[test]
+    fn arguments_go_to_the_app_and_its_exit_code_comes_back() {
+        let w = World::new("flow-args");
+        let net = FakeNet::new();
+        let system = FakeSystem::default();
+        let keys = [w.pair.public];
+        let launcher = Launcher { layout: &w.layout, net: &net, system: &system, keys: &keys, log: &w.log };
+        let args = vec!["--check".to_string()];
+        assert_eq!(launcher.pass_through(&args), Err(NOT_INSTALLED.into()));
+        w.install("0.5.0", b"MZ app 0.5.0");
+        assert_eq!(launcher.pass_through(&args), Ok(3));
+        assert_eq!(*system.with_args.lock().unwrap(), [args]);
+        assert!(net.asked().is_empty(), "never an update");
+    }
+}
