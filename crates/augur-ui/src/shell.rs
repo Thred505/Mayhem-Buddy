@@ -4,7 +4,7 @@
 //! window's settings, which egui needs every pass, and what it covers: the game's marks, or in
 //! champion select the spells panel beside the League client.
 
-use crate::lobby;
+use crate::lobby::{self, Layout};
 use crate::overlay::ItemIcons;
 use crate::startup::{self, Startup};
 use crate::status::{self, Action, View};
@@ -13,7 +13,7 @@ use augur_core::geometry::Rect;
 use augur_core::icons::Icons;
 use augur_core::lobby::LobbySpells;
 use augur_core::overlay::Overlay;
-use egui::{Pos2, Ui, UiBuilder, ViewportBuilder, ViewportCommand, ViewportId, WindowLevel, vec2};
+use egui::{Pos2, Ui, UiBuilder, Vec2, ViewportBuilder, ViewportCommand, ViewportId, WindowLevel, vec2};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -156,6 +156,106 @@ pub fn panel_dock(lobby: &Lobby) -> Dock {
     let size = lobby::panel_size(&lobby.spells) * client.scale;
     let gap = (PANEL_GAP * client.scale).round() as i32;
     dock(client.rect, client.work, (size.x.ceil() as i32, size.y.ceil() as i32), gap)
+}
+
+/// Where the spells window goes for the League client: beside it as the panel, or as a one-row
+/// strip in the gap above or below it, or over its top-right corner when there's no room around it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Where {
+    Left,
+    Right,
+    Above,
+    Below,
+    Corner,
+}
+
+impl Where {
+    /// The panel beside the client; the strip elsewhere.
+    pub fn layout(self) -> Layout {
+        match self {
+            Where::Left | Where::Right => Layout::Panel,
+            Where::Above | Where::Below | Where::Corner => Layout::Strip,
+        }
+    }
+
+    /// For augur.log: "Spells panel: beside the client (left)".
+    pub fn text(self) -> &'static str {
+        match self {
+            Where::Left => "beside the client (left)",
+            Where::Right => "beside the client (right)",
+            Where::Above => "in a strip above the client",
+            Where::Below => "in a strip below the client",
+            Where::Corner => "in a strip over the client's top right (no room around it)",
+        }
+    }
+}
+
+/// The space between the League client window and the spells window, in points.
+pub const SPELLS_GAP: f32 = 8.0;
+/// Over a client with no room around it, the strip ends this far left of its right edge, clear of
+/// the client's own buttons, and starts this far below its top: pixels at 100 %.
+pub const CORNER_RIGHT: f32 = 160.0;
+pub const CORNER_TOP: f32 = 8.0;
+
+/// A length in points, in whole pixels at `scale`.
+fn px(points: f32, scale: f32) -> i32 {
+    (points * scale).ceil() as i32
+}
+
+/// Where the spells go for `client`: left of it when the `panel` (its size in points) fits in its
+/// monitor's work area there, else right of it; else a strip `strip_h` points high in the gap
+/// above it, with a gap on both sides, else below it; else over its top-right corner. Font-free,
+/// so the game loop can say it.
+pub fn spells_where(client: &ClientAt, panel: Vec2, strip_h: f32) -> Where {
+    let (c, work, scale) = (client.rect, client.work, client.scale);
+    let gap = (SPELLS_GAP * scale).round() as i32;
+    let (w, h) = (px(panel.x, scale), px(panel.y, scale));
+    let (right, bottom) = (work.x.saturating_add(work.w), work.y.saturating_add(work.h));
+    if h <= work.h && w <= work.w {
+        if c.x.saturating_sub(gap).saturating_sub(w) >= work.x {
+            return Where::Left;
+        }
+        if c.x.saturating_add(c.w).saturating_add(gap).saturating_add(w) <= right {
+            return Where::Right;
+        }
+    }
+    let strip = px(strip_h, scale).saturating_add(2 * gap);
+    if c.y.saturating_sub(work.y) >= strip {
+        return Where::Above;
+    }
+    if bottom.saturating_sub(c.y.saturating_add(c.h)) >= strip {
+        return Where::Below;
+    }
+    Where::Corner
+}
+
+/// The spells window's rect in screen pixels at `at`, for the layout's `size` in points: beside the
+/// client level with its top, kept in the work area; a strip centred on the client, kept in the work
+/// area, a gap above or below it; or over its corner, `CORNER_RIGHT` left of its right edge (never
+/// left of its left edge) and `CORNER_TOP` below its top.
+pub fn spells_rect(at: Where, client: &ClientAt, size: Vec2) -> Rect {
+    let (c, work, scale) = (client.rect, client.work, client.scale);
+    let gap = (SPELLS_GAP * scale).round() as i32;
+    let (w, h) = (px(size.x, scale), px(size.y, scale));
+    let (right, bottom) = (work.x.saturating_add(work.w), work.y.saturating_add(work.h));
+    // Kept inside [lo, hi - len], the low edge winning when it doesn't fit.
+    let keep = |v: i32, lo: i32, hi: i32, len: i32| v.min(hi.saturating_sub(len)).max(lo);
+    let level = keep(c.y, work.y, bottom, h);
+    let centred = keep(c.x.saturating_add((c.w - w) / 2), work.x, right, w);
+    let (x, y) = match at {
+        Where::Left => (c.x.saturating_sub(gap).saturating_sub(w), level),
+        Where::Right => (c.x.saturating_add(c.w).saturating_add(gap), level),
+        Where::Above => (centred, c.y.saturating_sub(gap).saturating_sub(h)),
+        Where::Below => (centred, c.y.saturating_add(c.h).saturating_add(gap)),
+        Where::Corner => {
+            let x =
+                c.x.saturating_add(c.w)
+                    .saturating_sub((CORNER_RIGHT * scale).round() as i32)
+                    .saturating_sub(w);
+            (x.max(c.x), c.y.saturating_add((CORNER_TOP * scale).round() as i32))
+        }
+    };
+    Rect { x, y, w, h }
 }
 
 /// What the overlay window covers in a pass.
@@ -1195,5 +1295,99 @@ mod dock_tests {
             dock(rect(450, 150, 1920, 1080), work, (450, 600), 12),
             Dock::Right(rect(2382, 150, 450, 600))
         );
+    }
+}
+
+#[cfg(test)]
+mod spells_place_tests {
+    use super::*;
+
+    const fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    const WORK: Rect = rect(0, 0, 1920, 1040);
+    /// The panel and the strip, in points.
+    const PANEL: Vec2 = vec2(300.0, 400.0);
+    const STRIP: Vec2 = vec2(900.0, 40.0);
+    const TALL: Vec2 = vec2(300.0, 1100.0);
+
+    fn at(rect: Rect, work: Rect, scale: f32) -> ClientAt {
+        ClientAt { rect, work, scale, minimized: false, foreground: true }
+    }
+
+    /// Where the spells go, and the window's rect there with the layout's size.
+    fn placed(client: ClientAt, panel: Vec2) -> (Where, Rect) {
+        let w = spells_where(&client, panel, STRIP.y);
+        let size = if w.layout() == Layout::Panel { panel } else { STRIP };
+        (w, spells_rect(w, &client, size))
+    }
+
+    #[test]
+    fn beside_the_client_left_then_right_as_before() {
+        let client = at(rect(500, 100, 1280, 720), WORK, 1.0);
+        assert_eq!(placed(client, PANEL), (Where::Left, rect(192, 100, 300, 400)));
+        let near = at(rect(307, 100, 1280, 720), WORK, 1.0);
+        assert_eq!(placed(near, PANEL), (Where::Right, rect(1595, 100, 300, 400)));
+        // Level with the client's top, kept inside the work area.
+        let low = at(rect(500, 900, 1280, 720), WORK, 1.0);
+        assert_eq!(placed(low, PANEL), (Where::Left, rect(192, 640, 300, 400)));
+    }
+
+    #[test]
+    fn with_no_room_beside_it_a_strip_goes_in_the_gap_above_centred_else_below() {
+        // A 1600x900 client in the middle of a 1080p screen.
+        let middle = at(rect(160, 70, 1600, 900), WORK, 1.0);
+        assert_eq!(placed(middle, PANEL), (Where::Above, rect(510, 22, 900, 40)));
+        // At the top: no gap above, so below.
+        let top = at(rect(160, 40, 1600, 900), WORK, 1.0);
+        assert_eq!(placed(top, PANEL), (Where::Below, rect(510, 948, 900, 40)));
+        // A gap just too small for the strip and its two gaps.
+        let tight = at(rect(160, 55, 1600, 985), WORK, 1.0);
+        assert_eq!(spells_where(&tight, PANEL, STRIP.y), Where::Corner);
+        let fits = at(rect(160, 56, 1600, 984), WORK, 1.0);
+        assert_eq!(spells_where(&fits, PANEL, STRIP.y), Where::Above);
+    }
+
+    #[test]
+    fn a_maximized_client_gets_the_strip_over_its_top_right_clear_of_its_buttons() {
+        assert_eq!(placed(at(WORK, WORK, 1.0), PANEL), (Where::Corner, rect(860, 8, 900, 40)));
+        let work = rect(0, 0, 2880, 1560);
+        assert_eq!(placed(at(work, work, 1.5), PANEL), (Where::Corner, rect(1290, 12, 1350, 60)));
+        // A narrow client: the strip starts at its left edge, not before it.
+        let narrow = at(rect(100, 0, 800, 1040), WORK, 1.0);
+        assert_eq!(placed(narrow, TALL), (Where::Corner, rect(100, 8, 900, 40)));
+    }
+
+    #[test]
+    fn sizes_and_gaps_scale_with_the_client_s_monitor() {
+        let work = rect(0, 0, 2880, 1560);
+        let client = at(rect(800, 150, 1920, 1080), work, 1.5);
+        assert_eq!(placed(client, PANEL), (Where::Left, rect(338, 150, 450, 600)));
+        let middle = at(rect(240, 105, 2400, 1350), work, 1.5);
+        // 60 px strip + 2 x 12 px gaps = 84 <= 105.
+        assert_eq!(placed(middle, PANEL), (Where::Above, rect(765, 33, 1350, 60)));
+    }
+
+    #[test]
+    fn a_strip_wider_than_the_client_stays_on_its_monitor() {
+        let client = at(rect(1400, 300, 500, 400), WORK, 1.0);
+        assert_eq!(placed(client, TALL), (Where::Above, rect(1020, 252, 900, 40)));
+        // A monitor left of the main one.
+        let work = rect(-1920, 0, 1920, 1040);
+        let client = at(rect(-1760, 70, 1600, 900), work, 1.0);
+        assert_eq!(placed(client, PANEL), (Where::Above, rect(-1410, 22, 900, 40)));
+    }
+
+    #[test]
+    fn the_panel_beside_the_client_the_strip_elsewhere_and_what_the_log_says() {
+        assert_eq!(Where::Left.layout(), Layout::Panel);
+        assert_eq!(Where::Right.layout(), Layout::Panel);
+        for w in [Where::Above, Where::Below, Where::Corner] {
+            assert_eq!(w.layout(), Layout::Strip);
+        }
+        assert_eq!(Where::Left.text(), "beside the client (left)");
+        assert_eq!(Where::Above.text(), "in a strip above the client");
+        assert_eq!(Where::Corner.text(), "in a strip over the client's top right (no room around it)");
     }
 }
