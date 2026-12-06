@@ -163,7 +163,7 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
             _ => items::damage(&core_items, game.items, &roles),
         };
         let cooldowns = game.cooldowns.get(&c.id).cloned().unwrap_or_default();
-        champions.insert(c.id, ChampionData { roles, damage, core_items, cooldowns });
+        champions.insert(c.id, ChampionData { roles, damage, core_items, cooldowns, builds: Vec::new() });
     }
 
     let mut grants: BTreeMap<i64, BTreeMap<String, f64>> = BTreeMap::new();
@@ -244,6 +244,8 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
         items,
         spells: game.spells.clone(),
         traps: game.auto.traps.clone(),
+        item_gold: BTreeMap::new(),
+        parts: BTreeMap::new(),
     };
     let prev =
         previous.map(StylePack::from_json).transpose().map_err(|e| format!("previous styles.json: {e}"))?;

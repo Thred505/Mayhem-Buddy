@@ -57,6 +57,34 @@ pub enum Damage {
     Ad,
 }
 
+/// What a build's items add up to: ability power, attack damage, or health and resists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Family {
+    Ap,
+    Ad,
+    Tank,
+}
+
+/// One of a champion's builds, read from ARAMKit's measured item sets: item ids, no counts or rates.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BuildOption {
+    pub family: Family,
+    /// The most-played item set, in its most-played purchase order.
+    #[serde(default)]
+    pub items: Vec<i64>,
+    /// Up to three items that order buys next. Never boots.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub next: Vec<i64>,
+    /// Up to five item sets, most played first, each in its most-played purchase order; the first
+    /// is `items`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sets: Vec<Vec<i64>>,
+    /// Augment ids that lean to this build. Only champions with two or more builds have them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cards: Vec<i64>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Goal {
@@ -201,6 +229,10 @@ pub struct ChampionData {
     pub core_items: Vec<i64>,
     #[serde(default)]
     pub cooldowns: Cooldowns,
+    /// The champion's builds from ARAMKit, the most-played first. Lists from before builds have
+    /// none, and Augurs from before builds skip the field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub builds: Vec<BuildOption>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -225,6 +257,13 @@ pub struct StylePack {
     /// Champion id -> augment ids that are traps on that champion: no chain note offers them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub traps: BTreeMap<i64, Vec<i64>>,
+    /// Item id -> total gold: every finished item (2000 gold or more, not boots) in any build, and
+    /// every component in `parts`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub item_gold: BTreeMap<i64, u32>,
+    /// Component id (800 gold or more) -> the finished items in any build that are made from it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parts: BTreeMap<i64, Vec<i64>>,
 }
 
 /// The file as it arrives: entries stay loose so one bad entry can't sink the rest.
@@ -246,6 +285,10 @@ struct Loose {
     spells: BTreeMap<i64, String>,
     #[serde(default)]
     traps: BTreeMap<i64, Vec<i64>>,
+    #[serde(default)]
+    item_gold: BTreeMap<i64, u32>,
+    #[serde(default)]
+    parts: BTreeMap<i64, Vec<i64>>,
 }
 
 impl StylePack {
@@ -266,14 +309,26 @@ impl StylePack {
             items: loose.items,
             spells: loose.spells,
             traps: loose.traps,
+            item_gold: loose.item_gold,
+            parts: loose.parts,
         };
         let mut warnings = Vec::new();
+        let unnamed = |list: &mut Vec<i64>| {
+            let before = list.len();
+            list.retain(|item| pack.items.contains_key(item));
+            before - list.len()
+        };
         for (id, champion) in pack.champions.iter_mut() {
-            let before = champion.core_items.len();
-            champion.core_items.retain(|item| pack.items.contains_key(item));
-            let lost = before - champion.core_items.len();
+            let lost = unnamed(&mut champion.core_items);
             if lost > 0 {
                 warnings.push(format!("champion {id}: {lost} core item(s) aren't in the item list"));
+            }
+            // A build's sets need no names; its items and next items are shown, so they do.
+            let lost: usize =
+                champion.builds.iter_mut().map(|b| unnamed(&mut b.items) + unnamed(&mut b.next)).sum();
+            champion.builds.retain(|b| !b.items.is_empty());
+            if lost > 0 {
+                warnings.push(format!("champion {id}: {lost} build item(s) aren't in the item list"));
             }
         }
         let mut seen = HashSet::new();
@@ -633,6 +688,7 @@ pub(crate) fn sample_styles(version: u64) -> StylePack {
                     damage: Damage::Ap,
                     core_items: vec![3118],
                     cooldowns,
+                    builds: vec![],
                 },
             ),
             (
@@ -642,6 +698,7 @@ pub(crate) fn sample_styles(version: u64) -> StylePack {
                     damage: Damage::Ad,
                     core_items: vec![],
                     cooldowns: Cooldowns::default(),
+                    builds: vec![],
                 },
             ),
         ]),
@@ -654,6 +711,8 @@ pub(crate) fn sample_styles(version: u64) -> StylePack {
             (32, "Mark".into()),
         ]),
         traps: BTreeMap::new(),
+        item_gold: BTreeMap::new(),
+        parts: BTreeMap::new(),
     }
 }
 
@@ -1139,6 +1198,90 @@ pub(crate) mod tests {
         assert_eq!(load(&dir, &starter), starter); // same version: the built-in copy wins
         std::fs::write(dir.join(ICONS_FILE), b"junk").unwrap();
         assert_eq!(load_icons(&dir, &sample_icons(3), 3), sample_icons(3));
+    }
+
+    /// sample_styles with two builds for Annie (1), the finished items' gold and one component.
+    fn with_builds() -> StylePack {
+        let mut pack = sample_styles(1);
+        pack.items.insert(3161, "Spear of Shojin".into());
+        pack.champions.get_mut(&1).unwrap().builds = vec![
+            BuildOption {
+                family: Family::Ap,
+                items: vec![3118, 4629],
+                next: vec![],
+                sets: vec![vec![3118, 4629], vec![3118, 9999]],
+                cards: vec![1001],
+            },
+            BuildOption {
+                family: Family::Ad,
+                items: vec![3161],
+                next: vec![],
+                sets: vec![vec![3161]],
+                cards: vec![1003],
+            },
+        ];
+        pack.item_gold = BTreeMap::from([(1058, 1200), (3118, 2700), (3161, 3100), (4629, 2900)]);
+        pack.parts = BTreeMap::from([(1058, vec![3118])]);
+        pack
+    }
+
+    #[test]
+    fn builds_round_trip_and_a_list_without_them_names_none() {
+        let pack = with_builds();
+        let json = pack.to_json();
+        for want in [r#""family": "ap""#, r#""item_gold": {"#, r#""parts": {"#, r#""cards": ["#] {
+            assert!(json.contains(want), "{want} in {json}");
+        }
+        let (back, warnings) = StylePack::from_json(&json).unwrap();
+        assert_eq!(back, pack);
+        assert!(warnings.is_empty(), "a set's items need no names: {warnings:?}");
+        let plain = sample_styles(1).to_json();
+        for field in ["builds", "item_gold", "parts", "next", "sets", "cards"] {
+            assert!(!plain.contains(&format!("\"{field}\"")), "{field} isn't written when empty");
+        }
+    }
+
+    #[test]
+    fn build_items_without_a_name_are_trimmed() {
+        let mut pack = with_builds();
+        let builds = &mut pack.champions.get_mut(&1).unwrap().builds;
+        builds[0].next.push(999);
+        builds[1].items = vec![998];
+        let (back, warnings) = StylePack::from_json(&pack.to_json()).unwrap();
+        let builds = &back.champions[&1].builds;
+        assert_eq!(builds.len(), 1, "a build left with no items is dropped");
+        assert_eq!((&builds[0].items, &builds[0].next), (&vec![3118, 4629], &vec![]));
+        assert_eq!(warnings, vec!["champion 1: 2 build item(s) aren't in the item list"]);
+    }
+
+    #[test]
+    fn an_augur_from_before_builds_reads_a_list_with_them() {
+        // The list and champion shapes of Augur 0.4.0. Serde skips the fields they don't name.
+        #[derive(Deserialize)]
+        struct OldList {
+            version: u64,
+            champions: BTreeMap<i64, OldChampion>,
+            #[serde(default)]
+            items: BTreeMap<i64, String>,
+        }
+        #[derive(Deserialize)]
+        struct OldChampion {
+            #[serde(default)]
+            roles: Vec<String>,
+            damage: Damage,
+            #[serde(default)]
+            core_items: Vec<i64>,
+            #[serde(default)]
+            cooldowns: Cooldowns,
+        }
+        let old: OldList = serde_json::from_str(&with_builds().to_json()).unwrap();
+        let annie = &old.champions[&1];
+        assert_eq!((old.version, old.items.len()), (1, 3));
+        assert_eq!(
+            (&annie.roles, annie.damage, &annie.core_items),
+            (&vec!["mage".to_string()], Damage::Ap, &vec![3118])
+        );
+        assert_eq!(annie.cooldowns.w, vec![14.0, 13.0, 12.0, 11.0, 10.0]);
     }
 
     #[test]

@@ -273,6 +273,7 @@ mod tests {
             damage,
             core_items: vec![],
             cooldowns: Cooldowns::default(),
+            builds: vec![],
         }
     }
 
@@ -311,6 +312,8 @@ mod tests {
             items: BTreeMap::new(),
             spells: BTreeMap::new(),
             traps: BTreeMap::new(),
+            item_gold: BTreeMap::new(),
+            parts: BTreeMap::new(),
         };
         let facts = |range: f64, spells: [&str; 4]| ChampionFacts {
             attack_range: range,

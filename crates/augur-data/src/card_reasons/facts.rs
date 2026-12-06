@@ -314,6 +314,7 @@ mod tests {
             damage,
             core_items: core.to_vec(),
             cooldowns: Cooldowns { q: q.to_vec(), w: w.to_vec(), e: e.to_vec(), r: vec![] },
+            builds: vec![],
         }
     }
 
