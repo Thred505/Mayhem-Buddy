@@ -151,13 +151,13 @@ pub fn draw(ui: &mut Ui, view: &View) -> Action {
             ui.spacing_mut().button_padding = vec2(12.0, 4.0);
             let quit =
                 egui::Button::new(RichText::new("Quit").font(fonts::ui(13.0))).min_size(vec2(0.0, 30.0));
-            if ui.scope(|ui| colours(ui, Color32::TRANSPARENT, SUB).add(quit)).inner.clicked() {
+            if ui.scope(|ui| button_look(ui, Color32::TRANSPARENT, SUB).add(quit)).inner.clicked() {
                 action = Action::Quit;
             }
             let logs = egui::Button::new(RichText::new("Open logs").font(fonts::ui(13.0)))
                 .corner_radius(6.0)
                 .min_size(vec2(0.0, 30.0));
-            if ui.scope(|ui| colours(ui, BUTTON, BUTTON_TEXT).add(logs)).inner.clicked() {
+            if ui.scope(|ui| button_look(ui, BUTTON, BUTTON_TEXT).add(logs)).inner.clicked() {
                 action = Action::OpenLogs;
             }
         });
@@ -167,8 +167,9 @@ pub fn draw(ui: &mut Ui, view: &View) -> Action {
 
 /// A button's look in `ui`: `ground` and `label` at rest; under the pointer, and pressed, a
 /// lighter ground and the bright text colour. No outline and no growth in any state: egui makes
-/// room for those, and a button that changes them moves the buttons beside it in their row.
-fn colours(ui: &mut Ui, ground: Color32, label: Color32) -> &mut Ui {
+/// room for those, and a button that changes them moves the buttons beside it in their row. Give a
+/// button this look in a scope of its own, and leave its fill, stroke and text colour unset.
+pub(crate) fn button_look(ui: &mut Ui, ground: Color32, label: Color32) -> &mut Ui {
     let lighter = |c: Color32, by: u8| {
         if c.a() == 0 {
             c

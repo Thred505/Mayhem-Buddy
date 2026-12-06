@@ -133,18 +133,12 @@ pub fn draw(ui: &mut Ui, lines: &Lines) -> bool {
         ui.add_space(12.0);
         ui.allocate_ui_with_layout(vec2(width, 30.0), Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().button_padding = vec2(12.0, 4.0);
-            let quiet = lines.quiet;
-            let text = RichText::new(lines.button).font(fonts::ui(13.0)).color(if quiet {
-                SUB
-            } else {
-                BUTTON_TEXT
-            });
-            let button = egui::Button::new(text)
-                .fill(if quiet { egui::Color32::TRANSPARENT } else { BUTTON })
-                .stroke(egui::Stroke::NONE)
-                .corner_radius(6.0)
-                .min_size(vec2(0.0, 30.0));
-            clicked = ui.add(button).clicked();
+            let (ground, label) =
+                if lines.quiet { (egui::Color32::TRANSPARENT, SUB) } else { (BUTTON, BUTTON_TEXT) };
+            let text = RichText::new(lines.button).font(fonts::ui(13.0));
+            let button = egui::Button::new(text).corner_radius(6.0).min_size(vec2(0.0, 30.0));
+            clicked =
+                ui.scope(|ui| crate::status::button_look(ui, ground, label).add(button)).inner.clicked();
         });
     });
     clicked
@@ -219,6 +213,59 @@ mod tests {
         let mut out = Vec::new();
         full.shapes.iter().for_each(|c| walk(&c.shape, &mut out));
         out
+    }
+
+    /// The button's label and ground as painted with the pointer at `pointer`, after the frames
+    /// before it on `ctx`.
+    fn painted_button(
+        ctx: &egui::Context,
+        lines: &Lines,
+        pointer: Option<egui::Pos2>,
+    ) -> Vec<(egui::Rect, egui::Color32)> {
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(STARTUP_WIDTH, 300.0))),
+            ..Default::default()
+        };
+        input.events.push(match pointer {
+            Some(p) => egui::Event::PointerMoved(p),
+            None => egui::Event::PointerGone,
+        });
+        let mut full = ctx.run_ui(input, |ui| {
+            draw(ui, lines);
+        });
+        full.textures_delta.clear();
+        full.shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == lines.button => {
+                    Some((egui::Rect::from_min_size(t.pos, t.galley.size()), t.fallback_color))
+                }
+                egui::Shape::Rect(r) if r.rect.height() <= 30.5 && r.rect.height() > 20.0 => {
+                    Some((r.rect, r.fill))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_button_stays_put_under_the_pointer_and_only_changes_colour() {
+        for (button, quiet) in [("Use saved data", true), ("Continue", false)] {
+            let lines = Lines { status: "Checking".into(), detail: String::new(), bar: None, button, quiet };
+            let ctx = egui::Context::default();
+            fonts::install(&ctx, fonts::UiFaces::default());
+            painted_button(&ctx, &lines, None);
+            let rest = painted_button(&ctx, &lines, None);
+            assert!(!rest.is_empty(), "{button}");
+            let label = rest.iter().map(|(r, _)| *r).reduce(|a, b| a.union(b)).unwrap();
+            for _ in 0..2 {
+                painted_button(&ctx, &lines, Some(label.center()));
+            }
+            let hovered = painted_button(&ctx, &lines, Some(label.center()));
+            let places = |p: &[(egui::Rect, egui::Color32)]| p.iter().map(|(r, _)| *r).collect::<Vec<_>>();
+            assert_eq!(places(&hovered), places(&rest), "{button}");
+            assert_ne!(hovered, rest, "{button}: hovering changes a colour");
+        }
     }
 
     #[test]
