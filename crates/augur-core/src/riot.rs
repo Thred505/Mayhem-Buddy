@@ -59,6 +59,39 @@ pub fn champ_select_champion(json: &str) -> Option<i64> {
     me["championId"].as_i64().filter(|&id| id > 0)
 }
 
+/// Where your summoner spells are set in champion select (PATCH, `{"spell1Id": D, "spell2Id": F}`).
+pub const MY_SELECTION: &str = "/lol-champ-select/v1/session/my-selection";
+
+/// Your summoner spells in champion select, D then F: the ones in your own cell
+/// (`localPlayerCellId` in `myTeam`). `None` without your cell, or when an id isn't a number.
+pub fn champ_select_spells(json: &str) -> Option<[i64; 2]> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let cell = v["localPlayerCellId"].as_i64()?;
+    let me = v["myTeam"].as_array()?.iter().find(|p| p["cellId"].as_i64() == Some(cell))?;
+    Some([me["spell1Id"].as_i64()?, me["spell2Id"].as_i64()?])
+}
+
+/// The spells to send as [D, F] for the pair `want`, with `held` on the keys now: a spell you
+/// hold keeps its key, and the other spell takes the other key. `None` when you hold the pair
+/// already, in either order: nothing to send.
+pub fn keys_kept(held: [i64; 2], want: [i64; 2]) -> Option<[i64; 2]> {
+    let [a, b] = want;
+    if held == want || held == [b, a] {
+        return None;
+    }
+    let other = |spell: i64| if spell == a { b } else { a };
+    Some(match held {
+        [d, _] if want.contains(&d) => [d, other(d)],
+        [_, f] if want.contains(&f) => [other(f), f],
+        _ => want,
+    })
+}
+
+/// The `MY_SELECTION` body that sets `keys`, D then F.
+pub fn selection_body(keys: [i64; 2]) -> String {
+    format!(r#"{{"spell1Id":{},"spell2Id":{}}}"#, keys[0], keys[1])
+}
+
 /// What the client's gameflow session says.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Session {
@@ -318,6 +351,34 @@ mod tests {
         assert_eq!(history_picks(game, "p-nobody"), None);
         assert_eq!(parse_puuid(r#"{"puuid":"p-me","gameName":"Me"}"#).as_deref(), Some("p-me"));
         assert_eq!(parse_puuid(r#"{"puuid":""}"#), None);
+    }
+
+    #[test]
+    fn a_held_spell_keeps_its_key() {
+        const FLASH: i64 = 4;
+        const MARK: i64 = 32;
+        const IGNITE: i64 = 14;
+        assert_eq!(keys_kept([FLASH, IGNITE], [FLASH, MARK]), Some([FLASH, MARK]), "Flash on D stays on D");
+        assert_eq!(keys_kept([IGNITE, FLASH], [FLASH, MARK]), Some([MARK, FLASH]), "Flash on F stays on F");
+        assert_eq!(keys_kept([MARK, IGNITE], [FLASH, MARK]), Some([MARK, FLASH]), "Mark on D stays on D");
+        assert_eq!(keys_kept([1, 3], [FLASH, MARK]), Some([FLASH, MARK]), "neither held: as the pair reads");
+        assert_eq!(keys_kept([FLASH, MARK], [FLASH, MARK]), None, "held already: nothing to send");
+        assert_eq!(keys_kept([MARK, FLASH], [FLASH, MARK]), None, "swapped keys are kept");
+        assert_eq!(selection_body([FLASH, MARK]), r#"{"spell1Id":4,"spell2Id":32}"#);
+    }
+
+    #[test]
+    fn reads_your_summoner_spells_in_champion_select() {
+        let session = |cells: &str| format!(r#"{{"localPlayerCellId": 2, "myTeam": [{cells}]}}"#);
+        let two =
+            r#"{"cellId": 1, "spell1Id": 4, "spell2Id": 7}, {"cellId": 2, "spell1Id": 14, "spell2Id": 4}"#;
+        assert_eq!(champ_select_spells(&session(two)), Some([14, 4]), "your cell's, D then F");
+        assert_eq!(champ_select_spells(&session(r#"{"cellId": 1, "spell1Id": 4, "spell2Id": 7}"#)), None);
+        assert_eq!(champ_select_spells(&session(r#"{"cellId": 2, "spell1Id": "4", "spell2Id": 7}"#)), None);
+        assert_eq!(champ_select_spells(&session(r#"{"cellId": 2, "spell1Id": 4}"#)), None);
+        assert_eq!(champ_select_spells("{}"), None);
+        assert_eq!(champ_select_spells("not json"), None);
+        assert_eq!(MY_SELECTION, "/lol-champ-select/v1/session/my-selection");
     }
 
     #[test]
