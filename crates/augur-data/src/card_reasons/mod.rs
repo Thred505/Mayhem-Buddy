@@ -16,7 +16,7 @@ use crate::champdata::ChampionFacts;
 use crate::deeparam::{self, DeepKit, Entry};
 use augur_core::pack::{self, DataPack};
 use augur_core::reasons::{MAX_REASONS_BYTES, Reasons, SCHEMA};
-use augur_core::styles::StylePack;
+use augur_core::styles::{ChampionData, Damage, Family, StylePack};
 use facts::{AugmentFacts, Champion, ChampionInputs};
 use kit::Kit;
 use links::Link;
@@ -86,7 +86,8 @@ pub fn build(input: &Inputs, previous: Option<&str>) -> Result<Built, String> {
     let mut rows: Vec<(String, Vec<Row>)> = Vec::new();
     for c in &pack.champions {
         let Some(tiers) = pack.tiers.get(&c.id) else { continue };
-        let ch = champion(input, c);
+        let ch = input.styles.champions.get(&c.id).and_then(|data| champion(input, c, data));
+        let other = other_build(input, c);
         if ch.is_none() {
             log.push(format!(
                 "{}: no kit facts (Data Dragon, CommunityDragon or the style list lacks it); hand lines only",
@@ -108,7 +109,16 @@ pub fn build(input: &Inputs, previous: Option<&str>) -> Result<Built, String> {
                 (None, Some(ch)) => {
                     let card =
                         Card { id: a.id, text: &plain[&a.id], facts: &feats[&a.id], broad: broad[&a.id] };
+                    // A weak line must hold on the build of the other damage type the card leans
+                    // to, so "AP augment, you're AD" never lands on a card for the AP build.
+                    let differs = |text: &str| {
+                        other.as_ref().is_some_and(|(on_it, cards)| {
+                            cards.contains(&a.id)
+                                && !matches!(engine.line(kind, &card, on_it), Said::Line { text: t, .. } if t == text)
+                        })
+                    };
                     match engine.line(kind, &card, ch) {
+                        Said::Line { text, .. } if kind == Kind::Weak && differs(&text) => Got::OtherBuild,
                         Said::Line { rule, text } => Got::Line { rule, text },
                         Said::Broad => Got::Broad,
                         Said::NoRule => Got::NoRule,
@@ -123,6 +133,12 @@ pub fn build(input: &Inputs, previous: Option<&str>) -> Result<Built, String> {
             out.push(Row { tier, augment: a.name.clone(), got });
         }
         rows.push((c.name.clone(), out));
+    }
+    let other_build = rows.iter().flat_map(|(_, r)| r).filter(|r| r.got == Got::OtherBuild).count();
+    if other_build > 0 {
+        log.push(format!(
+            "weak lines left out, the card leaning to the build of the other damage type: {other_build}"
+        ));
     }
 
     let (pairs, pair_counts) = links::strong_pairs(pack, input.styles, input.strong_pairs);
@@ -166,11 +182,26 @@ pub fn build(input: &Inputs, previous: Option<&str>) -> Result<Built, String> {
     Ok(Built { reasons: next, json, review, log })
 }
 
-/// The rules' view of a champion, or `None` when a source lacks it.
-fn champion(input: &Inputs, c: &pack::Champion) -> Option<Champion> {
+/// For a champion with a build of the damage type it isn't (an AD champion's AP build): the
+/// rules' view of it on that build, and the cards that lean to that build.
+fn other_build(input: &Inputs, c: &pack::Champion) -> Option<(Champion, BTreeSet<i64>)> {
+    let data = input.styles.champions.get(&c.id)?;
+    let (family, damage) = match data.damage {
+        Damage::Ap => (Family::Ad, Damage::Ad),
+        Damage::Ad => (Family::Ap, Damage::Ap),
+    };
+    let cards: BTreeSet<i64> =
+        data.builds.iter().filter(|b| b.family == family).flat_map(|b| b.cards.iter().copied()).collect();
+    if cards.is_empty() {
+        return None;
+    }
+    Some((champion(input, c, &ChampionData { damage, ..data.clone() })?, cards))
+}
+
+/// The rules' view of a champion with `data` from the style list, or `None` when a source lacks it.
+fn champion(input: &Inputs, c: &pack::Champion, data: &ChampionData) -> Option<Champion> {
     let dd = input.ddragon.get(&c.id)?;
     let tags = input.bins.get(&c.id)?;
-    let data = input.styles.champions.get(&c.id)?;
     let archmage = input.styles.style("archmage-loop").and_then(|s| s.targets.get(&c.id)).map(|t| t.value);
     Some(Champion::new(ChampionInputs {
         champion: c,
@@ -431,13 +462,41 @@ mod tests {
     }
 
     #[test]
+    fn a_weak_line_must_hold_on_the_other_damage_build_its_card_leans_to() {
+        use augur_core::styles::BuildOption;
+        let mut f = fixture();
+        // Graves (AD): Goliath is D and reads as an AP card.
+        f.pack = DataPack::from_json(&PACK.replace(r#""104": "?DBS""#, r#""104": "?BDS""#)).unwrap();
+        f.texts.insert(1041, "Gain N Ability Power.".into());
+        assert_eq!(run(&f, None).unwrap().reasons.weak(104, 1041), Some("AP augment, you're AD"));
+        let build = |family, cards: Vec<i64>| BuildOption {
+            family,
+            items: vec![3031],
+            next: vec![],
+            sets: vec![],
+            cards,
+        };
+        let graves = &mut f.styles.champions.get_mut(&104).unwrap().builds;
+        *graves = vec![build(Family::Ad, vec![]), build(Family::Ap, vec![1041])];
+        // Tahm (AP): Dashing (D) leans to his AD build, and "one dash" holds there too.
+        let tahm = &mut f.styles.champions.get_mut(&223).unwrap().builds;
+        *tahm = vec![build(Family::Ap, vec![]), build(Family::Ad, vec![1019])];
+        let built = run(&f, None).unwrap();
+        assert_eq!(built.reasons.weak(104, 1041), None, "Goliath leans to Graves's AP build");
+        assert_eq!(built.reasons.weak(223, 1019), Some("Only speeds up your one dash"));
+        assert!(built.review.contains(", 1 leaning to another build."), "{}", built.review);
+        assert!(built.review.contains("- **D** Goliath — no line (leans to another build)"));
+        assert!(built.log.iter().any(|l| l.ends_with("other damage type: 1")), "{:?}", built.log);
+    }
+
+    #[test]
     fn the_review_lists_each_champions_lines_and_what_got_none() {
         let built = run(&fixture(), None).unwrap();
         let r = &built.review;
         for want in [
             "Lines: 3 (S 2, A 0, D 1) over 2 champions",
             "No line by design: broad gate 1; no rule 0 (S/A) and 0 (D).",
-            "Also no line: 1 removed by a hand line, 0 on champions without kit facts.",
+            "Also no line: 1 removed by a hand line, 0 on champions without kit facts, 0 leaning to another build.",
             "- strong `aug_kit`: 1",
             "### Graves",
             "- **S** Draw Your Sword — You fight close; melee costs little  `aug_kit`",

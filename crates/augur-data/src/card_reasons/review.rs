@@ -20,6 +20,8 @@ pub enum Got {
     Removed,
     /// Data Dragon, CommunityDragon or the style list lacked the champion: hand lines only.
     NoKit,
+    /// A weak line the card's build of the other damage type wouldn't give: left out.
+    OtherBuild,
 }
 
 pub struct Row {
@@ -88,9 +90,10 @@ impl Review<'_> {
                 got(&Got::NoRule, "D")
             ),
             format!(
-                "Also no line: {} removed by a hand line, {} on champions without kit facts.",
+                "Also no line: {} removed by a hand line, {} on champions without kit facts, {} leaning to another build.",
                 got(&Got::Removed, "SAD"),
-                got(&Got::NoKit, "SAD")
+                got(&Got::NoKit, "SAD"),
+                got(&Got::OtherBuild, "D")
             ),
             format!(
                 "Strong pairs: {} kept on {} champions (at most {most} on one); left out as chains {}, past the cap {}; lines over 38 characters dropped {}.",
@@ -137,6 +140,7 @@ impl Review<'_> {
                     Got::NoRule => "no line (no rule)".to_string(),
                     Got::Removed => "no line (removed by a hand line)".to_string(),
                     Got::NoKit => "no line (no kit facts)".to_string(),
+                    Got::OtherBuild => "no line (leans to another build)".to_string(),
                 };
                 out.push(format!("- **{}** {} — {why}", r.tier, r.augment));
             }
