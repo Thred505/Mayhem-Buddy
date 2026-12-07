@@ -255,13 +255,14 @@ fn sync_state(shared: &Mutex<Shared>, failed: bool, excluded: bool) {
 
 /// The overlay window as the UI thread knows it: its HWND once found, whether Windows keeps it out
 /// of screen captures, and what went wrong. Each failure is said once, and leaves the overlay
-/// hidden; staying in captures isn't one: it shows anyway, and the reader blanks its marks.
+/// hidden; staying in captures isn't one: it shows anyway, and the reader blanks its marks. A
+/// window Windows leaves black in captures is one (`Exclusion::stuck`).
 struct OverlayState {
     window: Option<OverlayWindow>,
     /// The first look for the window.
     since: Option<Instant>,
-    /// It has to stay hidden for good: Windows can't keep it from the focus, or make it
-    /// see-through.
+    /// It has to stay hidden for good: Windows can't keep it from the focus, make it see-through,
+    /// or keep it from showing black in captures.
     unfit: bool,
     /// The tries at keeping it out of screen captures.
     exclusion: Exclusion,
@@ -328,7 +329,8 @@ impl OverlayState {
     }
 
     /// Ask Windows to keep the window out of screen captures, and check a shown one that was, as
-    /// `Exclusion::pass` says. Each try, and a lost affinity, go to augur.log.
+    /// `Exclusion::pass` says. Each try, and a lost affinity, go to augur.log. A window left black
+    /// in captures is hidden and dropped, and is unfit for the run.
     fn exclude(&mut self, now: Instant) {
         if let Some(window) = self.window.as_ref() {
             for line in self.exclusion.pass(window, now) {
@@ -380,8 +382,9 @@ impl OverlayState {
                 OverlayStep::Paint => paint = true,
             }
         }
+        // A try made here can leave the window hidden for good: then nothing to paint.
         self.exclude(now);
-        paint
+        paint && !self.unfit
     }
 }
 

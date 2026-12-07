@@ -2,14 +2,15 @@
 //! what to say in augur.log about each try. Pure: the Windows calls sit behind `Affinity`
 //! (`win::overlay`).
 //!
-//! The overlay shows either way. While it isn't kept out, the card reader blanks the overlay's
-//! own marks in every capture (`ink`), so the overlay can never read itself. The tries are bounded
-//! and come only on the overlay window's passes, which run on a change, never on a timer: one when
-//! the window is found (still hidden, so it's kept out before it first shows), then only while it's
-//! shown, a second apart, five in all for the window's life. After the fifth failure there are no
-//! more, and the reader blanks the marks for the rest of the run. A window left with another
-//! affinity that can't be set back would show black in captures, so it stays hidden for the run
-//! (as before v0.4.1).
+//! The overlay shows whether or not it's kept out, but for the one case at the end. While it isn't
+//! kept out, the card reader blanks the overlay's own marks in every capture (`ink`), so the
+//! overlay can never read itself. The tries are bounded and come only on the overlay window's
+//! passes, which run on a change, never on a timer: one when the window is found (still hidden, so
+//! it's kept out before it first shows), then only while it's shown, a second apart, five in all
+//! for the window's life. After the fifth failure there are no more, and the reader blanks the
+//! marks for the rest of the run. A window that reads back another affinity, or whose affinity
+//! can't be read back, and that Windows won't set back to none could show black in captures
+//! (`Exclusion::stuck`), so it stays hidden for the run (as before v0.4.1).
 
 use std::time::{Duration, Instant};
 
@@ -24,8 +25,7 @@ pub const RETRY_EVERY: Duration = Duration::from_secs(1);
 pub enum Outcome {
     /// Kept out of captures: the window reads back WDA_EXCLUDEFROMCAPTURE.
     Excluded,
-    /// Windows refused: the call's error code (like 0x80070008), or "read back" and the code when
-    /// the affinity couldn't be read back.
+    /// Windows refused: the call's error code (like 0x80070008).
     Refused(String),
     /// The affinity couldn't be read back (the code); the window was set back to none, unless
     /// Windows refused that too (`reset` false).
@@ -134,7 +134,7 @@ impl Exclusion {
         if self.stuck {
             return format!(
                 "Windows didn't keep the overlay out of screen captures (try {n} of {ATTEMPTS}, {when}: \
-                 {why}; {system}). It would cover League's cards with black in the card reader's captures, \
+                 {why}; {system}). It could cover League's cards with black in the card reader's captures, \
                  so it stays hidden this run"
             );
         }
@@ -359,6 +359,20 @@ mod tests {
         );
         let lines = e.pass(&w, t0);
         assert!(lines[0].contains("(try 1 of 5, hidden: read back 0x80070005;"), "{lines:?}");
+        let (mut e, w) = (
+            Exclusion::default(),
+            FakeWindow::new(&[Outcome::Unread { code: "0x80070005".into(), reset: false }]),
+        );
+        let lines = e.pass(&w, t0);
+        assert_eq!(
+            lines,
+            vec![
+                "Windows didn't keep the overlay out of screen captures (try 1 of 5, hidden: read back \
+                 0x80070005, and Windows refused to set it back to none; Windows 10.0.19045, ex-style \
+                 0x080800a8). It could cover League's cards with black in the card reader's captures, so \
+                 it stays hidden this run"
+            ]
+        );
     }
 
     #[test]
@@ -386,15 +400,21 @@ mod tests {
 
     #[test]
     fn a_read_back_that_failed_but_was_reset_is_tried_again_as_before() {
+        let t0 = Instant::now();
         let w = FakeWindow::new(&[Outcome::Unread { code: "0x80070005".into(), reset: true }]);
         let mut e = Exclusion::default();
-        let lines = e.pass(&w, Instant::now());
+        let lines = e.pass(&w, t0);
         assert!(!e.stuck());
         assert!(
             lines[0].contains("read back 0x80070005") && lines[0].contains("Asking again"),
             "{}",
             lines[0]
         );
+        // Shown, it's asked again a second later.
+        w.shown.set(true);
+        let lines = e.pass(&w, at(t0, 1_000));
+        assert_eq!(w.tries.get(), 2);
+        assert!(lines[0].contains("(try 2 of 5, shown: read back 0x80070005;"), "{lines:?}");
     }
 
     #[test]
