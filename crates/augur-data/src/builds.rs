@@ -308,10 +308,10 @@ fn build(archetypes: &[Archetype], members: &[usize], family: Family, items: &It
 
 /// The starting set the routes of a build's archetypes (`members`) began with most, summed over
 /// them, when that's `MIN_START_GAMES` or more. Two sets with the same items in any order are one;
-/// it keeps the order of its most-played route and a repeated item once per copy. A set with an
+/// it keeps the order of the route that started it most and a repeated item once per copy. A set with an
 /// item the Abyss doesn't sell is skipped, and a tie goes to the lower ids.
 fn starters(archetypes: &[Archetype], members: &[usize], items: &Items) -> Vec<i64> {
-    // Sorted ids -> (games in all, the most-played route's games, its order).
+    // Sorted ids -> (games in all, the most games one route started it in, that route's order).
     let mut sets: BTreeMap<Vec<i64>, (u64, u64, Vec<i64>)> = BTreeMap::new();
     let routes = members.iter().flat_map(|&i| &archetypes[i].profiles).flat_map(|p| &p.routes);
     for s in routes.flat_map(|r| &r.starters) {

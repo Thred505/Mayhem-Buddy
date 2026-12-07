@@ -1,11 +1,12 @@
-//! `target/reasons-review.md`: every champion's S, A and D lines with the rule behind each, the
-//! cards that got no line and why, the strong pairs and a sample of the feeds. Never committed.
+//! `target/reasons-review.md`: every champion's S, A and D lines (and Weapon of Destiny's on any
+//! other tier) with the rule behind each, the cards that got no line and why, the strong pairs and
+//! a sample of the feeds. Never committed.
 
 use super::links::{Link, PairCounts};
 use augur_core::pack::DataPack;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// What one S, A or D card got.
+/// What one card got: an S, A or D card, or Weapon of Destiny's on any other tier.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Got {
     Line {
@@ -56,6 +57,7 @@ impl Review<'_> {
         let tier = |t: char| lines.iter().filter(|(r, _, _)| r.tier == t).count();
         let got =
             |want: &Got, tiers: &str| all.iter().filter(|r| r.got == *want && tiers.contains(r.tier)).count();
+        let removed = all.iter().filter(|r| r.got == Got::Removed).count();
         let distinct: BTreeSet<&str> = lines.iter().map(|(_, _, t)| *t).collect();
         let name = |id: i64| self.pack.augment(id).map_or("?", |a| a.name.as_str());
         let champion =
@@ -91,7 +93,7 @@ impl Review<'_> {
             ),
             format!(
                 "Also no line: {} removed by a hand line, {} on champions without kit facts, {} leaning to another build.",
-                got(&Got::Removed, "SABCD?-"),
+                removed,
                 got(&Got::NoKit, "SAD"),
                 got(&Got::OtherBuild, "D")
             ),
@@ -128,7 +130,10 @@ impl Review<'_> {
         out.extend([String::new(), "## Most common wordings".to_string(), String::new()]);
         out.extend(words.iter().take(25).map(|(text, n)| format!("- {n} × {text}")));
 
-        out.extend([String::new(), "## Per champion (S, A, then D)".to_string()]);
+        out.extend([
+            String::new(),
+            "## Per champion (S, A, D, then Weapon of Destiny on other tiers)".to_string(),
+        ]);
         for (champion_name, rows) in self.rows {
             out.extend([String::new(), format!("### {champion_name}")]);
             let mut sorted: Vec<&Row> = rows.iter().collect();

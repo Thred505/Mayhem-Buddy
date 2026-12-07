@@ -848,7 +848,8 @@ mod tests {
         let mut sample: serde_json::Value = serde_json::from_str(BUILD_ITEMS).unwrap();
         sample["data"].as_object_mut().unwrap().insert(
             "4646".into(),
-            serde_json::json!({"name": "Stormsurge", "maps": {"12": true}, "gold": {"purchasable": true, "total": 2800}}),
+            serde_json::json!({"name": "Stormsurge", "maps": {"12": true},
+                               "gold": {"purchasable": true, "total": 2800}}),
         );
         let row = |item, games| crate::wod::Row { item, games };
         let f = Fixture {
@@ -919,17 +920,19 @@ mod tests {
         data.insert("1055".into(), sold("Doran's Blade", 450));
         let mut f = Fixture { items: Items::parse(&sample.to_string()).unwrap(), ..with_builds() };
         let annie = &mut f.builds.get_mut(&1).unwrap().builds;
-        annie[0].starters = vec![2003, 2003, 1055];
+        annie[0].starters = vec![3158, 2003, 2003, 1055];
         annie[1].items = vec![3161];
         annie[1].starters = vec![1055, 9999];
         let built = run_fixture(EDITS, None, &Auto::default(), &f).unwrap();
         let s = &built.styles;
         let builds = &s.champions[&1].builds;
-        assert_eq!(builds[0].starters, vec![2003, 2003, 1055]);
+        assert_eq!(builds[0].starters, vec![3158, 2003, 2003, 1055], "boots stay in the start");
         assert!(builds[1].starters.is_empty(), "9999 isn't sold any more: no start in part");
         assert_eq!((s.items[&2003].as_str(), s.items[&1055].as_str()), ("Health Potion", "Doran's Blade"));
         assert!(!s.item_gold.contains_key(&1055), "a starting item is no finished item");
-        assert!(built.json.contains(r#""starters": [2003, 2003, 1055]"#), "{}", built.json);
+        assert_eq!(s.items[&3158], "Ionian Boots of Lucidity", "starting boots are named");
+        assert!(!s.item_gold.contains_key(&3158), "and have no gold of their own");
+        assert!(built.json.contains(r#""starters": [3158, 2003, 2003, 1055]"#), "{}", built.json);
     }
 
     #[test]

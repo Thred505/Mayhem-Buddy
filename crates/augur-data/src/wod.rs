@@ -24,7 +24,8 @@ pub struct Row {
 }
 
 /// Champion id -> its Weapon of Destiny items with `MIN_WOD_GAMES` or more that AramHex doesn't
-/// mark low sample, most games first and ties by id. Champions with none are left out.
+/// mark low sample, most games first and ties by id. Champions with none are left out. The
+/// `MIN_WOD_GAMES` floor applies to each AramHex row, before a copy's games join its base item's.
 pub fn read(json: &str) -> Result<BTreeMap<i64, Vec<Row>>, String> {
     #[derive(Deserialize)]
     struct Augment {

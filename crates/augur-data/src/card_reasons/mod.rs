@@ -616,14 +616,16 @@ mod tests {
     }
 
     #[test]
-    fn the_review_counts_a_removed_b_card_and_lists_it_after_the_s_rows() {
+    fn the_card_line_summary_counts_a_removed_b_card_and_lists_it_after_the_s_rows() {
         let mut f = with_destiny();
         let base = run(&f, None).unwrap().review;
         assert!(base.contains("Also no line: 1 removed by a hand line,"), "{base}");
         f.hand.get_mut("Tahm Kench").unwrap().insert("Weapon of Destiny".into(), String::new());
-        let review = run(&f, None).unwrap().review;
-        assert!(review.contains("Also no line: 2 removed by a hand line,"), "{review}");
-        let tahm = &review[review.find("### Tahm Kench").unwrap()..];
+        let built = run(&f, None).unwrap();
+        assert_eq!(built.reasons.strong(223, 3081), None, "an empty hand line takes the line away");
+        let summary = built.review;
+        assert!(summary.contains("Also no line: 2 removed by a hand line,"), "{summary}");
+        let tahm = &summary[summary.find("### Tahm Kench").unwrap()..];
         let s = tahm.find("- **S** Goliath").unwrap();
         let b = tahm.find("- **B** Weapon of Destiny — no line (removed by a hand line)").unwrap();
         assert!(s < b, "the B row follows the S row:\n{tahm}");
