@@ -1,11 +1,13 @@
 //! Augur's build-time data tool. Runs on the dev machine, not on players' PCs.
 //!
 //!   augur-data build                      download every source, rewrite data/
+//!   augur-data bump [<rev>]               for a rollback: versions above what <rev> (HEAD) published
 //!   augur-data score <champion> <augment>... [--picked <augment>...]
 
 mod aramkit;
 mod bins;
 mod builds;
+mod bump;
 mod card_reasons;
 mod chains;
 mod champdata;
@@ -47,11 +49,11 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("build") => build(&data_dir()),
+        Some("bump") if args.len() <= 2 => bump_cmd(&data_dir(), args.get(1).map_or("HEAD", String::as_str)),
         Some("score") => score_cmd(&data_dir(), &args[1..]),
-        _ => {
-            Err("usage: augur-data build | augur-data score <champion> <augment>... [--picked <augment>...]"
-                .into())
-        }
+        _ => Err("usage: augur-data build | augur-data bump [<rev>] | \
+                  augur-data score <champion> <augment>... [--picked <augment>...]"
+            .into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -370,6 +372,35 @@ fn build_styles(
         (REASONS_FILE, reasons.json.into_bytes()),
     ];
     Ok(Styled { files, wrote })
+}
+
+/// Rewrite the list, its icons and the card reasons at versions above what `rev` published.
+fn bump_cmd(dir: &Path, rev: &str) -> Result<(), String> {
+    let read = |name: &str| std::fs::read(dir.join(name)).map_err(|e| format!("data/{name}: {e}"));
+    let read_text = |name: &str| text(read(name)?).map_err(|e| format!("data/{name}: {e}"));
+    let current = bump::Files {
+        styles: read_text(styles::STYLES_FILE)?,
+        icons: read(styles::ICONS_FILE)?,
+        reasons: read_text(REASONS_FILE)?,
+    };
+    let published = bump::Published {
+        styles: bump::git_show(dir, rev, styles::STYLES_FILE)?,
+        reasons: bump::git_show(dir, rev, REASONS_FILE)?,
+    };
+    let out = bump::bump(&current, &published, rev)?;
+    let mut files: Vec<(&str, &[u8])> = Vec::new();
+    if out.files.styles != current.styles {
+        files.push((styles::STYLES_FILE, out.files.styles.as_bytes()));
+        files.push((styles::ICONS_FILE, &out.files.icons));
+    }
+    if out.files.reasons != current.reasons {
+        files.push((REASONS_FILE, out.files.reasons.as_bytes()));
+    }
+    write_all(dir, &files)?;
+    for line in &out.log {
+        println!("{line}");
+    }
+    Ok(())
 }
 
 /// A file's text, or "{}" when it doesn't exist.
