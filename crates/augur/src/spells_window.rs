@@ -10,8 +10,8 @@ use crate::win::overlay::OverlayWindow;
 use augur_ui::lobby;
 use augur_ui::overlay::ItemIcons;
 use augur_ui::shell::{
-    OverlayStep, RowPress, SPELLS_TITLE, Shared, overlay_steps, row_at, row_states, spells_id, spells_rect,
-    spells_where,
+    InFlight, OverlayStep, RowPress, SPELLS_TITLE, Shared, overlay_steps, row_at, row_cursor, row_states,
+    spells_id, spells_rect, spells_where,
 };
 use eframe::egui::{self, PointerButton, UiBuilder};
 use std::sync::{Mutex, MutexGuard, mpsc};
@@ -19,8 +19,6 @@ use std::time::{Duration, Instant};
 
 /// How long eframe has to make the window, from the first look for it.
 const WAIT: Duration = Duration::from_secs(5);
-/// A click shows pressed until the game loop answers, or this long at most.
-const IN_FLIGHT: Duration = Duration::from_secs(3);
 
 pub struct SpellsWindow {
     window: Option<OverlayWindow>,
@@ -36,8 +34,8 @@ pub struct SpellsWindow {
     painted: Vec<[i64; 2]>,
     /// The primary button on the rows.
     press: RowPress,
-    /// The pair clicked and waiting for the game loop's answer, and since when.
-    in_flight: Option<([i64; 2], Instant)>,
+    /// The click waiting for the game loop to handle it.
+    in_flight: InFlight,
     /// To augur.log, through the game loop.
     log: mpsc::Sender<String>,
 }
@@ -53,7 +51,7 @@ impl SpellsWindow {
             rows: Vec::new(),
             painted: Vec::new(),
             press: RowPress::default(),
-            in_flight: None,
+            in_flight: InFlight::default(),
             log,
         }
     }
@@ -132,6 +130,7 @@ impl SpellsWindow {
                 window.hide();
             }
             (self.press, self.rows, self.painted) = (RowPress::default(), Vec::new(), Vec::new());
+            self.in_flight.clear();
             return;
         };
         let at = spells_where(&client, lobby::panel_size(&lobby.spells), lobby::STRIP_HEIGHT);
@@ -185,16 +184,16 @@ impl SpellsWindow {
             && let Some(pair) = self.painted.get(row).copied()
         {
             Shared::lock(shared).spell_clicks.push(pair);
-            self.in_flight = Some((pair, now));
+            self.in_flight.start(pair, now, lobby.answered);
         }
-        if self.in_flight.is_some_and(|(pair, at)| {
-            lobby.set.is_some_and(|(set, _)| set == pair) || now.saturating_duration_since(at) >= IN_FLIGHT
-        }) {
-            self.in_flight = None;
-        }
+        self.in_flight.update(lobby.answered, now);
         let flying =
-            self.in_flight.and_then(|(pair, _)| lobby.spells.pairs.iter().position(|p| p.spells == pair));
-        let states = row_states(&lobby.spells, lobby.set, hover, flying.or(self.press.held()));
+            self.in_flight.pair().and_then(|pair| lobby.spells.pairs.iter().position(|p| p.spells == pair));
+        // While a click is in flight, the mark from an earlier one is stale.
+        let set = if flying.is_some() { None } else { lobby.set };
+        // A row takes a click: the pointer says so.
+        ui.ctx().set_cursor_icon(row_cursor(hover));
+        let states = row_states(&lobby.spells, set, hover, flying.or(self.press.held()));
         let area = egui::Rect::from_min_size(ui.max_rect().min, size);
         self.rows = lobby::paint(
             &mut ui.new_child(UiBuilder::new().max_rect(area)),
@@ -205,8 +204,8 @@ impl SpellsWindow {
         );
         self.painted = lobby.spells.pairs.iter().map(|p| p.spells).collect();
         // A click waiting for its answer: come back when its time is up, if none comes.
-        if let Some((_, at)) = self.in_flight {
-            ui.ctx().request_repaint_after(IN_FLIGHT.saturating_sub(now.saturating_duration_since(at)));
+        if let Some(left) = self.in_flight.left(now) {
+            ui.ctx().request_repaint_after(left);
         }
     }
 }

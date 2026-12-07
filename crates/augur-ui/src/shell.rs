@@ -111,6 +111,53 @@ pub fn row_at(rows: &[egui::Rect], pos: Pos2) -> Option<usize> {
     rows.iter().rposition(|r| r.contains(pos))
 }
 
+/// A click on the spells window sent to the game loop and not yet handled: the pair, when it was
+/// made, and the lobby's `answered` count then.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InFlight(Option<([i64; 2], Instant, u32)>);
+
+/// A click shows pressed until the game loop has handled it, or this long at most.
+pub const IN_FLIGHT: Duration = Duration::from_secs(3);
+
+impl InFlight {
+    /// A click on `pair` at `now`, with the lobby's `answered` count as it is now.
+    pub fn start(&mut self, pair: [i64; 2], now: Instant, answered: u32) {
+        self.0 = Some((pair, now, answered));
+    }
+
+    /// This pass's lobby `answered` count at `now`: the click ends once the count moved, or
+    /// after `IN_FLIGHT`.
+    pub fn update(&mut self, answered: u32, now: Instant) {
+        if self
+            .0
+            .is_some_and(|(_, at, then)| answered != then || now.saturating_duration_since(at) >= IN_FLIGHT)
+        {
+            self.0 = None;
+        }
+    }
+
+    /// The pair in flight.
+    pub fn pair(&self) -> Option<[i64; 2]> {
+        self.0.map(|(pair, ..)| pair)
+    }
+
+    /// How long until the click counts as unanswered, while one is in flight.
+    pub fn left(&self, now: Instant) -> Option<Duration> {
+        self.0.map(|(_, at, _)| IN_FLIGHT.saturating_sub(now.saturating_duration_since(at)))
+    }
+
+    /// The window hid: nothing is in flight for it.
+    pub fn clear(&mut self) {
+        self.0 = None;
+    }
+}
+
+/// The pointer over the spells window: a hand over a row or strip cell, which takes a click, the
+/// default anywhere else.
+pub fn row_cursor(hover: Option<usize>) -> egui::CursorIcon {
+    if hover.is_some() { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default }
+}
+
 /// The primary button on the spells window's rows, across passes: the row it went down on, if
 /// any, while it's down.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -209,6 +256,9 @@ pub struct Lobby {
     /// A pair just clicked, and whether the client took it: the row says "Set" or "Couldn't set"
     /// for a moment.
     pub set: Option<([i64; 2], bool)>,
+    /// How many spell clicks the game loop has handled (set, refused, already held or ignored); a
+    /// click in flight ends when it moves.
+    pub answered: u32,
 }
 
 /// Where the spells window goes for the League client: beside it as the panel, or as a one-row
@@ -1183,6 +1233,39 @@ mod spells_window_tests {
         (0..3)
             .map(|i| egui::Rect::from_min_size(Pos2::new(12.0, 38.0 + 32.0 * i as f32), vec2(256.0, 32.0)))
             .collect()
+    }
+
+    #[test]
+    fn a_click_stays_in_flight_until_the_game_loop_has_handled_it() {
+        let t0 = Instant::now();
+        let mut f = InFlight::default();
+        f.start([4, 32], t0, 7);
+        f.update(7, t0 + Duration::from_millis(500));
+        assert_eq!(f.pair(), Some([4, 32]), "nothing handled yet, even with an old mark for the pair up");
+        assert_eq!(f.left(t0 + Duration::from_millis(500)), Some(Duration::from_millis(2_500)));
+        f.update(8, t0 + Duration::from_millis(600));
+        assert_eq!(f.pair(), None, "handled");
+    }
+
+    #[test]
+    fn an_unhandled_click_ends_after_three_seconds_and_a_hidden_window_drops_it() {
+        let t0 = Instant::now();
+        let mut f = InFlight::default();
+        f.start([4, 32], t0, 0);
+        f.update(0, t0 + IN_FLIGHT - Duration::from_millis(1));
+        assert!(f.pair().is_some());
+        f.update(0, t0 + IN_FLIGHT);
+        assert_eq!(f.pair(), None);
+        f.start([4, 32], t0, 0);
+        f.clear();
+        assert_eq!((f.pair(), f.left(t0)), (None, None));
+    }
+
+    #[test]
+    fn the_pointer_is_a_hand_over_a_row_and_the_default_elsewhere() {
+        assert_eq!(row_cursor(Some(0)), egui::CursorIcon::PointingHand);
+        assert_eq!(row_cursor(Some(2)), egui::CursorIcon::PointingHand);
+        assert_eq!(row_cursor(None), egui::CursorIcon::Default);
     }
 
     #[test]

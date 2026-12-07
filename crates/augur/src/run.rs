@@ -229,6 +229,8 @@ pub struct Runner<'a> {
     set: Option<([i64; 2], bool, Instant)>,
     /// An answer came since the last pass: the next pass stamps `set` with its time.
     set_answered: bool,
+    /// How many spell clicks have been handled, for the spells window.
+    answered: u32,
     /// Said in this champion select: the last spells, where the panel went, and the client window.
     spells_said: Option<LobbySpells>,
     panel_said: Option<&'static str>,
@@ -321,6 +323,7 @@ impl<'a> Runner<'a> {
             client: None,
             set: None,
             set_answered: false,
+            answered: 0,
             spells_said: None,
             panel_said: None,
             client_said: false,
@@ -475,7 +478,12 @@ impl<'a> Runner<'a> {
     pub fn lobby(&self) -> Option<Lobby> {
         let spells = self.spells.clone()?;
         let set = self.set.filter(|(pair, ..)| spells.pairs.iter().any(|p| p.spells == *pair));
-        Some(Lobby { spells, client: self.client, set: set.map(|(pair, ok, _)| (pair, ok)) })
+        Some(Lobby {
+            spells,
+            client: self.client,
+            set: set.map(|(pair, ok, _)| (pair, ok)),
+            answered: self.answered,
+        })
     }
 
     /// A click on the pair `pair` in the spells window, at `now`: set your summoner spells to it,
@@ -483,6 +491,12 @@ impl<'a> Runner<'a> {
     /// select: the session is read again first, and without it (or without your cell) nothing is
     /// sent. The pair held already sends nothing. The client's answer goes to augur.log.
     pub fn click_spells(&mut self, env: &mut dyn Env, pair: [i64; 2], now: Instant) {
+        self.handle_spells_click(env, pair, now);
+        // Whatever it did, the window can tell this click is no longer waiting.
+        self.answered = self.answered.wrapping_add(1);
+    }
+
+    fn handle_spells_click(&mut self, env: &mut dyn Env, pair: [i64; 2], now: Instant) {
         let (true, Some(lock)) = (self.champ_select, self.lock.clone()) else {
             self.say("Spell click ignored: not in champion select");
             return;
@@ -2018,6 +2032,23 @@ pub(crate) mod tests {
 
     fn set_of(r: &Runner) -> Option<([i64; 2], bool)> {
         r.lobby().and_then(|l| l.set)
+    }
+
+    #[test]
+    fn every_spell_click_handled_moves_the_lobby_s_count_even_one_that_sends_nothing() {
+        let dir = logs_dir("spells-answered");
+        let ocr = three_cards();
+        let t0 = Instant::now();
+        let (mut r, mut env) = clicking(&ocr, &dir, t0, [FLASH, MARK], (204, ""));
+        let before = r.lobby().unwrap().answered;
+        // Already held: nothing is sent, and the click is still handled.
+        r.click_spells(&mut env, [FLASH, MARK], ms(t0, 100));
+        assert_eq!(r.lobby().unwrap().answered, before + 1);
+        // Not one of the pairs shown: ignored, and handled.
+        r.click_spells(&mut env, [99, 98], ms(t0, 200));
+        assert_eq!(r.lobby().unwrap().answered, before + 2);
+        assert!(env.patches().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
