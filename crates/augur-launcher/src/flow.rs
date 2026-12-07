@@ -492,6 +492,33 @@ mod tests {
     }
 
     #[test]
+    fn a_signed_manifest_with_a_field_added_later_still_installs() {
+        let w = World::new("flow-extra-field");
+        w.install("0.4.1", b"MZ app 0.4.1");
+        let app = b"MZ app 0.5.0";
+        let json = Manifest::for_app(app, v("0.5.0"))
+            .to_json()
+            .replace(r#""format":1,"#, r#""format":1,"note":"x","#);
+        assert!(json.contains(r#""note":"x""#));
+        let sig = format!(
+            "{}\n",
+            augur_sign::hex::encode(
+                &augur_sign::key::sign(&w.pair.private, augur_sign::manifest::CONTEXT, json.as_bytes())
+                    .unwrap(),
+            )
+        );
+        let net = FakeNet::new()
+            .with(check::MANIFEST_URL, json)
+            .with(&check::sig_url(v("0.5.0")), sig)
+            .with(&check::app_url(v("0.5.0")), app.to_vec());
+        let system = FakeSystem::default();
+        assert!(w.start(&net, &system));
+        assert_eq!(w.app(), app);
+        assert_eq!(install::installed(&w.layout), Some(v("0.5.0")));
+        assert_eq!(system.started(), [(app.to_vec(), Some(v("0.4.1")))]);
+    }
+
+    #[test]
     fn exit_0_or_no_window_yet_keeps_the_old_app_and_the_next_start_watches_again() {
         for fate in [Watch::Exited(0), Watch::StillStarting] {
             let w = World::new("flow-unsure");

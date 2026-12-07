@@ -16,8 +16,10 @@ pub const APP_NAME: &str = "augur-app.exe";
 /// Apps above this size are refused (the app is about 11 MB).
 pub const MAX_SIZE: u64 = 64 * 1024 * 1024;
 
+/// The release manifest, as signed. Fields this code doesn't know are ignored, not refused: the
+/// whole file is signed, so refusing them adds no security, and it would make any field added later
+/// a break for every launcher already shipped. An incompatible change bumps `format` instead.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub format: u32,
     pub name: String,
@@ -43,7 +45,7 @@ impl Manifest {
         serde_json::to_string(self).expect("a manifest always serializes")
     }
 
-    /// A manifest from its file. Only exactly these fields, this format, this file name, a sane size
+    /// A manifest from its file. Only this format, this file name, a sane size
     /// and a well-formed hash are accepted.
     pub fn parse(bytes: &[u8]) -> Result<Manifest, String> {
         #[derive(Deserialize)]
@@ -114,7 +116,14 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_name_size_hash_or_extra_field_is_refused() {
+    fn a_field_this_code_doesn_t_know_is_ignored() {
+        let json = sample().to_json().replace(r#""format":1,"#, r#""format":1,"note":"x","#);
+        assert!(json.contains("note"));
+        assert_eq!(Manifest::parse(json.as_bytes()).unwrap(), sample());
+    }
+
+    #[test]
+    fn a_wrong_name_size_hash_or_version_is_refused() {
         let good = sample().to_json();
         let hash = sample().sha256;
         for (from, to) in [
@@ -123,7 +132,6 @@ mod tests {
             (r#""size":6"#, r#""size":67108865"#),
             (hash.as_str(), "abc"),
             (hash.as_str(), &hash.to_uppercase()),
-            (r#""format":1,"#, r#""format":1,"extra":true,"#),
             (r#""version":"0.5.0""#, r#""version":"0.5""#),
         ] {
             let json = good.replace(from, to);
