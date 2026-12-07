@@ -135,9 +135,12 @@ pub struct Build {
     pub ranks: [u32; 4],
     /// `isDead` from your `allPlayers` entry.
     pub dead: bool,
-    /// The `itemID` of every item you hold.
+    /// The `itemID` of every item you hold, once per copy: a stack of two potions is the id twice.
     pub items: Vec<i64>,
 }
+
+/// The copies read from one item slot at most: a slot's `count` past this is an odd answer.
+const MAX_STACK: u64 = 10;
 
 /// `/liveclientdata/allgamedata`. `None` when it isn't a game's answer (the game is still loading).
 pub fn parse_live(json: &str) -> Option<Live> {
@@ -163,7 +166,12 @@ pub fn parse_live(json: &str) -> Option<Live> {
         .and_then(|p| p["items"].as_array())
         .into_iter()
         .flatten()
-        .filter_map(|i| i["itemID"].as_i64())
+        .filter_map(|i| {
+            // A stack is one slot with a count; the slot holds its item whatever the count says.
+            let copies = i["count"].as_u64().map_or(1, |n| n.clamp(1, MAX_STACK));
+            Some(std::iter::repeat_n(i["itemID"].as_i64()?, copies as usize))
+        })
+        .flatten()
         .collect();
     let dead = player.and_then(|p| p["isDead"].as_bool()).unwrap_or(false);
     Some(Live {
@@ -293,7 +301,8 @@ mod tests {
             {"championName": "Annie", "rawChampionName": "game_character_displayname_Annie", "riotId": "Bob#NA1", "level": 6,
              "isDead": true, "items": [{"itemID": 3089}]},
             {"championName": "Wukong", "rawChampionName": "game_character_displayname_MonkeyKing", "riotId": "Me#EUW", "level": 7,
-             "isDead": false, "items": [{"itemID": 3078, "slot": 0}, {"itemID": 220013, "consumable": true}]}
+             "isDead": false, "items": [{"itemID": 3078, "count": 1, "slot": 0},
+                {"itemID": 2003, "count": 2, "consumable": true, "slot": 1}, {"itemID": 220013, "consumable": true}]}
         ],
         "gameData": {"gameMode": "KIWI", "gameTime": 312.5, "mapName": "Map12"}
     }"#;
@@ -316,10 +325,28 @@ mod tests {
         assert_eq!(b.stats["critChance"], 0.25);
         assert!(!b.stats.contains_key("resourceType")); // text, not a number
         assert_eq!(b.ranks, [3, 1, 2, 1]);
-        assert_eq!(b.items, vec![3078, 220013]); // yours, not Bob's
+        assert_eq!(b.items, vec![3078, 2003, 2003, 220013]); // yours, not Bob's; two potions in one slot
         assert!(!b.dead);
         let dead = LIVE.replace(r#""isDead": false"#, r#""isDead": true"#);
         assert!(parse_live(&dead).unwrap().build.dead);
+    }
+
+    #[test]
+    fn a_stack_holds_its_item_once_per_copy() {
+        let items = |slots: &str| {
+            let json = format!(
+                r#"{{"activePlayer": {{"level": 3, "riotId": "Me#1"}},
+                    "allPlayers": [{{"riotId": "Me#1", "items": [{slots}]}}]}}"#
+            );
+            parse_live(&json).unwrap().build.items
+        };
+        assert_eq!(items(r#"{"itemID": 2003, "count": 2}"#), vec![2003, 2003]);
+        assert_eq!(items(r#"{"itemID": 2003}, {"itemID": 2003}"#), vec![2003, 2003], "two slots of one item");
+        assert_eq!(items(r#"{"itemID": 2003, "count": 30}"#), vec![2003; 10], "at most ten");
+        // A slot holds its item, whatever its count says.
+        for odd in ["", r#", "count": 0"#, r#", "count": -1"#, r#", "count": "2""#, r#", "count": 1.5"#] {
+            assert_eq!(items(&format!(r#"{{"itemID": 2003{odd}}}"#)), vec![2003], "{odd:?}");
+        }
     }
 
     #[test]
