@@ -187,6 +187,7 @@ mod tests {
             next: vec![],
             sets: vec![],
             linked: linked.to_vec(),
+            starters: vec![],
         }
     }
 

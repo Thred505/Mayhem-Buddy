@@ -27,6 +27,8 @@ pub const MIN_LINK_GAMES: u64 = 1000;
 pub const LINK_LEAD: f64 = 1.5;
 pub const MAX_NEXT: usize = 3;
 pub const MAX_SETS: usize = 5;
+/// A starting set needs this many games, summed over the build's archetypes' routes.
+pub const MIN_START_GAMES: u64 = 1_000;
 
 /// `builds` in a champion file: the raw scope ("unfiltered") is the one with augment links.
 #[derive(Debug, Default, Deserialize)]
@@ -102,6 +104,19 @@ pub struct Route {
     pub purchase_order: Vec<Id>,
     #[serde(default)]
     pub later_items: Vec<Later>,
+    /// The items this route's games started with, at 0:00.
+    #[serde(default)]
+    pub starters: Vec<Starter>,
+}
+
+/// One starting set: its items in buying order, a repeated item once per copy.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Starter {
+    #[serde(default)]
+    pub sample_count: u64,
+    #[serde(default)]
+    pub items: Vec<Id>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -156,6 +171,9 @@ pub struct Build {
     /// Augments measured to go with this build more than with the champion's other builds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub linked: Vec<i64>,
+    /// The starting set its archetypes' routes began with most (`starters`), in buying order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub starters: Vec<i64>,
 }
 
 /// A champion's builds and the augments measured with them.
@@ -284,7 +302,39 @@ fn build(archetypes: &[Archetype], members: &[usize], family: Family, items: &It
         .take(MAX_NEXT)
         .collect();
     let keys = members.iter().map(|&i| archetypes[i].key.clone()).collect();
-    Build { family, keys, items: main, next, sets, linked: Vec::new() }
+    let starters = starters(archetypes, members, items);
+    Build { family, keys, items: main, next, sets, linked: Vec::new(), starters }
+}
+
+/// The starting set the routes of a build's archetypes (`members`) began with most, summed over
+/// them, when that's `MIN_START_GAMES` or more. Two sets with the same items in any order are one;
+/// it keeps the order of its most-played route and a repeated item once per copy. A set with an
+/// item the Abyss doesn't sell is skipped, and a tie goes to the lower ids.
+fn starters(archetypes: &[Archetype], members: &[usize], items: &Items) -> Vec<i64> {
+    // Sorted ids -> (games in all, the most-played route's games, its order).
+    let mut sets: BTreeMap<Vec<i64>, (u64, u64, Vec<i64>)> = BTreeMap::new();
+    let routes = members.iter().flat_map(|&i| &archetypes[i].profiles).flat_map(|p| &p.routes);
+    for s in routes.flat_map(|r| &r.starters) {
+        let order: Vec<i64> = s.items.iter().map(|x| base_id(x.id)).collect();
+        if order.is_empty() || !order.iter().all(|id| items.by_id.contains_key(id)) {
+            continue;
+        }
+        let mut key = order.clone();
+        key.sort();
+        let set = sets.entry(key).or_insert((0, 0, Vec::new()));
+        set.0 += s.sample_count;
+        if set.2.is_empty() || s.sample_count > set.1 {
+            (set.1, set.2) = (s.sample_count, order);
+        }
+    }
+    let mut best: Option<&(u64, u64, Vec<i64>)> = None;
+    for set in sets.values() {
+        // The map runs from the lower ids up, so a tie keeps the first.
+        if best.is_none_or(|b| set.0 > b.0) {
+            best = Some(set);
+        }
+    }
+    best.filter(|b| b.0 >= MIN_START_GAMES).map(|b| b.2.clone()).unwrap_or_default()
 }
 
 /// The route most games took; the first of equals.
@@ -387,6 +437,9 @@ pub(crate) mod tests {
         list.push(entry(3124, r#""FlatMagicDamageMod": 30, "FlatPhysicalDamageMod": 30"#, ""));
         list.extend([2512, 3085, 3091, 3083, 3084].map(|id| entry(id, r#""FlatHPPoolMod": 400"#, "")));
         list.push(entry(3006, "", r#""Boots""#));
+        // Starting items: Long Sword, B. F. Sword, Doran's Blade, Health Potion, Lost Chapter, Boots.
+        list.extend([1036, 1038, 1055, 2003, 3802].map(|id| entry(id, "", "")));
+        list.push(entry(1001, "", r#""Boots""#));
         Items::parse(&format!(r#"{{"data": {{{}}}}}"#, list.join(","))).unwrap()
     }
 
@@ -402,6 +455,38 @@ pub(crate) mod tests {
             order.join(","),
             later.join(",")
         )
+    }
+
+    /// Starting sets, each (games, item ids).
+    type Starts<'a> = &'a [(u64, &'a [i64])];
+
+    /// A profile of `games` with `ids` as its set and these routes in that order: each one's games
+    /// and the starting sets its games began with.
+    fn started(games: u64, ids: &[i64], routes: &[(u64, Starts)]) -> String {
+        let list =
+            |ids: &[i64]| ids.iter().map(|i| format!(r#"{{"id": {i}}}"#)).collect::<Vec<_>>().join(",");
+        let routes: Vec<String> = routes
+            .iter()
+            .map(|(route_games, starters)| {
+                let starters: Vec<String> = starters
+                    .iter()
+                    .enumerate()
+                    .map(|(k, (n, set))| {
+                        format!(
+                            r#"{{"rank": {}, "sampleCount": {n}, "pickRate": 0.4, "winRate": 0.5, "items": [{}]}}"#,
+                            k + 1,
+                            list(set)
+                        )
+                    })
+                    .collect();
+                format!(
+                    r#"{{"sampleCount": {route_games}, "purchaseOrder": [{}], "starters": [{}]}}"#,
+                    list(ids),
+                    starters.join(",")
+                )
+            })
+            .collect();
+        format!(r#"{{"sampleCount": {games}, "itemSet": [{}], "routes": [{}]}}"#, list(ids), routes.join(","))
     }
 
     fn archetype(key: &str, games: u64, profiles: &[String]) -> String {
@@ -516,6 +601,58 @@ pub(crate) mod tests {
             "boots and unknown items left out, the same items twice kept once, at most five"
         );
         assert!(c.split.is_empty() && c.links.is_empty() && b.linked.is_empty());
+    }
+
+    #[test]
+    fn a_build_starts_with_the_set_its_own_archetypes_routes_began_with_most() {
+        // AD is crit and on-hit. Potion and Long Sword: 700 + 200 on crit's two routes and 150 on
+        // on-hit's, 1,050 in all, over B. F. Sword's 650 and Doran's Blade and two potions' 300.
+        // AP's Lost Chapter has more games, but they're AP's.
+        let crit = started(
+            600_000,
+            &[3031, 3032, 3036],
+            &[(400_000, &[(700, &[2003, 1036]), (650, &[1038])]), (200_000, &[(200, &[1036, 2003])])],
+        );
+        let on_hit = started(
+            300_000,
+            &[6672, 3153],
+            &[(300_000, &[(300, &[2003, 2003, 1055]), (150, &[1036, 2003])])],
+        );
+        let ap = started(500_000, &[3089, 3118], &[(500_000, &[(5000, &[3802])])]);
+        let c = read_archetypes(&[
+            archetype("crit", 600_000, &[crit]),
+            archetype("on_hit", 300_000, &[on_hit]),
+            archetype("ap", 500_000, &[ap]),
+        ]);
+        assert_eq!(families(&c), vec![Family::Ad, Family::Ap]);
+        assert_eq!(c.builds[0].starters, vec![2003, 1036], "the order of its most-played route");
+        assert_eq!(c.builds[1].starters, vec![3802]);
+    }
+
+    #[test]
+    fn a_starting_set_needs_a_thousand_games_and_keeps_its_repeated_item() {
+        let starts = |routes: &[(u64, Starts)]| {
+            let c = read_archetypes(&[archetype("ap", 9000, &[started(9000, &[3089], routes)])]);
+            c.builds[0].starters.clone()
+        };
+        // Two potions and Doran's Blade, in either order: one set of 1,100 games.
+        let two_potions: Starts = &[(999, &[3802]), (600, &[2003, 2003, 1055]), (500, &[2003, 1055, 2003])];
+        assert_eq!(starts(&[(9000, two_potions)]), vec![2003, 2003, 1055]);
+        assert_eq!(starts(&[(9000, &[(999, &[3802])])]), Vec::<i64>::new(), "under 1,000 games");
+        // A mode copy is its base item; a set with an item the Abyss doesn't sell is skipped.
+        let odd: Starts = &[(5000, &[99999, 2003]), (1200, &[222003, 1001])];
+        assert_eq!(starts(&[(9000, odd)]), vec![2003, 1001], "boots count as a starting item");
+        assert_eq!(
+            starts(&[(9000, &[(1000, &[3802]), (1000, &[1055])])]),
+            vec![1055],
+            "a tie: the lower ids"
+        );
+        assert_eq!(starts(&[(9000, &[])]), Vec::<i64>::new(), "a route without starting sets");
+        let bare = r#"{"sampleCount": 9000, "itemSet": [{"id": 3089}]}"#.to_string();
+        for p in [profile(9000, &[3089], &[]), bare] {
+            let c = read_archetypes(&[archetype("ap", 9000, &[p])]);
+            assert!(c.builds[0].starters.is_empty(), "a route without starters, or no route");
+        }
     }
 
     /// An AP archetype (Rabadon's 3089 in slot 1, Malignance 3118 in slot 2) and an AD one

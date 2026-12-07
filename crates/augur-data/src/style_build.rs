@@ -252,6 +252,7 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
         .flat_map(|s| s.items.ap.iter().chain(&s.items.ad).chain(s.champion_items.values().flatten()))
         .chain(champions.values().flat_map(|c| &c.core_items))
         .chain(champions.values().flat_map(|c| &c.builds).flat_map(build_items))
+        .chain(champions.values().flat_map(|c| &c.builds).flat_map(|b| &b.starters))
         .chain(champions.values().flat_map(|c| &c.wod))
         .copied()
         .collect();
@@ -298,9 +299,9 @@ pub fn file_text(styles: &StylePack) -> String {
     layout::one_line_lists(&styles.to_json()) + "\n"
 }
 
-/// A champion's builds for the list, each with the cards that lean to it. A digest can be older
-/// than this patch's items, so only items the Abyss still sells, never boots, and no build left
-/// without items.
+/// A champion's builds for the list, each with the cards that lean to it and its starting items. A
+/// digest can be older than this patch's items, so only items the Abyss still sells, never boots
+/// outside the start, and no build left without items.
 fn options(
     builds: Option<&ChampionBuilds>,
     cards: Option<&Vec<Vec<i64>>>,
@@ -321,13 +322,19 @@ fn options(
                     sets.push(s);
                 }
             }
+            // A start is shown whole or not at all, boots and repeats included.
+            let starters = if b.starters.iter().all(|id| items.by_id.contains_key(id)) {
+                b.starters.clone()
+            } else {
+                Vec::new()
+            };
             BuildOption {
                 family: b.family,
                 items: sold(&b.items),
                 next: sold(&b.next),
                 sets,
                 cards: cards.and_then(|c| c.get(k)).cloned().unwrap_or_default(),
-                starters: Vec::new(),
+                starters,
             }
         })
         .filter(|b| !b.items.is_empty())
@@ -790,6 +797,7 @@ mod tests {
             next: next.to_vec(),
             sets: sets.iter().map(|s| s.to_vec()).collect(),
             linked: vec![],
+            starters: vec![],
         };
         let annie = ChampionBuilds {
             builds: vec![
@@ -897,6 +905,28 @@ mod tests {
         );
         assert_eq!(s.parts, BTreeMap::from([(3802, vec![3118])]), "parts only of listed items");
         assert!(!s.items.contains_key(&3065), "gold only: nothing names it");
+    }
+
+    #[test]
+    fn starting_items_keep_their_repeats_and_names_and_go_whole_when_one_is_not_sold() {
+        let mut sample: serde_json::Value = serde_json::from_str(BUILD_ITEMS).unwrap();
+        let data = sample["data"].as_object_mut().unwrap();
+        let sold = |name: &str, gold: u32| serde_json::json!({"name": name, "maps": {"12": true}, "gold": {"purchasable": true, "total": gold}});
+        data.insert("2003".into(), sold("Health Potion", 50));
+        data.insert("1055".into(), sold("Doran's Blade", 450));
+        let mut f = Fixture { items: Items::parse(&sample.to_string()).unwrap(), ..with_builds() };
+        let annie = &mut f.builds.get_mut(&1).unwrap().builds;
+        annie[0].starters = vec![2003, 2003, 1055];
+        annie[1].items = vec![3161];
+        annie[1].starters = vec![1055, 9999];
+        let built = run_fixture(EDITS, None, &Auto::default(), &f).unwrap();
+        let s = &built.styles;
+        let builds = &s.champions[&1].builds;
+        assert_eq!(builds[0].starters, vec![2003, 2003, 1055]);
+        assert!(builds[1].starters.is_empty(), "9999 isn't sold any more: no start in part");
+        assert_eq!((s.items[&2003].as_str(), s.items[&1055].as_str()), ("Health Potion", "Doran's Blade"));
+        assert!(!s.item_gold.contains_key(&1055), "a starting item is no finished item");
+        assert!(built.json.contains(r#""starters": [2003, 2003, 1055]"#), "{}", built.json);
     }
 
     #[test]

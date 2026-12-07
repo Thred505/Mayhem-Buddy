@@ -27,8 +27,8 @@ pub const MIN_PAIRS_TO_JUDGE: usize = 5;
 /// The most pairs kept per champion, best lift first.
 pub const MAX_PAIRS: usize = 3;
 /// Goes up whenever the pair rule above or the build rule (`builds`) changes, so a saved digest
-/// made by an older rule is read again instead of reused.
-pub const RULE: u32 = 5;
+/// made by an older rule is read again instead of reused. 6: builds keep their starting items.
+pub const RULE: u32 = 6;
 const MAX_FILE: usize = 2 * 1024 * 1024;
 /// `data/versions.json` is a few hundred bytes.
 const VERSIONS_MAX_BYTES: u64 = 64 * 1024;
@@ -727,6 +727,25 @@ mod tests {
         assert_eq!(Digest::from_json(&json).unwrap(), d);
         let before = Digest::from_json(r#"{"rule": 4, "data_path": "data/x", "pairs": {}}"#).unwrap();
         assert!(before.builds.is_empty() && !before.to_json().contains("builds"));
+    }
+
+    #[test]
+    fn the_digest_keeps_each_builds_starting_items_as_ids_only() {
+        let mut f = fake();
+        let p = "B/data/16.23-20261202-0210df8b018f/stats/all";
+        let file = r#"{"augments": {"all": []}, "builds": {"unfiltered": {"archetypes": [
+          {"key": "ap", "sampleCount": 9000, "profiles": [{"sampleCount": 9000, "itemSet": [{"id": 3089}],
+            "routes": [{"sampleCount": 9000, "purchaseOrder": [{"id": 3089}], "starters": [
+              {"rank": 1, "sampleCount": 4000, "pickRate": 0.44, "winRate": 0.51,
+               "items": [{"id": 2003}, {"id": 2003}, {"id": 1055}]}]}]}]}]}}}"#;
+        f.bodies.insert(format!("{p}/champion-details/1.json"), file.to_string());
+        let d = fetch_digest(&f, "B", None, Duration::ZERO, &crate::builds::tests::items()).unwrap();
+        assert_eq!(d.builds[&1].builds[0].starters, vec![2003, 2003, 1055]);
+        let json = d.to_json();
+        assert!(json.contains(r#""starters": [2003, 2003, 1055]"#), "{json}");
+        assert!(!json.contains("sample") && !json.contains("0.4"), "no counts or rates: {json}");
+        assert_eq!(Digest::from_json(&json).unwrap(), d);
+        assert_eq!(RULE, 6, "digests from before starting items are read again");
     }
 
     #[test]

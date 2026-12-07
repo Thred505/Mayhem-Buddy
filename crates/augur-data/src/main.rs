@@ -323,6 +323,14 @@ fn build_styles(
         built.styles.item_gold.len(),
         built.styles.parts.len()
     ));
+    let options = || builds.iter().flat_map(|b| b.iter());
+    wrote.push(format!(
+        "Starting items: {} of {} builds, and {} of {} main builds.",
+        options().filter(|o| !o.starters.is_empty()).count(),
+        options().count(),
+        builds.iter().filter(|b| !b[0].starters.is_empty()).count(),
+        builds.len()
+    ));
     let wod_champions = built.styles.champions.values().filter(|c| !c.wod.is_empty()).count();
     wrote.push(format!(
         "Weapon of Destiny: a first item for {wod_champions} of {} champions; their games are in \

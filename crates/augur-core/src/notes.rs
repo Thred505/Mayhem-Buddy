@@ -802,9 +802,20 @@ mod tests {
             .iter()
             .flat_map(|s| s.items.ap.iter().chain(&s.items.ad).chain(s.champion_items.values().flatten()));
         let core = styles.champions.values().flat_map(|c| &c.core_items);
-        let boots: Vec<&i64> = lists.chain(core).filter(|id| BOOTS.contains(&base_item(**id))).collect();
+        let builds = styles.champions.values().flat_map(|c| &c.builds).flat_map(|b| &b.items);
+        let boots: Vec<&i64> =
+            lists.chain(core).chain(builds).filter(|id| BOOTS.contains(&base_item(**id))).collect();
         assert!(boots.is_empty(), "{boots:?}");
-        assert!(BOOTS.iter().all(|id| !styles.items.contains_key(id)), "no boots in the item names either");
+        // A start may buy boots, so boots are named only when some build starts with them.
+        let started: Vec<i64> = styles
+            .champions
+            .values()
+            .flat_map(|c| &c.builds)
+            .flat_map(|b| b.starters.iter().map(|id| base_item(*id)))
+            .collect();
+        let named: Vec<&i64> =
+            BOOTS.iter().filter(|id| styles.items.contains_key(*id) && !started.contains(*id)).collect();
+        assert!(named.is_empty(), "boots named but in no start: {named:?}");
     }
 
     /// Waltz Wukong as an auto chain: no play line, made from data.
