@@ -159,7 +159,8 @@ impl Items {
     }
 }
 
-/// Champion id -> the items of its most-played AramHex core build (by games).
+/// Champion id -> the items of its most-played AramHex core build (by games), Abyss copies under
+/// their base id.
 pub fn core_builds(json: &str) -> Result<BTreeMap<i64, Vec<i64>>, String> {
     let all: BTreeMap<i64, Vec<Value>> =
         serde_json::from_str(json).map_err(|e| format!("AramHex core_builds.json: {e}"))?;
@@ -170,7 +171,7 @@ pub fn core_builds(json: &str) -> Result<BTreeMap<i64, Vec<i64>>, String> {
         let items: Vec<i64> = top
             .get("items")
             .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(|i| i.as_str()?.parse().ok()).collect())
+            .map(|a| a.iter().filter_map(|i| i.as_str()?.parse().ok()).map(base_id).collect())
             .unwrap_or_default();
         out.insert(champ, items);
     }
@@ -347,6 +348,14 @@ mod tests {
         let builds = core_builds(json).unwrap();
         assert_eq!(builds[&1], vec![4629, 3118, 3089]);
         assert!(!builds.contains_key(&2));
+    }
+
+    // AramHex names an Abyss-only item by its Abyss copy (126697 for Hubris); the style list counts
+    // it under the base id, as `Items` does.
+    #[test]
+    fn core_builds_count_abyss_copies_under_their_base_id() {
+        let json = r#"{"1": [{"games": 5, "items": ["126697", "3071", "123430", "124011"]}]}"#;
+        assert_eq!(core_builds(json).unwrap()[&1], vec![6697, 3071, 3430, 4011]);
     }
 
     #[test]
