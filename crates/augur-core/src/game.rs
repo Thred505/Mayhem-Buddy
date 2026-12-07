@@ -1,12 +1,13 @@
 //! The game watcher's rules: what League is doing, when a Mayhem game starts and ends, your
-//! champion and level, and how often the card reader looks. The requests and the clock belong to
-//! the caller, so this runs on Linux. The phase grouping, the pick levels and the scan pauses are
-//! Hexsight's, tuned in real games (adapted from Hexsight (github.com/bard58/hexsight, MIT; see
-//! THIRD-PARTY-NOTICES.md)).
+//! champion and level, how often the card reader looks, and when the starting items show. The
+//! requests and the clock belong to the caller, so this runs on Linux. The phase grouping, the pick
+//! levels and the scan pauses are Hexsight's, tuned in real games (adapted from Hexsight
+//! (github.com/bard58/hexsight, MIT; see THIRD-PARTY-NOTICES.md)).
 
+use crate::notes::base_item;
 use crate::pack::DataPack;
 use crate::riot::{Live, MAYHEM_MODE, MAYHEM_QUEUE, Phase, Session, champion_of};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The levels of the pick screens. A screen at another level is still seen: see `scan_pause`.
 pub const PICK_LEVELS: [i64; 4] = [3, 7, 11, 15];
@@ -253,6 +254,232 @@ pub fn scan_pause(level: i64, recorded: usize, cards_up: bool) -> Option<Duratio
     } else {
         HEARTBEAT
     })
+}
+
+/// No pick screen seen for this long after the first pick before the starting items show.
+pub const START_QUIET: Duration = Duration::from_secs(5);
+/// The starting items show for this long at most.
+pub const START_CAP: Duration = Duration::from_secs(90);
+/// An unread look (the shop can read as one) holds the quiet gap open only this long after the pick.
+pub const START_UNREAD_WINDOW: Duration = Duration::from_secs(20);
+/// Items whose count goes up without a buy, by base id: Poro-Snax, Stealth Ward, Farsight
+/// Alteration and Oracle Lens. The starting items never count them, unless they list them.
+pub const NOT_A_BUY: [i64; 4] = [2052, 3340, 3363, 3364];
+
+/// What one card-reader look saw, for the starting items' quiet gap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    /// The cards read, or the pick tracker still has cards up: a pick screen.
+    Cards,
+    /// Cards seen but not read. Within `START_UNREAD_WINDOW` of the pick that's taken for a pick
+    /// screen; after it, for the shop, which can look the same, so it counts as quiet.
+    Unread,
+    /// No pick screen.
+    Quiet,
+}
+
+/// Why the starting items ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartGone {
+    /// You hold every starting item.
+    AllBought,
+    /// You bought this item, and the starting items don't list it (a base id).
+    OffList(i64),
+    /// `START_CAP` passed.
+    Cap,
+}
+
+/// How the starting items ended, once a game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartEnd {
+    /// They showed, then went.
+    Gone(StartGone),
+    /// A buy ended them before they showed: after the pick that armed them, or before a pick that
+    /// would have.
+    NotShown(StartGone),
+}
+
+/// What last held the quiet gap open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Holder {
+    Pick,
+    Cards,
+    Unread,
+}
+
+/// The quiet gap after the pick that armed the starting items.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Gap {
+    /// That pick: the unread window counts from it.
+    picked: Instant,
+    /// When the gap was last held open, and by what.
+    last: Instant,
+    by: Holder,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum StartPhase {
+    /// No pick yet this game.
+    #[default]
+    Unarmed,
+    /// A buy ended them before any pick: the first pick says why, if it would have armed them.
+    Spent(StartGone),
+    /// Waiting out the quiet gap.
+    Waiting(Gap),
+    /// Showing since this time.
+    Shown(Instant, Gap),
+    /// Ended, or never to show this game.
+    Over,
+}
+
+/// When the starting items show, on this PC's clock: from the first quiet card-reader look at least
+/// `START_QUIET` after the game's first pick (or after a later look that held the gap open), until
+/// you hold every starting item, buy an item they don't list, or `START_CAP`, whichever comes
+/// first. The items held count from the game's first answer, so a starter held then isn't listed;
+/// an item off the list held then isn't a buy. Ids are compared by base. One per game: the caller
+/// starts a new one with each game.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StartWindow {
+    /// The base ids held at the game's first answer, once per copy; `None` before it.
+    baseline: Option<Vec<i64>>,
+    /// The most copies of each id held at once, the baseline's included; a potion drunk stays.
+    held: Vec<i64>,
+    /// The most copies of each id held beyond the baseline's: the buys, for the off-list test.
+    bought: Vec<i64>,
+    phase: StartPhase,
+}
+
+/// How many times `id` is in `ids`.
+fn copies(ids: &[i64], id: i64) -> usize {
+    ids.iter().filter(|i| **i == id).count()
+}
+
+impl StartWindow {
+    /// One answer from the game: the item ids you hold, once per copy, and your champion's starting
+    /// items. How they ended, when this answer ends them.
+    pub fn answer(&mut self, items: &[i64], starters: &[i64], now: Instant) -> Option<StartEnd> {
+        let starters: Vec<i64> = starters.iter().map(|id| base_item(*id)).collect();
+        // Poro-Snax and the trinkets come and go without a buy, unless the start lists them.
+        let now_held: Vec<i64> = items
+            .iter()
+            .map(|id| base_item(*id))
+            .filter(|id| !NOT_A_BUY.contains(id) || starters.contains(id))
+            .collect();
+        let baseline = self.baseline.get_or_insert_with(|| now_held.clone());
+        // The most copies ever held, and beyond the baseline's: neither goes down.
+        for id in &now_held {
+            let n = copies(&now_held, *id);
+            if copies(&self.held, *id) < n {
+                self.held.push(*id);
+            }
+            if copies(&self.bought, *id) < n.saturating_sub(copies(baseline, *id)) {
+                self.bought.push(*id);
+            }
+        }
+        if let Some(cap) = self.capped(now) {
+            return Some(cap);
+        }
+        if starters.is_empty() {
+            // Nothing to show for this champion: no line, and no wake.
+            self.phase = StartPhase::Over;
+            return None;
+        }
+        let why = if starters.iter().all(|id| copies(&self.held, *id) >= copies(&starters, *id)) {
+            StartGone::AllBought
+        } else {
+            StartGone::OffList(*self.bought.iter().find(|id| !starters.contains(id))?)
+        };
+        let (phase, end) = match self.phase {
+            StartPhase::Unarmed => (StartPhase::Spent(why), None),
+            StartPhase::Waiting(_) => (StartPhase::Over, Some(StartEnd::NotShown(why))),
+            StartPhase::Shown(..) => (StartPhase::Over, Some(StartEnd::Gone(why))),
+            phase => (phase, None),
+        };
+        self.phase = phase;
+        end
+    }
+
+    /// A pick recorded at `level`. The game's first arms the starting items when it's the first pick
+    /// level's, so an Augur started later in the game never shows them; a later one, before they
+    /// show, holds the gap open. How they ended, when a buy ended them before this first pick.
+    pub fn picked(&mut self, level: i64, now: Instant) -> Option<StartEnd> {
+        let first_level = level < PICK_LEVELS[1];
+        let (phase, end) = match self.phase {
+            StartPhase::Unarmed if first_level => {
+                (StartPhase::Waiting(Gap { picked: now, last: now, by: Holder::Pick }), None)
+            }
+            StartPhase::Spent(why) if first_level => (StartPhase::Over, Some(StartEnd::NotShown(why))),
+            StartPhase::Unarmed | StartPhase::Spent(_) => (StartPhase::Over, None),
+            StartPhase::Waiting(gap) => {
+                (StartPhase::Waiting(Gap { last: now, by: Holder::Pick, ..gap }), None)
+            }
+            phase => (phase, None),
+        };
+        self.phase = phase;
+        end
+    }
+
+    /// One card-reader look, before they show: a pick screen holds the gap open, and the first
+    /// quiet look at least `START_QUIET` after it was last held shows them.
+    pub fn look(&mut self, look: Look, now: Instant) {
+        let StartPhase::Waiting(gap) = self.phase else { return };
+        let unread_holds = now.saturating_duration_since(gap.picked) < START_UNREAD_WINDOW;
+        self.phase = match look {
+            Look::Cards => StartPhase::Waiting(Gap { last: now, by: Holder::Cards, ..gap }),
+            Look::Unread if unread_holds => StartPhase::Waiting(Gap { last: now, by: Holder::Unread, ..gap }),
+            Look::Unread | Look::Quiet if now.saturating_duration_since(gap.last) >= START_QUIET => {
+                StartPhase::Shown(now, gap)
+            }
+            Look::Unread | Look::Quiet => return,
+        };
+    }
+
+    /// They show at `now`.
+    pub fn showing(&self, now: Instant) -> bool {
+        matches!(self.phase, StartPhase::Shown(at, _) if now < at + START_CAP)
+    }
+
+    /// When they go at the latest, while they show.
+    pub fn ends(&self) -> Option<Instant> {
+        match self.phase {
+            StartPhase::Shown(at, _) => Some(at + START_CAP),
+            _ => None,
+        }
+    }
+
+    /// `Gone(Cap)` once `START_CAP` has passed since they showed, once.
+    pub fn capped(&mut self, now: Instant) -> Option<StartEnd> {
+        let end = self.ends()?;
+        (now >= end).then(|| {
+            self.phase = StartPhase::Over;
+            StartEnd::Gone(StartGone::Cap)
+        })
+    }
+
+    /// The base ids held at the game's first answer, once per copy, without the `NOT_A_BUY` items;
+    /// `None` before it.
+    pub fn baseline(&self) -> Option<&[i64]> {
+        self.baseline.as_deref()
+    }
+
+    /// The base ids held since the game's first answer, once per copy: the most copies of each
+    /// held at once, without the `NOT_A_BUY` items. What `combo::start` leaves off the list.
+    pub fn held(&self) -> Vec<i64> {
+        self.held.clone()
+    }
+
+    /// What last held the gap open, counted from the pick that armed them: "the pick", "a pick at
+    /// +8.0 s", "cards at +3.0 s" or "unread at +12.0 s". `None` before that pick.
+    pub fn gap_held_by(&self) -> Option<String> {
+        let (StartPhase::Waiting(gap) | StartPhase::Shown(_, gap)) = self.phase else { return None };
+        let at = format!("at +{:.1} s", gap.last.saturating_duration_since(gap.picked).as_secs_f64());
+        Some(match gap.by {
+            Holder::Pick if gap.last == gap.picked => "the pick".to_string(),
+            Holder::Pick => format!("a pick {at}"),
+            Holder::Cards => format!("cards {at}"),
+            Holder::Unread => format!("unread {at}"),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -568,5 +795,301 @@ mod tests {
         assert_eq!(scan_pause(7, 1, false), Some(SCAN_FAST), "level 7: owed until picked, however long");
         assert_eq!(scan_pause(12, 2, false), Some(SCAN_FAST), "level 11's pick is owed too");
         assert_eq!(scan_pause(15, 4, false), Some(HEARTBEAT_FINISHED), "all four picked");
+    }
+
+    /// Doran's Ring and two Health Potions.
+    const START: [i64; 3] = [1056, 2003, 2003];
+
+    fn at(t: Instant, ms: u64) -> Instant {
+        t + Duration::from_millis(ms)
+    }
+
+    /// Armed by a pick at `t`, holding nothing at the game's first answer, and shown by a quiet look
+    /// 5 s later.
+    fn shown(t: Instant) -> StartWindow {
+        let mut w = StartWindow::default();
+        assert_eq!(w.answer(&[], &START, t), None);
+        assert_eq!(w.picked(3, t), None);
+        w.look(Look::Quiet, at(t, 5_000));
+        assert!(w.showing(at(t, 5_000)));
+        w
+    }
+
+    #[test]
+    fn the_start_shows_at_the_first_quiet_look_five_seconds_after_the_first_pick() {
+        let t = Instant::now();
+        let mut w = StartWindow::default();
+        assert_eq!(w.answer(&[], &START, t), None);
+        w.look(Look::Quiet, at(t, 500));
+        assert!(!w.showing(at(t, 500)) && w.gap_held_by().is_none(), "no pick yet");
+        w.picked(3, at(t, 1_000));
+        // The reader's heartbeat looks after the pick, every 1.5 s.
+        for ms in [2_500, 4_000, 5_500] {
+            w.look(Look::Quiet, at(t, ms));
+            assert!(!w.showing(at(t, ms)), "at {ms} ms");
+        }
+        w.look(Look::Quiet, at(t, 6_000));
+        assert!(w.showing(at(t, 6_000)), "exactly 5 s after the pick");
+        assert_eq!(w.ends(), Some(at(t, 96_000)));
+        assert_eq!(w.gap_held_by().as_deref(), Some("the pick"));
+        let secs = Duration::from_secs;
+        assert_eq!((START_QUIET, START_CAP, START_UNREAD_WINDOW), (secs(5), secs(90), secs(20)));
+    }
+
+    #[test]
+    fn a_pick_screen_after_the_pick_holds_the_gap_whenever_it_comes() {
+        let t = Instant::now();
+        // The ability-empower screen read as cards 3 s after the pick.
+        let mut w = StartWindow::default();
+        w.picked(3, t);
+        w.look(Look::Cards, at(t, 3_000));
+        w.look(Look::Quiet, at(t, 7_500));
+        assert!(!w.showing(at(t, 7_500)));
+        w.look(Look::Quiet, at(t, 8_000));
+        assert!(w.showing(at(t, 8_000)));
+        assert_eq!(w.gap_held_by().as_deref(), Some("cards at +3.0 s"));
+        // Cards long after the unread window still hold it.
+        let mut w = StartWindow::default();
+        w.picked(3, t);
+        w.look(Look::Cards, at(t, 25_000));
+        w.look(Look::Quiet, at(t, 29_500));
+        assert!(!w.showing(at(t, 29_500)));
+        w.look(Look::Quiet, at(t, 30_000));
+        assert_eq!(w.gap_held_by().as_deref(), Some("cards at +25.0 s"));
+        // A second pick (the screen read as cards, then closed) holds it too.
+        let mut w = StartWindow::default();
+        w.picked(3, t);
+        w.picked(3, at(t, 2_000));
+        w.look(Look::Quiet, at(t, 6_500));
+        assert!(!w.showing(at(t, 6_500)));
+        w.look(Look::Quiet, at(t, 7_000));
+        assert!(w.showing(at(t, 7_000)));
+        assert_eq!(w.gap_held_by().as_deref(), Some("a pick at +2.0 s"));
+        // Once shown, a look changes nothing.
+        w.look(Look::Cards, at(t, 8_000));
+        assert!(w.showing(at(t, 8_000)));
+        assert_eq!(w.ends(), Some(at(t, 97_000)));
+    }
+
+    #[test]
+    fn an_unread_look_holds_the_gap_only_within_twenty_seconds_of_the_pick() {
+        let t = Instant::now();
+        // The shop open from the pick on reads as unread at every look.
+        let mut w = StartWindow::default();
+        w.picked(3, t);
+        let mut first = None;
+        for ms in (1_500..40_000).step_by(1_500) {
+            w.look(Look::Unread, at(t, ms));
+            if w.showing(at(t, ms)) {
+                first.get_or_insert(ms);
+            }
+        }
+        assert_eq!(first, Some(25_500), "5 s after the last unread look inside the window, on the heartbeat");
+        assert_eq!(w.gap_held_by().as_deref(), Some("unread at +19.5 s"));
+        // The window ends at exactly 20 s: a look then counts as quiet.
+        let mut w = StartWindow::default();
+        w.picked(3, t);
+        w.look(Look::Unread, at(t, 16_000));
+        w.look(Look::Unread, at(t, 20_000));
+        assert!(!w.showing(at(t, 20_000)));
+        w.look(Look::Unread, at(t, 21_000));
+        assert!(w.showing(at(t, 21_000)), "quiet since 16 s");
+        // It runs from the pick that armed the start, not from a later one.
+        let mut w = StartWindow::default();
+        w.picked(3, t);
+        w.picked(3, at(t, 10_000));
+        for ms in (11_000..26_000).step_by(1_500) {
+            w.look(Look::Unread, at(t, ms));
+        }
+        assert!(w.showing(at(t, 24_500)), "the last unread look that held it was at 18.5 s");
+    }
+
+    #[test]
+    fn a_first_pick_at_the_second_pick_level_never_arms_it() {
+        let t = Instant::now();
+        let mut w = StartWindow::default();
+        w.answer(&[], &START, t);
+        assert_eq!(w.picked(PICK_LEVELS[1], t), None);
+        for ms in [6_000, 20_000, 60_000] {
+            w.look(Look::Quiet, at(t, ms));
+            assert!(!w.showing(at(t, ms)), "Augur started after the first pick: at {ms} ms");
+        }
+        let mut w = StartWindow::default();
+        w.picked(PICK_LEVELS[1] - 1, t);
+        w.look(Look::Quiet, at(t, 6_000));
+        assert!(w.showing(at(t, 6_000)), "level 6 is still the first pick's");
+        // Never armed: a start held before that pick ends with nothing to say.
+        let mut w = StartWindow::default();
+        assert_eq!(w.answer(&[1056, 2003, 2003], &START, t), None);
+        assert_eq!(w.picked(PICK_LEVELS[1], at(t, 1_000)), None);
+    }
+
+    #[test]
+    fn a_two_item_start_bought_one_item_at_a_time_goes_with_the_last() {
+        let t = Instant::now();
+        let mut w = shown(t);
+        assert_eq!(w.answer(&[2003], &START, at(t, 7_000)), None);
+        assert_eq!(w.held(), vec![2003]);
+        // The game stacks the second potion in the same slot: the id twice.
+        assert_eq!(w.answer(&[2003, 2003], &START, at(t, 9_000)), None);
+        assert_eq!(w.held(), vec![2003, 2003]);
+        assert!(w.showing(at(t, 9_000)), "Doran's Ring is still to buy");
+        let all = Some(StartEnd::Gone(StartGone::AllBought));
+        assert_eq!(w.answer(&[2003, 2003, 1056], &START, at(t, 11_000)), all);
+        assert!(!w.showing(at(t, 11_000)));
+        assert_eq!(w.answer(&[2003, 2003, 1056], &START, at(t, 13_000)), None, "said once");
+    }
+
+    #[test]
+    fn a_whole_start_bought_between_two_answers_ends_it_at_that_answer() {
+        let t = Instant::now();
+        let mut w = shown(t);
+        let all = StartGone::AllBought;
+        assert_eq!(w.answer(&[1056, 2003, 2003], &START, at(t, 7_000)), Some(StartEnd::Gone(all)));
+        assert!(!w.showing(at(t, 7_000)) && w.ends().is_none());
+        // After the pick, before it shows: it never does, and says so.
+        let mut w = StartWindow::default();
+        w.answer(&[], &START, t);
+        w.picked(3, at(t, 1_000));
+        assert_eq!(w.answer(&[1056, 2003, 2003], &START, at(t, 2_000)), Some(StartEnd::NotShown(all)));
+        w.look(Look::Quiet, at(t, 9_000));
+        assert!(!w.showing(at(t, 9_000)));
+        // Before the pick: the pick says so.
+        let mut w = StartWindow::default();
+        w.answer(&[], &START, t);
+        assert_eq!(w.answer(&[1056, 2003, 2003], &START, at(t, 2_000)), None);
+        assert_eq!(w.picked(3, at(t, 3_000)), Some(StartEnd::NotShown(all)));
+        w.look(Look::Quiet, at(t, 9_000));
+        assert!(!w.showing(at(t, 9_000)));
+        assert_eq!(w.picked(3, at(t, 10_000)), None, "said once");
+        // A starter bought before it shows only leaves the list.
+        let mut w = StartWindow::default();
+        w.answer(&[], &START, t);
+        w.answer(&[1056], &START, at(t, 2_000));
+        w.picked(3, at(t, 3_000));
+        w.look(Look::Quiet, at(t, 9_000));
+        assert!(w.showing(at(t, 9_000)));
+        assert_eq!(w.held(), vec![1056]);
+    }
+
+    #[test]
+    fn an_off_list_buy_ends_it_and_copies_beyond_the_list_are_neither() {
+        let t = Instant::now();
+        let mut w = shown(t);
+        // A mode copy of Doran's Ring is Doran's Ring.
+        assert_eq!(w.answer(&[221056], &START, at(t, 7_000)), None);
+        assert_eq!(w.held(), vec![1056]);
+        let mut w = shown(t);
+        // A third potion is more than the start lists, and not off the list.
+        assert_eq!(w.answer(&[2003, 2003, 2003], &START, at(t, 7_000)), None);
+        assert!(w.showing(at(t, 7_000)));
+        let mut w = shown(t);
+        let boots = StartGone::OffList(1001);
+        assert_eq!(w.answer(&[2003, 1001], &START, at(t, 7_000)), Some(StartEnd::Gone(boots)));
+        assert!(!w.showing(at(t, 7_000)));
+        // Off the list before it shows: it never does, and says so at the pick.
+        let mut w = StartWindow::default();
+        w.answer(&[], &START, t);
+        assert_eq!(w.answer(&[1001], &START, at(t, 2_000)), None);
+        assert_eq!(w.picked(3, at(t, 3_000)), Some(StartEnd::NotShown(boots)));
+        w.look(Look::Quiet, at(t, 9_000));
+        assert!(!w.showing(at(t, 9_000)));
+    }
+
+    #[test]
+    fn poro_snax_and_the_trinkets_are_never_a_buy() {
+        let t = Instant::now();
+        assert_eq!(NOT_A_BUY, [2052, 3340, 3363, 3364]);
+        for id in NOT_A_BUY {
+            let mut w = shown(t);
+            assert_eq!(w.answer(&[id], &START, at(t, 7_000)), None, "{id}");
+            assert_eq!(w.answer(&[id, id, 220000 + id], &START, at(t, 9_000)), None, "{id}, more of it");
+            assert!(w.showing(at(t, 9_000)) && w.held().is_empty(), "{id}");
+        }
+        // A trinket swapped for another, and one held from the start.
+        let mut w = StartWindow::default();
+        w.answer(&[3340], &START, t);
+        w.picked(3, t);
+        w.look(Look::Quiet, at(t, 5_000));
+        assert_eq!(w.answer(&[3364], &START, at(t, 7_000)), None);
+        assert!(w.showing(at(t, 7_000)) && w.baseline() == Some(&[][..]));
+        // One the start lists counts like any starter.
+        let mut w = shown(t);
+        assert_eq!(w.answer(&[3340], &[1056, 3340], at(t, 7_000)), None);
+        assert_eq!(w.held(), vec![3340]);
+        let all = Some(StartEnd::Gone(StartGone::AllBought));
+        assert_eq!(w.answer(&[3340, 1056], &[1056, 3340], at(t, 9_000)), all);
+    }
+
+    #[test]
+    fn a_potion_drunk_after_it_is_bought_stays_held() {
+        let t = Instant::now();
+        let mut w = shown(t);
+        w.answer(&[2003, 2003], &START, at(t, 7_000));
+        w.answer(&[2003], &START, at(t, 9_000));
+        w.answer(&[], &START, at(t, 11_000));
+        assert_eq!(w.held(), vec![2003, 2003], "drunk, not sold");
+        // Bought again after one is drunk: still the most held at once, so not counted.
+        w.answer(&[2003, 2003], &START, at(t, 13_000));
+        assert_eq!(w.held(), vec![2003, 2003]);
+        let all = Some(StartEnd::Gone(StartGone::AllBought));
+        assert_eq!(w.answer(&[1056], &START, at(t, 15_000)), all);
+    }
+
+    #[test]
+    fn what_the_first_answer_holds_is_held_and_never_off_the_list() {
+        let t = Instant::now();
+        // A potion bought before the game's first answer is held, so it isn't listed.
+        let mut w = StartWindow::default();
+        assert_eq!(w.baseline(), None);
+        w.answer(&[2003], &START, t);
+        assert_eq!((w.baseline(), w.held()), (Some(&[2003][..]), vec![2003]));
+        w.picked(3, t);
+        w.look(Look::Quiet, at(t, 5_000));
+        assert!(w.showing(at(t, 5_000)), "Doran's Ring and a potion are left");
+        assert_eq!(w.answer(&[2003, 2003], &START, at(t, 7_000)), None);
+        assert_eq!(w.held(), vec![2003, 2003]);
+        // An item off the list held at the first answer (Augur started late) isn't a buy.
+        let mut w = StartWindow::default();
+        w.answer(&[3089], &START, t);
+        w.picked(3, t);
+        w.look(Look::Quiet, at(t, 5_000));
+        assert_eq!(w.answer(&[3089], &START, at(t, 7_000)), None);
+        assert!(w.showing(at(t, 7_000)));
+        // A whole start held at the first answer never shows, and the pick says so.
+        let mut w = StartWindow::default();
+        assert_eq!(w.answer(&[1056, 2003, 2003], &START, t), None);
+        let all = Some(StartEnd::NotShown(StartGone::AllBought));
+        assert_eq!(w.picked(3, at(t, 1_000)), all);
+        w.look(Look::Quiet, at(t, 7_000));
+        assert!(!w.showing(at(t, 7_000)));
+    }
+
+    #[test]
+    fn the_start_goes_ninety_seconds_after_it_shows() {
+        let t = Instant::now();
+        let mut w = shown(t);
+        let end = at(t, 95_000);
+        assert_eq!(w.ends(), Some(end));
+        assert!(w.showing(end - Duration::from_millis(1)) && !w.showing(end));
+        let cap = Some(StartEnd::Gone(StartGone::Cap));
+        assert_eq!(w.capped(end - Duration::from_millis(1)), None);
+        assert_eq!(w.capped(end), cap);
+        assert_eq!((w.capped(end), w.ends()), (None, None), "once");
+        // An answer after the end says so, once.
+        let mut w = shown(t);
+        assert_eq!(w.answer(&[], &START, end), cap);
+        assert_eq!(w.answer(&[1056, 2003, 2003], &START, end), None);
+    }
+
+    #[test]
+    fn a_champion_without_starting_items_never_shows_them_and_says_nothing() {
+        let t = Instant::now();
+        let mut w = StartWindow::default();
+        assert_eq!(w.answer(&[], &[], t), None);
+        assert_eq!(w.answer(&[1056, 1001], &[], at(t, 500)), None);
+        assert_eq!(w.picked(3, at(t, 1_000)), None);
+        w.look(Look::Quiet, at(t, 7_000));
+        assert!(!w.showing(at(t, 7_000)) && w.ends().is_none());
     }
 }
