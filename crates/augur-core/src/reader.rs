@@ -38,17 +38,22 @@ impl Reading {
     }
 }
 
+/// The names that lie within the cards' columns. No card title lies outside them: a name there
+/// (the combo tracker's lines at the left edge, say) is not a card, however `slot_of` would
+/// clamp it.
+fn in_span(cards: Vec<Card>, w: u32, h: u32) -> Vec<Card> {
+    let (x0, x1) = card_span(w, h);
+    let range = x0 as f32..=x1 as f32;
+    cards.into_iter().filter(|c| range.contains(&(c.x * w as f32))).collect()
+}
+
 /// The layout the names fit, and each card in the slot whose center is nearest; of two cards in
 /// one slot, the nearer one wins.
 fn fill_slots(cards: &[Card], w: u32, h: u32) -> (Layout, Vec<Option<i64>>) {
-    // No card title lies outside the cards' columns: a name there (the combo tracker's lines at
-    // the left edge, say) fills no slot, however `slot_of` would clamp it.
-    let (x0, x1) = card_span(w, h);
-    let inside = |c: &&Card| (x0 as f32..=x1 as f32).contains(&(c.x * w as f32));
-    let xs: Vec<f32> = cards.iter().filter(inside).map(|c| c.x).collect();
+    let xs: Vec<f32> = cards.iter().map(|c| c.x).collect();
     let layout = layout_of(&xs, w, h);
     let mut best: Vec<Option<(f32, i64)>> = vec![None; layout.cards()];
-    for c in cards.iter().filter(inside) {
+    for c in cards {
         let slot = slot_of(layout, c.x, w, h);
         let off = (c.x - slot_center(layout, slot, w, h)).abs();
         if best[slot].is_none_or(|(o, _)| off < o) {
@@ -69,7 +74,7 @@ pub fn read_cards(ocr: &dyn Ocr, matcher: &Matcher, bgra: &[u8], w: u32, h: u32)
     let band_failed = band_lines.is_none();
     let band_lines = band_lines.unwrap_or_default();
     let pitch = pitch(w, h);
-    let band = matcher.find_in(&band_lines, pitch);
+    let band = in_span(matcher.find_in(&band_lines, pitch), w, h);
     if band.len() >= 2 {
         let (layout, slots) = fill_slots(&band, w, h);
         return Reading {
@@ -84,7 +89,7 @@ pub fn read_cards(ocr: &dyn Ocr, matcher: &Matcher, bgra: &[u8], w: u32, h: u32)
     let whole_lines = ocr.recognize(bgra, w, h);
     let whole_failed = whole_lines.is_none();
     let whole_lines = whole_lines.unwrap_or_default();
-    let whole = matcher.find_in(&whole_lines, pitch);
+    let whole = in_span(matcher.find_in(&whole_lines, pitch), w, h);
     if whole.len() >= band.len() && !whole_failed {
         let (layout, slots) = fill_slots(&whole, w, h);
         Reading { lines: whole_lines, cards: whole, layout, slots, engine_failed: false, from_band: false }
@@ -190,6 +195,29 @@ mod tests {
         let inside = (x0 as f32 + 20.0) / 1536.0;
         let r = band_reading(vec![line("Mystic Punch", inside, 0.5), line("Sneakerhead", 0.5, 0.5)]);
         assert!(r.cards_up(), "{:?}", r.slots);
+    }
+
+    #[test]
+    fn a_tracker_line_in_the_band_does_not_keep_the_whole_capture_from_being_read() {
+        // The band holds a far-left line naming an augment (the tracker) and one real card; the
+        // whole capture holds all three cards. The tracker's line isn't a card, so the band
+        // doesn't count as two and the whole capture is read.
+        let (x0, _) = crate::geometry::card_span(1536, 712);
+        let left = (x0 as f32 - 20.0) / 1536.0;
+        let ocr = FakeOcr {
+            band: Some(vec![line("Mystic Punch", left, 0.5), line("Sneakerhead", 0.5, 0.5)]),
+            whole: Some(vec![
+                line("Mystic Punch", 0.26, 0.5),
+                line("Sneakerhead", 0.5, 0.5),
+                line("Symphony of War", 0.74, 0.5),
+            ]),
+            sizes: RefCell::new(vec![]),
+        };
+        let r = read_cards(&ocr, &matcher(), &capture(), 1536, 712);
+        assert!(!r.from_band, "the whole capture's reading");
+        assert!(r.cards_up(), "{:?}", r.slots);
+        assert_eq!(r.slots.iter().flatten().count(), 3);
+        assert_eq!(r.cards.len(), 3);
     }
 
     #[test]
