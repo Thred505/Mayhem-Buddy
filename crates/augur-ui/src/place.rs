@@ -25,6 +25,28 @@ pub const NOTE_TYPE: f32 = 16.0;
 pub const RATE_SIZE: f32 = 24.0;
 /// The win rate's type size at 1080p: Segoe UI Semibold, the tracker's sans.
 pub const RATE_TYPE: f32 = 21.0;
+/// The card marks' baseline: this far above the card frame's bottom edge. The grade, pen stroke,
+/// win rate and note are placed from it and from the frame's left edge.
+const MARK_UP: f32 = 100.0;
+/// The scrim: `SCRIM_INSET` inside the frame's sides and bottom, up to `SCRIM_TOP` above its bottom
+/// (107 px tall), with `SCRIM_CORNER` lower corners.
+const SCRIM_INSET: f32 = 4.0;
+const SCRIM_TOP: f32 = 111.0;
+const SCRIM_CORNER: f32 = 8.0;
+/// From the frame's left edge and the marks' baseline: the grade cell's centre, the pen stroke's
+/// top-left, the win rate's top-left and the note's top-left. The note ends `NOTE_RIGHT` inside the
+/// frame's right edge.
+const GRADE_AT: Vec2 = vec2(67.0, 36.0);
+const STROKE_AT: Vec2 = vec2(30.0, 70.0);
+const RATE_AT: Vec2 = vec2(112.0, 58.0);
+const NOTE_AT: Vec2 = vec2(110.0, 6.0);
+const NOTE_RIGHT: f32 = 18.0;
+/// The grade's cell (its letter is `GRADE_TYPE` px Caveat Brush), the pen stroke's box and the win
+/// rate's width: what the marks can cover, for the capture mask.
+pub const GRADE_CELL: Vec2 = vec2(70.0, 76.0);
+pub const GRADE_TYPE: f32 = 76.0;
+pub const STROKE_BOX: Vec2 = vec2(80.0, 18.0);
+pub const RATE_WIDTH: f32 = 80.0;
 /// From game pixels to window points: `unit` game pixels per 1080p pixel, and the window's
 /// pixels per point.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -57,9 +79,9 @@ pub struct CardMarks {
     pub scrim: Rect,
     /// The scrim's two lower corners.
     pub corner: f32,
-    /// The center of the grade's 70 × 76 cell. The letter turns −3° about it.
+    /// The center of the grade's `GRADE_CELL`. The letter turns −3° about it.
     pub grade: Pos2,
-    /// The top-left of the pen stroke's 80 × 18 box.
+    /// The top-left of the pen stroke's `STROKE_BOX`.
     pub stroke: Pos2,
     /// The top-left of the win rate's line box: at the grade's foot, right of the pen stroke.
     pub rate: Pos2,
@@ -71,19 +93,20 @@ pub struct CardMarks {
 pub fn card(frame: geometry::Rect, s: Scale) -> CardMarks {
     let (left, right, bottom) = (frame.x as f32, (frame.x + frame.w) as f32, (frame.y + frame.h) as f32);
     let u = s.unit;
-    let mark = bottom - 100.0 * u;
+    let mark = bottom - MARK_UP * u;
+    let from = |at: Vec2| s.at(left + at.x * u, mark + at.y * u);
     CardMarks {
         scrim: Rect::from_min_max(
-            s.at(left + 4.0 * u, bottom - 111.0 * u),
-            s.at(right - 4.0 * u, bottom - 4.0 * u),
+            s.at(left + SCRIM_INSET * u, bottom - SCRIM_TOP * u),
+            s.at(right - SCRIM_INSET * u, bottom - SCRIM_INSET * u),
         ),
-        corner: s.len(8.0),
-        grade: s.at(left + 67.0 * u, mark + 36.0 * u),
-        stroke: s.at(left + 30.0 * u, mark + 70.0 * u),
-        rate: s.at(left + 112.0 * u, mark + 58.0 * u),
+        corner: s.len(SCRIM_CORNER),
+        grade: from(GRADE_AT),
+        stroke: from(STROKE_AT),
+        rate: from(RATE_AT),
         note: Rect::from_min_max(
-            s.at(left + 110.0 * u, mark + 6.0 * u),
-            s.at(right - 18.0 * u, mark + (6.0 + 2.0 * NOTE_ROW) * u),
+            from(NOTE_AT),
+            s.at(right - NOTE_RIGHT * u, mark + (NOTE_AT.y + 2.0 * NOTE_ROW) * u),
         ),
     }
 }
@@ -277,6 +300,25 @@ mod tests {
         assert_eq!(m.note.min, pos2(921.0, 597.0));
         assert_eq!(m.rate, pos2(923.0, 649.0));
         assert!(near(m.note.width(), 170.0) && near(m.note.height(), 42.0), "{:?}", m.note);
+    }
+
+    #[test]
+    fn every_mark_s_box_sits_on_the_scrim_so_the_strip_carries_them_all() {
+        for (w, h) in SCREENS {
+            let s = Scale::new(h, 1.0);
+            for f in [Layout::Three, Layout::Four].into_iter().flat_map(|layout| frames(w, h, layout)) {
+                let m = card(f, s);
+                let boxes = [
+                    Rect::from_center_size(m.grade, vec2(s.len(GRADE_CELL.x), s.len(GRADE_CELL.y))),
+                    Rect::from_min_size(m.stroke, vec2(s.len(STROKE_BOX.x), s.len(STROKE_BOX.y))),
+                    Rect::from_min_size(m.rate, vec2(s.len(RATE_WIDTH), s.len(RATE_SIZE))),
+                    m.note,
+                ];
+                for b in boxes {
+                    assert!(m.scrim.expand(0.01).contains_rect(b), "{w}x{h}: {b:?} off {:?}", m.scrim);
+                }
+            }
+        }
     }
 
     #[test]

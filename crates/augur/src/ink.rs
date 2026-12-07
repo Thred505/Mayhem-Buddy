@@ -8,7 +8,7 @@
 use augur_core::combo::Combo;
 use augur_core::geometry::Rect;
 use augur_core::overlay::{Card, Overlay};
-use augur_ui::place::{self, RATE_SIZE, Scale};
+use augur_ui::place::{self, GRADE_CELL, RATE_SIZE, RATE_WIDTH, STROKE_BOX, Scale};
 use egui::{pos2, vec2};
 use std::time::{Duration, Instant};
 
@@ -32,9 +32,9 @@ pub fn of(overlay: &Overlay) -> Vec<Rect> {
         // A card's strip holds all of its marks, whatever they say.
         let Card { frame, grade: _, win_rate: _, note: _ } = card;
         let m = place::card(*frame, s);
-        let grade = egui::Rect::from_center_size(m.grade, vec2(s.len(70.0), s.len(76.0)));
-        let stroke = egui::Rect::from_min_size(m.stroke, vec2(s.len(80.0), s.len(18.0)));
-        let rate = egui::Rect::from_min_size(m.rate, vec2(s.len(80.0), s.len(RATE_SIZE)));
+        let grade = egui::Rect::from_center_size(m.grade, vec2(s.len(GRADE_CELL.x), s.len(GRADE_CELL.y)));
+        let stroke = egui::Rect::from_min_size(m.stroke, vec2(s.len(STROKE_BOX.x), s.len(STROKE_BOX.y)));
+        let rate = egui::Rect::from_min_size(m.rate, vec2(s.len(RATE_WIDTH), s.len(RATE_SIZE)));
         ink.push(at(m.scrim.union(grade).union(stroke).union(rate).union(m.note)));
     }
     if let Some(row) = row

@@ -217,7 +217,7 @@ fn paint_card(painter: &Painter, card: &Card, s: Scale) {
     if stroke {
         brand::pen_stroke_in(painter, m.stroke, s.len(1.0), color);
     }
-    let grade = painter.layout_no_wrap(letter.to_string(), fonts::brush(s.len(76.0)), color);
+    let grade = painter.layout_no_wrap(letter.to_string(), fonts::brush(s.len(place::GRADE_TYPE)), color);
     let at = m.grade - grade.size() / 2.0;
     outlined(painter, &grade, at, color, GRADE_OUTLINE, TILT.to_radians(), s);
     let (font, row, width) = (fonts::strong(s.len(NOTE_TYPE)), s.len(NOTE_ROW), m.note.width());
