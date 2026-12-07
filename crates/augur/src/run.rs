@@ -1444,7 +1444,6 @@ mod soak;
 pub(crate) mod tests {
     use super::*;
     use crate::watch::tests::{FakeOcr, capture_of, line, screen_with_cards};
-    use augur_core::combo::Combo;
     use augur_core::geometry::{Layout, card_frames};
     use augur_core::lobby::SpellPair;
     use augur_core::overlay::{Grade, Item};
@@ -3594,8 +3593,9 @@ pub(crate) mod tests {
     }
 
     /// Dead with no style started, holding Malignance as `copies` in one slot, with Rabadon's
-    /// Deathcap after it in the core build: the tracker, and the "Live stats:" and "Dead:" lines.
-    fn dead_holding_malignance(copies: u32) -> (Option<Combo>, Vec<String>) {
+    /// Deathcap after it in the core build: the overlay (the tracker in it, and what the loop
+    /// compares before it publishes), and the "Live stats:" and "Dead:" lines.
+    fn dead_holding_malignance(copies: u32) -> (Overlay, Vec<String>) {
         let dir = logs_dir(&format!("stack-{copies}"));
         let ocr = three_cards();
         let t0 = Instant::now();
@@ -3608,20 +3608,20 @@ pub(crate) mod tests {
         r.swap_styles(list, "built in", &[]);
         env.build_with(3, true, &[(3118, copies)]);
         r.tick(&mut env, t0);
-        let combo = r.overlay().combo;
+        let overlay = r.overlay();
         let game = read_log(&dir, "game-");
         let lines = game
             .lines()
             .filter_map(|l| l.find("Live stats:").or_else(|| l.find("Dead:")).map(|at| l[at..].to_string()))
             .collect();
         let _ = std::fs::remove_dir_all(&dir);
-        (combo, lines)
+        (overlay, lines)
     }
 
     #[test]
     fn a_stacked_item_counts_as_owned_once_in_the_tracker_and_the_logs() {
         let one = dead_holding_malignance(1);
-        let combo = one.0.as_ref().expect("the tracker while dead");
+        let combo = one.0.combo.as_ref().expect("the tracker while dead");
         assert_eq!(
             combo.items,
             vec![Item { id: 3089, name: "Rabadon's Deathcap".into() }],
@@ -3631,6 +3631,7 @@ pub(crate) mod tests {
             one.1,
             vec!["Live stats: abilityHaste, critChance", "Dead: Core build; buy Rabadon's Deathcap"]
         );
+        // The same overlay, so a stack alone publishes nothing new.
         assert_eq!(dead_holding_malignance(2), one, "two copies in one slot read as one owned item");
     }
 
