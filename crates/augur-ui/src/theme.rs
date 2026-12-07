@@ -32,6 +32,10 @@ pub const DATA: Color32 = Color32::from_rgb(0x76, 0x82, 0x8a);
 /// Quiet button fill, its text, and the empty part of the step bar.
 pub const BUTTON: Color32 = Color32::from_rgb(0x18, 0x21, 0x28);
 pub const BUTTON_TEXT: Color32 = Color32::from_rgb(0xdf, 0xe4, 0xe7);
+/// A pressed row in the spells window: the quiet button fill, a step lighter.
+pub const BUTTON_PRESSED: Color32 = Color32::from_rgb(0x22, 0x2b, 0x32);
+/// "Set" in the spells window after a click: the tracker's reached teal, done.
+pub const SET: Color32 = REACHED;
 
 /// Window widths in points.
 pub const STARTUP_WIDTH: f32 = 340.0;
@@ -74,5 +78,21 @@ mod contrast_tests {
             let ratio = contrast(color, BG);
             assert!(ratio >= 4.5, "{name} is {ratio:.2}:1 on the window ground");
         }
+    }
+
+    #[test]
+    fn the_spells_rows_read_in_every_state() {
+        for (name, color, ground) in [
+            ("TEXT on a hovered row", TEXT, BUTTON),
+            ("SUB on a hovered row", SUB, BUTTON),
+            ("TEXT on a pressed row", TEXT, BUTTON_PRESSED),
+            ("SUB on a pressed row", SUB, BUTTON_PRESSED),
+            ("SET", SET, BG),
+            ("INK (Couldn't set)", INK, BG),
+        ] {
+            let ratio = contrast(color, ground);
+            assert!(ratio >= 4.5, "{name} is {ratio:.2}:1");
+        }
+        assert_ne!(BUTTON_PRESSED, BUTTON, "pressed looks different from hovered");
     }
 }
