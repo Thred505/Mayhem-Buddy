@@ -21,12 +21,10 @@ against AramHex tiers and combines them with ARAMKit's pairs; that is a change t
 Augment pairs, build items and card-to-item links per champion: ARAMKit (https://aramkit.com). Its
 terms (https://aramkit.com/en-US/terms) allow republishing its data with credit: Data: aramkit.com.
 Augur keeps only which pairs do much better together than its other pairs for that champion, each
-build's item ids in order, and which cards go with each build; no counts or rates are stored in
-data/ or shown. The build's tests keep two cut-down ARAMKit files with their counts and rates
-(crates/augur-data/testdata/aramkit-ashe.json and aramkit-kayle.json).
-
-It also keeps the family (AP, AD, tank or mixed) of each champion's most-played ARAMKit build, which
-decides whether the play styles list AP or AD items for that champion.
+build's item ids in order, which cards go with each build, and the family (AP, AD, tank or mixed) of
+the champion's most-played build, which decides whether its play styles list AP or AD items; no
+counts or rates are stored in data/ or shown. The build's tests keep two cut-down ARAMKit files with
+their counts and rates (crates/augur-data/testdata/aramkit-ashe.json and aramkit-kayle.json).
 
 ## DeepARAM
 
