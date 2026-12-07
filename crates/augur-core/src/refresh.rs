@@ -109,13 +109,16 @@ pub fn apply(
     step: &mut dyn FnMut(Step),
 ) -> (DataPack, Outcome) {
     match newer_pack(fetch, sources, &current, newer.latest, step) {
-        Ok(next) => {
+        Ok((next, warning)) => {
             let json = next.to_json();
             // A cache the next start would refuse to read is not worth writing.
             match cache_size_ok(json.len())
                 .and_then(|()| cache::save_file(cache_dir, CACHE_FILE, json.as_bytes()))
             {
-                Ok(()) => (next, Outcome::Updated),
+                // Kept spell pairs: the pack is still usable, as `Failed` says, and the log hears why.
+                Ok(()) => {
+                    (next, warning.map_or(Outcome::Updated, |w| Outcome::Failed(format!("updated, but {w}"))))
+                }
                 Err(e) => (next, Outcome::Failed(format!("updated, but saving the cache failed: {e}"))),
             }
         }
@@ -138,7 +141,7 @@ fn newer_pack(
     current: &DataPack,
     latest: aramhex::Latest,
     step: &mut dyn FnMut(Step),
-) -> Result<DataPack, String> {
+) -> Result<(DataPack, Option<String>), String> {
     step(Step::Tiers { patch: latest.patch.clone() });
     let total = aramhex::download(fetch, &s.aramhex, &latest, aramhex::TOTAL_FILE)?;
     let casual = aramhex::download(fetch, &s.aramhex, &latest, aramhex::CASUAL_FILE)?;
@@ -203,7 +206,7 @@ fn newer_pack(
     // stay (trimmed to the new champion list) and the tiers still update. Never an empty map: a
     // cache without spells would lose to a starter that has them.
     let spells_warning = match &spell_stats {
-        Err(e) => Some(format!("spell pairs not updated: {e}")),
+        Err(e) => Some(format!("the spell pairs didn't come ({e}); keeping the old pairs")),
         Ok(_) if pack.spells.len() * 10 < current.spells.len() * 9 => Some(format!(
             "AramHex seq {seq} has spell pairs for {} listed champions, down from {}; keeping the old pairs",
             pack.spells.len(),
@@ -211,14 +214,13 @@ fn newer_pack(
         )),
         Ok(_) => None,
     };
-    if let Some(warning) = spells_warning {
-        eprintln!("warning: {warning}");
+    if spells_warning.is_some() {
         pack.spells = current.spells.clone();
         pack.drop_unknown_tiers();
     }
     // What gets cached must load again at the next start.
     pack.validate()?;
-    Ok(pack)
+    Ok((pack, spells_warning))
 }
 
 /// How many tier cells carry a letter from S to D, over every champion.
@@ -574,9 +576,10 @@ pub(crate) mod tests {
         assert_eq!(load(&dir, &sample_pack()), pack, "the saved cache loads at the next start");
     }
 
-    /// The new tiers, with the spell pairs of the current pack.
+    /// The new tiers, with the spell pairs of the current pack, and an outcome that says so.
     fn assert_new_tiers_old_spells(pack: &DataPack, outcome: &Outcome, current: &DataPack, dir: &Path) {
-        assert_eq!(outcome, &Outcome::Updated);
+        let Outcome::Failed(why) = outcome else { panic!("{outcome:?}") };
+        assert!(why.starts_with("updated, but ") && why.ends_with("keeping the old pairs"), "{why}");
         assert_eq!(pack.aramhex_seq, 19);
         assert_ne!(pack.tiers, current.tiers, "the new tiers arrived");
         assert_eq!(pack.spells, current.spells, "the spell pairs stayed as they were");
@@ -613,7 +616,8 @@ pub(crate) mod tests {
             current.spells.insert(id, current.spells[&1].clone());
         }
         let (pack, outcome) = refresh(&network(19, "16.22"), &sources(), &dir, current.clone());
-        assert_eq!(outcome, Outcome::Updated);
+        let Outcome::Failed(why) = &outcome else { panic!("{outcome:?}") };
+        assert!(why.starts_with("updated, but ") && why.ends_with("keeping the old pairs"), "{why}");
         assert_eq!(pack.aramhex_seq, 19);
         // Rows for champions the list doesn't have are trimmed; Annie keeps her old pairs.
         assert_eq!(pack.spells.get(&1), current.spells.get(&1));
