@@ -11,8 +11,7 @@ static CAVEAT_BRUSH: &[u8] = include_bytes!("../fonts/CaveatBrush-Regular.ttf");
 static CAVEAT: &[u8] = include_bytes!("../fonts/Caveat-SemiBold.ttf");
 
 pub const BRUSH: &str = "caveat-brush";
-/// Caveat at weight 600: the notes, the win rates, the lines under the cards and the panel while
-/// dead.
+/// Caveat at weight 600: the lines under the cards.
 pub const HAND: &str = "caveat";
 pub const UI: &str = "ui";
 pub const UI_STRONG: &str = "ui-strong";
@@ -77,7 +76,9 @@ pub fn install(ctx: &egui::Context, faces: UiFaces) {
     ctx.set_fonts(defs);
 }
 
-/// Caveat SemiBold at `size` points: the overlay's handwriting.
+/// Caveat SemiBold at `size` points: the overlay's handwriting, the lines under the cards. A glyph
+/// Caveat lacks (an arrow, a dot) comes from Segoe UI Semibold when the system has it, then from
+/// egui's own faces, and last from Hack.
 pub fn hand(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(HAND.into()))
 }
