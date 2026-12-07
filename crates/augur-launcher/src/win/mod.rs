@@ -85,7 +85,8 @@ impl System for Windows {
             // Not one the launcher itself was started with, either.
             None => command.env_remove("AUGUR_UPDATED_FROM"),
         };
-        // A fresh exe can be held for a moment by an antivirus scan, as the renames allow for.
+        // A fresh exe can be held by an antivirus scan, and a scan can take seconds. A watched start
+        // that fails is rolled back and its version skipped, so a good release must get this long.
         let mut tries = 1;
         loop {
             match command.spawn() {
@@ -126,8 +127,8 @@ impl System for Windows {
     }
 }
 
-/// Starting the app is tried this often, 200 ms apart.
-const SPAWN_TRIES: u32 = 5;
+/// Starting the app is tried this often, 200 ms apart: about 5 s in all.
+const SPAWN_TRIES: u32 = 25;
 
 /// The started app.
 struct AppProcess(std::process::Child);
