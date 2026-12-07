@@ -79,7 +79,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "augur"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "augur-core",
  "augur-ui",
@@ -92,7 +92,7 @@ dependencies = [
 
 [[package]]
 name = "augur-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "image",
  "ring",
@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "augur-data"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "augur-core",
  "image",
@@ -117,7 +117,7 @@ dependencies = [
 
 [[package]]
 name = "augur-launcher"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "augur-sign",
  "ring",
@@ -127,7 +127,7 @@ dependencies = [
 
 [[package]]
 name = "augur-preview"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "augur-core",
  "augur-ui",
@@ -137,7 +137,7 @@ dependencies = [
 
 [[package]]
 name = "augur-sign"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "ring",
  "serde",
@@ -146,7 +146,7 @@ dependencies = [
 
 [[package]]
 name = "augur-ui"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "augur-core",
  "egui",
