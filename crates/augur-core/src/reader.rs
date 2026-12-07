@@ -3,7 +3,7 @@
 //! Hexsight (github.com/bard58/hexsight, MIT; see THIRD-PARTY-NOTICES.md).
 
 use crate::band::{band_to_capture, title_band};
-use crate::geometry::{Layout, layout_of, pitch, slot_center, slot_of};
+use crate::geometry::{Layout, card_span, layout_of, pitch, slot_center, slot_of};
 use crate::matcher::{Card, Line, Matcher};
 
 pub trait Ocr {
@@ -41,10 +41,14 @@ impl Reading {
 /// The layout the names fit, and each card in the slot whose center is nearest; of two cards in
 /// one slot, the nearer one wins.
 fn fill_slots(cards: &[Card], w: u32, h: u32) -> (Layout, Vec<Option<i64>>) {
-    let xs: Vec<f32> = cards.iter().map(|c| c.x).collect();
+    // No card title lies outside the cards' columns: a name there (the combo tracker's lines at
+    // the left edge, say) fills no slot, however `slot_of` would clamp it.
+    let (x0, x1) = card_span(w, h);
+    let inside = |c: &&Card| (x0 as f32..=x1 as f32).contains(&(c.x * w as f32));
+    let xs: Vec<f32> = cards.iter().filter(inside).map(|c| c.x).collect();
     let layout = layout_of(&xs, w, h);
     let mut best: Vec<Option<(f32, i64)>> = vec![None; layout.cards()];
-    for c in cards {
+    for c in cards.iter().filter(inside) {
         let slot = slot_of(layout, c.x, w, h);
         let off = (c.x - slot_center(layout, slot, w, h)).abs();
         if best[slot].is_none_or(|(o, _)| off < o) {
@@ -171,6 +175,21 @@ mod tests {
     fn band_reading(lines: Vec<Line>) -> Reading {
         let ocr = FakeOcr { band: Some(lines), whole: Some(vec![]), sizes: RefCell::new(vec![]) };
         read_cards(&ocr, &matcher(), &capture(), 1536, 712)
+    }
+
+    #[test]
+    fn a_name_outside_the_cards_columns_fills_no_slot() {
+        // A line at the capture's left edge (the combo tracker's place) names an augment: it
+        // isn't a card, so with one real card the cards aren't up.
+        let (x0, _) = crate::geometry::card_span(1536, 712);
+        let left = (x0 as f32 - 20.0) / 1536.0;
+        let r = band_reading(vec![line("Mystic Punch", left, 0.5), line("Sneakerhead", 0.5, 0.5)]);
+        assert_eq!(r.slots, vec![None, Some(2), None], "the tracker's line is dropped, the card read");
+        assert!(!r.cards_up());
+        // Just inside the span, a name still counts.
+        let inside = (x0 as f32 + 20.0) / 1536.0;
+        let r = band_reading(vec![line("Mystic Punch", inside, 0.5), line("Sneakerhead", 0.5, 0.5)]);
+        assert!(r.cards_up(), "{:?}", r.slots);
     }
 
     #[test]
