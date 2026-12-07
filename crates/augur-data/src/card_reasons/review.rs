@@ -91,7 +91,7 @@ impl Review<'_> {
             ),
             format!(
                 "Also no line: {} removed by a hand line, {} on champions without kit facts, {} leaning to another build.",
-                got(&Got::Removed, "SABCD?"),
+                got(&Got::Removed, "SABCD?-"),
                 got(&Got::NoKit, "SAD"),
                 got(&Got::OtherBuild, "D")
             ),
