@@ -1899,7 +1899,7 @@ pub(crate) mod tests {
 
     /// The spells the tests' champions get: Annie (1) and Zed (2) have three pairs, Kayle (5) only
     /// a pair with too few games for a win rate (0); any other champion has no spell data.
-    fn spells_of(_pack: &DataPack, _styles: &StylePack, id: i64) -> Option<LobbySpells> {
+    pub fn spells_of(_pack: &DataPack, _styles: &StylePack, id: i64) -> Option<LobbySpells> {
         let pair = |spells: [i64; 2], names: [&str; 2], win_rate| SpellPair {
             spells,
             names: names.map(String::from),
@@ -1924,7 +1924,7 @@ pub(crate) mod tests {
         })
     }
 
-    const CLIENT_WINDOW: ClientWindow = ClientWindow {
+    pub const CLIENT_WINDOW: ClientWindow = ClientWindow {
         rect: Rect { x: 500, y: 100, w: 1280, h: 720 },
         work: Rect { x: 0, y: 0, w: 1920, h: 1040 },
         scale: 1.0,

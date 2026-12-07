@@ -41,11 +41,16 @@ struct Counted {
     /// The main window's view as last published, and how many times it was.
     view: Option<View>,
     views: usize,
+    /// Client-window reads, and the lobby as last published (as `run` starts: none) and each one
+    /// published.
+    client_reads: usize,
+    lobby_shown: Option<Option<Lobby>>,
+    lobbies: Vec<Option<Lobby>>,
 }
 
 /// `Counted` as `run` starts: the overlay window has nothing to show yet.
 fn like_app() -> Counted {
-    Counted { shown: Some(Overlay::default()), ..Counted::default() }
+    Counted { shown: Some(Overlay::default()), lobby_shown: Some(None), ..Counted::default() }
 }
 
 impl Env for Counted {
@@ -65,6 +70,7 @@ impl Env for Counted {
         self.env.game_window()
     }
     fn client_window(&mut self) -> Option<ClientWindow> {
+        self.client_reads += 1;
         self.env.client_window()
     }
     fn capture(&mut self, r: Rect) -> Option<Vec<u8>> {
@@ -159,8 +165,10 @@ fn run_like_app(r: &mut Runner, e: &mut Counted, t0: Instant, at: &mut u64, mill
         let next = r.tick(e, now);
         publish_changed(&mut e.view, r.view(), &mut |_: &View| e.views += 1);
         publish_changed(&mut e.shown, r.overlay(), &mut |o: &Overlay| e.published.push(o.clone()));
+        publish_changed(&mut e.lobby_shown, r.lobby(), &mut |l: &Option<Lobby>| e.lobbies.push(l.clone()));
         let drawn = e.shown.as_ref().is_some_and(|o| !o.is_empty());
-        *at += sleep_for(next, now, drawn).as_millis() as u64;
+        let lobby = e.lobby_shown.as_ref().is_some_and(Option::is_some);
+        *at += sleep_for(next, now, drawn || lobby).as_millis() as u64;
         wakes += 1;
     }
     wakes
@@ -726,10 +734,12 @@ fn each_state_wakes_the_loop_within_its_budget() {
     // none.
     let ocr = Lines(RefCell::new(vec![]));
     let t0 = Instant::now();
-    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut r = Runner::new(&ocr, pack(), &dir, t0).with_spells(super::tests::spells_of);
     r.swap_styles(super::tests::styles(), "built in", &[]);
     let mut e = like_app();
     let mut at = 0;
+    // Champion select, measured 600 wakes a minute: one per 100 ms; plus 20 %.
+    const CHAMP_SELECT_WAKES: usize = 720;
     let (wakes, ..) = a_minute(&mut r, &mut e, t0, &mut at);
     assert!(wakes <= 13, "no client: {wakes} wakes");
     e.env.lock = Some(lockfile(50_000));
@@ -738,6 +748,20 @@ fn each_state_wakes_the_loop_within_its_budget() {
     assert_eq!(r.status(), Status::InLobby);
     let (wakes, ..) = a_minute(&mut r, &mut e, t0, &mut at);
     assert!(wakes <= 31, "lobby: {wakes} wakes");
+    // Champion select, with the spells window up: the loop keeps the window's 100 ms tick, and
+    // nothing else; back in the lobby, the lobby's pace again.
+    e.env.client = Some(super::tests::CLIENT_WINDOW);
+    e.env.session("ChampSelect", 2400, 0);
+    e.env.champion(1);
+    run_like_app(&mut r, &mut e, t0, &mut at, 2_000);
+    assert!(r.lobby().is_some(), "Annie's spells are up");
+    let (wakes, captures, published) = a_minute(&mut r, &mut e, t0, &mut at);
+    assert!(wakes <= CHAMP_SELECT_WAKES && captures == 0 && published == 0, "champion select: {wakes} wakes");
+    e.env.session("Lobby", 2400, 0);
+    run_like_app(&mut r, &mut e, t0, &mut at, 2_000);
+    assert!(r.lobby().is_none());
+    let (wakes, ..) = a_minute(&mut r, &mut e, t0, &mut at);
+    assert!(wakes <= 31, "the lobby after champion select: {wakes} wakes");
     // In a game at level 3: the first pick is owed.
     in_game(&mut e.env, 77);
     e.env.window = Some(SMALL);
@@ -908,11 +932,12 @@ fn fifty_games_moving_fullscreen_and_swapping() {
     let dir = logs_dir("soak-moves");
     let ocr = Lines(RefCell::new(vec![]));
     let t0 = Instant::now();
-    let mut r = Runner::new(&ocr, soak_pack(), &dir, t0);
+    let mut r = Runner::new(&ocr, soak_pack(), &dir, t0).with_spells(super::tests::spells_of);
     r.swap_styles(super::tests::styles(), "built in", &[]);
     r.swap_reasons(reasons(0), "built in");
     let mut why = reason(0);
     let mut e = like_app();
+    e.env.client = Some(super::tests::CLIENT_WINDOW);
     e.env.lock = Some(lockfile(50_000));
     e.env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));
     e.env.session("Lobby", 2400, 0);
@@ -921,7 +946,36 @@ fn fifty_games_moving_fullscreen_and_swapping() {
     assert_eq!(r.status(), Status::InLobby);
     let offered = vec![line("Mystic Punch", 0.26), line("Blade Waltz", 0.5), line("Symphony of War", 0.74)];
     for g in 0..50u64 {
-        // Lobby: a Mayhem champion select before each game (added with the spells panel)
+        // A Mayhem champion select before each game: Annie, a reroll to Zed every 3rd game, and a
+        // dodge back to the lobby every 4th, then a second champion select. Each champion shown is
+        // published once, and each time the spells go; the client window is read only while they
+        // show.
+        let (lobbies, reads) = (e.lobbies.len(), e.client_reads);
+        e.env.session("ChampSelect", 2400, 0);
+        e.env.champion(1);
+        run_like_app(&mut r, &mut e, t0, &mut at, 3_000);
+        assert_eq!(r.lobby().map(|l| l.spells.champion), Some("Annie".into()), "game {g}");
+        let mut expected = 1;
+        if g % 3 == 0 {
+            e.env.champion(2);
+            run_like_app(&mut r, &mut e, t0, &mut at, 2_000);
+            assert_eq!(r.lobby().map(|l| l.spells.champion), Some("Zed".into()), "game {g}: rerolled");
+            expected += 1;
+        }
+        if g % 4 == 0 {
+            e.env.session("Lobby", 2400, 0);
+            run_like_app(&mut r, &mut e, t0, &mut at, 2_000);
+            assert!(r.lobby().is_none(), "game {g}: dodged");
+            let read = e.client_reads;
+            run_like_app(&mut r, &mut e, t0, &mut at, 1_000);
+            assert_eq!(e.client_reads, read, "game {g}: no client-window reads without the spells");
+            e.env.session("ChampSelect", 2400, 0);
+            e.env.champion(1);
+            run_like_app(&mut r, &mut e, t0, &mut at, 3_000);
+            assert!(r.lobby().is_some(), "game {g}: the second champion select");
+            expected += 2;
+        }
+        assert!(e.client_reads > reads, "game {g}: the client window is followed");
         e.env.asked.clear();
         let (published, captures) = (e.published.len(), e.captures);
         // A new spot each game, every other one on a monitor left of the main one.
@@ -940,6 +994,11 @@ fn fifty_games_moving_fullscreen_and_swapping() {
         e.env.build(1, false);
         run_like_app(&mut r, &mut e, t0, &mut at, 2_500);
         assert_eq!(r.status(), Status::InGame, "game {g}");
+        // The game loads: the spells go, once, and the client window is no longer read.
+        assert!(r.lobby().is_none(), "game {g}");
+        assert_eq!(e.lobbies.len() - lobbies, expected + 1, "game {g}: {:?}", &e.lobbies[lobbies..]);
+        assert_eq!(e.lobbies.last(), Some(&None), "game {g}");
+        let reads = e.client_reads;
         if g % 4 == 1 {
             // League is slow to answer for two polls: the game goes on.
             e.env.timed_out = vec![SESSION.into(), LIVE_DATA.into(), GAME_SETTINGS.into()];
@@ -1043,6 +1102,12 @@ fn fifty_games_moving_fullscreen_and_swapping() {
         e.env.session("Lobby", 2400, 0);
         run_like_app(&mut r, &mut e, t0, &mut at, 2_000);
         assert!(r.history.is_none() && r.game_log.is_none(), "game {g}: checked, and its log closed");
+        assert_eq!(e.client_reads, reads, "game {g}: no client-window reads in or after the game");
+        assert!(
+            r.lobby().is_none() && r.spells.is_none() && r.client.is_none() && r.set.is_none(),
+            "game {g}"
+        );
+        assert_eq!(e.lobby_shown, Some(None), "game {g}: nothing about the lobby is left");
         assert!(r.tracker.picks().is_empty() && !r.tracker.cards_up(), "game {g}");
         assert!(!e.hooked && e.env.clicks.is_empty() && r.bands_saved <= BANDS_PER_GAME, "game {g}");
         assert_eq!(count(&dir, "band-"), 0, "game {g}");
