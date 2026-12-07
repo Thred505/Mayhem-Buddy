@@ -140,7 +140,12 @@ impl Launcher<'_> {
             status.finish();
             // After a Skip, a download that fails before it notices is the Skip all the same.
             if e == STOPPED || status.skip_asked() {
-                self.log.line("the update was skipped");
+                // A failure other than the Skip's own stop is worth keeping in the log.
+                if e == STOPPED {
+                    self.log.line("the update was skipped");
+                } else {
+                    self.log.line(&format!("the update was skipped ({e})"));
+                }
                 return self.run_installed(None);
             }
             self.log.line(&format!("the download failed: {e}"));
@@ -548,6 +553,8 @@ mod tests {
         assert_eq!(system.started(), [(b"MZ app 0.4.1".to_vec(), None)]);
         assert_eq!(install::installed(&w.layout), Some(v("0.4.1")));
         assert!(!w.layout.download().exists());
+        let log = w.log_text();
+        assert!(log.contains("the update was skipped") && !log.contains("skipped ("), "{log}");
 
         let empty = World::new("flow-cancel");
         let net = empty.github("0.5.0", b"MZ app 0.5.0");
@@ -709,7 +716,9 @@ mod tests {
         let system = Observer { status: &status, seen: Mutex::new(Vec::new()) };
         assert!(!w.launcher(&FakeNet::new(), &system).download_and_run(None, &manifest, b"{}", &status));
         assert!(system.seen.lock().unwrap().is_empty());
-        assert!(w.log_text().contains("the update was skipped"));
+        // The error is kept in the log, though the user is told nothing.
+        let log = w.log_text();
+        assert!(log.contains("the update was skipped (") && log.contains("404"), "{log}");
     }
 
     #[test]
