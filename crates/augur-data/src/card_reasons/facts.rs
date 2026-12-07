@@ -16,7 +16,18 @@ static ATTACKS: LazyLock<Regex> =
 static CRIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bcrit").expect("crit regex"));
 static ALLY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bally\b").expect("ally regex"));
 static RESETS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"resets? the cooldown").expect("resets regex"));
-static ARMOR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\barmor\b").expect("armor regex"));
+/// Health, armor or magic resist the card gives you: a gain word, maybe "you", maybe an amount or
+/// "bonus"/"max", then the stat. The word after it is read too, to drop a "max Health Shield" or an
+/// "Armor Penetration".
+static GAIN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"\b(?:gain|gains|gaining|grant|grants|granting|increase|increases|increasing)\s+(?:you\s+)?(?:(?:n%?|a|bonus|max|%i:[^%\s]+%(?:n%?)?)\s+)*(?:health|armor|magic resist)\b(?:\s+(\w+))?",
+    )
+    .expect("gain regex")
+});
+/// The word after a gained stat that makes it something else.
+const NOT_BULK_AFTER: &[&str] =
+    &["shield", "regen", "damage", "penetration", "shred", "true", "magic", "physical"];
 
 /// What an augment does, as the rules read it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -43,7 +54,9 @@ pub struct AugmentFacts {
     pub loses_summoner: bool,
     /// Turns attack damage into ability power or back (ADAPt, escAPADe): either damage works.
     pub converts: bool,
-    /// Health, armor or magic resist.
+    /// Health, armor or magic resist for you, as the text says it (not damage that scales with
+    /// health, shred, a health cost or a buff on an ally). The catalog isn't asked: its "health"
+    /// also marks buffs on allies and either/or cards.
     pub bulk: bool,
 }
 
@@ -88,14 +101,9 @@ impl AugmentFacts {
             loses_summoner: has("replace a summoner spell"),
             converts: has("convert bonus attack damage to ability power")
                 || has("convert ability power to bonus attack damage"),
-            bulk: has("max health")
-                || has("bonus health")
-                || has("gain n health")
-                || ARMOR.is_match(&t)
-                || has("magic resist")
-                || gives("health")
-                || gives("armor")
-                || gives("magic_resist"),
+            bulk: GAIN
+                .captures_iter(&t)
+                .any(|c| c.get(1).is_none_or(|next| !NOT_BULK_AFTER.contains(&next.as_str()))),
         }
     }
 }
@@ -300,7 +308,11 @@ mod tests {
         );
         assert!(shrink.small && shrink.casts && shrink.takedown);
         let goliath = AugmentFacts::new("Become large, gaining N% Health and N% Adaptive Force.", None);
-        assert_eq!(goliath, AugmentFacts::default(), "adaptive force is neither AP-only nor AD-only");
+        assert_eq!(
+            goliath,
+            AugmentFacts { bulk: true, ..AugmentFacts::default() },
+            "adaptive force is neither AP-only nor AD-only"
+        );
         let lich = AugmentFacts::new("Gain N Ability Power.", None);
         assert!(lich.ap_only && !lich.ad_only);
         let hug = AugmentFacts::new(
@@ -333,7 +345,120 @@ mod tests {
         assert!(AugmentFacts::new("Gain N Health.", None).bulk);
         assert!(AugmentFacts::new("Gain N Armor and Magic Resist.", None).bulk);
         assert!(!AugmentFacts::new("Armored foes take more damage.", None).bulk, "armored isn't armor");
-        assert!(AugmentFacts::new("Become large.", Some(&entry(&["health", "big"], &[], ""))).bulk);
+    }
+
+    // Real augment texts (16.23), cleaned by `plain_augment`: bulk is health, armor or magic resist
+    // the card gives you, said in the text.
+    #[test]
+    fn bulk_is_health_or_resists_you_gain() {
+        let gains = [
+            ("Celestial Body", "Gain N Health, but you deal N% less damage."),
+            ("Goliath", "Become large, gaining N% Health and N% Adaptive Force."),
+            ("Mind to Matter", "Increase max Health by half of your Mana."),
+            (
+                "Soul Eater",
+                "Immobilizing an enemy champion grants N max Health. If taken as your second Augment, starts with N Health.",
+            ),
+            (
+                "Growth Spurt",
+                "Gain Growth Spurt as a Summoner Spell. Growth Spurt suddenly increases your size, Knocking Up nearby enemies and granting max Health.",
+            ),
+            (
+                "Outlaw's Grit",
+                "After using a Dash, Blink, or Teleport Ability you gain N Armor and Magic Resist up to N stacks.",
+            ),
+            (
+                "Stay Resolute",
+                "When {{Spellname}} damages enemy champions, gain N Armor and Magic Resistance.",
+            ),
+            (
+                "Adaptive Ward",
+                "Striking an enemy champion with {{SpellName}} grants you N Armor or Magic Resist based on their damage type for N seconds. This effect can stack.",
+            ),
+            (
+                "Mosh Monster",
+                "Casting {{SpellName}} grants N bonus Health and Slows nearby enemies for the duration of {{SpellName}} Getting a takedown permanently increases this effect.",
+            ),
+        ];
+        for (name, text) in gains {
+            assert!(AugmentFacts::new(text, None).bulk, "{name}");
+        }
+    }
+
+    // Damage that scales with health, shred, a health cost, a buff on an ally and scaling on resists
+    // you already have are not bulk; neither is a catalog "health" with no gain in the text.
+    #[test]
+    fn damage_shred_and_others_resists_are_not_bulk() {
+        let not_bulk = [
+            (
+                "Apex Inventor",
+                "Gain N Item Haste (equivalent to N% Item CDR). Item Haste reduces the cooldown %i:cooldown% of all Item Abilities.",
+            ),
+            (
+                "Circle of Death",
+                "Healing and Health Regen also deals magic damage to the nearest enemy champion.",
+            ),
+            ("Erosion", "Damaging enemies adds a stacking Armor and Magic Resist shred for Ns."),
+            ("Glass Cannon", "Reduce max Health by N%. Deal an extra N damage as true damage."),
+            (
+                "Magic Missile",
+                "Dealing Ability damage fires N missiles, each dealing percent max Health true damage based on distance traveled.",
+            ),
+            (
+                "Mad Scientist",
+                "On each Revive, you grow large (gaining Adaptive Force and Health) or tiny (gaining Ability Haste and Movement Speed).",
+            ),
+            (
+                "En Passant",
+                "Periodically identify Vitals on enemy champions. Hitting them with Attacks or Abilities deals max Health true damage, restores Health, and grants Movement Speed. These effects can stack.",
+            ),
+            (
+                "Windspeaker's Blessing",
+                "Your Healing and Shielding also increases the target's Armor and Magic Resist for 3 seconds.",
+            ),
+            (
+                "Protein Shake",
+                "Gain %i:scaleHealShield%N% Heal and Shield Power based on bonus Armor and Magic Resist.",
+            ),
+            (
+                "Final Form",
+                "After casting your Ultimate, gain a max Health Shield, Omnivamp and Movement Speed for N seconds.",
+            ),
+            (
+                "Dawnbringer's Resolve",
+                "When dropping below N% Health, heal for N% max Health over 3 seconds. Resets on death or every N seconds.",
+            ),
+            (
+                "Upgrade Stormsurge",
+                "Stormsurge's Squall now always detonates in an area, dealing max Health magic damage. Enemy champions caught in the initial blast are marked by Squall. Gain %i:goldCoins% N Gold.",
+            ),
+            ("Heavy Hitter", "Your Attacks deal additional physical damage equal to N% of your max Health."),
+            (
+                "Mercy's Strike",
+                "After healing or shielding your ally with {{SpellName}}, your next basic attack gains attack range, attack speed and deals bonus max Health magic damage.",
+            ),
+            (
+                "Gift of the Drowned",
+                "%i:scaleHealth% Bonus Health is converted into %i:scaleAPen% Lethality. Gain N Lethality.",
+            ),
+            (
+                "Thread the Needle",
+                "Gain N% %i:scaleAPen% Armor Penetration and %i:scaleMPen% Magic Penetration.",
+            ),
+        ];
+        for (name, text) in not_bulk {
+            assert!(!AugmentFacts::new(text, None).bulk, "{name}");
+        }
+        let windspeaker = entry(&["armor", "magic_resist"], &[], "");
+        assert!(
+            !AugmentFacts::new(
+                "Your Healing and Shielding also increases the target's Armor.",
+                Some(&windspeaker)
+            )
+            .bulk,
+            "the catalog's gives include buffs on allies"
+        );
+        assert!(!AugmentFacts::new("Become large.", Some(&entry(&["health", "big"], &[], ""))).bulk);
     }
 
     fn data(roles: &[&str], damage: Damage, q: &[f64], w: &[f64], e: &[f64], core: &[i64]) -> ChampionData {

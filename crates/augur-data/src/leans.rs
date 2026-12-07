@@ -285,13 +285,13 @@ mod tests {
         let pack = DataPack::from_json(PACK).unwrap();
         let texts = HashMap::from([
             (1030, "Gain <scaleAP>@AP@ Ability Power</scaleAP>.".to_string()),
-            (1041, "Become large.".to_string()),
+            (1041, "Become large, gaining <scaleHealth>@HealthPercent@%</scaleHealth> Health.".to_string()),
         ]);
         let catalog =
-            deeparam::catalog(br#"{"augments": {"Goliath": {"gives": ["health", "big"], "uses": []}}}"#)
-                .unwrap();
+            deeparam::catalog(br#"{"augments": {"Archmage": {"gives": ["casts"], "uses": []}}}"#).unwrap();
         let facts = augment_facts(&pack, &texts, &catalog);
         assert_eq!(facts.len(), 6, "every augment, with or without text");
-        assert!(facts[&1030].ap_only && facts[&1041].bulk && facts[&5000] == AugmentFacts::default());
+        assert!(facts[&1030].ap_only && facts[&1041].bulk && facts[&2087].casts);
+        assert_eq!(facts[&5000], AugmentFacts::default());
     }
 }
