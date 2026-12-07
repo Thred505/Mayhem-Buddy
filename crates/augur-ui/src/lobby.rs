@@ -93,22 +93,41 @@ pub fn panel_size(spells: &LobbySpells) -> Vec2 {
     vec2(WIDTH, 2.0 * PAD + HEADER + ROW * spells.pairs.len() as f32)
 }
 
-/// Until the strip is drawn for real: each pair's cell in it, in points.
-const CELL: f32 = 190.0;
+/// In the strip: between two pairs' cells; how far a cell's ground sits inside the strip's top and
+/// bottom; the most a pair's names take before they're cut, so the strip stays bounded.
+const CELL_GAP: f32 = 20.0;
+const STRIP_INSET: f32 = 4.0;
+const NAMES_MAX: f32 = 140.0;
 
 /// The size `paint` needs for `spells` laid out as `layout`, in points. The strip's width depends on
 /// the fonts: call it during a pass.
-pub fn size(ctx: &egui::Context, spells: &LobbySpells, layout: Layout) -> Vec2 {
-    let _ = ctx;
+pub fn size(ctx: &Context, spells: &LobbySpells, layout: Layout) -> Vec2 {
     match layout {
         Layout::Panel => panel_size(spells),
-        Layout::Strip => vec2(2.0 * PAD + CELL * spells.pairs.len() as f32, STRIP_HEIGHT),
+        Layout::Strip => {
+            let cells: f32 = strip_texts(ctx, spells).iter().map(|text| ICONS + text).sum();
+            let gaps = CELL_GAP * spells.pairs.len().saturating_sub(1) as f32;
+            vec2(2.0 * PAD + cells + gaps, STRIP_HEIGHT)
+        }
     }
+}
+
+/// Each pair's text width in the strip: its names (at most `NAMES_MAX`), its rate, and the room
+/// kept for your pair's ✓. It never depends on the states.
+fn strip_texts(ctx: &Context, spells: &LobbySpells) -> Vec<f32> {
+    spells
+        .pairs
+        .iter()
+        .map(|pair| {
+            let names = fit(ctx, &names(pair), TEXT, NAMES_MAX).size().x;
+            names + tail_width(ctx, &tail(pair, RowState::Rest)) + MARK_ROOM
+        })
+        .collect()
 }
 
 /// Draw `spells` as `layout` from the top-left of `ui.max_rect()`, each pair's row as its state in
 /// `states` says (a missing one is at rest). Each pair's row rect, in order, in the `Ui`'s points:
-/// what a click hits. Until the strip is drawn for real, it is the pairs' lines side by side.
+/// what a click hits.
 pub fn paint(
     ui: &mut Ui,
     spells: &LobbySpells,
@@ -119,33 +138,36 @@ pub fn paint(
     let state = |i: usize| states.get(i).copied().unwrap_or_default();
     match layout {
         Layout::Panel => paint_column(ui, spells, &state, icons),
-        Layout::Strip => {
-            let area = ui.max_rect();
-            ui.painter().rect_filled(
-                Rect::from_min_size(area.min, size(ui.ctx(), spells, layout)),
-                CORNER,
-                BG,
-            );
-            let cells: Vec<Rect> = (0..spells.pairs.len())
-                .map(|i| {
-                    Rect::from_min_size(
-                        pos2(area.left() + PAD + CELL * i as f32, area.top()),
-                        vec2(CELL, STRIP_HEIGHT),
-                    )
-                })
-                .collect();
-            for (pair, cell) in spells.pairs.iter().zip(&cells) {
-                let rate = match tail(pair, RowState::Rest) {
-                    Tail::Words(text, _) => text,
-                    Tail::Mark(..) => String::new(),
-                };
-                let text = format!("{}{}", names(pair), rate);
-                let text = line(ui, &[(&text, TEXT)], font(), CELL - TEXT_GAP);
-                ui.painter().galley(pos2(cell.left(), cell.center().y - text.size().y / 2.0), text, TEXT);
-            }
-            cells
-        }
+        Layout::Strip => paint_strip(ui, spells, &state, icons),
     }
+}
+
+/// Draw `spells` as one row from the top-left of `ui.max_rect()`, inside `size(.., Strip)`: the
+/// ground, then a cell per pair in its state, its two icons (a missing one leaves its place),
+/// its names and its tail. Each cell's rect, the strip's whole height, in order.
+fn paint_strip(
+    ui: &Ui,
+    spells: &LobbySpells,
+    state: &dyn Fn(usize) -> RowState,
+    icons: &mut ItemIcons,
+) -> Vec<Rect> {
+    let (area, painter, ctx) = (ui.max_rect(), ui.painter(), ui.ctx());
+    painter.rect_filled(Rect::from_min_size(area.min, size(ctx, spells, Layout::Strip)), CORNER, BG);
+    let middle = area.top() + STRIP_HEIGHT / 2.0;
+    let mut left = area.left() + PAD;
+    let mut cells = Vec::with_capacity(spells.pairs.len());
+    for (i, (pair, text)) in spells.pairs.iter().zip(strip_texts(ctx, spells)).enumerate() {
+        let cell = Rect::from_min_max(
+            pos2(left - BLEED, area.top()),
+            pos2(left + ICONS + text + BLEED, area.top() + STRIP_HEIGHT),
+        );
+        ground(painter, cell.shrink2(vec2(0.0, STRIP_INSET)), state(i));
+        draw_icons(painter, pair.spells.map(|id| icons.texture(ctx, id)), left, middle);
+        pair_line(painter, pair, state(i), left + ICONS, middle, text);
+        cells.push(cell);
+        left += ICONS + text + CELL_GAP;
+    }
+    cells
 }
 
 /// Draw `spells` from the top-left of `ui.max_rect()`, inside `panel_size(spells)`: the ground,
@@ -873,6 +895,149 @@ mod tests {
         let shapes = frame();
         let textures = ctx.tex_manager().read().num_allocated();
         assert_eq!(textures, 5, "the font atlas and the four icons, each decoded once");
+        for _ in 0..2000 {
+            assert_eq!(frame(), shapes);
+        }
+        assert_eq!(ctx.tex_manager().read().num_allocated(), textures);
+    }
+
+    #[test]
+    fn the_strip_is_one_row_each_pair_s_icons_then_names_then_rate() {
+        let (shapes, cells, area) =
+            run(&annie(), Layout::Strip, &[], &mut icons_for(&[4, 6, 13, 32]), pos2(10.0, 20.0), 1.0);
+        let lines: Vec<&str> = texts(&shapes).iter().map(|t| t.galley.text()).collect();
+        assert_eq!(
+            lines,
+            vec!["Flash + Clarity", " 51.3%", "Flash + Ghost", " 50.9%", "Flash + Mark", " 50.0%"]
+        );
+        let middle = area.top() + STRIP_HEIGHT / 2.0;
+        for t in texts(&shapes) {
+            assert!((t.pos.y + t.galley.size().y / 2.0 - middle).abs() < 0.01, "{:?}", t.galley.text());
+        }
+        let p = pictures(&shapes);
+        assert_eq!(p.len(), 6, "two icons a pair");
+        assert_eq!(cells[0].left(), area.left() + PAD - BLEED);
+        for (i, cell) in cells.iter().enumerate() {
+            let left = cell.left() + BLEED;
+            assert_eq!(
+                p[2 * i].rect,
+                Rect::from_min_size(pos2(left, middle - ICON / 2.0), Vec2::splat(ICON))
+            );
+            assert_eq!(p[2 * i + 1].rect.left(), left + ICON + ICON_GAP);
+            assert!((texts(&shapes)[2 * i].pos.x - (left + ICONS)).abs() < 0.01, "names after the icons");
+            let rate = texts(&shapes)[2 * i + 1];
+            assert!(
+                rate.pos.x + rate.galley.size().x <= cell.right() - BLEED - MARK_ROOM + 0.01,
+                "room kept"
+            );
+        }
+        assert!(words(&shapes).iter().all(|(w, _)| !w.contains("Annie")), "no champion name");
+    }
+
+    #[test]
+    fn the_strip_fills_exactly_its_size_in_every_state() {
+        for states in
+            [vec![], vec![Hover, Pressed, Set], vec![Failed, Failed, Failed], vec![Set, Rest, Hover]]
+        {
+            let (shapes, cells, area) =
+                run(&annie(), Layout::Strip, &states, &mut icons_for(&[4, 6, 13, 32]), pos2(10.0, 20.0), 1.0);
+            let g = grounds(&shapes);
+            assert_eq!((g[0].rect, g[0].fill), (area, BG), "{states:?}");
+            assert_eq!((area.height(), cells.len()), (STRIP_HEIGHT, 3));
+            assert!((cells[2].right() - BLEED - (area.right() - PAD)).abs() < 0.01, "a pad after the last");
+            for s in &shapes {
+                let at = s.visual_bounding_rect();
+                assert!(area.expand(0.01).contains_rect(at), "{states:?}: {at:?} outside {area:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_strip_cell_lights_up_whole_inside_its_click_area() {
+        let (shapes, cells, _) =
+            run(&annie(), Layout::Strip, &[Hover, Pressed, Set], &mut icons_for(&[]), pos2(10.0, 20.0), 1.0);
+        let g = grounds(&shapes);
+        let inset = |c: Rect| c.shrink2(vec2(0.0, STRIP_INSET));
+        assert_eq!(
+            g[1..].iter().map(|r| (r.rect, r.fill)).collect::<Vec<_>>(),
+            vec![(inset(cells[0]), ROW_HOVER), (inset(cells[1]), ROW_PRESSED), (inset(cells[2]), SET_GROUND)]
+        );
+        for w in cells.windows(2) {
+            assert!(
+                (w[1].left() - w[0].right() - (CELL_GAP - 2.0 * BLEED)).abs() < 0.01,
+                "cells never touch"
+            );
+        }
+    }
+
+    #[test]
+    fn in_the_strip_set_fits_beside_the_names_and_the_longer_tails_take_the_cell() {
+        let (shapes, _, _) =
+            run(&annie(), Layout::Strip, &[Set, Failed, Pressed], &mut icons_for(&[]), pos2(10.0, 20.0), 1.0);
+        assert_eq!(
+            words(&shapes),
+            vec![("Flash + Clarity", TEXT), ("Set", SET), ("Couldn't set", INK), ("Setting…", SUB)]
+        );
+        assert_eq!(strokes(&shapes).len(), 3, "a ✓ and a ✕");
+    }
+
+    #[test]
+    fn a_long_name_in_the_strip_is_cut_at_its_cap_and_its_rate_kept() {
+        let mut long = annie();
+        long.pairs[0].names = ["Flash".into(), "Clarity".repeat(6)];
+        let (shapes, _, _) = run(&long, Layout::Strip, &[], &mut icons_for(&[]), pos2(10.0, 20.0), 1.0);
+        let t = texts(&shapes);
+        assert!(t[0].galley.elided && t[0].galley.size().x <= NAMES_MAX + 0.01);
+        assert_eq!((t[1].galley.text(), t[1].galley.elided), (" 51.3%", false));
+    }
+
+    #[test]
+    fn every_strip_shape_stays_inside_at_any_scale() {
+        let mut long = annie();
+        long.pairs[1].names = ["Flash".into(), "Clarity".repeat(6)];
+        for spells in [annie(), long, spells(1)] {
+            for ppp in [1.0, 1.25, 1.5, 2.0] {
+                for states in [vec![], vec![Hover, Set, Failed], vec![Pressed]] {
+                    let (shapes, _, area) = run(
+                        &spells,
+                        Layout::Strip,
+                        &states,
+                        &mut icons_for(&[4, 6, 13, 32]),
+                        pos2(10.0, 20.0),
+                        ppp,
+                    );
+                    for s in &shapes {
+                        let at = s.visual_bounding_rect();
+                        assert!(area.expand(0.01).contains_rect(at), "at {ppp} {states:?}: {at:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn two_thousand_strip_frames_add_no_textures_and_no_shapes() {
+        let ctx = Context::default();
+        fonts::install(&ctx, UiFaces::default());
+        let spells = annie();
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 100.0))),
+            ..Default::default()
+        };
+        let mut icons = icons_for(&[4, 6, 13, 32]);
+        let mut frame = || {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                let rect = Rect::from_min_size(Pos2::ZERO, size(ui.ctx(), &spells, Layout::Strip));
+                ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+                    paint(ui, &spells, Layout::Strip, &[Hover, Set, Failed], &mut icons);
+                });
+            });
+            out.textures_delta.clear();
+            out.shapes.len()
+        };
+        frame();
+        let shapes = frame();
+        let textures = ctx.tex_manager().read().num_allocated();
         for _ in 0..2000 {
             assert_eq!(frame(), shapes);
         }
