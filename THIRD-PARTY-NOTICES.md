@@ -90,9 +90,9 @@ under Riot's Legal Jibber Jabber policy (https://www.riotgames.com/en/legal).
 ## egui's built-in fonts
 
 Augur's windows use Segoe UI where Windows has it. When it's missing, egui's own fonts, which
-are built into augur-app.exe, take its place; they also draw the few signs Caveat lacks, such as
-"→". They come with egui's `epaint_default_fonts` crate (github.com/emilk/egui), and the build
-includes these:
+are built into augur-app.exe, take its place; they are also the last stop for any sign the other
+faces lack. They come with egui's `epaint_default_fonts` crate (github.com/emilk/egui), and the
+build includes these:
 
 - Hack Regular, Copyright 2018 Source Foundry Authors, under the MIT License. Hack builds on
   DejaVu (public domain) and Bitstream Vera Sans Mono (Copyright 2003 Bitstream, Inc., under the
