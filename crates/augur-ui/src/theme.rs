@@ -19,6 +19,9 @@ pub const QUIET: Color32 = Color32::from_rgb(0xc3, 0xcb, 0xd0);
 pub const FAR: Color32 = Color32::from_rgb(0xff, 0x7a, 0x6b);
 pub const NEAR: Color32 = Color32::from_rgb(0xff, 0xc1, 0x4f);
 pub const REACHED: Color32 = Color32::from_rgb(0x5e, 0xe3, 0xd2);
+/// A C or D grade and its pen stroke: a grey a step under the quiet one, so a low letter steps back
+/// without reading as a note.
+pub const LOW_TIER: Color32 = Color32::from_rgb(0xa9, 0xb3, 0xb9);
 /// The tracker's condition, a rule to keep: "Keep E at rank 1".
 pub const CONDITION: Color32 = Color32::from_rgb(0xc9, 0xb6, 0xff);
 /// Window body.

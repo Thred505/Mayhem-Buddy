@@ -5,7 +5,7 @@
 //! copies of the text, no blur. `paint` draws an `Overlay` on the overlay window's painter.
 
 use crate::place::{self, NOTE_ROW, NOTE_TYPE, RATE_SIZE, RATE_TYPE, Scale};
-use crate::theme::{FADED, FAR, INK, NEAR, OUTLINE, QUIET, REACHED, SCRIM};
+use crate::theme::{FADED, FAR, INK, LOW_TIER, NEAR, OUTLINE, QUIET, REACHED, SCRIM};
 use crate::{brand, fonts};
 use augur_core::geometry;
 use augur_core::icons::Icons;
@@ -209,12 +209,13 @@ pub(crate) fn balance(text: &str, max: f32, width: impl Fn(&str) -> f32) -> Stri
 fn paint_card(painter: &Painter, card: &Card, s: Scale) {
     let m = place::card(card.frame, s);
     painter.add(Shape::mesh(scrim(m.scrim, m.corner)));
-    let (letter, color) = match card.grade {
-        Grade::Letter(l) => (l, INK),
-        Grade::FewGames => ('?', FADED),
+    // A lettered grade is underlined in its own color; the "?" gets no stroke.
+    let (letter, color, stroke) = match card.grade {
+        Grade::Letter(l) => (l, grade_color(l), true),
+        Grade::FewGames => ('?', FADED, false),
     };
-    if color == INK {
-        brand::pen_stroke(painter, m.stroke, s.len(1.0));
+    if stroke {
+        brand::pen_stroke_in(painter, m.stroke, s.len(1.0), color);
     }
     let grade = painter.layout_no_wrap(letter.to_string(), fonts::brush(s.len(76.0)), color);
     let at = m.grade - grade.size() / 2.0;
@@ -262,6 +263,16 @@ fn rate_line(painter: &Painter, letter: char, rate: f32, s: Scale) -> Arc<Galley
     job.append(text.trim_end_matches('%'), 0.0, format(tier_color(letter)));
     job.append("%", 0.0, format(QUIET));
     painter.layout_job(job)
+}
+
+/// A grade letter's color, which its pen stroke shares: S and A in the red ink, B amber, C and D a
+/// low grey. The win rate beside it keeps its own colors (`tier_color`).
+fn grade_color(letter: char) -> Color32 {
+    match letter {
+        'S' | 'A' => INK,
+        'B' => NEAR,
+        _ => LOW_TIER,
+    }
 }
 
 /// A win rate's number takes its card's tier color, read from the letter alone (the tracker's
@@ -494,11 +505,48 @@ mod tests {
         }
     }
 
+    /// The letter's color, its pen stroke's ink and its rate's number color, for a rated card with
+    /// `letter`. The card's meshes are the scrim, the stroke's dark underlay and its ink, in that order.
+    fn grade_colors(letter: char) -> (Color32, Color32, Color32) {
+        let shapes = painted(&rated(Grade::Letter(letter), 50.0, None), 1.0);
+        let meshes: Vec<&Mesh> = shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Mesh(m) => Some(&**m),
+                _ => None,
+            })
+            .collect();
+        let firsts: Vec<Color32> = meshes.iter().map(|m| m.vertices[0].color).collect();
+        let clear = Color32::from_rgba_unmultiplied(SCRIM.r(), SCRIM.g(), SCRIM.b(), 0);
+        assert_eq!(firsts[..2], [clear, OUTLINE], "{letter}: the scrim, then the stroke's dark underlay");
+        assert_eq!(meshes.len(), 3, "{letter}: then the stroke's ink, and no other mesh");
+        assert!(matches!(&shapes[2], Shape::Mesh(_)), "{letter}: the stroke comes before the grade's text");
+        let stroke = meshes[2];
+        assert!(stroke.vertices.iter().all(|v| v.color == stroke.vertices[0].color), "one ink");
+        let lines = inked(&shapes);
+        (lines[0].1, stroke.vertices[0].color, lines[1].1)
+    }
+
     #[test]
-    fn the_grade_keeps_its_red_ink_whatever_its_rate_s_color() {
-        for letter in ['S', 'B', 'D'] {
-            let shapes = painted(&rated(Grade::Letter(letter), 50.0, None), 1.0);
-            assert_eq!(inked(&shapes)[0], (letter.to_string(), INK));
+    fn an_s_or_a_grade_and_its_stroke_stay_in_red_ink() {
+        for letter in ['S', 'A'] {
+            assert_eq!(grade_colors(letter), (INK, INK, REACHED), "{letter}: the rate keeps its own color");
+        }
+    }
+
+    #[test]
+    fn a_b_grade_and_its_stroke_are_amber() {
+        assert_eq!(grade_colors('B'), (NEAR, NEAR, NEAR));
+    }
+
+    #[test]
+    fn a_c_or_d_grade_and_its_stroke_are_grey() {
+        for letter in ['C', 'D'] {
+            assert_eq!(
+                grade_colors(letter),
+                (LOW_TIER, LOW_TIER, FAR),
+                "{letter}: the rate keeps its own color"
+            );
         }
     }
 
@@ -525,7 +573,7 @@ mod tests {
         let few = painted(&rated(Grade::FewGames, 54.2, None), 1.0);
         assert!(inked(&few).iter().all(|(t, _)| !t.contains('%')), "few games never shows a number");
         let old = painted(&one_card(Grade::Letter('B'), None), 1.0);
-        assert_eq!(inked(&old), vec![("B".into(), INK)], "a pack without rates: the letter alone");
+        assert_eq!(inked(&old), vec![("B".into(), NEAR)], "a pack without rates: the letter alone");
     }
 
     #[test]

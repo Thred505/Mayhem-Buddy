@@ -43,12 +43,18 @@ pub fn ribbon(points: &[Pos2], w0: f32, w1: f32, color: Color32) -> Mesh {
 }
 
 /// The pen stroke in its own 80 × 18 box at `scale`, its box's top-left at `origin`: the outline
-/// underlay first (2 px wider each side), then the ink.
+/// underlay first (2 px wider each side), then the red ink.
 pub fn pen_stroke(painter: &Painter, origin: Pos2, scale: f32) {
+    pen_stroke_in(painter, origin, scale, INK);
+}
+
+/// The pen stroke as `pen_stroke` draws it, in `ink`: a card's grade underlines its letter in the
+/// letter's own color.
+pub fn pen_stroke_in(painter: &Painter, origin: Pos2, scale: f32, ink: Color32) {
     let at = |x: f32, y: f32| origin + vec2(x, y) * scale;
     let curve = bezier(at(3.0, 12.0), at(20.0, 6.0), at(45.0, 4.0), at(77.0, 9.0), 24);
     painter.add(Shape::mesh(ribbon(&curve, 9.2 * scale, 5.2 * scale, OUTLINE)));
-    painter.add(Shape::mesh(ribbon(&curve, 5.2 * scale, 1.2 * scale, INK)));
+    painter.add(Shape::mesh(ribbon(&curve, 5.2 * scale, 1.2 * scale, ink)));
 }
 
 /// Wordmark height for a given font size: the letters and the stroke under them.
@@ -113,5 +119,21 @@ mod tests {
         let pts = bezier(pos2(3.0, 12.0), pos2(20.0, 6.0), pos2(45.0, 4.0), pos2(77.0, 9.0), 24);
         assert_eq!(pts.len(), 25);
         assert_eq!((pts[0], pts[24]), (pos2(3.0, 12.0), pos2(77.0, 9.0)));
+    }
+
+    #[test]
+    fn the_plain_pen_stroke_stays_in_red_ink() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| pen_stroke(ui.painter(), Pos2::ZERO, 1.0));
+        out.textures_delta.clear();
+        let inks: Vec<Color32> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                Shape::Mesh(m) => Some(m.vertices[0].color),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(inks, vec![OUTLINE, INK], "the dark underlay, then the red ink");
     }
 }
