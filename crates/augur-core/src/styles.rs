@@ -23,6 +23,8 @@ pub const ICONS_FILE: &str = "icons.bin";
 pub const MAX_STYLES_BYTES: usize = 512 * 1024;
 pub const MAX_ICONS_BYTES: usize = 2 * 1024 * 1024;
 pub const SLOTS: [&str; 4] = ["Q", "W", "E", "R"];
+/// Weapon of Destiny, the augment whose first finished item grows per takedown.
+pub const WEAPON_OF_DESTINY: i64 = 3081;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -83,6 +85,10 @@ pub struct BuildOption {
     /// Augment ids that lean to this build. Only champions with two or more builds have them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cards: Vec<i64>,
+    /// The most-played starting items for this build, in buying order, a repeated item once per copy
+    /// (two potions are the id twice). Lists from before it have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub starters: Vec<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -233,6 +239,10 @@ pub struct ChampionData {
     /// none, and Augurs from before builds skip the field.
     #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_builds")]
     pub builds: Vec<BuildOption>,
+    /// The items champions most often finish first with Weapon of Destiny, from AramHex, most played
+    /// first, at most three. Lists from before it have none, and older Augurs skip the field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wod: Vec<i64>,
 }
 
 /// Reads the builds this Augur understands and skips the rest (a family a newer list adds), so
@@ -264,11 +274,12 @@ pub struct StylePack {
     /// Champion id -> augment ids that are traps on that champion: no chain note offers them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub traps: BTreeMap<i64, Vec<i64>>,
-    /// Item id -> total gold: every finished item (2000 gold or more, not boots) in any build, and
-    /// every component in `parts`.
+    /// Item id -> total gold: every finished item (2000 gold or more, not boots) the Abyss sells, and
+    /// every component in `parts`. Older lists hold only the finished items in a build.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub item_gold: BTreeMap<i64, u32>,
-    /// Component id (800 gold or more) -> the finished items in any build that are made from it.
+    /// Component id (800 gold or more) -> the finished items in any build or Weapon of Destiny list
+    /// that are made from it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub parts: BTreeMap<i64, Vec<i64>>,
 }
@@ -696,6 +707,7 @@ pub(crate) fn sample_styles(version: u64) -> StylePack {
                     core_items: vec![3118],
                     cooldowns,
                     builds: vec![],
+                    wod: vec![],
                 },
             ),
             (
@@ -706,6 +718,7 @@ pub(crate) fn sample_styles(version: u64) -> StylePack {
                     core_items: vec![],
                     cooldowns: Cooldowns::default(),
                     builds: vec![],
+                    wod: vec![],
                 },
             ),
         ]),
@@ -1218,6 +1231,7 @@ pub(crate) mod tests {
                 next: vec![],
                 sets: vec![vec![3118, 4629], vec![3118, 9999]],
                 cards: vec![1001],
+                starters: vec![],
             },
             BuildOption {
                 family: Family::Ad,
@@ -1225,6 +1239,7 @@ pub(crate) mod tests {
                 next: vec![],
                 sets: vec![vec![3161]],
                 cards: vec![1003],
+                starters: vec![],
             },
         ];
         pack.item_gold = BTreeMap::from([(1058, 1200), (3118, 2700), (3161, 3100), (4629, 2900)]);
@@ -1274,6 +1289,91 @@ pub(crate) mod tests {
         assert_eq!(builds.len(), 1, "a build left with no items is dropped");
         assert_eq!((&builds[0].items, &builds[0].next), (&vec![3118, 4629], &vec![]));
         assert_eq!(warnings, vec!["champion 1: 2 build item(s) aren't in the item list"]);
+    }
+
+    /// `with_builds` plus Weapon of Destiny items for Annie, and starting items on her AP build:
+    /// two potions and a Doran's Blade.
+    fn with_wod_and_starters() -> StylePack {
+        let mut pack = with_builds();
+        let annie = pack.champions.get_mut(&1).unwrap();
+        annie.wod = vec![4646, 3118];
+        annie.builds[0].starters = vec![2003, 2003, 1055];
+        pack
+    }
+
+    #[test]
+    fn wod_and_starting_items_round_trip_and_a_list_without_them_names_none() {
+        let pack = with_wod_and_starters();
+        let json = pack.to_json();
+        let (back, warnings) = StylePack::from_json(&json).unwrap();
+        assert_eq!(back, pack);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let annie = &back.champions[&1];
+        assert_eq!(annie.wod, vec![4646, 3118]);
+        assert_eq!(annie.builds[0].starters, vec![2003, 2003, 1055], "a repeated item stays twice");
+        assert!(annie.builds[1].starters.is_empty());
+        let plain = with_builds().to_json();
+        for field in ["wod", "starters"] {
+            assert!(!plain.contains(&format!("\"{field}\"")), "{field} isn't written when empty");
+        }
+        let (old, _) = StylePack::from_json(&plain).unwrap();
+        assert!(old.champions.values().all(|c| c.wod.is_empty()), "a list from before has none");
+        assert!(old.champions.values().flat_map(|c| &c.builds).all(|b| b.starters.is_empty()));
+    }
+
+    #[test]
+    fn an_augur_from_before_wod_and_starters_reads_a_list_with_them() {
+        // The champion and build shapes of Augur 0.5.0. Serde skips the fields they don't name.
+        #[derive(Deserialize)]
+        struct OldList {
+            champions: BTreeMap<i64, OldChampion>,
+        }
+        #[derive(Deserialize)]
+        struct OldChampion {
+            #[serde(default)]
+            roles: Vec<String>,
+            damage: Damage,
+            #[serde(default)]
+            core_items: Vec<i64>,
+            #[serde(default)]
+            cooldowns: Cooldowns,
+            #[serde(default)]
+            builds: Vec<OldBuild>,
+        }
+        #[derive(Deserialize)]
+        struct OldBuild {
+            family: Family,
+            #[serde(default)]
+            items: Vec<i64>,
+            #[serde(default)]
+            next: Vec<i64>,
+            #[serde(default)]
+            sets: Vec<Vec<i64>>,
+            #[serde(default)]
+            cards: Vec<i64>,
+        }
+        let json = with_wod_and_starters().to_json();
+        assert!(json.contains("\"wod\": [") && json.contains("\"starters\": ["), "{json}");
+        let old: OldList = serde_json::from_str(&json).unwrap();
+        let annie = &old.champions[&1];
+        assert_eq!(
+            (&annie.roles, annie.damage, &annie.core_items),
+            (&vec!["mage".to_string()], Damage::Ap, &vec![3118])
+        );
+        assert_eq!(annie.cooldowns.w, vec![14.0, 13.0, 12.0, 11.0, 10.0]);
+        let ap = &annie.builds[0];
+        assert_eq!(
+            (ap.family, &ap.items, &ap.sets[1], &ap.cards),
+            (Family::Ap, &vec![3118, 4629], &vec![3118, 9999], &vec![1001])
+        );
+        assert!(ap.next.is_empty());
+        assert_eq!(annie.builds.len(), 2);
+    }
+
+    #[test]
+    fn weapon_of_destiny_is_the_augment_the_shipped_pack_names_so() {
+        let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
+        assert_eq!(pack.augment(WEAPON_OF_DESTINY).map(|a| a.name.as_str()), Some("Weapon of Destiny"));
     }
 
     #[test]

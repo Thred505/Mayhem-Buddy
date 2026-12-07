@@ -172,7 +172,8 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
         };
         let cooldowns = game.cooldowns.get(&c.id).cloned().unwrap_or_default();
         let builds = options(game.builds.get(&c.id), game.cards.get(&c.id), game.items);
-        champions.insert(c.id, ChampionData { roles, damage, core_items, cooldowns, builds });
+        champions
+            .insert(c.id, ChampionData { roles, damage, core_items, cooldowns, builds, wod: Vec::new() });
     }
 
     let mut grants: BTreeMap<i64, BTreeMap<String, f64>> = BTreeMap::new();
@@ -314,6 +315,7 @@ fn options(
                 next: sold(&b.next),
                 sets,
                 cards: cards.and_then(|c| c.get(k)).cloned().unwrap_or_default(),
+                starters: Vec::new(),
             }
         })
         .filter(|b| !b.items.is_empty())
@@ -797,6 +799,7 @@ mod tests {
             next: vec![3161],
             sets: vec![vec![3118, 4629], vec![3118, 7050]],
             cards: vec![],
+            starters: vec![],
         };
         assert_eq!(
             s.champions[&1].builds,

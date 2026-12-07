@@ -305,6 +305,7 @@ mod tests {
             core_items: vec![],
             cooldowns: Cooldowns::default(),
             builds: vec![],
+            wod: vec![],
         }
     }
 
@@ -475,6 +476,7 @@ mod tests {
             next: vec![],
             sets: vec![],
             cards,
+            starters: vec![],
         };
         let graves = &mut f.styles.champions.get_mut(&104).unwrap().builds;
         *graves = vec![build(Family::Ad, vec![]), build(Family::Ap, vec![1041])];
