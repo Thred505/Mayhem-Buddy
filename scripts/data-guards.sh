@@ -1,0 +1,321 @@
+#!/usr/bin/env bash
+# Guards for a data refresh: the rebuilt data/ against the copy it replaces.
+#   data-guards.sh files <before-dir> <after-dir>    sizes, versions, counts, hand files, local paths
+#   data-guards.sh paths <base-rev>                  only data/ differs from <base-rev>, nothing deleted
+#   data-guards.sh message <before-dir> <after-dir>  the commit message for the new data
+# Each check prints a PASS, WARN or FAIL line; any FAIL exits 1, a WARN doesn't.
+# Tests: bash scripts/data-guards-test.sh
+#
+# A refresh, by hand, once a patch: a week or two into it, once its stats have settled.
+#   1. From the repo root, branch from main in a worktree of its own, and work there:
+#        git fetch origin && git worktree add .worktrees/data-<patch> -b data/<patch> origin/main
+#        cd .worktrees/data-<patch> && base=$(git rev-parse HEAD)
+#   2. Keep the old data/ for the comparisons:  before=$(mktemp -d)/data && cp -r data "$before"
+#      Forgot, and the build already ran? Take it from git instead:
+#        before=$(mktemp -d)/data && git archive "$base" data | tar -x -C "$(dirname "$before")"
+#   3. Rebuild from every source:  cargo run --release -p augur-data -- build
+#      A failed build leaves data/ as it was, except sources/aramkit.json, which it keeps so the
+#      next build resumes. Run it again.
+#   4. Guards:  scripts/data-guards.sh files "$before" data && scripts/data-guards.sh paths "$base"
+#      A FAIL stops the refresh: find the cause and fix it in a reviewed commit of its own, then
+#      rebuild. A WARN goes to the reviewer with the summary.
+#   5. Tests:  cargo test --workspace
+#      Some of them read the shipped data/, e.g. augur-core's build-walk test (Scene::build): for
+#      every champion with two or more builds in data/styles.json, buying each build's items in
+#      order lands on that build and never flips back. Alone:
+#        cargo test -p augur-core <build-walk test name: fill in from main when it lands>
+#      When any test fails on the new data (a build that flaps, a champion without its items),
+#      stop and send the reviewer the champion and the items. Never loosen or skip a test.
+#   6. Summary:  python3 -I scripts/data-summary.py "$before" data > "$(dirname "$before")/summary.txt"
+#      Read it. A PROBLEM line stops the refresh like a FAIL.
+#   7. One commit:  scripts/data-guards.sh message "$before" data > "$(dirname "$before")/message.txt"
+#        git add data && git commit -F "$(dirname "$before")/message.txt"
+#   8. Send the branch tip, the guards' output and the summary for review. The reviewer runs the
+#      push gates and pushes; every Augur takes the new list, icons and card reasons at its next start.
+#
+# Rolling back a bad push. Augur takes a file only when its version is higher than the copy it has,
+# so the last good files must come back one version above the bad ones.
+#   1. Branch from main (it has the bad data) as in step 1 above, but as .worktrees/rollback-<patch>
+#      on data/rollback-<patch>: the refresh's own branch may still be there.
+#   2. Keep main's copy and the last good copy, then bring back the last good files:
+#        bad=$(mktemp -d) && git archive "$base" data | tar -x -C "$bad"
+#        good=$(mktemp -d) && git archive <good-commit> data | tar -x -C "$good"
+#        git checkout <good-commit> -- data
+#      The hand files (styles.edits.json, tags.edits.json) and sources/aramkit.json go back too:
+#      re-apply hand edits made since <good-commit> in a commit of their own (they reach
+#      styles.json at the next refresh's build; leave out one that caused the bad data). A file the
+#      bad push added stays: git rm it.
+#   3. Raise the versions above what main published, once (a second run raises them again):
+#        cargo run --release -p augur-data -- bump
+#   4. Guards against the good copy, so only the versions differ (the bad copy's patch and AramHex
+#      seq may be newer):
+#        scripts/data-guards.sh files "$good/data" data && scripts/data-guards.sh paths "$base"
+#      A file removed with git rm in step 2 makes paths FAIL 4, naming only that file: expected.
+#      Then the versions against main's copy, the one installed apps hold:
+#        scripts/data-guards.sh files "$bad/data" data | grep ' 3 version'
+#      It must print three lines, all PASS (its other checks may FAIL: the patch or seq going back).
+#      A FAIL means bump didn't run or didn't work, and no installed Augur would take the files.
+#      bump said "matches HEAD: stays at v<n>", below main's version? That file already says what
+#      main's does: take main's copy (git checkout "$base" -- data/styles.json data/icons.bin, or
+#      data/reasons.json) and check again.
+#      No lines? The check stopped at guard 4 or 5: one copy has a file the other lacks. Make
+#      "$bad/data" match (rm the file you git rm'd, cp the one the checkout brought back).
+#   5. cargo test --workspace (the build-walk test too, as in the refresh's step 5), then one commit:
+#        git add data && git commit -m "Data: back to the data from <good-commit>, above main's versions"
+#   6. Summary against main's copy:  python3 -I scripts/data-summary.py "$bad/data" data
+#      Send it and the tip for review as in step 8.
+set -euo pipefail
+
+# Limits. Change them only in a reviewed commit. Sizes on 2026-12-07 (patch 16.23): styles.json
+# 225419 bytes, icons.bin 588714, reasons.json 201694, starter.json 246403, tags.auto.json 18988,
+# sources/aramkit.json 103657.
+# The build itself refuses a list over 300 KiB (augur-data's MAX_LIST_BYTES), so STYLES_CAP trips
+# only on a list made some other way.
+STYLES_CAP=$((512 * 1024))     # Augur refuses a bigger list (MAX_STYLES_BYTES)
+ICONS_CAP=$((2 * 1024 * 1024)) # MAX_ICONS_BYTES
+REASONS_CAP=$((1024 * 1024))   # MAX_REASONS_BYTES
+STARTER_CAP=$((1024 * 1024))
+STARTER_GROWTH_PCT=150 # starter.json may grow to this share of its old size
+TAGS_CAP=$((256 * 1024))
+ARAMKIT_CAP=$((256 * 1024))
+PACK_DROP_PCT=10     # champions, champions with tiers, augments
+STYLES_DROP_PCT=30   # styles in the list
+REASONS_DROP_PCT=30  # card lines
+STYLES_CHANGE_PCT=40 # share of the list's entries (styles and champions) that changes without a WARN
+HAND_FILES=(styles.edits.json tags.edits.json)
+
+failed=0
+pass() { printf 'PASS %s\n' "$1"; }
+warn() { printf 'WARN %s\n' "$1"; }
+fail() {
+  printf 'FAIL %s\n' "$1"
+  failed=1
+}
+bytes() { wc -c <"$1" | tr -d ' '; }
+listed() { paste -sd ' ' - <<<"$1"; }
+# either <check> <what> <found>: FAIL naming what was found, or PASS when nothing was.
+either() { if [[ -n $3 ]]; then fail "$1: $2: $(listed "$3")"; else pass "$1"; fi; }
+is_number() { [[ $1 =~ ^[0-9]+$ ]]; }
+
+# cap <file> <limit>
+cap() {
+  local n
+  n=$(bytes "$after/$1")
+  if ((n > $2)); then fail "2 size: $1 is $n bytes, over $2"; else pass "2 size: $1 $n bytes (cap $2)"; fi
+}
+
+# version_up <file>: a changed file must carry a higher version.
+version_up() {
+  local old new
+  old=$(jq -r '.version' "$before/$1")
+  new=$(jq -r '.version' "$after/$1")
+  if ! is_number "$old" || ! is_number "$new"; then
+    fail "3 version: $1 has no whole-number version (v$old -> v$new)"
+  elif cmp -s "$before/$1" "$after/$1"; then
+    pass "3 version: $1 unchanged at v$new"
+  elif ((new > old)); then
+    pass "3 version: $1 v$old -> v$new"
+  else
+    fail "3 version: $1 changed but is v$new (was v$old), so no installed Augur would take it"
+  fi
+}
+
+# icons.bin: magic "AUGI", then the list version as 8 little-endian bytes.
+icons_version() { od -An -t u8 -j 4 -N 8 "$1" | tr -d ' '; }
+
+# drop <label> <old> <new> <pct>: fails when new is more than pct% below old.
+drop() {
+  if (($3 * 100 < $2 * (100 - $4))); then
+    fail "7 counts: $1 fell from $2 to $3 (more than $4%)"
+  else
+    pass "7 counts: $1 $2 -> $3"
+  fi
+}
+
+# patch_at_least <old> <new>: "16.23" style, compared part by part as numbers.
+patch_at_least() {
+  local o1 o2 n1 n2
+  IFS=. read -r o1 o2 _ <<<"$1"
+  IFS=. read -r n1 n2 _ <<<"$2"
+  if ! { is_number "$o1" && is_number "$o2" && is_number "$n1" && is_number "$n2"; }; then
+    return 1
+  fi
+  ((n1 > o1 || (n1 == o1 && n2 >= o2)))
+}
+
+files_mode() {
+  before=$1
+  after=$2
+  local listing_b listing_a f
+  listing_b=$(cd "$before" && find . -type f | sort)
+  listing_a=$(cd "$after" && find . -type f | sort)
+
+  # 6 first: the later checks read the JSON.
+  local broken=0
+  while IFS= read -r f; do
+    # Exactly one JSON object: jq empty would take an empty file.
+    if ! jq -es 'length == 1 and (.[0] | type == "object")' "$after/$f" >/dev/null 2>&1; then
+      fail "6 JSON: $f isn't a JSON object"
+      broken=1
+    fi
+  done < <(grep '\.json$' <<<"$listing_a")
+  if ((broken)); then
+    echo "Stopped: the other checks need every JSON file to parse."
+    return
+  fi
+  pass "6 JSON: every file parses"
+
+  local missing extra
+  missing=$(comm -23 <(echo "$listing_b") <(echo "$listing_a"))
+  extra=$(comm -13 <(echo "$listing_b") <(echo "$listing_a"))
+  either "4 no deletion" gone "$missing"
+  either "5 only known files" new "$extra"
+  if [[ -n $missing$extra ]]; then
+    echo "Stopped: the other checks compare the same files."
+    return
+  fi
+  for f in "${HAND_FILES[@]}"; do
+    if cmp -s "$before/$f" "$after/$f"; then
+      pass "5 hand file: $f unchanged"
+    else
+      fail "5 hand file: $f changed (only people edit it)"
+    fi
+  done
+
+  cap styles.json "$STYLES_CAP"
+  cap icons.bin "$ICONS_CAP"
+  cap reasons.json "$REASONS_CAP"
+  cap starter.json "$STARTER_CAP"
+  cap tags.auto.json "$TAGS_CAP"
+  cap sources/aramkit.json "$ARAMKIT_CAP"
+  local sb sa
+  sb=$(bytes "$before/starter.json")
+  sa=$(bytes "$after/starter.json")
+  if ((sa * 100 > sb * STARTER_GROWTH_PCT)); then
+    fail "2 size: starter.json grew from $sb to $sa bytes, past $STARTER_GROWTH_PCT%"
+  else
+    pass "2 size: starter.json growth $sb -> $sa bytes"
+  fi
+
+  version_up styles.json
+  version_up reasons.json
+  local iv lv
+  iv=$(icons_version "$after/icons.bin")
+  lv=$(jq -r .version "$after/styles.json")
+  if [[ $(head -c 4 "$after/icons.bin") != AUGI ]]; then
+    fail "3 version: icons.bin isn't an Augur icon file"
+  elif [[ $iv != "$lv" ]]; then
+    fail "3 version: icons.bin is for v$iv, styles.json is v$lv (Augur would refuse the icons)"
+  else
+    pass "3 version: icons.bin matches styles.json v$lv"
+  fi
+
+  # count <file> <jq filter>: the filter's number, before and after.
+  count() { echo "$(jq "$2" "$before/$1") $(jq "$2" "$after/$1")"; }
+  local q old new
+  for q in '.champions | length' '.tiers | length' '.augments | length'; do
+    read -r old new <<<"$(count starter.json "$q")"
+    drop "starter.json $q" "$old" "$new" "$PACK_DROP_PCT"
+  done
+  read -r old new <<<"$(count styles.json '.styles | length')"
+  drop "styles.json .styles | length" "$old" "$new" "$STYLES_DROP_PCT"
+  read -r old new <<<"$(count reasons.json '[.strong[], .weak[] | length] | add // 0')"
+  drop "reasons.json card lines" "$old" "$new" "$REASONS_DROP_PCT"
+  local lost
+  lost=$(jq -rn --slurpfile e "$after/styles.edits.json" --slurpfile s "$after/styles.json" \
+    '([$e[0].styles[]?.id] - [$s[0].styles[].id]) | join(" ")')
+  if [[ -n $lost ]]; then
+    fail "7 counts: hand styles missing from styles.json: $lost"
+  else
+    pass "7 counts: every hand style is in styles.json"
+  fi
+
+  local seq_b seq_a p_b p_a
+  seq_b=$(jq -r .aramhex_seq "$before/starter.json")
+  seq_a=$(jq -r .aramhex_seq "$after/starter.json")
+  p_b=$(jq -r .patch "$before/starter.json")
+  p_a=$(jq -r .patch "$after/starter.json")
+  if ! is_number "$seq_b" || ! is_number "$seq_a" || ((seq_a < seq_b)); then
+    fail "8 no going back: AramHex seq $seq_b -> $seq_a"
+  else
+    pass "8 no going back: AramHex seq $seq_b -> $seq_a"
+  fi
+  if patch_at_least "$p_b" "$p_a"; then
+    pass "8 no going back: patch $p_b -> $p_a"
+  else
+    fail "8 no going back: patch $p_b -> $p_a"
+  fi
+
+  local share changed total
+  share=$(jq -rn --slurpfile a "$before/styles.json" --slurpfile b "$after/styles.json" '
+    def entries(x): ((x.styles // []) | map({key: ("style " + .id), value: .}))
+                  + ((x.champions // {}) | to_entries | map({key: ("champion " + .key), value: .value}))
+                  | from_entries;
+    entries($a[0]) as $o | entries($b[0]) as $n
+    | (($o | keys) + ($n | keys) | unique) as $ids
+    | ([$ids[] | select($o[.] != $n[.])] | length) as $changed
+    | "\($changed) \($ids | length)"')
+  read -r changed total <<<"$share"
+  if ((total > 0 && changed * 100 > total * STYLES_CHANGE_PCT)); then
+    warn "12 change share: $changed of $total list entries changed (over $STYLES_CHANGE_PCT%)"
+  else
+    pass "12 change share: $changed of $total list entries changed"
+  fi
+
+  local leaks
+  leaks=$(grep -rlaE '/home/|/Users/|\\Users\\' "$after" || true)
+  if [[ -n $leaks ]]; then
+    fail "13 no local paths: in $(listed "${leaks//"$after"\//}")"
+  else
+    pass "13 no local paths"
+  fi
+}
+
+paths_mode() {
+  local base=$1 changed outside deleted
+  changed=$({
+    git diff --no-renames --name-only "$base"
+    git ls-files --others --exclude-standard
+  } | sort -u)
+  outside=$(grep -v '^data/' <<<"$changed" || true)
+  deleted=$(git diff --no-renames --name-status "$base" | awk '$1 == "D" { print $2 }')
+  either "5 only data/" "also changed" "$outside"
+  either "4 no deletion (git)" deleted "$deleted"
+}
+
+message_mode() {
+  local before=$1 after=$2 moved="" f old new
+  printf 'Data: refresh for patch %s (AramHex seq %s)\n' \
+    "$(jq -r .patch "$after/starter.json")" "$(jq -r .aramhex_seq "$after/starter.json")"
+  for f in styles reasons; do
+    old=$(jq -r .version "$before/$f.json")
+    new=$(jq -r .version "$after/$f.json")
+    if [[ $old != "$new" ]]; then moved+="${moved:+, }$f v$new"; fi
+  done
+  if [[ -n $moved ]]; then printf '\n%s\n' "$moved"; fi
+}
+
+usage() {
+  echo "usage: $0 files <before-dir> <after-dir> | paths <base-rev> | message <before-dir> <after-dir>" >&2
+  exit 2
+}
+two_dirs() { [[ $# == 2 && -d $1 && -d $2 ]] || usage; }
+
+mode=${1:-}
+shift || true
+case $mode in
+files)
+  two_dirs "$@"
+  files_mode "$1" "$2"
+  ;;
+paths)
+  [[ $# == 1 ]] || usage
+  paths_mode "$1"
+  ;;
+message)
+  two_dirs "$@"
+  message_mode "$1" "$2"
+  ;;
+*) usage ;;
+esac
+exit "$failed"

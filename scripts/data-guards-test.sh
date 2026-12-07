@@ -1,0 +1,217 @@
+#!/usr/bin/env bash
+# Tests for scripts/data-guards.sh. Each bad copy of data/ must fail with its guard, and the real
+# tree must pass. Works on temp copies and a temp git repo only. Run: bash scripts/data-guards-test.sh
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/.." && pwd)
+guards="$here/data-guards.sh"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+passed=0
+failed=0
+
+ok() { passed=$((passed + 1)); }
+not_ok() {
+  failed=$((failed + 1))
+  printf 'not ok: %s\n%s\n' "$1" "$2"
+}
+expect_pass() {
+  local name=$1 out
+  shift
+  if out=$("$@" 2>&1); then ok; else not_ok "$name should pass" "$out"; fi
+}
+# expect_fail <name> <guard number> <command...>: fails, with a "FAIL <n> " line.
+expect_fail() {
+  local name=$1 want=$2 out
+  shift 2
+  if out=$("$@" 2>&1); then
+    not_ok "$name should fail" "$out"
+  elif grep -q "^FAIL $want " <<<"$out"; then
+    ok
+  else
+    not_ok "$name should fail with guard $want" "$out"
+  fi
+}
+# expect_warn <name> <guard number> <command...>: passes, with a "WARN <n> " line.
+expect_warn() {
+  local name=$1 want=$2 out
+  shift 2
+  if ! out=$("$@" 2>&1); then
+    not_ok "$name should pass" "$out"
+  elif grep -q "^WARN $want " <<<"$out"; then
+    ok
+  else
+    not_ok "$name should warn with guard $want" "$out"
+  fi
+}
+# expect_usage <name> <command...>: exits 2, the usage error.
+expect_usage() {
+  local name=$1 code=0
+  shift
+  "$@" >/dev/null 2>&1 || code=$?
+  if [[ $code == 2 ]]; then ok; else not_ok "$name should be a usage error" "exit $code"; fi
+}
+
+fresh() {
+  rm -rf "$tmp/before" "$tmp/after"
+  cp -r "$repo/data" "$tmp/before"
+  cp -r "$repo/data" "$tmp/after"
+}
+# jqa <file> <filter>: rewrite after/<file> with a jq filter.
+jqa() {
+  jq "$2" "$tmp/after/$1" >"$tmp/x.json"
+  mv "$tmp/x.json" "$tmp/after/$1"
+}
+# icons_v <n>: set after/icons.bin's version (bytes 4..11, little endian; n < 256).
+icons_v() {
+  printf '%b' "\\x$(printf %02x "$1")\\0\\0\\0\\0\\0\\0\\0" |
+    dd of="$tmp/after/icons.bin" bs=1 seek=4 conv=notrunc status=none
+}
+# A real-looking new list: one style's play line changes and the version goes up with its icons.
+new_list() {
+  local v
+  v=$(($(jq .version "$tmp/before/styles.json") + 1))
+  jqa styles.json ".styles[0].play = \"Alternate the loop spells.\" | .version = $v"
+  icons_v "$v"
+}
+# pad <file> <bytes>: grow after/<file> by about that many bytes.
+pad() {
+  head -c "$2" /dev/zero | tr '\0' x >"$tmp/pad"
+  jq --rawfile p "$tmp/pad" '.pad = $p' "$tmp/after/$1" >"$tmp/x.json"
+  mv "$tmp/x.json" "$tmp/after/$1"
+}
+files() { "$guards" files "$tmp/before" "$tmp/after"; }
+
+# --- files mode ---
+fresh
+expect_pass "the real data unchanged" files
+fresh
+new_list
+expect_pass "a new list one version up" files
+expect_usage "a missing folder" "$guards" files "$tmp/before" "$tmp/nowhere"
+expect_usage "a missing argument" "$guards" files "$tmp/before"
+
+fresh
+pad styles.json 600000
+jqa styles.json '.version += 1'
+icons_v "$(jq .version "$tmp/after/styles.json")"
+expect_fail "styles.json over its cap" 2 files
+fresh
+pad sources/aramkit.json 300000
+expect_fail "the ARAMKit digest over its cap" 2 files
+fresh
+pad starter.json 200000
+expect_fail "starter.json past 150% of its old size" 2 files
+
+fresh
+jqa styles.json '.styles[0].play = "changed"'
+expect_fail "a changed list at the same version" 3 files
+fresh
+jqa reasons.json '.version -= 1'
+expect_fail "reasons going down a version" 3 files
+fresh
+jqa styles.json '.styles[0].play = "changed" | .version += 1'
+expect_fail "icons.bin left at the old version" 3 files
+
+fresh
+rm "$tmp/after/reasons.json"
+expect_fail "a deleted file" 4 files
+fresh
+echo '{}' >"$tmp/after/extra.json"
+expect_fail "a new file" 5 files
+fresh
+jqa styles.edits.json '.odd_kits.Ryze = "changed"'
+expect_fail "a changed hand file" 5 files
+
+fresh
+printf '{' >>"$tmp/after/tags.auto.json"
+expect_fail "broken JSON" 6 files
+
+fresh
+: >"$tmp/after/tags.auto.json"
+expect_fail "an empty JSON file" 6 files
+
+fresh
+jqa starter.json '.champions |= .[: (length * 8 / 10 | floor)]'
+expect_fail "a fifth of the champions gone" 7 files
+fresh
+jqa starter.json '.tiers |= with_entries(select(.key | tonumber % 5 != 0))'
+expect_fail "a fifth of the tier rows gone" 7 files
+fresh
+jqa styles.json '.styles |= map(select(.id != "archmage-loop")) | .version += 1'
+icons_v "$(jq .version "$tmp/after/styles.json")"
+expect_fail "a hand style missing" 7 files
+fresh
+jqa reasons.json '.strong = {} | .version += 1'
+expect_fail "most card lines gone" 7 files
+
+fresh
+jqa starter.json '.aramhex_seq -= 1'
+expect_fail "the AramHex seq going back" 8 files
+fresh
+jqa starter.json '.patch = "16.9"'
+expect_fail "the patch going back (16.23 -> 16.9)" 8 files
+fresh
+jqa starter.json '.patch = "16.100"'
+expect_pass "the patch going forward (16.23 -> 16.100)" files
+
+fresh
+jqa styles.json '.champions |= with_entries(.value.core_items = []) | .styles |= map(.play = "x")'
+jqa styles.json '.version += 1'
+icons_v "$(jq .version "$tmp/after/styles.json")"
+expect_warn "most of the list changed at once" 12 files
+
+fresh
+jqa tags.auto.json '.["1001"] = ["/home/runner/work"]'
+expect_fail "a local path in the data" 13 files
+
+# --- message mode ---
+fresh
+expect_pass "a message for unchanged lists" "$guards" message "$tmp/before" "$tmp/after"
+msg=$("$guards" message "$tmp/before" "$tmp/after" || true)
+patch=$(jq -r .patch "$repo/data/starter.json")
+seq=$(jq -r .aramhex_seq "$repo/data/starter.json")
+want="Data: refresh for patch $patch (AramHex seq $seq)"
+if [[ $msg == "$want" ]]; then ok; else not_ok "one-line message" "$msg"; fi
+new_list
+jqa reasons.json '.version += 1'
+msg=$("$guards" message "$tmp/before" "$tmp/after" || true)
+sv=$(jq .version "$tmp/after/styles.json")
+rv=$(jq .version "$tmp/after/reasons.json")
+want=$(printf '%s\n\nstyles v%s, reasons v%s' "Data: refresh for patch $patch (AramHex seq $seq)" "$sv" "$rv")
+if [[ $msg == "$want" ]]; then ok; else not_ok "message with moved versions" "$msg"; fi
+
+# --- paths mode, in a throwaway repo ---
+g() {
+  git -C "$tmp/repo" -c user.name=test -c user.email=test@example.invalid \
+    -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"
+}
+rm -rf "$tmp/repo"
+mkdir -p "$tmp/repo"
+cp -r "$repo/data" "$tmp/repo/data"
+echo readme >"$tmp/repo/README.md"
+g init -q
+g add -A
+g commit -q -m base
+base=$(g rev-parse HEAD)
+paths() { (cd "$tmp/repo" && "$guards" paths "$base"); }
+expect_pass "nothing changed" paths
+jq '.version += 1' "$tmp/repo/data/reasons.json" >"$tmp/x.json"
+mv "$tmp/x.json" "$tmp/repo/data/reasons.json"
+expect_pass "only data/ changed" paths
+g commit -q -am "data"
+expect_pass "only data/ changed, committed" paths
+echo more >>"$tmp/repo/README.md"
+expect_fail "a file outside data/ changed" 5 paths
+g checkout -q -- README.md
+echo x >"$tmp/repo/notes.txt"
+expect_fail "a new file outside data/" 5 paths
+rm "$tmp/repo/notes.txt"
+rm "$tmp/repo/data/tags.edits.json"
+expect_fail "a deleted data file" 4 paths
+g checkout -q -- data
+g mv README.md data/README.md
+expect_fail "a file moved into data/" 4 paths
+
+echo "data-guards-test: $passed passed, $failed failed"
+[[ $failed == 0 ]]
