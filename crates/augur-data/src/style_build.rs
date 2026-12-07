@@ -954,6 +954,29 @@ mod tests {
     }
 
     #[test]
+    fn an_abyss_only_item_stays_in_the_core_build_aramhex_names_by_its_copy() {
+        // Data Dragon has Hubris on the Abyss only as its copy 126697, and AramHex names it so too.
+        let mut sample: serde_json::Value = serde_json::from_str(ITEMS_SAMPLE).unwrap();
+        let data = sample["data"].as_object_mut().unwrap();
+        data.insert(
+            "6697".into(),
+            serde_json::json!({"name": "Hubris", "maps": {"12": false}, "gold": {"purchasable": true, "total": 2800}}),
+        );
+        data.insert(
+            "126697".into(),
+            serde_json::json!({"name": "Hubris", "maps": {"12": true}, "gold": {"purchasable": true, "total": 2950}}),
+        );
+        let f = Fixture {
+            items: Items::parse(&sample.to_string()).unwrap(),
+            core_builds: items::core_builds(r#"{"1": [{"games": 1, "items": ["126697", "3118"]}]}"#).unwrap(),
+            ..fixture()
+        };
+        let built = run_fixture(EDITS, None, &Auto::default(), &f).unwrap();
+        assert_eq!(built.styles.champions[&1].core_items, vec![6697, 3118]);
+        assert_eq!(built.styles.items.get(&6697).map(String::as_str), Some("Hubris"));
+    }
+
+    #[test]
     fn resolves_names_and_collects_the_items_it_uses() {
         let built = run(EDITS, None).unwrap();
         let s = &built.styles;
