@@ -359,7 +359,7 @@ mod tests {
 
     fn spells(pairs: usize) -> LobbySpells {
         let pair = SpellPair { spells: [4, 32], names: ["Flash".into(), "Mark".into()], win_rate: 52.1 };
-        LobbySpells { champion: "Annie".into(), pairs: vec![pair; pairs] }
+        LobbySpells { champion: "Annie".into(), pairs: vec![pair; pairs], current: None }
     }
 
     /// Annie's three pairs on patch 16.23.
@@ -376,6 +376,7 @@ mod tests {
                 pair([4, 6], ["Flash", "Ghost"], 50.88),
                 pair([4, 32], ["Flash", "Mark"], 49.95),
             ],
+            current: None,
         }
     }
 
@@ -669,6 +670,7 @@ mod tests {
         let few = LobbySpells {
             champion: "Annie".into(),
             pairs: vec![SpellPair { spells: [4, 32], names: ["Flash".into(), "Mark".into()], win_rate: 0.0 }],
+            current: None,
         };
         let shapes = painted(&few, &mut icons_for(&[]), 1.0);
         let lines: Vec<&str> = texts(&shapes).iter().map(|t| t.galley.text()).collect();
@@ -753,6 +755,7 @@ mod tests {
                 SpellPair { spells: [4, 7], names: ["Flash".into(), "Heal".into()], win_rate: 51.0 },
                 SpellPair { spells: [4, 6], names: ["Flash".into(), "Ghost".into()], win_rate: 50.0 },
             ],
+            current: None,
         };
         let (shapes, rows, _) =
             run(&short, Layout::Panel, &[Set, Failed], &mut icons_for(&[]), Pos2::ZERO, 1.0);

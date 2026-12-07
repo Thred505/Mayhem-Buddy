@@ -27,6 +27,9 @@ pub struct LobbySpells {
     pub champion: String,
     /// At most three pairs, best first; never empty.
     pub pairs: Vec<SpellPair>,
+    /// The pair you hold now (D, F), from the champion-select session; `None` before it's read,
+    /// or when the session has no cell for you.
+    pub current: Option<[i64; 2]>,
 }
 
 impl LobbySpells {
@@ -47,7 +50,11 @@ impl LobbySpells {
                 Some(SpellPair { spells, names, win_rate: f32::from(p.rate) / 100.0 })
             })
             .collect();
-        (!pairs.is_empty()).then(|| LobbySpells { champion: pack.champions[champion].name.clone(), pairs })
+        (!pairs.is_empty()).then(|| LobbySpells {
+            champion: pack.champions[champion].name.clone(),
+            pairs,
+            current: None,
+        })
     }
 }
 

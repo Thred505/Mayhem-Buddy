@@ -738,11 +738,15 @@ impl<'a> Runner<'a> {
             match read {
                 // Your champion, or none yet (the client sends 0).
                 Some(Ok(r)) if r.status == 200 => {
-                    self.spells_champion = riot::champ_select_champion(&r.text());
-                    let spells = self
+                    let text = r.text();
+                    self.spells_champion = riot::champ_select_champion(&text);
+                    let mut spells = self
                         .spells_champion
                         .zip(self.styles.as_ref())
                         .and_then(|(id, styles)| (self.spells_for)(&self.pack, styles, id));
+                    if let Some(spells) = spells.as_mut() {
+                        spells.current = riot::champ_select_spells(&text);
+                    }
                     // A mark was for the champion it was set on.
                     if spells.as_ref().map(|s| &s.champion) != self.spells.as_ref().map(|s| &s.champion) {
                         self.set = None;
@@ -764,7 +768,9 @@ impl<'a> Runner<'a> {
     /// why it's hidden. Behind another window it keeps its place, only hidden.
     fn say_lobby(&mut self) {
         let Some(lobby) = self.lobby() else { return };
-        if self.spells_said.as_ref() != Some(&lobby.spells) {
+        // The pair you hold changes without a new line: only the champion's pairs are said.
+        let said = LobbySpells { current: None, ..lobby.spells.clone() };
+        if self.spells_said.as_ref() != Some(&said) {
             let pairs: Vec<String> = lobby
                 .spells
                 .pairs
@@ -777,7 +783,7 @@ impl<'a> Runner<'a> {
                 })
                 .collect();
             self.say(&format!("Spells: {} — {}", lobby.spells.champion, pairs.join(" / ")));
-            self.spells_said = Some(lobby.spells.clone());
+            self.spells_said = Some(said);
         }
         // A minimized client's rect is where Windows parks it: not worth saying.
         if !self.client_said
@@ -1970,7 +1976,7 @@ pub(crate) mod tests {
             2 => ("Zed", 53.0),
             5 => {
                 let pairs = vec![pair([4, 32], ["Flash", "Mark"], 0.0)];
-                return Some(LobbySpells { champion: "Kayle".into(), pairs });
+                return Some(LobbySpells { champion: "Kayle".into(), pairs, current: None });
             }
             _ => return None,
         };
@@ -1981,6 +1987,7 @@ pub(crate) mod tests {
                 pair([4, 7], ["Flash", "Heal"], 51.0),
                 pair([6, 32], ["Ghost", "Mark"], 49.5),
             ],
+            current: None,
         })
     }
 
@@ -2048,6 +2055,45 @@ pub(crate) mod tests {
         r.click_spells(&mut env, [99, 98], ms(t0, 200));
         assert_eq!(r.lobby().unwrap().answered, before + 2);
         assert!(env.patches().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_lobby_says_which_pair_you_hold_and_republishes_when_it_changes() {
+        let dir = logs_dir("lobby-current");
+        let ocr = three_cards();
+        let t0 = Instant::now();
+        let (mut r, mut env) = in_champ_select(&ocr, &dir, t0, 2400, 1);
+        env.holding(1, [FLASH, MARK]);
+        let shown = std::cell::RefCell::new(Vec::new());
+        let mut last = Some(None);
+        let mut publish = |l: &Option<Lobby>| shown.borrow_mut().push(l.clone());
+        r.tick(&mut env, t0);
+        publish_changed(&mut last, r.lobby(), &mut publish);
+        assert_eq!(r.lobby().and_then(|l| l.spells.current), Some([FLASH, MARK]));
+        // The same pair a second later: nothing new.
+        r.tick(&mut env, ms(t0, 1_000));
+        publish_changed(&mut last, r.lobby(), &mut publish);
+        assert_eq!(shown.borrow().len(), 1);
+        // You change a spell in the client: the next read has it, published once.
+        env.holding(1, [FLASH, IGNITE]);
+        r.tick(&mut env, ms(t0, 2_000));
+        publish_changed(&mut last, r.lobby(), &mut publish);
+        assert_eq!(r.lobby().and_then(|l| l.spells.current), Some([FLASH, IGNITE]));
+        assert_eq!(shown.borrow().len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn without_your_cell_the_lobby_holds_no_current_pair() {
+        let dir = logs_dir("lobby-current-none");
+        let ocr = three_cards();
+        let t0 = Instant::now();
+        let (mut r, mut env) = in_champ_select(&ocr, &dir, t0, 2400, 1);
+        // `champion(id)` writes a session whose cell has no spell ids.
+        r.tick(&mut env, t0);
+        assert!(r.lobby().is_some());
+        assert_eq!(r.lobby().and_then(|l| l.spells.current), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -219,6 +219,7 @@ pub fn lobby(out: &Path, scale: f32, faces: impl Fn() -> UiFaces) -> usize {
             pair([4, 13], ["Flash", "Clarity"], 51.26),
             pair([4, 32], ["Flash", "Mark"], 49.95),
         ],
+        current: None,
     };
     let shots: [(&str, lobby::Layout, &[lobby::RowState]); 6] = [
         ("lobby-spells", Panel, &[]),

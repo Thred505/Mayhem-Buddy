@@ -1166,7 +1166,11 @@ mod spells_window_tests {
 
     fn three() -> LobbySpells {
         let pair = |spells: [i64; 2]| SpellPair { spells, names: ["A".into(), "B".into()], win_rate: 50.0 };
-        LobbySpells { champion: "Annie".into(), pairs: vec![pair([4, 32]), pair([4, 7]), pair([6, 32])] }
+        LobbySpells {
+            champion: "Annie".into(),
+            pairs: vec![pair([4, 32]), pair([4, 7]), pair([6, 32])],
+            current: None,
+        }
     }
 
     #[test]
