@@ -16,6 +16,10 @@ static ATTACKS: LazyLock<Regex> =
 static CRIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bcrit").expect("crit regex"));
 static ALLY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bally\b").expect("ally regex"));
 static RESETS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"resets? the cooldown").expect("resets regex"));
+/// Haste for the Snowball, a summoner spell: not more casts of your spells.
+static SNOWBALL_HASTE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"ability haste on (?:your )?snowball|snowball gains ability haste").expect("snowball regex")
+});
 /// Health, armor or magic resist the card gives you: a gain word, maybe "you", maybe an amount or
 /// "bonus"/"max", then the stat. The word after it is read too, to drop a "max Health Shield" or an
 /// "Armor Penetration".
@@ -71,13 +75,14 @@ impl AugmentFacts {
         let uses = |k: &str| e.uses.contains(k);
         let convert = has("convert all of your attack speed");
         let ap = has("ability power") || has("magic penetration");
-        let ad = has("attack damage") || has("lethality");
+        let ad = has("attack damage") || has("lethality") || has("armor penetration");
         let adaptive = has("adaptive force");
         let no_ult = has("cannot use your ultimate");
+        let haste = SNOWBALL_HASTE.replace_all(&t, "").contains("ability haste");
         AugmentFacts {
             range: has("attack range") || gives("range"),
             casts: convert
-                || has("ability haste")
+                || haste
                 || has("cooldown reduction")
                 || has("refund")
                 || RESETS.is_match(&t)
@@ -333,6 +338,43 @@ mod tests {
         assert!(AugmentFacts::new("Your basic attacks hit harder.", None).onhit);
         assert!(AugmentFacts::new("Your critical strikes burn.", None).crit);
         assert!(AugmentFacts::new("x", Some(&entry(&[], &[], "heals or shields on allies"))).ally_hs);
+    }
+
+    #[test]
+    fn armor_penetration_is_ad_text() {
+        let thread = AugmentFacts::new(
+            "Gain N% %i:scaleAPen% Armor Penetration and %i:scaleMPen% Magic Penetration.",
+            None,
+        );
+        assert!(!thread.ap_only && !thread.ad_only, "Thread the Needle names both");
+        assert!(AugmentFacts::new("Gain N% Armor Penetration.", None).ad_only);
+    }
+
+    // Real texts (16.23): the Snowball is a summoner spell, so its haste isn't more casts.
+    #[test]
+    fn ability_haste_on_the_snowball_isnt_more_casts() {
+        let snowball = [
+            (
+                "Snowday",
+                "Gain 100 Ability Haste on your Snowball. It deals additional magic damage when hitting an enemy. If you don't have one, gain a Snowball.",
+            ),
+            (
+                "Biggest Snowball Ever",
+                "Gain N Ability Haste on Snowball. Your snowball is BIG and will pass through minions. It Slows, Knocks Up champions, and deals additional damage. If you don't have one, gain a Snowball.",
+            ),
+            (
+                "Holy Snowball",
+                "Gain N Ability Haste on Snowball. You are briefly Invulnerable when you dash with Snowball. If you don't have one, gain a Snowball.",
+            ),
+            (
+                "Pinball",
+                "Your Snowball gains Ability Haste and deals extra True Damage. When the Snowball bounces off walls, it increases in size and damage and has a reduced Cooldown.",
+            ),
+        ];
+        for (name, text) in snowball {
+            assert!(!AugmentFacts::new(text, None).casts, "{name}");
+        }
+        assert!(AugmentFacts::new("Gain N Ability Haste. Gain a Snowball.", None).casts, "haste for you");
     }
 
     #[test]
