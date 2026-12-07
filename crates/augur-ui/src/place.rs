@@ -17,8 +17,10 @@ pub const REROLL_BOTTOM: f32 = 741.0;
 pub const UNDER_GAP: f32 = 29.0;
 /// The line boxes of the two lines under the cards: 26 and 24 px type at line height 1.15.
 pub const UNDER_ROWS: [f32; 2] = [26.0 * 1.15, 24.0 * 1.15];
-/// A note's line box: 23 px type at line height 1.05.
-pub const NOTE_ROW: f32 = 23.0 * 1.05;
+/// A note's line box at 1080p: `NOTE_TYPE` px sans on 21 px rows, two rows.
+pub const NOTE_ROW: f32 = 21.0;
+/// A note's type size at 1080p: Segoe UI Semibold, the tracker's sans.
+pub const NOTE_TYPE: f32 = 16.0;
 /// The win rate's line box at 1080p; its number is `RATE_TYPE` px type set in it.
 pub const RATE_SIZE: f32 = 24.0;
 /// The win rate's type size at 1080p: Segoe UI Semibold, the tracker's sans.
@@ -274,7 +276,7 @@ mod tests {
         assert_eq!(m.stroke, pos2(841.0, 661.0));
         assert_eq!(m.note.min, pos2(921.0, 597.0));
         assert_eq!(m.rate, pos2(923.0, 649.0));
-        assert!(near(m.note.width(), 170.0) && near(m.note.height(), 48.3), "{:?}", m.note);
+        assert!(near(m.note.width(), 170.0) && near(m.note.height(), 42.0), "{:?}", m.note);
     }
 
     #[test]

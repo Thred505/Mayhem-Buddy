@@ -1,10 +1,10 @@
 //! The overlay, marked in ink: on each card a scrim rising from its bottom edge, a pen stroke, the
-//! grade at −3° with its win rate at its foot, and a margin note; under the cards, two lines on an
-//! edgeless shade; without cards, the combo tracker at the left edge (`combo`). Every effect is
-//! plain egui: meshes with vertex colors, triangle strips and offset copies of the text, no blur.
+//! brush grade at −3°, with its win rate at its foot and a margin note in the sans; under the
+//! cards, two lines in Caveat on an edgeless shade; without cards, the combo tracker at the left
+//! edge (`combo`). Every effect is plain egui: meshes with vertex colors, triangle strips and offset copies of the text, no blur.
 //! `paint` draws an `Overlay` on the overlay window's painter.
 
-use crate::place::{self, NOTE_ROW, RATE_SIZE, RATE_TYPE, Scale};
+use crate::place::{self, NOTE_ROW, NOTE_TYPE, RATE_SIZE, RATE_TYPE, Scale};
 use crate::theme::{FADED, FAR, INK, NEAR, OUTLINE, QUIET, REACHED, SCRIM};
 use crate::{brand, fonts};
 use augur_core::geometry;
@@ -219,16 +219,22 @@ fn paint_card(painter: &Painter, card: &Card, s: Scale) {
     let grade = painter.layout_no_wrap(letter.to_string(), fonts::brush(s.len(76.0)), color);
     let at = m.grade - grade.size() / 2.0;
     outlined(painter, &grade, at, color, GRADE_OUTLINE, TILT.to_radians(), s);
-    let (size, row, width) = (s.len(23.0), s.len(NOTE_ROW), m.note.width());
-    let measure = measure(painter, size);
+    let (font, row, width) = (fonts::strong(s.len(NOTE_TYPE)), s.len(NOTE_ROW), m.note.width());
+    let measure = |text: &str| painter.layout_no_wrap(text.to_string(), font.clone(), QUIET).size().x;
+    let sans = |text: String, color: Color32| {
+        let format =
+            TextFormat { font_id: font.clone(), color, line_height: Some(row), ..Default::default() };
+        painter.layout_job(LayoutJob::single_section(text, format))
+    };
+    let at = |pos: Pos2, galley: &Arc<Galley>, color: Color32| {
+        outlined_at(painter, galley, pos, Some(color), SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
+    };
     match card.grade {
         // "few games" on line 1 and the note on line 2, each on one line.
         Grade::FewGames => {
-            let few = hand(painter, &cut("few games", width, &measure), size, row, FADED);
-            outlined(painter, &few, m.note.min, FADED, HAND_OUTLINE, 0.0, s);
+            at(m.note.min, &sans(cut("few games", width, measure), FADED), FADED);
             if let Some(note) = &card.note {
-                let line = hand(painter, &cut(note, width, &measure), size, row, INK);
-                outlined(painter, &line, m.note.min + vec2(0.0, row), INK, HAND_OUTLINE, 0.0, s);
+                at(m.note.min + vec2(0.0, row), &sans(cut(note, width, measure), QUIET), QUIET);
             }
         }
         Grade::Letter(letter) => {
@@ -237,8 +243,7 @@ fn paint_card(painter: &Painter, card: &Card, s: Scale) {
                 outlined_at(painter, &line, m.rate, None, SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
             }
             if let Some(note) = &card.note {
-                let lines = hand(painter, &balance(note, width, &measure), size, row, INK);
-                outlined(painter, &lines, m.note.min, INK, HAND_OUTLINE, 0.0, s);
+                at(m.note.min, &sans(balance(note, width, measure), QUIET), QUIET);
             }
         }
     }
@@ -502,7 +507,7 @@ mod tests {
         let shapes = painted(&rated(Grade::Letter('S'), 54.2, Some("Fits Back To Basics")), 1.0);
         assert_eq!(
             inked(&shapes),
-            vec![("S".into(), INK), ("54.2%".into(), REACHED), ("Fits Back To Basics".into(), INK)],
+            vec![("S".into(), INK), ("54.2%".into(), REACHED), ("Fits Back To Basics".into(), QUIET)],
             "grade, its number, then the note"
         );
         let texts = texts(&shapes);
@@ -510,7 +515,7 @@ mod tests {
         let m = place::card(frames(Layout::Three)[1], Scale::new(1080, 1.0));
         assert!((rate.pos - m.rate).length() < 0.01, "{:?} {:?}", rate.pos, m.rate);
         assert_eq!(rate.angle, 0.0);
-        assert_eq!(texts[10].override_text_color, Some(Color32::from_black_alpha(128)), "the hand outline");
+        assert_eq!(texts[10].override_text_color, Some(Color32::from_black_alpha(128)), "the sans drop");
         let box_ = Rect::from_min_size(rate.pos, rate.galley.size());
         assert!(box_.width() < 80.0 && box_.top() >= m.note.bottom(), "{box_:?}");
     }
@@ -541,7 +546,24 @@ mod tests {
         assert!(texts[..10].iter().all(|t| (t.angle - TILT.to_radians()).abs() < 1e-6));
         assert!(texts[10..].iter().all(|t| t.angle == 0.0));
         assert_eq!(texts[10].override_text_color, Some(Color32::from_black_alpha(128)));
-        assert_eq!(inked(&shapes), vec![("S".into(), INK), ("Fits Back To Basics".into(), INK)]);
+        assert_eq!(inked(&shapes), vec![("S".into(), INK), ("Fits Back To Basics".into(), QUIET)]);
+    }
+
+    #[test]
+    fn the_note_is_the_quiet_sans_on_its_rows() {
+        let shapes = painted(&one_card(Grade::Letter('B'), Some("Builds Archmage loop (2 of 3)")), 1.0);
+        let note = texts(&shapes)[19];
+        let format = &note.galley.job.sections[0].format;
+        assert_eq!(note.override_text_color, Some(QUIET));
+        assert_eq!((format.font_id.clone(), format.line_height), (fonts::strong(NOTE_TYPE), Some(NOTE_ROW)));
+        let m = place::card(frames(Layout::Three)[1], Scale::new(1080, 1.0));
+        assert!((note.pos - m.note.min).length() < 0.01);
+        assert!(note.galley.size().x <= m.note.width() + 0.01);
+        assert_eq!(
+            texts(&shapes)[10].override_text_color,
+            Some(Color32::from_black_alpha(128)),
+            "the sans drop"
+        );
     }
 
     #[test]
@@ -563,8 +585,10 @@ mod tests {
         let lines = inked(&shapes);
         assert_eq!((lines[0].0.as_str(), lines[0].1), ("?", FADED));
         assert_eq!((lines[1].0.as_str(), lines[1].1), ("few games", FADED));
+        let few = texts(&shapes)[19];
+        assert_eq!(few.galley.job.sections[0].format.font_id, fonts::strong(NOTE_TYPE));
         let fit = texts(&shapes)[29];
-        assert_eq!(fit.override_text_color, Some(INK));
+        assert_eq!(fit.override_text_color, Some(QUIET));
         assert_eq!(shown(&fit.galley), vec!["Fits Upgrade Sword…"], "cut at a word, as in the mock");
         assert!((fit.pos.y - texts(&shapes)[19].pos.y - NOTE_ROW).abs() < 0.01, "line 2 is one row down");
         let alone = painted(&one_card(Grade::FewGames, None), 1.0);
@@ -747,6 +771,6 @@ mod tests {
         let (a, b) = (texts(&px)[19], texts(&pt)[19]);
         assert!((b.pos - a.pos.to_vec2().to_pos2() / 1.5).length() < 0.01);
         let size = |t: &TextShape| t.galley.job.sections[0].format.font_id.size;
-        assert!((size(b) - 23.0 / 1.5).abs() < 1e-4);
+        assert!((size(b) - NOTE_TYPE / 1.5).abs() < 1e-4);
     }
 }
