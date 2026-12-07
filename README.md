@@ -13,7 +13,7 @@ card stands out for your champion or goes with what you already took. It never s
 ## Everyday commands
 
     cargo test                                   # all logic tests, on Linux
-    scripts/build-windows.sh                     # target/x86_64-pc-windows-gnu/release/augur.exe
+    scripts/build-windows.sh                     # augur.exe and augur-app.exe in target/x86_64-pc-windows-gnu/release/
     cargo run -p augur-preview -- <folder> [<fonts folder>]   # the windows and the app icon as PNGs
 
 `augur-preview` draws the windows exactly as the app lays them out, without a display. Give it a
@@ -22,7 +22,7 @@ stands in. Its `icon-256.png` is the one in `crates/augur/assets/`.
 
 ## Data
 
-`data/starter.json` is compiled into augur.exe so it always starts, even offline. At startup
+`data/starter.json` is compiled into augur-app.exe so it always starts, even offline. At startup
 Augur checks AramHex and this repo for newer data, shows what it downloads, and keeps it in
 `%LOCALAPPDATA%\Augur\data`.
 
@@ -131,8 +131,8 @@ it starts again at version 1, and every installed Augur with a higher version ig
 ## Builds on GitHub
 
 Every push to main and every pull request runs the format check, both lints and the tests, then
-builds `augur.exe` the same way `scripts/build-windows.sh` does. The exe is attached to the run as
-the artifact `augur-exe` (Actions tab, kept 90 days).
+builds `augur.exe` and `augur-app.exe` the same way `scripts/build-windows.sh` does. The exes are
+attached to the run as the artifact `augur-exe` (Actions tab, kept 90 days).
 
 To publish a release, tag a commit on main and push the tag:
 
@@ -140,7 +140,23 @@ To publish a release, tag a commit on main and push the tag:
     git push origin v0.1.0
 
 The same workflow then creates the release `v0.1.0` on the Releases page, with `augur.exe` to
-download.
+download, and `augur-app.exe` with its signed manifest (`augur-app.json` and `augur-app.json.sig`)
+for the launcher. It signs with the `release` environment's secret `AUGUR_SIGNING_KEY` and checks
+the signature against the key built into the launcher (`crates/augur-sign/src/lib.rs`) before it
+publishes anything. The tag must be `v` plus the version in Cargo.toml.
+
+## Installing and updating
+
+Download `augur.exe` from the Releases page once and keep it anywhere; it updates itself from then on.
+At each start it checks the latest release. When there's a newer app, it downloads it (a small window
+shows the progress, with Skip), checks its signature, installs it as
+`%LOCALAPPDATA%\Augur\app\augur-app.exe` and starts it; the startup window then says "Updated to v…".
+It never updates while a game or Augur is running, and if a new app won't start, it goes back to the
+one before. Its log is `%LOCALAPPDATA%\Augur\logs\launcher.log`, beside the app's `augur.log`. To
+uninstall, delete `%LOCALAPPDATA%\Augur` and `augur.exe`.
+
+If you have Augur 0.4 or older, that `augur.exe` is the app itself and never updates: download the new
+`augur.exe` by hand once, in its place. From then on it updates itself.
 
 ## Running Augur
 

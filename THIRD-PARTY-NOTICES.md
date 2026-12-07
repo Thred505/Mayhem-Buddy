@@ -87,7 +87,7 @@ under Riot's Legal Jibber Jabber policy (https://www.riotgames.com/en/legal).
 ## egui's built-in fonts
 
 Augur's windows use Segoe UI where Windows has it. When it's missing, egui's own fonts, which
-are built into augur.exe, take its place; they also draw the few signs Caveat lacks, such as
+are built into augur-app.exe, take its place; they also draw the few signs Caveat lacks, such as
 "→". They come with egui's `epaint_default_fonts` crate (github.com/emilk/egui), and the build
 includes these:
 
@@ -143,6 +143,6 @@ associated properties are trademarks or registered trademarks of Riot Games, Inc
 
 ## Rust crates
 
-augur.exe is built from open-source Rust crates under MIT, Apache-2.0 and other permissive
-licences. RUST-CRATES.md lists each one with its licence, copyright notices and the licence texts;
+augur.exe and augur-app.exe are built from open-source Rust crates under MIT, Apache-2.0 and other
+permissive licences. RUST-CRATES.md lists each one with its licence, copyright notices and the licence texts;
 `scripts/crate-notices.py` regenerates it.
