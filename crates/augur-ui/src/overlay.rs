@@ -1,8 +1,8 @@
 //! The overlay, marked in ink: on each card a scrim rising from its bottom edge, a pen stroke, the
 //! brush grade at −3°, with its win rate at its foot and a margin note in the sans; under the
 //! cards, two lines in Caveat on an edgeless shade; without cards, the combo tracker at the left
-//! edge (`combo`). Every effect is plain egui: meshes with vertex colors, triangle strips and offset copies of the text, no blur.
-//! `paint` draws an `Overlay` on the overlay window's painter.
+//! edge (`combo`). Every effect is plain egui: meshes with vertex colors, triangle strips and offset
+//! copies of the text, no blur. `paint` draws an `Overlay` on the overlay window's painter.
 
 use crate::place::{self, NOTE_ROW, NOTE_TYPE, RATE_SIZE, RATE_TYPE, Scale};
 use crate::theme::{FADED, FAR, INK, NEAR, OUTLINE, QUIET, REACHED, SCRIM};

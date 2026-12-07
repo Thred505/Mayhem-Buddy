@@ -54,6 +54,10 @@ pub fn install(ctx: &egui::Context, faces: UiFaces) {
             defs.font_data.insert(name.into(), Arc::new(FontData::from_owned(bytes)));
             family.insert(0, name.to_string());
         }
+        // The semibold also ends in the last stop, so a note's arrow draws without Segoe UI.
+        if name == UI_STRONG {
+            family.extend(defs.font_data.contains_key(LAST).then(|| LAST.to_string()));
+        }
         defs.families.insert(FontFamily::Name(name.into()), family);
     }
     // The italic, else the semibold (slanted where it's used), else egui's own.
@@ -119,6 +123,21 @@ mod tests {
         let os2 = table(CAVEAT, b"OS/2").expect("an OS/2 table");
         assert_eq!(u16::from_be_bytes([os2[4], os2[5]]), 600, "usWeightClass");
         assert!(table(CAVEAT, b"fvar").is_none(), "not a variable font");
+    }
+
+    #[test]
+    fn the_strong_family_ends_in_the_last_stop_and_has_every_glyph_the_notes_use() {
+        for faces in
+            [UiFaces::default(), UiFaces { semibold: Some(CAVEAT_BRUSH.to_vec()), ..UiFaces::default() }]
+        {
+            let ctx = egui::Context::default();
+            install(&ctx, faces);
+            ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+            let family = ctx.fonts(|f| f.definitions().families[&FontFamily::Name(UI_STRONG.into())].clone());
+            assert_eq!(family.last().map(String::as_str), Some(LAST), "{family:?}");
+            let text = "+60 haste → 145 / 220 · Luden's Echo… 25% ?";
+            assert!(ctx.fonts_mut(|f| f.has_glyphs(&strong(16.0), text)), "{family:?}");
+        }
     }
 
     #[test]
