@@ -99,7 +99,9 @@ pub fn find_newer(fetch: &dyn Fetch, sources: &Sources, current: &DataPack) -> R
 }
 
 /// Fetch what `find_newer` found, build the new pack and save it to `cache_dir`. `step` hears each
-/// download as it starts. Any failure keeps `current`.
+/// download as it starts. A failed download or build keeps `current`; once the new pack is built it
+/// is returned even when spell pairs were kept or the cache couldn't be saved, as `Failed("updated,
+/// but …")`.
 pub fn apply(
     fetch: &dyn Fetch,
     sources: &Sources,
