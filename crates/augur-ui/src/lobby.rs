@@ -842,6 +842,19 @@ mod tests {
     }
 
     #[test]
+    fn the_strips_set_stays_beside_the_names_with_room_to_spare() {
+        let mut narrow = annie();
+        narrow.pairs = vec![SpellPair { win_rate: 5.0, ..narrow.pairs[0].clone() }];
+        let (shapes, cells, _) =
+            run(&narrow, Layout::Strip, &[Set], &mut icons_for(&[]), pos2(10.0, 20.0), 1.0);
+        let t = texts(&shapes);
+        assert_eq!(t.len(), 2, "the names and the word, not the word alone");
+        assert_eq!((t[0].galley.text(), t[0].galley.elided), ("Flash + Clarity", false));
+        assert_eq!(t[1].galley.text(), "Set");
+        assert!(t[1].pos.x + t[1].galley.size().x <= cells[0].right() - BLEED + 0.01);
+    }
+
+    #[test]
     fn the_strips_couldnt_set_is_never_cut_even_beside_short_names() {
         let mut short = annie();
         short.pairs = vec![SpellPair { spells: [4, 32], names: ["A".into(), "B".into()], win_rate: 50.0 }];
