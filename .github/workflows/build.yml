@@ -41,11 +41,11 @@ jobs:
       - name: Format
         run: cargo fmt --all --check
       - name: No signing key is committed
-        # An Ed25519 private key (PKCS#8), as the hex augur-sign writes or as base64 in a PEM file.
+        # An Ed25519 private key in PKCS#8 v1 or v2 form: hex (augur-sign writes v2) or base64 in a PEM file.
         # (The TLS tests' RSA key in crates/augur-core/tests/fixtures is meant to be there; the [B]
         # keeps this line from matching itself.)
         run: |
-          if git grep -I -n -E '302e020100300506032b657004220420[0-9a-f]{64}|MC4CAQAwBQYDK2Vw[B]CIEI'; then
+          if git grep -I -n -E '30(2e|51)02010[01]300506032b657004220420[0-9a-f]{64}|MC4CAQAwBQYDK2Vw[B]CIEI|MFECAQEwBQYDK2Vw[B]CIEI'; then
             echo '::error::a private key is in the repository'
             exit 1
           fi

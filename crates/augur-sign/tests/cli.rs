@@ -50,6 +50,10 @@ fn keygen_writes_a_private_file_and_prints_only_the_public_key() {
     let (private, public) = keygen(&dir);
     assert_eq!(public.len(), 64, "{public}");
     assert_eq!(private.trim().len(), 166, "PKCS#8 Ed25519 is 83 bytes");
+    assert!(
+        private.trim().starts_with("3051020101300506032b657004220420"),
+        "PKCS#8 v2, as the CI guard expects"
+    );
     // The printed text never holds the private key.
     let out = run(&["keygen", dir.join("second.txt").to_str().unwrap()], None);
     let second = std::fs::read_to_string(dir.join("second.txt")).unwrap();
