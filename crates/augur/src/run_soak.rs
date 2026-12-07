@@ -790,6 +790,65 @@ fn each_state_wakes_the_loop_within_its_budget() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Wakes and captures in a minute alive with the compact tracker up. Measured: 600 wakes a minute
+/// (the overlay's 100 ms tick), 0 overlays and views published, about 40 captures; a pass costs
+/// about 41-44 us in debug and 4 us in release on Linux; +20 %.
+const ALIVE_COMPACT_WAKES: usize = 720;
+const ALIVE_COMPACT_CAPTURES: usize = 48;
+
+#[test]
+fn alive_with_the_compact_tracker_up_wakes_ten_times_a_second_and_repaints_nothing() {
+    let dir = logs_dir("wakes-compact");
+    let ocr = Lines(RefCell::new(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    r.swap_styles(super::tests::styles(), "built in", &[]);
+    let mut e = like_app();
+    let mut at = 0;
+    e.env.lock = Some(lockfile(50_000));
+    e.env.session("Lobby", 2400, 0);
+    run_like_app(&mut r, &mut e, t0, &mut at, 5_000);
+    assert_eq!(r.status(), Status::InLobby);
+    // In a game at level 3, the cards up, Mystic Punch clicked, the cards close: its style starts.
+    in_game(&mut e.env, 77);
+    e.env.window = Some(SMALL);
+    e.env.screen = Some(small_no_cards());
+    run_like_app(&mut r, &mut e, t0, &mut at, 2_000);
+    assert_eq!(r.status(), Status::InGame);
+    *ocr.0.borrow_mut() = three_names();
+    e.env.screen = Some(small_cards());
+    run_like_app(&mut r, &mut e, t0, &mut at, 1_000);
+    e.env.clicks = vec![LEFT_CARD];
+    run_like_app(&mut r, &mut e, t0, &mut at, 1_000);
+    ocr.0.borrow_mut().clear();
+    e.env.screen = Some(small_no_cards());
+    e.env.build(3, false);
+    run_like_app(&mut r, &mut e, t0, &mut at, 4_000);
+    let combo = on_screen(&e).and_then(|o| o.combo.clone()).expect("the compact tracker is up");
+    assert!(!combo.expanded && combo.track.is_some(), "{combo:?}");
+    let views = e.views;
+    let (wakes, captures, published) = a_minute(&mut r, &mut e, t0, &mut at);
+    // The overlay's 100 ms tick, and nothing else: no overlay or view published without a change.
+    assert!(wakes <= ALIVE_COMPACT_WAKES, "alive with the compact: {wakes} wakes");
+    assert_eq!((published, e.views - views), (0, 0), "nothing changed, so nothing repaints");
+    assert!(captures <= ALIVE_COMPACT_CAPTURES, "{captures} captures");
+    // A change does publish: League's window moves 3 px, and one overlay follows it.
+    let published = e.published.len();
+    e.env.window = Some(Window { rect: Rect { x: 3, ..SMALL.rect }, ..SMALL });
+    run_like_app(&mut r, &mut e, t0, &mut at, 300);
+    assert_eq!(e.published.len() - published, 1, "one publish for one move");
+    // Dead, then respawned: the tracker expanded, then compact after 15 s, each published once.
+    e.env.build(3, true);
+    run_like_app(&mut r, &mut e, t0, &mut at, 2_500);
+    assert!(on_screen(&e).and_then(|o| o.combo.as_ref()).is_some_and(|c| c.expanded));
+    e.env.build(3, false);
+    let published = e.published.len();
+    run_like_app(&mut r, &mut e, t0, &mut at, 16_000);
+    assert!(on_screen(&e).and_then(|o| o.combo.as_ref()).is_some_and(|c| !c.expanded), "compact again");
+    assert!(e.published.len() - published <= 2, "the compact once, plus at most a live-number change");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn half_an_hour_without_a_client_then_in_the_lobby_publishes_nothing() {
     let dir = logs_dir("idle");
