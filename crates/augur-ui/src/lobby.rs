@@ -112,15 +112,17 @@ pub fn size(ctx: &Context, spells: &LobbySpells, layout: Layout) -> Vec2 {
     }
 }
 
-/// Each pair's text width in the strip: its names (at most `NAMES_MAX`), its rate, and the room
-/// kept for your pair's ✓. It never depends on the states.
+/// Each pair's text width in the strip: its names (at most `NAMES_MAX`) and its rate, or its
+/// "Couldn't set" tail if that is wider, so no tail is ever cut; and the room kept for your pair's
+/// ✓. It never depends on the states.
 fn strip_texts(ctx: &Context, spells: &LobbySpells) -> Vec<f32> {
     spells
         .pairs
         .iter()
         .map(|pair| {
             let names = fit(ctx, &names(pair), TEXT, NAMES_MAX).size().x;
-            names + tail_width(ctx, &tail(pair, RowState::Rest)) + MARK_ROOM
+            let beside = names + tail_width(ctx, &tail(pair, RowState::Rest));
+            beside.max(tail_width(ctx, &tail(pair, RowState::Failed))) + MARK_ROOM
         })
         .collect()
 }
@@ -252,13 +254,13 @@ fn tail_width(ctx: &Context, tail: &Tail) -> f32 {
     }
 }
 
-/// A pair's line in `room` from `left`, centred on `middle`, keeping `MARK_ROOM` free at its end:
-/// its names, then its tail. The tail is never cut; the names give way. When pressed, set or
-/// failed, a tail that leaves no room for the whole names takes the line alone (the icons still
-/// show the pair).
+/// A pair's line in `room` from `left`, centred on `middle`, keeping `MARK_ROOM` free at its end
+/// for your pair's ✓, except while set or failed, when the ✓ hides: its names, then its tail. The
+/// tail is never cut; the names give way. When pressed, set or failed, a tail that leaves no room
+/// for the whole names takes the line alone (the icons still show the pair).
 fn pair_line(painter: &Painter, pair: &SpellPair, state: RowState, left: f32, middle: f32, room: f32) {
     let ctx = painter.ctx();
-    let room = room - MARK_ROOM;
+    let room = if matches!(state, RowState::Set | RowState::Failed) { room } else { room - MARK_ROOM };
     let tail = tail(pair, state);
     let names = fit(ctx, &names(pair), TEXT, room - tail_width(ctx, &tail));
     let alone = names.elided && !matches!(state, RowState::Rest | RowState::Hover);
@@ -323,7 +325,7 @@ fn fit(ctx: &Context, text: &str, color: Color32, room: f32) -> Arc<Galley> {
     job.wrap = TextWrapping {
         max_width: room.max(0.0),
         max_rows: 1,
-        break_anywhere: false,
+        break_anywhere: true,
         overflow_character: Some('…'),
     };
     ctx.fonts_mut(|f| f.layout_job(job))
@@ -802,7 +804,7 @@ mod tests {
     fn every_line_keeps_room_at_its_end_for_your_pair_s_check() {
         let mut long = annie();
         long.pairs[0].names = ["Flash".into(), "Clarity".repeat(6)];
-        for states in [vec![], vec![Hover, Pressed, Set], vec![Failed, Failed, Failed]] {
+        for states in [vec![], vec![Hover, Pressed, Pressed]] {
             let (shapes, _, _) = run(&long, Layout::Panel, &states, &mut icons_for(&[]), Pos2::ZERO, 1.0);
             for t in &texts(&shapes)[1..] {
                 assert!(
@@ -814,6 +816,64 @@ mod tests {
             for (_, at) in strokes(&shapes) {
                 assert!(at.right() <= WIDTH - PAD - MARK_ROOM + GLYPH_STROKE, "{states:?}");
             }
+        }
+        // While set or failed the pair's ✓ hides, so those lines may use its room: no further than the edge.
+        let (shapes, _, _) =
+            run(&long, Layout::Panel, &[Set, Failed, Set], &mut icons_for(&[]), Pos2::ZERO, 1.0);
+        for t in &texts(&shapes)[1..] {
+            assert!(t.pos.x + t.galley.size().x <= WIDTH - PAD + 0.01, "{:?}", t.galley.text());
+        }
+        for (_, at) in strokes(&shapes) {
+            assert!(at.right() <= WIDTH - PAD + GLYPH_STROKE);
+        }
+    }
+
+    #[test]
+    fn the_strips_set_keeps_the_names_beside_it_with_room_to_spare() {
+        let (shapes, cells, _) =
+            run(&annie(), Layout::Strip, &[Set, Rest, Rest], &mut icons_for(&[]), pos2(10.0, 20.0), 1.0);
+        let t = texts(&shapes);
+        let (names, word) = (t[0], t[1]);
+        assert_eq!((names.galley.text(), names.galley.elided), ("Flash + Clarity", false));
+        assert_eq!(word.galley.text(), "Set");
+        assert!(word.pos.x > names.pos.x + names.galley.size().x, "after the names");
+        let left = cells[0].right() - BLEED - (word.pos.x + word.galley.size().x);
+        assert!(left >= MARK_ROOM - 1.0, "{left} of room left after the word");
+    }
+
+    #[test]
+    fn the_strips_couldnt_set_is_never_cut_even_beside_short_names() {
+        let mut short = annie();
+        short.pairs = vec![SpellPair { spells: [4, 32], names: ["A".into(), "B".into()], win_rate: 50.0 }];
+        let (shapes, cells, _) =
+            run(&short, Layout::Strip, &[Failed], &mut icons_for(&[]), pos2(10.0, 20.0), 1.0);
+        let word = texts(&shapes).into_iter().find(|t| t.galley.text() == "Couldn't set").unwrap();
+        assert!(!word.galley.elided);
+        assert!(word.pos.x + word.galley.size().x <= cells[0].right() - BLEED + 0.01);
+    }
+
+    #[test]
+    fn a_long_one_word_name_keeps_what_fits_before_its_ellipsis() {
+        let mut long = annie();
+        long.pairs[0].names = ["Flash".into(), "Clarity".repeat(6)];
+        let (shapes, _, _) = run(&long, Layout::Panel, &[], &mut icons_for(&[]), Pos2::ZERO, 1.0);
+        let names = texts(&shapes)[1];
+        assert!(names.galley.elided);
+        let shown = names.galley.rows[0].text();
+        assert!(shown.starts_with("Flash + Clarity"), "{shown:?}");
+    }
+
+    #[test]
+    fn a_strip_cell_with_a_missing_icon_keeps_its_place() {
+        let (shapes, cells, area) =
+            run(&annie(), Layout::Strip, &[], &mut icons_for(&[4]), pos2(10.0, 20.0), 1.0);
+        let middle = area.top() + STRIP_HEIGHT / 2.0;
+        let p = pictures(&shapes);
+        assert_eq!(p.len(), 3, "only Flash, one a cell");
+        for (i, cell) in cells.iter().enumerate() {
+            let left = cell.left() + BLEED;
+            assert_eq!(p[i].rect, Rect::from_min_size(pos2(left, middle - ICON / 2.0), Vec2::splat(ICON)));
+            assert!((texts(&shapes)[2 * i].pos.x - (left + ICONS)).abs() < 0.01, "names after the icons");
         }
     }
 
