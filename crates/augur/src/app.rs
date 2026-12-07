@@ -47,9 +47,11 @@ pub fn run(
     styles: StylePack,
     reasons: Reasons,
     icons: Icons,
+    loaded: crate::run::Loaded,
     logs: &Path,
     loop_failed: Arc<AtomicBool>,
 ) -> Result<(), String> {
+    let icons_version = icons.version;
     let view = View {
         status: Status::WaitingForLeague,
         champion: None,
@@ -95,7 +97,18 @@ pub fn run(
             Shared::lock(&shared).startup = Startup::new(Instant::now()).updated_to(crate::just_updated_to());
             fonts::install(&ctx, UiFaces::segoe(&windows_fonts()));
             ctx.send_viewport_cmd(ViewportCommand::SetTheme(SystemTheme::Dark));
-            start_workers(&ctx, &shared, pack, styles, reasons, &logs, said, loop_failed);
+            start_workers(
+                &ctx,
+                &shared,
+                pack,
+                styles,
+                reasons,
+                loaded,
+                icons_version,
+                &logs,
+                said,
+                loop_failed,
+            );
             let shell = Shell::new(shared.clone());
             // Filled from `Shared.icons` by the overlay window's and the spells window's passes;
             // both draw with them.
@@ -382,6 +395,8 @@ fn start_workers(
     pack: DataPack,
     styles: StylePack,
     reasons: Reasons,
+    loaded: crate::run::Loaded,
+    icons_version: u64,
     logs: &Path,
     said: mpsc::Receiver<String>,
     loop_failed: Arc<AtomicBool>,
@@ -437,7 +452,7 @@ fn start_workers(
     let mut windows = Windows { ctx: ctx.clone(), shared: shared.clone() };
     std::thread::spawn(move || {
         let ran = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            crate::run::run(pack, styles, reasons, &logs, updated, said, &mut windows)
+            crate::run::run(pack, styles, reasons, &loaded, icons_version, &logs, updated, said, &mut windows)
         }));
         let failure = match ran {
             Ok(Ok(())) => None,

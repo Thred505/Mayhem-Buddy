@@ -120,6 +120,26 @@ struct HistoryCheck {
     at: Instant,
 }
 
+/// Where the startup data came from, for augur.log: each "cached", "built in", or "built in" and
+/// why the cache that was there was refused.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Loaded {
+    pub pack: String,
+    pub styles: String,
+    pub reasons: String,
+    pub icons: String,
+}
+
+/// Where one piece of startup data came from: the cache when it won over the built-in copy, else
+/// the built-in copy, with why a cache that was there was refused.
+pub fn loaded_from(cached: bool, note: Option<String>) -> String {
+    match (cached, note) {
+        (true, _) => "cached".into(),
+        (false, None) => "built in".into(),
+        (false, Some(why)) => format!("built in ({why})"),
+    }
+}
+
 pub struct Runner<'a> {
     ocr: &'a dyn Ocr,
     pack: DataPack,
@@ -336,6 +356,16 @@ impl<'a> Runner<'a> {
             let s = if n == 1 { "" } else { "s" };
             self.say(&format!("Removed {n} saved card image{s}"));
         }
+    }
+
+    /// Say where the data pack and the item icons (at `icons_version`) came from at startup. The
+    /// play-style list and the card reasons say theirs as they swap in.
+    pub fn say_loaded(&mut self, loaded: &Loaded, icons_version: u64) {
+        self.say(&format!(
+            "Data: patch {} (AramHex #{}); {}",
+            self.pack.patch, self.pack.aramhex_seq, loaded.pack
+        ));
+        self.say(&format!("Item icons: v{icons_version}; {}", loaded.icons));
     }
 
     /// Use newer data (from the startup refresh).
@@ -1321,10 +1351,13 @@ pub trait AppWindows {
 /// `updated` and swap in; the lines on `said` go to the logs; every change to the main window's
 /// view, to the overlay and to the lobby goes to `windows`. Returns only when it can't start.
 #[cfg(windows)]
+#[allow(clippy::too_many_arguments)] // the data to start with and where it came from, then the loop's ends
 pub fn run(
     pack: DataPack,
     styles: StylePack,
     reasons: Reasons,
+    loaded: &Loaded,
+    icons_version: u64,
     logs: &Path,
     updated: std::sync::mpsc::Receiver<FromUpdate>,
     said: std::sync::mpsc::Receiver<String>,
@@ -1341,8 +1374,9 @@ pub fn run(
         env!("CARGO_PKG_VERSION"),
         logs.display()
     ));
-    runner.swap_styles(styles, "built in or cached", &[]);
-    runner.swap_reasons(reasons, "built in or cached");
+    runner.say_loaded(loaded, icons_version);
+    runner.swap_styles(styles, &loaded.styles, &[]);
+    runner.swap_reasons(reasons, &loaded.reasons);
     let mut shown = None;
     // The overlay window starts with nothing to show, and no lobby.
     let mut overlay_shown = Some(Overlay::default());
@@ -2878,6 +2912,41 @@ pub(crate) mod tests {
         let log = read_log(&dir, "augur.log");
         assert_eq!(log.matches("The overlay window couldn't be created").count(), 1, "{log}");
         assert_eq!(log.matches("The overlay couldn't be placed over League").count(), 1, "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn where_startup_data_came_from_reads_plainly() {
+        assert_eq!(loaded_from(true, None), "cached");
+        assert_eq!(loaded_from(false, None), "built in");
+        let why = "cached styles.json refused: styles: schema 2".to_string();
+        assert_eq!(loaded_from(false, Some(why)), "built in (cached styles.json refused: styles: schema 2)");
+    }
+
+    #[test]
+    fn augur_log_says_where_each_piece_of_startup_data_came_from() {
+        let dir = logs_dir("loaded");
+        let ocr = FakeOcr(None);
+        let mut r = Runner::new(&ocr, pack(), &dir, Instant::now());
+        let loaded = Loaded {
+            pack: "cached".into(),
+            styles: "built in (cached styles.json refused: styles: schema 2)".into(),
+            reasons: "built in".into(),
+            icons: "built in (cached icons.bin is v7, the list is v6)".into(),
+        };
+        r.say_loaded(&loaded, 6);
+        r.swap_styles(styles(), &loaded.styles, &[]);
+        r.swap_reasons(Reasons::default(), &loaded.reasons);
+        let log = read_log(&dir, "augur.log");
+        let p = pack();
+        assert!(
+            log.contains(&format!("Data: patch {} (AramHex #{}); cached", p.patch, p.aramhex_seq)),
+            "{log}"
+        );
+        assert!(log.contains("Item icons: v6; built in (cached icons.bin is v7, the list is v6)"), "{log}");
+        assert!(log.contains("styles); built in (cached styles.json refused: styles: schema 2)"), "{log}");
+        assert!(log.contains("Card reasons: v0; built in"), "{log}");
+        assert!(!log.contains("built in or cached"), "{log}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

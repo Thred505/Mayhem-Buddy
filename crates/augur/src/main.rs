@@ -78,23 +78,14 @@ fn main() -> ExitCode {
         win::attach_console();
         win::init_winrt();
     }
-    // The built-in copies are temporaries of this block, so they are dropped once the data is
-    // loaded and don't stay in memory for the whole session.
     #[cfg_attr(not(windows), allow(unused_variables))]
-    let (pack, list, reasons, icons) = {
-        let starter = DataPack::from_json(STARTER).expect("the built-in data pack is valid");
-        let pack = refresh::load(&paths::data_dir(), &starter);
-        let list = styles::load(&paths::data_dir(), &built_in_styles());
-        let reasons = reasons::load(&paths::data_dir(), &built_in_reasons());
-        let icons = styles::load_icons(&paths::data_dir(), &built_in_icons(), list.version);
-        (pack, list, reasons, icons)
-    };
+    let ((pack, list, reasons, icons), loaded) = load_data(&paths::data_dir());
     // Set by the app's game loop when it stops on an error or a panic, which it shows in its own
     // box before it closes the window.
     let loop_failed = Arc::new(AtomicBool::new(false));
     let result = match args.first().map(String::as_str) {
         #[cfg(windows)]
-        None => app::run(pack, list, reasons, icons, &paths::logs_dir(), loop_failed.clone()),
+        None => app::run(pack, list, reasons, icons, loaded, &paths::logs_dir(), loop_failed.clone()),
         #[cfg(not(windows))]
         None => {
             summary(pack, list);
@@ -153,6 +144,27 @@ fn just_updated_to() -> Option<String> {
 #[cfg_attr(not(windows), allow(dead_code))]
 fn updated_to(from: Option<std::ffi::OsString>) -> Option<String> {
     from.filter(|old| !old.is_empty()).map(|_| format!("v{}", env!("CARGO_PKG_VERSION")))
+}
+
+/// The data to start with, from `dir`'s cache or the built-in copies, and where each came from.
+/// The built-in copies are temporaries here, so they are dropped once the data is loaded and don't
+/// stay in memory for the whole session.
+fn load_data(dir: &Path) -> ((DataPack, StylePack, Reasons, Icons), run::Loaded) {
+    let starter = DataPack::from_json(STARTER).expect("the built-in data pack is valid");
+    let (pack, pack_note) = refresh::load_noted(dir, &starter);
+    let built_in = built_in_styles();
+    let (list, list_note) = styles::load_noted(dir, &built_in);
+    let built_in_r = built_in_reasons();
+    let (reasons, reasons_note) = reasons::load_noted(dir, &built_in_r);
+    let built_in_i = built_in_icons();
+    let (icons, icons_note) = styles::load_icons_noted(dir, &built_in_i, list.version);
+    let loaded = run::Loaded {
+        pack: run::loaded_from(pack != starter, pack_note),
+        styles: run::loaded_from(list != built_in, list_note),
+        reasons: run::loaded_from(reasons != built_in_r, reasons_note),
+        icons: run::loaded_from(icons != built_in_i, icons_note),
+    };
+    ((pack, list, reasons, icons), loaded)
 }
 
 fn built_in_styles() -> StylePack {
@@ -283,6 +295,17 @@ mod tests {
         let mut fitted = list.clone();
         let trimmed = fitted.retain_known(&DataPack::from_json(STARTER).unwrap());
         assert!(trimmed.is_empty(), "{trimmed:?}");
+    }
+
+    #[test]
+    fn a_refused_styles_cache_is_said_and_the_built_in_list_used() {
+        let dir = std::env::temp_dir().join(format!("augur-loaded-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(styles::STYLES_FILE), "not json").unwrap();
+        let (_, loaded) = load_data(&dir);
+        assert!(loaded.styles.starts_with("built in (cached styles.json refused"), "{loaded:?}");
+        assert_eq!((loaded.pack.as_str(), loaded.reasons.as_str()), ("built in", "built in"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
