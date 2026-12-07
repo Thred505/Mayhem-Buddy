@@ -204,6 +204,7 @@ fn two_thousand_passes_keep_textures_galleys_memory_and_heap_flat() {
             pos2(400.0, 20.0),
             augur_ui::lobby::size(ui.ctx(), &spells, Layout::Strip),
         );
+        assert!(rect.right() <= CLIENT.w as f32, "the strip ({rect:?}) fits the {} px screen", CLIENT.w);
         ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
             augur_ui::lobby::paint(ui, &spells, Layout::Strip, &states[pass % states.len()], icons);
         });

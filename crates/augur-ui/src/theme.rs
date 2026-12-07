@@ -101,12 +101,13 @@ mod contrast_tests {
             ("TEXT on a hovered row", TEXT, ROW_HOVER),
             ("BUTTON_TEXT (the rate) on a hovered row", BUTTON_TEXT, ROW_HOVER),
             ("TEXT on a pressed row", TEXT, ROW_PRESSED),
-            ("SUB (Setting…) on a pressed row", SUB, ROW_PRESSED),
+            ("SUB (Setting…, your pair's ✓) on a pressed row", SUB, ROW_PRESSED),
             ("TEXT on a set row", TEXT, over(SET_GROUND)),
             ("SET on a set row", SET, over(SET_GROUND)),
             ("TEXT on a failed row", TEXT, over(FAILED_GROUND)),
             ("INK on a failed row", INK, over(FAILED_GROUND)),
             ("SUB (your pair's ✓) at rest", SUB, BG),
+            ("SUB (your pair's ✓) on a hovered row", SUB, ROW_HOVER),
         ] {
             let ratio = contrast(color, ground);
             assert!(ratio >= 4.5, "{name} is {ratio:.2}:1");

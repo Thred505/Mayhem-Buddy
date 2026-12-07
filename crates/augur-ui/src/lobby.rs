@@ -2,8 +2,9 @@
 //! spells window beside the League client: a column, or a one-row strip when there's no room
 //! beside it. It paints its own dark ground, so it reads on a see-through window. A pair under the
 //! pointer lights up and a pressed one is pushed in ("Setting…"); after a click its row is tinted
-//! and a drawn ✓ "Set" or ✕ "Couldn't set" follows its names for a moment. Its size never depends on those states, so the
-//! window never moves for them.
+//! and a drawn ✓ "Set" or ✕ "Couldn't set" follows its names for a moment. The pair you hold now
+//! gets a quiet ✓ at its line's end. Its size never depends on those states or on which pair you
+//! hold, so the window never moves for them.
 
 use crate::fonts;
 use crate::overlay::ItemIcons;
@@ -104,12 +105,15 @@ const NAMES_MAX: f32 = 140.0;
 pub fn size(ctx: &Context, spells: &LobbySpells, layout: Layout) -> Vec2 {
     match layout {
         Layout::Panel => panel_size(spells),
-        Layout::Strip => {
-            let cells: f32 = strip_texts(ctx, spells).iter().map(|text| ICONS + text).sum();
-            let gaps = CELL_GAP * spells.pairs.len().saturating_sub(1) as f32;
-            vec2(2.0 * PAD + cells + gaps, STRIP_HEIGHT)
-        }
+        Layout::Strip => vec2(strip_width(&strip_texts(ctx, spells)), STRIP_HEIGHT),
     }
+}
+
+/// The strip's width for cells of `texts` (`strip_texts`): its pads, each cell's icons and text,
+/// and the gaps between the cells.
+fn strip_width(texts: &[f32]) -> f32 {
+    let cells: f32 = texts.iter().map(|text| ICONS + text).sum();
+    2.0 * PAD + cells + CELL_GAP * texts.len().saturating_sub(1) as f32
 }
 
 /// Each pair's text width in the strip: its names (at most `NAMES_MAX`) and its rate, or its
@@ -137,36 +141,38 @@ pub fn paint(
     states: &[RowState],
     icons: &mut ItemIcons,
 ) -> Vec<Rect> {
-    let state = |i: usize| states.get(i).copied().unwrap_or_default();
     match layout {
-        Layout::Panel => paint_column(ui, spells, &state, icons),
-        Layout::Strip => paint_strip(ui, spells, &state, icons),
+        Layout::Panel => paint_column(ui, spells, states, icons),
+        Layout::Strip => paint_strip(ui, spells, states, icons),
     }
+}
+
+/// Row `i`'s state in `states`: a missing one is at rest.
+fn state_at(states: &[RowState], i: usize) -> RowState {
+    states.get(i).copied().unwrap_or_default()
 }
 
 /// Draw `spells` as one row from the top-left of `ui.max_rect()`, inside `size(.., Strip)`: the
 /// ground, then a cell per pair in its state, its two icons (a missing one leaves its place),
-/// its names and its tail. Each cell's rect, the strip's whole height, in order.
-fn paint_strip(
-    ui: &Ui,
-    spells: &LobbySpells,
-    state: &dyn Fn(usize) -> RowState,
-    icons: &mut ItemIcons,
-) -> Vec<Rect> {
+/// its names and its tail, and a quiet ✓ at the end of the pair you hold. Each cell's rect, the
+/// strip's whole height, in order.
+fn paint_strip(ui: &Ui, spells: &LobbySpells, states: &[RowState], icons: &mut ItemIcons) -> Vec<Rect> {
     let (area, painter, ctx) = (ui.max_rect(), ui.painter(), ui.ctx());
-    painter.rect_filled(Rect::from_min_size(area.min, size(ctx, spells, Layout::Strip)), CORNER, BG);
+    let texts = strip_texts(ctx, spells);
+    painter.rect_filled(Rect::from_min_size(area.min, vec2(strip_width(&texts), STRIP_HEIGHT)), CORNER, BG);
     let middle = area.top() + STRIP_HEIGHT / 2.0;
     let mut left = area.left() + PAD;
     let mut cells = Vec::with_capacity(spells.pairs.len());
-    for (i, (pair, text)) in spells.pairs.iter().zip(strip_texts(ctx, spells)).enumerate() {
+    for (i, (pair, text)) in spells.pairs.iter().zip(texts).enumerate() {
+        let state = state_at(states, i);
         let cell = Rect::from_min_max(
             pos2(left - BLEED, area.top()),
             pos2(left + ICONS + text + BLEED, area.top() + STRIP_HEIGHT),
         );
-        ground(painter, cell.shrink2(vec2(0.0, STRIP_INSET)), state(i));
+        ground(painter, cell.shrink2(vec2(0.0, STRIP_INSET)), state);
         draw_icons(painter, pair.spells.map(|id| icons.texture(ctx, id)), left, middle);
-        pair_line(painter, pair, state(i), left + ICONS, middle, text);
-        current_mark(painter, holds(spells, pair), state(i), left + ICONS + text, middle);
+        pair_line(painter, pair, state, left + ICONS, middle, text);
+        current_mark(painter, holds(spells, pair), state, left + ICONS + text, middle);
         cells.push(cell);
         left += ICONS + text + CELL_GAP;
     }
@@ -175,14 +181,10 @@ fn paint_strip(
 
 /// Draw `spells` from the top-left of `ui.max_rect()`, inside `panel_size(spells)`: the ground,
 /// "Best spells · <champion>" with the champion in ink, then a row per pair in its state, its two
-/// icons, its names and its tail. A spell without an icon leaves its place empty; when no spell
-/// has one, the names start at the left edge. Each row's rect, in order.
-fn paint_column(
-    ui: &Ui,
-    spells: &LobbySpells,
-    state: &dyn Fn(usize) -> RowState,
-    icons: &mut ItemIcons,
-) -> Vec<Rect> {
+/// icons, its names and its tail, and a quiet ✓ at the end of the pair you hold. A spell without
+/// an icon leaves its place empty; when no spell has one, the names start at the left edge. Each
+/// row's rect, in order.
+fn paint_column(ui: &Ui, spells: &LobbySpells, states: &[RowState], icons: &mut ItemIcons) -> Vec<Rect> {
     let area = ui.max_rect();
     let painter = ui.painter();
     painter.rect_filled(area, CORNER, BG);
@@ -194,14 +196,15 @@ fn paint_column(
     let indent = if textures.iter().flatten().any(Option::is_some) { ICONS } else { 0.0 };
     let mut rows = Vec::with_capacity(spells.pairs.len());
     for (i, (pair, pair_textures)) in spells.pairs.iter().zip(&textures).enumerate() {
+        let state = state_at(states, i);
         let row = Rect::from_min_size(
             pos2(left - BLEED, top + HEADER + ROW * i as f32),
             vec2(width + 2.0 * BLEED, ROW),
         );
-        ground(painter, row, state(i));
+        ground(painter, row, state);
         draw_icons(painter, *pair_textures, left, row.center().y);
-        pair_line(painter, pair, state(i), left + indent, row.center().y, width - indent);
-        current_mark(painter, holds(spells, pair), state(i), left + width, row.center().y);
+        pair_line(painter, pair, state, left + indent, row.center().y, width - indent);
+        current_mark(painter, holds(spells, pair), state, left + width, row.center().y);
         rows.push(row);
     }
     rows
@@ -262,7 +265,7 @@ fn tail_width(ctx: &Context, tail: &Tail) -> f32 {
 /// for the whole names takes the line alone (the icons still show the pair).
 fn pair_line(painter: &Painter, pair: &SpellPair, state: RowState, left: f32, middle: f32, room: f32) {
     let ctx = painter.ctx();
-    let room = if matches!(state, RowState::Set | RowState::Failed) { room } else { room - MARK_ROOM };
+    let room = if check_hides(state) { room } else { room - MARK_ROOM };
     let tail = tail(pair, state);
     let names = fit(ctx, &names(pair), TEXT, room - tail_width(ctx, &tail));
     let alone = names.elided && !matches!(state, RowState::Rest | RowState::Hover);
@@ -298,9 +301,15 @@ fn holds(spells: &LobbySpells, pair: &SpellPair) -> bool {
 /// The quiet ✓ on the pair you hold, right-aligned in the room its line keeps at `right` (the
 /// line's end), centred on `middle`; hidden while its row says "Set" or "Couldn't set".
 fn current_mark(painter: &Painter, held: bool, state: RowState, right: f32, middle: f32) {
-    if held && !matches!(state, RowState::Set | RowState::Failed) {
+    if held && !check_hides(state) {
         draw_glyph(painter, Glyph::Check, SUB, pos2(right - GLYPH, middle - GLYPH / 2.0));
     }
+}
+
+/// Whether a row in `state` hides your pair's ✓: while it says "Set" or "Couldn't set", whose
+/// tails may then use the ✓'s room.
+fn check_hides(state: RowState) -> bool {
+    matches!(state, RowState::Set | RowState::Failed)
 }
 
 /// `glyph` in the `GLYPH` square whose top-left is `at`, stroked in `color`.

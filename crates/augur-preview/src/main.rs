@@ -50,9 +50,9 @@ fn main() {
     let mut offline = Startup::new(t);
     offline.finish(Finish::Offline { saved_patch: "16.23".into() }, t);
     checking.progress(Progress::Checking);
-    for (name, s) in
-        [("startup-checking", &checking), ("startup-updating", &updating), ("startup-offline", &offline)]
-    {
+    let startups =
+        [("startup-checking", &checking), ("startup-updating", &updating), ("startup-offline", &offline)];
+    for (name, s) in startups {
         let lines = s.lines(t + Duration::from_millis(10));
         let img = raster::render_window(
             theme::STARTUP_WIDTH,
@@ -67,12 +67,14 @@ fn main() {
     }
 
     let data = status::data_line("16.23", Some(248));
-    for (name, st) in [
+    let mains = [
         ("main-waiting", Status::WaitingForLeague),
         ("main-league-open", Status::LeagueOpen),
         ("main-in-game", Status::InGame),
         ("main-borderless", Status::SetBorderless),
-    ] {
+    ];
+    let windows = startups.len() + mains.len();
+    for (name, st) in mains {
         let view = status::View { status: st, champion: Some("Senna".into()), data: data.clone() };
         let img =
             raster::render_window(theme::MAIN_WIDTH, scale, theme::BG, faces(fonts_dir.as_deref()), |ui| {
@@ -90,10 +92,9 @@ fn main() {
     let shown = scenes::overlays(&out, || faces(fonts_dir.as_deref()))
         + scenes::combos(&out, || faces(fonts_dir.as_deref()));
     let lobbies = scenes::lobby(&out, scale, || faces(fonts_dir.as_deref()));
-    // 3 startup and 4 main window previews, then the spells window's.
     println!(
         "wrote {} previews, {shown} overlay previews and 4 icon sizes to {}",
-        7 + lobbies,
+        windows + lobbies,
         out.display()
     );
 }

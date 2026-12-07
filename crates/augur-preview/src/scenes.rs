@@ -206,7 +206,8 @@ pub fn overlays(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
 }
 
 /// The spells window in champion select, Annie's three pairs: the panel and the strip at rest,
-/// then each in its states (under the pointer, being set, set, couldn't set). Returns how many.
+/// then each in its states (under the pointer, being set, set, couldn't set), then each holding
+/// Flash + Clarity (its quiet ✓). Returns how many.
 pub fn lobby(out: &Path, scale: f32, faces: impl Fn() -> UiFaces) -> usize {
     use lobby::Layout::{Panel, Strip};
     use lobby::RowState::{Failed, Hover, Pressed, Rest, Set};
@@ -221,25 +222,26 @@ pub fn lobby(out: &Path, scale: f32, faces: impl Fn() -> UiFaces) -> usize {
         ],
         current: None,
     };
-    let shots: [(&str, lobby::Layout, &[lobby::RowState]); 8] = [
-        ("lobby-spells", Panel, &[]),
-        ("lobby-spells-hover-setting", Panel, &[Hover, Pressed]),
-        ("lobby-spells-set-failed", Panel, &[Rest, Set, Failed]),
-        ("lobby-strip", Strip, &[]),
-        ("lobby-strip-hover-setting", Strip, &[Hover, Pressed]),
-        ("lobby-strip-set-failed", Strip, &[Rest, Set, Failed]),
-        ("lobby-spells-current", Panel, &[]),
-        ("lobby-strip-current", Strip, &[]),
+    let shots: [(&str, lobby::Layout, &[lobby::RowState], bool); 8] = [
+        ("lobby-spells", Panel, &[], false),
+        ("lobby-spells-hover-setting", Panel, &[Hover, Pressed], false),
+        ("lobby-spells-set-failed", Panel, &[Rest, Set, Failed], false),
+        ("lobby-strip", Strip, &[], false),
+        ("lobby-strip-hover-setting", Strip, &[Hover, Pressed], false),
+        ("lobby-strip-set-failed", Strip, &[Rest, Set, Failed], false),
+        ("lobby-spells-current", Panel, &[], true),
+        ("lobby-strip-current", Strip, &[], true),
     ];
-    for (name, layout, states) in shots {
-        // The current shots hold Flash + Clarity, as Clarity on D.
-        spells.current = name.ends_with("-current").then_some([13, 4]);
+    for (name, layout, states, holds) in shots {
+        // `holds`: you hold Flash + Clarity, as Clarity on D.
+        spells.current = holds.then_some([13, 4]);
         // One icon cache per render: its textures belong to that render's egui context.
         let mut icons = ItemIcons::new(Icons::decode(ICONS).expect("the built-in icons are valid"));
         // The strip's width comes from its fonts: a window wide enough for it, see-through around it.
         let width = if layout == Panel { lobby::WIDTH } else { 800.0 };
         let img = raster::render_window(width, scale, Color32::TRANSPARENT, faces(), |ui| {
             let size = lobby::size(ui.ctx(), &spells, layout);
+            assert!(size.x <= width, "{name}: {} pt drawn in a {width} pt render", size.x);
             let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
             ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
                 lobby::paint(ui, &spells, layout, states, &mut icons);
