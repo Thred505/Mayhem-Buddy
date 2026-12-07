@@ -149,7 +149,7 @@ publishes anything. The tag must be `v` plus the version in Cargo.toml.
 
 Download `augur.exe` from the Releases page once and keep it anywhere; it updates itself from then on.
 At each start it checks the latest release. When there's a newer app, it downloads it (a small window
-shows the progress, with Skip), checks its signature, installs it as
+shows the progress, with Skip), checks it against the signed manifest, installs it as
 `%LOCALAPPDATA%\Augur\app\augur-app.exe` and starts it; the startup window then says "Updated to v…".
 It never updates while a game or Augur is running, and if a new app won't start, it goes back to the
 one before. Its log is `%LOCALAPPDATA%\Augur\logs\launcher.log`, beside the app's `augur.log`. To
