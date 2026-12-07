@@ -221,6 +221,27 @@ mod tests {
     }
 
     #[test]
+    fn a_tracker_line_in_the_whole_capture_fills_no_slot() {
+        // The band reads one card; the whole capture holds the tracker's far-left line and two
+        // real cards. There too the tracker's line is no card.
+        let (x0, _) = crate::geometry::card_span(1536, 712);
+        let left = (x0 as f32 - 20.0) / 1536.0;
+        let ocr = FakeOcr {
+            band: Some(vec![line("Sneakerhead", 0.5, 0.5)]),
+            whole: Some(vec![
+                line("Mystic Punch", left, 0.5),
+                line("Sneakerhead", 0.5, 0.5),
+                line("Symphony of War", 0.74, 0.5),
+            ]),
+            sizes: RefCell::new(vec![]),
+        };
+        let r = read_cards(&ocr, &matcher(), &capture(), 1536, 712);
+        assert!(!r.from_band, "the whole capture's reading");
+        assert_eq!(r.slots, vec![None, Some(2), Some(3)], "the tracker's line is dropped");
+        assert_eq!(r.cards.iter().map(|c| c.id).collect::<Vec<_>>(), vec![2, 3]);
+    }
+
+    #[test]
     fn two_names_in_one_slot_are_not_two_cards() {
         let r = band_reading(vec![line("Mystic Punch", 0.44, 0.5), line("Sneakerhead", 0.56, 0.5)]);
         assert_eq!(r.cards.len(), 2);
