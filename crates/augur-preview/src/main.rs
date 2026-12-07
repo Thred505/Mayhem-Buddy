@@ -89,6 +89,11 @@ fn main() {
     }
     let shown = scenes::overlays(&out, || faces(fonts_dir.as_deref()))
         + scenes::combos(&out, || faces(fonts_dir.as_deref()));
-    scenes::lobby(&out, scale, faces(fonts_dir.as_deref()));
-    println!("wrote 8 previews, {shown} overlay previews and 4 icon sizes to {}", out.display());
+    let lobbies = scenes::lobby(&out, scale, || faces(fonts_dir.as_deref()));
+    // 3 startup and 4 main window previews, then the spells window's.
+    println!(
+        "wrote {} previews, {shown} overlay previews and 4 icon sizes to {}",
+        7 + lobbies,
+        out.display()
+    );
 }

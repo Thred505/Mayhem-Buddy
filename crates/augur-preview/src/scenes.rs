@@ -1,7 +1,7 @@
 //! The overlay previews, after the design mocks: the three reference pick screens (gold, prismatic,
 //! and the stress screen with long notes over bright card art), the lines under the cards, a
 //! four-card screen at 1440p, and the combo tracker fighting and dead. Every letter carries a
-//! sample win rate. Also the lobby panel, as the window docked beside the League client shows it.
+//! sample win rate. Also the spells window, as it shows in champion select.
 
 use crate::raster;
 use crate::stand_in::{self, GOLD, PRISMATIC, StandIn};
@@ -205,9 +205,11 @@ pub fn overlays(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
     picks.len()
 }
 
-/// The lobby panel for Annie on patch 16.23 (her three best pairs with their icons and win
-/// rates) at `scale` pixels per point, on a see-through background so its rounded ground shows.
-pub fn lobby(out: &Path, scale: f32, faces: UiFaces) {
+/// The spells window in champion select, Annie's three pairs: the panel and the strip at rest,
+/// then each in its states (under the pointer, being set, set, couldn't set). Returns how many.
+pub fn lobby(out: &Path, scale: f32, faces: impl Fn() -> UiFaces) -> usize {
+    use lobby::Layout::{Panel, Strip};
+    use lobby::RowState::{Failed, Hover, Pressed, Rest, Set};
     let pair =
         |spells, names: [&str; 2], win_rate| SpellPair { spells, names: names.map(String::from), win_rate };
     let spells = LobbySpells {
@@ -218,15 +220,29 @@ pub fn lobby(out: &Path, scale: f32, faces: UiFaces) {
             pair([4, 32], ["Flash", "Mark"], 49.95),
         ],
     };
-    let mut icons = ItemIcons::new(Icons::decode(ICONS).expect("the built-in icons are valid"));
-    let size = lobby::panel_size(&spells);
-    let img = raster::render_window(lobby::WIDTH, scale, Color32::TRANSPARENT, faces, |ui| {
-        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-            lobby::paint(ui, &spells, lobby::Layout::Panel, &[], &mut icons);
+    let shots: [(&str, lobby::Layout, &[lobby::RowState]); 6] = [
+        ("lobby-spells", Panel, &[]),
+        ("lobby-spells-hover-setting", Panel, &[Hover, Pressed]),
+        ("lobby-spells-set-failed", Panel, &[Rest, Set, Failed]),
+        ("lobby-strip", Strip, &[]),
+        ("lobby-strip-hover-setting", Strip, &[Hover, Pressed]),
+        ("lobby-strip-set-failed", Strip, &[Rest, Set, Failed]),
+    ];
+    for (name, layout, states) in shots {
+        // One icon cache per render: its textures belong to that render's egui context.
+        let mut icons = ItemIcons::new(Icons::decode(ICONS).expect("the built-in icons are valid"));
+        // The strip's width comes from its fonts: a window wide enough for it, see-through around it.
+        let width = if layout == Panel { lobby::WIDTH } else { 800.0 };
+        let img = raster::render_window(width, scale, Color32::TRANSPARENT, faces(), |ui| {
+            let size = lobby::size(ui.ctx(), &spells, layout);
+            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                lobby::paint(ui, &spells, layout, states, &mut icons);
+            });
         });
-    });
-    img.save(out.join("lobby-spells.png")).expect("save the PNG");
+        img.save(out.join(format!("{name}.png"))).expect("save the PNG");
+    }
+    shots.len()
 }
 
 /// The combo tracker after the step 5 v3 mocks: Ashe's Archmage loop far, near and reached, fighting

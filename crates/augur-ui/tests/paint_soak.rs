@@ -1,4 +1,4 @@
-//! Soak test: 2,000 paint passes of the overlay and the lobby panel keep memory, textures and galleys flat.
+//! Soak test: 2,000 paint passes of the overlay and the spells window keep memory, textures and galleys flat.
 //!
 //! The counting allocator below counts the whole process, so this file holds exactly one `#[test]`.
 
@@ -193,6 +193,19 @@ fn two_thousand_passes_keep_textures_galleys_memory_and_heap_flat() {
     soak("lobby panel", |_, ui, icons| {
         ui.scope_builder(UiBuilder::new().max_rect(panel), |ui| {
             augur_ui::lobby::paint(ui, &spells, augur_ui::lobby::Layout::Panel, &[], icons);
+        });
+    });
+
+    // The strip above the client, its rows going through every state.
+    soak("spells strip, states changing every pass", |pass, ui, icons| {
+        use augur_ui::lobby::{Layout, RowState::*};
+        let states = [[Rest, Hover, Rest], [Rest, Pressed, Rest], [Rest, Set, Rest], [Failed, Rest, Rest]];
+        let rect = egui::Rect::from_min_size(
+            pos2(400.0, 20.0),
+            augur_ui::lobby::size(ui.ctx(), &spells, Layout::Strip),
+        );
+        ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+            augur_ui::lobby::paint(ui, &spells, Layout::Strip, &states[pass % states.len()], icons);
         });
     });
 
