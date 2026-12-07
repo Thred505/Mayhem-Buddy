@@ -6,10 +6,13 @@ use ring::signature::{ED25519, Ed25519KeyPair, KeyPair as _, UnparsedPublicKey};
 
 /// A new key pair. `private` is PKCS#8 (what ring reads back); `public` is the raw 32-byte key.
 pub struct KeyPair {
+    /// The private key, as PKCS#8 bytes.
     pub private: Vec<u8>,
+    /// The public key's 32 bytes.
     pub public: [u8; 32],
 }
 
+/// A new Ed25519 key pair.
 pub fn generate() -> Result<KeyPair, String> {
     let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())
         .map_err(|_| "couldn't make a key pair".to_string())?;
@@ -24,6 +27,8 @@ pub fn public_key(private: &[u8]) -> Result<[u8; 32], String> {
     pair.public_key().as_ref().try_into().map_err(|_| "the public key isn't 32 bytes".to_string())
 }
 
+/// Signs `message` for `context`. The context is part of what is signed, so a signature made
+/// for one use never verifies for another.
 pub fn sign(private: &[u8], context: &str, message: &[u8]) -> Result<[u8; 64], String> {
     let signature = pair(private)?.sign(&signed_bytes(context, message));
     signature.as_ref().try_into().map_err(|_| "the signature isn't 64 bytes".to_string())

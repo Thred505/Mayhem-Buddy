@@ -10,7 +10,9 @@ pub const STARTING_SHOWN: Duration = Duration::from_secs(10);
 /// The splash's text for one moment.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lines {
+    /// The bold first line.
     pub status: String,
+    /// The smaller line under it.
     pub detail: String,
     /// The bar's fill, 0 to 1.
     pub bar: f32,
@@ -18,6 +20,7 @@ pub struct Lines {
     pub button: Option<&'static str>,
 }
 
+/// The splash's text for the update's state.
 pub fn lines(status: &Status) -> Lines {
     let version = status.version;
     match status.phase() {
@@ -64,6 +67,7 @@ pub struct Closing {
 }
 
 impl Closing {
+    /// Whether the splash closes now, given the phase and the time.
     pub fn should_close(&mut self, phase: Phase, now: Instant) -> bool {
         match phase {
             Phase::Downloading => false,

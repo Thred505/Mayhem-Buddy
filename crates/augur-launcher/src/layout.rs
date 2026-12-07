@@ -3,15 +3,18 @@
 
 use std::path::PathBuf;
 
+/// Where the launcher keeps its files.
 pub struct Layout {
     root: PathBuf,
 }
 
 impl Layout {
+    /// A layout under `root`.
     pub fn new(root: PathBuf) -> Layout {
         Layout { root }
     }
 
+    /// The layout for this user, from `%LOCALAPPDATA%`.
     pub fn from_env() -> Layout {
         let root = match std::env::var_os("LOCALAPPDATA") {
             Some(dir) => PathBuf::from(dir).join("Augur"),
@@ -22,6 +25,7 @@ impl Layout {
         Layout::new(root)
     }
 
+    /// The folder holding the app and its files.
     pub fn app_dir(&self) -> PathBuf {
         self.root.join("app")
     }
@@ -41,6 +45,7 @@ impl Layout {
         self.app_dir().join("augur-app.old.exe")
     }
 
+    /// The manifest of the old app.
     pub fn old_manifest(&self) -> PathBuf {
         self.app_dir().join("augur-app.old.json")
     }
@@ -55,6 +60,7 @@ impl Layout {
         self.app_dir().join("augur-app.skip")
     }
 
+    /// The launcher's log file.
     pub fn log(&self) -> PathBuf {
         self.root.join("logs").join("launcher.log")
     }

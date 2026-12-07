@@ -23,6 +23,7 @@ pub fn app_url(version: Version) -> String {
     format!("https://github.com/Thred505/Mayhem-Buddy/releases/download/v{version}/augur-app.exe")
 }
 
+/// What the check found.
 #[derive(Debug, PartialEq)]
 pub enum Check {
     /// Nothing newer than the installed app; the latest release's version.
@@ -30,7 +31,12 @@ pub enum Check {
     /// The latest release failed to start here before, so it isn't installed again.
     Skipped(Version),
     /// A newer release with a good signature; `bytes` is its manifest file as signed.
-    Newer { manifest: Manifest, bytes: Vec<u8> },
+    Newer {
+        /// The parsed manifest.
+        manifest: Manifest,
+        /// The manifest file's bytes, exactly as signed.
+        bytes: Vec<u8>,
+    },
     /// No answer, or one that was refused (a bad signature, an unknown format).
     Failed(String),
 }

@@ -28,6 +28,7 @@ pub enum Watch {
 
 /// A started app.
 pub trait Child: Send {
+    /// Waits up to `timeout` and says what became of the app.
     fn watch(&mut self, timeout: Duration) -> Watch;
 }
 
@@ -47,13 +48,20 @@ pub trait System: Sync {
     fn with_splash(&self, status: &Status, work: &mut (dyn FnMut() + Send));
 }
 
+/// What `--check` and the like say when there is no app to run.
 pub const NOT_INSTALLED: &str = "Augur isn't installed yet: start augur.exe once without arguments.";
 
+/// One start of the launcher, with everything it touches passed in.
 pub struct Launcher<'a> {
+    /// Where the files are.
     pub layout: &'a Layout,
+    /// GitHub.
     pub net: &'a dyn Net,
+    /// Windows.
     pub system: &'a dyn System,
+    /// The public keys a release may be signed with.
     pub keys: &'a [[u8; 32]],
+    /// The launcher's log.
     pub log: &'a Log,
 }
 

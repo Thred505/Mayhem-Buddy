@@ -3,8 +3,10 @@
 use augur_sign::Version;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
+/// Where the update is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
+    /// The app is downloading.
     Downloading,
     /// Installed; the new app is starting.
     Starting,
@@ -12,7 +14,9 @@ pub enum Phase {
     Finished,
 }
 
+/// What an update is doing, shared between its thread and the splash.
 pub struct Status {
+    /// The version being installed.
     pub version: Version,
     /// No app was installed before, so the splash says "Installing" and offers "Cancel".
     pub first_install: bool,
@@ -24,6 +28,7 @@ pub struct Status {
 }
 
 impl Status {
+    /// A status at the start of a download of `total` bytes.
     pub fn new(version: Version, first_install: bool, total: u64) -> Status {
         Status {
             version,
@@ -40,10 +45,12 @@ impl Status {
         self.done.load(Ordering::Relaxed)
     }
 
+    /// Records the bytes downloaded so far.
     pub fn set_done(&self, bytes: u64) {
         self.done.store(bytes, Ordering::Relaxed);
     }
 
+    /// Where the update is now.
     pub fn phase(&self) -> Phase {
         match self.phase.load(Ordering::Acquire) {
             0 => Phase::Downloading,
@@ -52,10 +59,12 @@ impl Status {
         }
     }
 
+    /// The app is installed and starting.
     pub fn starting(&self) {
         self.phase.store(1, Ordering::Release);
     }
 
+    /// The update is over, and the splash can go.
     pub fn finish(&self) {
         self.phase.store(2, Ordering::Release);
     }
@@ -65,6 +74,7 @@ impl Status {
         self.skip.store(true, Ordering::Relaxed);
     }
 
+    /// Whether Skip (or Cancel) was clicked.
     pub fn skip_asked(&self) -> bool {
         self.skip.load(Ordering::Relaxed)
     }

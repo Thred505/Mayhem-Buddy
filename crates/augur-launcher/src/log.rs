@@ -8,6 +8,7 @@ use std::sync::Mutex;
 
 const CAP: u64 = 256 * 1024;
 
+/// The launcher's log file.
 pub struct Log {
     path: PathBuf,
     /// The local time, as the line's prefix.
@@ -16,6 +17,7 @@ pub struct Log {
 }
 
 impl Log {
+    /// A log at `path`; `stamp` gives each line's time.
     pub fn new(path: PathBuf, stamp: fn() -> String) -> Log {
         Log { path, stamp, lock: Mutex::new(()) }
     }

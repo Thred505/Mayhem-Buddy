@@ -21,9 +21,13 @@ pub const MAX_SIZE: u64 = 64 * 1024 * 1024;
 /// a break for every launcher already shipped. An incompatible change bumps `format` instead.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
+    /// The manifest layout; see `FORMAT`.
     pub format: u32,
+    /// The app's file name; always `APP_NAME`.
     pub name: String,
+    /// The release's version.
     pub version: Version,
+    /// The app's size in bytes.
     pub size: u64,
     /// Lowercase hex.
     pub sha256: String,
@@ -41,6 +45,7 @@ impl Manifest {
         }
     }
 
+    /// The manifest as the JSON that is signed.
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).expect("a manifest always serializes")
     }

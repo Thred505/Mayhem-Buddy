@@ -6,6 +6,7 @@ use ureq::config::ConfigBuilder;
 use ureq::tls::{RootCerts, TlsConfig};
 use ureq::typestate::AgentScope;
 
+/// What the launcher asks of the network.
 pub trait Net: Sync {
     /// A small file's body, refused past `cap` bytes.
     fn get(&self, url: &str, cap: u64) -> Result<Vec<u8>, String>;
@@ -24,12 +25,14 @@ pub trait Net: Sync {
 /// Said when `progress` asked to stop.
 pub const STOPPED: &str = "stopped";
 
+/// The network as it is: HTTPS to GitHub.
 pub struct Http {
     check: ureq::Agent,
     download: ureq::Agent,
 }
 
 impl Http {
+    /// An HTTP client with the launcher's timeouts.
     pub fn new() -> Http {
         Http {
             // The check runs before the app starts: offline costs at most this.

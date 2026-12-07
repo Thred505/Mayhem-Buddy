@@ -1,3 +1,4 @@
+#![warn(missing_docs)]
 //! Signing for Augur's releases: the release job signs a small manifest of the app, and the launcher
 //! checks that signature before it installs anything. Ed25519 through ring; keys and signatures are
 //! lowercase hex text.
