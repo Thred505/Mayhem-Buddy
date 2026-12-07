@@ -12,6 +12,9 @@ pub const TOTAL_FILE: &str = "hero_augments.json";
 pub const CASUAL_FILE: &str = "bands/casual/hero_augments.json";
 /// Champion id -> its most-played three-item builds (read by the play-style build).
 pub const CORE_BUILDS_FILE: &str = "core_builds.json";
+/// Champion id -> augment -> the finished items its holders built first (read for Weapon of
+/// Destiny's first item).
+pub const HERO_AUGMENT_ITEMS_FILE: &str = "hero_augment_items.json";
 /// Champion id -> summoner-spell pair -> stats, casual band (read by the spell ranking).
 pub const SPELLS_FILE: &str = "bands/casual/hero_spells.json";
 
@@ -24,6 +27,8 @@ pub const STATS_MAX_BYTES: u64 = 24 * 1024 * 1024;
 pub const SPELLS_MAX_BYTES: u64 = 4 * 1024 * 1024;
 /// `core_builds.json` is under 200 KiB.
 pub const CORE_BUILDS_MAX_BYTES: u64 = 1024 * 1024;
+/// `hero_augment_items.json` is about 150 KiB.
+pub const HERO_AUGMENT_ITEMS_MAX_BYTES: u64 = 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct FileEntry {
@@ -222,6 +227,25 @@ mod tests {
         assert_eq!(download_spells(&fake, "B", &latest).unwrap()[&1]["4+32"].wins, 4600);
         let tampered = fake.with("B/data-v24/patches/16.23/normal/bands/casual/hero_spells.json", "{}");
         assert!(download_spells(&tampered, "B", &latest).unwrap_err().contains("SHA-256"));
+    }
+
+    #[test]
+    fn downloads_the_wod_items_of_the_same_update_within_their_cap() {
+        let json = r#"{"1": {"3081": {"items": [{"item": "4646", "games": 10994, "low_sample": false}]}}}"#;
+        let listed = format!(
+            r#"{{"patch": "16.23", "mode": "normal", "path": "patches/16.23/normal", "seq": 24,
+                 "files": {{"hero_augment_items.json": {{"sha256": "{}"}}}}}}"#,
+            sha256_hex(json.as_bytes())
+        );
+        let latest = parse_latest(&listed).unwrap();
+        let get = |body: &str| {
+            let url = "B/data-v24/patches/16.23/normal/hero_augment_items.json";
+            let fake = FakeFetch::new().with(url, body);
+            download_bytes(&fake, "B", &latest, HERO_AUGMENT_ITEMS_FILE, HERO_AUGMENT_ITEMS_MAX_BYTES)
+        };
+        assert_eq!(get(json).unwrap(), json.as_bytes());
+        assert!(get("{}").unwrap_err().contains("SHA-256"));
+        assert!(get(&"x".repeat(1024 * 1024 + 1)).unwrap_err().contains("cap"), "1 MiB at most");
     }
 
     #[test]

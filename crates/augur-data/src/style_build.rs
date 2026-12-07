@@ -125,6 +125,8 @@ pub struct GameData<'a> {
     /// Summoner spell id -> name, carried into the list as it is.
     pub spells: &'a BTreeMap<i64, String>,
     pub core_builds: &'a BTreeMap<i64, Vec<i64>>,
+    /// Champion id -> its Weapon of Destiny items, most played first (`wod::read`).
+    pub wod: &'a BTreeMap<i64, Vec<crate::wod::Row>>,
     /// Champion id -> the family of its most-played ARAMKit build (`aramkit::Digest::main_build`).
     pub main_build: &'a BTreeMap<i64, Family>,
     /// Champion id -> its ARAMKit builds (`aramkit::Digest::builds`).
@@ -172,8 +174,17 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
         };
         let cooldowns = game.cooldowns.get(&c.id).cloned().unwrap_or_default();
         let builds = options(game.builds.get(&c.id), game.cards.get(&c.id), game.items);
-        champions
-            .insert(c.id, ChampionData { roles, damage, core_items, cooldowns, builds, wod: Vec::new() });
+        // Only finished items the Abyss sells: each one shown has a name, an icon and its gold.
+        let wod: Vec<i64> = game
+            .wod
+            .get(&c.id)
+            .into_iter()
+            .flatten()
+            .map(|r| r.item)
+            .filter(|id| game.items.finished(*id))
+            .take(crate::wod::MAX_WOD)
+            .collect();
+        champions.insert(c.id, ChampionData { roles, damage, core_items, cooldowns, builds, wod });
     }
 
     let mut grants: BTreeMap<i64, BTreeMap<String, f64>> = BTreeMap::new();
@@ -241,6 +252,7 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
         .flat_map(|s| s.items.ap.iter().chain(&s.items.ad).chain(s.champion_items.values().flatten()))
         .chain(champions.values().flat_map(|c| &c.core_items))
         .chain(champions.values().flat_map(|c| &c.builds).flat_map(build_items))
+        .chain(champions.values().flat_map(|c| &c.wod))
         .copied()
         .collect();
     let items = used.into_iter().map(|id| (id, game.items.by_id[&id].name.clone())).collect();
@@ -332,26 +344,28 @@ fn build_items(b: &BuildOption) -> impl Iterator<Item = &i64> {
     b.items.iter().chain(&b.next).chain(b.sets.iter().flatten())
 }
 
-/// Gold for each finished item in any build and for each part (`Items::parts`) of one, and the
-/// finished items each part goes into.
+/// Gold for every finished item the Abyss sells and for each part (`Items::parts`) of a finished
+/// item in any build or Weapon of Destiny list, and the finished items of those lists each part
+/// goes into.
 fn gold_and_parts(
     champions: &BTreeMap<i64, ChampionData>,
     items: &Items,
 ) -> (BTreeMap<i64, u32>, BTreeMap<i64, Vec<i64>>) {
-    let finished: BTreeSet<i64> = champions
+    let listed: BTreeSet<i64> = champions
         .values()
-        .flat_map(|c| &c.builds)
-        .flat_map(build_items)
+        .flat_map(|c| c.builds.iter().flat_map(build_items).chain(&c.wod))
         .copied()
         .filter(|id| items.finished(*id))
         .collect();
     let mut parts: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
-    for id in &finished {
+    for id in &listed {
         for part in items.parts(*id) {
             parts.entry(part).or_default().push(*id);
         }
     }
-    let gold = finished.iter().chain(parts.keys()).map(|id| (*id, items.by_id[id].gold)).collect();
+    // Every finished item, listed or not, so the app can tell when you own one.
+    let finished = items.by_id.keys().filter(|id| items.finished(**id));
+    let gold = finished.chain(parts.keys()).map(|id| (*id, items.by_id[id].gold)).collect();
     (gold, parts)
 }
 
@@ -620,6 +634,7 @@ mod tests {
         values: HashMap<i64, BTreeMap<String, f64>>,
         items: Items,
         core_builds: BTreeMap<i64, Vec<i64>>,
+        wod: BTreeMap<i64, Vec<crate::wod::Row>>,
         main_build: BTreeMap<i64, Family>,
         builds: BTreeMap<i64, ChampionBuilds>,
         cards: BTreeMap<i64, Vec<Vec<i64>>>,
@@ -672,6 +687,7 @@ mod tests {
             ]),
             items: Items::parse(ITEMS_SAMPLE).unwrap(),
             core_builds: BTreeMap::from([(1, vec![3118, 4629, 3161, 9999])]),
+            wod: BTreeMap::new(),
             main_build: BTreeMap::new(),
             builds: BTreeMap::new(),
             cards: BTreeMap::new(),
@@ -706,6 +722,7 @@ mod tests {
             items: &f.items,
             spells: &spells,
             core_builds: &f.core_builds,
+            wod: &f.wod,
             main_build: &f.main_build,
             builds: &f.builds,
             cards: &f.cards,
@@ -814,6 +831,72 @@ mod tests {
             "finished items and their parts; Twin is neither"
         );
         assert_eq!(s.parts, BTreeMap::from([(3802, vec![3118])]));
+    }
+
+    #[test]
+    fn wod_items_keep_finished_ones_the_abyss_sells_up_to_three_with_their_names_and_gold() {
+        // Stormsurge is in no build: the list still names it and has its gold. Twin (7050) costs
+        // 1,500, and 9999 isn't sold.
+        let mut sample: serde_json::Value = serde_json::from_str(BUILD_ITEMS).unwrap();
+        sample["data"].as_object_mut().unwrap().insert(
+            "4646".into(),
+            serde_json::json!({"name": "Stormsurge", "maps": {"12": true}, "gold": {"purchasable": true, "total": 2800}}),
+        );
+        let row = |item, games| crate::wod::Row { item, games };
+        let f = Fixture {
+            items: Items::parse(&sample.to_string()).unwrap(),
+            wod: BTreeMap::from([
+                (
+                    1,
+                    vec![
+                        row(9999, 50_000),
+                        row(7050, 30_000),
+                        row(4629, 20_000),
+                        row(3118, 15_000),
+                        row(3161, 12_000),
+                        row(4646, 11_000),
+                    ],
+                ),
+                (12, vec![row(4646, 3_000)]),
+            ]),
+            ..with_builds()
+        };
+        let built = run_fixture(EDITS, None, &Auto::default(), &f).unwrap();
+        let s = &built.styles;
+        assert_eq!(
+            s.champions[&1].wod,
+            vec![4629, 3118, 3161],
+            "no unsold or unfinished item, and three at most"
+        );
+        assert_eq!(s.champions[&12].wod, vec![4646]);
+        assert!(s.champions[&122].wod.is_empty(), "no rows, none");
+        assert_eq!(s.items[&4646], "Stormsurge");
+        assert_eq!(s.item_gold.get(&4646), Some(&2800), "a finished item you may own first");
+        assert!(built.json.contains(r#""wod": [4629, 3118, 3161]"#), "{}", built.json);
+    }
+
+    #[test]
+    fn every_finished_item_the_abyss_sells_has_its_gold_but_only_listed_ones_bring_parts() {
+        // Spirit Visage, made from Kindlegem, is in no build and no Weapon of Destiny list.
+        // Guardian Angel isn't sold on the Abyss.
+        let mut sample: serde_json::Value = serde_json::from_str(BUILD_ITEMS).unwrap();
+        let data = sample["data"].as_object_mut().unwrap();
+        let item = |name: &str, abyss: bool, gold: u32, from: &[&str]| {
+            serde_json::json!({"name": name, "maps": {"12": abyss}, "from": from,
+                               "gold": {"purchasable": true, "total": gold}})
+        };
+        data.insert("3065".into(), item("Spirit Visage", true, 2900, &["3067"]));
+        data.insert("3067".into(), item("Kindlegem", true, 800, &[]));
+        data.insert("3026".into(), item("Guardian Angel", false, 3200, &[]));
+        let f = Fixture { items: Items::parse(&sample.to_string()).unwrap(), ..with_builds() };
+        let s = run_fixture(EDITS, None, &Auto::default(), &f).unwrap().styles;
+        assert_eq!(
+            s.item_gold,
+            BTreeMap::from([(3065, 2900), (3118, 2700), (3161, 3100), (3802, 1200), (4629, 3000)]),
+            "every finished item, listed or not; no boots, none off the Abyss, no unlisted item's part"
+        );
+        assert_eq!(s.parts, BTreeMap::from([(3802, vec![3118])]), "parts only of listed items");
+        assert!(!s.items.contains_key(&3065), "gold only: nothing names it");
     }
 
     #[test]

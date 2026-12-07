@@ -1,0 +1,171 @@
+//! Weapon of Destiny's first item, from AramHex's `hero_augment_items.json`: for each champion,
+//! the finished items its Weapon of Destiny holders built first, with games. The list keeps item
+//! ids only; the games go to `target/wod-items.md`, which is never committed.
+
+use crate::items::base_id;
+use augur_core::pack::DataPack;
+use augur_core::styles::{StylePack, WEAPON_OF_DESTINY};
+use serde::Deserialize;
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
+
+/// An item counts only with this many games as the Weapon of Destiny item.
+pub const MIN_WOD_GAMES: u64 = 1_000;
+/// The most items the list keeps per champion.
+pub const MAX_WOD: usize = 3;
+
+/// An item champions built first with Weapon of Destiny, and in how many games.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    /// The base id: an Abyss copy counts under it.
+    pub item: i64,
+    pub games: u64,
+}
+
+/// Champion id -> its Weapon of Destiny items with `MIN_WOD_GAMES` or more that AramHex doesn't
+/// mark low sample, most games first and ties by id. Champions with none are left out.
+pub fn read(json: &str) -> Result<BTreeMap<i64, Vec<Row>>, String> {
+    #[derive(Deserialize)]
+    struct Augment {
+        #[serde(default)]
+        items: Vec<Raw>,
+    }
+    #[derive(Deserialize)]
+    struct Raw {
+        item: String,
+        #[serde(default)]
+        games: u64,
+        #[serde(default)]
+        low_sample: bool,
+    }
+    let all: BTreeMap<i64, BTreeMap<i64, Augment>> =
+        serde_json::from_str(json).map_err(|e| format!("AramHex hero_augment_items.json: {e}"))?;
+    let mut out = BTreeMap::new();
+    for (champion, mut augments) in all {
+        let Some(wod) = augments.remove(&WEAPON_OF_DESTINY) else { continue };
+        let mut rows: Vec<Row> = Vec::new();
+        for raw in wod.items.iter().filter(|r| !r.low_sample && r.games >= MIN_WOD_GAMES) {
+            let Ok(id) = raw.item.parse::<i64>() else { continue };
+            let item = base_id(id);
+            // AramHex names an Abyss-only item by its copy; both rows are the one item.
+            match rows.iter_mut().find(|r| r.item == item) {
+                Some(r) => r.games += raw.games,
+                None => rows.push(Row { item, games: raw.games }),
+            }
+        }
+        rows.sort_by_key(|r| (Reverse(r.games), r.item));
+        if !rows.is_empty() {
+            out.insert(champion, rows);
+        }
+    }
+    Ok(out)
+}
+
+/// `target/wod-items.md`: every champion's Weapon of Destiny items with their games, and which
+/// ones the list left out.
+pub fn report(pack: &DataPack, rows: &BTreeMap<i64, Vec<Row>>, styles: &StylePack) -> String {
+    let kept = |id: i64| styles.champions.get(&id).map_or(&[][..], |c| c.wod.as_slice());
+    let with = pack.champions.iter().filter(|c| !kept(c.id).is_empty()).count();
+    let mut out = vec![
+        "# Weapon of Destiny first items".to_string(),
+        String::new(),
+        format!(
+            "AramHex hero_augment_items.json: items with {MIN_WOD_GAMES} games or more, most played first. \
+             The list keeps up to {MAX_WOD} finished items the Abyss sells; the first is the card's line."
+        ),
+        format!("{with} of {} champions have one.", pack.champions.len()),
+        String::new(),
+    ];
+    for c in &pack.champions {
+        let items: Vec<String> = rows
+            .get(&c.id)
+            .into_iter()
+            .flatten()
+            .map(|r| {
+                let name = styles.items.get(&r.item).cloned().unwrap_or_else(|| r.item.to_string());
+                let left = if kept(c.id).contains(&r.item) { "" } else { " (left out)" };
+                format!("{name} {}{left}", r.games)
+            })
+            .collect();
+        let items = if items.is_empty() { "none".to_string() } else { items.join(", ") };
+        out.push(format!("- {}: {items}", c.name));
+    }
+    out.join("\n") + "\n"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Cut down from AramHex's 16.23 file, with made-up rows for the edge cases: Annie (1) as it
+    // is; Ashe (22) whose AP item has more games though AramHex lists it second; Kayle (10) with
+    // a low-sample row, a row of 999 games, a tie at 2,000 and Sword of Blossoming Dawn under both
+    // its id and its Abyss copy's; Viego (234) with no rows; and 99, which has no Weapon of
+    // Destiny entry at all.
+    const FILE: &str = r#"{
+      "1": {"3081": {"baseline": {"games": 850258, "wins": 424733}, "total": 56508, "source": "stats",
+            "items": [{"item": "4646", "games": 10994, "wins": 5820, "style": "不拆", "low_sample": false},
+                      {"item": "4645", "games": 9294, "wins": 4800, "style": "不拆", "low_sample": false}]}},
+      "22": {"3081": {"items": [{"item": "3153", "games": 38425, "style": "AD", "low_sample": false},
+                                {"item": "4005", "games": 70505, "style": "AP", "low_sample": false}]}},
+      "10": {"3081": {"items": [{"item": "3146", "games": 90000, "low_sample": true},
+                                {"item": "3302", "games": 2000},
+                                {"item": "3115", "games": 999},
+                                {"item": "3087", "games": 2000},
+                                {"item": "4011", "games": 1500},
+                                {"item": "124011", "games": 1200}]}},
+      "234": {"3081": {"note": "not enough sample", "items": []}},
+      "99": {"1001": {"items": [{"item": "3089", "games": 5000}]}}
+    }"#;
+
+    fn ids(rows: &[Row]) -> Vec<(i64, u64)> {
+        rows.iter().map(|r| (r.item, r.games)).collect()
+    }
+
+    #[test]
+    fn keeps_the_items_with_enough_games_most_played_first() {
+        let wod = read(FILE).unwrap();
+        assert_eq!(ids(&wod[&1]), vec![(4646, 10994), (4645, 9294)]);
+        assert_eq!(ids(&wod[&22]), vec![(4005, 70505), (3153, 38425)], "by games, not the file's order");
+        assert_eq!(
+            ids(&wod[&10]),
+            vec![(4011, 2700), (3087, 2000), (3302, 2000)],
+            "no low-sample row or one under 1,000 games; the copy adds to its item; a tie goes by id"
+        );
+        assert!(!wod.contains_key(&234) && !wod.contains_key(&99), "no rows, no entry");
+        assert_eq!(wod.len(), 3);
+    }
+
+    #[test]
+    fn the_report_lists_each_champions_items_with_games_and_what_was_left_out() {
+        let pack = DataPack::from_json(
+            r#"{"patch": "16.23", "aramhex_seq": 24, "augments": [],
+                "champions": [{"id": 1, "name": "Annie", "alias": "Annie"}, {"id": 10, "name": "Kayle", "alias": "Kayle"},
+                              {"id": 234, "name": "Viego", "alias": "Viego"}],
+                "tiers": {}}"#,
+        )
+        .unwrap();
+        let mut styles = StylePack::from_json(r#"{"schema": 1, "version": 1}"#).unwrap().0;
+        let annie = r#"{"damage": "ap", "wod": [4646, 4645]}"#;
+        styles.champions.insert(1, serde_json::from_str(annie).unwrap());
+        styles.items = BTreeMap::from([(4645, "Shadowflame".into()), (4646, "Stormsurge".into())]);
+        let mut rows = read(FILE).unwrap();
+        rows.get_mut(&10).unwrap().truncate(1);
+        let report = report(&pack, &rows, &styles);
+        for want in [
+            "# Weapon of Destiny first items",
+            "1 of 3 champions have one.",
+            "- Annie: Stormsurge 10994, Shadowflame 9294",
+            "- Kayle: 4011 2700 (left out)",
+            "- Viego: none",
+        ] {
+            assert!(report.contains(want), "{want:?} in\n{report}");
+        }
+    }
+
+    #[test]
+    fn a_file_of_another_shape_is_an_error() {
+        assert!(read("[]").unwrap_err().contains("hero_augment_items.json"));
+        assert!(read(r#"{"1": {"3081": {"items": [{"games": 5}]}}}"#).is_err(), "a row without its item");
+    }
+}

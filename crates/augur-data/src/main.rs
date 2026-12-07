@@ -18,6 +18,7 @@ mod leans;
 mod style_build;
 mod summoner;
 mod tags;
+mod wod;
 
 use augur_core::fetch::{Fetch, Http, text};
 use augur_core::icons::Icons;
@@ -137,7 +138,9 @@ fn build_styles(
     let get = |url: &str, max: u64| -> Result<String, String> { text(http.get_capped(url, max)?) };
     let edits = style_build::load_edits(&read_or_empty(&dir.join("styles.edits.json"))?)?;
 
-    println!("\nPlay styles: Data Dragon items and champions, AramHex core builds…");
+    println!(
+        "\nPlay styles: Data Dragon items and champions, AramHex core builds and Weapon of Destiny items…"
+    );
     let version = items::latest_version(&get(items::VERSIONS_URL, items::VERSIONS_MAX_BYTES)?)?;
     let items = items::Items::parse(&get(&items::item_url(&version), items::ITEM_MAX_BYTES)?)?;
     let summoner =
@@ -151,6 +154,14 @@ fn build_styles(
         aramhex::CORE_BUILDS_MAX_BYTES,
     )?;
     let core_builds = items::core_builds(&text(core_bytes)?)?;
+    let wod_bytes = aramhex::download_bytes(
+        http,
+        aramhex::BASE,
+        latest,
+        aramhex::HERO_AUGMENT_ITEMS_FILE,
+        aramhex::HERO_AUGMENT_ITEMS_MAX_BYTES,
+    )?;
+    let wod = wod::read(&text(wod_bytes)?)?;
     let values = kiwi::augment_values(kiwi_bin)?;
     let facts = champdata::champions(&get(&champdata::full_url(&version), champdata::FULL_MAX_BYTES)?)?;
     let roles = facts.iter().map(|(id, f)| (*id, f.roles.clone())).collect();
@@ -234,12 +245,14 @@ fn build_styles(
         items: &items,
         spells: &spell_names,
         core_builds: &core_builds,
+        wod: &wod,
         main_build: &digest.main_build,
         builds: &digest.builds,
         cards: &cards,
         auto: &auto,
     };
     let built = style_build::build(&edits, &game, previous.as_deref())?;
+    write(&review_file("wod-items.md"), &wod::report(pack, &wod, &built.styles))?;
     let json = built.json.clone();
     if json.len() > MAX_LIST_BYTES {
         return Err(format!(
@@ -309,6 +322,12 @@ fn build_styles(
         builds.iter().filter(|b| has(b, styles::Family::Ap) && has(b, styles::Family::Ad)).count(),
         built.styles.item_gold.len(),
         built.styles.parts.len()
+    ));
+    let wod_champions = built.styles.champions.values().filter(|c| !c.wod.is_empty()).count();
+    wrote.push(format!(
+        "Weapon of Destiny: a first item for {wod_champions} of {} champions; their games are in \
+         target/wod-items.md (not committed).",
+        built.styles.champions.len()
     ));
     wrote.push(format!("Wrote data/icons.bin ({} KB).", icon_bytes.len() / 1024));
     let lines: usize =
