@@ -1,2 +1,4 @@
 [tools]
 zig = "0.14.1"
+# Lints scripts/data-guards.sh and scripts/data-guards-test.sh.
+shellcheck = "0.12.0"
