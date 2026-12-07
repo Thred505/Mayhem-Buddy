@@ -282,8 +282,7 @@ fn build_styles(
         icons.png.insert(*id, items::small_icon(&png).map_err(|e| format!("item {id}'s icon: {e}"))?);
     }
     summoner::add_icons(&mut icons, &summoner, &built.styles.spells, http, &version)?;
-    let icon_bytes = icons.encode();
-    Icons::decode(&icon_bytes)?; // what Augur will load must load
+    let icon_bytes = loadable_icons(&icons)?;
 
     let all_targets = || built.styles.styles.iter().flat_map(|s| s.targets.values());
     let targets = all_targets().count();
@@ -469,6 +468,20 @@ fn score_cmd(dir: &Path, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// `icons.bin` as Augur will load it: within the size Augur reads, and it decodes.
+fn loadable_icons(icons: &Icons) -> Result<Vec<u8>, String> {
+    let bytes = icons.encode();
+    if bytes.len() > styles::MAX_ICONS_BYTES {
+        return Err(format!(
+            "icons.bin would be {} KB, over the {} KB Augur reads",
+            bytes.len() / 1024,
+            styles::MAX_ICONS_BYTES / 1024
+        ));
+    }
+    Icons::decode(&bytes)?;
+    Ok(bytes)
+}
+
 #[cfg(test)]
 mod write_all_tests {
     use super::write_all;
@@ -503,5 +516,28 @@ mod write_all_tests {
         assert!(!dir.join("a.json.tmp").exists());
         assert!(!dir.join("b.bin").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::loadable_icons;
+    use augur_core::icons::{Icons, MAX_ICON};
+    use augur_core::styles::MAX_ICONS_BYTES;
+    use std::collections::BTreeMap;
+
+    fn icons(count: i64, size: usize) -> Icons {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.resize(size, 0);
+        Icons { version: 7, png: (0..count).map(|id| (id, png.clone())).collect::<BTreeMap<_, _>>() }
+    }
+
+    #[test]
+    fn icons_over_the_apps_cap_are_refused() {
+        let count = (MAX_ICONS_BYTES / MAX_ICON + 1) as i64;
+        let err = loadable_icons(&icons(count, MAX_ICON)).unwrap_err();
+        assert!(err.contains("icons.bin"), "{err}");
+        let small = icons(3, 100);
+        assert_eq!(Icons::decode(&loadable_icons(&small).unwrap()).unwrap(), small);
     }
 }
