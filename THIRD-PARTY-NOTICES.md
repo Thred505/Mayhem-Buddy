@@ -72,7 +72,7 @@ Open Font License 1.1, in `crates/augur-ui/fonts/OFL-CaveatBrush.txt`.
 
 ## Caveat
 
-The overlay's handwriting (the note beside each grade, the win rate at its foot, the lines under
+The overlay's handwriting (the note beside each grade and the lines under
 the cards) is Caveat SemiBold by Pablo Impallari, from Google Fonts, bundled as
 `crates/augur-ui/fonts/Caveat-SemiBold.ttf`. Copyright 2014 The Caveat Project Authors
 (https://github.com/googlefonts/caveat). Used under the SIL Open Font License 1.1, in

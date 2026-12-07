@@ -4,7 +4,7 @@
 //! expanded one per row with its name and the other build's icons. On an edgeless elliptical
 //! shade; every effect is plain egui, with no blur.
 
-use crate::overlay::{HAND_OUTLINE, ItemIcons, Outline, balance, cut, icon, outlined_at, scrim_color};
+use crate::overlay::{HAND_OUTLINE, ItemIcons, SANS_OUTLINE, balance, cut, icon, outlined_at, scrim_color};
 use crate::place::{self, ComboPlace, Scale};
 use crate::theme::{CONDITION, FAR, INK, NEAR, OUTLINE, QUIET, REACHED, TEXT};
 use crate::{brand, fonts};
@@ -22,8 +22,6 @@ const TITLE: f32 = 28.0;
 const BODY: f32 = 18.0;
 const NUMBER: f32 = 23.0;
 const LABEL: f32 = 16.0;
-/// Around every sans line: 8 dark copies 1 px away and a drop 2 px below, at 50 %.
-const SANS_OUTLINE: Outline = Outline { axial: 1.0, diagonal: 1.0, drop: 2.0, drop_alpha: 128 };
 /// The shade's alpha from its middle to its rim: (fraction of the radius, alpha), and its segments.
 const SHADE_RAMP: [(f32, f32); 4] = [(0.0, 0.82), (0.5, 0.76), (0.8, 0.42), (1.0, 0.0)];
 const SHADE_SEGMENTS: usize = 32;

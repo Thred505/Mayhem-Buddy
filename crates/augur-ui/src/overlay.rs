@@ -4,8 +4,8 @@
 //! plain egui: meshes with vertex colors, triangle strips and offset copies of the text, no blur.
 //! `paint` draws an `Overlay` on the overlay window's painter.
 
-use crate::place::{self, NOTE_ROW, RATE_SIZE, Scale};
-use crate::theme::{FADED, INK, OUTLINE, SCRIM};
+use crate::place::{self, NOTE_ROW, RATE_SIZE, RATE_TYPE, Scale};
+use crate::theme::{FADED, FAR, INK, NEAR, OUTLINE, QUIET, REACHED, SCRIM};
 use crate::{brand, fonts};
 use augur_core::geometry;
 use augur_core::icons::Icons;
@@ -42,6 +42,9 @@ pub(crate) struct Outline {
 const GRADE_OUTLINE: Outline = Outline { axial: 2.0, diagonal: 1.5, drop: 4.0, drop_alpha: 140 };
 /// Around every line of handwriting: 1.5 and 1 px, and a drop at 3 px, 50 %.
 pub(crate) const HAND_OUTLINE: Outline = Outline { axial: 1.5, diagonal: 1.0, drop: 3.0, drop_alpha: 128 };
+/// Around every line in the sans (the rate, the note, the tracker): 8 dark copies 1 px away and a
+/// drop 2 px below, at 50 %.
+pub(crate) const SANS_OUTLINE: Outline = Outline { axial: 1.0, diagonal: 1.0, drop: 2.0, drop_alpha: 128 };
 
 impl Outline {
     fn offsets(self, s: Scale) -> [Vec2; 8] {
@@ -228,17 +231,41 @@ fn paint_card(painter: &Painter, card: &Card, s: Scale) {
                 outlined(painter, &line, m.note.min + vec2(0.0, row), INK, HAND_OUTLINE, 0.0, s);
             }
         }
-        Grade::Letter(_) => {
+        Grade::Letter(letter) => {
             if let Some(rate) = card.win_rate {
-                let size = s.len(RATE_SIZE);
-                let line = hand(painter, &percent(rate), size, size, INK);
-                outlined(painter, &line, m.rate, INK, HAND_OUTLINE, 0.0, s);
+                let line = rate_line(painter, letter, rate, s);
+                outlined_at(painter, &line, m.rate, None, SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
             }
             if let Some(note) = &card.note {
                 let lines = hand(painter, &balance(note, width, &measure), size, row, INK);
                 outlined(painter, &lines, m.note.min, INK, HAND_OUTLINE, 0.0, s);
             }
         }
+    }
+}
+
+/// "54.2%" in the sans on the rate's line box: the number in its tier's color, the "%" quiet.
+fn rate_line(painter: &Painter, letter: char, rate: f32, s: Scale) -> Arc<Galley> {
+    let text = percent(rate);
+    let format = |color| TextFormat {
+        font_id: fonts::strong(s.len(RATE_TYPE)),
+        color,
+        line_height: Some(s.len(RATE_SIZE)),
+        ..Default::default()
+    };
+    let mut job = LayoutJob::default();
+    job.append(text.trim_end_matches('%'), 0.0, format(tier_color(letter)));
+    job.append("%", 0.0, format(QUIET));
+    painter.layout_job(job)
+}
+
+/// A win rate's number takes its card's tier color, read from the letter alone (the tracker's
+/// three colors): S and A teal, B amber, C and D red.
+fn tier_color(letter: char) -> Color32 {
+    match letter {
+        'S' | 'A' => REACHED,
+        'B' => NEAR,
+        _ => FAR,
     }
 }
 
@@ -336,10 +363,12 @@ fn shade(rect: Rect) -> Mesh {
 mod tests {
     use super::*;
     use crate::fonts::UiFaces;
+    use crate::place::RATE_TYPE;
+    use crate::theme::{FAR, NEAR, QUIET, REACHED};
     use augur_core::combo::Combo;
     use augur_core::geometry::{Layout, card_frames};
     use augur_core::overlay::Item;
-    use egui::{Context, RawInput, ViewportId};
+    use egui::{Context, FontId, RawInput, ViewportId};
 
     const CLIENT: geometry::Rect = geometry::Rect { x: 0, y: 0, w: 1920, h: 1080 };
 
@@ -416,12 +445,56 @@ mod tests {
         galley.rows.iter().map(|r| r.glyphs.iter().map(|g| g.chr).collect()).collect()
     }
 
-    /// The text of each outlined galley, once (the ink copy is every 10th shape).
+    /// The text of each outlined galley, once (the ink copy is every 10th shape), and its ink: the
+    /// copy's color, or its first section's when each part keeps its own.
     fn inked(shapes: &[Shape]) -> Vec<(String, Color32)> {
         texts(shapes)
             .chunks(10)
-            .map(|c| (c[9].galley.text().to_string(), c[9].override_text_color.unwrap()))
+            .map(|c| {
+                let ink = c[9].override_text_color.unwrap_or(c[9].galley.job.sections[0].format.color);
+                (c[9].galley.text().to_string(), ink)
+            })
             .collect()
+    }
+
+    #[test]
+    fn a_rate_is_the_sans_its_number_in_the_tier_s_color_and_its_percent_quiet() {
+        for (letter, color) in [('S', REACHED), ('A', REACHED), ('B', NEAR), ('C', FAR), ('D', FAR)] {
+            let shapes = painted(&rated(Grade::Letter(letter), 54.2, None), 1.0);
+            let t = texts(&shapes);
+            let rate = t[19];
+            assert_eq!(rate.galley.text(), "54.2%", "{letter}");
+            let parts: Vec<(&str, Color32, FontId)> = rate
+                .galley
+                .job
+                .sections
+                .iter()
+                .map(|s| {
+                    (
+                        &rate.galley.job.text[s.byte_range.start.0..s.byte_range.end.0],
+                        s.format.color,
+                        s.format.font_id.clone(),
+                    )
+                })
+                .collect();
+            let font = fonts::strong(RATE_TYPE);
+            assert_eq!(parts, vec![("54.2", color, font.clone()), ("%", QUIET, font)], "{letter}");
+            assert_eq!(rate.override_text_color, None, "each part keeps its own color");
+            assert_eq!(rate.galley.job.sections[0].format.line_height, Some(RATE_SIZE));
+            // The sans outline: a drop 2 px below at 50 %, then 8 copies 1 px away.
+            assert_eq!(t[10].override_text_color, Some(Color32::from_black_alpha(128)));
+            assert!((t[10].pos - rate.pos - vec2(0.0, 2.0)).length() < 1e-4);
+            assert!(t[11..19].iter().all(|c| c.override_text_color == Some(OUTLINE)));
+            assert!(t[11..19].iter().all(|c| (c.pos - rate.pos).length() <= 1.5));
+        }
+    }
+
+    #[test]
+    fn the_grade_keeps_its_red_ink_whatever_its_rate_s_color() {
+        for letter in ['S', 'B', 'D'] {
+            let shapes = painted(&rated(Grade::Letter(letter), 50.0, None), 1.0);
+            assert_eq!(inked(&shapes)[0], (letter.to_string(), INK));
+        }
     }
 
     #[test]
@@ -429,7 +502,7 @@ mod tests {
         let shapes = painted(&rated(Grade::Letter('S'), 54.2, Some("Fits Back To Basics")), 1.0);
         assert_eq!(
             inked(&shapes),
-            vec![("S".into(), INK), ("54.2%".into(), INK), ("Fits Back To Basics".into(), INK)],
+            vec![("S".into(), INK), ("54.2%".into(), REACHED), ("Fits Back To Basics".into(), INK)],
             "grade, its number, then the note"
         );
         let texts = texts(&shapes);

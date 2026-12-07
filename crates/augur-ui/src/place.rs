@@ -19,8 +19,10 @@ pub const UNDER_GAP: f32 = 29.0;
 pub const UNDER_ROWS: [f32; 2] = [26.0 * 1.15, 24.0 * 1.15];
 /// A note's line box: 23 px type at line height 1.05.
 pub const NOTE_ROW: f32 = 23.0 * 1.05;
-/// The win rate's type size and line box, at 1080p: about 40 % of the 76 px grade.
-pub const RATE_SIZE: f32 = 28.0;
+/// The win rate's line box at 1080p; its number is `RATE_TYPE` px type set in it.
+pub const RATE_SIZE: f32 = 24.0;
+/// The win rate's type size at 1080p: Segoe UI Semibold, the tracker's sans.
+pub const RATE_TYPE: f32 = 21.0;
 /// From game pixels to window points: `unit` game pixels per 1080p pixel, and the window's
 /// pixels per point.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -76,7 +78,7 @@ pub fn card(frame: geometry::Rect, s: Scale) -> CardMarks {
         corner: s.len(8.0),
         grade: s.at(left + 67.0 * u, mark + 36.0 * u),
         stroke: s.at(left + 30.0 * u, mark + 70.0 * u),
-        rate: s.at(left + 112.0 * u, mark + 60.0 * u),
+        rate: s.at(left + 112.0 * u, mark + 58.0 * u),
         note: Rect::from_min_max(
             s.at(left + 110.0 * u, mark + 6.0 * u),
             s.at(right - 18.0 * u, mark + (6.0 + 2.0 * NOTE_ROW) * u),
@@ -271,7 +273,7 @@ mod tests {
         assert_eq!(m.grade, pos2(878.0, 627.0));
         assert_eq!(m.stroke, pos2(841.0, 661.0));
         assert_eq!(m.note.min, pos2(921.0, 597.0));
-        assert_eq!(m.rate, pos2(923.0, 651.0));
+        assert_eq!(m.rate, pos2(923.0, 649.0));
         assert!(near(m.note.width(), 170.0) && near(m.note.height(), 48.3), "{:?}", m.note);
     }
 
