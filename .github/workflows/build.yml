@@ -116,7 +116,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+        # GitHub lists the assets alphabetically, so augur-app.exe comes above augur.exe; the first
+        # line of the notes says which one to download. gh puts it before the generated notes.
         run: >-
           gh release create "$TAG" augur.exe augur-app.exe augur-app.json augur-app.json.sig
           THIRD-PARTY-NOTICES.md RUST-CRATES.md
           --repo "$GITHUB_REPOSITORY" --title "Augur $TAG" --generate-notes
+          --notes "Download augur.exe and run it: it installs Augur and keeps it up to date. augur-app.exe and augur-app.json(.sig) are what it downloads."
