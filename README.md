@@ -23,8 +23,8 @@ stands in. Its `icon-256.png` is the one in `crates/augur/assets/`.
 ## Data
 
 `data/starter.json` is compiled into augur-app.exe so it always starts, even offline. At startup
-Augur checks AramHex and this repo for newer data, shows what it downloads, and keeps it in
-`%LOCALAPPDATA%\Augur\data`.
+Augur checks AramHex, CommunityDragon and this repo for newer data, shows what it downloads, and
+keeps it in `%LOCALAPPDATA%\Augur\data`.
 
     cargo run -p augur-data -- build      # re-download everything, rewrite data/ (about 65 MB)
     cargo run -p augur-data -- score Annie "Magic Missile" "Giant Slayer" --picked "Hand of Baron"
@@ -80,7 +80,8 @@ installed Augur with a higher version ignores it.
   marksman, support, tank); `champion` suits only the `champions` it names.
 - `core`: taking any one starts the style. `support`: augments that build it. `full`: how many
   picked members complete it (default 3).
-- `items`: by the champion's damage type, AP or AD, taken from its most-played AramHex core build.
+- `items`: by the champion's damage type, AP or AD. That comes from its most-played ARAMKit build,
+  else from the items of its most-played AramHex core build, else from its role.
 - `goal`: `spell_loop` works out, per champion, the ability haste a two-spell Archmage loop needs.
   Each cast refunds `refund` (default: the first core augment's `RefundPercent`) of its base
   cooldown to the other spell; `loop_s` is how soon a spell must be back. The two loop spells are
@@ -116,8 +117,8 @@ this repo at startup and takes them when their version is higher than the copy i
 each card that stands out (S and A: why it's strong; D: why it's weak), the pairs ARAMKit measures
 as strong for that champion, and the cards that feed each other ("Feeds Goliath: size"). The lines
 come from rules over Riot's spell tags (CommunityDragon's champion files, one a second), Data
-Dragon's champion data, the AramHex tiers and DeepARAM's augment catalog. A hand line in
-`data/styles.edits.json` replaces a computed one, and `""` removes it:
+Dragon's champion data, the AramHex tiers and DeepARAM's augment catalog and kit numbers. A hand
+line in `data/styles.edits.json` replaces a computed one, and `""` removes it:
 
     "reasons": { "Tahm Kench": { "Goliath": "Big Tahm: size for the frontline" } }
 
@@ -202,8 +203,10 @@ console of its own, so cmd shows its prompt before the output; `start /wait augu
 waits for it, and in PowerShell so does
 `Start-Process augur.exe -ArgumentList '--check' -Wait -NoNewWindow`.
 
-Augur talks only to Riot's local APIs on 127.0.0.1, and checks their certificates against Riot's
-root (`crates/augur-core/certs/riotgames.pem`). While the cards are up it records where you click,
+Of Riot's services, Augur talks only to the local APIs on 127.0.0.1, and checks their certificates
+against Riot's root (`crates/augur-core/certs/riotgames.pem`). It also downloads public game data
+(AramHex and this repo on GitHub, CommunityDragon), and the launcher checks this repo's releases.
+While the cards are up it records where you click,
 with a low-level mouse hook. In champion select it can set your summoner spells when you click a
 suggestion (the client's own local API, the same one rune and spell import tools use). It never
 sends game input and never reads game memory.
@@ -227,7 +230,7 @@ Augur isn't endorsed by Riot Games and doesn't reflect the views or opinions of 
 
 The tier letters, the summoner-spell pairs and the win rates beside them come from AramHex's public stats (credited below).
 
-Data credits (each line includes what `augur --data` prints):
+Data credits (each line includes what `augur.exe --data` prints):
 
 - Augment and summoner-spell stats: AramHex (github.com/czgreat/aramhex-data), CC BY-NC 4.0
 - Augment chains: Data: arammayhem.com (CC BY 4.0), https://arammayhem.com/data/
