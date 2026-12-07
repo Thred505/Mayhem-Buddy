@@ -464,13 +464,27 @@ mod tests {
     /// The text of each outlined galley, once (the ink copy is every 10th shape), and its ink: the
     /// copy's color, or its first section's when each part keeps its own.
     fn inked(shapes: &[Shape]) -> Vec<(String, Color32)> {
-        texts(shapes)
-            .chunks(10)
-            .map(|c| {
-                let ink = c[9].override_text_color.unwrap_or(c[9].galley.job.sections[0].format.color);
-                (c[9].galley.text().to_string(), ink)
+        outlined(shapes)
+            .iter()
+            .map(|o| {
+                let ink = o.ink.override_text_color.unwrap_or(o.ink.galley.job.sections[0].format.color);
+                (o.ink.galley.text().to_string(), ink)
             })
             .collect()
+    }
+
+    /// One outlined text as the painter draws it: its drop copy first, then 8 outline copies, then
+    /// its ink.
+    struct Outlined<'a> {
+        drop: &'a TextShape,
+        ink: &'a TextShape,
+    }
+
+    /// Each outlined text in paint order (on a card: the grade, then each note row).
+    fn outlined(shapes: &[Shape]) -> Vec<Outlined<'_>> {
+        let t = texts(shapes);
+        assert_eq!(t.len() % 10, 0, "every text with a drop and 8 outline copies");
+        t.chunks(10).map(|c| Outlined { drop: c[0], ink: c[9] }).collect()
     }
 
     #[test]
@@ -600,7 +614,7 @@ mod tests {
     #[test]
     fn the_note_is_the_quiet_sans_on_its_rows() {
         let shapes = painted(&one_card(Grade::Letter('B'), Some("Builds Archmage loop (2 of 3)")), 1.0);
-        let note = texts(&shapes)[19];
+        let note = outlined(&shapes)[1].ink;
         let format = &note.galley.job.sections[0].format;
         assert_eq!(note.override_text_color, Some(QUIET));
         assert_eq!((format.font_id.clone(), format.line_height), (fonts::strong(NOTE_TYPE), Some(NOTE_ROW)));
@@ -608,7 +622,7 @@ mod tests {
         assert!((note.pos - m.note.min).length() < 0.01);
         assert!(note.galley.size().x <= m.note.width() + 0.01);
         assert_eq!(
-            texts(&shapes)[10].override_text_color,
+            outlined(&shapes)[1].drop.override_text_color,
             Some(Color32::from_black_alpha(128)),
             "the sans drop"
         );
@@ -617,13 +631,14 @@ mod tests {
     #[test]
     fn the_grade_turns_about_the_middle_of_its_cell() {
         let shapes = painted(&one_card(Grade::Letter('B'), None), 1.0);
-        let ink = texts(&shapes)[9];
+        let grade = &outlined(&shapes)[0];
+        let ink = grade.ink;
         let center =
             ink.pos + egui::emath::Rot2::from_angle(ink.angle) * (ink.galley.rect.center().to_vec2());
         let cell = place::card(frames(Layout::Three)[1], Scale::new(1080, 1.0)).grade;
         assert!((center - cell).length() < 0.01, "{center:?} {cell:?}");
         // The drop copy sits 4 px straight below the ink.
-        assert!((texts(&shapes)[0].pos - ink.pos - vec2(0.0, 4.0)).length() < 1e-4);
+        assert!((grade.drop.pos - ink.pos - vec2(0.0, 4.0)).length() < 1e-4);
     }
 
     #[test]
@@ -633,12 +648,12 @@ mod tests {
         let lines = inked(&shapes);
         assert_eq!((lines[0].0.as_str(), lines[0].1), ("?", FADED));
         assert_eq!((lines[1].0.as_str(), lines[1].1), ("few games", FADED));
-        let few = texts(&shapes)[19];
+        let few = outlined(&shapes)[1].ink;
         assert_eq!(few.galley.job.sections[0].format.font_id, fonts::strong(NOTE_TYPE));
-        let fit = texts(&shapes)[29];
+        let fit = outlined(&shapes)[2].ink;
         assert_eq!(fit.override_text_color, Some(QUIET));
         assert_eq!(shown(&fit.galley), vec!["Fits Upgrade Sword…"], "cut at a word, as in the mock");
-        assert!((fit.pos.y - texts(&shapes)[19].pos.y - NOTE_ROW).abs() < 0.01, "line 2 is one row down");
+        assert!((fit.pos.y - few.pos.y - NOTE_ROW).abs() < 0.01, "line 2 is one row down");
         let alone = painted(&one_card(Grade::FewGames, None), 1.0);
         assert_eq!(inked(&alone).len(), 2, "no fit: only the line that says so");
     }
@@ -646,12 +661,12 @@ mod tests {
     #[test]
     fn a_long_note_balances_onto_two_lines_and_is_cut_after_the_second() {
         let s = painted(&one_card(Grade::Letter('B'), Some("Fits Upgrade Sword of Blossoming Dawn")), 1.0);
-        let note = texts(&s)[19];
+        let note = outlined(&s)[1].ink;
         assert_eq!(shown(&note.galley), vec!["Fits Upgrade Sword", "of Blossoming Dawn"]);
         assert!((note.galley.rows[1].pos.y - NOTE_ROW).abs() < 0.6, "rows a note row apart");
         let long = "Builds Spellblade and every other style it starts on the way (2 of 3)";
         let s = painted(&one_card(Grade::Letter('B'), Some(long)), 1.0);
-        let note = texts(&s)[19];
+        let note = outlined(&s)[1].ink;
         let rows = shown(&note.galley);
         assert!(rows.len() == 2 && rows[1].ends_with('…') && !rows[1].ends_with(" …"), "{rows:?}");
         assert!(note.galley.size().x <= 170.0);
@@ -816,7 +831,7 @@ mod tests {
     fn at_150_percent_everything_is_two_thirds_the_points() {
         let o = one_card(Grade::Letter('S'), Some("Fits Back To Basics"));
         let (px, pt) = (painted(&o, 1.0), painted(&o, 1.5));
-        let (a, b) = (texts(&px)[19], texts(&pt)[19]);
+        let (a, b) = (outlined(&px)[1].ink, outlined(&pt)[1].ink);
         assert!((b.pos - a.pos.to_vec2().to_pos2() / 1.5).length() < 0.01);
         let size = |t: &TextShape| t.galley.job.sections[0].format.font_id.size;
         assert!((size(b) - NOTE_TYPE / 1.5).abs() < 1e-4);
