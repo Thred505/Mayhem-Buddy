@@ -1,6 +1,7 @@
 //! Card reasons: one short line per champion for each card that stands out (S and A: why it's
-//! strong; D: why it's weak), the pairs measured strong for that champion, and the cards that feed
-//! each other. All worked out here; Augur only looks them up (`augur_core::reasons`).
+//! strong; D: why it's weak) and for Weapon of Destiny (its first item), the pairs measured strong
+//! for that champion, and the cards that feed each other. All worked out here; Augur only looks
+//! them up (`augur_core::reasons`).
 
 pub mod facts;
 pub mod hand;
@@ -16,7 +17,7 @@ use crate::champdata::ChampionFacts;
 use crate::deeparam::{self, DeepKit, Entry};
 use augur_core::pack::{self, DataPack};
 use augur_core::reasons::{MAX_REASONS_BYTES, Reasons, SCHEMA};
-use augur_core::styles::{ChampionData, Damage, Family, StylePack};
+use augur_core::styles::{ChampionData, Damage, Family, StylePack, WEAPON_OF_DESTINY};
 use facts::{AugmentFacts, Champion, ChampionInputs};
 use kit::Kit;
 use links::Link;
@@ -97,16 +98,21 @@ pub fn build(input: &Inputs, previous: Option<&str>) -> Result<Built, String> {
         let mut out = Vec::new();
         for (i, a) in pack.augments.iter().enumerate() {
             let tier = char::from(tiers.as_bytes()[i]);
+            // Weapon of Destiny's line names the champion's first item, whatever the card's tier.
+            let destiny =
+                if a.id == WEAPON_OF_DESTINY { destiny_line(input.styles, c, &mut log) } else { None };
             let kind = match tier {
                 'S' | 'A' => Kind::Strong,
                 'D' => Kind::Weak,
+                _ if destiny.is_some() => Kind::Strong,
                 _ => continue,
             };
-            let got = match (hand.lines.get(&(c.id, a.id)), &ch) {
-                (Some(line), _) if line.is_empty() => Got::Removed,
-                (Some(line), _) => Got::Line { rule: "hand", text: line.clone() },
-                (None, None) => Got::NoKit,
-                (None, Some(ch)) => {
+            let got = match (hand.lines.get(&(c.id, a.id)), &ch, destiny) {
+                (Some(line), _, _) if line.is_empty() => Got::Removed,
+                (Some(line), _, _) => Got::Line { rule: "hand", text: line.clone() },
+                (None, _, Some(text)) => Got::Line { rule: "wod", text },
+                (None, None, None) => Got::NoKit,
+                (None, Some(ch), None) => {
                     let card =
                         Card { id: a.id, text: &plain[&a.id], facts: &feats[&a.id], broad: broad[&a.id] };
                     // A weak line must hold on the build of the other damage type the card leans
@@ -180,6 +186,24 @@ pub fn build(input: &Inputs, previous: Option<&str>) -> Result<Built, String> {
     }
     .render();
     Ok(Built { reasons: next, json, review, log })
+}
+
+/// "First item: <item>" for Weapon of Destiny, from the champion's most-played first item (`wod`),
+/// when the item has a name and the line fits; otherwise `None`, and the log says why.
+fn destiny_line(styles: &StylePack, c: &pack::Champion, log: &mut Vec<String>) -> Option<String> {
+    let first = styles.champions.get(&c.id)?.wod.first()?;
+    let Some(name) = styles.items.get(first) else {
+        log.push(format!("{}: Weapon of Destiny's item {first} has no name; no first-item line", c.name));
+        return None;
+    };
+    let text = format!("First item: {name}");
+    match rules::check_line(&text) {
+        Ok(()) => Some(text),
+        Err(e) => {
+            log.push(format!("{}: Weapon of Destiny's line left out: {e}", c.name));
+            None
+        }
+    }
 }
 
 /// For a champion with a build of the damage type it isn't (an AD champion's AP build): the
@@ -489,6 +513,80 @@ mod tests {
         assert!(built.review.contains(", 1 leaning to another build."), "{}", built.review);
         assert!(built.review.contains("- **D** Goliath — no line (leans to another build)"));
         assert!(built.log.iter().any(|l| l.ends_with("other damage type: 1")), "{:?}", built.log);
+    }
+
+    /// The fixture with Weapon of Destiny as a fifth card: S on Graves, made a fighter so the
+    /// takedown rule writes a line for it, and B on Tahm Kench. Their first items are Blade of The
+    /// Ruined King and Heartsteel.
+    fn with_destiny() -> Fixture {
+        let mut f = fixture();
+        let pack = PACK
+            .replace(
+                r#"{"id": 1134, "name": "Draw Your Sword", "rarity": "prismatic"}"#,
+                r#"{"id": 1134, "name": "Draw Your Sword", "rarity": "prismatic"},
+                   {"id": 3081, "name": "Weapon of Destiny", "rarity": "gold"}"#,
+            )
+            .replace(r#""104": "?DBS""#, r#""104": "?DBSS""#)
+            .replace(r#""223": "DCSA""#, r#""223": "DCSAB""#);
+        f.pack = DataPack::from_json(&pack).unwrap();
+        f.texts.insert(3081, "Your first item grows with each takedown.".into());
+        let graves = f.styles.champions.get_mut(&104).unwrap();
+        graves.roles = vec!["fighter".into()];
+        graves.wod = vec![3153, 3084];
+        f.styles.champions.get_mut(&223).unwrap().wod = vec![3084];
+        f.styles.items =
+            BTreeMap::from([(3084, "Heartsteel".into()), (3153, "Blade of The Ruined King".into())]);
+        f
+    }
+
+    #[test]
+    fn weapon_of_destinys_line_names_the_first_item_whatever_the_cards_tier() {
+        let mut f = with_destiny();
+        let built = run(&f, None).unwrap();
+        let r = &built.reasons;
+        assert_eq!(r.strong(104, 3081), Some("First item: Blade of The Ruined King"));
+        assert_eq!(r.strong(223, 3081), Some("First item: Heartsteel"), "a B card gets it too");
+        assert!(
+            built.review.contains("- **S** Weapon of Destiny — First item: Blade of The Ruined King  `wod`")
+        );
+        assert!(built.review.contains("- strong `wod`: 2"), "{}", built.review);
+        // Without a first item the computed line comes back, and a B card has none.
+        f.styles.champions.values_mut().for_each(|c| c.wod.clear());
+        let plain = run(&f, None).unwrap().reasons;
+        assert_eq!(plain.strong(104, 3081), Some("Snowballs off your takedowns"));
+        assert_eq!(plain.strong(223, 3081), None);
+        // A D card's line is the first item too.
+        let mut d = with_destiny();
+        d.pack = DataPack::from_json(&d.pack.to_json().replace("DCSAB", "DCSAD")).unwrap();
+        assert_eq!(run(&d, None).unwrap().reasons.weak(223, 3081), Some("First item: Heartsteel"));
+    }
+
+    #[test]
+    fn a_hand_line_beats_weapon_of_destinys_and_a_long_or_unnamed_one_is_left_out() {
+        let mut f = with_destiny();
+        f.hand.insert("Graves".into(), BTreeMap::from([("Weapon of Destiny".into(), "Hand line".into())]));
+        f.styles.items.insert(3084, "Heartsteel of the Very Long Name".into());
+        let built = run(&f, None).unwrap();
+        assert_eq!(built.reasons.strong(104, 3081), Some("Hand line"));
+        assert_eq!(built.reasons.strong(223, 3081), None, "44 characters: no line");
+        assert!(
+            built.log.iter().any(|l| l.starts_with("Tahm Kench: Weapon of Destiny's line")),
+            "{:?}",
+            built.log
+        );
+        f.hand.remove("Graves");
+        f.styles.items.remove(&3153);
+        let unnamed = run(&f, None).unwrap();
+        assert_eq!(
+            unnamed.reasons.strong(104, 3081),
+            Some("Snowballs off your takedowns"),
+            "no name, no line"
+        );
+        assert!(
+            unnamed.log.iter().any(|l| l.starts_with("Graves: Weapon of Destiny's item 3153")),
+            "{:?}",
+            unnamed.log
+        );
     }
 
     #[test]
