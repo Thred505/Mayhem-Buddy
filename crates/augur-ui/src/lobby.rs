@@ -3,8 +3,8 @@
 //! beside it. It paints its own dark ground, so it reads on a see-through window. A pair under the
 //! pointer lights up and a pressed one is pushed in ("Setting…"); after a click its row is tinted
 //! and a drawn ✓ "Set" or ✕ "Couldn't set" follows its names for a moment. The pair you hold now
-//! gets a quiet ✓ at its line's end. Its size never depends on those states or on which pair you
-//! hold, so the window never moves for them.
+//! gets a quiet ✓ at its line's end. What it draws never changes size for those states or for the
+//! pair you hold, so the window never moves for them.
 
 use crate::fonts;
 use crate::overlay::ItemIcons;
@@ -100,8 +100,8 @@ const CELL_GAP: f32 = 20.0;
 const STRIP_INSET: f32 = 4.0;
 const NAMES_MAX: f32 = 140.0;
 
-/// The size `paint` needs for `spells` laid out as `layout`, in points. The strip's width depends on
-/// the fonts: call it during a pass.
+/// The size `paint` needs for `spells` laid out as `layout`, in points. The strip's width depends
+/// on the fonts: call it during a pass.
 pub fn size(ctx: &Context, spells: &LobbySpells, layout: Layout) -> Vec2 {
     match layout {
         Layout::Panel => panel_size(spells),
@@ -1175,7 +1175,8 @@ mod tests {
 
     #[test]
     fn a_held_pair_that_is_not_listed_gets_no_check() {
-        // Flash + Heal isn't one of Annie's pairs; Clarity and Ghost are both listed, never together.
+        // Flash + Heal isn't one of Annie's pairs; Clarity and Ghost are both listed, never
+        // together.
         for current in [[4, 7], [7, 4], [13, 6], [6, 13]] {
             let mut held = annie();
             held.current = Some(current);
@@ -1196,6 +1197,11 @@ mod tests {
                 let n = strokes(&shapes).iter().filter(|(c, _)| *c == SUB).count();
                 assert_eq!(n, quiet_checks, "{layout:?} {state:?}");
             }
+            // Only its own row hides it: while you set another pair, the one you hold keeps its ✓.
+            let (shapes, _, _) =
+                run(&held, layout, &[Rest, Set, Failed], &mut icons_for(&[]), pos2(10.0, 20.0), 1.0);
+            let n = strokes(&shapes).iter().filter(|(c, _)| *c == SUB).count();
+            assert_eq!(n, 1, "{layout:?}: another row's Set or Couldn't set");
         }
         let none = annie();
         let (shapes, _, _) = run(&none, Layout::Panel, &[], &mut icons_for(&[]), Pos2::ZERO, 1.0);
@@ -1225,17 +1231,19 @@ mod tests {
         assert_eq!(area.size(), vec2(2.0 * PAD, STRIP_HEIGHT));
         assert!(cells.is_empty());
         assert_eq!(shapes.len(), 1, "the ground alone");
+        assert_eq!((grounds(&shapes)[0].rect, grounds(&shapes)[0].fill), (area, BG));
     }
 
     #[test]
     fn a_strip_cell_never_moves_or_resizes_with_its_state() {
-        let mut icons = icons_for(&[4, 6, 13, 32]);
-        let (_, at_rest, area) = run(&annie(), Layout::Strip, &[], &mut icons, pos2(10.0, 20.0), 1.0);
+        let (_, at_rest, area) =
+            run(&annie(), Layout::Strip, &[], &mut icons_for(&[]), pos2(10.0, 20.0), 1.0);
         let inner: f32 = at_rest.iter().map(|c| c.width() - 2.0 * BLEED).sum();
         let gaps = CELL_GAP * (at_rest.len() - 1) as f32;
         assert!((area.width() - (2.0 * PAD + inner + gaps)).abs() < 0.01, "its pads, cells and gaps");
         for states in [vec![Hover, Pressed, Set], vec![Failed, Failed, Failed], vec![Set, Set, Set]] {
-            let (_, cells, _) = run(&annie(), Layout::Strip, &states, &mut icons, pos2(10.0, 20.0), 1.0);
+            let (_, cells, _) =
+                run(&annie(), Layout::Strip, &states, &mut icons_for(&[]), pos2(10.0, 20.0), 1.0);
             assert_eq!(cells, at_rest, "{states:?}");
         }
     }

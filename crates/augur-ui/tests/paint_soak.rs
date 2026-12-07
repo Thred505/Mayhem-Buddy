@@ -110,9 +110,12 @@ fn tracker_scene(item_ids: &[i64], haste: u32, expanded: bool) -> Overlay {
     }
 }
 
-/// A 1920 x 1080 frame at one pixel per point.
+/// The soak's screen, in points: 1920 x 1080 at one pixel per point.
+const SCREEN: egui::Vec2 = vec2(1920.0, 1080.0);
+
+/// A `SCREEN` frame at one pixel per point.
 fn frame_input() -> RawInput {
-    let screen = egui::Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0));
+    let screen = egui::Rect::from_min_size(Pos2::ZERO, SCREEN);
     let mut input = RawInput { screen_rect: Some(screen), ..Default::default() };
     input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(1.0);
     input
@@ -204,7 +207,7 @@ fn two_thousand_passes_keep_textures_galleys_memory_and_heap_flat() {
             pos2(400.0, 20.0),
             augur_ui::lobby::size(ui.ctx(), &spells, Layout::Strip),
         );
-        assert!(rect.right() <= CLIENT.w as f32, "the strip ({rect:?}) fits the {} px screen", CLIENT.w);
+        assert!(rect.right() <= SCREEN.x, "the strip ({rect:?}) fits the {} px screen", SCREEN.x);
         ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
             augur_ui::lobby::paint(ui, &spells, Layout::Strip, &states[pass % states.len()], icons);
         });
