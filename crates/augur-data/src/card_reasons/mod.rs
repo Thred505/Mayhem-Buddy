@@ -99,15 +99,18 @@ pub fn build(input: &Inputs, previous: Option<&str>) -> Result<Built, String> {
         for (i, a) in pack.augments.iter().enumerate() {
             let tier = char::from(tiers.as_bytes()[i]);
             // Weapon of Destiny's line names the champion's first item, whatever the card's tier.
+            // A hand line wins, so the first-item line is only worked out (and logged) without one.
+            let wod_card = a.id == WEAPON_OF_DESTINY;
+            let hand_line = hand.lines.get(&(c.id, a.id));
             let destiny =
-                if a.id == WEAPON_OF_DESTINY { destiny_line(input.styles, c, &mut log) } else { None };
+                if wod_card && hand_line.is_none() { destiny_line(input.styles, c, &mut log) } else { None };
             let kind = match tier {
                 'S' | 'A' => Kind::Strong,
                 'D' => Kind::Weak,
-                _ if destiny.is_some() => Kind::Strong,
+                _ if destiny.is_some() || (wod_card && hand_line.is_some()) => Kind::Strong,
                 _ => continue,
             };
-            let got = match (hand.lines.get(&(c.id, a.id)), &ch, destiny) {
+            let got = match (hand_line, &ch, destiny) {
                 (Some(line), _, _) if line.is_empty() => Got::Removed,
                 (Some(line), _, _) => Got::Line { rule: "hand", text: line.clone() },
                 (None, _, Some(text)) => Got::Line { rule: "wod", text },
@@ -587,6 +590,29 @@ mod tests {
             "{:?}",
             unnamed.log
         );
+    }
+
+    #[test]
+    fn a_hand_line_on_a_b_tier_weapon_of_destiny_card_wins_over_a_bad_first_item() {
+        let mut f = with_destiny();
+        f.hand
+            .insert("Tahm Kench".into(), BTreeMap::from([("Weapon of Destiny".into(), "Hand line".into())]));
+        // Too long for a line: the hand line is still written, and nothing is logged about it.
+        f.styles.items.insert(3084, "Heartsteel of the Very Long Name".into());
+        let long = run(&f, None).unwrap();
+        assert_eq!(long.reasons.strong(223, 3081), Some("Hand line"), "B card, long first item");
+        assert!(!long.log.iter().any(|l| l.starts_with("Tahm Kench: Weapon of Destiny's")), "{:?}", long.log);
+        // No name for the first item: same, and no "has no name" line either.
+        f.styles.items.remove(&3084);
+        let unnamed = run(&f, None).unwrap();
+        assert_eq!(unnamed.reasons.strong(223, 3081), Some("Hand line"), "B card, unnamed first item");
+        assert!(
+            !unnamed.log.iter().any(|l| l.starts_with("Tahm Kench: Weapon of Destiny's")),
+            "{:?}",
+            unnamed.log
+        );
+        // The hand-line warning doesn't claim the card shows no line.
+        assert!(!unnamed.log.iter().any(|l| l.contains("Weapon of Destiny is B there")), "{:?}", unnamed.log);
     }
 
     #[test]

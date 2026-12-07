@@ -5,6 +5,7 @@
 
 use super::rules::check_line;
 use augur_core::pack::{DataPack, Tier};
+use augur_core::styles::WEAPON_OF_DESTINY;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Default, PartialEq)]
@@ -42,7 +43,8 @@ pub fn resolve(pack: &DataPack, edits: &BTreeMap<String, BTreeMap<String, String
                 Tier::C => Some("is C"),
                 Tier::FewGames | Tier::NoData => Some("has few games"),
             };
-            if let Some(tier) = shown {
+            // Weapon of Destiny's card shows a line on any tier.
+            if let Some(tier) = shown.filter(|_| a.id != WEAPON_OF_DESTINY) {
                 hand.warnings.push(format!(
                     "reasons: {champion} / {augment} {tier} there; only S, A and D cards show a line"
                 ));
