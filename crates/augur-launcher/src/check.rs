@@ -5,14 +5,18 @@ use crate::net::Net;
 use augur_sign::manifest::CONTEXT;
 use augur_sign::{Manifest, Version, hex, key};
 
-/// The latest release's manifest and signature. GitHub redirects these to the latest release's
-/// files, so no API (and no rate limit) is involved.
+/// The latest release's manifest. GitHub redirects this to the latest release's file, so no API
+/// (and no rate limit) is involved.
 pub const MANIFEST_URL: &str =
     "https://github.com/Thred505/Mayhem-Buddy/releases/latest/download/augur-app.json";
-pub const SIG_URL: &str =
-    "https://github.com/Thred505/Mayhem-Buddy/releases/latest/download/augur-app.json.sig";
 const MAX_MANIFEST: u64 = 4 * 1024;
 const MAX_SIG: u64 = 1024;
+
+/// The manifest's signature of one release. It is fetched for the manifest's own version, so a
+/// release published between the two requests can't pair a manifest with the wrong signature.
+pub fn sig_url(version: Version) -> String {
+    format!("https://github.com/Thred505/Mayhem-Buddy/releases/download/v{version}/augur-app.json.sig")
+}
 
 /// The app of one release, pinned to the version its signed manifest names.
 pub fn app_url(version: Version) -> String {
@@ -51,7 +55,7 @@ pub fn check(net: &dyn Net, installed: Option<Version>, skip: Option<Version>, k
         return Check::Skipped(manifest.version);
     }
     let signature = net
-        .get(SIG_URL, MAX_SIG)
+        .get(&sig_url(manifest.version), MAX_SIG)
         .and_then(|sig| String::from_utf8(sig).map_err(|_| "the signature isn't text".to_string()))
         .and_then(|text| hex::decode(&text));
     let verified = signature.and_then(|sig| key::verify(keys, CONTEXT, &bytes, &sig));
@@ -78,7 +82,20 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        assert_eq!(net.asked(), [MANIFEST_URL, SIG_URL]);
+        assert_eq!(net.asked(), [MANIFEST_URL.to_string(), sig_url(v("0.5.0"))]);
+    }
+
+    #[test]
+    fn the_signature_is_fetched_for_the_manifests_own_version() {
+        let pair = generate().unwrap();
+        let (manifest, sig) = signed(&pair, "0.5.0", b"MZ app");
+        // Only the versioned signature exists, as when a newer release lands between two requests.
+        let net = FakeNet::new().with(MANIFEST_URL, manifest).with(
+            "https://github.com/Thred505/Mayhem-Buddy/releases/download/v0.5.0/augur-app.json.sig",
+            sig,
+        );
+        assert!(matches!(check(&net, Some(v("0.4.1")), None, &[pair.public]), Check::Newer { .. }));
+        assert_eq!(net.asked(), [MANIFEST_URL.to_string(), sig_url(v("0.5.0"))]);
     }
 
     #[test]

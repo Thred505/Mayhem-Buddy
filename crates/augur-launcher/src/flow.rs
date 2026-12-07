@@ -564,7 +564,7 @@ mod tests {
         let (manifest, sig) = signed(&w.pair, "0.5.0", b"MZ app 0.5.0");
         let net = FakeNet::new()
             .with(check::MANIFEST_URL, manifest)
-            .with(check::SIG_URL, sig)
+            .with(&check::sig_url(v("0.5.0")), sig)
             .with(&check::app_url(v("0.5.0")), b"MZ evil!!!!!".to_vec());
         let system = FakeSystem::default();
         assert!(w.start(&net, &system));

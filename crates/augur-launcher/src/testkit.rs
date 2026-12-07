@@ -1,6 +1,6 @@
 //! Stand-ins for tests: GitHub serving releases signed with a test key, and temp folders.
 
-use crate::check::{MANIFEST_URL, SIG_URL, app_url};
+use crate::check::{MANIFEST_URL, app_url, sig_url};
 use crate::net::{Net, STOPPED};
 use augur_sign::key::{self, KeyPair};
 use augur_sign::manifest::CONTEXT;
@@ -35,7 +35,7 @@ impl FakeNet {
         let (manifest, sig) = signed(pair, version, app);
         FakeNet::new()
             .with(MANIFEST_URL, manifest)
-            .with(SIG_URL, sig)
+            .with(&sig_url(v(version)), sig)
             .with(&app_url(v(version)), app.to_vec())
     }
 
