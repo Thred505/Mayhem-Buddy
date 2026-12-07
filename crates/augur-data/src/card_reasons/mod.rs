@@ -590,6 +590,20 @@ mod tests {
     }
 
     #[test]
+    fn the_review_counts_a_removed_b_card_and_lists_it_after_the_s_rows() {
+        let mut f = with_destiny();
+        let base = run(&f, None).unwrap().review;
+        assert!(base.contains("Also no line: 1 removed by a hand line,"), "{base}");
+        f.hand.get_mut("Tahm Kench").unwrap().insert("Weapon of Destiny".into(), String::new());
+        let review = run(&f, None).unwrap().review;
+        assert!(review.contains("Also no line: 2 removed by a hand line,"), "{review}");
+        let tahm = &review[review.find("### Tahm Kench").unwrap()..];
+        let s = tahm.find("- **S** Goliath").unwrap();
+        let b = tahm.find("- **B** Weapon of Destiny — no line (removed by a hand line)").unwrap();
+        assert!(s < b, "the B row follows the S row:\n{tahm}");
+    }
+
+    #[test]
     fn the_review_lists_each_champions_lines_and_what_got_none() {
         let built = run(&fixture(), None).unwrap();
         let r = &built.review;

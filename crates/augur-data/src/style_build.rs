@@ -911,7 +911,10 @@ mod tests {
     fn starting_items_keep_their_repeats_and_names_and_go_whole_when_one_is_not_sold() {
         let mut sample: serde_json::Value = serde_json::from_str(BUILD_ITEMS).unwrap();
         let data = sample["data"].as_object_mut().unwrap();
-        let sold = |name: &str, gold: u32| serde_json::json!({"name": name, "maps": {"12": true}, "gold": {"purchasable": true, "total": gold}});
+        let sold = |name: &str, gold: u32| {
+            serde_json::json!({"name": name, "maps": {"12": true},
+                               "gold": {"purchasable": true, "total": gold}})
+        };
         data.insert("2003".into(), sold("Health Potion", 50));
         data.insert("1055".into(), sold("Doran's Blade", 450));
         let mut f = Fixture { items: Items::parse(&sample.to_string()).unwrap(), ..with_builds() };

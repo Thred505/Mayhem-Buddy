@@ -19,6 +19,7 @@ pub const MAX_WOD: usize = 3;
 pub struct Row {
     /// The base id: an Abyss copy counts under it.
     pub item: i64,
+    /// Games its holders built it first in; a copy's games are added to its base item's.
     pub games: u64,
 }
 

@@ -91,7 +91,7 @@ impl Review<'_> {
             ),
             format!(
                 "Also no line: {} removed by a hand line, {} on champions without kit facts, {} leaning to another build.",
-                got(&Got::Removed, "SAD"),
+                got(&Got::Removed, "SABCD?"),
                 got(&Got::NoKit, "SAD"),
                 got(&Got::OtherBuild, "D")
             ),
@@ -132,7 +132,7 @@ impl Review<'_> {
         for (champion_name, rows) in self.rows {
             out.extend([String::new(), format!("### {champion_name}")]);
             let mut sorted: Vec<&Row> = rows.iter().collect();
-            sorted.sort_by_key(|r| "SAD".find(r.tier));
+            sorted.sort_by_key(|r| "SAD".find(r.tier).unwrap_or(3));
             for r in sorted {
                 let why = match &r.got {
                     Got::Line { rule, text } => format!("{text}  `{rule}`"),
