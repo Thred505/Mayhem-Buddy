@@ -32,8 +32,14 @@ pub const DATA: Color32 = Color32::from_rgb(0x76, 0x82, 0x8a);
 /// Quiet button fill, its text, and the empty part of the step bar.
 pub const BUTTON: Color32 = Color32::from_rgb(0x18, 0x21, 0x28);
 pub const BUTTON_TEXT: Color32 = Color32::from_rgb(0xdf, 0xe4, 0xe7);
-/// A pressed row in the spells window: the quiet button fill, a step lighter.
-pub const BUTTON_PRESSED: Color32 = Color32::from_rgb(0x22, 0x2b, 0x32);
+/// A spells-window row under the pointer, and pressed or being set: pushed in, darker than under
+/// the pointer.
+pub const ROW_HOVER: Color32 = Color32::from_rgb(0x2a, 0x36, 0x40);
+pub const ROW_PRESSED: Color32 = Color32::from_rgb(0x1f, 0x28, 0x30);
+/// A spells-window row for a moment after a click: tinted with "Set"'s teal, or with the red ink
+/// for "Couldn't set", at 18 % (premultiplied) over the window's ground.
+pub const SET_GROUND: Color32 = Color32::from_rgba_premultiplied(17, 41, 38, 46);
+pub const FAILED_GROUND: Color32 = Color32::from_rgba_premultiplied(46, 13, 11, 46);
 /// "Set" in the spells window after a click: the tracker's reached teal, done.
 pub const SET: Color32 = REACHED;
 
@@ -82,17 +88,30 @@ mod contrast_tests {
 
     #[test]
     fn the_spells_rows_read_in_every_state() {
+        // A tint drawn over the window's ground (premultiplied alpha).
+        let over = |tint: Color32| {
+            let keep = 1.0 - f64::from(tint.a()) / 255.0;
+            let mix = |t: u8, g: u8| (f64::from(t) + f64::from(g) * keep).round() as u8;
+            Color32::from_rgb(mix(tint.r(), BG.r()), mix(tint.g(), BG.g()), mix(tint.b(), BG.b()))
+        };
         for (name, color, ground) in [
-            ("TEXT on a hovered row", TEXT, BUTTON),
-            ("SUB on a hovered row", SUB, BUTTON),
-            ("TEXT on a pressed row", TEXT, BUTTON_PRESSED),
-            ("SUB on a pressed row", SUB, BUTTON_PRESSED),
-            ("SET", SET, BG),
-            ("INK (Couldn't set)", INK, BG),
+            ("TEXT on a hovered row", TEXT, ROW_HOVER),
+            ("BUTTON_TEXT (the rate) on a hovered row", BUTTON_TEXT, ROW_HOVER),
+            ("TEXT on a pressed row", TEXT, ROW_PRESSED),
+            ("SUB (Setting…) on a pressed row", SUB, ROW_PRESSED),
+            ("TEXT on a set row", TEXT, over(SET_GROUND)),
+            ("SET on a set row", SET, over(SET_GROUND)),
+            ("TEXT on a failed row", TEXT, over(FAILED_GROUND)),
+            ("INK on a failed row", INK, over(FAILED_GROUND)),
+            ("SUB (your pair's ✓) at rest", SUB, BG),
         ] {
             let ratio = contrast(color, ground);
             assert!(ratio >= 4.5, "{name} is {ratio:.2}:1");
         }
-        assert_ne!(BUTTON_PRESSED, BUTTON, "pressed looks different from hovered");
+        assert!(
+            contrast(ROW_HOVER, BG) > contrast(ROW_PRESSED, BG),
+            "pressed is pushed in: darker than hover"
+        );
+        assert!(contrast(ROW_PRESSED, BG) > 1.2, "and still visible");
     }
 }

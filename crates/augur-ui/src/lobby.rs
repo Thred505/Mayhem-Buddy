@@ -1,18 +1,20 @@
 //! The lobby panel: in champion select, the summoner spells that do best on your champion, in the
 //! spells window beside the League client: a column, or a one-row strip when there's no room
 //! beside it. It paints its own dark ground, so it reads on a see-through window. A pair under the
-//! pointer gets a quiet ground and a pressed one a lighter one; after a click its rate gives its
-//! place to "Set" or "Couldn't set" for a moment. Its size never depends on those states, so the
+//! pointer lights up and a pressed one is pushed in ("Setting…"); after a click its row is tinted
+//! and a drawn ✓ "Set" or ✕ "Couldn't set" follows its names for a moment. Its size never depends on those states, so the
 //! window never moves for them.
 
 use crate::fonts;
 use crate::overlay::ItemIcons;
-use crate::theme::{BG, BUTTON, BUTTON_PRESSED, INK, SET, SUB, TEXT};
+use crate::theme::{BG, BUTTON_TEXT, FAILED_GROUND, INK, ROW_HOVER, ROW_PRESSED, SET, SET_GROUND, SUB, TEXT};
 use augur_core::lobby::{LobbySpells, SpellPair};
 use augur_core::pack::percent;
 use egui::epaint::RectShape;
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
-use egui::{Color32, Context, FontId, Galley, Painter, Pos2, Rect, TextureId, Ui, Vec2, pos2, vec2};
+use egui::{
+    Color32, Context, FontId, Galley, Painter, Pos2, Rect, Shape, Stroke, TextureId, Ui, Vec2, pos2, vec2,
+};
 use std::sync::Arc;
 
 /// The panel's width, in points.
@@ -38,6 +40,30 @@ const BLEED: f32 = 6.0;
 const ROW_CORNER: f32 = 6.0;
 /// A pair's two icons and the gap before its names.
 const ICONS: f32 = 2.0 * ICON + ICON_GAP + TEXT_GAP;
+
+/// The room every pair's line keeps free at its end for the ✓ on the pair you hold, so the
+/// window's size never depends on which pair that is.
+const MARK_ROOM: f32 = 17.0;
+/// A drawn ✓ or ✕: its square's side and its stroke; the gap after the names and before its word.
+const GLYPH: f32 = 11.0;
+const GLYPH_STROKE: f32 = 2.2;
+const GLYPH_BEFORE: f32 = 6.0;
+const GLYPH_AFTER: f32 = 4.0;
+
+/// A mark drawn as strokes, not a font's glyph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Glyph {
+    Check,
+    Cross,
+}
+
+/// What follows a pair's names.
+enum Tail {
+    /// Words in a color, with their leading space: the rate, "few games", "Setting…".
+    Words(String, Color32),
+    /// A drawn mark, then a word, in one color: ✓ "Set", ✕ "Couldn't set".
+    Mark(Glyph, &'static str, Color32),
+}
 
 /// How the spells window lays the pairs out: the column beside the client, or one row (a strip)
 /// above, below or over its corner when there's no room beside it.
@@ -109,7 +135,11 @@ pub fn paint(
                 })
                 .collect();
             for (pair, cell) in spells.pairs.iter().zip(&cells) {
-                let text = format!("{}{}", names(pair), tail(pair, RowState::Rest).0);
+                let rate = match tail(pair, RowState::Rest) {
+                    Tail::Words(text, _) => text,
+                    Tail::Mark(..) => String::new(),
+                };
+                let text = format!("{}{}", names(pair), rate);
                 let text = line(ui, &[(&text, TEXT)], font(), CELL - TEXT_GAP);
                 ui.painter().galley(pos2(cell.left(), cell.center().y - text.size().y / 2.0), text, TEXT);
             }
@@ -151,13 +181,15 @@ fn paint_column(
     rows
 }
 
-/// A pair's ground for its state: quiet under the pointer, a step lighter while pressed, none
-/// otherwise.
+/// A pair's ground for its state: lit under the pointer, pushed in while pressed or being set,
+/// tinted for a moment after a click, none at rest.
 fn ground(painter: &Painter, rect: Rect, state: RowState) {
     let fill = match state {
-        RowState::Hover => BUTTON,
-        RowState::Pressed => BUTTON_PRESSED,
-        RowState::Rest | RowState::Set | RowState::Failed => return,
+        RowState::Hover => ROW_HOVER,
+        RowState::Pressed => ROW_PRESSED,
+        RowState::Set => SET_GROUND,
+        RowState::Failed => FAILED_GROUND,
+        RowState::Rest => return,
     };
     painter.rect_filled(rect, ROW_CORNER, fill);
 }
@@ -174,33 +206,77 @@ fn draw_icons(painter: &Painter, textures: [Option<TextureId>; 2], left: f32, mi
     }
 }
 
-/// A pair's line in `room` from `left`, centred on `middle`: its names, then its tail. The tail is
-/// never cut; the names give way. A mark that leaves no room for the whole names takes the line
-/// alone (the icons still show the pair).
-fn pair_line(painter: &Painter, pair: &SpellPair, state: RowState, left: f32, middle: f32, room: f32) {
-    let ctx = painter.ctx();
-    let (tail_text, color) = tail(pair, state);
-    let tail = fit(ctx, &tail_text, color, room);
-    let names = fit(ctx, &names(pair), TEXT, room - tail.size().x);
-    if names.elided && matches!(state, RowState::Set | RowState::Failed) {
-        let mark = fit(ctx, tail_text.trim_start(), color, room);
-        painter.galley(pos2(left, middle - mark.size().y / 2.0), mark, color);
-        return;
+/// What follows a pair's names in `state`: its rate (or "few games"), brighter under the pointer;
+/// "Setting…" while pressed or being set; for a moment after a click ✓ "Set" or ✕ "Couldn't set".
+fn tail(pair: &SpellPair, state: RowState) -> Tail {
+    // A win rate of 0 is no number: too few games, as on a "?" card.
+    let rate = if pair.win_rate > 0.0 { format!(" {}", percent(pair.win_rate)) } else { " few games".into() };
+    match state {
+        RowState::Rest => Tail::Words(rate, SUB),
+        RowState::Hover => Tail::Words(rate, BUTTON_TEXT),
+        RowState::Pressed => Tail::Words(" Setting…".into(), SUB),
+        RowState::Set => Tail::Mark(Glyph::Check, "Set", SET),
+        RowState::Failed => Tail::Mark(Glyph::Cross, "Couldn't set", INK),
     }
-    let tail_left = left + names.size().x;
-    painter.galley(pos2(left, middle - names.size().y / 2.0), names, TEXT);
-    painter.galley(pos2(tail_left, middle - tail.size().y / 2.0), tail, color);
 }
 
-/// What follows a pair's names, and its color: the win rate (or "few games"), or for a moment
-/// after a click "Set" or "Couldn't set".
-fn tail(pair: &SpellPair, state: RowState) -> (String, Color32) {
-    match state {
-        RowState::Set => (" Set".into(), SET),
-        RowState::Failed => (" Couldn't set".into(), INK),
-        // A win rate of 0 is no number: too few games, as on a "?" card.
-        _ if pair.win_rate > 0.0 => (format!(" {}", percent(pair.win_rate)), SUB),
-        _ => (" few games".into(), SUB),
+/// How wide `tail` is beside the names.
+fn tail_width(ctx: &Context, tail: &Tail) -> f32 {
+    match tail {
+        Tail::Words(text, color) => fit(ctx, text, *color, f32::INFINITY).size().x,
+        Tail::Mark(_, word, color) => {
+            GLYPH_BEFORE + GLYPH + GLYPH_AFTER + fit(ctx, word, *color, f32::INFINITY).size().x
+        }
+    }
+}
+
+/// A pair's line in `room` from `left`, centred on `middle`, keeping `MARK_ROOM` free at its end:
+/// its names, then its tail. The tail is never cut; the names give way. When pressed, set or
+/// failed, a tail that leaves no room for the whole names takes the line alone (the icons still
+/// show the pair).
+fn pair_line(painter: &Painter, pair: &SpellPair, state: RowState, left: f32, middle: f32, room: f32) {
+    let ctx = painter.ctx();
+    let room = room - MARK_ROOM;
+    let tail = tail(pair, state);
+    let names = fit(ctx, &names(pair), TEXT, room - tail_width(ctx, &tail));
+    let alone = names.elided && !matches!(state, RowState::Rest | RowState::Hover);
+    let mut x = left;
+    if !alone {
+        let width = names.size().x;
+        painter.galley(pos2(x, middle - names.size().y / 2.0), names, TEXT);
+        x += width;
+    }
+    match tail {
+        Tail::Words(text, color) => {
+            let text = if alone { text.trim_start().to_string() } else { text };
+            let words = fit(ctx, &text, color, left + room - x);
+            painter.galley(pos2(x, middle - words.size().y / 2.0), words, color);
+        }
+        Tail::Mark(glyph, word, color) => {
+            if !alone {
+                x += GLYPH_BEFORE;
+            }
+            draw_glyph(painter, glyph, color, pos2(x, middle - GLYPH / 2.0));
+            x += GLYPH + GLYPH_AFTER;
+            let word = fit(ctx, word, color, left + room - x);
+            painter.galley(pos2(x, middle - word.size().y / 2.0), word, color);
+        }
+    }
+}
+
+/// `glyph` in the `GLYPH` square whose top-left is `at`, stroked in `color`.
+fn draw_glyph(painter: &Painter, glyph: Glyph, color: Color32, at: Pos2) {
+    let stroke = Stroke::new(GLYPH_STROKE, color);
+    let p = |x: f32, y: f32| at + vec2(x, y) * GLYPH;
+    match glyph {
+        Glyph::Check => {
+            painter.add(Shape::line(vec![p(0.0, 0.55), p(0.38, 0.92), p(1.0, 0.12)], stroke));
+        }
+        Glyph::Cross => {
+            let (a, b) = (1.0 / GLYPH, 1.0 - 1.0 / GLYPH);
+            painter.line_segment([p(a, a), p(b, b)], stroke);
+            painter.line_segment([p(b, a), p(a, b)], stroke);
+        }
     }
 }
 
@@ -249,11 +325,11 @@ fn line(ui: &Ui, parts: &[(&str, Color32)], font: FontId, width: f32) -> Arc<Gal
 mod tests {
     use super::*;
     use crate::fonts::{self, UiFaces};
-    use crate::theme::{BUTTON, BUTTON_PRESSED, SET};
+    use crate::theme::{BUTTON_TEXT, FAILED_GROUND, ROW_HOVER, ROW_PRESSED, SET_GROUND};
     use RowState::{Failed, Hover, Pressed, Rest, Set};
     use augur_core::icons::Icons;
     use augur_core::lobby::SpellPair;
-    use egui::epaint::TextShape;
+    use egui::epaint::{ColorMode, TextShape};
     use egui::{Context, RawInput, Shape, UiBuilder, ViewportId};
     use std::collections::BTreeMap;
 
@@ -372,6 +448,21 @@ mod tests {
     /// Each text's words and its first color.
     fn words(shapes: &[Shape]) -> Vec<(&str, Color32)> {
         texts(shapes).iter().map(|t| (t.galley.text(), t.galley.job.sections[0].format.color)).collect()
+    }
+
+    /// Each stroked line's color and bounds: the drawn ✓ and ✕.
+    fn strokes(shapes: &[Shape]) -> Vec<(Color32, Rect)> {
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Path(p) => match p.stroke.color {
+                    ColorMode::Solid(c) => Some((c, s.visual_bounding_rect())),
+                    ColorMode::UV(_) => None,
+                },
+                Shape::LineSegment { stroke, .. } => Some((stroke.color, s.visual_bounding_rect())),
+                _ => None,
+            })
+            .collect()
     }
 
     fn painted(spells: &LobbySpells, icons: &mut ItemIcons, ppp: f32) -> Vec<Shape> {
@@ -617,46 +708,90 @@ mod tests {
     }
 
     #[test]
-    fn a_row_under_the_pointer_gets_a_quiet_ground_and_a_pressed_one_a_lighter_one() {
+    fn a_row_under_the_pointer_is_lit_and_a_pressed_one_pushed_in() {
         let (shapes, rows, _) =
             run(&annie(), Layout::Panel, &[Hover, Rest, Pressed], &mut icons_for(&[]), Pos2::ZERO, 1.0);
         let g = grounds(&shapes);
         assert_eq!(g.len(), 3, "the window's ground and two rows'");
-        assert_eq!(g[0].fill, BG);
-        assert_eq!((g[1].rect, g[1].fill), (rows[0], BUTTON), "what lights up is what a click hits");
-        assert_eq!((g[2].rect, g[2].fill), (rows[2], BUTTON_PRESSED));
+        assert_eq!((g[1].rect, g[1].fill), (rows[0], ROW_HOVER), "what lights up is what a click hits");
+        assert_eq!((g[2].rect, g[2].fill), (rows[2], ROW_PRESSED));
         assert!(g[1..].iter().all(|r| r.corner_radius.nw == 6));
+        let w = words(&shapes);
+        assert_eq!(w[1..3], [("Flash + Clarity", TEXT), (" 51.3%", BUTTON_TEXT)], "the rate brightens");
+        assert_eq!(w[5..7], [("Flash + Mark", TEXT), (" Setting…", SUB)], "pressed: being set");
     }
 
     #[test]
-    fn rows_at_rest_set_or_failed_have_no_ground() {
-        let (shapes, _, _) =
-            run(&annie(), Layout::Panel, &[Set, Failed, Rest], &mut icons_for(&[]), Pos2::ZERO, 1.0);
-        assert_eq!(grounds(&shapes).len(), 1, "the window's ground only");
-    }
-
-    #[test]
-    fn set_and_couldn_t_set_take_the_rate_s_place() {
-        let (shapes, _, _) =
-            run(&annie(), Layout::Panel, &[Set, Failed, Rest], &mut icons_for(&[]), Pos2::ZERO, 1.0);
+    fn set_and_couldn_t_set_tint_their_row_and_draw_their_mark() {
+        let short = LobbySpells {
+            champion: "Annie".into(),
+            pairs: vec![
+                SpellPair { spells: [4, 7], names: ["Flash".into(), "Heal".into()], win_rate: 51.0 },
+                SpellPair { spells: [4, 6], names: ["Flash".into(), "Ghost".into()], win_rate: 50.0 },
+            ],
+        };
+        let (shapes, rows, _) =
+            run(&short, Layout::Panel, &[Set, Failed], &mut icons_for(&[]), Pos2::ZERO, 1.0);
+        let g = grounds(&shapes);
         assert_eq!(
-            words(&shapes),
-            vec![
-                ("Best spells · Annie", TEXT),
-                ("Flash + Clarity", TEXT),
-                (" Set", SET),
-                ("Flash + Ghost", TEXT),
-                (" Couldn't set", INK),
-                ("Flash + Mark", TEXT),
-                (" 50.0%", SUB),
-            ]
+            (g[1].rect, g[1].fill, g[2].rect, g[2].fill),
+            (rows[0], SET_GROUND, rows[1], FAILED_GROUND)
         );
-        // Each tail starts where its names end, on the same middle.
+        let w = words(&shapes);
+        assert_eq!(
+            w[1..],
+            [("Flash + Heal", TEXT), ("Set", SET), ("Flash + Ghost", TEXT), ("Couldn't set", INK)]
+        );
+        let s = strokes(&shapes);
+        assert_eq!(s.iter().filter(|(c, _)| *c == SET).count(), 1, "the ✓: one polyline");
+        assert_eq!(s.iter().filter(|(c, _)| *c == INK).count(), 2, "the ✕: two strokes");
+        // Each mark sits after its names and before its word, in its row.
         let t = texts(&shapes);
-        let middle = |t: &TextShape| t.pos.y + t.galley.size().y / 2.0;
-        for pair in t[1..].chunks(2) {
-            assert!((pair[1].pos.x - (pair[0].pos.x + pair[0].galley.size().x)).abs() < 0.01);
-            assert!((middle(pair[0]) - middle(pair[1])).abs() < 0.01);
+        for (k, color) in [(1usize, SET), (3, INK)] {
+            let (names, word) = (t[k], t[k + 1]);
+            for (_, at) in s.iter().filter(|(c, _)| *c == color) {
+                assert!(at.left() >= names.pos.x + names.galley.size().x + GLYPH_BEFORE - GLYPH_STROKE);
+                assert!(at.right() <= word.pos.x + 0.01);
+                assert!(rows[k / 2].contains_rect(*at));
+            }
+        }
+    }
+
+    #[test]
+    fn a_tail_with_no_room_for_the_whole_names_takes_the_line_alone() {
+        let mut long = annie();
+        for pair in &mut long.pairs {
+            pair.names = ["Flash".into(), "Clarity".repeat(6)];
+        }
+        let (shapes, _, _) =
+            run(&long, Layout::Panel, &[Pressed, Set, Failed], &mut icons_for(&[]), Pos2::ZERO, 1.0);
+        assert_eq!(words(&shapes)[1..], [("Setting…", SUB), ("Set", SET), ("Couldn't set", INK)]);
+        for t in &texts(&shapes)[1..] {
+            assert!(t.pos.x >= PAD - 0.01, "from where the names start");
+        }
+        // At rest and under the pointer the names are cut instead, and the rate kept.
+        let (shapes, _, _) = run(&long, Layout::Panel, &[Rest, Hover], &mut icons_for(&[]), Pos2::ZERO, 1.0);
+        let t = texts(&shapes);
+        assert!(t[1].galley.elided && t[3].galley.elided);
+        assert_eq!((t[2].galley.text(), t[4].galley.text()), (" 51.3%", " 50.9%"));
+    }
+
+    #[test]
+    fn every_line_keeps_room_at_its_end_for_your_pair_s_check() {
+        let mut long = annie();
+        long.pairs[0].names = ["Flash".into(), "Clarity".repeat(6)];
+        for states in [vec![], vec![Hover, Pressed, Set], vec![Failed, Failed, Failed]] {
+            let (shapes, _, _) = run(&long, Layout::Panel, &states, &mut icons_for(&[]), Pos2::ZERO, 1.0);
+            for t in &texts(&shapes)[1..] {
+                assert!(
+                    t.pos.x + t.galley.size().x <= WIDTH - PAD - MARK_ROOM + 0.01,
+                    "{states:?} {:?}",
+                    t.galley.text()
+                );
+            }
+            for (_, at) in strokes(&shapes) {
+                assert!(at.right() <= WIDTH - PAD - MARK_ROOM + GLYPH_STROKE, "{states:?}");
+            }
         }
     }
 
@@ -668,18 +803,7 @@ mod tests {
         let t = texts(&shapes);
         assert!(t[1].galley.elided, "the names are cut");
         assert_eq!((t[2].galley.text(), t[2].galley.elided), (" 51.3%", false));
-        assert!(t[2].pos.x + t[2].galley.size().x <= WIDTH - PAD + 0.01);
-    }
-
-    #[test]
-    fn a_mark_with_no_room_for_the_whole_names_takes_the_line() {
-        let mut long = annie();
-        long.pairs[1].names = ["Flash".into(), "Clarity".repeat(6)];
-        let (shapes, _, _) = run(&long, Layout::Panel, &[Rest, Failed], &mut icons_for(&[]), Pos2::ZERO, 1.0);
-        let w = words(&shapes);
-        assert_eq!(w[3], ("Couldn't set", INK), "alone, without its leading space");
-        assert_eq!(w[4], ("Flash + Mark", TEXT));
-        assert!((texts(&shapes)[3].pos.x - PAD).abs() < 0.01, "from where the names start");
+        assert!(t[2].pos.x + t[2].galley.size().x <= WIDTH - PAD - MARK_ROOM + 0.01);
     }
 
     #[test]
