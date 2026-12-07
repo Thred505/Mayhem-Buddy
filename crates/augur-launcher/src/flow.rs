@@ -226,6 +226,7 @@ impl Launcher<'_> {
                 if self.layout.app().is_file() && !self.layout.old_app().exists() {
                     self.run(None)
                 } else {
+                    self.system.tell(&format!("Augur couldn't start the app: {e} Start Augur again."));
                     false
                 }
             }
@@ -274,6 +275,8 @@ mod tests {
         started: Mutex<Vec<(Vec<u8>, Option<Version>)>>,
         with_args: Mutex<Vec<Vec<String>>>,
         told: Mutex<Vec<String>>,
+        /// A folder is put on this path when an app starts, so a later rename onto it fails.
+        block_on_start: Option<std::path::PathBuf>,
         /// (version, first install, the phase when the work ended)
         splashes: Mutex<Vec<(Version, bool, Phase)>>,
     }
@@ -302,6 +305,10 @@ mod tests {
                 return Err("access denied".into());
             }
             self.started.lock().unwrap().push((fs::read(app).unwrap(), updated_from));
+            if let Some(path) = &self.block_on_start {
+                let _ = fs::remove_file(path);
+                fs::create_dir_all(path.join("taken")).unwrap();
+            }
             let fate = self.fates.lock().unwrap().pop_front().unwrap_or(Watch::Window);
             Ok(Box::new(FakeChild(fate)))
         }
@@ -453,6 +460,26 @@ mod tests {
         assert!(w.log_text().contains("exit code 101"));
 
         // The next start doesn't offer it again.
+        let again = FakeSystem::default();
+        assert!(w.start(&net, &again));
+        assert!(again.splashes().is_empty());
+        assert_eq!(again.started(), [(b"MZ app 0.4.1".to_vec(), None)]);
+    }
+
+    #[test]
+    fn a_rollback_that_fails_tells_the_user_and_the_next_start_skips_the_broken_version() {
+        let w = World::new("flow-rollback-blocked");
+        w.install("0.4.1", b"MZ app 0.4.1");
+        let net = w.github("0.5.0", b"MZ broken 0.5.0");
+        let system = FakeSystem { block_on_start: Some(w.layout.manifest()), ..FakeSystem::default() }
+            .fates(&[Watch::Exited(101)]);
+        assert!(!w.start(&net, &system));
+        assert_eq!(system.told().len(), 1, "{:?}", system.told());
+        assert!(system.told()[0].contains("Start Augur again"), "{:?}", system.told());
+        assert_eq!(install::skip_version(&w.layout), Some(v("0.5.0")));
+
+        // With the block gone, the next start puts the old app back and doesn't try 0.5.0 again.
+        fs::remove_dir_all(w.layout.manifest()).unwrap();
         let again = FakeSystem::default();
         assert!(w.start(&net, &again));
         assert!(again.splashes().is_empty());

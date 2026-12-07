@@ -134,15 +134,16 @@ pub fn confirm(layout: &Layout) -> Result<(), String> {
 }
 
 /// The new app, `failed`, didn't start: the old one takes its place again, and `failed` is never
-/// installed again.
+/// installed again. The skip is written first: if moving the files fails, the next start still
+/// converges, because it skips `failed`.
 pub fn roll_back(layout: &Layout, failed: Version) -> Result<(), String> {
     if !layout.old_app().exists() {
         return Err("there's no old app to go back to".into());
     }
+    fs::write(layout.skip(), format!("{failed}\n")).map_err(|e| format!("augur-app.skip: {e}"))?;
     remove(&layout.app())?;
     remove(&layout.manifest())?;
-    put_back(layout)?;
-    fs::write(layout.skip(), format!("{failed}\n")).map_err(|e| format!("augur-app.skip: {e}"))
+    put_back(layout)
 }
 
 /// The old app (and its manifest, if any) back in the app's place.
@@ -412,5 +413,17 @@ mod tests {
         assert_eq!(skip_version(&l), Some(v("0.5.0")));
         assert!(!l.old_app().exists() && !l.old_manifest().exists());
         assert!(roll_back(&l, v("0.4.1")).unwrap_err().contains("no old app"));
+    }
+
+    #[test]
+    fn a_failed_rollback_still_records_the_skip() {
+        let l = layout("rollback-blocked");
+        put(&l, "0.5.0", b"MZ broken");
+        fs::write(l.old_app(), b"MZ old").unwrap();
+        // The manifest's path is taken by a folder, so it can't be replaced.
+        fs::remove_file(l.manifest()).unwrap();
+        fs::create_dir_all(l.manifest().join("taken")).unwrap();
+        assert!(roll_back(&l, v("0.5.0")).is_err());
+        assert_eq!(skip_version(&l), Some(v("0.5.0")));
     }
 }
