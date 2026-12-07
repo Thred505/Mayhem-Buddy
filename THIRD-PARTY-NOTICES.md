@@ -20,14 +20,15 @@ against AramHex tiers and combines them with ARAMKit's pairs; that is a change t
 Augment pairs, build items and card-to-item links per champion: ARAMKit (https://aramkit.com). Its
 terms (https://aramkit.com/en-US/terms) allow republishing its data with credit: Data: aramkit.com.
 Augur keeps only which pairs do much better together than its other pairs for that champion, each
-build's item ids in order, and which cards go with each build; no counts or rates are stored or
-shown.
+build's item ids in order, and which cards go with each build; no counts or rates are stored in
+data/ or shown. The build's tests keep two cut-down ARAMKit files with their counts and rates
+(crates/augur-data/testdata/aramkit-ashe.json and aramkit-kayle.json).
 
 ## DeepARAM
 
-Card reasons read DeepARAM's augment catalog (what each augment gives and what it uses) and its
-per-champion kit numbers (dash count, on-hit hits, armor and magic resist ratios, ultimate
-cooldown), from github.com/nicothomas02/DeepARAM at version 0347a6b; credited "DeepARAM (MIT)".
+Card reasons and card leans read DeepARAM's augment catalog (what each augment gives and what it
+uses) and its per-champion kit numbers (dash count, on-hit hits, armor and magic resist ratios,
+ultimate cooldown), from github.com/nicothomas02/DeepARAM at version 0347a6b; credited "DeepARAM (MIT)".
 Augur keeps only yes/no facts and counts from them and writes its own lines; none of DeepARAM's
 text is copied. Used under the MIT License:
 
