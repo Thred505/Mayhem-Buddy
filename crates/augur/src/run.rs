@@ -1444,6 +1444,7 @@ mod soak;
 pub(crate) mod tests {
     use super::*;
     use crate::watch::tests::{FakeOcr, capture_of, line, screen_with_cards};
+    use augur_core::combo::Combo;
     use augur_core::geometry::{Layout, card_frames};
     use augur_core::lobby::SpellPair;
     use augur_core::overlay::{Grade, Item};
@@ -1585,12 +1586,20 @@ pub(crate) mod tests {
         /// Like `level`, with 85 ability haste, Q at rank 3 and W at rank 1, no items, and
         /// whether you're dead.
         pub fn build(&mut self, level: i64, dead: bool) {
+            self.build_with(level, dead, &[]);
+        }
+        /// Like `build`, holding `items`: each (id, copies) is one slot, a stack when copies > 1,
+        /// as the game stacks potions.
+        pub fn build_with(&mut self, level: i64, dead: bool, items: &[(i64, u32)]) {
+            let items: Vec<String> =
+                items.iter().map(|(id, n)| format!(r#"{{"itemID":{id},"count":{n}}}"#)).collect();
+            let items = items.join(",");
             let body = format!(
                 r#"{{"activePlayer":{{"level":{level},"riotId":"Me#1",
                     "championStats":{{"abilityHaste":85.0,"critChance":0.0}},
                     "abilities":{{"Q":{{"abilityLevel":3}},"W":{{"abilityLevel":1}},
                                   "E":{{"abilityLevel":0}},"R":{{"abilityLevel":0}}}}}},
-                    "allPlayers":[{{"riotId":"Me#1","championName":"Annie","isDead":{dead},"items":[],
+                    "allPlayers":[{{"riotId":"Me#1","championName":"Annie","isDead":{dead},"items":[{items}],
                                     "rawChampionName":"game_character_displayname_Annie"}}],
                     "gameData":{{"gameMode":"KIWI"}}}}"#
             );
@@ -3582,6 +3591,47 @@ pub(crate) mod tests {
         assert_eq!((combo.title.as_str(), combo.track, o.cards.len()), ("Core build", None, 0));
         assert_eq!(combo.items, vec![Item { id: 3118, name: "Malignance".into() }]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Dead with no style started, holding Malignance as `copies` in one slot, with Rabadon's
+    /// Deathcap after it in the core build: the tracker, and the "Live stats:" and "Dead:" lines.
+    fn dead_holding_malignance(copies: u32) -> (Option<Combo>, Vec<String>) {
+        let dir = logs_dir(&format!("stack-{copies}"));
+        let ocr = three_cards();
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        let mut list = styles();
+        list.champions.get_mut(&1).unwrap().core_items.push(3089);
+        list.items.insert(3089, "Rabadon's Deathcap".into());
+        overlay_game(&mut r, &mut env, false, true);
+        r.swap_styles(list, "built in", &[]);
+        env.build_with(3, true, &[(3118, copies)]);
+        r.tick(&mut env, t0);
+        let combo = r.overlay().combo;
+        let game = read_log(&dir, "game-");
+        let lines = game
+            .lines()
+            .filter_map(|l| l.find("Live stats:").or_else(|| l.find("Dead:")).map(|at| l[at..].to_string()))
+            .collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        (combo, lines)
+    }
+
+    #[test]
+    fn a_stacked_item_counts_as_owned_once_in_the_tracker_and_the_logs() {
+        let one = dead_holding_malignance(1);
+        let combo = one.0.as_ref().expect("the tracker while dead");
+        assert_eq!(
+            combo.items,
+            vec![Item { id: 3089, name: "Rabadon's Deathcap".into() }],
+            "Malignance owned"
+        );
+        assert_eq!(
+            one.1,
+            vec!["Live stats: abilityHaste, critChance", "Dead: Core build; buy Rabadon's Deathcap"]
+        );
+        assert_eq!(dead_holding_malignance(2), one, "two copies in one slot read as one owned item");
     }
 
     #[test]
