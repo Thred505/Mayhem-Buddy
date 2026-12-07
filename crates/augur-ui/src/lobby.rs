@@ -166,6 +166,7 @@ fn paint_strip(
         ground(painter, cell.shrink2(vec2(0.0, STRIP_INSET)), state(i));
         draw_icons(painter, pair.spells.map(|id| icons.texture(ctx, id)), left, middle);
         pair_line(painter, pair, state(i), left + ICONS, middle, text);
+        current_mark(painter, holds(spells, pair), state(i), left + ICONS + text, middle);
         cells.push(cell);
         left += ICONS + text + CELL_GAP;
     }
@@ -200,6 +201,7 @@ fn paint_column(
         ground(painter, row, state(i));
         draw_icons(painter, *pair_textures, left, row.center().y);
         pair_line(painter, pair, state(i), left + indent, row.center().y, width - indent);
+        current_mark(painter, holds(spells, pair), state(i), left + width, row.center().y);
         rows.push(row);
     }
     rows
@@ -285,6 +287,19 @@ fn pair_line(painter: &Painter, pair: &SpellPair, state: RowState, left: f32, mi
             let word = fit(ctx, word, color, left + room - x);
             painter.galley(pos2(x, middle - word.size().y / 2.0), word, color);
         }
+    }
+}
+
+/// Whether `pair` is the pair you hold now, in either order (the game treats D and F as one pair).
+fn holds(spells: &LobbySpells, pair: &SpellPair) -> bool {
+    spells.current.is_some_and(|[a, b]| pair.spells == [a, b] || pair.spells == [b, a])
+}
+
+/// The quiet ✓ on the pair you hold, right-aligned in the room its line keeps at `right` (the
+/// line's end), centred on `middle`; hidden while its row says "Set" or "Couldn't set".
+fn current_mark(painter: &Painter, held: bool, state: RowState, right: f32, middle: f32) {
+    if held && !matches!(state, RowState::Set | RowState::Failed) {
+        draw_glyph(painter, Glyph::Check, SUB, pos2(right - GLYPH, middle - GLYPH / 2.0));
     }
 }
 
@@ -1118,5 +1133,56 @@ mod tests {
             assert_eq!(frame(), shapes);
         }
         assert_eq!(ctx.tex_manager().read().num_allocated(), textures);
+    }
+
+    #[test]
+    fn the_pair_you_hold_gets_a_quiet_check_at_its_line_s_end_in_either_order() {
+        for current in [[13, 4], [4, 13]] {
+            let mut held = annie();
+            held.current = Some(current);
+            for layout in [Layout::Panel, Layout::Strip] {
+                let (shapes, rows, _) = run(&held, layout, &[], &mut icons_for(&[]), pos2(10.0, 20.0), 1.0);
+                let s = strokes(&shapes);
+                assert_eq!(s.len(), 1, "{layout:?} {current:?}: one ✓, Flash + Clarity's");
+                let (color, at) = s[0];
+                assert_eq!(color, SUB);
+                assert!(rows[0].contains_rect(at), "on its row");
+                assert!(
+                    at.right() <= rows[0].right() - BLEED + GLYPH_STROKE
+                        && at.left() >= rows[0].right() - BLEED - MARK_ROOM - GLYPH_STROKE,
+                    "in the room kept for it"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_check_hides_while_its_row_says_set_or_couldn_t_set_and_shows_in_the_other_states() {
+        let mut held = annie();
+        held.current = Some([4, 13]);
+        for (state, quiet_checks) in [(Rest, 1), (Hover, 1), (Pressed, 1), (Set, 0), (Failed, 0)] {
+            let (shapes, _, _) = run(&held, Layout::Panel, &[state], &mut icons_for(&[]), Pos2::ZERO, 1.0);
+            let n = strokes(&shapes).iter().filter(|(c, _)| *c == SUB).count();
+            assert_eq!(n, quiet_checks, "{state:?}");
+        }
+        let none = annie();
+        let (shapes, _, _) = run(&none, Layout::Panel, &[], &mut icons_for(&[]), Pos2::ZERO, 1.0);
+        assert!(strokes(&shapes).is_empty(), "no current pair, no ✓");
+    }
+
+    #[test]
+    fn the_size_is_the_same_whichever_pair_you_hold() {
+        let ctx = Context::default();
+        fonts::install(&ctx, UiFaces::default());
+        let mut sizes = Vec::new();
+        for current in [None, Some([4, 13]), Some([4, 6])] {
+            let mut held = annie();
+            held.current = current;
+            let mut out = ctx.run_ui(RawInput::default(), |ui| {
+                sizes.push((size(ui.ctx(), &held, Layout::Panel), size(ui.ctx(), &held, Layout::Strip)));
+            });
+            out.textures_delta.clear();
+        }
+        assert!(sizes.windows(2).all(|w| w[0] == w[1]), "{sizes:?}");
     }
 }

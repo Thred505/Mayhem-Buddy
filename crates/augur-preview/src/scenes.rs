@@ -212,7 +212,7 @@ pub fn lobby(out: &Path, scale: f32, faces: impl Fn() -> UiFaces) -> usize {
     use lobby::RowState::{Failed, Hover, Pressed, Rest, Set};
     let pair =
         |spells, names: [&str; 2], win_rate| SpellPair { spells, names: names.map(String::from), win_rate };
-    let spells = LobbySpells {
+    let mut spells = LobbySpells {
         champion: "Annie".into(),
         pairs: vec![
             pair([4, 6], ["Flash", "Ghost"], 50.88),
@@ -221,15 +221,19 @@ pub fn lobby(out: &Path, scale: f32, faces: impl Fn() -> UiFaces) -> usize {
         ],
         current: None,
     };
-    let shots: [(&str, lobby::Layout, &[lobby::RowState]); 6] = [
+    let shots: [(&str, lobby::Layout, &[lobby::RowState]); 8] = [
         ("lobby-spells", Panel, &[]),
         ("lobby-spells-hover-setting", Panel, &[Hover, Pressed]),
         ("lobby-spells-set-failed", Panel, &[Rest, Set, Failed]),
         ("lobby-strip", Strip, &[]),
         ("lobby-strip-hover-setting", Strip, &[Hover, Pressed]),
         ("lobby-strip-set-failed", Strip, &[Rest, Set, Failed]),
+        ("lobby-spells-current", Panel, &[]),
+        ("lobby-strip-current", Strip, &[]),
     ];
     for (name, layout, states) in shots {
+        // The current shots hold Flash + Clarity, as Clarity on D.
+        spells.current = name.ends_with("-current").then_some([13, 4]);
         // One icon cache per render: its textures belong to that render's egui context.
         let mut icons = ItemIcons::new(Icons::decode(ICONS).expect("the built-in icons are valid"));
         // The strip's width comes from its fonts: a window wide enough for it, see-through around it.

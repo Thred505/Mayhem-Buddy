@@ -28,7 +28,7 @@ pub struct LobbySpells {
     /// At most three pairs, best first; never empty.
     pub pairs: Vec<SpellPair>,
     /// The pair you hold now (D, F), from the champion-select session; `None` before it's read,
-    /// or when the session has no cell for you.
+    /// when the session has no cell for you, or when your cell has no spell ids.
     pub current: Option<[i64; 2]>,
 }
 
