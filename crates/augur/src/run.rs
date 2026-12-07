@@ -579,8 +579,10 @@ impl<'a> Runner<'a> {
         if self.champ_select {
             next = next.min(self.next_lobby);
         }
-        if let Some(at) = self.respawned.filter(|_| self.expanded()) {
-            next = next.min(at + AFTER_RESPAWN);
+        // Wake at the end of the tracker's 15 s, even when it can't show (cards up, League behind):
+        // that costs one wake per respawn.
+        if let Some(end) = self.respawned.map(|at| at + AFTER_RESPAWN).filter(|end| *end > now) {
+            next = next.min(end);
         }
         next.max(now)
     }
@@ -3273,16 +3275,21 @@ pub(crate) mod tests {
         r.tick(&mut env, ms(t0, 400));
         r.tick(&mut env, ms(t0, 500));
         assert!(r.expanded(), "respawned at 500 ms");
+        // Alive: the Live Client every 2 s again.
+        let asked = |env: &FakeEnv| env.asked.iter().filter(|a| *a == LIVE_DATA).count();
+        let before = asked(&env);
+        for at in (600..2500).step_by(100) {
+            r.tick(&mut env, ms(t0, at));
+        }
+        assert_eq!(asked(&env), before);
+        r.tick(&mut env, ms(t0, 2500));
+        assert_eq!(asked(&env), before + 1);
         r.tick(&mut env, ms(t0, 500 + 14_900));
         assert!(r.overlay().combo.is_some_and(|c| c.expanded), "still expanded at 14.9 s");
         r.tick(&mut env, ms(t0, 500 + 15_000));
         assert!(!r.expanded(), "15 s after the respawn");
-        assert!(r.overlay().combo.is_none_or(|c| !c.expanded), "compact, or gone without a goal");
-        // Alive: the Live Client every 2 s again.
-        let asked = |env: &FakeEnv| env.asked.iter().filter(|a| *a == LIVE_DATA).count();
-        let before = asked(&env);
-        r.tick(&mut env, ms(t0, 500 + 15_100));
-        assert!(asked(&env) <= before + 1);
+        // No style is started here, so there is no goal to show compact: nothing at all.
+        assert_eq!(r.overlay(), Overlay::default());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3298,15 +3305,14 @@ pub(crate) mod tests {
         env.build(3, false);
         r.tick(&mut env, ms(t0, 500));
         assert!(r.expanded());
-        // Some pass before the end asks to be woken no later than the end.
-        let next = r.tick(&mut env, ms(t0, 500 + 14_000));
-        let end = ms(t0, 500 + 15_000);
-        assert!(next <= end, "{:?} late", next.saturating_duration_since(end));
+        // A pass where nothing else is due before the end asks to be woken exactly at the end.
+        let next = r.tick(&mut env, ms(t0, 500 + 14_600));
+        assert_eq!(next, ms(t0, 500 + 15_000));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn dying_again_or_a_new_game_ends_the_fifteen_seconds() {
+    fn dying_again_ends_the_fifteen_seconds_and_a_respawn_starts_a_new_count() {
         let dir = logs_dir("overlay-respawn-reset");
         let ocr = three_cards();
         let t0 = Instant::now();
@@ -3325,15 +3331,34 @@ pub(crate) mod tests {
         r.tick(&mut env, ms(t0, 3_100));
         r.tick(&mut env, ms(t0, 3_100 + 14_000));
         assert!(r.expanded(), "the 15 s count from the last respawn");
-        // A new game starts with nothing carried over.
-        env.session("EndOfGame", 2400, 77);
-        r.tick(&mut env, ms(t0, 20_000));
-        env.session("Lobby", 2400, 0);
-        r.tick(&mut env, ms(t0, 22_000));
-        env.session("InProgress", 2400, 78);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_game_within_the_fifteen_seconds_starts_compact() {
+        let dir = logs_dir("overlay-respawn-new-game");
+        let ocr = three_cards();
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        overlay_game(&mut r, &mut env, false, true);
+        r.tick(&mut env, t0);
         env.build(3, false);
-        r.tick(&mut env, ms(t0, 30_000));
-        r.tick(&mut env, ms(t0, 32_000));
+        r.tick(&mut env, ms(t0, 500));
+        assert!(r.expanded());
+        // The game ends and another starts, all inside the 15 s.
+        let mut at = 600;
+        for (phase, id) in [("EndOfGame", 77), ("Lobby", 0), ("InProgress", 78)] {
+            env.session(phase, 2400, id);
+            let until = at + 3_000;
+            while at < until {
+                r.tick(&mut env, ms(t0, at));
+                at += 100;
+            }
+        }
+        assert!(at < 500 + 15_000, "still inside the 15 s");
+        let log = read_log(&dir, "augur.log");
+        assert_eq!(log.matches("Mayhem game started").count(), 2, "{log}");
         assert!(!r.expanded(), "a new game starts compact");
         let _ = std::fs::remove_dir_all(&dir);
     }
