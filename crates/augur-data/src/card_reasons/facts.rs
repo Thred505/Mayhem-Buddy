@@ -31,7 +31,7 @@ static GAIN: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// The word after a gained stat that makes it something else.
 const NOT_BULK_AFTER: &[&str] =
-    &["shield", "regen", "damage", "penetration", "shred", "true", "magic", "physical"];
+    &["shield", "regen", "regeneration", "damage", "penetration", "shred", "true", "magic", "physical"];
 
 /// What an augment does, as the rules read it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -501,6 +501,7 @@ mod tests {
             "the catalog's gives include buffs on allies"
         );
         assert!(!AugmentFacts::new("Become large.", Some(&entry(&["health", "big"], &[], ""))).bulk);
+        assert!(!AugmentFacts::new("Gain N Health Regeneration.", None).bulk, "regeneration isn't health");
     }
 
     fn data(roles: &[&str], damage: Damage, q: &[f64], w: &[f64], e: &[f64], core: &[i64]) -> ChampionData {

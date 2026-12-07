@@ -145,7 +145,8 @@ fn from_text(f: &AugmentFacts, builds: &[Build]) -> Option<Family> {
 
 /// The families the card's text names outright: AP-only text AP, AD-only or crit text AD, health
 /// and resists Tank. Attack speed, on-hit and haste are read for a champion's builds, so they name
-/// none; nor does a converter.
+/// none; nor does a converter. Health names Tank even beside another family (`from_text` reads it
+/// only alone), so text with AP and health keeps a Tank lean from other champions' links.
 fn named(f: &AugmentFacts) -> BTreeSet<Family> {
     let mut out = BTreeSet::new();
     if f.converts {
