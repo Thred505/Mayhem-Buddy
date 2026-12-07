@@ -1748,6 +1748,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn augur_log_says_when_the_refresh_kept_the_old_spell_pairs() {
+        let dir = logs_dir("kept-pairs");
+        let ocr = FakeOcr(None);
+        let mut r = Runner::new(&ocr, pack(), &dir, Instant::now());
+        let why = "updated, but AramHex seq 25 has spell pairs for 80 listed champions, down from 170; keeping the old pairs";
+        r.take(FromUpdate::Pack(pack(), Outcome::Failed(why.into())));
+        let log = read_log(&dir, "augur.log");
+        assert!(log.contains("keeping the old pairs"), "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_rest_of_the_update_swaps_the_play_styles_and_the_card_reasons() {
         let dir = logs_dir("update-rest");
         let ocr = FakeOcr(None);
