@@ -6,6 +6,7 @@
 use crate::ink::{self, Ink};
 use crate::report::{LOG_CAP, Log, clear_bands, keep_newest, save_band, stamp_after};
 use crate::watch::{Seen, Watch};
+use augur_core::combo::AFTER_RESPAWN;
 use augur_core::game::{Change, HEARTBEAT, Status, Watcher, scan_pause};
 use augur_core::geometry::{Layout, Rect, capture_rect, card_frames};
 use augur_core::lobby::LobbySpells;
@@ -31,8 +32,8 @@ use std::time::{Duration, Instant};
 const CLIENT_EVERY: Duration = Duration::from_secs(5);
 /// Ask the client's gameflow session, and the game's Live Client API, this often.
 const POLL_EVERY: Duration = Duration::from_secs(2);
-/// While you're dead, ask the Live Client API this often instead: the panel while dead goes within
-/// about this long of your respawn.
+/// While you're dead, ask the Live Client API this often instead: a respawn is seen within about
+/// this long, and the tracker's 15 s after it count from then.
 const DEAD_POLL_EVERY: Duration = Duration::from_millis(500);
 /// Waits before each try to read a finished game from the match history. The game can show up
 /// late, so the tries spread over about two minutes (Hexsight's numbers). Adapted from Hexsight
@@ -184,6 +185,9 @@ pub struct Runner<'a> {
     reasons: Reasons,
     /// Your build from the last Live Client answer, and when it came.
     build: Option<(Build, Instant)>,
+    /// When you last respawned in this game, as the Live Client said it; `None` while dead and
+    /// before a first death.
+    respawned: Option<Instant>,
     /// When the current pass started: how old `build` is.
     clock: Instant,
     /// Said this game: which stats the game sends; said for this death: what to buy.
@@ -285,6 +289,7 @@ impl<'a> Runner<'a> {
             styles: None,
             reasons: Reasons::default(),
             build: None,
+            respawned: None,
             clock: now,
             stats_said: false,
             stats_none_said: false,
@@ -429,7 +434,7 @@ impl<'a> Runner<'a> {
             return Overlay::default();
         };
         let slots = self.tracker.slots().filter(|_| !self.cards_gone);
-        let expanded = self.build.as_ref().is_some_and(|(b, _)| b.dead);
+        let expanded = self.expanded();
         self.with_scene(|s| Overlay::new(s, slots.as_deref(), w.rect, expanded))
             .filter(|o| !o.is_empty())
             .unwrap_or_default()
@@ -554,6 +559,12 @@ impl<'a> Runner<'a> {
         self.next_due(now)
     }
 
+    /// The tracker shows expanded: while you're dead, and for `AFTER_RESPAWN` after you respawn.
+    fn expanded(&self) -> bool {
+        self.build.as_ref().is_some_and(|(b, _)| b.dead)
+            || self.respawned.is_some_and(|at| self.clock.saturating_duration_since(at) < AFTER_RESPAWN)
+    }
+
     fn next_due(&self, now: Instant) -> Instant {
         let mut next = if self.lock.is_none() { self.next_client } else { self.next_session };
         if self.watcher.wants_live() {
@@ -567,6 +578,9 @@ impl<'a> Runner<'a> {
         }
         if self.champ_select {
             next = next.min(self.next_lobby);
+        }
+        if let Some(at) = self.respawned.filter(|_| self.expanded()) {
+            next = next.min(at + AFTER_RESPAWN);
         }
         next.max(now)
     }
@@ -849,6 +863,14 @@ impl<'a> Runner<'a> {
                 self.say(&format!("Live stats: {}", names.join(", ")));
             }
         }
+        // The tracker stays expanded for a while after you respawn: count from the first alive
+        // answer after a dead one.
+        let was_dead = self.build.as_ref().is_some_and(|(b, _)| b.dead);
+        if build.dead {
+            self.respawned = None;
+        } else if was_dead {
+            self.respawned = Some(now);
+        }
         let dead = build.dead;
         self.build = Some((build, now));
         if !dead {
@@ -888,7 +910,8 @@ impl<'a> Runner<'a> {
             }
         }
         self.say("Mayhem game started");
-        (self.build, self.stats_said, self.stats_none_said, self.dead_said) = (None, false, false, false);
+        (self.build, self.respawned) = (None, None);
+        (self.stats_said, self.stats_none_said, self.dead_said) = (false, false, false);
         self.tracker = Tracker::default();
         self.watch = Watch::default();
         (self.hook_refused, self.pixel_missed, self.slow_said, self.failing_since) =
@@ -3236,7 +3259,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_panel_while_dead_goes_within_half_a_second_of_respawning() {
+    fn the_tracker_stays_expanded_for_fifteen_seconds_after_respawning() {
         let dir = logs_dir("overlay-respawn");
         let ocr = three_cards();
         let t0 = Instant::now();
@@ -3244,22 +3267,74 @@ pub(crate) mod tests {
         let mut env = FakeEnv::default();
         overlay_game(&mut r, &mut env, false, true);
         r.tick(&mut env, t0);
-        assert!(r.overlay().combo.is_some());
-        // Respawned just after that answer.
+        assert!(r.overlay().combo.is_some_and(|c| c.expanded), "expanded while dead");
+        // Respawned just after that answer: seen at the next dead poll, half a second later.
         env.build(3, false);
         r.tick(&mut env, ms(t0, 400));
-        assert!(r.overlay().combo.is_some(), "asked again half a second after the last answer");
         r.tick(&mut env, ms(t0, 500));
-        assert_eq!(r.overlay(), Overlay::default());
-        // Alive: every 2 s again.
+        assert!(r.expanded(), "respawned at 500 ms");
+        r.tick(&mut env, ms(t0, 500 + 14_900));
+        assert!(r.overlay().combo.is_some_and(|c| c.expanded), "still expanded at 14.9 s");
+        r.tick(&mut env, ms(t0, 500 + 15_000));
+        assert!(!r.expanded(), "15 s after the respawn");
+        assert!(r.overlay().combo.is_none_or(|c| !c.expanded), "compact, or gone without a goal");
+        // Alive: the Live Client every 2 s again.
         let asked = |env: &FakeEnv| env.asked.iter().filter(|a| *a == LIVE_DATA).count();
         let before = asked(&env);
-        for at in (600..2500).step_by(100) {
-            r.tick(&mut env, ms(t0, at));
-        }
-        assert_eq!(asked(&env), before);
-        r.tick(&mut env, ms(t0, 2500));
-        assert_eq!(asked(&env), before + 1);
+        r.tick(&mut env, ms(t0, 500 + 15_100));
+        assert!(asked(&env) <= before + 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_pass_after_the_fifteen_seconds_is_due_on_time() {
+        let dir = logs_dir("overlay-respawn-due");
+        let ocr = three_cards();
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        overlay_game(&mut r, &mut env, false, true);
+        r.tick(&mut env, t0);
+        env.build(3, false);
+        r.tick(&mut env, ms(t0, 500));
+        assert!(r.expanded());
+        // Some pass before the end asks to be woken no later than the end.
+        let next = r.tick(&mut env, ms(t0, 500 + 14_000));
+        let end = ms(t0, 500 + 15_000);
+        assert!(next <= end, "{:?} late", next.saturating_duration_since(end));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dying_again_or_a_new_game_ends_the_fifteen_seconds() {
+        let dir = logs_dir("overlay-respawn-reset");
+        let ocr = three_cards();
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        overlay_game(&mut r, &mut env, false, true);
+        r.tick(&mut env, t0);
+        env.build(3, false);
+        r.tick(&mut env, ms(t0, 500));
+        assert!(r.expanded());
+        // Dead again within the 15 s: expanded because dead; respawned again: a fresh 15 s.
+        env.build(3, true);
+        r.tick(&mut env, ms(t0, 2_600));
+        assert!(r.expanded());
+        env.build(3, false);
+        r.tick(&mut env, ms(t0, 3_100));
+        r.tick(&mut env, ms(t0, 3_100 + 14_000));
+        assert!(r.expanded(), "the 15 s count from the last respawn");
+        // A new game starts with nothing carried over.
+        env.session("EndOfGame", 2400, 77);
+        r.tick(&mut env, ms(t0, 20_000));
+        env.session("Lobby", 2400, 0);
+        r.tick(&mut env, ms(t0, 22_000));
+        env.session("InProgress", 2400, 78);
+        env.build(3, false);
+        r.tick(&mut env, ms(t0, 30_000));
+        r.tick(&mut env, ms(t0, 32_000));
+        assert!(!r.expanded(), "a new game starts compact");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

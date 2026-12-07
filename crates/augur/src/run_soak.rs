@@ -770,10 +770,11 @@ fn each_state_wakes_the_loop_within_its_budget() {
     run_like_app(&mut r, &mut e, t0, &mut at, 2_000);
     assert!(r.tracker.cards_up() && e.hooked);
     // Behind, and in Fullscreen below, the loop keeps the cards' pace with nothing captured: five
-    // wakes a second, and the 2 s polls when they fall between them.
+    // wakes a second, and the 2 s polls when they fall between them; this first minute also has
+    // one wake for the end of the tracker's 15 s after the respawn.
     e.env.window = Some(Window { foreground: false, ..SMALL });
     let (wakes, captures, _) = a_minute(&mut r, &mut e, t0, &mut at);
-    assert!(wakes <= 330 && captures == 0, "behind: {wakes} wakes, {captures} captures");
+    assert!(wakes <= 331 && captures == 0, "behind: {wakes} wakes, {captures} captures");
     assert!(!e.hooked && on_screen(&e).is_none());
     // Back in front, then Fullscreen, with the cards still up: read within the 10 s of a settings
     // read.
@@ -968,9 +969,13 @@ fn fifty_games_moving_fullscreen_and_swapping() {
             assert_eq!(e.published.len(), published, "game {g}");
             assert_eq!(on_screen(&e).and_then(|o| o.combo.clone()), panel, "game {g}");
         }
-        // Respawned: the compact while the style's goal runs, else nothing.
+        // Respawned: still expanded for 15 s, then the compact while the style's goal runs, else
+        // nothing.
         e.env.build(3, false);
         run_like_app(&mut r, &mut e, t0, &mut at, 1_000);
+        let shown = on_screen(&e).and_then(|o| o.combo.as_ref().map(|c| c.expanded));
+        assert_eq!(shown, Some(true), "game {g}: respawned");
+        run_like_app(&mut r, &mut e, t0, &mut at, AFTER_RESPAWN.as_millis() as u64);
         let compact = on_screen(&e).and_then(|o| o.combo.as_ref().map(|c| c.expanded));
         assert_eq!(compact, (g % 2 == 0).then_some(false), "game {g}: respawned");
         // The game ends; the match history has it at the first try.
@@ -994,12 +999,12 @@ fn fifty_games_moving_fullscreen_and_swapping() {
         let largest = files.iter().filter(|(name, _)| name.starts_with("game-")).map(|f| f.1).max().unwrap();
         let total: u64 = files.iter().map(|f| f.1).sum();
         assert!(total <= 2 * LOG_CAP + 20 * largest, "game {g}: {total} bytes in {files:?}");
-        // What a game costs, the ones with Fullscreen the most: 9 to 11 overlays published, 25 to 49
-        // requests to the local APIs and 24 to 69 captures.
+        // What a game costs, the ones with Fullscreen the most: 9 to 11 overlays published, 41 to 68
+        // requests to the local APIs and 33 to 80 captures.
         let requests = e.env.asked.iter().filter(|a| *a != "capture").count();
         let (published, captures) = (e.published.len() - published, e.captures - captures);
         assert!(published <= 14, "game {g}: {published} overlays published");
-        assert!(requests <= 59, "game {g}: {requests} requests");
+        assert!(requests <= 69, "game {g}: {requests} requests");
         assert!(captures <= 83, "game {g}: {captures} captures");
     }
     // The hook came on with each game's cards, and again after each Fullscreen.
