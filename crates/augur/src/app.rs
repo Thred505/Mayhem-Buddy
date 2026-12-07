@@ -335,6 +335,13 @@ impl OverlayState {
                 let _ = self.log.send(line);
             }
         }
+        // Black in captures and stuck so: hidden for good, as a window that can't be made safe.
+        if self.exclusion.stuck()
+            && let Some(mut window) = self.window.take()
+        {
+            window.hide();
+            self.unfit = true;
+        }
     }
 
     /// Hide (`None`), or cover `target`, show and say to paint. After a placement, `ctx` is asked

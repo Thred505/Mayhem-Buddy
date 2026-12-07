@@ -7,7 +7,9 @@
 //! and come only on the overlay window's passes, which run on a change, never on a timer: one when
 //! the window is found (still hidden, so it's kept out before it first shows), then only while it's
 //! shown, a second apart, five in all for the window's life. After the fifth failure there are no
-//! more, and the reader blanks the marks for the rest of the run.
+//! more, and the reader blanks the marks for the rest of the run. A window left with another
+//! affinity that can't be set back would show black in captures, so it stays hidden for the run
+//! (as before v0.4.1).
 
 use std::time::{Duration, Instant};
 
@@ -25,6 +27,9 @@ pub enum Outcome {
     /// Windows refused: the call's error code (like 0x80070008), or "read back" and the code when
     /// the affinity couldn't be read back.
     Refused(String),
+    /// The affinity couldn't be read back (the code); the window was set back to none, unless
+    /// Windows refused that too (`reset` false).
+    Unread { code: String, reset: bool },
     /// The call worked but the window reads back another `affinity` (`0x1`, WDA_MONITOR, on Windows
     /// before 10 version 2004), which would show it black in captures; it was set back to none,
     /// unless Windows refused that too (`reset` false). Asking again can't change that.
@@ -45,6 +50,7 @@ pub trait Affinity {
 #[derive(Debug, Default)]
 pub struct Exclusion {
     excluded: bool,
+    stuck: bool,
     attempts: u8,
     last: Option<Instant>,
     checked: Option<Instant>,
@@ -54,6 +60,11 @@ impl Exclusion {
     /// Kept out of captures.
     pub fn excluded(&self) -> bool {
         self.excluded
+    }
+
+    /// The window may show black in captures and can't be set back: it must stay hidden.
+    pub fn stuck(&self) -> bool {
+        self.stuck
     }
 
     /// One pass of the overlay window at `now`: check a shown window that was kept out, and try
@@ -107,13 +118,26 @@ impl Exclusion {
                 );
             }
             Outcome::Refused(code) => code.clone(),
+            Outcome::Unread { code, reset: true } => format!("read back {code}"),
+            Outcome::Unread { code, reset: false } => {
+                (self.attempts, self.stuck) = (ATTEMPTS, true);
+                format!("read back {code}, and Windows refused to set it back to none")
+            }
             Outcome::Other { affinity, reset } => {
                 self.attempts = ATTEMPTS;
+                self.stuck = !*reset;
                 let back =
                     if *reset { "set back to none" } else { "and Windows refused to set it back to none" };
                 format!("it reads back affinity {affinity:#x}, {back}")
             }
         };
+        if self.stuck {
+            return format!(
+                "Windows didn't keep the overlay out of screen captures (try {n} of {ATTEMPTS}, {when}: \
+                 {why}; {system}). It would cover League's cards with black in the card reader's captures, \
+                 so it stays hidden this run"
+            );
+        }
         let next =
             if self.attempts >= ATTEMPTS { "No more tries this run" } else { "Asking again once it's shown" };
         format!(
@@ -329,10 +353,56 @@ mod tests {
             ),
             "{lines:?}"
         );
-        let (mut e, w) =
-            (Exclusion::default(), FakeWindow::new(&[Outcome::Refused("read back 0x80070005".into())]));
+        let (mut e, w) = (
+            Exclusion::default(),
+            FakeWindow::new(&[Outcome::Unread { code: "0x80070005".into(), reset: true }]),
+        );
         let lines = e.pass(&w, t0);
         assert!(lines[0].contains("(try 1 of 5, hidden: read back 0x80070005;"), "{lines:?}");
+    }
+
+    #[test]
+    fn a_window_left_black_in_captures_stays_hidden_and_is_said_once() {
+        for outcome in [
+            Outcome::Other { affinity: 1, reset: false },
+            Outcome::Unread { code: "0x80070005".into(), reset: false },
+        ] {
+            let w = FakeWindow::new(std::slice::from_ref(&outcome));
+            let mut e = Exclusion::default();
+            let t0 = Instant::now();
+            let lines = e.pass(&w, t0);
+            assert!(e.stuck(), "{outcome:?}");
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert!(lines[0].contains(SYSTEM) && lines[0].contains("stays hidden"), "{}", lines[0]);
+            assert!(!lines[0].contains("It shows anyway"), "{}", lines[0]);
+            // No more tries, and nothing more said.
+            w.shown.set(true);
+            for s in 1..10 {
+                assert!(e.pass(&w, t0 + Duration::from_secs(s)).is_empty());
+            }
+            assert_eq!(w.tries.get(), 1);
+        }
+    }
+
+    #[test]
+    fn a_read_back_that_failed_but_was_reset_is_tried_again_as_before() {
+        let w = FakeWindow::new(&[Outcome::Unread { code: "0x80070005".into(), reset: true }]);
+        let mut e = Exclusion::default();
+        let lines = e.pass(&w, Instant::now());
+        assert!(!e.stuck());
+        assert!(
+            lines[0].contains("read back 0x80070005") && lines[0].contains("Asking again"),
+            "{}",
+            lines[0]
+        );
+    }
+
+    #[test]
+    fn a_window_set_back_to_none_shows_anyway() {
+        let w = FakeWindow::new(&[Outcome::Other { affinity: 1, reset: true }]);
+        let mut e = Exclusion::default();
+        let lines = e.pass(&w, Instant::now());
+        assert!(!e.stuck() && lines[0].contains("It shows anyway"), "{lines:?}");
     }
 
     #[test]

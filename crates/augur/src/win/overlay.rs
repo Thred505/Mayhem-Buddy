@@ -249,7 +249,7 @@ impl Affinity for OverlayWindow {
         let kept = read.is_ok() && affinity == WDA_EXCLUDEFROMCAPTURE.0;
         let reset = kept || unsafe { SetWindowDisplayAffinity(hwnd, WDA_NONE) }.is_ok();
         match read {
-            Err(e) => Outcome::Refused(format!("read back {}", code(&e))),
+            Err(e) => Outcome::Unread { code: code(&e), reset },
             Ok(()) if !kept => Outcome::Other { affinity, reset },
             Ok(()) => Outcome::Excluded,
         }
