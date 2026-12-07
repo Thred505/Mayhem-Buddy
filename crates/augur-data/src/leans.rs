@@ -1,6 +1,7 @@
 //! Which of a champion's builds each card leans to, for champions with two or more builds. First
 //! the champion's own measured links (`builds`), then the links of other champions that have the
-//! same choice, then what the card's text says. Ids only.
+//! same choice (unless the card's text names another family), then what the card's text says. Ids
+//! only.
 
 use crate::builds::{Build, ChampionBuilds};
 use crate::card_reasons::facts::AugmentFacts;
@@ -80,7 +81,11 @@ fn lean(
     }
     let families: Vec<Family> = c.builds.iter().map(|b| b.family).collect();
     if let Some(f) = elsewhere(champion, others).filter(|f| families.contains(f)) {
-        return Some(f);
+        // Other champions' links give way to the card's own text when it names another family.
+        let named = facts.map(named).unwrap_or_default();
+        if named.is_empty() || named.contains(&f) {
+            return Some(f);
+        }
     }
     facts.and_then(|f| from_text(f, &c.builds))
 }
@@ -136,6 +141,26 @@ fn from_text(f: &AugmentFacts, builds: &[Build]) -> Option<Family> {
         1 => votes.pop_first(),
         _ => None,
     }
+}
+
+/// The families the card's text names outright: AP-only text AP, AD-only or crit text AD, health
+/// and resists Tank. Attack speed, on-hit and haste are read for a champion's builds, so they name
+/// none; nor does a converter.
+fn named(f: &AugmentFacts) -> BTreeSet<Family> {
+    let mut out = BTreeSet::new();
+    if f.converts {
+        return out;
+    }
+    if f.ap_only {
+        out.insert(Family::Ap);
+    }
+    if f.ad_only || f.crit {
+        out.insert(Family::Ad);
+    }
+    if f.bulk {
+        out.insert(Family::Tank);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -218,6 +243,62 @@ mod tests {
         );
         assert_eq!(lean_on(&c, 5000, &ad3), None, "AD isn't one of this champion's builds");
         assert_eq!(lean_on(&c, 1041, &ad3), Some(Tank), "then the text");
+    }
+
+    #[test]
+    fn the_cards_own_text_vetoes_another_familys_lean_from_other_champions() {
+        // Lich Brain: "Gain N Ability Power." Apex Inventor: item haste, no family named.
+        let lich = AugmentFacts { ap_only: true, ..AugmentFacts::default() };
+        let apex = AugmentFacts::default();
+        let tank3 = [(1, Tank), (2, Tank), (3, Tank)];
+        let darius = champion(vec![build(Ad, &["bruiser"], &[]), build(Tank, &["tank"], &[])]);
+        assert_eq!(lean(22, 3094, &darius, &tank3, Some(&lich)), None, "AP text and no AP build: nothing");
+        let amumu = champion(vec![build(Ap, &["ap"], &[]), build(Tank, &["tank"], &[])]);
+        assert_eq!(lean(22, 3094, &amumu, &tank3, Some(&lich)), Some(Ap), "then the text decides");
+        let measured = champion(vec![build(Ap, &["ap"], &[]), build(Tank, &["tank"], &[3094])]);
+        assert_eq!(
+            lean(22, 3094, &measured, &tank3, Some(&lich)),
+            Some(Tank),
+            "the champion's own link is never vetoed"
+        );
+        assert_eq!(
+            lean(22, 1002, &darius, &tank3, Some(&apex)),
+            Some(Tank),
+            "text naming no family keeps it"
+        );
+        assert_eq!(lean(22, 1002, &darius, &tank3, None), Some(Tank), "and so does a card without text");
+        let ap3 = [(1, Ap), (2, Ap), (3, Ap)];
+        assert_eq!(lean(22, 3094, &amumu, &ap3, Some(&lich)), Some(Ap), "text that agrees keeps it");
+    }
+
+    #[test]
+    fn only_a_family_the_text_names_vetoes_not_one_read_from_attacks_or_haste() {
+        // Heavy Hitter: "Your Attacks deal additional physical damage equal to N% of your max Health."
+        let heavy = AugmentFacts { onhit: true, ..AugmentFacts::default() };
+        let darius = champion(vec![build(Ad, &["bruiser"], &[]), build(Tank, &["tank"], &[])]);
+        let tank3 = [(1, Tank), (2, Tank), (3, Tank)];
+        assert_eq!(lean(22, 1181, &darius, &tank3, Some(&heavy)), Some(Tank), "attacks don't name AD");
+        // BEES!!!: "…your next Ability hit… Bees apply On-Hit effects."
+        let bees = AugmentFacts { onhit: true, ..AugmentFacts::default() };
+        let ezreal = champion(vec![build(Ad, &["crit"], &[]), build(Ap, &["ap"], &[])]);
+        let ap3 = [(1, Ap), (2, Ap), (3, Ap)];
+        assert_eq!(lean(22, 3086, &ezreal, &ap3, Some(&bees)), Some(Ap), "on-hit doesn't name AD");
+        // Bread And Butter: "Your {{SpellName}} gains N Ability Haste."
+        let haste = AugmentFacts { casts: true, ..AugmentFacts::default() };
+        let ad3 = [(1, Ad), (2, Ad), (3, Ad)];
+        assert_eq!(lean(22, 1103, &ezreal, &ad3, Some(&haste)), Some(Ad), "haste doesn't name AP");
+        let erosion_like = AugmentFacts { ad_only: true, ..AugmentFacts::default() };
+        assert_eq!(
+            lean(22, 1103, &darius, &tank3, Some(&erosion_like)),
+            Some(Ad),
+            "AD named: the text decides"
+        );
+        let crit = AugmentFacts { crit: true, ..AugmentFacts::default() };
+        assert_eq!(lean(22, 1328, &darius, &tank3, Some(&crit)), Some(Ad), "crit names AD");
+        let bulk = AugmentFacts { bulk: true, ..AugmentFacts::default() };
+        assert_eq!(lean(22, 1041, &ezreal, &ad3, Some(&bulk)), None, "health names Tank, which Ezreal lacks");
+        let adapt = AugmentFacts { converts: true, ap_only: true, ..AugmentFacts::default() };
+        assert_eq!(lean(22, 1205, &darius, &tank3, Some(&adapt)), Some(Tank), "a converter names nothing");
     }
 
     #[test]
