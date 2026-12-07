@@ -726,7 +726,10 @@ mod tests {
         let mut long = annie();
         long.champion = "Heimerdinger".repeat(3);
         long.pairs[1].names = ["Flash".into(), "Clarity".repeat(6)];
-        for spells in [annie(), long, spells(1)] {
+        for mut spells in [annie(), long, spells(1)] {
+            // You hold the last pair, so its ✓ is drawn too.
+            let [a, b] = spells.pairs.last().unwrap().spells;
+            spells.current = Some([b, a]);
             for ppp in [1.0, 1.25, 1.5, 2.0] {
                 for states in [&[][..], &[Hover, Set, Failed], &[Pressed]] {
                     let (shapes, _, area) =
@@ -743,6 +746,10 @@ mod tests {
                             t.galley.text()
                         );
                     }
+                    let last = states.get(spells.pairs.len() - 1).copied().unwrap_or_default();
+                    let want = usize::from(!matches!(last, Set | Failed));
+                    let checks = strokes(&shapes).iter().filter(|(c, _)| *c == SUB).count();
+                    assert_eq!(checks, want, "at {ppp} {states:?}: your pair's ✓");
                 }
             }
         }
@@ -808,8 +815,11 @@ mod tests {
         let (shapes, _, _) =
             run(&long, Layout::Panel, &[Pressed, Set, Failed], &mut icons_for(&[]), Pos2::ZERO, 1.0);
         assert_eq!(words(&shapes)[1..], [("Setting…", SUB), ("Set", SET), ("Couldn't set", INK)]);
-        for t in &texts(&shapes)[1..] {
-            assert!(t.pos.x >= PAD - 0.01, "from where the names start");
+        let t = texts(&shapes);
+        assert!((t[1].pos.x - PAD).abs() < 0.01, "Setting… from where the names start");
+        for word in &t[2..] {
+            let after_mark = PAD + GLYPH + GLYPH_AFTER;
+            assert!((word.pos.x - after_mark).abs() < 0.01, "{:?} right after its mark", word.galley.text());
         }
         // At rest and under the pointer the names are cut instead, and the rate kept.
         let (shapes, _, _) = run(&long, Layout::Panel, &[Rest, Hover], &mut icons_for(&[]), Pos2::ZERO, 1.0);
@@ -831,9 +841,6 @@ mod tests {
                     t.galley.text()
                 );
             }
-            for (_, at) in strokes(&shapes) {
-                assert!(at.right() <= WIDTH - PAD - MARK_ROOM + GLYPH_STROKE, "{states:?}");
-            }
         }
         // While set or failed the pair's ✓ hides, so those lines may use its room: no further than the edge.
         let (shapes, _, _) =
@@ -842,25 +849,12 @@ mod tests {
             assert!(t.pos.x + t.galley.size().x <= WIDTH - PAD + 0.01, "{:?}", t.galley.text());
         }
         for (_, at) in strokes(&shapes) {
-            assert!(at.right() <= WIDTH - PAD + GLYPH_STROKE);
+            assert!(at.right() <= WIDTH - PAD + GLYPH_STROKE / 2.0 + 0.01);
         }
     }
 
     #[test]
-    fn the_strips_set_keeps_the_names_beside_it_with_room_to_spare() {
-        let (shapes, cells, _) =
-            run(&annie(), Layout::Strip, &[Set, Rest, Rest], &mut icons_for(&[]), pos2(10.0, 20.0), 1.0);
-        let t = texts(&shapes);
-        let (names, word) = (t[0], t[1]);
-        assert_eq!((names.galley.text(), names.galley.elided), ("Flash + Clarity", false));
-        assert_eq!(word.galley.text(), "Set");
-        assert!(word.pos.x > names.pos.x + names.galley.size().x, "after the names");
-        let left = cells[0].right() - BLEED - (word.pos.x + word.galley.size().x);
-        assert!(left >= MARK_ROOM - 1.0, "{left} of room left after the word");
-    }
-
-    #[test]
-    fn the_strips_set_stays_beside_the_names_with_room_to_spare() {
+    fn the_strips_set_stays_beside_the_names_even_beside_a_short_rate() {
         let mut narrow = annie();
         narrow.pairs = vec![SpellPair { win_rate: 5.0, ..narrow.pairs[0].clone() }];
         let (shapes, cells, _) =
@@ -869,6 +863,7 @@ mod tests {
         assert_eq!(t.len(), 2, "the names and the word, not the word alone");
         assert_eq!((t[0].galley.text(), t[0].galley.elided), ("Flash + Clarity", false));
         assert_eq!(t[1].galley.text(), "Set");
+        assert!(t[1].pos.x > t[0].pos.x + t[0].galley.size().x, "after the names");
         assert!(t[1].pos.x + t[1].galley.size().x <= cells[0].right() - BLEED + 0.01);
     }
 
@@ -1086,7 +1081,10 @@ mod tests {
     fn every_strip_shape_stays_inside_at_any_scale() {
         let mut long = annie();
         long.pairs[1].names = ["Flash".into(), "Clarity".repeat(6)];
-        for spells in [annie(), long, spells(1)] {
+        for mut spells in [annie(), long, spells(1)] {
+            // You hold the last pair: its ✓ is the one nearest the strip's edge.
+            let [a, b] = spells.pairs.last().unwrap().spells;
+            spells.current = Some([b, a]);
             for ppp in [1.0, 1.25, 1.5, 2.0] {
                 for states in [vec![], vec![Hover, Set, Failed], vec![Pressed]] {
                     let (shapes, _, area) = run(
@@ -1101,6 +1099,10 @@ mod tests {
                         let at = s.visual_bounding_rect();
                         assert!(area.expand(0.01).contains_rect(at), "at {ppp} {states:?}: {at:?}");
                     }
+                    let last = states.get(spells.pairs.len() - 1).copied().unwrap_or_default();
+                    let want = usize::from(!matches!(last, Set | Failed));
+                    let checks = strokes(&shapes).iter().filter(|(c, _)| *c == SUB).count();
+                    assert_eq!(checks, want, "at {ppp} {states:?}: your pair's ✓");
                 }
             }
         }
@@ -1152,6 +1154,25 @@ mod tests {
                         && at.left() >= rows[0].right() - BLEED - MARK_ROOM - GLYPH_STROKE,
                     "in the room kept for it"
                 );
+                let end = rows[0].right() - BLEED;
+                assert!(
+                    (at.right() - (end + GLYPH_STROKE / 2.0)).abs() < 0.01,
+                    "{layout:?}: right-aligned at the line's end, {} vs {end}",
+                    at.right()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_held_pair_that_is_not_listed_gets_no_check() {
+        // Flash + Heal isn't one of Annie's pairs; Clarity and Ghost are both listed, never together.
+        for current in [[4, 7], [7, 4], [13, 6], [6, 13]] {
+            let mut held = annie();
+            held.current = Some(current);
+            for layout in [Layout::Panel, Layout::Strip] {
+                let (shapes, _, _) = run(&held, layout, &[], &mut icons_for(&[]), pos2(10.0, 20.0), 1.0);
+                assert!(strokes(&shapes).is_empty(), "{layout:?} {current:?}");
             }
         }
     }
@@ -1160,10 +1181,12 @@ mod tests {
     fn the_check_hides_while_its_row_says_set_or_couldn_t_set_and_shows_in_the_other_states() {
         let mut held = annie();
         held.current = Some([4, 13]);
-        for (state, quiet_checks) in [(Rest, 1), (Hover, 1), (Pressed, 1), (Set, 0), (Failed, 0)] {
-            let (shapes, _, _) = run(&held, Layout::Panel, &[state], &mut icons_for(&[]), Pos2::ZERO, 1.0);
-            let n = strokes(&shapes).iter().filter(|(c, _)| *c == SUB).count();
-            assert_eq!(n, quiet_checks, "{state:?}");
+        for layout in [Layout::Panel, Layout::Strip] {
+            for (state, quiet_checks) in [(Rest, 1), (Hover, 1), (Pressed, 1), (Set, 0), (Failed, 0)] {
+                let (shapes, _, _) = run(&held, layout, &[state], &mut icons_for(&[]), pos2(10.0, 20.0), 1.0);
+                let n = strokes(&shapes).iter().filter(|(c, _)| *c == SUB).count();
+                assert_eq!(n, quiet_checks, "{layout:?} {state:?}");
+            }
         }
         let none = annie();
         let (shapes, _, _) = run(&none, Layout::Panel, &[], &mut icons_for(&[]), Pos2::ZERO, 1.0);
@@ -1184,5 +1207,44 @@ mod tests {
             out.textures_delta.clear();
         }
         assert!(sizes.windows(2).all(|w| w[0] == w[1]), "{sizes:?}");
+    }
+
+    #[test]
+    fn a_strip_with_no_pairs_is_its_pads_and_its_ground() {
+        let (shapes, cells, area) =
+            run(&spells(0), Layout::Strip, &[], &mut icons_for(&[]), pos2(10.0, 20.0), 1.0);
+        assert_eq!(area.size(), vec2(2.0 * PAD, STRIP_HEIGHT));
+        assert!(cells.is_empty());
+        assert_eq!(shapes.len(), 1, "the ground alone");
+    }
+
+    #[test]
+    fn a_strip_cell_never_moves_or_resizes_with_its_state() {
+        let mut icons = icons_for(&[4, 6, 13, 32]);
+        let (_, at_rest, area) = run(&annie(), Layout::Strip, &[], &mut icons, pos2(10.0, 20.0), 1.0);
+        let inner: f32 = at_rest.iter().map(|c| c.width() - 2.0 * BLEED).sum();
+        let gaps = CELL_GAP * (at_rest.len() - 1) as f32;
+        assert!((area.width() - (2.0 * PAD + inner + gaps)).abs() < 0.01, "its pads, cells and gaps");
+        for states in [vec![Hover, Pressed, Set], vec![Failed, Failed, Failed], vec![Set, Set, Set]] {
+            let (_, cells, _) = run(&annie(), Layout::Strip, &states, &mut icons, pos2(10.0, 20.0), 1.0);
+            assert_eq!(cells, at_rest, "{states:?}");
+        }
+    }
+
+    #[test]
+    fn a_room_of_nothing_still_gives_one_cut_row() {
+        let ctx = Context::default();
+        fonts::install(&ctx, UiFaces::default());
+        let mut cut = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(RawInput::default(), |ui| {
+                cut = [0.0, -5.0].map(|room| fit(ui.ctx(), "Flash + Clarity", TEXT, room)).to_vec();
+            });
+            out.textures_delta.clear();
+        }
+        for galley in &cut {
+            let shown: Vec<_> = galley.rows.iter().map(|r| r.text()).collect();
+            assert_eq!((shown, galley.elided), (vec!["…".to_string()], true), "just the ellipsis");
+        }
     }
 }
