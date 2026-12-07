@@ -7,7 +7,8 @@ Augment and summoner-spell stats: AramHex (github.com/czgreat/aramhex-data), CC 
 into tier letters and shows each letter's win rate beside it. It also ranks AramHex's champion ×
 spell-pair win rates (pairs with 3,000 games or more, by win rate) to show each champion's best
 three pairs with their win rates, and takes each champion's most-played item build as its core
-build. Augur is free and non-commercial.
+build and the first items champions build most with Weapon of Destiny. Augur is free and
+non-commercial.
 
 ## arammayhem.com
 
@@ -21,7 +22,8 @@ against AramHex tiers and combines them with ARAMKit's pairs; that is a change t
 Augment pairs, build items and card-to-item links per champion: ARAMKit (https://aramkit.com). Its
 terms (https://aramkit.com/en-US/terms) allow republishing its data with credit: Data: aramkit.com.
 Augur keeps only which pairs do much better together than its other pairs for that champion, each
-build's item ids in order, which cards go with each build, and the family (AP, AD, tank or mixed) of
+build's item ids in order, each build's most-played starting items, which cards go with each build,
+and the family (AP, AD, tank or mixed) of
 the champion's most-played build, which decides whether its play styles list AP or AD items; no
 counts or rates are stored in data/ or shown. The build's tests keep two cut-down ARAMKit files with
 their counts and rates (crates/augur-data/testdata/aramkit-ashe.json and aramkit-kayle.json).
