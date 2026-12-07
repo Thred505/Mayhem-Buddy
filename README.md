@@ -23,8 +23,8 @@ stands in. Its `icon-256.png` is the one in `crates/augur/assets/`.
 ## Data
 
 `data/starter.json` is compiled into augur-app.exe so it always starts, even offline. At startup
-Augur checks AramHex, CommunityDragon and this repo for newer data, shows what it downloads, and
-keeps it in `%LOCALAPPDATA%\Augur\data`.
+Augur checks AramHex and this repo for newer data (and CommunityDragon for a new patch's augment and
+champion lists), shows what it downloads, and keeps it in `%LOCALAPPDATA%\Augur\data`.
 
     cargo run -p augur-data -- build      # re-download everything, rewrite data/ (about 65 MB)
     cargo run -p augur-data -- score Annie "Magic Missile" "Giant Slayer" --picked "Hand of Baron"
@@ -205,7 +205,8 @@ waits for it, and in PowerShell so does
 
 Of Riot's services, Augur talks only to the local APIs on 127.0.0.1, and checks their certificates
 against Riot's root (`crates/augur-core/certs/riotgames.pem`). It also downloads public game data
-(AramHex and this repo on GitHub, CommunityDragon), and the launcher checks this repo's releases.
+(AramHex and this repo on GitHub, CommunityDragon), and the launcher checks this repo's releases
+and downloads updates from them.
 While the cards are up it records where you click,
 with a low-level mouse hook. In champion select it can set your summoner spells when you click a
 suggestion (the client's own local API, the same one rune and spell import tools use). It never
