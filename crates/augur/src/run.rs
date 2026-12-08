@@ -961,7 +961,7 @@ impl<'a> Runner<'a> {
             let starters = self.starters();
             let end = self.start.answer(&build.items, &starters, now);
             if first {
-                // What the game hands out at its start, stacks included: the one build line with copies.
+                // The only build log line that writes ×N: it reports what `Build.items` holds, stacks included.
                 let line = format!("Start baseline: holding {}", self.holding(&build.items));
                 self.say(&line);
             }
@@ -1051,7 +1051,11 @@ impl<'a> Runner<'a> {
             StartEnd::NotShown(StartGone::OffList(id)) => {
                 format!("Start not shown: bought {} first", self.item_name(id))
             }
-            StartEnd::NotShown(_) => "Start not shown: all bought before it showed".to_string(),
+            StartEnd::NotShown(StartGone::AllBought) => {
+                "Start not shown: all bought before it showed".to_string()
+            }
+            // The cap only ends a window that showed.
+            StartEnd::NotShown(StartGone::Cap) => return,
         };
         self.say(&line);
     }
@@ -1109,6 +1113,9 @@ impl<'a> Runner<'a> {
         self.tracker = Tracker::default();
         (self.next_scan, self.fullscreen, self.failing_since) = (None, false, None);
         self.game_window = None;
+        // Nothing after a game's end reads the starting items; a window left showing would wake
+        // the loop at its cap and log its end.
+        self.start = StartWindow::default();
         match id {
             Some(game_id) => {
                 self.history = Some(HistoryCheck { game_id, picks, tries: 0, at: now + HISTORY_TRIES[0] })
@@ -3994,6 +4001,34 @@ pub(crate) mod tests {
         assert_eq!(r.overlay(), Overlay::default());
         let game = read_log(&dir, "game-");
         assert_eq!(game.matches("Start gone: 90 s").count(), 1, "{game}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_game_left_with_the_start_showing_logs_nothing_more_of_it() {
+        let dir = logs_dir("start-game-left");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        r.swap_styles(start_styles(), "built in", &[]);
+        let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+        tick_until(&mut r, &mut env, t0, picked, 7_200);
+        assert!(start_left(&r).is_some());
+        // The game ends with no other after it, well inside the 90 s.
+        let mut at = 7_200;
+        for (phase, id) in [("EndOfGame", 77), ("Lobby", 0)] {
+            env.session(phase, 2400, id);
+            tick_until(&mut r, &mut env, t0, at, at + 2_000);
+            at += 2_000;
+        }
+        let log = read_log(&dir, "augur.log");
+        assert!(log.contains("Game over"), "{log}");
+        let asked = tick_until(&mut r, &mut env, t0, at, 100_000);
+        assert_eq!(start_left(&r), None);
+        assert!(!asked.contains(&97_200), "no wake for the cap of a game that is over: {asked:?}");
+        let log = read_log(&dir, "augur.log");
+        assert!(!log.contains("Start gone"), "{log}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
