@@ -814,8 +814,9 @@ fn each_state_wakes_the_loop_within_its_budget() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A minute dead: the overlay follows League at its tick, and the panel is published once or twice.
+/// Wakes in a minute dead: the overlay follows League at its 100 ms tick.
 const DEAD_WAKES: usize = 610;
+/// Overlays published in a minute dead: the panel, once or twice.
 const DEAD_PUBLISHED: usize = 2;
 
 #[test]
