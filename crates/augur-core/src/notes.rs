@@ -1409,6 +1409,12 @@ mod tests {
             (vec![3032, 3085, 3031, 2523], Some(34)),
             "a finished item"
         );
+        styles.champions.get_mut(&222).unwrap().paths.insert(0, fixtures::path([3036, 9902, 9903], 50));
+        assert_eq!(
+            first(&styles, 3036, &[])[0],
+            (vec![3036, 3031], Some(50)),
+            "its path shows even when only its item has a name"
+        );
         styles.champions.get_mut(&222).unwrap().paths.clear();
         assert_eq!(first(&styles, 3036, &[]), vec![], "no paths, no rows");
     }
@@ -1480,6 +1486,11 @@ mod tests {
         let urgot = scene(&pack, &styles, 6, &[], Some(&none));
         assert_eq!(shape(&urgot.rows())[0], (vec![3084, 3083, 2501, 6665], Some(59)));
         assert_eq!(urgot.build_title(), "Tank build", "the tank path shows first, not the AD one it can't");
+        assert_eq!(
+            shape(&urgot.rows())[1],
+            (vec![3084, 3748, 6665], Some(30)),
+            "a path with one unnamed item still shows"
+        );
     }
 
     #[test]

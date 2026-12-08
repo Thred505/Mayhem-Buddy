@@ -14,7 +14,7 @@ pub const BOOTS: [i64; 21] = [
     3173, 3174, 3175, 3176,
 ];
 
-/// An item's base id: Riot gives mode copies of items ids like 773115 for 3115.
+/// An item's base id: Riot gives mode copies of item ids like 773115 for 3115.
 pub fn base_item(id: i64) -> i64 {
     if id >= 10000 { id % 10000 } else { id }
 }
@@ -102,7 +102,8 @@ pub fn fitting<'p>(paths: &'p [ItemPath], finished: &[i64]) -> Vec<&'p ItemPath>
 }
 
 /// The paths a row can show: those with an item the list names (`named`). A path of only unnamed
-/// items would give a row of its 4th item alone, or of nothing, under its lift.
+/// items would give a row of its 4th item (or Weapon of Destiny's) alone, or of nothing, under its
+/// lift. A path with one named item still shows.
 pub fn named_paths(styles: &StylePack, paths: &[ItemPath]) -> Vec<ItemPath> {
     paths.iter().filter(|p| p.items.iter().any(|id| named(styles, *id))).copied().collect()
 }
