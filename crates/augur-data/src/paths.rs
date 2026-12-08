@@ -27,8 +27,11 @@ pub const MAX_FOURTH: usize = 8;
 /// win rate (a fraction: 0.508 is 50.8 %).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Measured {
+    /// Its items in buying order, as the source gives them (`choose_paths` takes their base ids).
     pub items: Vec<i64>,
+    /// How many games used this build.
     pub games: u64,
+    /// The share of those games won, a fraction.
     pub win_rate: f64,
 }
 
@@ -36,9 +39,13 @@ pub struct Measured {
 /// rate, both fractions.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Slot {
+    /// The item, as the source gives it (`choose_fourth` takes its base id).
     pub id: i64,
+    /// How many games bought it 4th.
     pub games: u64,
+    /// Its share of the champion's slot-4 buys, a fraction.
     pub share: f64,
+    /// The share of those games won, a fraction.
     pub win_rate: f64,
 }
 
@@ -208,7 +215,9 @@ pub struct Report {
 /// `target/item-paths.md` (never committed): the champions with builds but fewer than two paths,
 /// the champions whose best ARAMKit path ARAMKit and AramHex disagree on (`disagrees`, a log
 /// only), and every champion's paths and 4th items with their lifts. `fallback` names the
-/// champions whose paths are AramHex's.
+/// champions whose paths are AramHex's. The cross-check reads `aramkit`, the digest's paths before
+/// the list drops a path with an item the Abyss no longer sells, so on a digest older than the
+/// patch's items it can name a best path the list doesn't hold.
 pub fn report(
     pack: &DataPack,
     styles: &StylePack,
@@ -383,7 +392,8 @@ pub(crate) mod tests {
         assert_eq!(
             paths[&222],
             vec![path([3032, 3085, 3031], 39), path([6676, 3085, 3031], 33)],
-            "Yun Tal's path: +3.9 against AramHex's own average; the same three items bought another way are one path"
+            "Yun Tal's path: +3.9 against AramHex's own average; the same three items bought another \
+             way are one path"
         );
         assert!(!paths.contains_key(&1), "no core builds, no paths");
         assert!(aramhex_rows("[]").unwrap_err().starts_with("AramHex core_builds.json"));
