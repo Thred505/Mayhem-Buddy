@@ -214,6 +214,8 @@ expect_fail "a file outside data/ changed" 5 paths
 g checkout -q -- README.md
 echo x >"$tmp/repo/notes.txt"
 expect_fail "a new file outside data/" 5 paths
+paths_from_data() { (cd "$tmp/repo/data" && "$guards" paths "$base"); }
+expect_fail "a new file outside data/, run from data/" 5 paths_from_data
 rm "$tmp/repo/notes.txt"
 rm "$tmp/repo/data/tags.edits.json"
 expect_fail "a deleted data file" 4 paths

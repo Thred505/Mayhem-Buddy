@@ -288,6 +288,7 @@ files_mode() {
 
 paths_mode() {
   local base=$1 changed outside deleted
+  cd "$(git rev-parse --show-toplevel)" # paths below are the repo root's, from any directory
   changed=$({
     git diff --no-renames --name-only "$base"
     git ls-files --others --exclude-standard
