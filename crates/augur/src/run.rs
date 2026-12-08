@@ -216,7 +216,8 @@ pub struct Runner<'a> {
     /// The Mayhem games started this run: the main window minimizes once for each.
     games: u64,
     /// The client's id for the game counted last: a game started again with the same id (its session
-    /// lost for a moment during the loading screen, or the client restarted) still counts once.
+    /// lost for a moment during the loading screen, or the client restarted) still counts once. A game
+    /// counted before its id came takes the id when it comes.
     counted: Option<i64>,
     /// When the current pass started: how old `build` is.
     clock: Instant,
@@ -758,6 +759,11 @@ impl<'a> Runner<'a> {
         }
         let changes = self.watcher.session(read);
         self.apply(env, changes, now);
+        // A game counted before the client gave its id takes the id once it comes: started again
+        // with it, it's still one game.
+        if self.counted.is_none() {
+            self.counted = self.watcher.game().and_then(|g| g.id);
+        }
         self.recheck_window_mode(env, now);
     }
 
@@ -4134,6 +4140,38 @@ pub(crate) mod tests {
             at += 2_000;
         }
         assert_eq!(r.games(), 2, "an ARAM game");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_game_counted_before_its_id_came_counts_once_when_it_starts_again_with_it() {
+        let dir = logs_dir("games-id-later");
+        let ocr = three_cards();
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+        // The loading screen's first reads have no game id yet; then it comes.
+        env.session("InProgress", 2400, 0);
+        tick_until(&mut r, &mut env, t0, 0, 2_000);
+        assert_eq!(r.games(), 1);
+        env.session("InProgress", 2400, 77);
+        tick_until(&mut r, &mut env, t0, 2_000, 4_000);
+        // The session lost for three reads, then back with that id: the watcher starts the game
+        // again, but it's one game.
+        let session = env.lcu.remove(SESSION).unwrap();
+        tick_until(&mut r, &mut env, t0, 4_000, 11_000);
+        env.lcu.insert(SESSION.into(), session);
+        tick_until(&mut r, &mut env, t0, 11_000, 13_000);
+        assert_eq!(read_log(&dir, "augur.log").matches("Mayhem game started").count(), 2, "started again");
+        assert_eq!(r.games(), 1, "game 77, counted before its id came");
+        // The next game counts.
+        let mut at = 13_000;
+        for (phase, id) in [("EndOfGame", 77), ("Lobby", 0), ("InProgress", 78)] {
+            env.session(phase, 2400, id);
+            tick_until(&mut r, &mut env, t0, at, at + 2_000);
+            at += 2_000;
+        }
+        assert_eq!(r.games(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
