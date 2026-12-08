@@ -16,7 +16,9 @@
 #   3. Rebuild from every source:  cargo run --release -p augur-data -- build
 #      A failed build leaves data/ as it was, except sources/aramkit.json, which it keeps so the
 #      next build resumes. Run it again.
-#   4. Guards:  scripts/data-guards.sh files "$before" data && scripts/data-guards.sh paths "$base"
+#   4. Guards, with their output kept for the reviewer:
+#        { scripts/data-guards.sh files "$before" data && scripts/data-guards.sh paths "$base"; } |
+#          tee "$(dirname "$before")/guards.txt"
 #      A FAIL stops the refresh: find the cause and fix it in a reviewed commit of its own, then
 #      rebuild. A WARN goes to the reviewer with the summary.
 #   5. Tests:  cargo test --workspace
@@ -30,7 +32,7 @@
 #      Read it. A PROBLEM line stops the refresh like a FAIL.
 #   7. One commit:  scripts/data-guards.sh message "$before" data > "$(dirname "$before")/message.txt"
 #        git add data && git commit -F "$(dirname "$before")/message.txt"
-#   8. Send the branch tip, the guards' output and the summary for review. The reviewer runs the
+#   8. Send the branch tip, guards.txt and summary.txt for review. The reviewer runs the
 #      push gates and pushes; every Augur takes the new list, icons and card reasons at its next start.
 #
 # Rolling back a bad push. Augur takes a file only when its version is higher than the copy it has,
@@ -42,9 +44,9 @@
 #        good=$(mktemp -d) && git archive <good-commit> data | tar -x -C "$good"
 #        git checkout <good-commit> -- data
 #      The hand files (styles.edits.json, tags.edits.json) and sources/aramkit.json go back too:
-#      re-apply hand edits made since <good-commit> in a commit of their own (they reach
-#      styles.json at the next refresh's build; leave out one that caused the bad data). A file the
-#      bad push added stays: git rm it.
+#      re-apply hand edits made since <good-commit> after the rollback commit (step 7), in a commit
+#      of their own (they reach styles.json at the next refresh's build; leave out one that caused
+#      the bad data). A file the bad push added stays: git rm it.
 #   3. Raise the versions above what main published, once (a second run raises them again):
 #        cargo run --release -p augur-data -- bump
 #   4. Guards against the good copy, so only the versions differ (the bad copy's patch and AramHex
@@ -60,10 +62,21 @@
 #      data/reasons.json) and check again.
 #      No lines? The check stopped at guard 4 or 5: one copy has a file the other lacks. Make
 #      "$bad/data" match (rm the file you git rm'd, cp the one the checkout brought back).
-#   5. cargo test --workspace (the build-walk test too, as in the refresh's step 5), then one commit:
+#   5. cargo test --workspace (the build-walk test too, as in the refresh's step 5). Data an older
+#      build wrote can also fail shipped-data tests that main added with a newer build, as the
+#      Weapon of Destiny and starting-item tests do for data from before ARAMKit digest rule 6; the
+#      push gates run them too. When one fails, stop and send the reviewer the failing tests and
+#      the two copies' rules, the good one's first:
+#        jq .rule "$good/data/sources/aramkit.json" "$bad/data/sources/aramkit.json"
+#   6. Summary against main's copy, before the commit:
+#        python3 -I scripts/data-summary.py "$bad/data" data > "$bad/summary.txt"
+#      Read it. A PROBLEM line stops the rollback like a FAIL. When the data you roll back to was
+#      built with an older ARAMKit digest rule (the jq line in step 5), exactly one PROBLEM line is
+#      expected: "the ARAMKit digest's rule doesn't go back". Any other PROBLEM, or that line on a
+#      rollback that doesn't cross a rule change, stops the rollback. The next refresh then reads
+#      all of ARAMKit again, not only what changed: expected, just slower.
+#   7. One commit, then send the tip and summary.txt for review as in step 8:
 #        git add data && git commit -m "Data: back to the data from <good-commit>, above main's versions"
-#   6. Summary against main's copy:  python3 -I scripts/data-summary.py "$bad/data" data
-#      Send it and the tip for review as in step 8.
 set -euo pipefail
 
 # Limits. Change them only in a reviewed commit. Sizes on 2026-12-07 (patch 16.23): styles.json

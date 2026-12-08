@@ -168,7 +168,9 @@ def check(before, after):
         for b in d.get("builds", []):
             need(set(b) <= DIGEST_BUILD_FIELDS, at + "build fields")
             need(all(isinstance(k, str) for k in b.get("keys", [])), at + "archetype keys are names")
-            for i in b.get("items", []) + b.get("next", []) + b.get("starters", []) + [i for s in b.get("sets", []) for i in s]:
+            item_ids = b.get("items", []) + b.get("next", []) + b.get("starters", [])
+            item_ids += [i for s in b.get("sets", []) for i in s]
+            for i in item_ids:
                 need(1000 <= i < 1000000, at + f"{i} is an item id")
             need(all(a in augments for a in b.get("linked", [])), at + "linked cards are Mayhem augments")
         for ids in d.get("links", {}).values():

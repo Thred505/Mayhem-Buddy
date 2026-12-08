@@ -138,7 +138,8 @@ class Summary(unittest.TestCase):
 
     def test_only_the_first_50_changed_reason_lines_are_printed(self):
         reasons = load(os.path.join(DATA, "reasons.json"))
-        cards = [(c, a) for c in sorted(reasons["strong"], key=int) for a in sorted(reasons["strong"][c], key=int)]
+        strong = reasons["strong"]
+        cards = [(c, a) for c in sorted(strong, key=int) for a in sorted(strong[c], key=int)]
         size = len(reasons["strings"])
 
         def change(r):
