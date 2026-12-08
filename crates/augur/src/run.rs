@@ -4,12 +4,14 @@
 //! Windows calls sit behind `Env`, so the whole loop runs with fakes on Linux.
 
 use crate::ink::{self, Ink};
+use crate::reader_log::{ReaderLog, Waiting};
 use crate::report::{LOG_CAP, Log, clear_bands, keep_newest, save_band, stamp_after};
 use crate::watch::{Seen, Watch};
 use augur_core::builds::lift_number;
 use augur_core::combo::{self, AFTER_RESPAWN, Combo};
 use augur_core::game::{
-    Change, HEARTBEAT, Look, START_CAP, StartEnd, StartGone, StartWindow, Status, Watcher, scan_pause,
+    Change, HEARTBEAT, Look, START_CAP, StartEnd, StartGone, StartWindow, Status, Watcher, picks_due,
+    scan_pause,
 };
 use augur_core::geometry::{Layout, Rect, capture_rect, card_frames};
 use augur_core::lobby::LobbySpells;
@@ -198,9 +200,8 @@ pub struct Runner<'a> {
     /// This game's saved title bands, and when an unread look was last said.
     bands_saved: u32,
     unread_said: Option<Instant>,
-    /// This game's looks without and with an OCR read: how many, and their time.
-    plain_looks: (u32, Duration),
-    read_looks: (u32, Duration),
+    /// This game's looks: how many, their time, and what the reader waited for.
+    reader: ReaderLog,
     /// The play-style list as loaded or refreshed, and the same list fitted to the data pack.
     styles_all: Option<StylePack>,
     styles: Option<StylePack>,
@@ -335,8 +336,7 @@ impl<'a> Runner<'a> {
             pixel_missed: false,
             bands_saved: 0,
             unread_said: None,
-            plain_looks: (0, Duration::ZERO),
-            read_looks: (0, Duration::ZERO),
+            reader: ReaderLog::default(),
             styles_all: None,
             styles: None,
             reasons: Reasons::default(),
@@ -1110,7 +1110,7 @@ impl<'a> Runner<'a> {
             (false, false, false, None);
         (self.bands_saved, self.unread_said) = (0, None);
         (self.last_slots, self.cards_gone, self.next_scan) = (None, false, None);
-        (self.plain_looks, self.read_looks) = ((0, Duration::ZERO), (0, Duration::ZERO));
+        self.reader = ReaderLog::default();
         // Read for each game: the client can switch accounts between games.
         self.puuid = self.read_puuid(env);
         self.fullscreen = self.window_mode(env) == Some(WindowMode::Fullscreen);
@@ -1126,8 +1126,10 @@ impl<'a> Runner<'a> {
         let picks = self.tracker.picks().to_vec();
         let line = format!("Game over. Picks recorded: {}", self.pick_names(&picks));
         self.say(&line);
-        let cost = self.reader_cost();
-        self.say(&cost);
+        self.reader.at(None, now);
+        for line in self.reader.lines() {
+            self.say(&line);
+        }
         self.cleared_bands();
         self.tracker = Tracker::default();
         (self.next_scan, self.fullscreen, self.failing_since) = (None, false, None);
@@ -1150,12 +1152,16 @@ impl<'a> Runner<'a> {
     fn scan(&mut self, env: &mut dyn Env, now: Instant) {
         let Some(level) = self.watcher.game().map(|g| g.level) else {
             self.next_scan = None;
+            self.reader.at(None, now);
             return;
         };
         let Some(pause) = scan_pause(level, self.tracker.picks().len(), self.tracker.cards_up()) else {
             self.next_scan = None;
+            self.reader.at(None, now);
             return;
         };
+        // Every pass of a game, so the time goes to what the reader waited for, looking or not.
+        self.reader.at(Some(self.waiting(level)), now);
         if self.next_scan.is_some_and(|at| now < at) {
             return;
         }
@@ -1210,13 +1216,7 @@ impl<'a> Runner<'a> {
             ink::blank(&mut bgra, w, &ink::in_capture(&ink, cap));
         }
         let seen = self.watch.look(self.ocr, &self.matcher, &bgra, w, h, now, marks_up);
-        let took = started.elapsed();
-        let looks = if matches!(seen, Seen::Read { .. } | Seen::Unread { .. }) {
-            &mut self.read_looks
-        } else {
-            &mut self.plain_looks
-        };
-        (looks.0, looks.1) = (looks.0 + 1, looks.1 + took);
+        self.reader.look(started.elapsed(), matches!(seen, Seen::Read { .. } | Seen::Unread { .. }));
         self.cards_gone = matches!(seen, Seen::NoCards);
         let slots = match seen {
             Seen::Read { reading: r, overruled } => {
@@ -1262,7 +1262,14 @@ impl<'a> Runner<'a> {
         if let Some(pause) = scan_pause(level, self.tracker.picks().len(), self.tracker.cards_up()) {
             self.next_scan = Some(now + pause);
         }
+        self.reader.at(Some(self.waiting(level)), now);
         self.report(events);
+    }
+
+    /// What the card reader waits for at `level`: dead is the Live Client's, as for the tracker.
+    fn waiting(&self, level: i64) -> Waiting {
+        let dead = self.build.as_ref().is_some_and(|(b, _)| b.dead);
+        Waiting::of(self.tracker.cards_up(), dead, picks_due(level) > self.tracker.picks().len())
     }
 
     /// A failed capture with League in front. The hook stays: clicks still count against the cards'
@@ -1299,19 +1306,6 @@ impl<'a> Runner<'a> {
             return;
         }
         self.unread_said = Some(now);
-    }
-
-    /// "Card reader: 812 looks (3 ms on average), 9 of them read text (88 ms on average)".
-    fn reader_cost(&self) -> String {
-        let average = |(n, t): (u32, Duration)| if n == 0 { 0 } else { t.as_millis() / n as u128 };
-        let (plain, read) = (self.plain_looks, self.read_looks);
-        format!(
-            "Card reader: {} looks ({} ms on average), {} of them read text ({} ms on average)",
-            plain.0 + read.0,
-            average(plain),
-            read.0,
-            average(read)
-        )
     }
 
     fn report(&mut self, events: Vec<Event>) {
@@ -2877,6 +2871,62 @@ pub(crate) mod tests {
         env.window = Some(Window { rect: Rect { x: 0, y: 0, w: 1920, h: 1080 }, foreground: true });
     }
 
+    #[test]
+    fn the_game_s_end_logs_the_reader_s_looks_by_what_it_waited_for() {
+        let dir = logs_dir("reader-waits");
+        // Nothing to read: no cards come up.
+        let ocr = FakeOcr(Some(vec![]));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        // The loading screen: the game has started, but no level yet (no Live Client answer) for 4 s.
+        let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+        env.session("InProgress", 2400, 77);
+        tick_until(&mut r, &mut env, t0, 0, 4_000);
+        // Level 3 with no cards on screen: a pick owed, alive, for 10 s.
+        overlay_game(&mut r, &mut env, false, false);
+        tick_until(&mut r, &mut env, t0, 4_000, 14_000);
+        // Dead for 30 s, then alive again for 20 s; then the game ends.
+        env.build(3, true);
+        tick_until(&mut r, &mut env, t0, 14_000, 44_000);
+        env.build(3, false);
+        tick_until(&mut r, &mut env, t0, 44_000, 64_000);
+        env.session("EndOfGame", 2400, 77);
+        tick_until(&mut r, &mut env, t0, 64_000, 66_000);
+        let game = read_log(&dir, "game-");
+        let lines: Vec<&str> =
+            game.lines().filter_map(|l| l.find("Card reader").map(|at| &l[at..])).collect();
+        assert_eq!(lines.len(), 2, "{game}");
+        assert!(lines[0].starts_with("Card reader: "), "{}", lines[0]);
+        assert!(lines[0].contains(" ms on average), the slowest "), "{}", lines[0]);
+        // Dead counts from the first answer that says so (they come every 2 s alive) to the first
+        // that doesn't (every half second dead). The loading screen's 4 s count for nothing.
+        assert_eq!(
+            lines[1],
+            "Card reader in 1.0 min of game: a pick owed alive 63 looks in 0.5 min (120 a minute); a pick owed \
+             dead 57 in 0.5 min (120 a minute); nothing owed 0 in 0.0 min; cards up 0 in 0.0 min",
+            "{game}"
+        );
+        // The next game's lines hold only its own time: 8 s owed alive, from its start.
+        let mut at = 66_000;
+        for (phase, id) in [("Lobby", 0), ("InProgress", 78)] {
+            env.session(phase, 2400, id);
+            tick_until(&mut r, &mut env, t0, at, at + 2_000);
+            at += 2_000;
+        }
+        tick_until(&mut r, &mut env, t0, at, at + 6_000);
+        env.session("EndOfGame", 2400, 78);
+        tick_until(&mut r, &mut env, t0, at + 6_000, at + 8_000);
+        let game = read_log(&dir, "game-");
+        assert!(
+            game.contains(
+                "Card reader in 0.1 min of game: a pick owed alive 16 looks in 0.1 min (120 a minute); a pick \
+                 owed dead 0 in 0.0 min; nothing owed 0 in 0.0 min; cards up 0 in 0.0 min"
+            ),
+            "{game}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Take the cards away and keep looking at the cards-up pace for a second, until they count as
     /// closed. Returns the time of the last look.
     fn close_cards(r: &mut Runner, env: &mut FakeEnv, t0: Instant, from_ms: u64) -> u64 {
@@ -2933,6 +2983,13 @@ pub(crate) mod tests {
         let game = read_log(&dir, "game-");
         assert!(game.contains("Card reader: 7 looks ("), "{game}");
         assert!(game.contains("), 1 of them read text ("), "{game}");
+        assert!(
+            game.contains(
+                "Card reader in 0.1 min of game: a pick owed alive 1 look in 0.0 min; a pick owed dead 0 in 0.0 \
+                 min; nothing owed 0 in 0.0 min (0 a minute); cards up 6 in 0.0 min (300 a minute)"
+            ),
+            "{game}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

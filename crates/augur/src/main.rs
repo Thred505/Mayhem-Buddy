@@ -30,6 +30,9 @@ mod pixels;
 // Used by the Windows overlay window; on Linux its tests only.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod place;
+// Used by the game loop; on Linux its tests only.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod reader_log;
 // `--watch` runs on Windows only, so on Linux its parts are used by tests alone.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod report;

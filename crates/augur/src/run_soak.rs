@@ -411,7 +411,7 @@ fn an_unreadable_first_look_is_read_again_at_the_next_look() {
     e.env.screen = Some(cards_unreadable());
     let mut at = 0;
     run_until(&mut r, &mut e, t0, &mut at, 1);
-    assert!(r.read_looks.0 == 1 && !r.tracker.cards_up(), "the first look was read, and failed");
+    assert!(r.reader.reads() == 1 && !r.tracker.cards_up(), "the first look was read, and failed");
     assert!(!read_log(&dir, "game-").contains("Cards up but unread"), "one unread look is no evidence");
     // The cards have faded in.
     *ocr.0.borrow_mut() = three_names();
@@ -441,9 +441,9 @@ fn one_unreadable_look_keeps_the_cards_up() {
     // One look the OCR can't read.
     ocr.0.borrow_mut().clear();
     e.env.screen = Some(cards_unreadable());
-    let read = r.read_looks.0;
+    let read = r.reader.reads();
     run_until(&mut r, &mut e, t0, &mut at, 1_200);
-    assert!(r.read_looks.0 == read + 1 && r.last_slots.is_none(), "the hover look was read, and failed");
+    assert!(r.reader.reads() == read + 1 && r.last_slots.is_none(), "the hover look was read, and failed");
     *ocr.0.borrow_mut() = three_names();
     e.env.screen = Some(cards());
     run_until(&mut r, &mut e, t0, &mut at, 4_000);
@@ -1240,7 +1240,7 @@ fn fifty_games_with_a_small_log_cap_keep_each_log_and_its_last_part() {
     e.env.window = Some(SMALL);
     let mut at = 0;
     run_like_app(&mut r, &mut e, t0, &mut at, 5_000);
-    let (mut old, mut rolled) = (String::new(), 0);
+    let mut rolled = 0;
     for g in 0..50u64 {
         let id = 3000 + g as i64;
         history(&mut e.env, id, &[2]);
@@ -1248,6 +1248,12 @@ fn fifty_games_with_a_small_log_cap_keep_each_log_and_its_last_part() {
         e.env.build(3, false);
         e.env.screen = Some(small_no_cards());
         run_like_app(&mut r, &mut e, t0, &mut at, 2_500);
+        if g == 0 {
+            // The line the roll-over check below looks for is written at the game's start.
+            let part = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+            let start = part("augur.log") + &part("augur.old.log");
+            assert!(start.contains("Mayhem game started"), "the first game's start:\n{start}");
+        }
         *ocr.0.borrow_mut() = three_names();
         e.env.screen = Some(small_cards());
         run_like_app(&mut r, &mut e, t0, &mut at, 1_000);
@@ -1288,9 +1294,10 @@ fn fifty_games_with_a_small_log_cap_keep_each_log_and_its_last_part() {
         // Twenty game logs and parts are kept at each game's start; then that game's log rolls over.
         let games = files.iter().filter(|f| f.0.starts_with("game-")).count();
         assert!(games <= GAME_LOGS + 1, "game {g}: {games} game logs");
-        let now = read("augur.old.log");
-        rolled += usize::from(now != old);
-        old = now;
+        // A game writes more than the cap after it starts, so augur.log rolled over after its start
+        // line. (Its last part's text can't tell: in the same second, two games' last parts can match.)
+        rolled += usize::from(!augur.contains("Mayhem game started"));
+        assert!(read("augur.old.log").len() >= CAP as usize, "game {g}: augur.log's last part is a full one");
     }
     assert_eq!(rolled, 50, "augur.log rolled over in every game");
     let _ = std::fs::remove_dir_all(&dir);
