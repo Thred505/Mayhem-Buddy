@@ -105,8 +105,9 @@ installed Augur with a higher version ignores it.
   chain note on that champion's cards and never sits in that champion's auto chains.
 
 The build also reads ARAMKit's champion files, one a second and only when ARAMKit publishes a new
-data set. It keeps what passed in `data/sources/aramkit.json`, without rates, and a stopped download
-resumes from there. Review files go to `target/` and aren't committed:
+data set. It keeps what passed in `data/sources/aramkit.json`, with no game counts and no rates but
+the item paths' lifts, and a stopped download resumes from there. Review files go to `target/` and
+aren't committed:
 `style-candidates.json` (augment pairs on eight or more champions' chains, ideas for hand entries)
 and `style-auto-sources.json` (where each auto entry came from).
 
@@ -235,7 +236,7 @@ Data credits (each line includes what `augur.exe --data` prints):
 
 - Augment and summoner-spell stats: AramHex (github.com/czgreat/aramhex-data), CC BY-NC 4.0
 - Augment chains: Data: arammayhem.com (CC BY 4.0), https://arammayhem.com/data/
-- Augment pairs, build items and card-to-item links: Data: aramkit.com, https://aramkit.com
+- Augment pairs, build items, item paths and card-to-item links: Data: aramkit.com, https://aramkit.com
 - Card reasons: DeepARAM (MIT), https://github.com/nicothomas02/DeepARAM
 
 See `THIRD-PARTY-NOTICES.md` for data and art credits.
