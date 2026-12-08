@@ -851,8 +851,33 @@ mod tests {
             assert_eq!((t.override_text_color, sections(t)[0].2), (Some(QUIET), 16.0 / ppp), "{ppp}");
             assert!((t.pos.x + t.galley.size().x - or.right()).abs() < 0.01 && t.pos.y == or.top(), "{ppp}");
             assert!(t.pos.x >= or.left(), "the \"or\" fits its box at {ppp}");
-            assert_eq!(lines(&shapes).iter().filter(|t| t.galley.text() == "or").count(), 1, "row 2 only");
+            assert_eq!(
+                lines(&shapes).iter().filter(|t| t.galley.text() == "or").count(),
+                1,
+                "row 2 only, {ppp}"
+            );
         }
+    }
+
+    #[test]
+    fn an_item_without_an_icon_leaves_its_slot_empty_and_the_rest_keep_their_places() {
+        // As in the compact row: no name stands in, and nothing moves up to fill the gap.
+        let mut c = jinx();
+        c.rows[0].items[1].item = Item { id: 4628, name: "Horizon Focus".into() };
+        let shapes = painted(&c, 1.0);
+        let p = place::combo(&c, 0, Scale::new(1080, 1.0));
+        let mut placed: Vec<Rect> = p.rows.iter().flat_map(|r| r.icons.clone()).collect();
+        placed.remove(1);
+        let drawn: Vec<Rect> = pictures(&shapes).iter().map(|r| r.rect).collect();
+        assert_eq!(drawn, placed, "seven icons, row 1's second slot empty");
+        assert_eq!(
+            p.rows,
+            place::combo(&jinx(), 0, Scale::new(1080, 1.0)).rows,
+            "every place as with its icon"
+        );
+        assert_eq!(line(&shapes, "+3.4%").pos, p.rows[0].lift.min);
+        let texts: Vec<&str> = lines(&shapes).iter().map(|t| t.galley.text()).collect();
+        assert_eq!(texts, vec!["Core build", "+3.4%", "+2.5%", "or"], "no name in the slot");
     }
 
     #[test]
