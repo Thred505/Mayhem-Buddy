@@ -275,7 +275,7 @@ files_mode() {
     fail "8 no going back: patch $p_b -> $p_a"
   fi
 
-  local share changed total lost old
+  local share changed total gone was
   share=$(jq -rn --slurpfile a "$before/styles.json" --slurpfile b "$after/styles.json" '
     def entries(x): ((x.styles // []) | map({key: ("style " + .id), value: .}))
                   + ((x.champions // {}) | to_entries | map({key: ("champion " + .key), value: .value}))
@@ -285,13 +285,13 @@ files_mode() {
     | (($o | keys) + ($n | keys) | unique) as $ids
     | ([$ids[] | select($o[.] != $n[.])] | length) as $changed
     | styles($a[0]) as $os | styles($b[0]) as $ns
-    | ([$os | keys[] | select($ns[.] != $os[.])] | length) as $lost
-    | "\($changed) \($ids | length) \($lost) \($os | length)"')
-  read -r changed total lost old <<<"$share"
-  if ((old > 0 && lost * 100 > old * STYLES_FAIL_PCT)); then
-    fail "12 change share: $lost of $old old styles removed or changed (over $STYLES_FAIL_PCT%)"
+    | ([$os | keys[] | select($ns[.] != $os[.])] | length) as $gone
+    | "\($changed) \($ids | length) \($gone) \($os | length)"')
+  read -r changed total gone was <<<"$share"
+  if ((was > 0 && gone * 100 > was * STYLES_FAIL_PCT)); then
+    fail "12 change share: $gone of $was old styles removed or changed (over $STYLES_FAIL_PCT%)"
   else
-    pass "12 change share: $lost of $old old styles removed or changed"
+    pass "12 change share: $gone of $was old styles removed or changed"
   fi
   if ((total > 0 && changed * 100 > total * STYLES_CHANGE_PCT)); then
     warn "12 change share: $changed of $total list entries changed (over $STYLES_CHANGE_PCT%)"

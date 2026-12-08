@@ -191,13 +191,13 @@ expect_pass "the patch going forward (16.23 -> 16.100)" files
 
 styles=$(jq '.styles | length' "$repo/data/styles.json")
 # A new field changes every champion, plus some styles (v0.6.0: 184 of 435): a WARN, no FAIL.
-# A quarter of the styles keeps it over 40% of the entries while there are under 4 styles a champion.
+# A third of the styles keeps it over 40% of the entries while there are under 9 styles a champion.
 fresh
-k=$((styles / 4))
+k=$((styles / 3))
 jqa styles.json ".champions |= with_entries(.value.core_items = []) | .styles |= (.[:$k] | map(.play = \"x\")) + .[$k:]"
 jqa styles.json '.version += 1'
 icons_v "$(jq .version "$tmp/after/styles.json")"
-expect_warn "every champion and a quarter of the styles changed at once" 12 files
+expect_warn "every champion and a third of the styles changed at once" 12 files
 # Half the old styles may change; one more is a FAIL.
 for k in $((styles / 2)) $((styles / 2 + 1)); do
   fresh
@@ -212,9 +212,9 @@ done
 # New styles don't count against the old ones; a renamed style counts once, as removed. The
 # renames skip the first style, the hand style archmage-loop (guard 7 would FAIL on it).
 fresh
-jqa styles.json '.styles += (.styles | map(.id += "-new")) | .version += 1'
+jqa styles.json '.styles += (.styles | map(.id += "-new")) + [.styles[1] | .id += "-more"] | .version += 1'
 icons_v "$(jq .version "$tmp/after/styles.json")"
-expect_pass "as many new styles as there were" files
+expect_pass "one more new style than there were" files
 for k in $((styles / 2)) $((styles / 2 + 1)); do
   fresh
   jqa styles.json ".styles |= [.[0]] + (.[1:$((k + 1))] | map(.id += \"-new\")) + .[$((k + 1)):] | .version += 1"
