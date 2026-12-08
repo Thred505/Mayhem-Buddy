@@ -1139,13 +1139,25 @@ mod tests {
                         // Every core item on the list is finished, and no component is.
                         assert_eq!(on.destiny(), (n == 0).then_some(*destiny), "{}", at());
                         if n > 0 {
-                            continue; // only `destiny` reads `wod`, so nothing else can differ
+                            // Only `destiny` reads `wod`, and it's `None` here, so nothing else can differ
+                            continue;
                         }
                         first += 1;
                         let rest = usual.iter().copied().filter(|i| i != destiny);
                         let expect: Vec<i64> = std::iter::once(*destiny).chain(rest).take(ITEMS).collect();
                         assert_eq!(on.items_left(), expect, "{}", at());
-                        assert_eq!(on.dead().map(|d| d.title), title, "{}", at());
+                        let data = &with.champions[champion];
+                        let row1 = |d: Option<i64>| builds::chosen(&data.paths, &[], d, false).0;
+                        if on.active().is_some()
+                            || data.builds.len() < 2
+                            || row1(Some(*destiny)) == row1(None)
+                        {
+                            assert_eq!(on.dead().map(|d| d.title), title, "{}", at());
+                        } else {
+                            // The title follows row 1, which Weapon of Destiny's item moved to a path
+                            // starting with it.
+                            assert_eq!(on.dead().map(|d| d.title), Some(on.build_title()), "{}", at());
+                        }
                     }
                 }
             }
