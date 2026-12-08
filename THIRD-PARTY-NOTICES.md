@@ -27,10 +27,11 @@ that champion, each build's item ids in order, each build's most-played starting
 go with each build, and the family (AP, AD, tank or mixed) of the champion's most-played build,
 which decides whether its play styles list AP or AD items. It also keeps each champion's item paths
 (three items in buying order) and the items bought 4th, each with its win-rate lift against the
-champion's average, rounded to a tenth of a point; the tracker shows both. No game counts are stored
-in data/ or shown, and no other rates. The build's tests keep two cut-down ARAMKit files with their
-counts and rates (crates/augur-data/testdata/aramkit-ashe.json and aramkit-kayle.json), and a few
-of Jinx's 16.23 numbers in crates/augur-data/src/aramkit.rs and paths.rs.
+champion's average, rounded to a tenth of a point. The tracker shows each path's lift; a 4th item's
+lift only decides which 4th item it shows. No game counts are stored in data/ or shown, and no other
+rates. The build's tests keep two cut-down ARAMKit files with their counts and rates
+(crates/augur-data/testdata/aramkit-ashe.json and aramkit-kayle.json), and a few of Jinx's 16.23
+numbers in crates/augur-data/src/aramkit.rs and paths.rs.
 
 ## DeepARAM
 
