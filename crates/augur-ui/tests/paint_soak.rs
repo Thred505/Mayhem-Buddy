@@ -103,7 +103,7 @@ fn tracker_scene(item_ids: &[i64], haste: u32, expanded: bool) -> Overlay {
             condition: Some("Keep Q at rank 1".into()),
             tip: None,
             items,
-            other: None,
+            rows: vec![],
             expanded,
             destiny: false,
             counts: vec![],

@@ -155,13 +155,12 @@ pub const COMBO_WIDTH: f32 = 330.0;
 pub const COMBO_TITLE: f32 = 36.0;
 pub const COMBO_TRACK: f32 = 28.0;
 pub const COMBO_LINE: f32 = 24.0;
-/// The tracker's item icons in both sizes, and the other build's.
+/// The tracker's item icons, in both sizes.
 pub const COMBO_ICON: f32 = 40.0;
-pub const COMBO_ALT_ICON: f32 = 32.0;
-/// Space above the condition, the compact icon row, each expanded item row and the other row.
-const COMBO_GAPS: [f32; 4] = [2.0, 10.0, 8.0, 16.0];
-/// The icons and the other row sit 2 px inside the column; icons 8 px apart in the compact row; a
-/// name 12 px after its icon.
+/// Space above the condition, the compact icon row and each expanded item row.
+const COMBO_GAPS: [f32; 3] = [2.0, 10.0, 8.0];
+/// The icons sit 2 px inside the column; icons 8 px apart in the compact row; a name 12 px after
+/// its icon.
 const COMBO_INSET: f32 = 2.0;
 const COMBO_ICON_GAP: f32 = 8.0;
 const COMBO_NAME_GAP: f32 = 12.0;
@@ -189,8 +188,6 @@ pub struct ComboPlace {
     pub icons: Vec<Rect>,
     /// Expanded: each item's name, beside its icon and as tall. Empty in the compact.
     pub names: Vec<Rect>,
-    /// Expanded with another build: its row, the "or AD:" label at its left, then the icons.
-    pub other: Option<Rect>,
     /// Expanded with the Weapon of Destiny item first: the "Destiny" label's row under its icon.
     pub destiny: Option<Rect>,
     /// The ellipse the shade fills.
@@ -216,7 +213,7 @@ pub fn combo(c: &Combo, tip_lines: usize, s: Scale) -> ComboPlace {
     let condition = c.condition.is_some().then(|| next(COMBO_LINE, COMBO_GAPS[0]));
     let tip = (c.tip.is_some() && tip_lines > 0).then(|| next(COMBO_LINE * tip_lines as f32, 0.0));
     let inset = left + s.len(COMBO_INSET);
-    let (mut icons, mut names, mut other, mut destiny) = (Vec::new(), Vec::new(), None, None);
+    let (mut icons, mut names, mut destiny) = (Vec::new(), Vec::new(), None);
     if c.expanded {
         for k in 0..c.items.len() {
             let r = next(COMBO_ICON, COMBO_GAPS[2]);
@@ -229,10 +226,6 @@ pub fn combo(c: &Combo, tip_lines: usize, s: Scale) -> ComboPlace {
                 destiny = Some(Rect::from_min_max(pos2(inset, r.top()), r.max));
             }
         }
-        other = c.other.is_some().then(|| {
-            let r = next(COMBO_ALT_ICON, COMBO_GAPS[3]);
-            Rect::from_min_max(pos2(inset, r.top()), r.max)
-        });
     } else if !c.items.is_empty() {
         let r = next(COMBO_ICON, COMBO_GAPS[1]);
         let step = s.len(COMBO_ICON + COMBO_ICON_GAP);
@@ -264,7 +257,6 @@ pub fn combo(c: &Combo, tip_lines: usize, s: Scale) -> ComboPlace {
         tip,
         icons,
         names,
-        other,
         destiny,
         shade,
         ink: ink.expand(s.len(COMBO_INK_MARGIN)),
@@ -402,7 +394,7 @@ mod tests {
 
     /// Ashe's Archmage loop from the mocks: a goal, a held rank and four items.
     fn ashe(expanded: bool) -> Combo {
-        use augur_core::combo::{OtherBuild, Progress, Track};
+        use augur_core::combo::{Progress, Track};
         use augur_core::overlay::Item;
         let item = |id| Item { id, name: format!("item {id}") };
         Combo {
@@ -417,7 +409,7 @@ mod tests {
             condition: Some("Keep E at rank 1".into()),
             tip: None,
             items: vec![item(4629), item(3118), item(4005), item(4628)],
-            other: Some(OtherBuild { name: "AD".into(), items: vec![item(3032), item(3085)] }),
+            rows: vec![],
             expanded,
             destiny: false,
             counts: vec![],
@@ -438,16 +430,13 @@ mod tests {
         let lefts: Vec<f32> = p.icons.iter().map(|r| r.left()).collect();
         assert_eq!(lefts, vec![36.0, 84.0, 132.0, 180.0], "2 px in, 8 px apart");
         assert!(p.icons.iter().all(|r| r.top() == 400.0 && r.width() == 40.0 && r.height() == 40.0));
-        assert!(
-            p.names.is_empty() && p.other.is_none() && p.tip.is_none(),
-            "names and the other build: expanded only"
-        );
+        assert!(p.names.is_empty() && p.tip.is_none(), "names: expanded only");
         assert_eq!(p.shade, Rect::from_center_size(pos2(144.0, 370.0), vec2(520.0, 320.0)));
         assert_eq!(p.ink, Rect::from_min_max(pos2(12.0, 295.0), pos2(369.0, 445.0)));
     }
 
     #[test]
-    fn the_expanded_tracker_names_each_item_then_the_other_build() {
+    fn the_expanded_tracker_names_each_item() {
         let p = combo(&ashe(true), 0, Scale::new(1080, 1.0));
         let tops: Vec<f32> = p.icons.iter().map(|r| r.top()).collect();
         assert_eq!(tops, vec![398.0, 446.0, 494.0, 542.0], "8 px between rows");
@@ -457,12 +446,11 @@ mod tests {
             Rect::from_min_max(pos2(88.0, 398.0), pos2(364.0, 438.0)),
             "12 px after the icon"
         );
-        assert_eq!(p.other, Some(Rect::from_min_max(pos2(36.0, 598.0), pos2(364.0, 630.0))), "16 px above");
-        assert_eq!(p.shade.center().y, (300.0 + 630.0) / 2.0);
+        assert_eq!(p.shade.center().y, (300.0 + 582.0) / 2.0);
         let mut core = ashe(true);
-        (core.track, core.condition, core.other) = (None, None, None);
+        (core.track, core.condition) = (None, None);
         let p = combo(&core, 0, Scale::new(1080, 1.0));
-        assert_eq!((p.track, p.condition, p.rule, p.other), (None, None, None, None));
+        assert_eq!((p.track, p.condition, p.rule), (None, None, None));
         assert_eq!(p.icons[0].top(), 344.0, "the items move up under the title");
     }
 
@@ -473,13 +461,13 @@ mod tests {
         let p = combo(&big, 2, Scale::new(1080, 1.0));
         assert_eq!(p.tip, Some(Rect::from_min_size(pos2(34.0, 390.0), vec2(330.0, 48.0))));
         assert_eq!(p.icons[0].top(), 446.0);
-        assert_eq!(p.other.unwrap().bottom(), 678.0, "the largest block");
+        assert_eq!(p.icons[3].bottom(), 630.0, "the largest block");
         assert_eq!(combo(&big, 0, Scale::new(1080, 1.0)).tip, None, "no lines, no row");
         for (_, h) in SCREENS {
             let u = h as f32 / 1080.0;
             let p = combo(&big, 2, Scale::new(h, 1.0));
             assert!(p.ink.bottom() < 820.0 * u, "{h}: above the chat");
-            assert!(near(p.title.left(), 34.0 * u) && near(p.other.unwrap().bottom(), 678.0 * u), "{h}");
+            assert!(near(p.title.left(), 34.0 * u) && near(p.icons[3].bottom(), 630.0 * u), "{h}");
         }
     }
 
@@ -517,7 +505,7 @@ mod tests {
         assert_eq!(p.destiny, Some(Rect::from_min_max(pos2(36.0, 442.0), pos2(364.0, 462.0))), "4 px under");
         let tops: Vec<f32> = p.icons.iter().map(|r| r.top()).collect();
         assert_eq!(tops, vec![398.0, 470.0, 518.0, 566.0], "8 px under the label");
-        assert_eq!(p.other.unwrap().bottom(), 654.0);
+        assert_eq!(p.icons[3].bottom(), 606.0);
         assert!(combo_bounds(&c, s).contains_rect(p.destiny.unwrap()));
         c.tip = Some("Grow huge; with AP, Q reaches from far".into());
         assert!(combo(&c, 2, s).ink.bottom() < 820.0, "the largest block still clears the chat");

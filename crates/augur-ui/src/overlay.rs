@@ -791,7 +791,7 @@ mod tests {
             condition: None,
             tip: None,
             items,
-            other: None,
+            rows: vec![],
             expanded,
             destiny: false,
             counts: vec![],

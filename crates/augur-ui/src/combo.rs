@@ -2,8 +2,8 @@
 //! then sans lines (how far along you are with the number a size up in the state's color, the rank
 //! to hold in violet italic beside a margin rule, a style's tip), then the items as icons, or
 //! expanded one per row with its name (a quiet "Destiny" under the Weapon of Destiny item's icon,
-//! a quiet "×2" after a starting item to buy twice) and the other build's icons. On an edgeless
-//! elliptical shade; every effect is plain egui, with no blur.
+//! a quiet "×2" after a starting item to buy twice). On an edgeless elliptical shade; every effect is
+//! plain egui, with no blur.
 
 use crate::overlay::{HAND_OUTLINE, ItemIcons, SANS_OUTLINE, balance, cut, icon, outlined_at, scrim_color};
 use crate::place::{self, ComboPlace, Scale};
@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 /// The title's turn, in degrees.
 const TILT: f32 = -2.0;
-/// Type sizes at 1080p: the title, the body lines, the progress number and the other build's label.
+/// Type sizes at 1080p: the title, the body lines, the progress number and the "Destiny" label.
 const TITLE: f32 = 28.0;
 const BODY: f32 = 18.0;
 const NUMBER: f32 = 23.0;
@@ -34,10 +34,6 @@ const STAR_TEXT: f32 = 25.0;
 /// The margin rule's curve in its 12 × 24 box, and its width from top to bottom.
 const RULE: [Pos2; 4] = [pos2(5.5, 1.5), pos2(6.2, 8.0), pos2(6.1, 14.0), pos2(5.4, 21.0)];
 const RULE_WIDTH: (f32, f32) = (5.2, 2.2);
-/// The other build's row: its label, 10 px, then its icons, 6 px apart with 3 px corners.
-const OTHER_GAP: f32 = 10.0;
-const OTHER_ICON_GAP: f32 = 6.0;
-const OTHER_CORNER: f32 = 3.0;
 /// The Weapon of Destiny item's label, under its icon while expanded.
 const DESTINY: &str = "Destiny";
 
@@ -93,31 +89,6 @@ pub fn paint(painter: &Painter, combo: &Combo, s: Scale, icons: &mut ItemIcons) 
         let label =
             painter.layout_job(LayoutJob::single_section(DESTINY.into(), sans(font, QUIET, rect.height())));
         outlined_at(painter, &label, rect.min, Some(QUIET), SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
-    }
-    if let (Some(other), Some(row)) = (&combo.other, p.other) {
-        let label = format!("or {}:", other.name);
-        let label = painter.layout_job(LayoutJob::single_section(
-            label,
-            sans(fonts::strong(s.len(LABEL)), QUIET, row.height()),
-        ));
-        let mut x = row.left() + label.size().x + s.len(OTHER_GAP);
-        outlined_at(painter, &label, row.min, Some(QUIET), SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
-        let side = s.len(place::COMBO_ALT_ICON);
-        for item in &other.items {
-            if x + side > row.right() + 0.01 {
-                break;
-            }
-            if let Some(texture) = icons.texture(painter.ctx(), item.id) {
-                icon(
-                    painter,
-                    Rect::from_min_size(pos2(x, row.top()), Vec2::splat(side)),
-                    texture,
-                    OTHER_CORNER,
-                    s,
-                );
-            }
-            x += side + s.len(OTHER_ICON_GAP);
-        }
     }
 }
 
@@ -273,7 +244,6 @@ fn shade(rect: Rect) -> Mesh {
 mod tests {
     use super::*;
     use crate::fonts::UiFaces;
-    use augur_core::combo::OtherBuild;
     use augur_core::icons::Icons;
     use augur_core::overlay::Item;
     use egui::epaint::{RectShape, TextShape};
@@ -316,10 +286,7 @@ mod tests {
                 item(4005, "Imperial Mandate"),
                 item(4628, "Horizon Focus"),
             ],
-            other: Some(OtherBuild {
-                name: "AD".into(),
-                items: [3032, 3085, 3153, 3031].iter().map(|id| item(*id, "")).collect(),
-            }),
+            rows: vec![],
             expanded,
             destiny: false,
             counts: vec![],
@@ -602,7 +569,7 @@ mod tests {
         frame();
         let shapes = frame();
         let textures = ctx.tex_manager().read().num_allocated();
-        assert_eq!(textures, 1 + 7, "the font atlas and each icon shown, decoded once");
+        assert_eq!(textures, 1 + 3, "the font atlas and each icon shown, decoded once");
         for _ in 0..2000 {
             assert_eq!(frame(), shapes);
         }
@@ -610,7 +577,7 @@ mod tests {
     }
 
     #[test]
-    fn expanded_each_item_has_its_name_then_the_other_build_its_icons() {
+    fn expanded_each_item_has_its_name() {
         let shapes = painted(&ashe(true), 1.0);
         let p = place::combo(&ashe(true), 0, Scale::new(1080, 1.0));
         for (k, name) in ["Cosmic Drive", "Malignance", "Imperial Mandate"].iter().enumerate() {
@@ -619,25 +586,6 @@ mod tests {
         }
         let alone = line(&shapes, "Horizon Focus");
         assert_eq!(alone.pos.x, p.icons[3].left(), "no icon: the name alone at its place");
-        let label = line(&shapes, "or AD:");
-        assert_eq!((label.override_text_color, sections(label)[0].2), (Some(QUIET), 16.0));
-        let other = p.other.unwrap();
-        let row: Vec<&RectShape> =
-            pictures(&shapes).into_iter().filter(|r| r.rect.top() == other.top()).collect();
-        assert_eq!(row.len(), 4, "the other build's four icons");
-        assert!(row.iter().all(|r| r.rect.width() == 32.0 && r.corner_radius.nw == 3));
-        assert!((row[0].rect.left() - (other.left() + label.galley.size().x + 10.0)).abs() < 0.01);
-        assert!((row[1].rect.left() - row[0].rect.right() - 6.0).abs() < 0.01);
-        let mut many = ashe(true);
-        many.other.as_mut().unwrap().items = vec![Item { id: 3032, name: String::new() }; 12];
-        let shapes = painted(&many, 1.0);
-        let row: Vec<&RectShape> =
-            pictures(&shapes).into_iter().filter(|r| r.rect.top() == other.top()).collect();
-        assert!(
-            row.len() < 12 && row.iter().all(|r| r.rect.right() <= other.right() + 0.01),
-            "{}",
-            row.len()
-        );
     }
 
     #[test]
@@ -675,7 +623,7 @@ mod tests {
             condition: None,
             tip: None,
             items: vec![item(1001, "Boots"), item(1036, "Long Sword"), item(3070, "Tear of the Goddess")],
-            other: None,
+            rows: vec![],
             expanded: true,
             destiny: false,
             counts: vec![1, 2, 1],

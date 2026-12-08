@@ -5,7 +5,7 @@
 
 use crate::raster;
 use crate::stand_in::{self, GOLD, PRISMATIC, StandIn};
-use augur_core::combo::{Combo, OtherBuild, Progress, Track};
+use augur_core::combo::{Combo, Progress, Track};
 use augur_core::geometry::{self, Layout, card_frames};
 use augur_core::icons::Icons;
 use augur_core::lobby::{LobbySpells, SpellPair};
@@ -254,13 +254,12 @@ pub fn lobby(out: &Path, scale: f32, faces: impl Fn() -> UiFaces) -> usize {
 
 /// The combo tracker after the step 5 v3 mocks: Ashe's Archmage loop far, near and reached, fighting
 /// and dead with the shop open; ✦ Big Tahm one pick from done, fighting and dead with the timer;
-/// a chain with two picks left (far, red); Ezreal's build after respawn, at the shop, with the other
-/// build's row; Urgot dead with Weapon of Destiny, its item first and marked; Hecarim's starting
-/// items at the shop after his first pick, one of them twice. Returns how many.
+/// a chain with two picks left (far, red); Ezreal's build after respawn, at the shop; Urgot dead with
+/// Weapon of Destiny, its item first and marked; Hecarim's starting items at the shop after his first
+/// pick, one of them twice. Returns how many.
 pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
     let icons = Icons::decode(ICONS).expect("the built-in icons are valid");
     let item = |id, name: &str| Item { id, name: name.into() };
-    let ids = |list: &[i64]| list.iter().map(|id| item(*id, "")).collect::<Vec<_>>();
     let ashe = |now: &str, progress, expanded| Combo {
         title: "Archmage loop".into(),
         star: false,
@@ -273,7 +272,7 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
             item(4005, "Imperial Mandate"),
             item(4628, "Horizon Focus"),
         ],
-        other: Some(OtherBuild { name: "AD".into(), items: ids(&[3032, 3085, 3153, 3031]) }),
+        rows: vec![],
         expanded,
         destiny: false,
         counts: vec![],
@@ -290,7 +289,7 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
             item(3116, "Rylai's Crystal Scepter"),
             item(3065, "Spirit Visage"),
         ],
-        other: Some(OtherBuild { name: "Tank".into(), items: ids(&[3084, 3083, 2502, 6665]) }),
+        rows: vec![],
         expanded,
         destiny: false,
         counts: vec![],
@@ -307,7 +306,7 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
             item(3089, "Rabadon's Deathcap"),
             item(3135, "Void Staff"),
         ],
-        other: Some(OtherBuild { name: "AD".into(), items: ids(&[3078, 3004, 3161, 6694]) }),
+        rows: vec![],
         expanded: true,
         destiny: false,
         counts: vec![],
@@ -326,7 +325,7 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
             item(3748, "Titanic Hydra"),
             item(2501, "Overlord's Bloodmail"),
         ],
-        other: None,
+        rows: vec![],
         expanded: true,
         destiny: true,
         counts: vec![],
@@ -339,7 +338,7 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         condition: None,
         tip: None,
         items: vec![item(1001, "Boots"), item(1036, "Long Sword"), item(3070, "Tear of the Goddess")],
-        other: None,
+        rows: vec![],
         expanded: true,
         destiny: false,
         counts: vec![1, 2, 1],

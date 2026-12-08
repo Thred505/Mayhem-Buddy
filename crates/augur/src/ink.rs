@@ -60,7 +60,7 @@ pub fn of(overlay: &Overlay) -> Vec<Rect> {
             condition: _,
             tip: _,
             items: _,
-            other: _,
+            rows: _,
             expanded: _,
             destiny: _,
             counts: _,
@@ -146,7 +146,7 @@ impl Ink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use augur_core::combo::{OtherBuild, Progress, Track};
+    use augur_core::combo::{Progress, Track};
     use augur_core::geometry::{Layout, band_rows, capture_rect, card_frames};
     use augur_core::icons::Icons;
     use augur_core::overlay::{Grade, Item};
@@ -192,7 +192,7 @@ mod tests {
     }
 
     /// The combo tracker at its largest when `expanded` (a ✦ style, a goal, the rank to hold, a
-    /// long tip, four items and the other build), and compact while fighting.
+    /// long tip and four items), and compact while fighting.
     fn tracker(c: Rect, expanded: bool) -> Overlay {
         let item = |id, name: &str| Item { id, name: name.into() };
         Overlay {
@@ -214,10 +214,7 @@ mod tests {
                     item(3089, "Rabadon's Deathcap and a name too long for the column"),
                     item(3157, "Zhonya's Hourglass"),
                 ],
-                other: Some(OtherBuild {
-                    name: "AD".into(),
-                    items: vec![item(4629, "Cosmic Drive"), item(3118, "Malignance")],
-                }),
+                rows: vec![],
                 expanded,
                 destiny: false,
                 counts: vec![],
@@ -230,8 +227,8 @@ mod tests {
     fn start(c: Rect) -> Overlay {
         let mut o = tracker(c, true);
         let combo = o.combo.as_mut().unwrap();
-        (combo.title, combo.star, combo.track, combo.condition, combo.tip, combo.other) =
-            ("Start".into(), false, None, None, None, None);
+        (combo.title, combo.star, combo.track, combo.condition, combo.tip) =
+            ("Start".into(), false, None, None, None);
         combo.counts = vec![2, 1, 2, 1];
         o
     }

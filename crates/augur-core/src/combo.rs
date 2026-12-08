@@ -1,9 +1,11 @@
 //! The combo tracker: one block at the left edge, above the chat. While you fight it shows the style
 //! you're going for, how far along you are, the rank to hold and the next items as icons; while
-//! you're dead, and for `AFTER_RESPAWN` after, it grows to name the items and the other build.
+//! you're dead, and for `AFTER_RESPAWN` after, it grows to name the items, or to show the item paths
+//! (`builds::PathRow`).
 //! After the first pick, the "Start" tracker (`start`) names the starting items to buy.
 //! Pure: the overlay paints what this returns.
 
+use crate::builds::PathRow;
 use crate::notes::{CORE_BUILD, Scene, amount, base_item, label, shown};
 use crate::overlay::Item;
 use crate::styles::{Kind, Source};
@@ -47,14 +49,6 @@ pub enum Track {
     Needs { picks: Vec<String>, progress: Progress },
 }
 
-/// The other build's row: "or AD:" and its items.
-#[derive(Clone, Debug, PartialEq)]
-pub struct OtherBuild {
-    /// "AD", "AP" or "Tank".
-    pub name: String,
-    pub items: Vec<Item>,
-}
-
 /// What the tracker shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Combo {
@@ -70,10 +64,10 @@ pub struct Combo {
     pub tip: Option<String>,
     /// Up to `notes::ITEMS` items you don't own yet, in order.
     pub items: Vec<Item>,
-    /// Another build your champion plays, for the expanded tracker; `None` until the data has
-    /// builds.
-    pub other: Option<OtherBuild>,
-    /// While dead and for `AFTER_RESPAWN` after: the items with their names and the other build.
+    /// Expanded, with your champion's item paths in the list: one or two rows to draw in place of
+    /// the items' names. Empty otherwise.
+    pub rows: Vec<PathRow>,
+    /// While dead and for `AFTER_RESPAWN` after: the items with their names, or the rows.
     pub expanded: bool,
     /// The first item is your Weapon of Destiny item (`Scene::destiny`); the expanded tracker
     /// writes "Destiny" under it.
@@ -116,7 +110,7 @@ impl Combo {
             condition: style.and_then(|s| scene.hold_line(s)),
             tip,
             items,
-            other: None,
+            rows: vec![],
             expanded,
             destiny,
             counts: vec![],
@@ -155,7 +149,7 @@ pub fn start(scene: &Scene, held: &[i64]) -> Option<Combo> {
         condition: None,
         tip: None,
         items,
-        other: None,
+        rows: vec![],
         expanded: true,
         destiny: false,
         counts,
@@ -248,7 +242,7 @@ mod tests {
         let c = Combo::new(&scene(&pack, &styles, 1, &[1001], Some(&b)), false).unwrap();
         assert_eq!((c.title.as_str(), c.star, c.expanded), ("Missile loop", false, false));
         assert_eq!(c.items, vec![Item { id: 3118, name: "Malignance".into() }]);
-        assert_eq!((c.condition, c.tip, c.other), (None, None, None));
+        assert_eq!((c.condition, c.tip, c.rows), (None, None, vec![]));
     }
 
     #[test]
@@ -445,7 +439,8 @@ mod tests {
         assert_eq!(Combo::new(&s, false), None);
         let c = start(&s, &[]).unwrap();
         assert_eq!((c.title.as_str(), c.expanded, c.star, c.destiny), ("Start", true, false, false));
-        assert_eq!((&c.track, &c.condition, &c.tip, &c.other), (&None, &None, &None, &None));
+        assert_eq!((&c.track, &c.condition, &c.tip), (&None, &None, &None));
+        assert!(c.rows.is_empty(), "no paths on the Start tracker");
         assert_eq!(ids(&c.items), vec![1056, 2003], "in buying order, the potions once");
         assert_eq!((c.counts.as_slice(), c.count(1), c.count(9)), (&[1, 2][..], 2, 1));
         assert_eq!(counted(&c), names(&[("Doran's Ring", 1), ("Health Potion", 2)]));
