@@ -474,42 +474,53 @@ mod tests {
         }
     }
 
+    /// A row of the column, `h` high from `top`.
+    fn column_row(top: f32, h: f32) -> Rect {
+        Rect::from_min_size(pos2(COMBO_LEFT, top), vec2(COMBO_WIDTH, h))
+    }
+
     #[test]
-    fn the_compact_tracker_at_1080p_matches_the_mock() {
+    fn the_compact_tracker_stacks_its_rows_down_the_column() {
         let p = combo(&ashe(false), 0, Scale::new(1080, 1.0));
-        assert_eq!(p.title, Rect::from_min_size(pos2(34.0, 300.0), vec2(330.0, 36.0)));
-        assert_eq!(p.track, Some(Rect::from_min_size(pos2(34.0, 336.0), vec2(330.0, 28.0))));
-        assert_eq!(
-            p.condition,
-            Some(Rect::from_min_size(pos2(34.0, 366.0), vec2(330.0, 24.0))),
-            "2 px above"
-        );
-        assert_eq!(p.rule, Some(Rect::from_min_size(pos2(17.0, 366.0), vec2(12.0, 24.0))));
-        let lefts: Vec<f32> = p.icons.iter().map(|r| r.left()).collect();
-        assert_eq!(lefts, vec![36.0, 84.0, 132.0, 180.0], "2 px in, 8 px apart");
-        assert!(p.icons.iter().all(|r| r.top() == 400.0 && r.width() == 40.0 && r.height() == 40.0));
+        assert_eq!(p.title, column_row(COMBO_TOP, COMBO_TITLE));
+        let track = p.track.unwrap();
+        assert_eq!(track, column_row(p.title.bottom(), COMBO_TRACK));
+        let condition = p.condition.unwrap();
+        assert_eq!(condition, column_row(track.bottom() + COMBO_GAPS[0], COMBO_LINE), "a gap above");
+        let (dx, w, h) = COMBO_RULE;
+        assert_eq!(p.rule, Some(Rect::from_min_size(pos2(COMBO_LEFT - dx, condition.top()), vec2(w, h))));
+        let top = condition.bottom() + COMBO_GAPS[1];
+        let at = |k: usize| pos2(COMBO_LEFT + COMBO_INSET + k as f32 * (COMBO_ICON + COMBO_ICON_GAP), top);
+        let icons: Vec<Rect> = (0..4).map(|k| Rect::from_min_size(at(k), Vec2::splat(COMBO_ICON))).collect();
+        assert_eq!(p.icons, icons, "inset, evenly apart");
         assert!(p.names.is_empty() && p.tip.is_none(), "names: expanded only");
-        assert_eq!(p.shade, Rect::from_center_size(pos2(144.0, 370.0), vec2(520.0, 320.0)));
-        assert_eq!(p.ink, Rect::from_min_max(pos2(12.0, 295.0), pos2(369.0, 445.0)));
+        let bottom = icons[0].bottom();
+        let (dx, rx, ry) = COMBO_SHADE;
+        let middle = pos2(COMBO_LEFT + dx, (COMBO_TOP + bottom) / 2.0);
+        assert_eq!(p.shade, Rect::from_center_size(middle, vec2(2.0 * rx, bottom - COMBO_TOP + 2.0 * ry)));
+        let block = Rect::from_min_max(pos2(COMBO_LEFT, COMBO_TOP), pos2(COMBO_LEFT + COMBO_WIDTH, bottom));
+        assert_eq!(p.ink, block.union(p.rule.unwrap()).expand(COMBO_INK_MARGIN));
     }
 
     #[test]
     fn the_expanded_tracker_names_each_item() {
         let p = combo(&ashe(true), 0, Scale::new(1080, 1.0));
+        let first = p.condition.unwrap().bottom() + COMBO_GAPS[2];
+        let step = COMBO_GAPS[2] + COMBO_ICON;
         let tops: Vec<f32> = p.icons.iter().map(|r| r.top()).collect();
-        assert_eq!(tops, vec![398.0, 446.0, 494.0, 542.0], "8 px between rows");
-        assert!(p.icons.iter().all(|r| r.left() == 36.0 && r.width() == 40.0));
-        assert_eq!(
-            p.names[0],
-            Rect::from_min_max(pos2(88.0, 398.0), pos2(364.0, 438.0)),
-            "12 px after the icon"
+        assert_eq!(tops, (0..4).map(|k| first + k as f32 * step).collect::<Vec<_>>(), "a gap above each row");
+        assert!(p.icons.iter().all(|r| r.left() == COMBO_LEFT + COMBO_INSET && r.width() == COMBO_ICON));
+        let name = Rect::from_min_max(
+            pos2(p.icons[0].right() + COMBO_NAME_GAP, first),
+            pos2(COMBO_LEFT + COMBO_WIDTH, first + COMBO_ICON),
         );
-        assert_eq!(p.shade.center().y, (300.0 + 582.0) / 2.0);
+        assert_eq!(p.names[0], name, "a gap after the icon, to the column's edge");
+        assert_eq!(p.shade.center().y, (COMBO_TOP + p.icons[3].bottom()) / 2.0);
         let mut core = ashe(true);
         (core.track, core.condition) = (None, None);
         let p = combo(&core, 0, Scale::new(1080, 1.0));
         assert_eq!((p.track, p.condition, p.rule), (None, None, None));
-        assert_eq!(p.icons[0].top(), 344.0, "the items move up under the title");
+        assert_eq!(p.icons[0].top(), p.title.bottom() + COMBO_GAPS[2], "the items move up under the title");
     }
 
     #[test]
@@ -517,15 +528,17 @@ mod tests {
         let mut big = ashe(true);
         big.tip = Some("Grow huge; with AP, Q reaches from far".into());
         let p = combo(&big, 2, Scale::new(1080, 1.0));
-        assert_eq!(p.tip, Some(Rect::from_min_size(pos2(34.0, 390.0), vec2(330.0, 48.0))));
-        assert_eq!(p.icons[0].top(), 446.0);
-        assert_eq!(p.icons[3].bottom(), 630.0, "the largest block");
+        let tip = p.tip.unwrap();
+        assert_eq!(tip, column_row(p.condition.unwrap().bottom(), 2.0 * COMBO_LINE));
+        assert_eq!(p.icons[0].top(), tip.bottom() + COMBO_GAPS[2]);
+        let largest = p.icons[3].bottom();
+        assert_eq!(largest, tip.bottom() + 4.0 * (COMBO_GAPS[2] + COMBO_ICON), "the largest block");
         assert_eq!(combo(&big, 0, Scale::new(1080, 1.0)).tip, None, "no lines, no row");
         for (_, h) in SCREENS {
             let u = h as f32 / 1080.0;
             let p = combo(&big, 2, Scale::new(h, 1.0));
             assert!(p.ink.bottom() < 820.0 * u, "{h}: above the chat");
-            assert!(near(p.title.left(), 34.0 * u) && near(p.icons[3].bottom(), 630.0 * u), "{h}");
+            assert!(near(p.title.left(), COMBO_LEFT * u) && near(p.icons[3].bottom(), largest * u), "{h}");
         }
     }
 
@@ -549,8 +562,8 @@ mod tests {
         assert!(near(pt.note.width(), 170.0 / 1.5) && near(pt.corner, 8.0 / 1.5));
         let p = combo(&ashe(false), 0, Scale::new(1440, 2.0));
         assert!(
-            near(p.title.left(), 34.0 * 1440.0 / 1080.0 / 2.0)
-                && near(p.icons[0].width(), 40.0 * 1440.0 / 1080.0 / 2.0)
+            near(p.title.left(), COMBO_LEFT * 1440.0 / 1080.0 / 2.0)
+                && near(p.icons[0].width(), COMBO_ICON * 1440.0 / 1080.0 / 2.0)
         );
     }
 
@@ -560,16 +573,35 @@ mod tests {
         let mut c = ashe(true);
         c.destiny = true;
         let p = combo(&c, 0, s);
-        assert_eq!(p.destiny, Some(Rect::from_min_max(pos2(36.0, 442.0), pos2(364.0, 462.0))), "4 px under");
-        let tops: Vec<f32> = p.icons.iter().map(|r| r.top()).collect();
-        assert_eq!(tops, vec![398.0, 470.0, 518.0, 566.0], "8 px under the label");
-        assert_eq!(p.icons[3].bottom(), 606.0);
-        assert!(combo_bounds(&c, s).contains_rect(p.destiny.unwrap()));
+        assert_eq!(
+            p.icons[0].top(),
+            p.condition.unwrap().bottom() + COMBO_GAPS[2],
+            "the first item as without it"
+        );
+        let label = destiny_under(p.icons[0]);
+        assert_eq!(p.destiny, Some(label), "a gap under the icon, from its left edge");
+        let step = COMBO_GAPS[2] + COMBO_ICON;
+        let tops: Vec<f32> = p.icons[1..].iter().map(|r| r.top()).collect();
+        let expect: Vec<f32> = (0..3).map(|k| label.bottom() + COMBO_GAPS[2] + k as f32 * step).collect();
+        assert_eq!(tops, expect, "the rows below start a gap under the label");
+        assert!(combo_bounds(&c, s).contains_rect(label));
         c.tip = Some("Grow huge; with AP, Q reaches from far".into());
         assert!(combo(&c, 2, s).ink.bottom() < 820.0, "the largest block still clears the chat");
         let mut compact = ashe(false);
         compact.destiny = true;
         assert_eq!(combo(&compact, 0, s), combo(&ashe(false), 0, s), "the compact has no label");
+    }
+
+    /// The "Destiny" label's row under `icon`: a gap below it, from its left edge to the column's.
+    fn destiny_under(icon: Rect) -> Rect {
+        let (gap, h) = COMBO_DESTINY;
+        let top = icon.bottom() + gap;
+        Rect::from_min_max(pos2(icon.left(), top), pos2(COMBO_LEFT + COMBO_WIDTH, top + h))
+    }
+
+    /// A line box `h` high from `left` to `right`, centred on `middle`.
+    fn centred(left: f32, right: f32, middle: f32, h: f32) -> Rect {
+        Rect::from_min_max(pos2(left, middle - h / 2.0), pos2(right, middle + h / 2.0))
     }
 
     /// A path row of `ids`, none owned.
@@ -592,22 +624,30 @@ mod tests {
     }
 
     #[test]
-    fn path_rows_at_1080p_match_the_mock() {
+    fn path_rows_place_their_icons_lift_and_or_by_the_gaps() {
         let p = combo(&ashe_paths(), 0, Scale::new(1080, 1.0));
         assert!(p.icons.is_empty() && p.names.is_empty(), "the rows replace the items and their names");
+        let (x0, step) = (COMBO_LEFT + COMBO_INSET, COMBO_ICON + COMBO_ROW_ICON_GAP);
+        let fourth = x0 + 3.0 * step - COMBO_ROW_ICON_GAP + COMBO_ROW_FOURTH_GAP;
         let lefts: Vec<f32> = p.rows[0].icons.iter().map(|r| r.left()).collect();
-        assert_eq!(lefts, vec![36.0, 82.0, 128.0, 182.0], "6 px apart, the 4th 14 px after the 3rd");
+        assert_eq!(lefts, vec![x0, x0 + step, x0 + 2.0 * step, fourth], "evenly apart, the 4th further");
+        let top = p.condition.unwrap().bottom() + COMBO_GAPS[2] + COMBO_ROW_FIRST;
         assert!(
-            p.rows[0].icons.iter().all(|r| r.top() == 400.0 && r.size() == vec2(40.0, 40.0)),
-            "2 px lower"
+            p.rows[0].icons.iter().all(|r| r.top() == top && r.size() == Vec2::splat(COMBO_ICON)),
+            "a little lower than an item row"
         );
-        assert!(p.rows[1].icons.iter().all(|r| r.top() == 450.0), "10 px between the rows");
-        let lift = Rect::from_min_max(pos2(234.0, 408.0), pos2(364.0, 432.0));
-        assert_eq!(p.rows[0].lift, lift, "12 px after the 4th icon, centred on the icons");
+        let second = top + COMBO_ICON + COMBO_ROW_GAP;
+        assert!(p.rows[1].icons.iter().all(|r| r.top() == second), "a gap between the rows");
+        let right = COMBO_LEFT + COMBO_WIDTH;
+        let lift =
+            centred(fourth + COMBO_ICON + COMBO_LIFT_GAP, right, top + COMBO_ICON / 2.0, COMBO_LIFT_LINE);
+        assert_eq!(p.rows[0].lift, lift, "a gap after the 4th icon, centred on the icons");
         assert_eq!(p.rows[0].or, None);
-        assert_eq!(p.rows[1].or, Some(Rect::from_min_max(pos2(4.0, 458.0), pos2(28.0, 482.0))), "8 px left");
-        assert_eq!(p.shade.center().y, (300.0 + 490.0) / 2.0);
-        assert_eq!(p.ink.left(), 4.0 - 5.0, "the ink holds the hanging \"or\"");
+        let (gap, w) = COMBO_OR;
+        let or = centred(x0 - gap - w, x0 - gap, second + COMBO_ICON / 2.0, COMBO_LIFT_LINE);
+        assert_eq!(p.rows[1].or, Some(or), "a gap left of the icons");
+        assert_eq!(p.shade.center().y, (COMBO_TOP + second + COMBO_ICON) / 2.0);
+        assert_eq!(p.ink.left(), or.left() - COMBO_INK_MARGIN, "the ink holds the hanging \"or\"");
     }
 
     #[test]
@@ -615,8 +655,10 @@ mod tests {
         let mut c = ashe_paths();
         c.rows[1] = path_row(&[6676, 3085, 3031], Some(-14));
         let p = combo(&c, 0, Scale::new(1080, 1.0));
-        assert_eq!((p.rows[1].icons.len(), p.rows[1].lift.left()), (3, 168.0 + 12.0));
-        assert_eq!(p.rows[0].lift.left(), 234.0);
+        let third = COMBO_LEFT + COMBO_INSET + 3.0 * COMBO_ICON + 2.0 * COMBO_ROW_ICON_GAP;
+        assert_eq!((p.rows[1].icons.len(), p.rows[1].icons[2].right()), (3, third));
+        assert_eq!(p.rows[1].lift.left(), third + COMBO_LIFT_GAP);
+        assert_eq!(p.rows[0].lift.left(), p.rows[0].icons[3].right() + COMBO_LIFT_GAP);
     }
 
     #[test]
@@ -624,8 +666,12 @@ mod tests {
         let mut c = ashe_paths();
         c.destiny = true;
         let p = combo(&c, 0, Scale::new(1080, 1.0));
-        assert_eq!(p.destiny, Some(Rect::from_min_max(pos2(36.0, 444.0), pos2(364.0, 464.0))), "4 px under");
-        assert!(p.rows[1].icons.iter().all(|r| r.top() == 474.0), "10 px under the label");
+        let label = destiny_under(p.rows[0].icons[0]);
+        assert_eq!(p.destiny, Some(label), "a gap under the icon");
+        assert!(
+            p.rows[1].icons.iter().all(|r| r.top() == label.bottom() + COMBO_ROW_GAP),
+            "a row gap under it"
+        );
     }
 
     #[test]

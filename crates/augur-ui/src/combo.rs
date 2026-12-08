@@ -49,6 +49,8 @@ const CHECK_POINTS: [Vec2; 3] = [vec2(0.0, 0.55), vec2(0.38, 0.92), vec2(1.0, 0.
 const CHECK_WIDTH: (f32, f32) = (6.0, 3.0);
 /// The word before row 2.
 const OR: &str = "or";
+/// The item icons' corners, and an owned item's dimming under them.
+const CORNER: f32 = 4.0;
 
 /// Paint `combo` on `painter`, the overlay window's, at the scale of the game under it.
 pub fn paint(painter: &Painter, combo: &Combo, s: Scale, icons: &mut ItemIcons) {
@@ -80,7 +82,7 @@ pub fn paint(painter: &Painter, combo: &Combo, s: Scale, icons: &mut ItemIcons) 
     for (k, item) in items.iter().enumerate() {
         let (Some(at), texture) = (p.icons.get(k), icons.texture(painter.ctx(), item.id)) else { continue };
         if let Some(texture) = texture {
-            icon(painter, *at, texture, 4.0, s);
+            icon(painter, *at, texture, CORNER, s);
         }
         // Expanded, the name: beside its icon, or alone at the icon's place without one.
         if let Some(rect) = p.names.get(k) {
@@ -115,7 +117,7 @@ pub fn paint(painter: &Painter, combo: &Combo, s: Scale, icons: &mut ItemIcons) 
 fn path_row(painter: &Painter, row: &PathRow, at: &place::RowPlace, s: Scale, icons: &mut ItemIcons) {
     for (item, rect) in row.items.iter().zip(&at.icons) {
         if let Some(texture) = icons.texture(painter.ctx(), item.item.id) {
-            icon(painter, *rect, texture, 4.0, s);
+            icon(painter, *rect, texture, CORNER, s);
         }
         if item.owned {
             done(painter, *rect, s);
@@ -150,7 +152,7 @@ fn lift_color(tenths: i16) -> Color32 {
 /// An owned item's mark over its icon in `rect`: the icon dimmed, and a ✓ inside its lower-right
 /// corner.
 fn done(painter: &Painter, rect: Rect, s: Scale) {
-    painter.add(RectShape::filled(rect, s.len(4.0), Color32::from_black_alpha(DONE_DIM)));
+    painter.add(RectShape::filled(rect, s.len(CORNER), Color32::from_black_alpha(DONE_DIM)));
     let side = s.len(CHECK);
     let at = rect.right_bottom() - Vec2::splat(side + s.len(CHECK_IN));
     let points: Vec<Pos2> = CHECK_POINTS.iter().map(|p| at + *p * side).collect();
@@ -451,11 +453,11 @@ mod tests {
         let title = line(&shapes, "Archmage loop");
         assert_eq!(title.override_text_color, Some(INK));
         assert!((title.angle - TILT.to_radians()).abs() < 1e-6);
-        assert_eq!(title.galley.job.sections[0].format.font_id, fonts::brush(28.0));
+        assert_eq!(title.galley.job.sections[0].format.font_id, fonts::brush(TITLE));
         let p = place::combo(&ashe(false), 0, Scale::new(1080, 1.0));
         let icons: Vec<Rect> = pictures(&shapes).iter().map(|r| r.rect).collect();
         assert_eq!(icons, p.icons[..3].to_vec(), "Horizon Focus has no icon: its place stays empty");
-        assert!(pictures(&shapes).iter().all(|r| r.corner_radius.nw == 4));
+        assert!(pictures(&shapes).iter().all(|r| r.corner_radius.nw == CORNER as u8));
     }
 
     #[test]
@@ -468,9 +470,9 @@ mod tests {
             let shapes = painted(&c, 1.0);
             let t = line(&shapes, "haste 85 / 255");
             let expect = vec![
-                ("haste ".into(), QUIET, 18.0),
-                ("85".into(), color, 23.0),
-                (" / 255".into(), QUIET, 18.0),
+                ("haste ".into(), QUIET, BODY),
+                ("85".into(), color, NUMBER),
+                (" / 255".into(), QUIET, BODY),
             ];
             assert_eq!(sections(t), expect, "{progress:?}");
             assert_eq!(t.override_text_color, None, "the ink keeps each part's color");
@@ -484,7 +486,7 @@ mod tests {
         let mut c = ashe(false);
         c.track = Some(Track::Needs { picks: vec!["Tank Engine".into()], progress: Progress::Near });
         let shapes = painted(&c, 1.0);
-        let expect = vec![("needs ".into(), QUIET, 18.0), ("Tank Engine".into(), NEAR, 23.0)];
+        let expect = vec![("needs ".into(), QUIET, BODY), ("Tank Engine".into(), NEAR, NUMBER)];
         assert_eq!(sections(line(&shapes, "needs Tank Engine")), expect);
         let many = ["Goliath", "Tank Engine", "Upgrade Immolate", "Shield Bash"].map(String::from).to_vec();
         c.track = Some(Track::Needs { picks: many, progress: Progress::Far });
@@ -492,14 +494,14 @@ mod tests {
         let cut = lines(&shapes)[1];
         let text = cut.galley.text();
         assert!(text.starts_with("needs Goliath") && !text.ends_with(", …"), "{text:?}");
-        assert!(text.ends_with('…') && cut.galley.size().x <= 330.0, "{text:?}");
+        assert!(text.ends_with('…') && cut.galley.size().x <= place::COMBO_WIDTH, "{text:?}");
         assert_eq!(sections(cut).last().map(|s| s.1), Some(QUIET), "the dots are quiet");
         c.track =
             Some(Track::Needs { picks: vec!["Supercalifragilistic".repeat(3)], progress: Progress::Near });
         let shapes = painted(&c, 1.0);
         let one = lines(&shapes)[1];
         assert!(
-            one.galley.text().ends_with('…') && one.galley.size().x <= 330.0,
+            one.galley.text().ends_with('…') && one.galley.size().x <= place::COMBO_WIDTH,
             "one name too long is cut inside"
         );
     }
@@ -509,7 +511,7 @@ mod tests {
         let mut c = ashe(false);
         c.track = Some(Track::Needs { picks: vec![], progress: Progress::Far });
         let shapes = painted(&c, 1.0);
-        assert_eq!(sections(line(&shapes, "needs")), vec![("needs".into(), QUIET, 18.0)]);
+        assert_eq!(sections(line(&shapes, "needs")), vec![("needs".into(), QUIET, BODY)]);
     }
 
     #[test]
@@ -540,7 +542,7 @@ mod tests {
         assert_eq!(rows.len(), 2, "{rows:?}");
         let width = |t: &str| t.chars().count() as f32;
         assert!((width(rows[0]) - width(rows[1])).abs() < 12.0, "broken near the middle: {rows:?}");
-        assert!(tip.galley.size().x <= 330.0 && tip.override_text_color == Some(TEXT));
+        assert!(tip.galley.size().x <= place::COMBO_WIDTH && tip.override_text_color == Some(TEXT));
         let p = place::combo(&c, 2, Scale::new(1080, 1.0));
         assert_eq!(tip.pos, p.tip.unwrap().min);
         assert_eq!(pictures(&shapes)[0].rect, p.icons[0], "the icons move down under its two rows");
@@ -580,7 +582,7 @@ mod tests {
         let shapes = painted(&c, 1.0);
         let title = lines(&shapes)[0];
         assert!(
-            title.galley.text().ends_with('…') && title.galley.size().x <= 330.0,
+            title.galley.text().ends_with('…') && title.galley.size().x <= place::COMBO_WIDTH,
             "{:?}",
             title.galley.text()
         );
@@ -609,11 +611,11 @@ mod tests {
         let (px, pt) = (painted(&ashe(true), 1.0), painted(&ashe(true), 1.5));
         let (a, b) = (line(&px, "Malignance"), line(&pt, "Malignance"));
         assert!((b.pos - (a.pos.to_vec2() / 1.5).to_pos2()).length() < 0.01);
-        assert!((sections(b)[0].2 - 18.0 / 1.5).abs() < 1e-4);
+        assert!((sections(b)[0].2 - BODY / 1.5).abs() < 1e-4);
         let (a, b) = (pictures(&px)[0].rect, pictures(&pt)[0].rect);
         assert!(
             (b.min - (a.min.to_vec2() / 1.5).to_pos2()).length() < 0.01
-                && (b.width() - 40.0 / 1.5).abs() < 1e-4
+                && (b.width() - place::COMBO_ICON / 1.5).abs() < 1e-4
         );
     }
 
@@ -666,7 +668,7 @@ mod tests {
             (label.pos, label.override_text_color, label.angle),
             (p.destiny.unwrap().min, Some(QUIET), 0.0)
         );
-        assert_eq!(label.galley.job.sections[0].format.font_id, fonts::strong(16.0));
+        assert_eq!(label.galley.job.sections[0].format.font_id, fonts::strong(LABEL));
         let plain = painted(&ashe(true), 1.0);
         assert_eq!(
             shapes.len(),
@@ -703,7 +705,7 @@ mod tests {
         let texts: Vec<&str> = lines(&shapes).iter().map(|t| t.galley.text()).collect();
         assert_eq!(texts, vec!["Start", "Boots", "Long Sword ×2", "Tear of the Goddess"]);
         let two = line(&shapes, "Long Sword ×2");
-        assert_eq!(sections(two), vec![("Long Sword".into(), TEXT, 18.0), (" ×2".into(), QUIET, 18.0)]);
+        assert_eq!(sections(two), vec![("Long Sword".into(), TEXT, BODY), (" ×2".into(), QUIET, BODY)]);
         assert_eq!(two.override_text_color, None, "each part keeps its color");
         assert_eq!(line(&shapes, "Boots").override_text_color, Some(TEXT), "one of it: no count");
         let mut long = start();
@@ -763,8 +765,8 @@ mod tests {
         let p = place::combo(&jinx(), 0, Scale::new(1080, 1.0));
         let drawn: Vec<Rect> = pictures(&shapes).iter().map(|r| r.rect).collect();
         let placed: Vec<Rect> = p.rows.iter().flat_map(|r| r.icons.clone()).collect();
-        assert_eq!(drawn, placed, "eight icons, 4 px corners");
-        assert!(pictures(&shapes).iter().all(|r| r.corner_radius.nw == 4));
+        assert_eq!(drawn, placed, "eight icons");
+        assert!(pictures(&shapes).iter().all(|r| r.corner_radius.nw == CORNER as u8));
         let texts: Vec<&str> = lines(&shapes).iter().map(|t| t.galley.text()).collect();
         assert_eq!(texts, vec!["Core build", "+3.4%", "+2.5%", "or"], "no item names");
         assert!(checks(&shapes).is_empty(), "nothing owned, nothing done");
@@ -788,8 +790,8 @@ mod tests {
             let t = line(&shapes, &format!("{number}%"));
             // A quiet number and its quiet "%" are one section.
             let expect = match color {
-                QUIET => vec![(format!("{number}%"), QUIET, 16.0)],
-                _ => vec![(number.into(), color, 16.0), ("%".into(), QUIET, 16.0)],
+                QUIET => vec![(format!("{number}%"), QUIET, LABEL)],
+                _ => vec![(number.into(), color, LABEL), ("%".into(), QUIET, LABEL)],
             };
             assert_eq!(sections(t), expect, "{lift}");
             assert_eq!(t.override_text_color, None, "each part keeps its colour");
@@ -825,12 +827,13 @@ mod tests {
             })
             .collect();
         assert_eq!(dims.len(), 1);
-        assert_eq!((dims[0].rect, dims[0].corner_radius.nw), (at, 4));
+        assert_eq!((dims[0].rect, dims[0].corner_radius.nw), (at, CORNER as u8));
         let strokes: Vec<(f32, Color32)> =
             checks(&shapes).iter().map(|p| (p.stroke.width, solid(&p.stroke.color))).collect();
-        assert_eq!(strokes, vec![(6.0, OUTLINE), (3.0, REACHED)], "the underlay, then the teal");
-        let corner = at.right_bottom() - Vec2::splat(20.0);
-        let expect = [vec2(0.0, 9.35), vec2(6.46, 15.64), vec2(17.0, 2.04)].map(|v| corner + v);
+        let (under, over) = CHECK_WIDTH;
+        assert_eq!(strokes, vec![(under, OUTLINE), (over, REACHED)], "the underlay, then the teal");
+        let corner = at.right_bottom() - Vec2::splat(CHECK + CHECK_IN);
+        let expect = CHECK_POINTS.map(|v| corner + v * CHECK);
         for (got, want) in checks(&shapes)[1].points.iter().zip(expect) {
             assert!((*got - want).length() < 0.01, "{got:?} {want:?}");
         }
@@ -848,7 +851,7 @@ mod tests {
             let shapes = painted(&jinx(), ppp);
             let or = place::combo(&jinx(), 0, Scale::new(1080, ppp)).rows[1].or.unwrap();
             let t = line(&shapes, "or");
-            assert_eq!((t.override_text_color, sections(t)[0].2), (Some(QUIET), 16.0 / ppp), "{ppp}");
+            assert_eq!((t.override_text_color, sections(t)[0].2), (Some(QUIET), LABEL / ppp), "{ppp}");
             assert!((t.pos.x + t.galley.size().x - or.right()).abs() < 0.01 && t.pos.y == or.top(), "{ppp}");
             assert!(t.pos.x >= or.left(), "the \"or\" fits its box at {ppp}");
             assert_eq!(
