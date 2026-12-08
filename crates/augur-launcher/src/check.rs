@@ -77,6 +77,44 @@ mod tests {
     use crate::testkit::{FakeNet, signed, v};
     use augur_sign::key::generate;
 
+    /// The v0.5.1 release's own two files, byte for byte, as its release job wrote them.
+    const V0_5_1_MANIFEST: &str = concat!(
+        r#"{"format":1,"name":"augur-app.exe","version":"0.5.1","size":"#,
+        r#"11493888,"sha256":"d75256f92f0a9eaf14bbe6abdb87c36360bfc0aea9e5456d4ef2339d20339572"}"#,
+        "\n"
+    );
+    const V0_5_1_SIG: &str = concat!(
+        "e94e94b69ee41b7e5c27588148bf2fc8ea8302bee1914d8a0e618b2577580a86",
+        "3a3c94ae0e3337c393ebe3017b70f341d69416fd38bf5f10ab58904d0c6cca09",
+        "\n"
+    );
+
+    #[test]
+    fn the_v0_5_1_release_files_verify_with_the_release_key() {
+        assert_eq!((V0_5_1_MANIFEST.len(), V0_5_1_SIG.len()), (146, 129), "the files as published");
+        let net = FakeNet::new().with(MANIFEST_URL, V0_5_1_MANIFEST).with(&sig_url(v("0.5.1")), V0_5_1_SIG);
+        match check(&net, Some(v("0.5.0")), None, augur_sign::KEYS) {
+            Check::Newer { manifest, bytes } => {
+                assert_eq!(manifest.version, v("0.5.1"));
+                assert_eq!(bytes, V0_5_1_MANIFEST.as_bytes());
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn what_the_release_job_writes_the_check_reads() {
+        // `augur-sign manifest` prints the JSON and a line break; `augur-sign sign` writes the
+        // signature's text beside it.
+        let pair = generate().unwrap();
+        let manifest = format!("{}\n", Manifest::for_app(b"MZ app", v("0.5.2")).to_json()).into_bytes();
+        let sig = key::sign(&pair.private, CONTEXT, &manifest).unwrap();
+        let net = FakeNet::new()
+            .with(MANIFEST_URL, manifest)
+            .with(&sig_url(v("0.5.2")), augur_sign::manifest::signature_text(&sig));
+        assert!(matches!(check(&net, Some(v("0.5.1")), None, &[pair.public]), Check::Newer { .. }));
+    }
+
     #[test]
     fn a_newer_signed_release_is_found_without_downloading_the_app() {
         let pair = generate().unwrap();

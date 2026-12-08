@@ -4,7 +4,7 @@ use crate::check::{MANIFEST_URL, app_url, sig_url};
 use crate::net::{Net, STOPPED};
 use augur_sign::key::{self, KeyPair};
 use augur_sign::manifest::CONTEXT;
-use augur_sign::{Manifest, Version, hex};
+use augur_sign::{Manifest, Version};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
@@ -80,7 +80,7 @@ impl Net for FakeNet {
 pub fn signed(pair: &KeyPair, version: &str, app: &[u8]) -> (Vec<u8>, String) {
     let manifest = Manifest::for_app(app, v(version)).to_json().into_bytes();
     let sig = key::sign(&pair.private, CONTEXT, &manifest).unwrap();
-    (manifest, format!("{}\n", hex::encode(&sig)))
+    (manifest, augur_sign::manifest::signature_text(&sig))
 }
 
 /// An empty folder under the system temp dir, unique to this test name and process.

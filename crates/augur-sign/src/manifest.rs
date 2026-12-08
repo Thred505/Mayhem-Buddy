@@ -87,6 +87,12 @@ impl Manifest {
     }
 }
 
+/// The text of `augur-app.json.sig` for `signature`: lowercase hex and a line break. The release job
+/// writes it, and the launcher reads it back with `hex::decode`.
+pub fn signature_text(signature: &[u8]) -> String {
+    format!("{}\n", hex::encode(signature))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

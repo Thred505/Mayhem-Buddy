@@ -87,7 +87,7 @@ fn sign(file: &Path) -> Result<(), String> {
     let signature = key::sign(&private, manifest::CONTEXT, &message)
         .map_err(|_| format!("{KEY_VAR} isn't an Ed25519 private key"))?;
     let out = sig_path(file);
-    std::fs::write(&out, format!("{}\n", hex::encode(&signature)))
+    std::fs::write(&out, manifest::signature_text(&signature))
         .map_err(|e| format!("can't write {}: {e}", out.display()))?;
     println!("Signed {} into {}", file.display(), out.display());
     Ok(())
