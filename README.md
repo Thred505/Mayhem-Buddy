@@ -106,8 +106,8 @@ installed Augur with a higher version ignores it.
 
 The build also reads ARAMKit's champion files, one a second and only when ARAMKit publishes a new
 data set. It keeps what passed in `data/sources/aramkit.json`, with no game counts and no rates but
-the item paths' lifts, and a stopped download resumes from there. Review files go to `target/` and
-aren't committed:
+the lifts of item paths and 4th items, and a stopped download resumes from there. Review files go to
+`target/` and aren't committed:
 `style-candidates.json` (augment pairs on eight or more champions' chains, ideas for hand entries)
 and `style-auto-sources.json` (where each auto entry came from).
 
