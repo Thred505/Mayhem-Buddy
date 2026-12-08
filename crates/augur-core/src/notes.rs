@@ -2,11 +2,12 @@
 //! cards, and what shows while you're dead. Pure: the run loop and the overlay only display what this
 //! returns.
 
+use crate::builds::FINISHED_GOLD;
 use crate::goals::{base_at_rank, cooldown_now};
 use crate::pack::{DataPack, Tier};
 use crate::reasons::Reasons;
 use crate::riot::Build;
-use crate::styles::{Damage, Goal, Hold, Kind, SLOTS, Source, Style, StylePack};
+use crate::styles::{Damage, Goal, Hold, Kind, SLOTS, Source, Style, StylePack, WEAPON_OF_DESTINY};
 
 /// The title while you're dead with no style started.
 pub const CORE_BUILD: &str = "Core build";
@@ -206,8 +207,9 @@ impl Scene<'_> {
 
     /// One note for an offered augment, the first that applies: goal progress, a chain you've
     /// started, a strong pair with a pick, a pick it feeds or that feeds it, a style it unlocks,
-    /// then why it's strong (S, A) or weak (D) on your champion. A trap on your champion gets no
-    /// chain, pair, feed, unlock or strong line (a D card keeps its weak line), and a D card no
+    /// then why it's strong (S, A) or weak (D) on your champion; Weapon of Destiny's line, the item
+    /// to finish first, shows at any tier. A trap on your champion gets no chain, pair, feed, unlock
+    /// or strong line (a D card keeps its weak line, Weapon of Destiny its line), and a D card no
     /// pair or feed, so a note never argues with the letter.
     pub fn note(&self, offer: i64) -> Option<Note> {
         if let Some((_, stat, now, target)) = self.goal()
@@ -246,6 +248,10 @@ impl Scene<'_> {
         }
         let c = self.champion?;
         let line = match tier {
+            // It names the item to finish first, which is worth knowing whatever the letter says.
+            _ if offer == WEAPON_OF_DESTINY => {
+                self.reasons.strong(c, offer).or_else(|| self.reasons.weak(c, offer))
+            }
             Tier::S | Tier::A if !trap => self.reasons.strong(c, offer),
             Tier::D => self.reasons.weak(c, offer),
             _ => None,
@@ -348,10 +354,27 @@ impl Scene<'_> {
         }
     }
 
-    /// Up to `ITEMS` items you don't own yet, in order: the active style's own items (your
-    /// champion's, else its AP or AD list by your champion's damage), then your champion's core
-    /// build. Boots, repeats and items the list has no name for are left out; without a build you
-    /// own nothing yet.
+    /// The champion's `wod[0]`, while Weapon of Destiny is in your picks and you own no finished item
+    /// yet (`builds::FINISHED_GOLD` or more by `styles.item_gold`), and the list has its name.
+    pub fn destiny(&self) -> Option<i64> {
+        if !self.picks.contains(&WEAPON_OF_DESTINY) {
+            return None;
+        }
+        // The first finished item you buy is the one that grows: once you own one, it's done its
+        // work. Without a fresh answer you own nothing yet, as in `items_left`.
+        let finished =
+            |id: &i64| self.styles.item_gold.get(&base_item(*id)).is_some_and(|g| *g >= FINISHED_GOLD);
+        if self.build.is_some_and(|b| b.items.iter().any(finished)) {
+            return None;
+        }
+        let id = *self.champion.and_then(|c| self.styles.champions.get(&c))?.wod.first()?;
+        self.styles.items.contains_key(&id).then_some(id)
+    }
+
+    /// Up to `ITEMS` items you don't own yet, in order: the Weapon of Destiny item while it shows
+    /// (`destiny`), the active style's own items (your champion's, else its AP or AD list by your
+    /// champion's damage), then your champion's core build. Boots, repeats and items the list has no
+    /// name for are left out; without a build you own nothing yet.
     pub fn items_left(&self) -> Vec<i64> {
         let data = self.champion.and_then(|c| self.styles.champions.get(&c));
         let for_style = match self.active() {
@@ -366,7 +389,8 @@ impl Scene<'_> {
         let owned: Vec<i64> =
             self.build.map(|b| b.items.iter().map(|i| base_item(*i)).collect()).unwrap_or_default();
         let mut items: Vec<i64> = Vec::new();
-        for id in for_style.iter().chain(core) {
+        // The Weapon of Destiny item first; when the usual list has it too, it isn't repeated.
+        for id in self.destiny().iter().chain(for_style).chain(core) {
             if items.len() < ITEMS
                 && !owned.contains(id)
                 && !items.contains(id)
@@ -407,7 +431,7 @@ mod tests {
     }
 
     use super::*;
-    use crate::pack::sample_pack;
+    use crate::pack::{Augment, Rarity, sample_pack};
     use crate::reasons::{Reasons, sample_reasons};
     use crate::styles::sample_styles;
     use std::collections::BTreeMap;
@@ -911,5 +935,208 @@ mod tests {
         styles.traps.insert(62, vec![1004]);
         let w = scene(&pack, &styles, 62, &[1002], None);
         assert!(!matches!(w.note(1004), Some(Note::Builds { .. })), "{:?}", w.note(1004));
+    }
+
+    /// sample_styles with Annie's core build Malignance, Zhonya's, Cosmic Drive and Void Staff, her
+    /// Weapon of Destiny items Rabadon's then Malignance, and their gold. Spirit Visage is finished but
+    /// in none of her lists, as `item_gold` holds every finished item; Blasting Wand is a component.
+    fn destined() -> StylePack {
+        let mut styles = sample_styles(1);
+        for (id, name, gold) in [
+            (3089, "Rabadon's Deathcap", 3500),
+            (3157, "Zhonya's Hourglass", 3250),
+            (3135, "Void Staff", 3000),
+            (4629, "Cosmic Drive", 2900),
+            (3118, "Malignance", 2700),
+        ] {
+            styles.items.insert(id, name.into());
+            styles.item_gold.insert(id, gold);
+        }
+        styles.item_gold.extend([(3065, 2700), (1026, 850)]);
+        let annie = styles.champions.get_mut(&1).unwrap();
+        (annie.core_items, annie.wod) = (vec![3118, 3157, 4629, 3135], vec![3089, 3118]);
+        styles
+    }
+
+    /// Alive, owning `items`.
+    fn owning(items: &[i64]) -> Build {
+        Build { items: items.to_vec(), ..build(0.0) }
+    }
+
+    const WOD: [i64; 1] = [WEAPON_OF_DESTINY];
+
+    #[test]
+    fn with_weapon_of_destiny_its_item_comes_first_until_you_own_a_finished_item() {
+        let (pack, styles) = (sample_pack(), destined());
+        let none = owning(&[]);
+        let annie = scene(&pack, &styles, 1, &WOD, Some(&none));
+        assert_eq!(annie.destiny(), Some(3089));
+        assert_eq!(annie.items_left(), vec![3089, 3118, 3157, 4629], "Rabadon's first, still four");
+        let wand = owning(&[1026]);
+        let annie = scene(&pack, &styles, 1, &WOD, Some(&wand));
+        assert_eq!(annie.items_left(), vec![3089, 3118, 3157, 4629], "a Blasting Wand is only a component");
+        let zhonyas = owning(&[3157]);
+        let annie = scene(&pack, &styles, 1, &WOD, Some(&zhonyas));
+        assert_eq!(annie.destiny(), None, "Zhonya's came first, so it's the one that grows");
+        assert_eq!(annie.items_left(), vec![3118, 4629, 3135]);
+        let visage = owning(&[3065]);
+        assert_eq!(
+            scene(&pack, &styles, 1, &WOD, Some(&visage)).destiny(),
+            None,
+            "in no build, still finished"
+        );
+        let copy = owning(&[773089]);
+        assert_eq!(scene(&pack, &styles, 1, &WOD, Some(&copy)).destiny(), None, "a mode copy of Rabadon's");
+        let unknown = scene(&pack, &styles, 1, &WOD, None);
+        assert_eq!(unknown.destiny(), Some(3089), "no fresh answer: you own nothing yet");
+    }
+
+    #[test]
+    fn without_the_pick_or_a_named_item_of_its_own_the_list_is_the_usual_one() {
+        let (pack, mut styles) = (sample_pack(), destined());
+        let none = owning(&[]);
+        let usual = vec![3118, 3157, 4629, 3135];
+        let annie = scene(&pack, &styles, 1, &[], Some(&none));
+        assert_eq!((annie.destiny(), annie.items_left()), (None, usual.clone()), "not picked");
+        let picks = [1002, WEAPON_OF_DESTINY];
+        let wukong = scene(&pack, &styles, 62, &picks, Some(&none));
+        assert_eq!((wukong.destiny(), wukong.items_left()), (None, vec![4629]), "Wukong has no items for it");
+        styles.champions.get_mut(&1).unwrap().wod = vec![9999, 3089];
+        let unnamed = scene(&pack, &styles, 1, &WOD, Some(&none));
+        assert_eq!((unnamed.destiny(), unnamed.items_left()), (None, usual), "the first has no name");
+    }
+
+    #[test]
+    fn a_destiny_item_already_listed_moves_to_the_front_once_also_while_dead() {
+        let (pack, mut styles) = (sample_pack(), destined());
+        styles.champions.get_mut(&1).unwrap().wod = vec![4629];
+        let none = owning(&[]);
+        let annie = scene(&pack, &styles, 1, &WOD, Some(&none));
+        assert_eq!(annie.items_left(), vec![4629, 3118, 3157, 3135], "Cosmic Drive from third to first");
+        let dead = Build { dead: true, ..owning(&[]) };
+        let annie = scene(&pack, &styles, 1, &WOD, Some(&dead));
+        let items = vec![4629, 3118, 3157, 3135];
+        assert_eq!(annie.dead(), Some(Dead { title: "Core build".into(), items: items.clone() }));
+        let picks = [1001, WEAPON_OF_DESTINY];
+        let missile = scene(&pack, &styles, 1, &picks, Some(&dead)).dead().unwrap();
+        assert_eq!(missile.items, items, "the style's Malignance after it");
+        assert_eq!(missile.title, scene(&pack, &styles, 1, &[1001], Some(&dead)).dead().unwrap().title);
+    }
+
+    #[test]
+    fn on_the_shipped_list_destiny_leads_until_the_first_core_item_and_moves_nothing_else() {
+        let (shipped, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        let pack = sample_pack();
+        let mut without = shipped.clone();
+        without.champions.values_mut().for_each(|d| d.wod.clear());
+        let mut with = without.clone();
+        let finished: Vec<i64> = (shipped.item_gold.iter())
+            .filter(|(id, gold)| **gold >= FINISHED_GOLD && shipped.items.contains_key(*id))
+            .map(|(id, _)| *id)
+            .collect();
+        let (mut steps, mut first) = (0, 0);
+        for (champion, data) in &shipped.champions {
+            let core = &data.core_items;
+            // Each core item as the destiny item, and one finished item outside the core.
+            let outside = finished.iter().copied().find(|id| !core.contains(id));
+            let destinies: Vec<i64> = core.iter().copied().chain(outside).collect();
+            // Picked alone, and after the first augment of a style that suits the champion.
+            let suits = |s: &&Style| scene(&pack, &without, *champion, &[], None).suits(s);
+            let style = without.styles.iter().filter(suits).find(|s| s.core[0] != WEAPON_OF_DESTINY);
+            let picks: Vec<Vec<i64>> = std::iter::once(vec![WEAPON_OF_DESTINY])
+                .chain(style.map(|s| vec![s.core[0], WEAPON_OF_DESTINY]))
+                .collect();
+            // From nothing, and from each component of the first core item; then the core bought in order.
+            let parts =
+                shipped.parts.iter().filter(|(_, into)| core.first().is_some_and(|f| into.contains(f)));
+            let starts: Vec<Option<i64>> =
+                std::iter::once(None).chain(parts.map(|(p, _)| Some(*p))).collect();
+            for (picks, start) in picks.iter().flat_map(|p| starts.iter().map(move |s| (p, s))) {
+                for n in 0..=core.len() {
+                    let owned: Vec<i64> = start.iter().chain(&core[..n]).copied().collect();
+                    let b = Build { dead: true, items: owned.clone(), ..build(0.0) };
+                    let off = scene(&pack, &without, *champion, picks, Some(&b));
+                    let (usual, title) = (off.items_left(), off.dead().map(|d| d.title));
+                    for destiny in &destinies {
+                        with.champions.get_mut(champion).unwrap().wod = vec![*destiny];
+                        let on = scene(&pack, &with, *champion, picks, Some(&b));
+                        steps += 1;
+                        let at =
+                            || format!("champion {champion}, destiny {destiny}, {picks:?}, owning {owned:?}");
+                        // Every core item on the list is finished, and no component is.
+                        assert_eq!(on.destiny(), (n == 0).then_some(*destiny), "{}", at());
+                        if n > 0 {
+                            continue; // only `destiny` reads `wod`, so nothing else can differ
+                        }
+                        first += 1;
+                        let rest = usual.iter().copied().filter(|i| i != destiny);
+                        let expect: Vec<i64> = std::iter::once(*destiny).chain(rest).take(ITEMS).collect();
+                        assert_eq!(on.items_left(), expect, "{}", at());
+                        assert_eq!(on.dead().map(|d| d.title), title, "{}", at());
+                    }
+                }
+            }
+        }
+        assert!(steps > 8_000 && first > 2_000, "{steps} steps, {first} with the destiny item first");
+    }
+
+    /// sample_pack with Weapon of Destiny as a fifth augment, at `tier` for Annie and C for Wukong,
+    /// and the reasons with its line for her ("First item: Stormsurge"): a strong line, or a weak one
+    /// on a D card. A copy: the shared `sample_pack` stays as it is.
+    fn wod_card(tier: char) -> (DataPack, Reasons) {
+        let mut pack = sample_pack();
+        let name = "Weapon of Destiny".into();
+        pack.augments.push(Augment { id: WEAPON_OF_DESTINY, name, rarity: Rarity::Prismatic, tags: vec![] });
+        for (champion, letter, rate) in [(1, tier, 5300), (62, 'C', 4800)] {
+            pack.tiers.get_mut(&champion).unwrap().push(letter);
+            pack.rates.get_mut(&champion).unwrap().push(rate);
+        }
+        let mut reasons = sample_reasons(1);
+        reasons.strings.push("First item: Stormsurge".into());
+        let line = reasons.strings.len() as u32 - 1;
+        let lines = if tier == 'D' { &mut reasons.weak } else { &mut reasons.strong };
+        lines.entry(1).or_default().insert(WEAPON_OF_DESTINY, line);
+        (pack, reasons)
+    }
+
+    #[test]
+    fn weapon_of_destiny_names_its_first_item_at_any_tier_traps_included() {
+        let mut styles = sample_styles(1);
+        styles.styles.clear();
+        let first = Some(Note::Reason { line: "First item: Stormsurge".into() });
+        for tier in ['S', 'A', 'B', 'C', 'D', '?', '-'] {
+            let (pack, reasons) = wod_card(tier);
+            assert_eq!(pack.tier(1, WEAPON_OF_DESTINY), Tier::from_char(tier));
+            let a = Scene { reasons: &reasons, ..scene(&pack, &styles, 1, &[], None) };
+            assert_eq!(a.note(WEAPON_OF_DESTINY), first, "tier {tier}");
+            assert_eq!(a.note(1002), None, "Blade Waltz is still B for Annie: its line never shows");
+        }
+        styles.traps.insert(1, vec![WEAPON_OF_DESTINY]);
+        for tier in ['A', 'B'] {
+            let (pack, reasons) = wod_card(tier);
+            let a = Scene { reasons: &reasons, ..scene(&pack, &styles, 1, &[], None) };
+            assert_eq!(a.note(WEAPON_OF_DESTINY), first, "a trap at {tier} keeps it");
+        }
+        let (pack, _) = wod_card('B');
+        assert_eq!(scene(&pack, &styles, 1, &[], None).note(WEAPON_OF_DESTINY), None, "no line, no note");
+    }
+
+    #[test]
+    fn the_notes_that_beat_a_strong_line_still_beat_weapon_of_destinys() {
+        let (pack, mut reasons) = wod_card('B');
+        let mut styles = sample_styles(1);
+        styles.styles[0].core.push(WEAPON_OF_DESTINY);
+        let a = Scene { reasons: &reasons, ..scene(&pack, &styles, 1, &[], None) };
+        assert_eq!(a.note(WEAPON_OF_DESTINY).unwrap().text(), "Unlocks Missile loop");
+        let a = Scene { reasons: &reasons, ..scene(&pack, &styles, 1, &[1001], None) };
+        assert_eq!(a.note(WEAPON_OF_DESTINY).unwrap().text(), "Builds Missile loop (2 of 2)");
+        styles.grants.insert(WEAPON_OF_DESTINY, BTreeMap::from([("haste".to_string(), 20.0)]));
+        let b = build(85.0);
+        let a = Scene { reasons: &reasons, ..scene(&pack, &styles, 1, &[1001], Some(&b)) };
+        assert_eq!(a.note(WEAPON_OF_DESTINY).unwrap().text(), "+20 haste → 105 / 135");
+        reasons.pairs.entry(1).or_default().insert(WEAPON_OF_DESTINY, vec![[1002, 4]]);
+        let plain = sample_styles(1);
+        let a = Scene { reasons: &reasons, ..scene(&pack, &plain, 1, &[1002], None) };
+        assert_eq!(a.note(WEAPON_OF_DESTINY).unwrap().text(), "Strong with Blade Waltz");
     }
 }
