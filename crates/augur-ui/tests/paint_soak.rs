@@ -2,6 +2,7 @@
 //!
 //! The counting allocator below counts the whole process, so this file holds exactly one `#[test]`.
 
+use augur_core::builds::{PathRow, RowItem};
 use augur_core::combo::{Combo, Progress, Track};
 use augur_core::geometry::{Layout, Rect, card_frames};
 use augur_core::icons::Icons;
@@ -112,6 +113,20 @@ fn tracker_scene(item_ids: &[i64], haste: u32, expanded: bool) -> Overlay {
     }
 }
 
+/// The tracker while dead with two path rows of `item_ids`, +3.4 and −1.4, the first row's first item
+/// owned.
+fn paths_scene(item_ids: &[i64]) -> Overlay {
+    let mut overlay = tracker_scene(item_ids, 85, true);
+    let row = |lift: i16| PathRow {
+        items: (item_ids.iter().enumerate())
+            .map(|(k, id)| RowItem { item: Item { id: *id, name: String::new() }, owned: k == 0 && lift > 0 })
+            .collect(),
+        lift: Some(lift),
+    };
+    overlay.combo.as_mut().expect("the tracker").rows = vec![row(34), row(-14)];
+    overlay
+}
+
 /// The soak's screen, in points: 1920 x 1080 at one pixel per point.
 const SCREEN: egui::Vec2 = vec2(1920.0, 1080.0);
 
@@ -187,6 +202,9 @@ fn two_thousand_passes_keep_textures_galleys_memory_and_heap_flat() {
 
     let dead = tracker_scene(&item_ids, 85, true);
     soak("tracker while dead, 4 items", |_, ui, icons| paint(ui.painter(), &dead, icons));
+
+    let paths = paths_scene(&item_ids);
+    soak("tracker while dead, two path rows", |_, ui, icons| paint(ui.painter(), &paths, icons));
 
     // Alive, the haste goes up as you buy: a new number, and a new colour now and then.
     soak("compact tracker, haste changing every pass", |pass, ui, icons| {

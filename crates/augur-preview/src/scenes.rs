@@ -5,6 +5,7 @@
 
 use crate::raster;
 use crate::stand_in::{self, GOLD, PRISMATIC, StandIn};
+use augur_core::builds::{PathRow, RowItem};
 use augur_core::combo::{Combo, Progress, Track};
 use augur_core::geometry::{self, Layout, card_frames};
 use augur_core::icons::Icons;
@@ -377,4 +378,115 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         img.save(out.join(format!("{name}.png"))).expect("save the PNG");
     }
     shots.len()
+}
+
+/// The expanded tracker with item path rows, dead at the shop: a style's items then a path; two
+/// paths; one path; owned items done; a lift near zero and a negative one; and Weapon of Destiny's
+/// item with its label on a "+10.0%" row. Every case at 1080p, and the two-path and Destiny cases at
+/// 150 % and at 1440p too. Returns how many.
+pub fn paths(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
+    let icons = Icons::decode(ICONS).expect("the built-in icons are valid");
+    let row = |items: &[(i64, bool)], lift: Option<i16>| PathRow {
+        items: items
+            .iter()
+            .map(|(id, owned)| RowItem { item: Item { id: *id, name: String::new() }, owned: *owned })
+            .collect(),
+        lift,
+    };
+    let (n, d) = (|id| (id, false), |id| (id, true));
+    let block = |title: &str, rows: Vec<PathRow>| Combo {
+        title: title.into(),
+        star: false,
+        track: None,
+        condition: None,
+        tip: None,
+        // The first row's items you don't own, as the model gives them.
+        items: rows[0].items.iter().filter(|i| !i.owned).map(|i| i.item.clone()).collect(),
+        rows,
+        expanded: true,
+        destiny: false,
+        counts: vec![],
+    };
+    let mut ashe = block(
+        "Archmage loop",
+        vec![
+            row(&[n(4629), n(3118), n(4005), n(4628)], None),
+            row(&[n(3032), n(3085), n(3031), n(2523)], Some(21)),
+        ],
+    );
+    ashe.track = Some(Track::Stat {
+        label: "haste".into(),
+        now: "85".into(),
+        target: "255".into(),
+        progress: Progress::Far,
+    });
+    ashe.condition = Some("Keep E at rank 1".into());
+    let mut destiny = block(
+        "Tank build",
+        vec![
+            row(&[n(2517), n(3083), n(2501), n(3084)], Some(100)),
+            row(&[n(3084), n(3748), n(3071), n(6665)], Some(30)),
+        ],
+    );
+    destiny.destiny = true;
+    let cases = [
+        ("style-then-path", ashe),
+        (
+            "two",
+            block(
+                "Core build",
+                vec![
+                    row(&[n(3032), n(3085), n(3031), n(2523)], Some(34)),
+                    row(&[n(6676), n(3085), n(3031), n(2523)], Some(25)),
+                ],
+            ),
+        ),
+        ("one", block("Core build", vec![row(&[n(2503), n(4645), n(3089), n(3135)], Some(20))])),
+        (
+            "owned",
+            block(
+                "Tank build",
+                vec![
+                    row(&[d(3084), d(3083), n(2501), n(6665)], Some(59)),
+                    row(&[d(3084), n(3748), n(3071), n(3053)], Some(30)),
+                ],
+            ),
+        ),
+        (
+            "near-zero-and-negative",
+            block(
+                "Core build",
+                vec![
+                    row(&[d(6672), n(3085), n(3031), n(2523)], Some(6)),
+                    row(&[d(6672), n(3031), n(3036), n(2523)], Some(-14)),
+                ],
+            ),
+        ),
+        ("destiny", destiny),
+    ];
+    let sizes = [
+        ("", 1920u32, 1080u32, 1.0f32),
+        ("-1080p-150", 1920, 1080, 1.5),
+        ("-1440p", 2560, 1440, 1.0),
+        ("-1440p-150", 2560, 1440, 1.5),
+    ];
+    let mut shown = 0;
+    for (name, combo) in &cases {
+        for (size, w, h, ppp) in sizes {
+            if !size.is_empty() && !matches!(*name, "two" | "destiny") {
+                continue;
+            }
+            let mut items = ItemIcons::new(icons.clone());
+            let (pw, ph) = (w as f32 / ppp, h as f32 / ppp);
+            let img = raster::render_screen_at(w, h, ppp, Color32::BLACK, faces(), |ui| {
+                stand_in::backdrop(ui.painter(), pw, ph, true);
+                stand_in::shop(ui.painter(), ph);
+                stand_in::hud(ui.painter(), ph);
+                augur_ui::combo::paint(ui.painter(), combo, Scale::new(h as i32, ppp), &mut items);
+            });
+            img.save(out.join(format!("combo-paths-{name}{size}.png"))).expect("save the PNG");
+            shown += 1;
+        }
+    }
+    shown
 }

@@ -90,7 +90,8 @@ fn main() {
         img.save(out.join(format!("icon-{px}.png"))).expect("save the PNG");
     }
     let shown = scenes::overlays(&out, || faces(fonts_dir.as_deref()))
-        + scenes::combos(&out, || faces(fonts_dir.as_deref()));
+        + scenes::combos(&out, || faces(fonts_dir.as_deref()))
+        + scenes::paths(&out, || faces(fonts_dir.as_deref()));
     let lobbies = scenes::lobby(&out, scale, || faces(fonts_dir.as_deref()));
     println!(
         "wrote {} previews, {shown} overlay previews and 4 icon sizes to {}",

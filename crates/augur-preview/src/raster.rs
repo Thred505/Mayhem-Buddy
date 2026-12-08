@@ -32,6 +32,19 @@ pub fn render_screen(
     render(w as f32, h as f32, 1.0, Some(h as f32), bg, faces, draw)
 }
 
+/// Render `draw` on a whole screen `w` × `h` pixels at `ppp` pixels per point, on `bg`: the overlay
+/// window over a game's client area at a Windows scale of `ppp`.
+pub fn render_screen_at(
+    w: u32,
+    h: u32,
+    ppp: f32,
+    bg: Color32,
+    faces: augur_ui::fonts::UiFaces,
+    draw: impl FnMut(&mut Ui),
+) -> RgbaImage {
+    render(w as f32 / ppp, h as f32 / ppp, ppp, Some(h as f32 / ppp), bg, faces, draw)
+}
+
 fn render(
     width: f32,
     tall: f32,
