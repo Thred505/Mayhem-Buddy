@@ -28,14 +28,18 @@ pub fn skip_version(layout: &Layout) -> Option<Version> {
     fs::read_to_string(layout.skip()).ok().and_then(|text| Version::parse(text.trim()).ok())
 }
 
-/// Clear up after a launcher that was cut off: a leftover download goes, and an app moved aside by a
-/// swap that never finished comes back. Returns lines for the log.
+/// Clear up after a launcher that was cut off: a leftover download and a half-written manifest go,
+/// and an app moved aside by a swap that never finished comes back. Returns lines for the log.
 pub fn tidy(layout: &Layout) -> Vec<String> {
     let mut said = Vec::new();
-    if layout.download().exists() {
-        match fs::remove_file(layout.download()) {
-            Ok(()) => said.push("removed a leftover download".to_string()),
-            Err(e) => said.push(format!("couldn't remove a leftover download: {e}")),
+    for (path, what) in
+        [(layout.download(), "a leftover download"), (layout.new_manifest(), "a half-written manifest")]
+    {
+        if path.exists() {
+            match fs::remove_file(&path) {
+                Ok(()) => said.push(format!("removed {what}")),
+                Err(e) => said.push(format!("couldn't remove {what}: {e}")),
+            }
         }
     }
     if !layout.app().exists() && layout.old_app().exists() {
@@ -157,7 +161,7 @@ fn put_back(layout: &Layout) -> Result<(), String> {
 
 /// Written beside it first, then renamed, so a cut-off write never leaves half a manifest.
 fn write_manifest(layout: &Layout, manifest: &[u8]) -> Result<(), String> {
-    let temp = layout.app_dir().join("augur-app.json.new");
+    let temp = layout.new_manifest();
     fs::write(&temp, manifest).map_err(|e| format!("augur-app.json.new: {e}"))?;
     rename(&temp, &layout.manifest())
 }
@@ -254,6 +258,18 @@ mod tests {
         assert_eq!(read(&l.app()), b"MZ old");
         assert_eq!(installed(&l), Some(v("0.4.1")));
         assert!(!l.old_app().exists());
+    }
+
+    #[test]
+    fn tidy_removes_a_half_written_manifest_and_keeps_the_real_one() {
+        let l = layout("tidy-new-manifest");
+        put(&l, "0.4.1", b"MZ app");
+        // A manifest write cut off before its rename leaves the temporary file.
+        fs::write(l.new_manifest(), b"{\"format\":1,").unwrap();
+        assert_eq!(tidy(&l), ["removed a half-written manifest"]);
+        assert!(!l.new_manifest().exists());
+        assert_eq!(installed(&l), Some(v("0.4.1")));
+        assert!(tidy(&l).is_empty(), "nothing left to do");
     }
 
     #[test]
@@ -367,7 +383,7 @@ mod tests {
         let pair = generate().unwrap();
         put(&l, "0.4.1", b"MZ old");
         // The temporary manifest's path is taken by a folder, so writing it fails.
-        fs::create_dir_all(l.app_dir().join("augur-app.json.new").join("taken")).unwrap();
+        fs::create_dir_all(l.new_manifest().join("taken")).unwrap();
         fs::write(l.download(), b"MZ new").unwrap();
         let (manifest, _) = signed(&pair, "0.5.0", b"MZ new");
         assert!(swap(&l, &manifest).is_err());

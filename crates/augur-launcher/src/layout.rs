@@ -45,6 +45,11 @@ impl Layout {
         self.app_dir().join("augur-app.old.exe")
     }
 
+    /// A manifest being written, renamed to `manifest` once it's whole.
+    pub fn new_manifest(&self) -> PathBuf {
+        self.app_dir().join("augur-app.json.new")
+    }
+
     /// The manifest of the old app.
     pub fn old_manifest(&self) -> PathBuf {
         self.app_dir().join("augur-app.old.json")
