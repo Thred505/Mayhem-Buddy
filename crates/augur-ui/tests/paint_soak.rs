@@ -106,6 +106,7 @@ fn tracker_scene(item_ids: &[i64], haste: u32, expanded: bool) -> Overlay {
             other: None,
             expanded,
             destiny: false,
+            counts: vec![],
         }),
         ..Overlay::default()
     }

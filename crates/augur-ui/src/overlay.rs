@@ -794,6 +794,7 @@ mod tests {
             other: None,
             expanded,
             destiny: false,
+            counts: vec![],
         };
         Overlay { client: CLIENT, combo: Some(combo), ..Overlay::default() }
     }

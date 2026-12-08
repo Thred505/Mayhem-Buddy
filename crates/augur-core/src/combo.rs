@@ -1,15 +1,18 @@
 //! The combo tracker: one block at the left edge, above the chat. While you fight it shows the style
 //! you're going for, how far along you are, the rank to hold and the next items as icons; while
 //! you're dead, and for `AFTER_RESPAWN` after, it grows to name the items and the other build.
+//! After the first pick, the "Start" tracker (`start`) names the starting items to buy.
 //! Pure: the overlay paints what this returns.
 
-use crate::notes::{CORE_BUILD, Scene, amount, label, shown};
+use crate::notes::{CORE_BUILD, Scene, amount, base_item, label, shown};
 use crate::overlay::Item;
 use crate::styles::{Kind, Source};
 use std::time::Duration;
 
 /// How long the tracker stays expanded after you respawn.
 pub const AFTER_RESPAWN: Duration = Duration::from_secs(15);
+/// The title of the tracker that shows the starting items.
+const START: &str = "Start";
 
 /// How far along a goal or a chain is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +78,9 @@ pub struct Combo {
     /// The first item is your Weapon of Destiny item (`Scene::destiny`); the expanded tracker
     /// writes "Destiny" under it.
     pub destiny: bool,
+    /// How many of each item to buy, by its place in `items`: the "Start" tracker's, where a
+    /// repeated starting item shows once. Empty elsewhere, which means one of each.
+    pub counts: Vec<u8>,
 }
 
 impl Combo {
@@ -113,8 +119,47 @@ impl Combo {
             other: None,
             expanded,
             destiny,
+            counts: vec![],
         })
     }
+
+    /// How many of item `k` to buy: one unless `counts` says more.
+    pub fn count(&self, k: usize) -> u8 {
+        self.counts.get(k).copied().unwrap_or(1)
+    }
+}
+
+/// The "Start" tracker: your champion's main build's starting items (`BuildOption::starters`) you
+/// don't hold yet, in buying order, a repeated one once with how many copies are left; expanded,
+/// with nothing to track. `held` is, per id, the most copies held at once since the game's start,
+/// one entry per copy; ids match by `notes::base_item`. `None` without a fresh answer from the game,
+/// or with no starting item left that the list has a name for.
+pub fn start(scene: &Scene, held: &[i64]) -> Option<Combo> {
+    scene.build?;
+    let data = scene.champion.and_then(|c| scene.styles.champions.get(&c))?;
+    let starters = &data.builds.first()?.starters;
+    let copies = |list: &[i64], id: i64| list.iter().filter(|i| base_item(**i) == base_item(id)).count();
+    let (mut items, mut counts) = (Vec::<Item>::new(), Vec::<u8>::new());
+    for id in starters {
+        let left = copies(starters, *id).saturating_sub(copies(held, *id));
+        // Each id once, at its first place, so a stack partly held keeps its place in the list.
+        let listed = items.iter().any(|i| base_item(i.id) == base_item(*id));
+        let Some(name) = scene.styles.items.get(id).filter(|_| left > 0 && !listed) else { continue };
+        items.push(Item { id: *id, name: name.clone() });
+        counts.push(u8::try_from(left).unwrap_or(u8::MAX));
+    }
+    (!items.is_empty()).then(|| Combo {
+        title: START.to_string(),
+        star: false,
+        track: None,
+        condition: None,
+        tip: None,
+        items,
+        other: None,
+        expanded: true,
+        destiny: false,
+        counts,
+    })
 }
 
 /// The active style's progress: its goal's numbers when it has a goal (and the stats are fresh),
@@ -141,7 +186,7 @@ mod tests {
     use crate::pack::{DataPack, sample_pack};
     use crate::reasons::Reasons;
     use crate::riot::Build;
-    use crate::styles::{Hold, StylePack, WEAPON_OF_DESTINY, sample_styles};
+    use crate::styles::{BuildOption, Family, Hold, StylePack, WEAPON_OF_DESTINY, sample_styles};
     use std::collections::BTreeMap;
     use std::sync::LazyLock;
 
@@ -361,5 +406,95 @@ mod tests {
         let picks = [1001, WEAPON_OF_DESTINY];
         let c = Combo::new(&scene(&pack, &styles, 1, &picks, Some(&alive)), false).unwrap();
         assert_eq!((c.destiny, c.expanded, ids(&c.items)), (true, false, vec![3089, 3118, 3157]));
+    }
+
+    /// sample_styles with two builds for Annie: her main (AP) one starts `starters`, her AD one two
+    /// Long Swords; and the starting items' names, Boots among them.
+    fn starting(starters: &[i64]) -> StylePack {
+        let mut styles = sample_styles(1);
+        let names = [(1001, "Boots"), (1036, "Long Sword"), (1056, "Doran's Ring"), (2003, "Health Potion")];
+        styles.items.extend(names.map(|(id, name)| (id, name.to_string())));
+        let option = |family, starters: &[i64]| BuildOption {
+            family,
+            items: vec![3118],
+            next: vec![],
+            sets: vec![],
+            cards: vec![],
+            starters: starters.to_vec(),
+        };
+        let ap_then_ad = vec![option(Family::Ap, starters), option(Family::Ad, &[1036, 1036])];
+        styles.champions.get_mut(&1).unwrap().builds = ap_then_ad;
+        styles
+    }
+
+    /// Each item's name and how many to buy.
+    fn counted(c: &Combo) -> Vec<(String, u8)> {
+        c.items.iter().enumerate().map(|(k, i)| (i.name.clone(), c.count(k))).collect()
+    }
+
+    fn names(list: &[(&str, u8)]) -> Vec<(String, u8)> {
+        list.iter().map(|(name, n)| (name.to_string(), *n)).collect()
+    }
+
+    #[test]
+    fn the_start_tracker_lists_the_main_builds_starting_items_a_repeat_once_with_its_count() {
+        let (pack, styles) = (sample_pack(), starting(&[1056, 2003, 2003]));
+        let b = build(0.0, false);
+        // Upgrade Immolate starts no style, as most first picks: no usual tracker, and Start still shows.
+        let s = scene(&pack, &styles, 1, &[1003], Some(&b));
+        assert_eq!(Combo::new(&s, false), None);
+        let c = start(&s, &[]).unwrap();
+        assert_eq!((c.title.as_str(), c.expanded, c.star, c.destiny), ("Start", true, false, false));
+        assert_eq!((&c.track, &c.condition, &c.tip, &c.other), (&None, &None, &None, &None));
+        assert_eq!(ids(&c.items), vec![1056, 2003], "in buying order, the potions once");
+        assert_eq!((c.counts.as_slice(), c.count(1), c.count(9)), (&[1, 2][..], 2, 1));
+        assert_eq!(counted(&c), names(&[("Doran's Ring", 1), ("Health Potion", 2)]));
+        let boots = starting(&[1001, 1056]);
+        let c = start(&scene(&pack, &boots, 1, &[1003], Some(&b)), &[]).unwrap();
+        assert_eq!(ids(&c.items), vec![1001, 1056], "boots too, and never the AD build's Long Swords");
+    }
+
+    #[test]
+    fn a_starter_you_hold_drops_off_the_list_copy_by_copy() {
+        let (pack, styles) = (sample_pack(), starting(&[1056, 2003, 2003]));
+        let b = build(0.0, false);
+        let s = scene(&pack, &styles, 1, &[1003], Some(&b));
+        let left = |held: &[i64]| start(&s, held).map(|c| counted(&c));
+        let ring_and_potion = names(&[("Doran's Ring", 1), ("Health Potion", 1)]);
+        assert_eq!(left(&[2003]), Some(ring_and_potion), "one of two potions held: ×1");
+        let potions = names(&[("Health Potion", 2)]);
+        assert_eq!(left(&[1056]), Some(potions), "a Doran's Ring held at the first answer isn't listed");
+        assert_eq!(left(&[2003, 1056, 2003]), None, "every starter held");
+        assert_eq!(left(&[3070, 1036]), left(&[]), "a non-starter held changes nothing");
+        let ring = names(&[("Doran's Ring", 1)]);
+        assert_eq!(left(&[2003, 2003, 2003]), Some(ring), "more copies than listed are neither");
+        assert_eq!(left(&[772003]), left(&[2003]), "a mode copy counts as its item");
+        let potion_first = starting(&[2003, 1056, 2003]);
+        let s = scene(&pack, &potion_first, 1, &[1003], Some(&b));
+        assert_eq!(
+            start(&s, &[2003]).map(|c| ids(&c.items)),
+            Some(vec![2003, 1056]),
+            "the copy left keeps its place"
+        );
+    }
+
+    #[test]
+    fn without_starting_items_a_name_for_one_or_a_fresh_answer_there_is_no_start() {
+        let pack = sample_pack();
+        let b = build(0.0, false);
+        let none: &[i64] = &[];
+        let ad_only = starting(&[]);
+        assert_eq!(start(&scene(&pack, &ad_only, 1, &[], Some(&b)), none), None, "the main build has none");
+        let c = start(&scene(&pack, &starting(&[9999, 1056]), 1, &[], Some(&b)), none).unwrap();
+        assert_eq!((ids(&c.items), c.counts), (vec![1056], vec![1]), "only named items");
+        assert_eq!(start(&scene(&pack, &starting(&[9999]), 1, &[], Some(&b)), none), None);
+        assert_eq!(start(&scene(&pack, &starting(&[1056]), 1, &[], None), none), None, "no fresh answer");
+        assert_eq!(
+            start(&scene(&pack, &starting(&[1056]), 62, &[], Some(&b)), none),
+            None,
+            "Wukong has no builds"
+        );
+        let usual = Combo::new(&scene(&pack, &starting(&[1056]), 1, &[], Some(&b)), true).unwrap();
+        assert!(usual.counts.is_empty() && usual.count(0) == 1, "the usual tracker counts one of each");
     }
 }

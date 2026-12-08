@@ -1,9 +1,9 @@
 //! The combo tracker at placement A, the left edge above the chat: the style's name in the brush,
 //! then sans lines (how far along you are with the number a size up in the state's color, the rank
 //! to hold in violet italic beside a margin rule, a style's tip), then the items as icons, or
-//! expanded one per row with its name (a quiet "Destiny" under the Weapon of Destiny item's icon)
-//! and the other build's icons. On an edgeless elliptical shade; every effect is plain egui, with
-//! no blur.
+//! expanded one per row with its name (a quiet "Destiny" under the Weapon of Destiny item's icon,
+//! a quiet "×2" after a starting item to buy twice) and the other build's icons. On an edgeless
+//! elliptical shade; every effect is plain egui, with no blur.
 
 use crate::overlay::{HAND_OUTLINE, ItemIcons, SANS_OUTLINE, balance, cut, icon, outlined_at, scrim_color};
 use crate::place::{self, ComboPlace, Scale};
@@ -74,10 +74,18 @@ pub fn paint(painter: &Painter, combo: &Combo, s: Scale, icons: &mut ItemIcons) 
         // Expanded, the name: beside its icon, or alone at the icon's place without one.
         if let Some(rect) = p.names.get(k) {
             let rect = if texture.is_some() { *rect } else { Rect::from_min_max(at.min, rect.max) };
-            let name = cut(&item.name, rect.width(), measure(painter, &body));
-            let line =
-                painter.layout_job(LayoutJob::single_section(name, sans(body.clone(), TEXT, rect.height())));
-            outlined_at(painter, &line, rect.min, Some(TEXT), SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
+            // More than one to buy: " ×2" after the name, quiet, and the name is cut to leave it room.
+            let count = (combo.count(k) > 1).then(|| format!(" ×{}", combo.count(k)));
+            let room = rect.width() - count.as_deref().map_or(0.0, measure(painter, &body));
+            let name = cut(&item.name, room, measure(painter, &body));
+            let mut job = LayoutJob::single_section(name, sans(body.clone(), TEXT, rect.height()));
+            if let Some(count) = &count {
+                job.append(count, 0.0, sans(body.clone(), QUIET, rect.height()));
+            }
+            let line = painter.layout_job(job);
+            // A name alone in its one color; with a count, each part keeps its own.
+            let ink = count.is_none().then_some(TEXT);
+            outlined_at(painter, &line, rect.min, ink, SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
         }
     }
     if let Some(rect) = p.destiny {
@@ -314,6 +322,7 @@ mod tests {
             }),
             expanded,
             destiny: false,
+            counts: vec![],
         }
     }
 
@@ -654,5 +663,44 @@ mod tests {
         let compact = painted(&c, 1.0);
         assert!(lines(&compact).iter().all(|t| t.galley.text() != "Destiny"), "the compact has no label");
         assert_eq!(compact.len(), painted(&ashe(false), 1.0).len());
+    }
+
+    /// The "Start" tracker: Hecarim's main build on 16.23 starts Boots, two Long Swords and a Tear.
+    fn start() -> Combo {
+        let item = |id, name: &str| Item { id, name: name.into() };
+        Combo {
+            title: "Start".into(),
+            star: false,
+            track: None,
+            condition: None,
+            tip: None,
+            items: vec![item(1001, "Boots"), item(1036, "Long Sword"), item(3070, "Tear of the Goddess")],
+            other: None,
+            expanded: true,
+            destiny: false,
+            counts: vec![1, 2, 1],
+        }
+    }
+
+    #[test]
+    fn a_counted_item_reads_its_count_quiet_after_its_name() {
+        let shapes = painted(&start(), 1.0);
+        let texts: Vec<&str> = lines(&shapes).iter().map(|t| t.galley.text()).collect();
+        assert_eq!(texts, vec!["Start", "Boots", "Long Sword ×2", "Tear of the Goddess"]);
+        let two = line(&shapes, "Long Sword ×2");
+        assert_eq!(sections(two), vec![("Long Sword".into(), TEXT, 18.0), (" ×2".into(), QUIET, 18.0)]);
+        assert_eq!(two.override_text_color, None, "each part keeps its color");
+        assert_eq!(line(&shapes, "Boots").override_text_color, Some(TEXT), "one of it: no count");
+        let mut long = start();
+        long.items[1].name = "Long Sword with a name far too long for the tracker's column".into();
+        let shapes = painted(&long, 1.0);
+        let p = place::combo(&long, 0, Scale::new(1080, 1.0));
+        let cut = lines(&shapes)[2];
+        let room = p.names[1].right() - p.icons[1].left();
+        assert!(
+            cut.galley.text().ends_with("… ×2") && cut.galley.size().x <= room,
+            "{:?}",
+            cut.galley.text()
+        );
     }
 }

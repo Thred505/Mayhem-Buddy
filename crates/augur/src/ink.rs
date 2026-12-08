@@ -63,6 +63,7 @@ pub fn of(overlay: &Overlay) -> Vec<Rect> {
             other: _,
             expanded: _,
             destiny: _,
+            counts: _,
         } = tracker;
         // Its shade too, which runs off the screen's left edge; `in_capture` cuts it.
         ink.push(at(place::combo_bounds(tracker, s)));
@@ -219,9 +220,20 @@ mod tests {
                 }),
                 expanded,
                 destiny: false,
+                counts: vec![],
             }),
             ..Overlay::default()
         }
+    }
+
+    /// The "Start" tracker after the first pick: the title and a row per item, two of them counted.
+    fn start(c: Rect) -> Overlay {
+        let mut o = tracker(c, true);
+        let combo = o.combo.as_mut().unwrap();
+        (combo.title, combo.star, combo.track, combo.condition, combo.tip, combo.other) =
+            ("Start".into(), false, None, None, None, None);
+        combo.counts = vec![2, 1, 2, 1];
+        o
     }
 
     fn png(side: u32) -> Vec<u8> {
@@ -266,7 +278,7 @@ mod tests {
             let mut overlays: Vec<Overlay> = [Layout::Three, Layout::Four].map(|l| with_cards(c, l)).into();
             let mut destiny = tracker(c, true);
             destiny.combo.as_mut().unwrap().destiny = true;
-            overlays.extend([tracker(c, true), tracker(c, false), destiny]);
+            overlays.extend([tracker(c, true), tracker(c, false), destiny, start(c)]);
             for o in overlays {
                 let ink = of(&o);
                 assert!(!ink.is_empty());

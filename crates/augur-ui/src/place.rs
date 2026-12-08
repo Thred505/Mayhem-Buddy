@@ -420,6 +420,7 @@ mod tests {
             other: Some(OtherBuild { name: "AD".into(), items: vec![item(3032), item(3085)] }),
             expanded,
             destiny: false,
+            counts: vec![],
         }
     }
 

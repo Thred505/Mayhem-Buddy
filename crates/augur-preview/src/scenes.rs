@@ -255,7 +255,8 @@ pub fn lobby(out: &Path, scale: f32, faces: impl Fn() -> UiFaces) -> usize {
 /// The combo tracker after the step 5 v3 mocks: Ashe's Archmage loop far, near and reached, fighting
 /// and dead with the shop open; ✦ Big Tahm one pick from done, fighting and dead with the timer;
 /// a chain with two picks left (far, red); Ezreal's build after respawn, at the shop, with the other
-/// build's row; Urgot dead with Weapon of Destiny, its item first and marked. Returns how many.
+/// build's row; Urgot dead with Weapon of Destiny, its item first and marked; Hecarim's starting
+/// items at the shop after his first pick, one of them twice. Returns how many.
 pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
     let icons = Icons::decode(ICONS).expect("the built-in icons are valid");
     let item = |id, name: &str| Item { id, name: name.into() };
@@ -275,6 +276,7 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         other: Some(OtherBuild { name: "AD".into(), items: ids(&[3032, 3085, 3153, 3031]) }),
         expanded,
         destiny: false,
+        counts: vec![],
     };
     let tahm = |expanded| Combo {
         title: "Big Tahm".into(),
@@ -291,6 +293,7 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         other: Some(OtherBuild { name: "Tank".into(), items: ids(&[3084, 3083, 2502, 6665]) }),
         expanded,
         destiny: false,
+        counts: vec![],
     };
     let ezreal = Combo {
         title: "AP build".into(),
@@ -307,6 +310,7 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         other: Some(OtherBuild { name: "AD".into(), items: ids(&[3078, 3004, 3161, 6694]) }),
         expanded: true,
         destiny: false,
+        counts: vec![],
     };
     // Urgot dead after picking Weapon of Destiny, no style started: its item first, with its label,
     // then his core build.
@@ -325,6 +329,20 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         other: None,
         expanded: true,
         destiny: true,
+        counts: vec![],
+    };
+    // Hecarim after his first pick: his main build's starting items, two Long Swords.
+    let start = Combo {
+        title: "Start".into(),
+        star: false,
+        track: None,
+        condition: None,
+        tip: None,
+        items: vec![item(1001, "Boots"), item(1036, "Long Sword"), item(3070, "Tear of the Goddess")],
+        other: None,
+        expanded: true,
+        destiny: false,
+        counts: vec![1, 2, 1],
     };
     let mut tahm_two_left = tahm(false);
     tahm_two_left.track =
@@ -342,6 +360,7 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         ("combo-tahm-expanded", tahm(true), true, false, true),
         ("combo-ezreal-expanded", ezreal, false, true, false),
         ("combo-destiny-expanded", urgot, true, true, false),
+        ("combo-start", start, false, true, false),
     ];
     for (name, combo, grey, shop, timer) in &shots {
         let mut icons = ItemIcons::new(icons.clone());

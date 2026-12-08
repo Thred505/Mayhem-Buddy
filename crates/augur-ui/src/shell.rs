@@ -860,6 +860,7 @@ mod tests {
                 other: None,
                 expanded: true,
                 destiny: false,
+                counts: vec![],
             }),
             ..Overlay::default()
         }
@@ -1190,6 +1191,7 @@ mod spells_window_tests {
                 other: None,
                 expanded: true,
                 destiny: false,
+                counts: vec![],
             }),
             ..Overlay::default()
         };
