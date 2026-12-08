@@ -248,8 +248,8 @@ impl Launcher<'_> {
     }
 }
 
-/// `reason` as a sentence: a full stop after it unless it already ends one. Windows' and Rust's error
-/// texts end either way ("Access is denied." or "… (os error 5)").
+/// `reason` as a sentence: a full stop after it unless it already ends one. A file error ends in its
+/// code ("… (os error 5)"), and the launcher's own reasons may end in a stop.
 fn full_stop(reason: &str) -> String {
     let reason = reason.trim();
     if reason.is_empty() || reason.ends_with(['.', '!', '?']) {
@@ -530,12 +530,8 @@ mod tests {
             .to_json()
             .replace(r#""format":1,"#, r#""format":1,"note":"x","#);
         assert!(json.contains(r#""note":"x""#));
-        let sig = format!(
-            "{}\n",
-            augur_sign::hex::encode(
-                &augur_sign::key::sign(&w.pair.private, augur_sign::manifest::CONTEXT, json.as_bytes())
-                    .unwrap(),
-            )
+        let sig = augur_sign::manifest::signature_text(
+            &augur_sign::key::sign(&w.pair.private, augur_sign::manifest::CONTEXT, json.as_bytes()).unwrap(),
         );
         let net = FakeNet::new()
             .with(check::MANIFEST_URL, json)
