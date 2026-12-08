@@ -1,18 +1,35 @@
-//! What the builds go by: the gold that makes an item finished, and the item paths the expanded
-//! tracker shows (the measured 3-item paths that fit what you own, each with a 4th item). Pure: the
-//! notes and the combo tracker read what this returns.
+//! What the builds go by: an item's base id, the boots never suggested, the gold that makes an item
+//! finished, and the item paths the expanded tracker shows (the measured 3-item paths that fit what
+//! you own, each with a 4th item). Pure: the notes and the combo tracker read what this returns.
 
-use crate::notes::{BOOTS, base_item};
 use crate::overlay::Item;
 use crate::styles::{BuildOption, Family, FourthItem, ItemPath, StylePack};
 
 /// A finished item costs this much gold or more (builds carry no boots).
 pub const FINISHED_GOLD: u32 = 2000;
 
+/// Every item Data Dragon 16.23.1 tags "Boots", by base id. They're never suggested.
+pub const BOOTS: [i64; 21] = [
+    1001, 1111, 2422, 3005, 3006, 3008, 3009, 3010, 3013, 3020, 3047, 3111, 3117, 3158, 3168, 3170, 3171,
+    3173, 3174, 3175, 3176,
+];
+
+/// An item's base id: Riot gives mode copies of items ids like 773115 for 3115.
+pub fn base_item(id: i64) -> i64 {
+    if id >= 10000 { id % 10000 } else { id }
+}
+
+/// Whether the tracker may show `id`: the list has its name and it isn't boots.
+pub fn named(styles: &StylePack, id: i64) -> bool {
+    styles.items.contains_key(&id) && !BOOTS.contains(&base_item(id))
+}
+
 /// One item of a path row, and whether you own it (the expanded tracker draws it done).
 #[derive(Clone, Debug, PartialEq)]
 pub struct RowItem {
+    /// The item, with its name from the list.
     pub item: Item,
+    /// Whether you own it (its base id): the expanded tracker draws it done.
     pub owned: bool,
 }
 
@@ -118,10 +135,10 @@ pub fn measured(
     owned: &[i64],
     destiny: Option<i64>,
 ) -> PathRow {
-    let named = |id: &i64| styles.items.contains_key(id) && !BOOTS.contains(&base_item(*id));
+    let shows = |id: &i64| named(styles, *id);
     let mut ids = path.items.to_vec();
     let mut last =
-        fourth.iter().map(|f| f.id).find(|id| !owned.contains(id) && !ids.contains(id) && named(id));
+        fourth.iter().map(|f| f.id).find(|id| !owned.contains(id) && !ids.contains(id) && shows(id));
     if let Some(w) = destiny.filter(|w| ids[0] != *w) {
         match ids.iter().position(|id| *id == w) {
             Some(at) => {
@@ -134,7 +151,7 @@ pub fn measured(
     let items = ids
         .into_iter()
         .chain(last)
-        .filter(named)
+        .filter(shows)
         .filter_map(|id| {
             let item = Item { id, name: styles.items.get(&id)?.clone() };
             Some(RowItem { item, owned: owned.contains(&id) })

@@ -3,6 +3,9 @@
 //! returns.
 
 use crate::builds::{self, PathRow, RowItem};
+/// The boots list and base ids live with the builds; the app, the game reader, the combo tracker
+/// and the data tool read them here.
+pub use crate::builds::{BOOTS, base_item};
 use crate::goals::{base_at_rank, cooldown_now};
 use crate::overlay::Item;
 use crate::pack::{DataPack, Tier};
@@ -16,11 +19,6 @@ use crate::styles::{
 pub const CORE_BUILD: &str = "Core build";
 /// The most items suggested at once, while fighting and while dead.
 pub const ITEMS: usize = 4;
-/// Every item Data Dragon 16.23.1 tags "Boots", by base id. They're never suggested.
-pub const BOOTS: [i64; 21] = [
-    1001, 1111, 2422, 3005, 3006, 3008, 3009, 3010, 3013, 3020, 3047, 3111, 3117, 3158, 3168, 3170, 3171,
-    3173, 3174, 3175, 3176,
-];
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Note {
@@ -61,8 +59,12 @@ impl Note {
 /// the item paths' rows (`Scene::rows`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dead {
+    /// The style's name, then " · " and its goal line when it has one; `Scene::build_title` with no
+    /// style.
     pub title: String,
+    /// Up to `ITEMS` item ids to buy next (`Scene::next_items`).
     pub items: Vec<i64>,
+    /// The rows (`Scene::rows`): a style's items or an item path each; none, one or two.
     pub rows: Vec<PathRow>,
 }
 
@@ -78,11 +80,6 @@ pub fn live_stat(stat: &str) -> Option<&'static str> {
         "ad" => Some("attackDamage"),
         _ => None,
     }
-}
-
-/// An item's base id: Riot gives mode copies of items ids like 773115 for 3115.
-pub fn base_item(id: i64) -> i64 {
-    if id >= 10000 { id % 10000 } else { id }
 }
 
 pub(crate) fn label(stat: &str) -> &str {
@@ -379,6 +376,12 @@ impl Scene<'_> {
         }
     }
 
+    /// Whether `id` is one to buy: you don't own it (`owned` holds base ids) and the tracker may show
+    /// it (`builds::named`).
+    fn to_buy(&self, owned: &[i64], id: i64) -> bool {
+        !owned.contains(&id) && builds::named(self.styles, id)
+    }
+
     /// The champion's `wod[0]`, while Weapon of Destiny is in your picks and you own no finished item
     /// yet (`builds::finished`), and the list has its name.
     pub fn destiny(&self) -> Option<i64> {
@@ -405,12 +408,7 @@ impl Scene<'_> {
         let mut items: Vec<i64> = Vec::new();
         // The Weapon of Destiny item first; when the usual list has it too, it isn't repeated.
         for id in self.destiny().iter().chain(for_style).chain(core) {
-            if items.len() < ITEMS
-                && !owned.contains(id)
-                && !items.contains(id)
-                && !BOOTS.contains(&base_item(*id))
-                && self.styles.items.contains_key(id)
-            {
+            if items.len() < ITEMS && !items.contains(id) && self.to_buy(&owned, *id) {
                 items.push(*id);
             }
         }
@@ -426,10 +424,8 @@ impl Scene<'_> {
         let Some(data) = self.data().filter(|d| !d.paths.is_empty()) else { return vec![] };
         let owned = self.owned();
         // A style's row stays while one of its own items is left to buy; then the paths take over.
-        let left = |id: &i64| {
-            !owned.contains(id) && self.styles.items.contains_key(id) && !BOOTS.contains(&base_item(*id))
-        };
-        let style = self.active().filter(|s| self.style_items(s).iter().any(left)).map(|_| {
+        let left = |s: &&Style| self.style_items(s).iter().any(|id| self.to_buy(&owned, *id));
+        let style = self.active().filter(left).map(|_| {
             let items = (self.items_left().into_iter())
                 .filter_map(|id| Some(Item { id, name: self.styles.items.get(&id)?.clone() }))
                 .map(|item| RowItem { item, owned: false });
@@ -1434,6 +1430,15 @@ mod tests {
         let all = dead_owning(&[2503, 4645, 3089, 3135]);
         let dead = scene(&pack, &styles, 103, &[], Some(&all)).dead().unwrap();
         assert_eq!((dead.items, marks(&dead.rows)), (vec![], vec![vec![true; 3]]), "all owned, drawn done");
+    }
+
+    #[test]
+    fn a_mode_copy_you_own_counts_as_its_base_item_in_the_rows() {
+        let (pack, styles) = (sample_pack(), fixtures::styles());
+        let rows = |items: &[i64]| scene(&pack, &styles, 222, &[], Some(&dead_owning(items))).rows();
+        // 226676 is a mode copy of The Collector (`base_item` 6676).
+        assert_eq!(rows(&[226676]), rows(&[6676]));
+        assert!(rows(&[226676])[0].items[0].owned, "drawn done");
     }
 
     #[test]
