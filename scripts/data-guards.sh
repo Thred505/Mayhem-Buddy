@@ -23,9 +23,10 @@
 #      rebuild. A WARN goes to the reviewer with the summary.
 #   5. Tests:  cargo test --workspace
 #      Some of them read the shipped data/: every build, first item, starting item, item path and
-#      4th item has a name, an icon and finished-item gold; damage comes from the main build; no
-#      play style lists boots; and on the shipped list Weapon of Destiny leads and buying a path's
-#      items keeps the tracker's first row on a path that holds them. Alone:
+#      4th item has a name and an icon (first items, paths and 4th items also finished-item gold);
+#      damage comes from the main build; no play style lists boots; and on the shipped list Weapon
+#      of Destiny leads and buying a path's items keeps the tracker's first row on a path that
+#      holds them. Alone:
 #        cargo test -p augur-data the_shipped_list
 #        cargo test -p augur-core -- on_the_shipped_list the_built_in_play_styles_list_no_boots
 #      When any test fails on the new data (a build that flaps, a champion without its items),
@@ -64,7 +65,7 @@
 #      data/reasons.json) and check again.
 #      No lines? The check stopped at guard 4 or 5: one copy has a file the other lacks. Make
 #      "$bad/data" match (rm the file you git rm'd, cp the one the checkout brought back).
-#   5. cargo test --workspace (the build-walk test too, as in the refresh's step 5). Data an older
+#   5. cargo test --workspace (the shipped-data tests too, as in the refresh's step 5). Data an older
 #      build wrote can also fail shipped-data tests that main added with a newer build, as the
 #      Weapon of Destiny and starting-item tests do for data from before ARAMKit digest rule 6; the
 #      push gates run them too. When one fails, stop and send the reviewer the failing tests and
