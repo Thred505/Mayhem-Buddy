@@ -118,11 +118,12 @@ pub fn paint(painter: &Painter, combo: &Combo, s: Scale, icons: &mut ItemIcons) 
 /// "or" against its box's right edge. No plate, box or keyline.
 fn path_row(painter: &Painter, row: &PathRow, at: &place::RowPlace, s: Scale, icons: &mut ItemIcons) {
     for (item, rect) in row.items.iter().zip(&at.icons) {
+        // An item without an icon leaves its slot blank, owned or not.
         if let Some(texture) = icons.texture(painter.ctx(), item.item.id) {
             icon(painter, *rect, texture, CORNER, s);
-        }
-        if item.owned {
-            done(painter, *rect, s);
+            if item.owned {
+                done(painter, *rect, s);
+            }
         }
     }
     let font = fonts::strong(s.len(LABEL));
@@ -883,6 +884,21 @@ mod tests {
         assert_eq!(line(&shapes, "+3.4%").pos, p.rows[0].lift.min);
         let texts: Vec<&str> = lines(&shapes).iter().map(|t| t.galley.text()).collect();
         assert_eq!(texts, vec!["Core build", "+3.4%", "+2.5%", "or"], "no name in the slot");
+    }
+
+    #[test]
+    fn an_owned_item_without_an_icon_gets_no_done_mark_on_its_blank_slot() {
+        let mut c = jinx();
+        c.rows[0].items[1].item = Item { id: 4628, name: "Horizon Focus".into() };
+        c.rows[0].items[1].owned = true;
+        let shapes = painted(&c, 1.0);
+        assert!(checks(&shapes).is_empty(), "no ✓");
+        let dims = shapes.iter().filter(|s| {
+            matches!(s, Shape::Rect(r) if r.brush.is_none() && r.fill == Color32::from_black_alpha(DONE_DIM))
+        });
+        assert_eq!(dims.count(), 0, "no dim square");
+        c.rows[0].items[1].item.id = 3085;
+        assert_eq!(checks(&painted(&c, 1.0)).len(), 2, "with its icon, the ✓ and its underlay");
     }
 
     #[test]
