@@ -263,7 +263,7 @@ mod tests {
             ("CD/cherry-augments.json", 4 * MIB),
             ("CD/augment-lists.json", 4 * MIB),
             ("CD/champion-summary.json", 4 * MIB),
-            ("GH/styles.json", 512 * KIB),
+            ("GH/styles.json", 2 * MIB),
             ("GH/icons.bin", 2 * MIB),
             ("GH/reasons.json", MIB),
         ];

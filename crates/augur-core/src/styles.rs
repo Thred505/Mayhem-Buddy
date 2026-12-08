@@ -20,7 +20,9 @@ pub const SCHEMA: u32 = 1;
 pub const BASE: &str = "https://raw.githubusercontent.com/Thred505/Mayhem-Buddy/main/data";
 pub const STYLES_FILE: &str = "styles.json";
 pub const ICONS_FILE: &str = "icons.bin";
-pub const MAX_STYLES_BYTES: usize = 512 * 1024;
+/// Augur refuses a bigger list and keeps the one it has. Augurs before 0.6.0 refuse a list over
+/// 512 KiB.
+pub const MAX_STYLES_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_ICONS_BYTES: usize = 2 * 1024 * 1024;
 pub const SLOTS: [&str; 4] = ["Q", "W", "E", "R"];
 /// Weapon of Destiny, the augment whose first finished item grows per takedown.
@@ -224,6 +226,56 @@ impl Cooldowns {
     }
 }
 
+/// One measured way to build a champion's first three finished items: the items in buying order
+/// (base ids), and how much more its games win than the champion's games on average, in tenths of
+/// a percentage point (34 = +3.4, -14 = −1.4). Written as `[a, b, c, lift]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "[i64; 4]", into = "[i64; 4]")]
+pub struct ItemPath {
+    pub items: [i64; 3],
+    pub lift: i16,
+}
+
+impl TryFrom<[i64; 4]> for ItemPath {
+    type Error = String;
+
+    fn try_from([a, b, c, lift]: [i64; 4]) -> Result<ItemPath, String> {
+        let lift = i16::try_from(lift).map_err(|_| format!("a path's lift {lift} is out of range"))?;
+        Ok(ItemPath { items: [a, b, c], lift })
+    }
+}
+
+impl From<ItemPath> for [i64; 4] {
+    fn from(p: ItemPath) -> [i64; 4] {
+        let [a, b, c] = p.items;
+        [a, b, c, i64::from(p.lift)]
+    }
+}
+
+/// A 4th item to buy after a path: its base id and its lift as the 4th buy, in tenths of a
+/// percentage point. Written as `[id, lift]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "[i64; 2]", into = "[i64; 2]")]
+pub struct FourthItem {
+    pub id: i64,
+    pub lift: i16,
+}
+
+impl TryFrom<[i64; 2]> for FourthItem {
+    type Error = String;
+
+    fn try_from([id, lift]: [i64; 2]) -> Result<FourthItem, String> {
+        let lift = i16::try_from(lift).map_err(|_| format!("a 4th item's lift {lift} is out of range"))?;
+        Ok(FourthItem { id, lift })
+    }
+}
+
+impl From<FourthItem> for [i64; 2] {
+    fn from(f: FourthItem) -> [i64; 2] {
+        [f.id, i64::from(f.lift)]
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ChampionData {
     /// CommunityDragon roles: "mage", "marksman", "tank", …
@@ -237,17 +289,28 @@ pub struct ChampionData {
     pub cooldowns: Cooldowns,
     /// The champion's builds from ARAMKit, the most-played first. Lists from before builds have
     /// none, and Augurs from before builds skip the field.
-    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_builds")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_list")]
     pub builds: Vec<BuildOption>,
     /// The items champions most often finish first with Weapon of Destiny, from AramHex, most played
     /// first, at most three. Lists from before it have none, and older Augurs skip the field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wod: Vec<i64>,
+    /// The champion's measured 3-item paths, best lift first (ARAMKit; AramHex's core builds for a
+    /// champion ARAMKit has none for). Lists from before them have none; older Augurs skip it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_list")]
+    pub paths: Vec<ItemPath>,
+    /// The champion's 4th-item candidates, best lift first. Lists from before them have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_list")]
+    pub fourth: Vec<FourthItem>,
 }
 
-/// Reads the builds this Augur understands and skips the rest (a family a newer list adds), so
-/// one unreadable build never fails the whole list.
-fn lenient_builds<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<BuildOption>, D::Error> {
+/// Reads the entries this Augur understands and skips the rest (a build family a newer list adds,
+/// a malformed path), so one unreadable entry never fails the whole list.
+fn lenient_list<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
     let raw = Vec::<Value>::deserialize(d)?;
     Ok(raw.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
 }
@@ -708,6 +771,8 @@ pub(crate) fn sample_styles(version: u64) -> StylePack {
                     cooldowns,
                     builds: vec![],
                     wod: vec![],
+                    paths: vec![],
+                    fourth: vec![],
                 },
             ),
             (
@@ -719,6 +784,8 @@ pub(crate) fn sample_styles(version: u64) -> StylePack {
                     cooldowns: Cooldowns::default(),
                     builds: vec![],
                     wod: vec![],
+                    paths: vec![],
+                    fourth: vec![],
                 },
             ),
         ]),
@@ -1368,6 +1435,116 @@ pub(crate) mod tests {
         );
         assert!(ap.next.is_empty());
         assert_eq!(annie.builds.len(), 2);
+    }
+
+    /// `with_builds` plus two measured paths and two 4th items for Annie.
+    fn with_paths() -> StylePack {
+        let mut pack = with_builds();
+        let annie = pack.champions.get_mut(&1).unwrap();
+        annie.paths = vec![
+            ItemPath { items: [3118, 4629, 3161], lift: 34 },
+            ItemPath { items: [4629, 3118, 3161], lift: -14 },
+        ];
+        annie.fourth = vec![FourthItem { id: 3161, lift: 22 }, FourthItem { id: 4629, lift: 0 }];
+        pack
+    }
+
+    #[test]
+    fn paths_and_fourth_items_round_trip_as_number_arrays_and_a_list_without_them_names_none() {
+        let pack = with_paths();
+        let json = pack.to_json();
+        let (back, warnings) = StylePack::from_json(&json).unwrap();
+        assert_eq!(back, pack);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let v: Value = serde_json::from_str(&json).unwrap();
+        let annie = &v["champions"]["1"];
+        assert_eq!(annie["paths"], serde_json::json!([[3118, 4629, 3161, 34], [4629, 3118, 3161, -14]]));
+        assert_eq!(annie["fourth"], serde_json::json!([[3161, 22], [4629, 0]]));
+        let plain = with_builds().to_json();
+        for field in ["paths", "fourth"] {
+            assert!(!plain.contains(&format!("\"{field}\"")), "{field} isn't written when empty");
+        }
+        let (old, _) = StylePack::from_json(&plain).unwrap();
+        assert!(old.champions.values().all(|c| c.paths.is_empty() && c.fourth.is_empty()), "none before");
+    }
+
+    #[test]
+    fn a_malformed_path_or_fourth_item_is_dropped_and_the_rest_are_kept() {
+        let mut v: Value = serde_json::from_str(&with_paths().to_json()).unwrap();
+        let annie = &mut v["champions"]["1"];
+        annie["paths"] = serde_json::json!([
+            [3118, 4629, 3161, 34],
+            [3118, 4629, 34],
+            [3118, 4629, 3161, 40000],
+            "3118",
+            {"items": [3118, 4629, 3161], "lift": 5}
+        ]);
+        annie["fourth"] = serde_json::json!([[3161, 22], [3161], [4629, -40000], [4629, 7]]);
+        let (pack, warnings) = StylePack::from_json(&v.to_string()).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let annie = &pack.champions[&1];
+        assert_eq!(annie.paths, vec![ItemPath { items: [3118, 4629, 3161], lift: 34 }]);
+        assert_eq!(annie.fourth, vec![FourthItem { id: 3161, lift: 22 }, FourthItem { id: 4629, lift: 7 }]);
+        assert_eq!(annie.builds.len(), 2, "the rest of the champion stays");
+    }
+
+    #[test]
+    fn an_augur_from_before_item_paths_reads_a_list_with_them() {
+        // The list and champion shapes of Augur 0.5.2. Serde skips the fields they don't name.
+        #[derive(Deserialize)]
+        struct OldList {
+            version: u64,
+            champions: BTreeMap<i64, OldChampion>,
+        }
+        #[derive(Deserialize)]
+        struct OldChampion {
+            #[serde(default)]
+            core_items: Vec<i64>,
+            #[serde(default)]
+            builds: Vec<BuildOption>,
+            #[serde(default)]
+            wod: Vec<i64>,
+        }
+        let mut pack = with_paths();
+        pack.champions.get_mut(&1).unwrap().wod = vec![4629];
+        let json = pack.to_json();
+        assert!(json.contains("\"paths\": [") && json.contains("\"fourth\": ["), "{json}");
+        let old: OldList = serde_json::from_str(&json).unwrap();
+        let annie = &old.champions[&1];
+        assert_eq!((old.version, &annie.core_items, &annie.wod), (1, &vec![3118], &vec![4629]));
+        assert_eq!(annie.builds, with_builds().champions[&1].builds);
+    }
+
+    /// `list` as JSON, padded with spaces to exactly `len` bytes: still a valid list.
+    fn padded(list: &StylePack, len: usize) -> String {
+        let json = list.to_json();
+        let pad = len.checked_sub(json.len()).expect("the list fits");
+        json + &" ".repeat(pad)
+    }
+
+    #[test]
+    fn a_list_of_exactly_the_size_cap_loads_and_one_byte_more_is_refused() {
+        assert_eq!(MAX_STYLES_BYTES, MAX_ICONS_BYTES, "a list may grow as large as its icons");
+        let current = sample_styles(4);
+        for (len, loads) in [(MAX_STYLES_BYTES, true), (MAX_STYLES_BYTES + 1, false)] {
+            let body = padded(&sample_styles(5), len);
+            assert_eq!(body.len(), len);
+            let net = FakeFetch::new().with("GH/styles.json", &body);
+            match find_newer(&net, "GH", &current) {
+                Ok(Some(newer)) => assert!(loads && newer.list.version == 5, "{len} bytes downloaded"),
+                Err(e) => assert!(!loads && e.contains("cap"), "{len} bytes downloaded: {e}"),
+                Ok(None) => panic!("{len} bytes downloaded: not taken as newer"),
+            }
+            let dir = temp_dir(&format!("styles-cap-{len}"));
+            std::fs::write(dir.join(STYLES_FILE), &body).unwrap();
+            let (pack, note) = load_noted(&dir, &current);
+            if loads {
+                assert_eq!((pack.version, note), (5, None), "{len} bytes cached");
+            } else {
+                assert_eq!(pack, current, "{len} bytes cached");
+                assert!(note.is_some_and(|n| n.contains("cap")), "{len} bytes cached");
+            }
+        }
     }
 
     #[test]
