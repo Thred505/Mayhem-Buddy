@@ -14,6 +14,7 @@ use augur_core::game::{
     scan_pause,
 };
 use augur_core::geometry::{Layout, Rect, capture_rect, card_frames};
+use augur_core::live_fields;
 use augur_core::lobby::LobbySpells;
 use augur_core::localapi::{QUICK, Response};
 use augur_core::matcher::Matcher;
@@ -53,6 +54,9 @@ const HISTORY_TRIES: [Duration; 5] = [
 /// Game logs kept in the logs folder, and title bands kept as evidence.
 const GAME_LOGS: usize = 20;
 const BANDS_KEPT: usize = 20;
+/// The Live Client field-name files kept (`live-fields-*.txt`, one a game): as many as the game logs,
+/// so each game log's line names a file that is still there.
+const LIVE_FIELDS_KEPT: usize = GAME_LOGS;
 /// Title bands saved per game; past them, an unread look is said at most this often, unsaved.
 const BANDS_PER_GAME: u32 = 5;
 const UNREAD_SAY_EVERY: Duration = Duration::from_secs(60);
@@ -214,6 +218,8 @@ pub struct Runner<'a> {
     respawned: Option<Instant>,
     /// When this game's starting items show, and what you've held since its first answer.
     start: StartWindow,
+    /// This game's Live Client field names are saved (or couldn't be): once a game.
+    fields_saved: bool,
     /// The Mayhem games started this run: the main window minimizes once for each.
     games: u64,
     /// The client's id for the game counted last: a game started again with the same id (its session
@@ -345,6 +351,7 @@ impl<'a> Runner<'a> {
             start: StartWindow::default(),
             games: 0,
             counted: None,
+            fields_saved: false,
             clock: now,
             stats_said: false,
             stats_none_said: false,
@@ -622,7 +629,8 @@ impl<'a> Runner<'a> {
         self.poll_client(env, now);
         self.poll_lobby(env, now);
         if self.watcher.wants_live() && now >= self.next_live {
-            let live = ok_text(self.live(env, LIVE_DATA)).and_then(|t| riot::parse_live(&t));
+            let text = ok_text(self.live(env, LIVE_DATA));
+            let live = text.as_deref().and_then(riot::parse_live);
             let dead = live.as_ref().is_some_and(|l| l.build.dead);
             self.next_live = now + if dead { DEAD_POLL_EVERY } else { POLL_EVERY };
             let changes = self.watcher.live(live.as_ref(), &self.pack);
@@ -631,6 +639,15 @@ impl<'a> Runner<'a> {
                 && self.watcher.game().is_some()
             {
                 self.got_build(live.build, now);
+                // The first answer after the game's first known pick: its field names, once a game, to
+                // learn whether the game lists the picks. The answer was read anyway. (An unknown pick
+                // may be cards that weren't read for a moment, and come back.)
+                if !self.fields_saved
+                    && self.tracker.picks().iter().any(|p| matches!(p, Pick::Known(_)))
+                    && let Some(text) = &text
+                {
+                    self.save_fields(text);
+                }
             }
         }
         self.scan(env, now);
@@ -1097,9 +1114,13 @@ impl<'a> Runner<'a> {
         }
         self.say("Mayhem game started");
         let id = self.watcher.game().and_then(|g| g.id);
-        if id.is_none() || id != self.counted {
+        // The same game started again (the client and the game lost a moment) isn't a new game, and
+        // has its field names already.
+        let again = id.is_some() && id == self.counted;
+        if !again {
             self.games += 1;
         }
+        self.fields_saved &= again;
         self.counted = id;
         (self.build, self.respawned) = (None, None);
         (self.start, self.start_said) = (StartWindow::default(), false);
@@ -1118,6 +1139,24 @@ impl<'a> Runner<'a> {
         if self.fullscreen {
             self.say(&format!("League is in Fullscreen. {SET_BORDERLESS}"));
         }
+    }
+
+    /// Save the field names (never the values) of the Live Client answer `text` to a file in the logs
+    /// folder, and say so. Once a game, even when the file can't be written.
+    fn save_fields(&mut self, text: &str) {
+        let Some(fields) = live_fields::fields(text) else { return };
+        self.fields_saved = true;
+        // The folder may have been deleted while Augur ran.
+        let _ = std::fs::create_dir_all(&self.logs);
+        let name = format!("live-fields-{}.txt", stamp_after(&self.logs, "live-fields-"));
+        let line = match std::fs::write(self.logs.join(&name), fields.text()) {
+            Ok(()) => {
+                let _ = keep_newest(&self.logs, "live-fields-", ".txt", LIVE_FIELDS_KEPT);
+                fields.line(&name)
+            }
+            Err(e) => format!("Live Client fields: couldn't save them: {e}"),
+        };
+        self.say(&line);
     }
 
     fn game_ended(&mut self, env: &mut dyn Env, id: Option<i64>, now: Instant) {
@@ -4230,6 +4269,159 @@ pub(crate) mod tests {
             at += 2_000;
         }
         assert_eq!(r.games(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A pick of card 2 from `at`, in a game already started: the cards come, the click, they close.
+    /// Returns when the cards have closed.
+    fn pick_card_2(r: &mut Runner, env: &mut FakeEnv, ocr: &Script, t0: Instant, at: u64) -> u64 {
+        *ocr.0.borrow_mut() = three_cards().0.unwrap();
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        tick_until(r, env, t0, at, at + 1_000);
+        assert!(r.tracker.cards_up());
+        env.clicks = vec![(CLIENT.x + 1300, CLIENT.y + 450)];
+        tick_until(r, env, t0, at + 1_000, at + 1_200);
+        env.screen = Some(capture_of(&screen_with_cards(false)).0);
+        ocr.0.borrow_mut().clear();
+        tick_until(r, env, t0, at + 1_200, at + 2_400);
+        assert_eq!(r.tracker.known(), vec![3]);
+        at + 2_400
+    }
+
+    /// The Live Client field-name files in `dir`, oldest first.
+    fn field_files(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.starts_with("live-fields-") && n.ends_with(".txt"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn the_first_answer_after_a_game_s_first_pick_saves_its_field_names_once() {
+        let dir = logs_dir("live-fields");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+        // The cards came and went with answers before the pick: none saved yet.
+        assert!(field_files(&dir).is_empty(), "{:?}", field_files(&dir));
+        // The next answer after the pick (one `POLL_EVERY` on) is saved, and only that one.
+        tick_until(&mut r, &mut env, t0, picked, picked + 2_000);
+        let files = field_files(&dir);
+        assert_eq!(files.len(), 1, "{files:?}");
+        tick_until(&mut r, &mut env, t0, picked + 2_000, picked + 10_000);
+        assert_eq!(field_files(&dir), files);
+        let text = std::fs::read_to_string(dir.join(&files[0])).unwrap();
+        assert!(text.starts_with("# Live Client field names, no values: 14\n"), "{text}");
+        assert!(
+            text.contains("\nactivePlayer.level\n") && text.contains("\nallPlayers[].items[]\n"),
+            "{text}"
+        );
+        for value in ["Me#1", "Annie", "KIWI"] {
+            assert!(!text.contains(value), "{value} in\n{text}");
+        }
+        let log = read_log(&dir, "augur.log");
+        let line =
+            format!("Live Client fields: 14 names saved to {}; with \"augment\" in the name: none", files[0]);
+        assert_eq!(log.matches("Live Client fields:").count(), 1, "{log}");
+        assert!(log.contains(&line), "{line:?} in\n{log}");
+        // The client and the game lost a moment (a reconnect): the game starts again with its id, and a
+        // pick in it saves no more.
+        let (session, live) = (env.lcu.remove(SESSION).unwrap(), env.live.take());
+        tick_until(&mut r, &mut env, t0, picked + 10_000, picked + 24_000);
+        assert!(r.watcher.game().is_none(), "the game ended");
+        env.live = live;
+        env.lcu.insert(SESSION.into(), session);
+        tick_until(&mut r, &mut env, t0, picked + 24_000, picked + 26_000);
+        assert_eq!(read_log(&dir, "augur.log").matches("Mayhem game started").count(), 2, "started again");
+        let done = pick_card_2(&mut r, &mut env, &ocr, t0, picked + 26_000);
+        tick_until(&mut r, &mut env, t0, done, done + 10_000);
+        assert_eq!(field_files(&dir), files, "the same game saves once");
+        // The next game has no pick: no file for it.
+        let mut at = done + 10_000;
+        for (phase, id) in [("EndOfGame", 77), ("Lobby", 0), ("InProgress", 78)] {
+            env.session(phase, 2400, id);
+            tick_until(&mut r, &mut env, t0, at, at + 2_000);
+            at += 2_000;
+        }
+        tick_until(&mut r, &mut env, t0, at, at + 10_000);
+        env.session("EndOfGame", 2400, 78);
+        tick_until(&mut r, &mut env, t0, at + 10_000, at + 12_000);
+        assert_eq!(field_files(&dir), files, "a game without a pick saves none");
+        // The game after that has a pick: its own file.
+        let mut at = at + 12_000;
+        for (phase, id) in [("Lobby", 0), ("InProgress", 79)] {
+            env.session(phase, 2400, id);
+            tick_until(&mut r, &mut env, t0, at, at + 2_000);
+            at += 2_000;
+        }
+        let done = pick_card_2(&mut r, &mut env, &ocr, t0, at);
+        tick_until(&mut r, &mut env, t0, done, done + 10_000);
+        let later = field_files(&dir);
+        assert_eq!(later.len(), 2, "{later:?}");
+        assert_eq!(later[0], files[0]);
+        assert_eq!(read_log(&dir, "augur.log").matches("Live Client fields:").count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unknown_pick_saves_no_field_names_and_the_known_one_after_it_does() {
+        let dir = logs_dir("live-fields-unknown");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        in_mayhem_game(&mut env);
+        env.build_with(3, false, &[]);
+        env.window = Some(Window { rect: CLIENT, foreground: true });
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        r.tick(&mut env, t0);
+        // The cards go unread for five looks, with no click: an unknown pick, and answers after it.
+        let at = close_cards(&mut r, &mut env, t0, 0);
+        ocr.0.borrow_mut().clear();
+        assert_eq!(r.tracker.picks(), &[Pick::Unknown]);
+        tick_until(&mut r, &mut env, t0, at, at + 6_000);
+        assert!(field_files(&dir).is_empty(), "{:?}", field_files(&dir));
+        // The same cards are back (that close wasn't a pick: the next look, on the heartbeat, sees
+        // them), and a click picks one.
+        *ocr.0.borrow_mut() = three_cards().0.unwrap();
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        tick_until(&mut r, &mut env, t0, at + 6_000, at + 8_000);
+        let done = pick_card_2(&mut r, &mut env, &ocr, t0, at + 8_000);
+        assert!(read_log(&dir, "augur.log").contains("that close wasn't a pick"));
+        tick_until(&mut r, &mut env, t0, done, done + 2_000);
+        assert_eq!(field_files(&dir).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn field_names_that_can_t_be_written_are_said_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = logs_dir("live-fields-unwritable");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        // The game's logs are open by the pick; the folder then takes no new file.
+        let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+        let mode = |m| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o555);
+        if std::fs::write(dir.join("probe"), "").is_ok() {
+            // Root writes anyway: nothing to check.
+            mode(0o755);
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        tick_until(&mut r, &mut env, t0, picked, picked + 10_000);
+        mode(0o755);
+        let log = read_log(&dir, "augur.log");
+        assert_eq!(log.matches("Live Client fields: couldn't save them: ").count(), 1, "{log}");
+        assert!(field_files(&dir).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

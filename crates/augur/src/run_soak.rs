@@ -215,7 +215,7 @@ fn files_in(dir: &Path) -> Vec<(String, u64)> {
 }
 
 /// A name the app writes in the logs folder: augur.log and the last one, game logs with their
-/// rolled-over parts, and saved title bands.
+/// rolled-over parts, saved title bands, and the Live Client's field names.
 fn ours(name: &str) -> bool {
     let stamped = |rest: Option<&str>, ends: &[&str]| {
         rest.is_some_and(|rest| {
@@ -227,6 +227,7 @@ fn ours(name: &str) -> bool {
     matches!(name, "augur.log" | "augur.old.log")
         || stamped(name.strip_prefix("game-"), &[".log", ".old.log"])
         || stamped(name.strip_prefix("band-"), &[".png"])
+        || stamped(name.strip_prefix("live-fields-"), &[".txt"])
 }
 
 #[test]
@@ -692,6 +693,7 @@ fn fifty_games_with_restarts_stay_bounded() {
         );
         let game = read_log(&dir, "game-");
         assert!(game.contains(&format!("Pick check, game {id}: 2 of 2 picks match")), "game {g}:\n{game}");
+        assert_eq!(game.matches("Live Client fields:").count(), 1, "game {g}:\n{game}");
         e.env.session("Lobby", 2400, 0);
         run_for(&mut r, &mut e, t0, &mut at, 4_000);
         sizes.push(std::fs::metadata(dir.join("augur.log")).unwrap().len());
@@ -702,6 +704,7 @@ fn fifty_games_with_restarts_stay_bounded() {
         assert!(last.contains(line), "{line:?} in\n{last}");
     }
     assert_eq!(count(&dir, "game-"), 20);
+    assert_eq!(count(&dir, "live-fields-"), 20);
     // The overlay: card marks and the panel while dead both came up, and never in one value.
     let published = &e.published;
     assert!(published.iter().all(|o| o.cards.is_empty() || o.combo.is_none()), "marks and panel at once");
@@ -719,7 +722,7 @@ fn fifty_games_with_restarts_stay_bounded() {
         let mean = kind.iter().map(|(_, bytes)| bytes).sum::<u64>() / kind.len() as u64;
         for (g, bytes) in kind {
             assert!(
-                bytes < 2048 && bytes.abs_diff(mean) * 10 <= mean,
+                bytes < 2304 && bytes.abs_diff(mean) * 10 <= mean,
                 "game {g}: {bytes} bytes of augur.log, mean {mean} (restart: {restart})"
             );
         }
@@ -1276,6 +1279,10 @@ fn fifty_games_with_a_small_log_cap_keep_each_log_and_its_last_part() {
         let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
         for (name, _) in &files {
             assert!(ours(name) && !name.starts_with("band-"), "game {g}: {name}");
+            if name.starts_with("live-fields-") {
+                // Not a log: written once, whole.
+                continue;
+            }
             // A file rolls over at the first line after it reaches the cap: all but its last line fit.
             let text = read(name);
             let last = text.trim_end_matches('\n').rsplit('\n').next().unwrap_or("");
