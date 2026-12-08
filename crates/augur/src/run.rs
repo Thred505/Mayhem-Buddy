@@ -4442,7 +4442,8 @@ pub(crate) mod tests {
         let one = Dead { rows: vec![row((3032, "Yun Tal Wildarrows", false), -14)], ..jinx.clone() };
         assert_eq!(
             dead_line(&one, None, unnamed),
-            "Dead: Core build; buy Yun Tal Wildarrows, Runaan's Hurricane, Infinity Edge, Mortal Reminder (\u{2212}1.4%)"
+            "Dead: Core build; buy Yun Tal Wildarrows, Runaan's Hurricane, Infinity Edge, Mortal Reminder \
+             (\u{2212}1.4%)"
         );
     }
 
@@ -4474,7 +4475,8 @@ pub(crate) mod tests {
         };
         assert_eq!(
             dead_line(&style, None, unnamed),
-            "Dead: Punch loop · haste 85 / 135; buy Malignance; or Luden's Companion, Rabadon's Deathcap (+2.5%)"
+            "Dead: Punch loop · haste 85 / 135; buy Malignance; or Luden's Companion, Rabadon's Deathcap \
+             (+2.5%)"
         );
     }
 

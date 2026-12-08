@@ -279,8 +279,16 @@ mod tests {
     fn painted(overlay: &Overlay) -> Vec<egui::Rect> {
         let ctx = Context::default();
         fonts::install(&ctx, UiFaces::default());
-        let mut icons =
-            ItemIcons::new(Icons { version: 1, png: BTreeMap::from([(4629, png(48)), (3118, png(48))]) });
+        let mut icons = ItemIcons::new(Icons {
+            version: 1,
+            png: BTreeMap::from([
+                (4629, png(48)),
+                (3118, png(48)),
+                (3089, png(48)),
+                (3157, png(48)),
+                (3135, png(48)),
+            ]),
+        });
         let size = vec2(overlay.client.w as f32, overlay.client.h as f32);
         let mut input =
             RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, size)), ..Default::default() };
