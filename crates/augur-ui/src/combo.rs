@@ -20,37 +20,39 @@ use std::sync::Arc;
 
 /// The title's turn, in degrees.
 const TILT: f32 = -2.0;
-/// Type sizes at 1080p: the title, the body lines, the progress number and the "Destiny" label.
-const TITLE: f32 = 28.0;
-const BODY: f32 = 18.0;
-const NUMBER: f32 = 23.0;
-const LABEL: f32 = 16.0;
+/// Type sizes at 1080p: the title, the body lines, the progress number and the smallest labels
+/// (the ±, the "or", "Destiny"). 70 % of the earlier 28, 18, 23 and 16, rounded; the labels stop
+/// at 12 px, the smallest tracker text at 1080p (70 % would be 11.2).
+const TITLE: f32 = 20.0;
+const BODY: f32 = 13.0;
+const NUMBER: f32 = 16.0;
+const LABEL: f32 = 12.0;
 /// The shade's alpha from its middle to its rim: (fraction of the radius, alpha), and its segments.
 const SHADE_RAMP: [(f32, f32); 4] = [(0.0, 0.82), (0.5, 0.76), (0.8, 0.42), (1.0, 0.0)];
 const SHADE_SEGMENTS: usize = 32;
 /// The ✦: its size, its center from the column's left edge and the title row's middle, and where
 /// the title starts after it.
-const STAR: f32 = 17.0;
-const STAR_AT: Vec2 = vec2(9.5, -1.0);
-const STAR_TEXT: f32 = 25.0;
-/// The margin rule's curve in its 12 × 24 box, and its width from top to bottom.
-const RULE: [Pos2; 4] = [pos2(5.5, 1.5), pos2(6.2, 8.0), pos2(6.1, 14.0), pos2(5.4, 21.0)];
-const RULE_WIDTH: (f32, f32) = (5.2, 2.2);
+const STAR: f32 = 12.0;
+const STAR_AT: Vec2 = vec2(6.7, -0.7);
+const STAR_TEXT: f32 = 18.0;
+/// The margin rule's curve in its 8 × 17 box, and its width from top to bottom.
+const RULE: [Pos2; 4] = [pos2(3.9, 1.1), pos2(4.3, 5.6), pos2(4.3, 9.8), pos2(3.8, 14.7)];
+const RULE_WIDTH: (f32, f32) = (3.6, 1.5);
 /// The Weapon of Destiny item's label, under its icon while expanded.
 const DESTINY: &str = "Destiny";
 /// A path row's ± is teal from +1.0, red from −1.0 and quiet between, in tenths of a point.
 const NEAR_ZERO: i16 = 10;
-/// An owned item on a path row: the icon under black at 150 / 255, and a ✓ 17 px across, 3 px inside
-/// its lower-right corner, drawn as a 6 px outline-ink stroke under a 3 px teal one.
+/// An owned item on a path row: the icon under black at 150 / 255, and a ✓ 12 px across, 2 px inside
+/// its lower-right corner, drawn as a 4 px outline-ink stroke under a 2 px teal one.
 const DONE_DIM: u8 = 150;
-const CHECK: f32 = 17.0;
-const CHECK_IN: f32 = 3.0;
+const CHECK: f32 = 12.0;
+const CHECK_IN: f32 = 2.0;
 const CHECK_POINTS: [Vec2; 3] = [vec2(0.0, 0.55), vec2(0.38, 0.92), vec2(1.0, 0.12)];
-const CHECK_WIDTH: (f32, f32) = (6.0, 3.0);
+const CHECK_WIDTH: (f32, f32) = (4.0, 2.0);
 /// The word before row 2.
 const OR: &str = "or";
 /// The item icons' corners, and an owned item's dimming under them.
-const CORNER: f32 = 4.0;
+const CORNER: f32 = 3.0;
 
 /// Paint `combo` on `painter`, the overlay window's, at the scale of the game under it.
 pub fn paint(painter: &Painter, combo: &Combo, s: Scale, icons: &mut ItemIcons) {
@@ -893,6 +895,22 @@ mod tests {
             let t = line(&shapes, "+10.0%");
             assert!(p.rows[0].lift.contains_rect(Rect::from_min_size(t.pos, t.galley.size())), "{ppp}");
             assert_eq!(line(&shapes, "Destiny").pos, p.destiny.unwrap().min);
+        }
+    }
+
+    #[test]
+    fn the_type_is_70_percent_and_no_text_is_under_12_px_at_1080p() {
+        assert_eq!((TITLE, BODY, NUMBER, LABEL), (20.0, 13.0, 16.0, 12.0), "before: 28, 18, 23, 16");
+        assert_eq!((STAR, CHECK, CHECK_IN, CHECK_WIDTH, CORNER), (12.0, 12.0, 2.0, (4.0, 2.0), 3.0));
+        let mut paths = jinx();
+        (paths.destiny, paths.star, paths.rows[1].lift) = (true, true, Some(-14));
+        let mut chain = ashe(false);
+        chain.track = Some(Track::Needs { picks: vec!["Tank Engine".into()], progress: Progress::Near });
+        chain.tip = Some("Grow huge; with AP, Q reaches from far".into());
+        for c in [ashe(false), ashe(true), paths, start(), chain] {
+            for t in lines(&painted(&c, 1.0)) {
+                assert!(sections(t).iter().all(|s| s.2 >= 12.0), "{:?}", sections(t));
+            }
         }
     }
 

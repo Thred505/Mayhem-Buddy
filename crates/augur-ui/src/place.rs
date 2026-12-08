@@ -146,43 +146,50 @@ pub fn under(row: geometry::Rect, lines: usize, s: Scale) -> UnderLines {
     UnderLines { center, width, rows, shade }
 }
 
-/// The tracker's text column at placement A: its left edge, its top and its width.
+/// The tracker's text column at placement A: its left edge, its top and its width. The tracker is
+/// 70 % of its earlier size (a 330 px column, 40 px icons), so it takes less of the screen, and
+/// starts 60 px lower than it did (300), at the same left edge. Every length below is the earlier
+/// one at 70 %, rounded, except where a note says otherwise. The column is 240, not 231: the body
+/// type rounds up to 13 px (72 %), and every line that fit in 330 must still fit.
 pub const COMBO_LEFT: f32 = 34.0;
-pub const COMBO_TOP: f32 = 300.0;
-pub const COMBO_WIDTH: f32 = 330.0;
-/// The tracker's rows: the title (Caveat Brush 28 px), the progress line (its number 23 px) and a
-/// body line (18 px: the condition, each line of the tip).
-pub const COMBO_TITLE: f32 = 36.0;
-pub const COMBO_TRACK: f32 = 28.0;
-pub const COMBO_LINE: f32 = 24.0;
+pub const COMBO_TOP: f32 = 360.0;
+pub const COMBO_WIDTH: f32 = 240.0;
+/// The tracker's rows: the title (Caveat Brush 20 px), the progress line (its number 16 px) and a
+/// body line (13 px: the condition, each line of the tip).
+pub const COMBO_TITLE: f32 = 25.0;
+pub const COMBO_TRACK: f32 = 20.0;
+pub const COMBO_LINE: f32 = 17.0;
 /// The tracker's item icons, in both sizes.
-pub const COMBO_ICON: f32 = 40.0;
+pub const COMBO_ICON: f32 = 28.0;
 /// Space above the condition, the compact icon row and each expanded item row.
-const COMBO_GAPS: [f32; 3] = [2.0, 10.0, 8.0];
-/// The icons sit 2 px inside the column; icons 8 px apart in the compact row; a name 12 px after
-/// its icon.
+const COMBO_GAPS: [f32; 3] = [1.0, 7.0, 6.0];
+/// The icons sit 2 px inside the column (their 2 px outline, which doesn't scale, reaches its
+/// edge); icons 6 px apart in the compact row; a name 8 px after its icon.
 const COMBO_INSET: f32 = 2.0;
-const COMBO_ICON_GAP: f32 = 8.0;
-const COMBO_NAME_GAP: f32 = 12.0;
-/// The "Destiny" label under the first expanded icon: 4 px below it, on a 20 px row (16 px type).
-const COMBO_DESTINY: (f32, f32) = (4.0, 20.0);
-/// Path rows: the first 2 px under where the first item row would be, 10 px apart; icons 6 px apart,
-/// the 4th 14 px after the 3rd.
-const COMBO_ROW_GAP: f32 = 10.0;
-const COMBO_ROW_FIRST: f32 = 2.0;
-const COMBO_ROW_ICON_GAP: f32 = 6.0;
-const COMBO_ROW_FOURTH_GAP: f32 = 14.0;
-/// A path row's ± starts 12 px after its last icon, on a 24 px line box (16 px type) centred on the
-/// icons; row 2's "or" sits in a 24 px wide box ending 8 px left of the icons.
-const COMBO_LIFT_GAP: f32 = 12.0;
-const COMBO_LIFT_LINE: f32 = 24.0;
-const COMBO_OR: (f32, f32) = (8.0, 24.0);
-/// The condition's margin rule: a 12 × 24 box, 17 px left of the column.
-const COMBO_RULE: (f32, f32, f32) = (17.0, 12.0, 24.0);
-/// The shade: an ellipse centered 110 px into the column and on the block, 260 px across, and
-/// 90 px taller than the block on each side.
-const COMBO_SHADE: (f32, f32, f32) = (110.0, 260.0, 90.0);
-/// The outlines reach this far past a mark: the drop's 3 px under the brush, plus its outline.
+const COMBO_ICON_GAP: f32 = 6.0;
+const COMBO_NAME_GAP: f32 = 8.0;
+/// The "Destiny" label under the first expanded icon: 3 px below it, on a 15 px row (its 12 px
+/// type is the floor, so the row keeps the earlier 1.25 to its type).
+const COMBO_DESTINY: (f32, f32) = (3.0, 15.0);
+/// Path rows: the first 1 px under where the first item row would be, 7 px apart; icons 4 px apart,
+/// the 4th 10 px after the 3rd.
+const COMBO_ROW_GAP: f32 = 7.0;
+const COMBO_ROW_FIRST: f32 = 1.0;
+const COMBO_ROW_ICON_GAP: f32 = 4.0;
+const COMBO_ROW_FOURTH_GAP: f32 = 10.0;
+/// A path row's ± starts 8 px after its last icon, on an 18 px line box centred on the icons; row
+/// 2's "or" sits in an 18 px wide box ending 6 px left of the icons. Their 12 px type is the floor,
+/// so both boxes keep the earlier 1.5 to their type.
+const COMBO_LIFT_GAP: f32 = 8.0;
+const COMBO_LIFT_LINE: f32 = 18.0;
+const COMBO_OR: (f32, f32) = (6.0, 18.0);
+/// The condition's margin rule: an 8 × 17 box, 12 px left of the column.
+const COMBO_RULE: (f32, f32, f32) = (12.0, 8.0, 17.0);
+/// The shade: an ellipse centered 77 px into the column and on the block, 364 px across, and
+/// 63 px taller than the block on each side.
+const COMBO_SHADE: (f32, f32, f32) = (77.0, 182.0, 63.0);
+/// The outlines reach this far past a mark: the drop's 3 px under the brush, plus its outline. The
+/// outlines don't scale with the tracker, so neither does this.
 const COMBO_INK_MARGIN: f32 = 5.0;
 
 /// Where the tracker's marks go. Every rect is a line box; text sits in it, icons fill it.
@@ -214,7 +221,7 @@ pub struct ComboPlace {
 pub struct RowPlace {
     /// One icon per item of the row, in order.
     pub icons: Vec<Rect>,
-    /// The line box the ± sits in, from 12 px after the last icon to the column's right edge.
+    /// The line box the ± sits in, from 8 px after the last icon to the column's right edge.
     pub lift: Rect,
     /// Row 2's "or": a box left of the icons, the text set against its right edge.
     pub or: Option<Rect>,
@@ -648,6 +655,26 @@ mod tests {
         assert_eq!(p.rows[1].or, Some(or), "a gap left of the icons");
         assert_eq!(p.shade.center().y, (COMBO_TOP + second + COMBO_ICON) / 2.0);
         assert_eq!(p.ink.left(), or.left() - COMBO_INK_MARGIN, "the ink holds the hanging \"or\"");
+    }
+
+    #[test]
+    fn the_tracker_is_70_percent_and_starts_at_360() {
+        // Smaller, at 70 % (icons 40 to 28), and a little lower (top 300 to 360).
+        let s = Scale::new(1080, 1.0);
+        let p = combo(&ashe(false), 0, s);
+        assert_eq!(p.title, Rect::from_min_size(pos2(34.0, 360.0), vec2(240.0, 25.0)));
+        assert_eq!(p.condition.unwrap().top(), 406.0);
+        let lefts: Vec<f32> = p.icons.iter().map(|r| r.left()).collect();
+        assert_eq!(lefts, vec![36.0, 70.0, 104.0, 138.0]);
+        assert!(p.icons.iter().all(|r| r.top() == 430.0 && r.size() == vec2(28.0, 28.0)));
+        let p = combo(&ashe_paths(), 0, s);
+        let lefts: Vec<f32> = p.rows[0].icons.iter().map(|r| r.left()).collect();
+        assert_eq!(lefts, vec![36.0, 68.0, 100.0, 138.0]);
+        assert_eq!(p.rows[0].lift, Rect::from_min_max(pos2(174.0, 435.0), pos2(274.0, 453.0)));
+        assert_eq!(p.rows[1].or, Some(Rect::from_min_max(pos2(12.0, 470.0), pos2(30.0, 488.0))));
+        let mut big = ashe(true);
+        (big.tip, big.destiny) = (Some("Grow huge; with AP, Q reaches from far".into()), true);
+        assert_eq!(combo(&big, 2, s).icons[3].bottom(), 611.0, "the largest block, 209 px above the chat");
     }
 
     #[test]
