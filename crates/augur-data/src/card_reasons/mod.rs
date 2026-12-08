@@ -632,6 +632,27 @@ mod tests {
     }
 
     #[test]
+    fn the_shipped_reasons_give_weapon_of_destiny_its_first_item() {
+        use augur_core::pack::Tier;
+        let (styles, _) = StylePack::from_json(include_str!("../../../../data/styles.json")).unwrap();
+        let reasons = Reasons::from_json(include_str!("../../../../data/reasons.json")).unwrap();
+        let pack = DataPack::from_json(include_str!("../../../../data/starter.json")).unwrap();
+        let mut lines = 0;
+        for (id, c) in styles.champions.iter().filter(|(_, c)| !c.wod.is_empty()) {
+            let want = format!("First item: {}", styles.items[&c.wod[0]]);
+            let got = match pack.tier(*id, WEAPON_OF_DESTINY) {
+                Tier::D => reasons.weak(*id, WEAPON_OF_DESTINY),
+                _ => reasons.strong(*id, WEAPON_OF_DESTINY),
+            };
+            if want.chars().count() <= augur_core::reasons::MAX_LINE_CHARS && pack.tiers.contains_key(id) {
+                assert_eq!(got, Some(want.as_str()), "champion {id}");
+                lines += 1;
+            }
+        }
+        assert!(lines * 20 >= styles.champions.len() * 19, "{lines} first-item lines");
+    }
+
+    #[test]
     fn the_review_lists_each_champions_lines_and_what_got_none() {
         let built = run(&fixture(), None).unwrap();
         let r = &built.review;

@@ -606,6 +606,47 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_shipped_list_gives_first_items_and_starting_items_with_names_and_icons() {
+        use augur_core::icons::Icons;
+        let (list, warnings) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let icons = Icons::decode(include_bytes!("../../../data/icons.bin")).unwrap();
+        let shown = |id: &i64| list.items.contains_key(id) && icons.png.contains_key(id);
+        let champions = list.champions.len();
+        let with_wod = list.champions.values().filter(|c| !c.wod.is_empty()).count();
+        assert!(with_wod * 20 >= champions * 19, "{with_wod} of {champions} champions have a first item");
+        let mains: Vec<&BuildOption> = list.champions.values().filter_map(|c| c.builds.first()).collect();
+        let started = mains.iter().filter(|b| !b.starters.is_empty()).count();
+        assert!(
+            started * 20 >= mains.len() * 19,
+            "{started} of {} main builds have starting items",
+            mains.len()
+        );
+        for (id, c) in &list.champions {
+            let once: BTreeSet<&i64> = c.wod.iter().collect();
+            assert!(
+                c.wod.len() <= crate::wod::MAX_WOD && once.len() == c.wod.len(),
+                "champion {id}: {:?}",
+                c.wod
+            );
+            for item in &c.wod {
+                assert!(shown(item), "champion {id}: first item {item} without a name or icon");
+                assert!(
+                    list.item_gold.get(item).is_some_and(|g| *g >= items::FINISHED_GOLD),
+                    "champion {id}: first item {item} isn't a finished item in item_gold"
+                );
+            }
+            for b in &c.builds {
+                assert!(
+                    b.starters.len() <= 6 && b.starters.iter().all(shown),
+                    "champion {id}: {:?}",
+                    b.starters
+                );
+            }
+        }
+    }
+
     const PACK: &str = r#"{"patch": "16.23", "aramhex_seq": 24,
       "augments": [{"id": 1068, "name": "Recursion", "rarity": "gold"},
                    {"id": 1388, "name": "Infinite Recursion", "rarity": "prismatic"},
