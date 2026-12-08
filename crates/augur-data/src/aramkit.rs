@@ -849,6 +849,11 @@ mod tests {
         assert_ne!(null, ASHE, "the fixture changed");
         let judged = judge(&null, &crate::paths::tests::items()).unwrap();
         assert!(judged.paths.is_empty() && judged.fourth.is_empty() && !judged.chains.is_empty());
+        // Jinx has builds and slot 4, so only the missing average keeps her paths away.
+        let mut jinx: serde_json::Value = serde_json::from_str(JINX).unwrap();
+        jinx["champion"] = serde_json::Value::Null;
+        let judged = judge(&jinx.to_string(), &crate::paths::tests::items()).unwrap();
+        assert!(judged.paths.is_empty() && judged.fourth.is_empty() && judged.builds.is_some());
     }
 
     #[test]
@@ -861,7 +866,11 @@ mod tests {
         let items = crate::paths::tests::items();
         let both = judge(&file.to_string(), &items).unwrap();
         let (pairs, paths) = (judge(ASHE, &items).unwrap(), judge(JINX, &items).unwrap());
-        assert!(!pairs.chains.is_empty() && !paths.paths.is_empty(), "each fixture alone has its part");
+        assert!(!pairs.chains.is_empty() && !pairs.strong.is_empty(), "Ashe alone has her pairs");
+        assert!(
+            !paths.paths.is_empty() && !paths.fourth.is_empty() && paths.builds.is_some(),
+            "Jinx alone has her paths, 4th items and builds"
+        );
         assert_eq!((&both.chains, &both.strong), (&pairs.chains, &pairs.strong));
         assert_eq!((&both.paths, &both.fourth), (&paths.paths, &paths.fourth));
         assert_eq!((&both.builds, &both.main_build), (&paths.builds, &paths.main_build));
