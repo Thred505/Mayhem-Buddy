@@ -6,13 +6,15 @@
 use crate::ink::{self, Ink};
 use crate::report::{LOG_CAP, Log, clear_bands, keep_newest, save_band, stamp_after};
 use crate::watch::{Seen, Watch};
-use augur_core::combo::AFTER_RESPAWN;
-use augur_core::game::{Change, HEARTBEAT, Status, Watcher, scan_pause};
+use augur_core::combo::{self, AFTER_RESPAWN, Combo};
+use augur_core::game::{
+    Change, HEARTBEAT, Look, START_CAP, StartEnd, StartGone, StartWindow, Status, Watcher, scan_pause,
+};
 use augur_core::geometry::{Layout, Rect, capture_rect, card_frames};
 use augur_core::lobby::LobbySpells;
 use augur_core::localapi::{QUICK, Response};
 use augur_core::matcher::Matcher;
-use augur_core::notes::{Note, Scene};
+use augur_core::notes::{Note, Scene, base_item};
 use augur_core::overlay::Overlay;
 use augur_core::pack::DataPack;
 use augur_core::picks::{Check, Event, Pick, Tracker, check};
@@ -208,11 +210,15 @@ pub struct Runner<'a> {
     /// When you last respawned in this game, as the Live Client said it; `None` while dead and
     /// before a first death.
     respawned: Option<Instant>,
+    /// When this game's starting items show, and what you've held since its first answer.
+    start: StartWindow,
     /// When the current pass started: how old `build` is.
     clock: Instant,
-    /// Said this game: which stats the game sends; said for this death: what to buy.
+    /// Said this game: which stats the game sends, and the starting items; said for this death:
+    /// what to buy.
     stats_said: bool,
     stats_none_said: bool,
+    start_said: bool,
     dead_said: bool,
     /// The last gameflow read was a Mayhem champion select. A failed read keeps it; the client
     /// closing ends it.
@@ -253,6 +259,23 @@ fn after_comma(note: &Note) -> String {
         Note::Builds { .. } | Note::Unlocks { .. } => lower_first(&note.text()),
         Note::Goal { .. } | Note::Pair { .. } | Note::Feed { .. } | Note::Reason { .. } => note.text(),
     }
+}
+
+/// "Health Potion ×2" for more than one copy, the name alone for one.
+fn with_count(name: String, n: usize) -> String {
+    if n > 1 { format!("{name} ×{n}") } else { name }
+}
+
+/// The Start tracker's items, a repeated one with how many are left: "Doran's Ring, Health Potion
+/// ×2".
+fn start_items(start: &Combo) -> String {
+    let names: Vec<String> = start
+        .items
+        .iter()
+        .enumerate()
+        .map(|(k, i)| with_count(i.name.clone(), start.count(k).into()))
+        .collect();
+    names.join(", ")
 }
 
 /// The body of a 200 answer.
@@ -312,9 +335,11 @@ impl<'a> Runner<'a> {
             reasons: Reasons::default(),
             build: None,
             respawned: None,
+            start: StartWindow::default(),
             clock: now,
             stats_said: false,
             stats_none_said: false,
+            start_said: false,
             dead_said: false,
             champ_select: false,
             next_lobby: now,
@@ -468,9 +493,18 @@ impl<'a> Runner<'a> {
         };
         let slots = self.tracker.slots().filter(|_| !self.cards_gone);
         let expanded = self.expanded();
-        self.with_scene(|s| Overlay::new(s, slots.as_deref(), w.rect, expanded))
-            .filter(|o| !o.is_empty())
-            .unwrap_or_default()
+        // The starting items take the tracker's place while they show and no cards are up. Here,
+        // before the emptiness check: after a first pick that starts no style there's no tracker.
+        let held = (self.start.showing(self.clock) && slots.is_none()).then(|| self.start.held());
+        self.with_scene(|s| {
+            let mut o = Overlay::new(s, slots.as_deref(), w.rect, expanded);
+            if let Some(start) = held.and_then(|held| combo::start(s, &held)) {
+                o.combo = Some(start);
+            }
+            o
+        })
+        .filter(|o| !o.is_empty())
+        .unwrap_or_default()
     }
 
     /// What a Mayhem champion select shows now: `None` outside one, before you hold a champion, and
@@ -586,6 +620,7 @@ impl<'a> Runner<'a> {
             }
         }
         self.scan(env, now);
+        self.say_start(now);
         // The overlay follows the window on every pass of a game, dead or alive.
         if self.watcher.game().is_some() && !self.window_read {
             self.read_window(env);
@@ -626,6 +661,10 @@ impl<'a> Runner<'a> {
         // Wake at the end of the tracker's 15 s, even when it can't show (cards up, League behind):
         // that costs one wake per respawn.
         if let Some(end) = self.respawned.map(|at| at + AFTER_RESPAWN).filter(|end| *end > now) {
+            next = next.min(end);
+        }
+        // The same at the starting items' cap: one wake a game.
+        if let Some(end) = self.start.ends().filter(|end| *end > now) {
             next = next.min(end);
         }
         next.max(now)
@@ -899,8 +938,8 @@ impl<'a> Runner<'a> {
         }
     }
 
-    /// A fresh build from the game: once a game, say which stats it sends; once a death, say
-    /// what the play style suggests buying.
+    /// A fresh build from the game: once a game, say which stats it sends and what it holds; feed
+    /// the starting items; once a death, say what the play style suggests buying.
     fn got_build(&mut self, build: Build, now: Instant) {
         if !self.stats_said {
             if build.stats.is_empty() {
@@ -913,6 +952,21 @@ impl<'a> Runner<'a> {
                 self.stats_said = true;
                 let names: Vec<&str> = build.stats.keys().map(String::as_str).collect();
                 self.say(&format!("Live stats: {}", names.join(", ")));
+            }
+        }
+        // The starting items count what you hold from the game's first answer that knows your
+        // champion on: an answer without your entry has neither your items nor your starters.
+        if self.watcher.game().is_some_and(|g| g.champion.is_some()) {
+            let first = self.start.baseline().is_none();
+            let starters = self.starters();
+            let end = self.start.answer(&build.items, &starters, now);
+            if first {
+                // What the game hands out at its start, stacks included: the one build line with copies.
+                let line = format!("Start baseline: holding {}", self.holding(&build.items));
+                self.say(&line);
+            }
+            if let Some(end) = end {
+                self.say_end(end);
             }
         }
         // The tracker stays expanded for a while after you respawn: count from the first alive
@@ -940,6 +994,64 @@ impl<'a> Runner<'a> {
         }
     }
 
+    /// Your champion's main build's starting items, as the list has them.
+    fn starters(&self) -> Vec<i64> {
+        let champion = self.watcher.game().and_then(|g| g.champion);
+        let data = self.styles.as_ref().zip(champion).and_then(|(s, c)| s.champions.get(&c));
+        data.and_then(|d| d.builds.first()).map(|b| b.starters.clone()).unwrap_or_default()
+    }
+
+    /// "Health Potion ×2, item 2052": item ids held once per copy, named by base id, in the order
+    /// first held; "nothing" for none.
+    fn holding(&self, items: &[i64]) -> String {
+        let mut held: Vec<(i64, usize)> = Vec::new();
+        for id in items.iter().map(|id| base_item(*id)) {
+            match held.iter_mut().find(|(seen, _)| *seen == id) {
+                Some((_, n)) => *n += 1,
+                None => held.push((id, 1)),
+            }
+        }
+        if held.is_empty() {
+            return "nothing".into();
+        }
+        let names: Vec<String> = held.iter().map(|(id, n)| with_count(self.item_name(*id), *n)).collect();
+        names.join(", ")
+    }
+
+    /// "Start: Doran's Ring, Health Potion ×2 (last held: the pick)", once a game, when the starting
+    /// items first show; and their end at the cap.
+    fn say_start(&mut self, now: Instant) {
+        if let Some(end) = self.start.capped(now) {
+            self.say_end(end);
+        }
+        if self.start_said || !self.start.showing(now) {
+            return;
+        }
+        let held = self.start.held();
+        let Some(Some(items)) = self.with_scene(|s| combo::start(s, &held).map(|c| start_items(&c))) else {
+            return;
+        };
+        self.start_said = true;
+        let by = self.start.gap_held_by().unwrap_or_default();
+        self.say(&format!("Start: {items} (last held: {by})"));
+    }
+
+    /// How the starting items ended: why they went, after their `Start:` line; or, when they never
+    /// showed, the buy that ended them first.
+    fn say_end(&mut self, end: StartEnd) {
+        let line = match end {
+            StartEnd::Gone(_) if !self.start_said => return,
+            StartEnd::Gone(StartGone::AllBought) => "Start gone: all bought".to_string(),
+            StartEnd::Gone(StartGone::OffList(id)) => format!("Start gone: bought {}", self.item_name(id)),
+            StartEnd::Gone(StartGone::Cap) => format!("Start gone: {} s", START_CAP.as_secs()),
+            StartEnd::NotShown(StartGone::OffList(id)) => {
+                format!("Start not shown: bought {} first", self.item_name(id))
+            }
+            StartEnd::NotShown(_) => "Start not shown: all bought before it showed".to_string(),
+        };
+        self.say(&line);
+    }
+
     fn item_name(&self, id: i64) -> String {
         self.styles.as_ref().and_then(|s| s.items.get(&id)).cloned().unwrap_or_else(|| format!("item {id}"))
     }
@@ -963,6 +1075,7 @@ impl<'a> Runner<'a> {
         }
         self.say("Mayhem game started");
         (self.build, self.respawned) = (None, None);
+        (self.start, self.start_said) = (StartWindow::default(), false);
         (self.stats_said, self.stats_none_said, self.dead_said) = (false, false, false);
         self.tracker = Tracker::default();
         self.watch = Watch::default();
@@ -1097,6 +1210,21 @@ impl<'a> Runner<'a> {
             Some((layout, slots)) => self.tracker.seen(&slots, card_frames(window.rect, layout)),
             None => self.tracker.missed(),
         };
+        // The starting items wait out a quiet gap after the first pick. A `Same` look stands for the
+        // one it repeats: a read keeps its slots, an unread band has none.
+        let look = if self.tracker.cards_up() || self.last_slots.is_some() {
+            Look::Cards
+        } else if self.cards_gone {
+            Look::Quiet
+        } else {
+            Look::Unread
+        };
+        self.start.look(look, now);
+        if events.iter().any(|e| matches!(e, Event::Picked(_) | Event::UnknownPick { .. }))
+            && let Some(end) = self.start.picked(level, now)
+        {
+            self.say_end(end);
+        }
         if self.tracker.cards_up() != self.listening {
             self.listen(env, self.tracker.cards_up());
         }
@@ -1448,7 +1576,7 @@ pub(crate) mod tests {
     use augur_core::lobby::SpellPair;
     use augur_core::overlay::{Grade, Item};
     use augur_core::pack::{Augment, Champion, Rarity};
-    use augur_core::styles::Refreshed;
+    use augur_core::styles::{BuildOption, Family, Refreshed};
     use std::collections::HashMap;
 
     #[test]
@@ -1644,6 +1772,26 @@ pub(crate) mod tests {
           "grants": {"2": {"haste": 60}},
           "items": {"3118": "Malignance"}}"#;
         StylePack::from_json(json).unwrap().0
+    }
+
+    /// `styles()` with one build for Annie, whose starting items are Doran's Ring and two Health
+    /// Potions; Boots has a name too.
+    pub fn start_styles() -> StylePack {
+        let mut styles = styles();
+        styles.champions.get_mut(&1).unwrap().builds = vec![BuildOption {
+            family: Family::Ap,
+            items: vec![3118],
+            next: vec![],
+            sets: vec![vec![3118]],
+            cards: vec![],
+            starters: vec![1056, 2003, 2003],
+        }];
+        styles.items.extend([
+            (1056, "Doran's Ring".to_string()),
+            (2003, "Health Potion".to_string()),
+            (1001, "Boots".to_string()),
+        ]);
+        styles
     }
 
     /// Mystic Punch (1), Sneakerhead (2), Symphony of War (3), Blade Waltz (4); for Annie (1) they
@@ -3544,6 +3692,419 @@ pub(crate) mod tests {
         r.tick(&mut env, ms(t0, 3_100));
         r.tick(&mut env, ms(t0, 3_100 + 14_000));
         assert!(r.expanded(), "the 15 s count from the last respawn");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// In a Mayhem game at level `level`, League in front at `CLIENT`, holding `held` from the game's
+    /// first answer: the cards come up at `t0`, the right one (Symphony of War, in no style) is
+    /// clicked, and they close. Returns the time of the pick; after it, OCR reads nothing.
+    fn pick_symphony(
+        r: &mut Runner,
+        env: &mut FakeEnv,
+        ocr: &Script,
+        t0: Instant,
+        level: i64,
+        held: &[(i64, u32)],
+    ) -> u64 {
+        in_mayhem_game(env);
+        env.build_with(level, false, held);
+        env.window = Some(Window { rect: CLIENT, foreground: true });
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        r.tick(env, t0);
+        env.clicks = vec![(CLIENT.x + 1300, CLIENT.y + 450)];
+        r.tick(env, ms(t0, 200));
+        let at = close_cards(r, env, t0, 200);
+        ocr.0.borrow_mut().clear();
+        at
+    }
+
+    /// Tick at the times the loop asks for, from `from` to `until` ms after `t0`, the last tick at
+    /// `until`. The times it asked for, in ms after `t0`.
+    fn tick_until(r: &mut Runner, env: &mut FakeEnv, t0: Instant, from: u64, until: u64) -> Vec<u64> {
+        let (mut at, mut asked) = (from, Vec::new());
+        while at < until {
+            let next = r.tick(env, ms(t0, at)).saturating_duration_since(t0).as_millis() as u64;
+            asked.push(next);
+            at = next.clamp(at + 1, until);
+        }
+        r.tick(env, ms(t0, until));
+        asked
+    }
+
+    /// The Start tracker on the overlay now: each item's name with how many are left.
+    fn start_left(r: &Runner) -> Option<Vec<(String, u8)>> {
+        let c = r.overlay().combo.filter(|c| c.title == "Start")?;
+        Some(c.items.iter().enumerate().map(|(k, i)| (i.name.clone(), c.count(k))).collect())
+    }
+
+    /// What `start_left` gives for these names and counts.
+    fn left(items: &[(&str, u8)]) -> Option<Vec<(String, u8)>> {
+        Some(items.iter().map(|(name, n)| (name.to_string(), *n)).collect())
+    }
+
+    #[test]
+    fn a_first_answer_without_your_entry_is_left_out_of_the_start() {
+        let dir = logs_dir("start-late-champion");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        r.swap_styles(start_styles(), "built in", &[]);
+        // The game's first answer has no entry for you yet: no champion, and none of your items.
+        in_mayhem_game(&mut env);
+        env.live = Some((200, r#"{"activePlayer":{"level":1,"riotId":"Me#1"},"allPlayers":[]}"#.into()));
+        r.tick(&mut env, t0);
+        assert_eq!(r.watcher.game().map(|g| g.champion), Some(None));
+        let t1 = ms(t0, 3_000);
+        let picked = pick_symphony(&mut r, &mut env, &ocr, t1, 3, &[]);
+        tick_until(&mut r, &mut env, t1, picked, 7_200);
+        assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Health Potion", 2)]));
+        let game = read_log(&dir, "game-");
+        assert_eq!(game.matches("Start baseline: holding nothing").count(), 1, "{game}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn after_a_first_pick_that_starts_no_style_the_start_shows_once_no_pick_screen_is_seen_for_5_s() {
+        let dir = logs_dir("start-shows");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        r.swap_styles(start_styles(), "built in", &[]);
+        let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+        assert_eq!((picked, r.tracker.known()), (1_200, vec![3]), "Symphony of War is in no style");
+        assert_eq!(r.overlay(), Overlay::default(), "no tracker: nothing to track");
+        // The heartbeat looks after the pick, at 2.7, 4.2 and 5.7 s, are under 5 s from it.
+        tick_until(&mut r, &mut env, t0, picked, 5_700);
+        assert_eq!(r.overlay(), Overlay::default());
+        tick_until(&mut r, &mut env, t0, 5_700, 7_200);
+        let combo = r.overlay().combo.expect("the Start tracker at the look of 7.2 s");
+        assert_eq!((combo.title.as_str(), combo.expanded, combo.track.is_none()), ("Start", true, true));
+        assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Health Potion", 2)]));
+        let game = read_log(&dir, "game-");
+        assert_eq!(game.matches("Start baseline: holding nothing").count(), 1, "{game}");
+        let line = "Start: Doran's Ring, Health Potion ×2 (last held: the pick)";
+        assert_eq!(game.matches(line).count(), 1, "{game}");
+        tick_until(&mut r, &mut env, t0, 7_200, 20_000);
+        assert_eq!(read_log(&dir, "game-").matches("Start:").count(), 1, "said once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_starter_bought_leaves_the_start_and_the_last_one_ends_it() {
+        let dir = logs_dir("start-buys");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        r.swap_styles(start_styles(), "built in", &[]);
+        let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+        tick_until(&mut r, &mut env, t0, picked, 7_200);
+        env.build_with(3, false, &[(2003, 1)]);
+        tick_until(&mut r, &mut env, t0, 7_200, 9_000);
+        assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Health Potion", 1)]), "one potion bought");
+        // The second potion stacks in the same slot.
+        env.build_with(3, false, &[(2003, 2)]);
+        tick_until(&mut r, &mut env, t0, 9_000, 11_000);
+        assert_eq!(start_left(&r), left(&[("Doran's Ring", 1)]));
+        // One drunk: it doesn't come back.
+        env.build_with(3, false, &[(2003, 1)]);
+        tick_until(&mut r, &mut env, t0, 11_000, 13_000);
+        assert_eq!(start_left(&r), left(&[("Doran's Ring", 1)]));
+        env.build_with(3, false, &[(2003, 1), (1056, 1)]);
+        tick_until(&mut r, &mut env, t0, 13_000, 15_000);
+        assert_eq!(r.overlay(), Overlay::default(), "all bought: gone, and nothing else to track");
+        let game = read_log(&dir, "game-");
+        assert_eq!(game.matches("Start gone: all bought").count(), 1, "{game}");
+        assert_eq!(game.matches("Start:").count(), 1, "{game}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_whole_start_bought_at_once_or_an_item_off_its_list_ends_the_start() {
+        for (name, held, line) in [
+            ("start-all", &[(1056, 1), (2003, 2)][..], "Start gone: all bought"),
+            ("start-off-list", &[(1001, 1)][..], "Start gone: bought Boots"),
+        ] {
+            let dir = logs_dir(name);
+            let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+            let t0 = Instant::now();
+            let mut r = Runner::new(&ocr, pack(), &dir, t0);
+            let mut env = FakeEnv::default();
+            r.swap_styles(start_styles(), "built in", &[]);
+            let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+            tick_until(&mut r, &mut env, t0, picked, 7_200);
+            assert!(start_left(&r).is_some(), "{name}");
+            env.build_with(3, false, held);
+            tick_until(&mut r, &mut env, t0, 7_200, 9_000);
+            assert_eq!(r.overlay(), Overlay::default(), "{name}");
+            let game = read_log(&dir, "game-");
+            assert_eq!(game.matches(line).count(), 1, "{game}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn what_you_hold_at_the_first_answer_leaves_the_start_and_a_start_ended_first_says_so() {
+        // A potion bought before the game's first answer: one potion left.
+        let dir = logs_dir("start-held");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        r.swap_styles(start_styles(), "built in", &[]);
+        let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[(2003, 1)]);
+        tick_until(&mut r, &mut env, t0, picked, 7_200);
+        assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Health Potion", 1)]));
+        let game = read_log(&dir, "game-");
+        assert!(game.contains("Start baseline: holding Health Potion\n"), "{game}");
+        assert!(game.contains("Start: Doran's Ring, Health Potion (last held: the pick)"), "{game}");
+        let _ = std::fs::remove_dir_all(&dir);
+        // The whole start held at the first answer: never shown, and the pick says why.
+        let dir = logs_dir("start-held-all");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        r.swap_styles(start_styles(), "built in", &[]);
+        let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[(1056, 1), (2003, 2)]);
+        tick_until(&mut r, &mut env, t0, picked, 20_000);
+        assert_eq!(r.overlay(), Overlay::default());
+        let game = read_log(&dir, "game-");
+        assert!(game.contains("Start baseline: holding Doran's Ring, Health Potion ×2"), "{game}");
+        assert_eq!(game.matches("Start not shown: all bought before it showed").count(), 1, "{game}");
+        assert!(!game.contains("Start:") && !game.contains("Start gone"), "{game}");
+        let _ = std::fs::remove_dir_all(&dir);
+        // Boots bought after the pick, before the quiet gap is over.
+        let dir = logs_dir("start-boots-first");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        r.swap_styles(start_styles(), "built in", &[]);
+        let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+        env.build_with(3, false, &[(1001, 1)]);
+        tick_until(&mut r, &mut env, t0, picked, 20_000);
+        assert_eq!(r.overlay(), Overlay::default());
+        let game = read_log(&dir, "game-");
+        assert_eq!(game.matches("Start not shown: bought Boots first").count(), 1, "{game}");
+        assert!(!game.contains("Start:"), "{game}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_first_pick_at_level_7_never_shows_the_start_and_says_nothing_of_it() {
+        let dir = logs_dir("start-late");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        // Augur started after the first pick, holding the whole start.
+        r.swap_styles(start_styles(), "built in", &[]);
+        let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 7, &[(1056, 1), (2003, 2)]);
+        assert_eq!(r.tracker.known(), vec![3]);
+        tick_until(&mut r, &mut env, t0, picked, 20_000);
+        assert_eq!(r.overlay(), Overlay::default());
+        let game = read_log(&dir, "game-");
+        assert!(game.contains("Start baseline: holding Doran's Ring, Health Potion ×2"), "{game}");
+        assert!(!game.contains("Start:") && !game.contains("Start not shown"), "{game}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn with_the_shop_open_from_the_pick_the_start_shows_about_5_s_after_the_unread_window() {
+        let dir = logs_dir("start-shop");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        r.swap_styles(start_styles(), "built in", &[]);
+        let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+        // The shop over the screen: the pixel check sees cards, and OCR reads no names.
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        tick_until(&mut r, &mut env, t0, picked, 25_200);
+        assert_eq!(start_left(&r), None, "the last unread look inside the window was at 20.7 s");
+        tick_until(&mut r, &mut env, t0, 25_200, 26_700);
+        assert_eq!(
+            start_left(&r),
+            left(&[("Doran's Ring", 1), ("Health Potion", 2)]),
+            "with the shop still open"
+        );
+        let game = read_log(&dir, "game-");
+        assert!(game.contains("Cards up but unread"), "{game}");
+        assert!(
+            game.contains("Start: Doran's Ring, Health Potion ×2 (last held: unread at +19.5 s)"),
+            "{game}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pick_screen_read_after_the_pick_holds_the_start_until_5_s_after_it_closes() {
+        let dir = logs_dir("start-empower");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        r.swap_styles(start_styles(), "built in", &[]);
+        let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+        // The ability-empower screen, read as two cards at the look of 2.7 s, up for 2 s.
+        *ocr.0.borrow_mut() = vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5)];
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        tick_until(&mut r, &mut env, t0, picked, 2_700);
+        assert!(r.tracker.cards_up());
+        tick_until(&mut r, &mut env, t0, 2_700, 4_700);
+        env.screen = Some(capture_of(&screen_with_cards(false)).0);
+        ocr.0.borrow_mut().clear();
+        // It closes without a click at the fifth look without cards: an unknown pick.
+        let closed = 4_700 + 5 * 200;
+        tick_until(&mut r, &mut env, t0, 4_700, closed);
+        assert!(!r.tracker.cards_up());
+        assert_eq!(r.tracker.picks().len(), 2);
+        tick_until(&mut r, &mut env, t0, closed, closed + 4_500);
+        assert_eq!(start_left(&r), None);
+        tick_until(&mut r, &mut env, t0, closed + 4_500, closed + 6_000);
+        assert!(start_left(&r).is_some(), "the heartbeat's first look 5 s after the close");
+        let game = read_log(&dir, "game-");
+        let held = format!("(last held: a pick at +{:.1} s)", (closed - picked) as f64 / 1000.0);
+        assert!(game.contains(&held), "{held} in\n{game}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_start_goes_90_s_after_it_shows_on_a_wake_of_its_own() {
+        let dir = logs_dir("start-cap");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        r.swap_styles(start_styles(), "built in", &[]);
+        let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+        tick_until(&mut r, &mut env, t0, picked, 7_200);
+        assert!(start_left(&r).is_some());
+        // 90 s is 60 heartbeats, so the end would fall on a look: one late pass moves the looks
+        // and the polls off it.
+        tick_until(&mut r, &mut env, t0, 8_900, 96_000);
+        assert!(start_left(&r).is_some(), "up at 96 s");
+        let asked = tick_until(&mut r, &mut env, t0, 96_000, 97_300);
+        assert!(asked.contains(&97_200), "a wake at the end, 7.2 + 90 s: {asked:?}");
+        assert_eq!(r.overlay(), Overlay::default());
+        let game = read_log(&dir, "game-");
+        assert_eq!(game.matches("Start gone: 90 s").count(), 1, "{game}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn each_game_has_its_own_start() {
+        let dir = logs_dir("start-new-game");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        r.swap_styles(start_styles(), "built in", &[]);
+        let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+        tick_until(&mut r, &mut env, t0, picked, 7_200);
+        assert!(start_left(&r).is_some());
+        // The game ends and another starts, in under the 90 s.
+        let mut at = 7_200;
+        for (phase, id) in [("EndOfGame", 77), ("Lobby", 0), ("InProgress", 78)] {
+            env.session(phase, 2400, id);
+            tick_until(&mut r, &mut env, t0, at, at + 2_000);
+            at += 2_000;
+        }
+        // Its first cards, the right one clicked, then they close.
+        *ocr.0.borrow_mut() = three_cards().0.unwrap();
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        tick_until(&mut r, &mut env, t0, at, at + 1_000);
+        assert!(r.tracker.cards_up());
+        env.clicks = vec![(CLIENT.x + 1300, CLIENT.y + 450)];
+        tick_until(&mut r, &mut env, t0, at + 1_000, at + 1_200);
+        env.screen = Some(capture_of(&screen_with_cards(false)).0);
+        ocr.0.borrow_mut().clear();
+        tick_until(&mut r, &mut env, t0, at + 1_200, at + 2_400);
+        assert_eq!(r.tracker.known(), vec![3]);
+        assert_eq!(start_left(&r), None, "the new game's start waits for its own quiet gap");
+        tick_until(&mut r, &mut env, t0, at + 2_400, at + 9_000);
+        assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Health Potion", 2)]));
+        let log = read_log(&dir, "augur.log");
+        assert_eq!(log.matches("Mayhem game started").count(), 2, "{log}");
+        assert_eq!(log.matches("Start baseline:").count(), 2, "{log}");
+        assert_eq!(log.matches("Start: Doran's Ring, Health Potion ×2").count(), 2, "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_start_wins_over_the_dead_tracker_the_cards_over_the_start_and_no_starters_show_none() {
+        let dir = logs_dir("start-cards");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        r.swap_styles(start_styles(), "built in", &[]);
+        let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+        tick_until(&mut r, &mut env, t0, picked, 7_200);
+        assert!(start_left(&r).is_some());
+        // Dead while it shows: the Start tracker keeps the dead tracker's place.
+        env.build(3, true);
+        tick_until(&mut r, &mut env, t0, 7_200, 9_200);
+        assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Health Potion", 2)]), "over the dead one");
+        assert!(read_log(&dir, "game-").contains("Dead: Core build; buy Malignance"));
+        env.build(3, false);
+        *ocr.0.borrow_mut() = three_cards().0.unwrap();
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        tick_until(&mut r, &mut env, t0, 9_200, 11_200);
+        let o = r.overlay();
+        assert_eq!((o.cards.len(), o.combo), (3, None), "the cards win");
+        // They close: the Start tracker is back while its 90 s last.
+        close_cards(&mut r, &mut env, t0, 11_200);
+        assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Health Potion", 2)]), "back");
+        let _ = std::fs::remove_dir_all(&dir);
+        // Without starting items in the list, the same game shows nothing after the pick.
+        let dir = logs_dir("start-none");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        r.swap_styles(styles(), "built in", &[]);
+        let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+        tick_until(&mut r, &mut env, t0, picked, 20_000);
+        assert_eq!(r.overlay(), Overlay::default());
+        let game = read_log(&dir, "game-");
+        assert!(game.contains("Start baseline: holding nothing"), "{game}");
+        assert!(
+            !game.contains("Start:") && !game.contains("Start gone") && !game.contains("Start not"),
+            "{game}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_start_the_list_names_none_of_leaves_the_usual_tracker_and_says_nothing() {
+        let dir = logs_dir("start-unnamed");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        let mut list = start_styles();
+        list.items.retain(|id, _| ![1056, 2003].contains(id));
+        r.swap_styles(list, "built in", &[]);
+        // Mystic Punch, the left card, starts the Punch loop.
+        in_mayhem_game(&mut env);
+        env.build(3, false);
+        env.window = Some(Window { rect: CLIENT, foreground: true });
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        r.tick(&mut env, t0);
+        env.clicks = vec![(CLIENT.x + 500, CLIENT.y + 450)];
+        r.tick(&mut env, ms(t0, 200));
+        let picked = close_cards(&mut r, &mut env, t0, 200);
+        ocr.0.borrow_mut().clear();
+        assert_eq!(r.tracker.known(), vec![1]);
+        // Its window is open from 7.2 s, but there's nothing to list: the usual tracker stays.
+        let punch_loop = |r: &Runner| r.overlay().combo.map(|c| (c.title, c.expanded));
+        tick_until(&mut r, &mut env, t0, picked, 20_000);
+        assert_eq!(punch_loop(&r), Some(("Punch loop".to_string(), false)), "while it shows");
+        tick_until(&mut r, &mut env, t0, 20_000, 98_000);
+        assert_eq!(punch_loop(&r), Some(("Punch loop".to_string(), false)), "after its 90 s");
+        let game = read_log(&dir, "game-");
+        assert!(!game.contains("Start:") && !game.contains("Start gone"), "{game}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
