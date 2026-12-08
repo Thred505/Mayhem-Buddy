@@ -172,8 +172,9 @@ pub struct Judged {
     pub main_build: Option<Family>,
     /// The champion's builds; `None` when the file lists no builds.
     pub builds: Option<ChampionBuilds>,
-    /// The champion's item paths and 4th items; none when the file has no average win rate.
+    /// The champion's item paths, best lift first; none without an average win rate.
     pub paths: Vec<ItemPath>,
+    /// Its 4th items, best lift first; none without an average.
     pub fourth: Vec<FourthItem>,
 }
 
@@ -209,7 +210,8 @@ pub fn judge(details_json: &str, items: &Items) -> Result<Judged, String> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Stats {
-        win_rate: f64,
+        #[serde(default)]
+        win_rate: Option<f64>,
     }
     #[derive(Deserialize)]
     struct Augments {
@@ -235,10 +237,10 @@ pub fn judge(details_json: &str, items: &Items) -> Result<Judged, String> {
     );
     let builds = builds::read(archetypes, &d.items.unfiltered, items);
     // Item paths compare each build with the champion's own average, from the same file.
-    let (paths, fourth) = match d.champion.stats {
-        Some(s) => (
-            paths::aramkit_paths(&d.builds.filtered.archetypes, s.win_rate, items),
-            paths::aramkit_fourth(&d.items.filtered, s.win_rate, items),
+    let (paths, fourth) = match d.champion.stats.and_then(|s| s.win_rate) {
+        Some(average) => (
+            paths::aramkit_paths(&d.builds.filtered.archetypes, average, items),
+            paths::aramkit_fourth(&d.items.filtered, average, items),
         ),
         None => (Vec::new(), Vec::new()),
     };
@@ -828,6 +830,17 @@ mod tests {
         );
         assert_eq!(Digest::from_json(&json).unwrap(), d);
         assert_eq!(RULE, 7, "digests from before item paths are read again");
+    }
+
+    #[test]
+    fn a_champion_file_without_an_average_win_rate_gives_no_paths_and_still_reads() {
+        for stats in [r#""stats": {}"#, r#""stats": {"winRate": null}"#] {
+            let file =
+                ASHE.replace(r#""champion": {"id": 22}"#, &format!(r#""champion": {{"id": 22, {stats}}}"#));
+            assert_ne!(file, ASHE, "the fixture changed");
+            let judged = judge(&file, &crate::paths::tests::items()).unwrap();
+            assert!(judged.paths.is_empty() && judged.fourth.is_empty(), "{stats}");
+        }
     }
 
     #[test]

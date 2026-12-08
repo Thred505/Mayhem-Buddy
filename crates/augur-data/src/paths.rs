@@ -15,8 +15,9 @@ pub const MIN_FOURTH_GAMES: u64 = 1_000;
 /// …and this share of the champion's slot-4 buys. Without it, off-build items with a few good
 /// games come out on top (Spirit Visage on Jinx).
 pub const MIN_FOURTH_SHARE: f64 = 0.02;
-/// The most paths and 4th items kept per champion.
+/// The most paths kept per champion.
 pub const MAX_PATHS: usize = 10;
+/// The most 4th items kept per champion.
 pub const MAX_FOURTH: usize = 8;
 
 /// One measured 3-item build before it's chosen: its items in buying order, its games and its
