@@ -13,6 +13,7 @@ pub mod game;
 pub mod geometry;
 pub mod goals;
 pub mod icons;
+pub mod live_fields;
 pub mod lobby;
 pub mod localapi;
 pub mod matcher;
