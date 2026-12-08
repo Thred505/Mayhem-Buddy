@@ -166,6 +166,17 @@ const COMBO_ICON_GAP: f32 = 8.0;
 const COMBO_NAME_GAP: f32 = 12.0;
 /// The "Destiny" label under the first expanded icon: 4 px below it, on a 20 px row (16 px type).
 const COMBO_DESTINY: (f32, f32) = (4.0, 20.0);
+/// Path rows: the first 2 px under where the first item row would be, 10 px apart; icons 6 px apart,
+/// the 4th 14 px after the 3rd.
+const COMBO_ROW_GAP: f32 = 10.0;
+const COMBO_ROW_FIRST: f32 = 2.0;
+const COMBO_ROW_ICON_GAP: f32 = 6.0;
+const COMBO_ROW_FOURTH_GAP: f32 = 14.0;
+/// A path row's ± starts 12 px after its last icon, on a 24 px line box (16 px type) centred on the
+/// icons; row 2's "or" sits in a 24 px wide box ending 8 px left of the icons.
+const COMBO_LIFT_GAP: f32 = 12.0;
+const COMBO_LIFT_LINE: f32 = 24.0;
+const COMBO_OR: (f32, f32) = (8.0, 24.0);
 /// The condition's margin rule: a 12 × 24 box, 17 px left of the column.
 const COMBO_RULE: (f32, f32, f32) = (17.0, 12.0, 24.0);
 /// The shade: an ellipse centered 110 px into the column and on the block, 260 px across, and
@@ -190,10 +201,23 @@ pub struct ComboPlace {
     pub names: Vec<Rect>,
     /// Expanded with the Weapon of Destiny item first: the "Destiny" label's row under its icon.
     pub destiny: Option<Rect>,
+    /// Expanded with path rows (`Combo::rows`): each row's marks, in place of `icons` and `names`.
+    pub rows: Vec<RowPlace>,
     /// The ellipse the shade fills.
     pub shade: Rect,
     /// Everything inked, outlines and drops included (not the shade).
     pub ink: Rect,
+}
+
+/// Where one path row's marks go.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowPlace {
+    /// One icon per item of the row, in order.
+    pub icons: Vec<Rect>,
+    /// The line box the ± sits in, from 12 px after the last icon to the column's right edge.
+    pub lift: Rect,
+    /// Row 2's "or": a box left of the icons, the text set against its right edge.
+    pub or: Option<Rect>,
 }
 
 /// The tracker `combo`, with its tip in `tip_lines` lines (0 without a tip).
@@ -213,8 +237,38 @@ pub fn combo(c: &Combo, tip_lines: usize, s: Scale) -> ComboPlace {
     let condition = c.condition.is_some().then(|| next(COMBO_LINE, COMBO_GAPS[0]));
     let tip = (c.tip.is_some() && tip_lines > 0).then(|| next(COMBO_LINE * tip_lines as f32, 0.0));
     let inset = left + s.len(COMBO_INSET);
-    let (mut icons, mut names, mut destiny) = (Vec::new(), Vec::new(), None);
-    if c.expanded {
+    let (mut icons, mut names, mut destiny, mut rows) = (Vec::new(), Vec::new(), None, Vec::new());
+    if c.expanded && !c.rows.is_empty() {
+        let mut gap = COMBO_GAPS[2] + COMBO_ROW_FIRST;
+        for (k, path) in c.rows.iter().enumerate() {
+            let r = next(COMBO_ICON, gap);
+            gap = COMBO_ROW_GAP;
+            let side = s.len(COMBO_ICON);
+            let mut x = inset;
+            let mut row_icons = Vec::new();
+            for i in 0..path.items.len() {
+                if i > 0 {
+                    x += s.len(if i == 3 { COMBO_ROW_FOURTH_GAP } else { COMBO_ROW_ICON_GAP });
+                }
+                row_icons.push(Rect::from_min_size(pos2(x, r.top()), Vec2::splat(side)));
+                x += side;
+            }
+            let line = s.len(COMBO_LIFT_LINE);
+            let top = r.center().y - line / 2.0;
+            let lift = Rect::from_min_max(pos2(x + s.len(COMBO_LIFT_GAP), top), pos2(r.right(), top + line));
+            let or = (k == 1).then(|| {
+                let (gap, w) = COMBO_OR;
+                let right = inset - s.len(gap);
+                Rect::from_min_max(pos2(right - s.len(w), top), pos2(right, top + line))
+            });
+            rows.push(RowPlace { icons: row_icons, lift, or });
+            if k == 0 && c.destiny {
+                let (gap, h) = COMBO_DESTINY;
+                let r = next(h, gap);
+                destiny = Some(Rect::from_min_max(pos2(inset, r.top()), r.max));
+            }
+        }
+    } else if c.expanded {
         for k in 0..c.items.len() {
             let r = next(COMBO_ICON, COMBO_GAPS[2]);
             let icon = Rect::from_min_size(pos2(inset, r.top()), Vec2::splat(s.len(COMBO_ICON)));
@@ -249,6 +303,9 @@ pub fn combo(c: &Combo, tip_lines: usize, s: Scale) -> ComboPlace {
     if let Some(r) = rule {
         ink = ink.union(r);
     }
+    for or in rows.iter().filter_map(|r| r.or) {
+        ink = ink.union(or);
+    }
     ComboPlace {
         title,
         track,
@@ -258,6 +315,7 @@ pub fn combo(c: &Combo, tip_lines: usize, s: Scale) -> ComboPlace {
         icons,
         names,
         destiny,
+        rows,
         shade,
         ink: ink.expand(s.len(COMBO_INK_MARGIN)),
     }
@@ -512,5 +570,90 @@ mod tests {
         let mut compact = ashe(false);
         compact.destiny = true;
         assert_eq!(combo(&compact, 0, s), combo(&ashe(false), 0, s), "the compact has no label");
+    }
+
+    /// A path row of `ids`, none owned.
+    fn path_row(ids: &[i64], lift: Option<i16>) -> augur_core::builds::PathRow {
+        use augur_core::builds::{PathRow, RowItem};
+        use augur_core::overlay::Item;
+        let items =
+            ids.iter().map(|id| RowItem { item: Item { id: *id, name: String::new() }, owned: false });
+        PathRow { items: items.collect(), lift }
+    }
+
+    /// Ashe's tracker expanded with two path rows in place of her items.
+    fn ashe_paths() -> Combo {
+        let mut c = ashe(true);
+        c.rows = vec![
+            path_row(&[3032, 3085, 3031, 2523], Some(34)),
+            path_row(&[6676, 3085, 3031, 2523], Some(25)),
+        ];
+        c
+    }
+
+    #[test]
+    fn path_rows_at_1080p_match_the_mock() {
+        let p = combo(&ashe_paths(), 0, Scale::new(1080, 1.0));
+        assert!(p.icons.is_empty() && p.names.is_empty(), "the rows replace the items and their names");
+        let lefts: Vec<f32> = p.rows[0].icons.iter().map(|r| r.left()).collect();
+        assert_eq!(lefts, vec![36.0, 82.0, 128.0, 182.0], "6 px apart, the 4th 14 px after the 3rd");
+        assert!(
+            p.rows[0].icons.iter().all(|r| r.top() == 400.0 && r.size() == vec2(40.0, 40.0)),
+            "2 px lower"
+        );
+        assert!(p.rows[1].icons.iter().all(|r| r.top() == 450.0), "10 px between the rows");
+        let lift = Rect::from_min_max(pos2(234.0, 408.0), pos2(364.0, 432.0));
+        assert_eq!(p.rows[0].lift, lift, "12 px after the 4th icon, centred on the icons");
+        assert_eq!(p.rows[0].or, None);
+        assert_eq!(p.rows[1].or, Some(Rect::from_min_max(pos2(4.0, 458.0), pos2(28.0, 482.0))), "8 px left");
+        assert_eq!(p.shade.center().y, (300.0 + 490.0) / 2.0);
+        assert_eq!(p.ink.left(), 4.0 - 5.0, "the ink holds the hanging \"or\"");
+    }
+
+    #[test]
+    fn a_row_of_three_items_puts_its_lift_after_the_third() {
+        let mut c = ashe_paths();
+        c.rows[1] = path_row(&[6676, 3085, 3031], Some(-14));
+        let p = combo(&c, 0, Scale::new(1080, 1.0));
+        assert_eq!((p.rows[1].icons.len(), p.rows[1].lift.left()), (3, 168.0 + 12.0));
+        assert_eq!(p.rows[0].lift.left(), 234.0);
+    }
+
+    #[test]
+    fn the_destiny_label_sits_under_row_ones_first_icon_and_row_two_moves_down() {
+        let mut c = ashe_paths();
+        c.destiny = true;
+        let p = combo(&c, 0, Scale::new(1080, 1.0));
+        assert_eq!(p.destiny, Some(Rect::from_min_max(pos2(36.0, 444.0), pos2(364.0, 464.0))), "4 px under");
+        assert!(p.rows[1].icons.iter().all(|r| r.top() == 474.0), "10 px under the label");
+    }
+
+    #[test]
+    fn the_capture_bounds_hold_every_path_row_mark_at_every_size() {
+        let mut big = ashe_paths();
+        (big.tip, big.destiny, big.star) =
+            (Some("Grow huge; with AP, Q reaches from far".into()), true, true);
+        for (_, h) in SCREENS {
+            for ppp in [1.0, 1.5] {
+                let s = Scale::new(h, ppp);
+                let (p, b) = (combo(&big, 2, s), combo_bounds(&big, s));
+                let marks = p.rows.iter().flat_map(|r| r.icons.iter().copied().chain([r.lift]).chain(r.or));
+                assert!(
+                    marks.chain(p.destiny).all(|m| b.contains_rect(m) && p.ink.contains_rect(m)),
+                    "{h} {ppp}"
+                );
+                assert!(p.ink.bottom() < 820.0 * h as f32 / 1080.0 / ppp, "{h} {ppp}: above the chat");
+            }
+        }
+    }
+
+    #[test]
+    fn the_compact_tracker_and_an_empty_rows_list_place_as_before() {
+        let s = Scale::new(1080, 1.0);
+        let mut compact = ashe_paths();
+        compact.expanded = false;
+        assert_eq!(combo(&compact, 0, s), combo(&ashe(false), 0, s), "the compact shows no rows");
+        let p = combo(&ashe(true), 0, s);
+        assert!(p.rows.is_empty() && p.icons.len() == 4, "no rows: the items with their names");
     }
 }
