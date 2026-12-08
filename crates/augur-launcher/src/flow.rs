@@ -239,11 +239,23 @@ impl Launcher<'_> {
                 if self.layout.app().is_file() && !self.layout.old_app().exists() {
                     self.run(None)
                 } else {
-                    self.system.tell(&format!("Augur couldn't start the app: {e} Start Augur again."));
+                    self.system
+                        .tell(&format!("Augur couldn't start the app: {} Start Augur again.", full_stop(&e)));
                     false
                 }
             }
         }
+    }
+}
+
+/// `reason` as a sentence: a full stop after it unless it already ends one. Windows' and Rust's error
+/// texts end either way ("Access is denied." or "… (os error 5)").
+fn full_stop(reason: &str) -> String {
+    let reason = reason.trim();
+    if reason.is_empty() || reason.ends_with(['.', '!', '?']) {
+        reason.to_string()
+    } else {
+        format!("{reason}.")
     }
 }
 
@@ -480,6 +492,14 @@ mod tests {
     }
 
     #[test]
+    fn a_reason_gets_a_full_stop_unless_it_has_one() {
+        assert_eq!(full_stop("Permission denied (os error 13)"), "Permission denied (os error 13).");
+        assert_eq!(full_stop("Access is denied."), "Access is denied.");
+        assert_eq!(full_stop("is it running?"), "is it running?");
+        assert_eq!(full_stop("  "), "");
+    }
+
+    #[test]
     fn a_rollback_that_fails_tells_the_user_and_the_next_start_skips_the_broken_version() {
         let w = World::new("flow-rollback-blocked");
         w.install("0.4.1", b"MZ app 0.4.1");
@@ -488,7 +508,9 @@ mod tests {
             .fates(&[Watch::Exited(101)]);
         assert!(!w.start(&net, &system));
         assert_eq!(system.told().len(), 1, "{:?}", system.told());
-        assert!(system.told()[0].contains("Start Augur again"), "{:?}", system.told());
+        // The reason ends in a full stop before the advice: "… (os error 21). Start Augur again."
+        assert!(system.told()[0].ends_with(". Start Augur again."), "{:?}", system.told());
+        assert!(!system.told()[0].contains(") Start"), "{:?}", system.told());
         assert_eq!(install::skip_version(&w.layout), Some(v("0.5.0")));
 
         // With the block gone, the next start puts the old app back and doesn't try 0.5.0 again.
