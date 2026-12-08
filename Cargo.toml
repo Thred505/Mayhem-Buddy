@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/augur-core", "crates/augur-data", "crates/augur", "crates/augur-ui", "crates/augur-preview", "crates/augur-sign", "crates/augur-launcher"]
 
 [workspace.package]
-version = "0.5.2"
+version = "0.6.0"
 edition = "2024"
 
 [workspace.dependencies]
