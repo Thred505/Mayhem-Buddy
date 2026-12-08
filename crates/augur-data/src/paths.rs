@@ -283,9 +283,10 @@ pub fn report(
             MIN_FOURTH_SHARE * 100.0
         ),
         format!(
-            "{two} of {} champions with builds have two or more paths; {} take AramHex's.",
+            "{two} of {} champions with builds have two or more paths; {} {} AramHex's.",
             with_builds.len(),
-            fallback.len()
+            fallback.len(),
+            agree(fallback.len(), "takes", "take")
         ),
         String::new(),
         "## Fewer than two paths".to_string(),
@@ -317,14 +318,22 @@ pub fn report(
     }
     let with_fourth = styles.champions.values().filter(|c| !c.fourth.is_empty()).count();
     let line = format!(
-        "Item paths: {two} of {} champions with builds have two or more ({} from AramHex), and {with_fourth} \
-         have 4th items; ARAMKit and AramHex disagree on {} best paths. See target/item-paths.md (not \
-         committed).",
+        "Item paths: {two} of {} champions with builds have two or more, and {with_fourth} {} 4th items; \
+         {} {} AramHex's paths; ARAMKit and AramHex disagree on {} best {}. See target/item-paths.md \
+         (not committed).",
         with_builds.len(),
+        agree(with_fourth, "has", "have"),
         fallback.len(),
-        split.len()
+        agree(fallback.len(), "takes", "take"),
+        split.len(),
+        agree(split.len(), "path", "paths")
     );
     Report { text: out.join("\n") + "\n", line }
+}
+
+/// `one` when `n` is 1, else `many`: "1 has", "2 have".
+fn agree(n: usize, one: &'static str, many: &'static str) -> &'static str {
+    if n == 1 { one } else { many }
 }
 
 #[cfg(test)]
@@ -446,7 +455,7 @@ pub(crate) mod tests {
         let rows = aramhex_rows(CORE_BUILDS).unwrap();
         let r = report(&pack, &styles, &aramkit, &rows, &BTreeSet::from([1]));
         for want in [
-            "1 of 2 champions with builds have two or more paths; 1 take AramHex's.",
+            "1 of 2 champions with builds have two or more paths; 1 takes AramHex's.",
             "- Annie: 1 path(s) from AramHex; ARAMKit had 0 with 1000 games or more, AramHex 0 core build(s)",
             "- Jinx: ARAMKit Kraken Slayer > Lord Dominik's Regards > Mortal Reminder +2.0; AramHex The \
              Collector > Runaan's Hurricane > Infinity Edge / Yun Tal Wildarrows > Runaan's Hurricane > \
@@ -460,9 +469,15 @@ pub(crate) mod tests {
         assert!(!r.text.contains("Alistar"), "no builds and no paths: not listed");
         assert_eq!(
             r.line,
-            "Item paths: 1 of 2 champions with builds have two or more (1 from AramHex), and 1 have 4th \
-             items; ARAMKit and AramHex disagree on 1 best paths. See target/item-paths.md (not committed)."
+            "Item paths: 1 of 2 champions with builds have two or more, and 1 has 4th items; 1 takes \
+             AramHex's paths; ARAMKit and AramHex disagree on 1 best path. See target/item-paths.md (not \
+             committed)."
         );
+    }
+
+    #[test]
+    fn a_count_word_agrees_with_its_number() {
+        assert_eq!([0, 1, 2].map(|n| agree(n, "path", "paths")), ["paths", "path", "paths"]);
     }
 
     #[test]
