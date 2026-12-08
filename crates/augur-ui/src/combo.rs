@@ -844,12 +844,15 @@ mod tests {
 
     #[test]
     fn row_two_has_a_quiet_or_set_against_its_box_left_of_the_icons() {
-        let shapes = painted(&jinx(), 1.0);
-        let or = place::combo(&jinx(), 0, Scale::new(1080, 1.0)).rows[1].or.unwrap();
-        let t = line(&shapes, "or");
-        assert_eq!((t.override_text_color, sections(t)[0].2), (Some(QUIET), 16.0));
-        assert!((t.pos.x + t.galley.size().x - or.right()).abs() < 0.01 && t.pos.y == or.top());
-        assert_eq!(lines(&shapes).iter().filter(|t| t.galley.text() == "or").count(), 1, "row 2 only");
+        for ppp in [1.0, 1.5] {
+            let shapes = painted(&jinx(), ppp);
+            let or = place::combo(&jinx(), 0, Scale::new(1080, ppp)).rows[1].or.unwrap();
+            let t = line(&shapes, "or");
+            assert_eq!((t.override_text_color, sections(t)[0].2), (Some(QUIET), 16.0 / ppp), "{ppp}");
+            assert!((t.pos.x + t.galley.size().x - or.right()).abs() < 0.01 && t.pos.y == or.top(), "{ppp}");
+            assert!(t.pos.x >= or.left(), "the \"or\" fits its box at {ppp}");
+            assert_eq!(lines(&shapes).iter().filter(|t| t.galley.text() == "or").count(), 1, "row 2 only");
+        }
     }
 
     #[test]

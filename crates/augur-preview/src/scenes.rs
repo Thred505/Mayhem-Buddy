@@ -382,8 +382,8 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
 
 /// The expanded tracker with item path rows, dead at the shop: a style's items then a path; two
 /// paths; one path; owned items done; a lift near zero and a negative one; and Weapon of Destiny's
-/// item with its label on a "+10.0%" row. Every case at 1080p, and the two-path and Destiny cases at
-/// 150 % and at 1440p too. Returns how many.
+/// item with its label on a "+10.0%" row. Every case at 1080p, and the two-path, owned and Destiny
+/// cases at 150 % and at 1440p too. Returns how many.
 pub fn paths(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
     let icons = Icons::decode(ICONS).expect("the built-in icons are valid");
     let row = |items: &[(i64, bool)], lift: Option<i16>| PathRow {
@@ -473,7 +473,7 @@ pub fn paths(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
     let mut shown = 0;
     for (name, combo) in &cases {
         for (size, w, h, ppp) in sizes {
-            if !size.is_empty() && !matches!(*name, "two" | "destiny") {
+            if !size.is_empty() && !matches!(*name, "two" | "owned" | "destiny") {
                 continue;
             }
             let mut items = ItemIcons::new(icons.clone());
