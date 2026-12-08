@@ -263,6 +263,8 @@ files_mode() {
   fi
 
   local leaks
+  # The ERE's \\Users\\ is a literal backslash path (C:\Users\...), not a quote escape.
+  # shellcheck disable=SC1003
   leaks=$(grep -rlaE '/home/|/Users/|\\Users\\' "$after" || true)
   if [[ -n $leaks ]]; then
     fail "13 no local paths: in $(listed "${leaks//"$after"\//}")"

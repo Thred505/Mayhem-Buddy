@@ -54,8 +54,8 @@ expect_usage() {
 
 fresh() {
   rm -rf "$tmp/before" "$tmp/after"
-  cp -r "$repo/data" "$tmp/before"
-  cp -r "$repo/data" "$tmp/after"
+  cp -R "$repo/data" "$tmp/before"
+  cp -R "$repo/data" "$tmp/after"
 }
 # jqa <file> <filter>: rewrite after/<file> with a jq filter.
 jqa() {
@@ -165,6 +165,14 @@ fresh
 jqa tags.auto.json '.["1001"] = ["/home/runner/work"]'
 expect_fail "a local path in the data" 13 files
 
+fresh
+jqa tags.auto.json '.["1001"] = ["C:\\Users\\runner"]'
+expect_fail "a Windows home path in the data" 13 files
+
+fresh
+jqa tags.auto.json '.["1001"] = ["/Users/runner"]'
+expect_fail "a macOS home path in the data" 13 files
+
 # --- message mode ---
 fresh
 expect_pass "a message for unchanged lists" "$guards" message "$tmp/before" "$tmp/after"
@@ -188,7 +196,7 @@ g() {
 }
 rm -rf "$tmp/repo"
 mkdir -p "$tmp/repo"
-cp -r "$repo/data" "$tmp/repo/data"
+cp -R "$repo/data" "$tmp/repo/data"
 echo readme >"$tmp/repo/README.md"
 g init -q
 g add -A
