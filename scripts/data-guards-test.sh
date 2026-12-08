@@ -102,6 +102,11 @@ sized_list() {
   jq -c ".version = $v" "$tmp/before/styles.json" >"$tmp/after/styles.json"
   icons_v "$v"
   n=$(wc -c <"$tmp/after/styles.json" | tr -d ' ')
+  # A negative count would make GNU head read /dev/zero forever ("all but the last N bytes").
+  (($1 >= n)) || {
+    printf 'sized_list: the list is already %s bytes, over %s\n' "$n" "$1" >&2
+    exit 1
+  }
   head -c "$(($1 - n))" /dev/zero | tr '\0' ' ' >>"$tmp/after/styles.json"
 }
 files() { "$guards" files "$tmp/before" "$tmp/after"; }
