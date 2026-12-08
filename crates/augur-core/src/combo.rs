@@ -72,6 +72,9 @@ pub struct Combo {
     pub other: Option<OtherBuild>,
     /// While dead and for `AFTER_RESPAWN` after: the items with their names and the other build.
     pub expanded: bool,
+    /// The first item is your Weapon of Destiny item (`Scene::destiny`); the expanded tracker
+    /// writes "Destiny" under it.
+    pub destiny: bool,
 }
 
 impl Combo {
@@ -94,6 +97,8 @@ impl Combo {
         if style.is_none() && items.is_empty() {
             return None;
         }
+        // Only when it's shown first: an owned item the list has no gold for is left out instead.
+        let destiny = scene.destiny().is_some_and(|d| items.first().is_some_and(|i| i.id == d));
         let tip = style
             .filter(|s| s.source == Source::Hand && s.kind == Kind::Champion)
             .map(|s| s.play.split_whitespace().collect::<Vec<_>>().join(" "))
@@ -107,6 +112,7 @@ impl Combo {
             items,
             other: None,
             expanded,
+            destiny,
         })
     }
 }
@@ -135,7 +141,7 @@ mod tests {
     use crate::pack::{DataPack, sample_pack};
     use crate::reasons::Reasons;
     use crate::riot::Build;
-    use crate::styles::{Hold, StylePack, sample_styles};
+    use crate::styles::{Hold, StylePack, WEAPON_OF_DESTINY, sample_styles};
     use std::collections::BTreeMap;
     use std::sync::LazyLock;
 
@@ -318,5 +324,42 @@ mod tests {
         assert_eq!(at(85.3, 0.0), first, "haste jitter under the shown whole number");
         assert_eq!(at(85.0, 0.25), first, "a stat the tracker doesn't show");
         assert_ne!(at(86.0, 0.0), first, "a change on screen is a new value");
+    }
+
+    fn ids(items: &[Item]) -> Vec<i64> {
+        items.iter().map(|i| i.id).collect()
+    }
+
+    #[test]
+    fn with_weapon_of_destiny_the_tracker_marks_its_first_item_until_a_finished_item() {
+        let pack = sample_pack();
+        let mut styles = sample_styles(1);
+        styles.items.extend([(3089, "Rabadon's Deathcap".to_string()), (3157, "Zhonya's Hourglass".into())]);
+        styles.item_gold = BTreeMap::from([(3089, 3500), (3118, 2700), (3157, 3250)]);
+        let annie = styles.champions.get_mut(&1).unwrap();
+        (annie.core_items, annie.wod) = (vec![3118, 3157], vec![3089]);
+        let wod = [WEAPON_OF_DESTINY];
+        let dead = build(0.0, true);
+        let c = Combo::new(&scene(&pack, &styles, 1, &wod, Some(&dead)), true).unwrap();
+        assert_eq!((c.destiny, ids(&c.items)), (true, vec![3089, 3118, 3157]));
+        assert_eq!(c.items[0].name, "Rabadon's Deathcap");
+        let zhonyas = Build { items: vec![3157], ..build(0.0, true) };
+        let c = Combo::new(&scene(&pack, &styles, 1, &wod, Some(&zhonyas)), true).unwrap();
+        assert_eq!((c.destiny, ids(&c.items)), (false, vec![3118]));
+        assert!(
+            !Combo::new(&scene(&pack, &styles, 1, &[], Some(&dead)), true).unwrap().destiny,
+            "not picked"
+        );
+        // Owned, though the list doesn't know it's finished: it isn't shown, so nothing is marked.
+        let mut unpriced = styles.clone();
+        unpriced.item_gold.remove(&3089);
+        let rabadon = Build { items: vec![3089], ..build(0.0, true) };
+        let c = Combo::new(&scene(&pack, &unpriced, 1, &wod, Some(&rabadon)), true).unwrap();
+        assert_eq!((c.destiny, ids(&c.items)), (false, vec![3118, 3157]));
+        // Fighting on the Missile loop, the compact tracker shows it first too.
+        let alive = build(85.0, false);
+        let picks = [1001, WEAPON_OF_DESTINY];
+        let c = Combo::new(&scene(&pack, &styles, 1, &picks, Some(&alive)), false).unwrap();
+        assert_eq!((c.destiny, c.expanded, ids(&c.items)), (true, false, vec![3089, 3118, 3157]));
     }
 }

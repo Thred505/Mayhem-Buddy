@@ -1,8 +1,9 @@
 //! The combo tracker at placement A, the left edge above the chat: the style's name in the brush,
 //! then sans lines (how far along you are with the number a size up in the state's color, the rank
 //! to hold in violet italic beside a margin rule, a style's tip), then the items as icons, or
-//! expanded one per row with its name and the other build's icons. On an edgeless elliptical
-//! shade; every effect is plain egui, with no blur.
+//! expanded one per row with its name (a quiet "Destiny" under the Weapon of Destiny item's icon)
+//! and the other build's icons. On an edgeless elliptical shade; every effect is plain egui, with
+//! no blur.
 
 use crate::overlay::{HAND_OUTLINE, ItemIcons, SANS_OUTLINE, balance, cut, icon, outlined_at, scrim_color};
 use crate::place::{self, ComboPlace, Scale};
@@ -37,6 +38,8 @@ const RULE_WIDTH: (f32, f32) = (5.2, 2.2);
 const OTHER_GAP: f32 = 10.0;
 const OTHER_ICON_GAP: f32 = 6.0;
 const OTHER_CORNER: f32 = 3.0;
+/// The Weapon of Destiny item's label, under its icon while expanded.
+const DESTINY: &str = "Destiny";
 
 /// Paint `combo` on `painter`, the overlay window's, at the scale of the game under it.
 pub fn paint(painter: &Painter, combo: &Combo, s: Scale, icons: &mut ItemIcons) {
@@ -76,6 +79,12 @@ pub fn paint(painter: &Painter, combo: &Combo, s: Scale, icons: &mut ItemIcons) 
                 painter.layout_job(LayoutJob::single_section(name, sans(body.clone(), TEXT, rect.height())));
             outlined_at(painter, &line, rect.min, Some(TEXT), SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
         }
+    }
+    if let Some(rect) = p.destiny {
+        let font = fonts::strong(s.len(LABEL));
+        let label =
+            painter.layout_job(LayoutJob::single_section(DESTINY.into(), sans(font, QUIET, rect.height())));
+        outlined_at(painter, &label, rect.min, Some(QUIET), SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
     }
     if let (Some(other), Some(row)) = (&combo.other, p.other) {
         let label = format!("or {}:", other.name);
@@ -304,6 +313,7 @@ mod tests {
                 items: [3032, 3085, 3153, 3031].iter().map(|id| item(*id, "")).collect(),
             }),
             expanded,
+            destiny: false,
         }
     }
 
@@ -619,5 +629,30 @@ mod tests {
             "{}",
             row.len()
         );
+    }
+
+    #[test]
+    fn expanded_the_destiny_item_has_a_quiet_one_word_label_under_its_icon_and_nothing_else() {
+        let mut c = ashe(true);
+        c.destiny = true;
+        let shapes = painted(&c, 1.0);
+        let p = place::combo(&c, 0, Scale::new(1080, 1.0));
+        let label = line(&shapes, "Destiny");
+        assert_eq!(
+            (label.pos, label.override_text_color, label.angle),
+            (p.destiny.unwrap().min, Some(QUIET), 0.0)
+        );
+        assert_eq!(label.galley.job.sections[0].format.font_id, fonts::strong(16.0));
+        let plain = painted(&ashe(true), 1.0);
+        assert_eq!(
+            shapes.len(),
+            plain.len() + 10,
+            "its drop, 8 outline copies and the ink: no box, no keyline"
+        );
+        assert_eq!(pictures(&shapes)[1].rect, p.icons[1], "the next icon moves down under it");
+        c.expanded = false;
+        let compact = painted(&c, 1.0);
+        assert!(lines(&compact).iter().all(|t| t.galley.text() != "Destiny"), "the compact has no label");
+        assert_eq!(compact.len(), painted(&ashe(false), 1.0).len());
     }
 }

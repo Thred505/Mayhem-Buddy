@@ -255,7 +255,7 @@ pub fn lobby(out: &Path, scale: f32, faces: impl Fn() -> UiFaces) -> usize {
 /// The combo tracker after the step 5 v3 mocks: Ashe's Archmage loop far, near and reached, fighting
 /// and dead with the shop open; ✦ Big Tahm one pick from done, fighting and dead with the timer;
 /// a chain with two picks left (far, red); Ezreal's build after respawn, at the shop, with the other
-/// build's row. Returns how many.
+/// build's row; Urgot dead with Weapon of Destiny, its item first and marked. Returns how many.
 pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
     let icons = Icons::decode(ICONS).expect("the built-in icons are valid");
     let item = |id, name: &str| Item { id, name: name.into() };
@@ -274,6 +274,7 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         ],
         other: Some(OtherBuild { name: "AD".into(), items: ids(&[3032, 3085, 3153, 3031]) }),
         expanded,
+        destiny: false,
     };
     let tahm = |expanded| Combo {
         title: "Big Tahm".into(),
@@ -289,6 +290,7 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         ],
         other: Some(OtherBuild { name: "Tank".into(), items: ids(&[3084, 3083, 2502, 6665]) }),
         expanded,
+        destiny: false,
     };
     let ezreal = Combo {
         title: "AP build".into(),
@@ -304,6 +306,25 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         ],
         other: Some(OtherBuild { name: "AD".into(), items: ids(&[3078, 3004, 3161, 6694]) }),
         expanded: true,
+        destiny: false,
+    };
+    // Urgot dead after picking Weapon of Destiny, no style started: its item first, with its label,
+    // then his core build.
+    let urgot = Combo {
+        title: "Core build".into(),
+        star: false,
+        track: None,
+        condition: None,
+        tip: None,
+        items: vec![
+            item(2517, "Endless Hunger"),
+            item(3084, "Heartsteel"),
+            item(3748, "Titanic Hydra"),
+            item(2501, "Overlord's Bloodmail"),
+        ],
+        other: None,
+        expanded: true,
+        destiny: true,
     };
     let mut tahm_two_left = tahm(false);
     tahm_two_left.track =
@@ -320,6 +341,7 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         ("combo-tahm-two-left-compact", tahm_two_left, false, false, false),
         ("combo-tahm-expanded", tahm(true), true, false, true),
         ("combo-ezreal-expanded", ezreal, false, true, false),
+        ("combo-destiny-expanded", urgot, true, true, false),
     ];
     for (name, combo, grey, shop, timer) in &shots {
         let mut icons = ItemIcons::new(icons.clone());

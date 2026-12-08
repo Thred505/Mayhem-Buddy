@@ -105,6 +105,7 @@ fn tracker_scene(item_ids: &[i64], haste: u32, expanded: bool) -> Overlay {
             items,
             other: None,
             expanded,
+            destiny: false,
         }),
         ..Overlay::default()
     }

@@ -793,6 +793,7 @@ mod tests {
             items,
             other: None,
             expanded,
+            destiny: false,
         };
         Overlay { client: CLIENT, combo: Some(combo), ..Overlay::default() }
     }

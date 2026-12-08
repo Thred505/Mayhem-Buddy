@@ -53,8 +53,17 @@ pub fn of(overlay: &Overlay) -> Vec<Rect> {
         && let Some(tracker) = combo
     {
         // Every part of the tracker, named, for the same reason: `combo_bounds` has to hold it.
-        let Combo { title: _, star: _, track: _, condition: _, tip: _, items: _, other: _, expanded: _ } =
-            tracker;
+        let Combo {
+            title: _,
+            star: _,
+            track: _,
+            condition: _,
+            tip: _,
+            items: _,
+            other: _,
+            expanded: _,
+            destiny: _,
+        } = tracker;
         // Its shade too, which runs off the screen's left edge; `in_capture` cuts it.
         ink.push(at(place::combo_bounds(tracker, s)));
     }
@@ -209,6 +218,7 @@ mod tests {
                     items: vec![item(4629, "Cosmic Drive"), item(3118, "Malignance")],
                 }),
                 expanded,
+                destiny: false,
             }),
             ..Overlay::default()
         }
@@ -254,7 +264,9 @@ mod tests {
             // Off the main monitor's corner, so the rects come out in screen pixels.
             let c = Rect { x: -w, y: 40, w, h };
             let mut overlays: Vec<Overlay> = [Layout::Three, Layout::Four].map(|l| with_cards(c, l)).into();
-            overlays.extend([tracker(c, true), tracker(c, false)]);
+            let mut destiny = tracker(c, true);
+            destiny.combo.as_mut().unwrap().destiny = true;
+            overlays.extend([tracker(c, true), tracker(c, false), destiny]);
             for o in overlays {
                 let ink = of(&o);
                 assert!(!ink.is_empty());

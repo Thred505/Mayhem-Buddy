@@ -165,6 +165,8 @@ const COMBO_GAPS: [f32; 4] = [2.0, 10.0, 8.0, 16.0];
 const COMBO_INSET: f32 = 2.0;
 const COMBO_ICON_GAP: f32 = 8.0;
 const COMBO_NAME_GAP: f32 = 12.0;
+/// The "Destiny" label under the first expanded icon: 4 px below it, on a 20 px row (16 px type).
+const COMBO_DESTINY: (f32, f32) = (4.0, 20.0);
 /// The condition's margin rule: a 12 × 24 box, 17 px left of the column.
 const COMBO_RULE: (f32, f32, f32) = (17.0, 12.0, 24.0);
 /// The shade: an ellipse centered 110 px into the column and on the block, 260 px across, and
@@ -189,6 +191,8 @@ pub struct ComboPlace {
     pub names: Vec<Rect>,
     /// Expanded with another build: its row, the "or AD:" label at its left, then the icons.
     pub other: Option<Rect>,
+    /// Expanded with the Weapon of Destiny item first: the "Destiny" label's row under its icon.
+    pub destiny: Option<Rect>,
     /// The ellipse the shade fills.
     pub shade: Rect,
     /// Everything inked, outlines and drops included (not the shade).
@@ -212,13 +216,18 @@ pub fn combo(c: &Combo, tip_lines: usize, s: Scale) -> ComboPlace {
     let condition = c.condition.is_some().then(|| next(COMBO_LINE, COMBO_GAPS[0]));
     let tip = (c.tip.is_some() && tip_lines > 0).then(|| next(COMBO_LINE * tip_lines as f32, 0.0));
     let inset = left + s.len(COMBO_INSET);
-    let (mut icons, mut names, mut other) = (Vec::new(), Vec::new(), None);
+    let (mut icons, mut names, mut other, mut destiny) = (Vec::new(), Vec::new(), None, None);
     if c.expanded {
-        for _ in &c.items {
+        for k in 0..c.items.len() {
             let r = next(COMBO_ICON, COMBO_GAPS[2]);
             let icon = Rect::from_min_size(pos2(inset, r.top()), Vec2::splat(s.len(COMBO_ICON)));
             names.push(Rect::from_min_max(pos2(icon.right() + s.len(COMBO_NAME_GAP), r.top()), r.max));
             icons.push(icon);
+            if k == 0 && c.destiny {
+                let (gap, h) = COMBO_DESTINY;
+                let r = next(h, gap);
+                destiny = Some(Rect::from_min_max(pos2(inset, r.top()), r.max));
+            }
         }
         other = c.other.is_some().then(|| {
             let r = next(COMBO_ALT_ICON, COMBO_GAPS[3]);
@@ -256,6 +265,7 @@ pub fn combo(c: &Combo, tip_lines: usize, s: Scale) -> ComboPlace {
         icons,
         names,
         other,
+        destiny,
         shade,
         ink: ink.expand(s.len(COMBO_INK_MARGIN)),
     }
@@ -409,6 +419,7 @@ mod tests {
             items: vec![item(4629), item(3118), item(4005), item(4628)],
             other: Some(OtherBuild { name: "AD".into(), items: vec![item(3032), item(3085)] }),
             expanded,
+            destiny: false,
         }
     }
 
@@ -494,5 +505,23 @@ mod tests {
             near(p.title.left(), 34.0 * 1440.0 / 1080.0 / 2.0)
                 && near(p.icons[0].width(), 40.0 * 1440.0 / 1080.0 / 2.0)
         );
+    }
+
+    #[test]
+    fn the_destiny_label_sits_under_the_first_expanded_icon_and_the_rows_below_move_down() {
+        let s = Scale::new(1080, 1.0);
+        let mut c = ashe(true);
+        c.destiny = true;
+        let p = combo(&c, 0, s);
+        assert_eq!(p.destiny, Some(Rect::from_min_max(pos2(36.0, 442.0), pos2(364.0, 462.0))), "4 px under");
+        let tops: Vec<f32> = p.icons.iter().map(|r| r.top()).collect();
+        assert_eq!(tops, vec![398.0, 470.0, 518.0, 566.0], "8 px under the label");
+        assert_eq!(p.other.unwrap().bottom(), 654.0);
+        assert!(combo_bounds(&c, s).contains_rect(p.destiny.unwrap()));
+        c.tip = Some("Grow huge; with AP, Q reaches from far".into());
+        assert!(combo(&c, 2, s).ink.bottom() < 820.0, "the largest block still clears the chat");
+        let mut compact = ashe(false);
+        compact.destiny = true;
+        assert_eq!(combo(&compact, 0, s), combo(&ashe(false), 0, s), "the compact has no label");
     }
 }
