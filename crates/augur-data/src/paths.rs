@@ -27,7 +27,8 @@ pub const MAX_FOURTH: usize = 8;
 /// win rate (a fraction: 0.508 is 50.8 %).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Measured {
-    /// Its items in buying order, as the source gives them (`choose_paths` takes their base ids).
+    /// Its items as the source gives them, in buying order where it has one (an ARAMKit item set
+    /// without a route keeps the set's order); `choose_paths` takes their base ids.
     pub items: Vec<i64>,
     /// How many games used this build.
     pub games: u64,
