@@ -146,6 +146,7 @@ impl Ink {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use augur_core::builds::{PathRow, RowItem};
     use augur_core::combo::{Progress, Track};
     use augur_core::geometry::{Layout, band_rows, capture_rect, card_frames};
     use augur_core::icons::Icons;
@@ -223,6 +224,39 @@ mod tests {
         }
     }
 
+    /// The expanded tracker with two path rows: Weapon of Destiny's item first on the first, two of
+    /// its items owned and the widest ± ("+10.0%"); the second with three items and a ± below zero.
+    /// Then the same with a play style's own items, which have no ±, on the first row.
+    fn with_rows(c: Rect) -> [Overlay; 2] {
+        let row = |items: &[(i64, &str, bool)], lift| PathRow {
+            items: items
+                .iter()
+                .map(|&(id, name, owned)| RowItem { item: Item { id, name: name.into() }, owned })
+                .collect(),
+            lift,
+        };
+        let first =
+            [(4629, "Cosmic Drive", false), (3118, "Malignance", true), (3089, "Rabadon's Deathcap", true)];
+        let paths = vec![
+            row(&[&first[..], &[(3157, "Zhonya's Hourglass", false)]].concat(), Some(100)),
+            row(
+                &[
+                    (3118, "Malignance", true),
+                    (3089, "Rabadon's Deathcap", true),
+                    (3135, "Void Staff", false),
+                ],
+                Some(-14),
+            ),
+        ];
+        let mut destiny = tracker(c, true);
+        let combo = destiny.combo.as_mut().unwrap();
+        (combo.rows, combo.destiny) = (paths.clone(), true);
+        let mut style = tracker(c, true);
+        let combo = style.combo.as_mut().unwrap();
+        combo.rows = vec![row(&first, None), paths[0].clone()];
+        [destiny, style]
+    }
+
     /// The "Start" tracker after the first pick: the title and a row per item, two of them counted.
     fn start(c: Rect) -> Overlay {
         let mut o = tracker(c, true);
@@ -276,6 +310,7 @@ mod tests {
             let mut destiny = tracker(c, true);
             destiny.combo.as_mut().unwrap().destiny = true;
             overlays.extend([tracker(c, true), tracker(c, false), destiny, start(c)]);
+            overlays.extend(with_rows(c));
             for o in overlays {
                 let ink = of(&o);
                 assert!(!ink.is_empty());
@@ -283,6 +318,20 @@ mod tests {
                 assert!(shapes.len() > 10, "{w}x{h}: the painter drew {}", shapes.len());
                 for r in shapes {
                     assert!(inside(r, &ink, (c.x, c.y)), "{w}x{h}: {r:?} outside {ink:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_overlay_window_holds_the_expanded_tracker_with_path_rows_at_every_size() {
+        for (w, h) in SCREENS {
+            // The window covers League's client area, as the overlay's `client`.
+            let c = client(w, h);
+            for o in [tracker(c, true)].into_iter().chain(with_rows(c)) {
+                for r in painted(&o) {
+                    // The shade runs off the left edge on purpose: Windows cuts it there.
+                    assert!(r.min.y >= 0.0 && r.max.x <= w as f32 && r.max.y <= h as f32, "{w}x{h}: {r:?}");
                 }
             }
         }
