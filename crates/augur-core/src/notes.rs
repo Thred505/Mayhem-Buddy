@@ -419,9 +419,14 @@ impl Scene<'_> {
     /// the active style's items (as `items_left` gives them) when the style has items of its own and
     /// one is left to buy, else the best path that fits what you own; the second is the next path.
     /// Each path row holds the path's 3 items and a 4th (`builds::measured`), with Weapon of Destiny's
-    /// item first on the first row while it shows. Empty without paths.
+    /// item first on the first row while it shows. Only paths with an item the list names count
+    /// (`builds::named_paths`); empty without one.
     pub fn rows(&self) -> Vec<PathRow> {
-        let Some(data) = self.data().filter(|d| !d.paths.is_empty()) else { return vec![] };
+        let Some(data) = self.data() else { return vec![] };
+        let paths = builds::named_paths(self.styles, &data.paths);
+        if paths.is_empty() {
+            return vec![];
+        }
         let owned = self.owned();
         // A style's row stays while one of its own items is left to buy; then the paths take over.
         let left = |s: &&Style| self.style_items(s).iter().any(|id| self.to_buy(&owned, *id));
@@ -433,7 +438,7 @@ impl Scene<'_> {
         });
         let destiny = self.destiny();
         let finished = builds::finished(self.styles, &owned);
-        let (first, second) = builds::chosen(&data.paths, &finished, destiny, style.is_some());
+        let (first, second) = builds::chosen(&paths, &finished, destiny, style.is_some());
         let row = |path, destiny| builds::measured(self.styles, path, &data.fourth, &owned, destiny);
         style.into_iter().chain(first.map(|p| row(p, destiny))).chain(second.map(|p| row(p, None))).collect()
     }
@@ -453,7 +458,8 @@ impl Scene<'_> {
     pub fn build_title(&self) -> String {
         let family = self.data().filter(|d| d.builds.len() > 1).and_then(|d| {
             let finished = builds::finished(self.styles, &self.owned());
-            let (first, _) = builds::chosen(&d.paths, &finished, self.destiny(), false);
+            let paths = builds::named_paths(self.styles, &d.paths);
+            let (first, _) = builds::chosen(&paths, &finished, self.destiny(), false);
             builds::family_of(&d.builds, first?)
         });
         family.map_or_else(|| CORE_BUILD.to_string(), |f| format!("{} build", builds::family_name(f)))
@@ -1439,6 +1445,58 @@ mod tests {
         // 226676 is a mode copy of The Collector (`base_item` 6676).
         assert_eq!(rows(&[226676]), rows(&[6676]));
         assert!(rows(&[226676])[0].items[0].owned, "drawn done");
+    }
+
+    #[test]
+    fn a_path_the_list_names_none_of_is_passed_over_for_the_next() {
+        let (pack, mut styles) = (sample_pack(), fixtures::styles());
+        styles.champions.get_mut(&222).unwrap().paths.insert(0, fixtures::path([9901, 9902, 9903], 50));
+        let none = dead_owning(&[]);
+        let rows = scene(&pack, &styles, 222, &[], Some(&none)).rows();
+        assert_eq!(
+            shape(&rows),
+            vec![(vec![3032, 3085, 3031, 2523], Some(34)), (vec![6676, 3085, 3031, 2523], Some(25))],
+            "not Infinity Edge alone under +5.0"
+        );
+        styles.champions.get_mut(&222).unwrap().fourth.clear();
+        let rows = scene(&pack, &styles, 222, &[], Some(&none)).rows();
+        assert_eq!(
+            shape(&rows),
+            vec![(vec![3032, 3085, 3031], Some(34)), (vec![6676, 3085, 3031], Some(25))],
+            "no empty row with a bare lift"
+        );
+    }
+
+    #[test]
+    fn the_build_title_names_the_path_row_one_shows() {
+        let (pack, mut styles) = (sample_pack(), fixtures::styles());
+        // Only Urgot's AD build lists Black Cleaver, Death's Dance and Endless Hunger; with their
+        // names gone, a path of the three shows nowhere.
+        for id in [3071, 6333, 2517] {
+            styles.items.remove(&id);
+        }
+        styles.champions.get_mut(&6).unwrap().paths.insert(0, fixtures::path([3071, 6333, 2517], 70));
+        let none = dead_owning(&[]);
+        let urgot = scene(&pack, &styles, 6, &[], Some(&none));
+        assert_eq!(shape(&urgot.rows())[0], (vec![3084, 3083, 2501, 6665], Some(59)));
+        assert_eq!(urgot.build_title(), "Tank build", "the tank path shows first, not the AD one it can't");
+    }
+
+    #[test]
+    fn with_no_path_to_show_a_style_falls_back_to_its_items_and_one_shown_path_is_one_row() {
+        let (pack, mut styles) = (sample_pack(), fixtures::styles());
+        let fourth = styles.champions[&222].fourth.clone();
+        let wukong = styles.champions.get_mut(&62).unwrap();
+        (wukong.paths, wukong.fourth) = (vec![fixtures::path([9901, 9902, 9903], 50)], fourth);
+        let none = dead_owning(&[]);
+        let w = scene(&pack, &styles, 62, &[1002], Some(&none));
+        assert_eq!(w.rows(), vec![], "not the style's row alone");
+        assert_eq!(w.dead(), Some(Dead { title: "Waltz Wukong".into(), items: vec![4629], rows: vec![] }));
+        let ahri = styles.champions.get_mut(&103).unwrap();
+        ahri.paths.truncate(1);
+        ahri.paths.insert(0, fixtures::path([9901, 9902, 9903], 50));
+        let rows = scene(&pack, &styles, 103, &[], Some(&none)).rows();
+        assert_eq!(shape(&rows), vec![(vec![2503, 4645, 3089, 3135], Some(20))], "one row, so no or");
     }
 
     #[test]

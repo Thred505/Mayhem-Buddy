@@ -101,6 +101,12 @@ pub fn fitting<'p>(paths: &'p [ItemPath], finished: &[i64]) -> Vec<&'p ItemPath>
     paths.iter().filter(|p| held(p) == most).collect()
 }
 
+/// The paths a row can show: those with an item the list names (`named`). A path of only unnamed
+/// items would give a row of its 4th item alone, or of nothing, under its lift.
+pub fn named_paths(styles: &StylePack, paths: &[ItemPath]) -> Vec<ItemPath> {
+    paths.iter().filter(|p| p.items.iter().any(|id| named(styles, *id))).copied().collect()
+}
+
 /// The paths the two rows show. The first: the first fitting path (with Weapon of Destiny's item
 /// `destiny`, the first fitting one that starts with it); `None` when a style's items take the first
 /// row (`style_first`). The second: the first fitting path that isn't the first, else the first path
