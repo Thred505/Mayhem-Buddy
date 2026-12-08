@@ -6,6 +6,7 @@
 use crate::ink::{self, Ink};
 use crate::report::{LOG_CAP, Log, clear_bands, keep_newest, save_band, stamp_after};
 use crate::watch::{Seen, Watch};
+use augur_core::builds::lift_number;
 use augur_core::combo::{self, AFTER_RESPAWN, Combo};
 use augur_core::game::{
     Change, HEARTBEAT, Look, START_CAP, StartEnd, StartGone, StartWindow, Status, Watcher, scan_pause,
@@ -14,7 +15,7 @@ use augur_core::geometry::{Layout, Rect, capture_rect, card_frames};
 use augur_core::lobby::LobbySpells;
 use augur_core::localapi::{QUICK, Response};
 use augur_core::matcher::Matcher;
-use augur_core::notes::{Note, Scene, base_item};
+use augur_core::notes::{Dead, Note, Scene, base_item};
 use augur_core::overlay::Overlay;
 use augur_core::pack::DataPack;
 use augur_core::picks::{Check, Event, Pick, Tracker, check};
@@ -1000,13 +1001,8 @@ impl<'a> Runner<'a> {
         }
         if let Some(Some((d, destiny))) = self.with_scene(|s| s.dead().map(|d| (d, s.destiny()))) {
             self.dead_said = true;
-            let named = |id: &i64| {
-                let name = self.item_name(*id);
-                if destiny == Some(*id) { format!("{name} (Destiny)") } else { name }
-            };
-            let items: Vec<String> = d.items.iter().map(named).collect();
-            let buy = if items.is_empty() { String::new() } else { format!("; buy {}", items.join(", ")) };
-            self.say(&format!("Dead: {}{buy}", d.title));
+            let line = dead_line(&d, destiny, |id| self.item_name(id));
+            self.say(&line);
         }
     }
 
@@ -1460,6 +1456,32 @@ impl<'a> Runner<'a> {
     }
 }
 
+/// The `Dead:` line: the title, then what to buy. Without rows, `dead.items`, named by `name`. With
+/// rows, each row's items you don't own (`all owned` when none are left) and a measured row's ±, the
+/// second row after "; or". Weapon of Destiny's item (`destiny`) is marked where the tracker labels
+/// it: in the items, or on the first row.
+fn dead_line(dead: &Dead, destiny: Option<i64>, name: impl Fn(i64) -> String) -> String {
+    let mark = |id, label: String| if destiny == Some(id) { format!("{label} (Destiny)") } else { label };
+    if dead.rows.is_empty() {
+        let items: Vec<String> = dead.items.iter().map(|&id| mark(id, name(id))).collect();
+        let buy = if items.is_empty() { String::new() } else { format!("; buy {}", items.join(", ")) };
+        return format!("Dead: {}{buy}", dead.title);
+    }
+    let rows: Vec<String> = (dead.rows.iter().enumerate())
+        .map(|(k, row)| {
+            let left: Vec<String> = (row.items.iter().filter(|i| !i.owned))
+                .map(|i| if k == 0 { mark(i.item.id, i.item.name.clone()) } else { i.item.name.clone() })
+                .collect();
+            let items = if left.is_empty() { "all owned".to_string() } else { left.join(", ") };
+            match row.lift {
+                Some(lift) => format!("{items} ({}%)", lift_number(lift)),
+                None => items,
+            }
+        })
+        .collect();
+    format!("Dead: {}; buy {}", dead.title, rows.join("; or "))
+}
+
 /// Publish `value` (the main window's view, or the overlay) unless it's the one already shown.
 /// Whether it was published.
 #[cfg(any(windows, test))]
@@ -1606,11 +1628,12 @@ mod soak;
 pub(crate) mod tests {
     use super::*;
     use crate::watch::tests::{FakeOcr, capture_of, line, screen_with_cards};
+    use augur_core::builds::{PathRow, RowItem};
     use augur_core::geometry::{Layout, card_frames};
     use augur_core::lobby::SpellPair;
     use augur_core::overlay::{Grade, Item};
     use augur_core::pack::{Augment, Champion, Rarity};
-    use augur_core::styles::{BuildOption, Family, Refreshed};
+    use augur_core::styles::{BuildOption, Family, FourthItem, ItemPath, Refreshed};
     use std::collections::HashMap;
 
     #[test]
@@ -1825,6 +1848,27 @@ pub(crate) mod tests {
             (2003, "Health Potion".to_string()),
             (1001, "Boots".to_string()),
         ]);
+        styles
+    }
+
+    /// `styles()` with two item paths for Annie, Malignance's (+3.4) and Luden's Companion's (+2.5),
+    /// both on to Rabadon's Deathcap and Zhonya's Hourglass, and Void Staff as the 4th; with every
+    /// item's name, and Malignance's gold.
+    pub fn path_styles() -> StylePack {
+        let mut styles = styles();
+        let annie = styles.champions.get_mut(&1).unwrap();
+        annie.paths = vec![
+            ItemPath { items: [3118, 3089, 3157], lift: 34 },
+            ItemPath { items: [6655, 3089, 3157], lift: 25 },
+        ];
+        annie.fourth = vec![FourthItem { id: 3135, lift: 12 }];
+        styles.items.extend([
+            (3089, "Rabadon's Deathcap".to_string()),
+            (3157, "Zhonya's Hourglass".to_string()),
+            (6655, "Luden's Companion".to_string()),
+            (3135, "Void Staff".to_string()),
+        ]);
+        styles.item_gold.insert(3118, 2700);
         styles
     }
 
@@ -4363,6 +4407,137 @@ pub(crate) mod tests {
         // A finished item held: Weapon of Destiny has done its work, and nothing is marked.
         let (_, lines) = dead_after_weapon_of_destiny("wod-dead-done", &[(3118, 1)]);
         assert_eq!(lines[1], "Dead: Core build; buy Zhonya's Hourglass");
+    }
+
+    /// A path row of `items`, each (id, name, owned), with `lift`.
+    fn path_row(items: &[(i64, &str, bool)], lift: Option<i16>) -> PathRow {
+        let items =
+            items.iter().map(|&(id, name, owned)| RowItem { item: Item { id, name: name.into() }, owned });
+        PathRow { items: items.collect(), lift }
+    }
+
+    #[test]
+    fn the_dead_line_names_both_rows_with_their_lifts() {
+        let unnamed = |id: i64| format!("item {id}");
+        let tail = [
+            (3085, "Runaan's Hurricane", false),
+            (3031, "Infinity Edge", false),
+            (3033, "Mortal Reminder", false),
+        ];
+        let row = |first: (i64, &'static str, bool), lift| {
+            path_row(&[first].into_iter().chain(tail).collect::<Vec<_>>(), Some(lift))
+        };
+        let jinx = Dead {
+            title: "Core build".into(),
+            items: vec![3032, 3085, 3031, 3033],
+            rows: vec![row((3032, "Yun Tal Wildarrows", false), 34), row((6676, "The Collector", false), 25)],
+        };
+        assert_eq!(
+            dead_line(&jinx, None, unnamed),
+            "Dead: Core build; buy Yun Tal Wildarrows, Runaan's Hurricane, Infinity Edge, Mortal Reminder \
+             (+3.4%); or The Collector, Runaan's Hurricane, Infinity Edge, Mortal Reminder (+2.5%)"
+        );
+        // One row: no "; or". A lift below zero has a true minus.
+        let one = Dead { rows: vec![row((3032, "Yun Tal Wildarrows", false), -14)], ..jinx.clone() };
+        assert_eq!(
+            dead_line(&one, None, unnamed),
+            "Dead: Core build; buy Yun Tal Wildarrows, Runaan's Hurricane, Infinity Edge, Mortal Reminder (\u{2212}1.4%)"
+        );
+    }
+
+    #[test]
+    fn the_dead_line_leaves_out_what_you_own_and_a_style_row_has_no_lift() {
+        let unnamed = |id: i64| format!("item {id}");
+        let owned = Dead {
+            title: "Core build".into(),
+            items: vec![],
+            rows: vec![
+                path_row(&[(3118, "Malignance", true), (3089, "Rabadon's Deathcap", true)], Some(34)),
+                path_row(&[(6655, "Luden's Companion", false), (3089, "Rabadon's Deathcap", true)], Some(0)),
+            ],
+        };
+        assert_eq!(
+            dead_line(&owned, None, unnamed),
+            "Dead: Core build; buy all owned (+3.4%); or Luden's Companion (0.0%)"
+        );
+        let style = Dead {
+            title: "Punch loop · haste 85 / 135".into(),
+            items: vec![3118],
+            rows: vec![
+                path_row(&[(3118, "Malignance", false)], None),
+                path_row(
+                    &[(6655, "Luden's Companion", false), (3089, "Rabadon's Deathcap", false)],
+                    Some(25),
+                ),
+            ],
+        };
+        assert_eq!(
+            dead_line(&style, None, unnamed),
+            "Dead: Punch loop · haste 85 / 135; buy Malignance; or Luden's Companion, Rabadon's Deathcap (+2.5%)"
+        );
+    }
+
+    #[test]
+    fn the_dead_line_marks_weapon_of_destiny_s_item_on_the_first_row_only() {
+        let unnamed = |id: i64| format!("item {id}");
+        let dead = Dead {
+            title: "Core build".into(),
+            items: vec![3089, 3118],
+            rows: vec![
+                path_row(&[(3089, "Rabadon's Deathcap", false), (3118, "Malignance", false)], Some(34)),
+                path_row(
+                    &[(6655, "Luden's Companion", false), (3089, "Rabadon's Deathcap", false)],
+                    Some(25),
+                ),
+            ],
+        };
+        assert_eq!(
+            dead_line(&dead, Some(3089), unnamed),
+            "Dead: Core build; buy Rabadon's Deathcap (Destiny), Malignance (+3.4%); or Luden's Companion, \
+             Rabadon's Deathcap (+2.5%)"
+        );
+    }
+
+    #[test]
+    fn without_rows_the_dead_line_is_as_before() {
+        let named = |id: i64| match id {
+            3089 => "Rabadon's Deathcap".to_string(),
+            3118 => "Malignance".to_string(),
+            _ => format!("item {id}"),
+        };
+        let dead = Dead { title: "Core build".into(), items: vec![3089, 3118], rows: vec![] };
+        assert_eq!(dead_line(&dead, None, named), "Dead: Core build; buy Rabadon's Deathcap, Malignance");
+        assert_eq!(
+            dead_line(&dead, Some(3089), named),
+            "Dead: Core build; buy Rabadon's Deathcap (Destiny), Malignance"
+        );
+        let none = Dead { title: "Punch loop".into(), items: vec![], rows: vec![] };
+        assert_eq!(dead_line(&none, None, named), "Dead: Punch loop");
+    }
+
+    #[test]
+    fn dead_with_item_paths_the_game_log_names_both_rows() {
+        let dir = logs_dir("dead-paths");
+        let ocr = three_cards();
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        overlay_game(&mut r, &mut env, false, true);
+        r.swap_styles(path_styles(), "built in", &[]);
+        env.build_with(3, true, &[(3118, 1)]);
+        r.tick(&mut env, t0);
+        let combo = r.overlay().combo.expect("the tracker while dead");
+        assert_eq!(combo.rows.len(), 2, "{combo:?}");
+        let game = read_log(&dir, "game-");
+        let dead: Vec<&str> = game.lines().filter_map(|l| l.find("Dead:").map(|at| &l[at..])).collect();
+        assert_eq!(
+            dead,
+            vec![
+                "Dead: Core build; buy Rabadon's Deathcap, Zhonya's Hourglass, Void Staff (+3.4%); or \
+                 Luden's Companion, Rabadon's Deathcap, Zhonya's Hourglass, Void Staff (+2.5%)"
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
