@@ -212,6 +212,8 @@ pub struct Runner<'a> {
     respawned: Option<Instant>,
     /// When this game's starting items show, and what you've held since its first answer.
     start: StartWindow,
+    /// The Mayhem games started this run: the main window minimizes once for each.
+    games: u64,
     /// When the current pass started: how old `build` is.
     clock: Instant,
     /// Said this game: which stats the game sends, and the starting items; said for this death:
@@ -336,6 +338,7 @@ impl<'a> Runner<'a> {
             build: None,
             respawned: None,
             start: StartWindow::default(),
+            games: 0,
             clock: now,
             stats_said: false,
             stats_none_said: false,
@@ -459,6 +462,11 @@ impl<'a> Runner<'a> {
             .map(|(b, _)| b);
         let champion = self.watcher.game().and_then(|g| g.champion);
         Some(f(&Scene { pack: &self.pack, styles, champion, picks: &picks, build, reasons: &self.reasons }))
+    }
+
+    /// How many Mayhem games have started this run, from the client's session at the loading screen.
+    pub fn games(&self) -> u64 {
+        self.games
     }
 
     /// What the main window shows now.
@@ -1082,6 +1090,7 @@ impl<'a> Runner<'a> {
             }
         }
         self.say("Mayhem game started");
+        self.games += 1;
         (self.build, self.respawned) = (None, None);
         (self.start, self.start_said) = (StartWindow::default(), false);
         (self.stats_said, self.stats_none_said, self.dead_said) = (false, false, false);
@@ -1504,6 +1513,9 @@ pub trait AppWindows {
     /// Whether the overlay's marks show in screen captures: while its window can show them and
     /// Windows doesn't keep it out.
     fn overlay_in_captures(&self) -> bool;
+    /// How many Mayhem games have started this run (`Runner::games`): the main window minimizes once
+    /// for each.
+    fn games(&mut self, games: u64);
 }
 
 /// Follow League for as long as the app runs. The startup update's pack, then the rest, arrive on
@@ -1540,6 +1552,8 @@ pub fn run(
     // The overlay window starts with nothing to show, and no lobby.
     let mut overlay_shown = Some(Overlay::default());
     let mut lobby_shown = Some(None);
+    // No game has started yet.
+    let mut games_shown = Some(0);
     // When something for the overlay window to draw was last published, and whether the window not
     // drawing it was said. A lobby doesn't count: the spells window draws it.
     let (mut drawn_at, mut undrawn_said) = (None, false);
@@ -1563,6 +1577,7 @@ pub fn run(
             publish_changed(&mut overlay_shown, runner.overlay(), &mut |o: &Overlay| windows.overlay(o));
         let drawn = overlay_shown.as_ref().is_some_and(|o| !o.is_empty());
         publish_changed(&mut lobby_shown, runner.lobby(), &mut |l: &Option<Lobby>| windows.lobby(l.as_ref()));
+        publish_changed(&mut games_shown, runner.games(), &mut |n: &u64| windows.games(*n));
         let lobby = lobby_shown.as_ref().is_some_and(Option::is_some);
         if published && drawn {
             drawn_at = Some(at);
@@ -4029,6 +4044,35 @@ pub(crate) mod tests {
         assert!(!asked.contains(&97_200), "no wake for the cap of a game that is over: {asked:?}");
         let log = read_log(&dir, "augur.log");
         assert!(!log.contains("Start gone"), "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn each_mayhem_game_counts_once_from_its_loading_screen() {
+        let dir = logs_dir("games-counted");
+        let ocr = three_cards();
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        assert_eq!(r.games(), 0);
+        env.lock = Some(lock());
+        env.session("InProgress", 2400, 77);
+        tick_until(&mut r, &mut env, t0, 0, 2_000);
+        assert_eq!(r.games(), 1, "the session's InProgress, before the game answers");
+        let mut at = 2_000;
+        for (phase, id, games) in [("EndOfGame", 77, 1), ("Lobby", 0, 1), ("InProgress", 78, 2)] {
+            env.session(phase, 2400, id);
+            tick_until(&mut r, &mut env, t0, at, at + 2_000);
+            at += 2_000;
+            assert_eq!(r.games(), games, "{phase} {id}");
+        }
+        // A game in another queue isn't a Mayhem game.
+        for (phase, queue, id) in [("EndOfGame", 2400, 78), ("Lobby", 2400, 0), ("InProgress", 450, 79)] {
+            env.session(phase, queue, id);
+            tick_until(&mut r, &mut env, t0, at, at + 2_000);
+            at += 2_000;
+        }
+        assert_eq!(r.games(), 2, "an ARAM game");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

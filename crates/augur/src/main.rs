@@ -20,6 +20,9 @@ mod exclude;
 // Used by the game loop's reader; on Linux its tests only.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod ink;
+// Used by the main window; on Linux its tests only.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod main_window;
 mod paths;
 // Used by the Windows capture; on Linux its test only.
 #[cfg_attr(not(windows), allow(dead_code))]

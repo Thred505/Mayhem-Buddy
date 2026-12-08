@@ -5,6 +5,7 @@
 //! game-following loop run on their own threads and publish into `Shared`.
 
 use crate::exclude::Exclusion;
+use crate::main_window::{self, GameMinimize};
 use crate::paths;
 use crate::run::{AppWindows, FromUpdate};
 use crate::spells_window::SpellsWindow;
@@ -31,7 +32,7 @@ use augur_ui::theme;
 use eframe::egui::{self, SystemTheme, ViewportCommand, ViewportId};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 
@@ -85,6 +86,8 @@ pub fn run(
     let logs = logs.to_path_buf();
     // Lines for augur.log from the window's own code, which has no log; the game loop says them.
     let (window_log, said) = mpsc::channel::<String>();
+    // The Mayhem games started, as the game loop counts them; this window minimizes for each.
+    let games = Arc::new(AtomicU64::new(0));
     let log = window_log.clone();
     let spells = Arc::new(Mutex::new(SpellsWindow::new(window_log.clone())));
     let overlay = Arc::new(Mutex::new(OverlayState::new(window_log)));
@@ -108,12 +111,25 @@ pub fn run(
                 &logs,
                 said,
                 loop_failed,
+                games.clone(),
             );
             let shell = Shell::new(shared.clone());
             // Filled from `Shared.icons` by the overlay window's and the spells window's passes;
             // both draw with them.
             let icons = shell.icons();
-            Ok(Box::new(App { shell, shared, overlay, spells, icons, logs, log }))
+            let (minimize, spells_shown) = (GameMinimize::default(), false);
+            Ok(Box::new(App {
+                shell,
+                shared,
+                overlay,
+                spells,
+                icons,
+                logs,
+                log,
+                games,
+                minimize,
+                spells_shown,
+            }))
         }),
     )
     .map_err(|e| format!("Augur couldn't open its window: {e}"))
@@ -131,9 +147,26 @@ struct App {
     logs: PathBuf,
     /// To augur.log, through the game loop.
     log: mpsc::Sender<String>,
+    /// The Mayhem games started this run (`Windows::games`).
+    games: Arc<AtomicU64>,
+    /// Which of them this window has minimized for, or left minimized.
+    minimize: GameMinimize,
+    /// Whether this window's last pass showed the spells window.
+    spells_shown: bool,
 }
 
 impl eframe::App for App {
+    /// Before each pass of this window, and in place of one while eframe runs none (minimized, with
+    /// no child window it counts as visible).
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let games = self.games.load(Ordering::SeqCst);
+        main_window::minimize_for_game(ctx, &mut self.minimize, games, &self.log);
+        // The spells window comes and goes only in this window's pass: ask for one when it's due.
+        if Shared::lock(&self.shared).lobby.is_some() != self.spells_shown {
+            main_window::ask_for_a_pass(ctx);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // The clear is see-through, for the overlay, so this window paints its own body. Past its
         // edges, so the fill's anti-aliased fringe falls outside the window.
@@ -169,7 +202,7 @@ impl eframe::App for App {
 impl App {
     /// The overlay window, on every pass from the first: egui makes a window during its parent's
     /// pass and closes one that a pass leaves out. Its own passes run `overlay_pass`.
-    fn keep_overlay(&self, ctx: &egui::Context) {
+    fn keep_overlay(&mut self, ctx: &egui::Context) {
         // Found, and made safe, while it's still hidden; and a window that never came gets said.
         let now = Instant::now();
         let (failed, excluded, waiting) = {
@@ -188,7 +221,8 @@ impl App {
         });
         // The spells window only while there are spells to show: a pass that leaves it out has
         // egui close it, and its GL memory goes with it.
-        if Shared::lock(&self.shared).lobby.is_some() {
+        let lobby = Shared::lock(&self.shared).lobby.is_some();
+        if lobby {
             let (shared, spells, icons) = (self.shared.clone(), self.spells.clone(), self.icons.clone());
             ctx.show_viewport_deferred(spells_id(), spells_viewport(), move |ui, _| {
                 lock(&spells).pass(ui, &shared, &icons);
@@ -202,6 +236,7 @@ impl App {
         } else {
             lock(&self.spells).forget();
         }
+        self.spells_shown = lobby;
     }
 }
 
@@ -410,6 +445,7 @@ fn start_workers(
     logs: &Path,
     said: mpsc::Receiver<String>,
     loop_failed: Arc<AtomicBool>,
+    games: Arc<AtomicU64>,
 ) {
     let (tx, updated) = mpsc::channel();
     {
@@ -459,7 +495,7 @@ fn start_workers(
         });
     }
     let (ctx, logs) = (ctx.clone(), logs.to_path_buf());
-    let mut windows = Windows { ctx: ctx.clone(), shared: shared.clone() };
+    let mut windows = Windows { ctx: ctx.clone(), shared: shared.clone(), games };
     std::thread::spawn(move || {
         let ran = std::panic::catch_unwind(AssertUnwindSafe(|| {
             crate::run::run(pack, styles, reasons, &loaded, icons_version, &logs, updated, said, &mut windows)
@@ -494,6 +530,8 @@ fn start_workers(
 struct Windows {
     ctx: egui::Context,
     shared: Arc<Mutex<Shared>>,
+    /// The Mayhem games started, for the main window's `logic`.
+    games: Arc<AtomicU64>,
 }
 
 impl AppWindows for Windows {
@@ -534,6 +572,12 @@ impl AppWindows for Windows {
     fn overlay_in_captures(&self) -> bool {
         let shared = Shared::lock(&self.shared);
         !shared.overlay_excluded && !shared.overlay_failed
+    }
+
+    /// The main window wakes for its `logic`, which minimizes it for the game.
+    fn games(&mut self, games: u64) {
+        self.games.store(games, Ordering::SeqCst);
+        self.ctx.request_repaint_of(ViewportId::ROOT);
     }
 }
 
