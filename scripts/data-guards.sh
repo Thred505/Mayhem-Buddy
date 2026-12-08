@@ -22,10 +22,12 @@
 #      A FAIL stops the refresh: find the cause and fix it in a reviewed commit of its own, then
 #      rebuild. A WARN goes to the reviewer with the summary.
 #   5. Tests:  cargo test --workspace
-#      Some of them read the shipped data/, e.g. augur-core's build-walk test (Scene::build): for
-#      every champion with two or more builds in data/styles.json, buying each build's items in
-#      order lands on that build and never flips back. Alone:
-#        cargo test -p augur-core <build-walk test name: fill in from main when it lands>
+#      Some of them read the shipped data/: every build, first item, starting item, item path and
+#      4th item has a name, an icon and finished-item gold; damage comes from the main build; no
+#      play style lists boots; and on the shipped list Weapon of Destiny leads and buying a path's
+#      items keeps the tracker's first row on a path that holds them. Alone:
+#        cargo test -p augur-data the_shipped_list
+#        cargo test -p augur-core -- on_the_shipped_list the_built_in_play_styles_list_no_boots
 #      When any test fails on the new data (a build that flaps, a champion without its items),
 #      stop and send the reviewer the champion and the items. Never loosen or skip a test.
 #   6. Summary:  python3 -I scripts/data-summary.py "$before" data > "$(dirname "$before")/summary.txt"
@@ -85,6 +87,10 @@ set -euo pipefail
 # The build itself refuses a list over 1.5 MiB (augur-data's MAX_LIST_BYTES). Augur takes a list up
 # to 2 MiB; Augur before 0.6.0 refuses one over 512 KiB and keeps its old data, so a list past that
 # WARNs.
+# STYLES_FAIL_PCT counts the old styles a refresh removes or changes; new styles don't count, and
+# a renamed one counts once. Refreshes so far (same patch 16.23 only): 2.8% and 0.8%. Raise it only
+# in a reviewed commit, for a deliberate rebuild of the styles: on main first (the paths guard
+# fails a refresh branch that changes anything outside data/), and back down after that rebuild.
 STYLES_CAP=$((2 * 1024 * 1024)) # MAX_STYLES_BYTES
 STYLES_OLD_CAP=$((512 * 1024))  # what Augur before 0.6.0 takes
 ICONS_CAP=$((2 * 1024 * 1024))  # MAX_ICONS_BYTES
@@ -97,6 +103,7 @@ PACK_DROP_PCT=10     # champions, champions with tiers, augments
 STYLES_DROP_PCT=30   # styles in the list
 REASONS_DROP_PCT=30  # card lines
 STYLES_CHANGE_PCT=40 # share of the list's entries (styles and champions) that changes without a WARN
+STYLES_FAIL_PCT=50   # share of the old styles removed or changed before a FAIL (refreshes: under 3%)
 HAND_FILES=(styles.edits.json tags.edits.json)
 
 failed=0
@@ -267,16 +274,24 @@ files_mode() {
     fail "8 no going back: patch $p_b -> $p_a"
   fi
 
-  local share changed total
+  local share changed total lost old
   share=$(jq -rn --slurpfile a "$before/styles.json" --slurpfile b "$after/styles.json" '
     def entries(x): ((x.styles // []) | map({key: ("style " + .id), value: .}))
                   + ((x.champions // {}) | to_entries | map({key: ("champion " + .key), value: .value}))
                   | from_entries;
+    def styles(x): (x.styles // []) | map({key: .id, value: .}) | from_entries;
     entries($a[0]) as $o | entries($b[0]) as $n
     | (($o | keys) + ($n | keys) | unique) as $ids
     | ([$ids[] | select($o[.] != $n[.])] | length) as $changed
-    | "\($changed) \($ids | length)"')
-  read -r changed total <<<"$share"
+    | styles($a[0]) as $os | styles($b[0]) as $ns
+    | ([$os | keys[] | select($ns[.] != $os[.])] | length) as $lost
+    | "\($changed) \($ids | length) \($lost) \($os | length)"')
+  read -r changed total lost old <<<"$share"
+  if ((old > 0 && lost * 100 > old * STYLES_FAIL_PCT)); then
+    fail "12 change share: $lost of $old old styles removed or changed (over $STYLES_FAIL_PCT%)"
+  else
+    pass "12 change share: $lost of $old old styles removed or changed"
+  fi
   if ((total > 0 && changed * 100 > total * STYLES_CHANGE_PCT)); then
     warn "12 change share: $changed of $total list entries changed (over $STYLES_CHANGE_PCT%)"
   else

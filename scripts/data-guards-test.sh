@@ -189,11 +189,34 @@ fresh
 jqa starter.json '.patch = "16.100"'
 expect_pass "the patch going forward (16.23 -> 16.100)" files
 
+# A new field changes every champion, plus a few styles (v0.6.0: 184 of 435): a WARN.
 fresh
-jqa styles.json '.champions |= with_entries(.value.core_items = []) | .styles |= map(.play = "x")'
+jqa styles.json '.champions |= with_entries(.value.core_items = []) | .styles |= (.[:10] | map(.play = "x")) + .[10:]'
 jqa styles.json '.version += 1'
 icons_v "$(jq .version "$tmp/after/styles.json")"
-expect_warn "most of the list changed at once" 12 files
+expect_warn "every champion and a few styles changed at once" 12 files
+# Half the old styles may change; one more is a FAIL.
+styles=$(jq '.styles | length' "$repo/data/styles.json")
+for k in $((styles / 2)) $((styles / 2 + 1)); do
+  fresh
+  jqa styles.json ".styles |= (.[:$k] | map(.play = \"x\")) + .[$k:] | .version += 1"
+  icons_v "$(jq .version "$tmp/after/styles.json")"
+  if ((k * 2 > styles)); then
+    expect_fail "$k of $styles styles changed at once" 12 files
+  else
+    expect_pass "$k of $styles styles changed at once" files
+  fi
+done
+# New styles don't count against the old ones; a renamed style counts once, as removed.
+fresh
+jqa styles.json '.styles += (.styles | map(.id += "-new")) | .version += 1'
+icons_v "$(jq .version "$tmp/after/styles.json")"
+expect_pass "as many new styles as there were" files
+fresh
+k=$((styles / 2 + 1))
+jqa styles.json ".styles |= (.[:$k] | map(.id += \"-new\")) + .[$k:] | .version += 1"
+icons_v "$(jq .version "$tmp/after/styles.json")"
+expect_fail "$k of $styles styles renamed" 12 files
 
 fresh
 jqa tags.auto.json '.["1001"] = ["/home/runner/work"]'
