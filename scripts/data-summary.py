@@ -27,7 +27,7 @@ BOOTS = {1001, 2422, 3005, 3006, 3009, 3010, 3013, 3020, 3047, 3111, 3117, 3158}
 SHOWN_LINES = 50
 # What the ARAMKit digest may hold for a champion and a build: ids and names, never counts or rates.
 DIGEST_CHAMPION_FIELDS = {"builds", "links", "split"}
-DIGEST_BUILD_FIELDS = {"family", "keys", "items", "next", "sets", "linked"}
+DIGEST_BUILD_FIELDS = {"family", "keys", "items", "next", "sets", "linked", "starters"}
 
 
 def load(folder, name):
@@ -168,7 +168,7 @@ def check(before, after):
         for b in d.get("builds", []):
             need(set(b) <= DIGEST_BUILD_FIELDS, at + "build fields")
             need(all(isinstance(k, str) for k in b.get("keys", [])), at + "archetype keys are names")
-            for i in b.get("items", []) + b.get("next", []) + [i for s in b.get("sets", []) for i in s]:
+            for i in b.get("items", []) + b.get("next", []) + b.get("starters", []) + [i for s in b.get("sets", []) for i in s]:
                 need(1000 <= i < 1000000, at + f"{i} is an item id")
             need(all(a in augments for a in b.get("linked", [])), at + "linked cards are Mayhem augments")
         for ids in d.get("links", {}).values():

@@ -182,6 +182,15 @@ class Summary(unittest.TestCase):
         self.assertIn("PROBLEM: the ARAMKit digest's rule doesn't go back\n", out)
         self.assertIn("PROBLEM: the ARAMKit digest holds no fractions\n", out)
 
+    def test_a_starting_item_that_is_not_an_item_id_fails(self):
+        digest = load(os.path.join(DATA, "sources", "aramkit.json"))
+        cid = sorted(digest["builds"], key=int)[0]
+        self.edit("sources/aramkit.json", lambda d: d["builds"][cid]["builds"][0].update(starters=[5]))
+        code, out = self.summary()
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"PROBLEM: digest champion {cid}: 5 is an item id\n", out)
+        self.assertNotIn("Checks: all pass", out)
+
 
 if __name__ == "__main__":
     unittest.main()
