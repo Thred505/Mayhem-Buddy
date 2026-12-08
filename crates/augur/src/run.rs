@@ -2899,7 +2899,8 @@ pub(crate) mod tests {
         assert!(lines[0].starts_with("Card reader: "), "{}", lines[0]);
         assert!(lines[0].contains(" ms on average), the slowest "), "{}", lines[0]);
         // Dead counts from the first answer that says so (they come every 2 s alive) to the first
-        // that doesn't (every half second dead). The loading screen's 4 s count for nothing.
+        // that doesn't (every half second dead). Nothing counts until the level comes, with the Live
+        // Client's answer at 6 s: the loading screen's 4 s, then the wait for that answer.
         assert_eq!(
             lines[1],
             "Card reader in 1.0 min of game: a pick owed alive 63 looks in 0.5 min (120 a minute); a pick owed \
