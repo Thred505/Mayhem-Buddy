@@ -168,8 +168,8 @@ const COMBO_GAPS: [f32; 3] = [1.0, 7.0, 6.0];
 const COMBO_INSET: f32 = 2.0;
 const COMBO_ICON_GAP: f32 = 6.0;
 const COMBO_NAME_GAP: f32 = 8.0;
-/// The "Destiny" label under the first expanded icon: 3 px below it, on a 15 px row (its 12 px
-/// type is the floor, so the row keeps the earlier 1.25 to its type).
+/// The "Destiny" label under the first expanded icon, as (gap, row): 3 px below it, on a 15 px row
+/// (its 12 px type is the floor, so the row keeps the earlier 1.25 to its type).
 const COMBO_DESTINY: (f32, f32) = (3.0, 15.0);
 /// Path rows: the first 1 px under where the first item row would be, 7 px apart; icons 4 px apart,
 /// the 4th 10 px after the 3rd.
@@ -178,8 +178,8 @@ const COMBO_ROW_FIRST: f32 = 1.0;
 const COMBO_ROW_ICON_GAP: f32 = 4.0;
 const COMBO_ROW_FOURTH_GAP: f32 = 10.0;
 /// A path row's ± starts 8 px after its last icon, on an 18 px line box centred on the icons; row
-/// 2's "or" sits in an 18 px wide box ending 6 px left of the icons. Their 12 px type is the floor,
-/// so both boxes keep the earlier 1.5 to their type.
+/// 2's "or" sits in an 18 px wide box ending 6 px left of the icons (`COMBO_OR` is (gap, width)).
+/// Their 12 px type is the floor, so both boxes keep the earlier 1.5 to their type.
 const COMBO_LIFT_GAP: f32 = 8.0;
 const COMBO_LIFT_LINE: f32 = 18.0;
 const COMBO_OR: (f32, f32) = (6.0, 18.0);
@@ -253,10 +253,12 @@ pub fn combo(c: &Combo, tip_lines: usize, s: Scale) -> ComboPlace {
             let side = s.len(COMBO_ICON);
             let mut x = inset;
             let mut row_icons = Vec::new();
-            for i in 0..path.items.len() {
-                if i > 0 {
-                    x += s.len(if i == 3 { COMBO_ROW_FOURTH_GAP } else { COMBO_ROW_ICON_GAP });
-                }
+            for (i, _) in path.items.iter().enumerate() {
+                x += s.len(match i {
+                    0 => 0.0,
+                    3 => COMBO_ROW_FOURTH_GAP,
+                    _ => COMBO_ROW_ICON_GAP,
+                });
                 row_icons.push(Rect::from_min_size(pos2(x, r.top()), Vec2::splat(side)));
                 x += side;
             }
@@ -686,6 +688,31 @@ mod tests {
         assert_eq!((p.rows[1].icons.len(), p.rows[1].icons[2].right()), (3, third));
         assert_eq!(p.rows[1].lift.left(), third + COMBO_LIFT_GAP);
         assert_eq!(p.rows[0].lift.left(), p.rows[0].icons[3].right() + COMBO_LIFT_GAP);
+    }
+
+    #[test]
+    fn a_row_with_no_items_keeps_its_place_and_its_lift_starts_at_the_icons() {
+        let mut c = ashe_paths();
+        c.rows[0] = path_row(&[], Some(34));
+        let p = combo(&c, 0, Scale::new(1080, 1.0));
+        let x0 = COMBO_LEFT + COMBO_INSET;
+        assert!(p.rows[0].icons.is_empty());
+        assert_eq!(p.rows[0].lift.left(), x0 + COMBO_LIFT_GAP);
+        let top = p.condition.unwrap().bottom() + COMBO_GAPS[2] + COMBO_ROW_FIRST;
+        let second = top + COMBO_ICON + COMBO_ROW_GAP;
+        assert!(p.rows[1].icons.iter().all(|r| r.top() == second), "row 2 keeps its place");
+    }
+
+    #[test]
+    fn a_third_row_stacks_a_row_gap_lower_with_no_or_and_inside_the_ink() {
+        let mut c = ashe_paths();
+        c.rows.push(path_row(&[6676, 3031, 3036], Some(12)));
+        let p = combo(&c, 0, Scale::new(1080, 1.0));
+        let third = p.rows[1].icons[0].bottom() + COMBO_ROW_GAP;
+        assert!(p.rows[2].icons.iter().all(|r| r.top() == third));
+        assert_eq!((p.rows[1].or.is_some(), p.rows[2].or), (true, None), "only row 2 hangs an or");
+        assert!(p.ink.contains_rect(p.rows[2].lift));
+        assert!(p.rows[2].icons.iter().all(|r| p.ink.contains_rect(*r)));
     }
 
     #[test]

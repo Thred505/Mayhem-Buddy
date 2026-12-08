@@ -423,6 +423,19 @@ mod tests {
             .collect()
     }
 
+    /// Each run of one colour and size: `sections` with neighbours that share both joined, whether
+    /// or not egui joined them itself.
+    fn runs(sections: Vec<(String, Color32, f32)>) -> Vec<(String, Color32, f32)> {
+        let mut out: Vec<(String, Color32, f32)> = Vec::new();
+        for (text, color, size) in sections {
+            match out.last_mut() {
+                Some(last) if (last.1, last.2) == (color, size) => last.0.push_str(&text),
+                _ => out.push((text, color, size)),
+            }
+        }
+        out
+    }
+
     fn pictures(shapes: &[Shape]) -> Vec<&RectShape> {
         shapes
             .iter()
@@ -791,16 +804,25 @@ mod tests {
             c.rows[0].lift = Some(lift);
             let shapes = painted(&c, 1.0);
             let t = line(&shapes, &format!("{number}%"));
-            // A quiet number and its quiet "%" are one section.
+            // A quiet number and its quiet "%" read as one run.
             let expect = match color {
                 QUIET => vec![(format!("{number}%"), QUIET, LABEL)],
                 _ => vec![(number.into(), color, LABEL), ("%".into(), QUIET, LABEL)],
             };
-            assert_eq!(sections(t), expect, "{lift}");
+            assert_eq!(runs(sections(t)), expect, "{lift}");
             assert_eq!(t.override_text_color, None, "each part keeps its colour");
             let p = place::combo(&c, 0, Scale::new(1080, 1.0));
             assert_eq!(t.pos, p.rows[0].lift.min, "{lift}");
         }
+    }
+
+    #[test]
+    fn colour_runs_join_neighbours_of_one_colour_and_size_only() {
+        let s = |text: &str, color: Color32, size: f32| (text.to_string(), color, size);
+        let quiet = vec![s("+0.9", QUIET, 12.0), s("%", QUIET, 12.0)];
+        assert_eq!(runs(quiet), vec![s("+0.9%", QUIET, 12.0)]);
+        assert_eq!(runs(vec![s("+3.4", REACHED, 12.0), s("%", QUIET, 12.0)]).len(), 2, "two colours");
+        assert_eq!(runs(vec![s("+3.4", QUIET, 12.0), s("%", QUIET, 16.0)]).len(), 2, "two sizes");
     }
 
     #[test]
