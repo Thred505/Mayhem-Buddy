@@ -986,9 +986,13 @@ impl<'a> Runner<'a> {
         if self.dead_said {
             return;
         }
-        if let Some(Some(d)) = self.with_scene(|s| s.dead()) {
+        if let Some(Some((d, destiny))) = self.with_scene(|s| s.dead().map(|d| (d, s.destiny()))) {
             self.dead_said = true;
-            let items: Vec<String> = d.items.iter().map(|id| self.item_name(*id)).collect();
+            let named = |id: &i64| {
+                let name = self.item_name(*id);
+                if destiny == Some(*id) { format!("{name} (Destiny)") } else { name }
+            };
+            let items: Vec<String> = d.items.iter().map(named).collect();
             let buy = if items.is_empty() { String::new() } else { format!("; buy {}", items.join(", ")) };
             self.say(&format!("Dead: {}{buy}", d.title));
         }
@@ -4194,6 +4198,76 @@ pub(crate) mod tests {
         );
         // The same overlay, so a stack alone publishes nothing new.
         assert_eq!(dead_holding_malignance(2), one, "two copies in one slot read as one owned item");
+    }
+
+    /// Weapon of Destiny picked from the left card at level 3, then dead holding `held` (each id with
+    /// its copies, one slot). Annie's Weapon of Destiny item is Rabadon's Deathcap, Zhonya's
+    /// Hourglass follows Malignance in her core build, and the list has each item's gold: the
+    /// overlay, and the "Live stats:" and "Dead:" lines, as `dead_holding_malignance` gives them.
+    fn dead_after_weapon_of_destiny(name: &str, held: &[(i64, u32)]) -> (Overlay, Vec<String>) {
+        let dir = logs_dir(name);
+        let ocr = Script(std::cell::RefCell::new(vec![
+            line("Weapon of Destiny", 0.26),
+            line("Sneakerhead", 0.5),
+            line("Symphony of War", 0.74),
+        ]));
+        let t0 = Instant::now();
+        let mut pack = pack();
+        let wod = Augment { id: 3081, name: "Weapon of Destiny".into(), rarity: Rarity::Gold, tags: vec![] };
+        pack.augments.push(wod);
+        let mut list = styles();
+        let annie = list.champions.get_mut(&1).unwrap();
+        (annie.wod, annie.core_items) = (vec![3089], vec![3118, 3157]);
+        list.items.extend([
+            (3089, "Rabadon's Deathcap".to_string()),
+            (3157, "Zhonya's Hourglass".to_string()),
+            (1058, "Needlessly Large Rod".to_string()),
+        ]);
+        list.item_gold.extend([(3089, 3500), (3118, 2700), (3157, 3250), (1058, 1200)]);
+        let mut r = Runner::new(&ocr, pack, &dir, t0);
+        r.swap_styles(list, "built in", &[]);
+        let mut env = FakeEnv::default();
+        in_mayhem_game(&mut env);
+        env.build(3, false);
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        r.tick(&mut env, t0);
+        env.clicks = vec![(500, 450)];
+        r.tick(&mut env, ms(t0, 200));
+        let at = close_cards(&mut r, &mut env, t0, 200);
+        env.build_with(3, true, held);
+        r.tick(&mut env, ms(t0, at + 2000));
+        let copies = held.iter().map(|(_, n)| *n as usize).sum();
+        assert_eq!(r.build.as_ref().map(|(b, _)| b.items.len()), Some(copies), "each copy held");
+        let overlay = r.overlay();
+        let game = read_log(&dir, "game-");
+        assert!(game.contains("Picked Weapon of Destiny"), "{game}");
+        let lines = game
+            .lines()
+            .filter_map(|l| l.find("Live stats:").or_else(|| l.find("Dead:")).map(|at| l[at..].to_string()))
+            .collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        (overlay, lines)
+    }
+
+    #[test]
+    fn two_components_in_one_slot_dont_make_a_finished_item_for_weapon_of_destiny() {
+        // Two Needlessly Large Rods cost 2,400 gold together, but neither is a finished item.
+        let one = dead_after_weapon_of_destiny("wod-rod-1", &[(1058, 1)]);
+        let combo = one.0.combo.as_ref().expect("the tracker while dead");
+        let ids: Vec<i64> = combo.items.iter().map(|i| i.id).collect();
+        assert_eq!((combo.destiny, ids), (true, vec![3089, 3118, 3157]), "the Weapon of Destiny item first");
+        // The same overlay and lines, so a stack alone publishes nothing new.
+        assert_eq!(dead_after_weapon_of_destiny("wod-rod-2", &[(1058, 2)]), one, "two in one slot");
+    }
+
+    #[test]
+    fn the_dead_line_names_the_weapon_of_destiny_item() {
+        let (_, lines) = dead_after_weapon_of_destiny("wod-dead", &[]);
+        let dead = "Dead: Core build; buy Rabadon's Deathcap (Destiny), Malignance, Zhonya's Hourglass";
+        assert_eq!(lines, vec!["Live stats: abilityHaste, critChance", dead]);
+        // A finished item held: Weapon of Destiny has done its work, and nothing is marked.
+        let (_, lines) = dead_after_weapon_of_destiny("wod-dead-done", &[(3118, 1)]);
+        assert_eq!(lines[1], "Dead: Core build; buy Zhonya's Hourglass");
     }
 
     #[test]
