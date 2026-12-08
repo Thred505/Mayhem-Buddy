@@ -82,9 +82,9 @@ set -euo pipefail
 # Limits. Change them only in a reviewed commit. Sizes on 2026-12-07 (patch 16.23): styles.json
 # 225419 bytes, icons.bin 588714, reasons.json 201694, starter.json 246403, tags.auto.json 18988,
 # sources/aramkit.json 103657.
-# The build itself refuses a list over 300 KiB (augur-data's MAX_LIST_BYTES), so STYLES_CAP trips
-# only on a list made some other way.
-STYLES_CAP=$((512 * 1024))     # Augur refuses a bigger list (MAX_STYLES_BYTES)
+# The build itself refuses a list over 1.5 MiB (augur-data's MAX_LIST_BYTES). STYLES_CAP stays at
+# 512 KiB, what Augur before 0.6.0 takes, so a bigger list FAILs here until the v0.6.0 tag.
+STYLES_CAP=$((512 * 1024))     # Augur before 0.6.0 refuses a bigger list
 ICONS_CAP=$((2 * 1024 * 1024)) # MAX_ICONS_BYTES
 REASONS_CAP=$((1024 * 1024))   # MAX_REASONS_BYTES
 STARTER_CAP=$((1024 * 1024))

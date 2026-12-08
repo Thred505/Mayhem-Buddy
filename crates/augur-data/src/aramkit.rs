@@ -44,7 +44,7 @@ const RANKINGS_MAX_BYTES: u64 = 4 * 1024 * 1024;
 /// rates.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Digest {
-    /// The pair rule and build rule that made it (`RULE`).
+    /// The pair, build or path rule that made it (`RULE`).
     #[serde(default)]
     pub rule: u32,
     /// ARAMKit's data set, e.g. "data/16.23-20261202-0210df8b018f".
@@ -187,7 +187,8 @@ pub fn synergy_pairs(details_json: &str) -> Result<Vec<[i64; 2]>, String> {
 /// The pairs in one champion file with `MIN_GAMES` or more ("judged"), measured against the
 /// median lift of the judged pairs: those that clear the chain bar and those that clear the lower
 /// row-3 bar. A champion with fewer than `MIN_PAIRS_TO_JUDGE` judged pairs gets neither. It also
-/// reads the champion's builds (`builds::read`) and its main build family.
+/// reads the champion's builds (`builds::read`), its main build family, and its item paths and 4th
+/// items.
 pub fn judge(details_json: &str, items: &Items) -> Result<Judged, String> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -426,6 +427,16 @@ fn read_champion(
 
 #[cfg(test)]
 mod tests {
+    /// True when every number in the value is a whole number (no leaked rate).
+    fn whole(v: &serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::Number(n) => n.is_i64(),
+            serde_json::Value::Array(a) => a.iter().all(whole),
+            serde_json::Value::Object(o) => o.values().all(whole),
+            _ => true,
+        }
+    }
+
     use super::*;
     use std::cell::RefCell;
 
@@ -758,14 +769,6 @@ mod tests {
         assert_eq!(d.main_build[&1], Family::Mix, "the main build word still reads a mix as a mix");
         assert!(!d.builds.contains_key(&22), "a file without builds has none");
         // Every number kept is a whole number: ids, the rule and nothing measured.
-        fn whole(v: &serde_json::Value) -> bool {
-            match v {
-                serde_json::Value::Number(n) => n.is_i64(),
-                serde_json::Value::Array(a) => a.iter().all(whole),
-                serde_json::Value::Object(o) => o.values().all(whole),
-                _ => true,
-            }
-        }
         let json = d.to_json();
         assert!(whole(&serde_json::from_str(&json).unwrap()) && !json.contains("sample"), "{json}");
         assert_eq!(Digest::from_json(&json).unwrap(), d);
@@ -825,7 +828,7 @@ mod tests {
         let json = d.to_json();
         assert!(json.contains("[3032, 3085, 3031, 34]") && json.contains("[3036, 9]"), "{json}");
         assert!(
-            !json.contains("sample") && !json.contains("0.4"),
+            whole(&serde_json::from_str(&json).unwrap()) && !json.contains("sample"),
             "no counts and no rates but lifts: {json}"
         );
         assert_eq!(Digest::from_json(&json).unwrap(), d);

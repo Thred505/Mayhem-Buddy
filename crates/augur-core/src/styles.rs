@@ -1544,6 +1544,7 @@ pub(crate) mod tests {
                 assert_eq!(pack, current, "{len} bytes cached");
                 assert!(note.is_some_and(|n| n.contains("cap")), "{len} bytes cached");
             }
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 

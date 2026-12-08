@@ -45,7 +45,9 @@ pub struct Slot {
 /// `win_rate` against `average` (both fractions) in tenths of a percentage point, rounded half
 /// away from zero: 0.508 against 0.474 is 34 (+3.4). `None` when it isn't a number or doesn't fit.
 pub fn lift(win_rate: f64, average: f64) -> Option<i16> {
-    let tenths = ((win_rate - average) * 1000.0).round();
+    // Both inputs are decimal fractions, so their float difference lands just off an exact half;
+    // snap it to a fine grid first so halves round away from zero.
+    let tenths = (((win_rate - average) * 1000.0 * 1e6).round() / 1e6).round();
     let fits = tenths.is_finite() && (f64::from(i16::MIN)..=f64::from(i16::MAX)).contains(&tenths);
     fits.then_some(tenths as i16)
 }
@@ -301,7 +303,8 @@ pub fn report(
         let paths: Vec<String> = c.paths.iter().map(shown).collect();
         let fourth: Vec<String> =
             c.fourth.iter().map(|f| format!("{} {}", item(&f.id), points(f.lift))).collect();
-        out.push(format!("- {} ({from}): {}; 4th: {}", name(*id), paths.join("; "), fourth.join(", ")));
+        let fourth = if fourth.is_empty() { "none".to_string() } else { fourth.join(", ") };
+        out.push(format!("- {} ({from}): {}; 4th: {fourth}", name(*id), paths.join("; ")));
     }
     let with_fourth = styles.champions.values().filter(|c| !c.fourth.is_empty()).count();
     let line = format!(
@@ -440,7 +443,7 @@ pub(crate) mod tests {
              Infinity Edge / Yun Tal Wildarrows > Infinity Edge > Runaan's Hurricane",
             "- Jinx (ARAMKit): Kraken Slayer > Lord Dominik's Regards > Mortal Reminder +2.0; Yun Tal \
              Wildarrows > Runaan's Hurricane > Infinity Edge +1.2; 4th: Infinity Edge +1.9",
-            "- Annie (AramHex): The Collector > Runaan's Hurricane > Infinity Edge -0.3; 4th: ",
+            "- Annie (AramHex): The Collector > Runaan's Hurricane > Infinity Edge -0.3; 4th: none",
         ] {
             assert!(r.text.contains(want), "{want}\n{}", r.text);
         }
@@ -459,6 +462,9 @@ pub(crate) mod tests {
         assert_eq!(lift(0.5346, 0.5), Some(35), "3.46 points round up");
         assert_eq!(lift(0.4654, 0.5), Some(-35), "and down below zero");
         assert_eq!(lift(0.5, 0.5), Some(0));
+        assert_eq!(lift(0.5085, 0.474), Some(35), "an exact half rounds away from zero");
+        assert_eq!(lift(0.5005, 0.5), Some(1));
+        assert_eq!(lift(0.4875, 0.5), Some(-13));
         assert_eq!(lift(f64::NAN, 0.5), None);
         assert_eq!(lift(40.0, 0.0), None, "40,000 tenths don't fit");
     }
