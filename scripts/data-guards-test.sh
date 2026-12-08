@@ -57,9 +57,10 @@ fresh() {
   cp -R "$repo/data" "$tmp/before"
   cp -R "$repo/data" "$tmp/after"
 }
-# jqa <file> <filter>: rewrite after/<file> with a jq filter.
+# jqa <file> <filter>: rewrite after/<file> with a jq filter, compact. jq's pretty print puts each
+# array item on a line of its own, which nearly doubles styles.json and can push it past its cap.
 jqa() {
-  jq "$2" "$tmp/after/$1" >"$tmp/x.json"
+  jq -c "$2" "$tmp/after/$1" >"$tmp/x.json"
   mv "$tmp/x.json" "$tmp/after/$1"
 }
 # icons_v <n>: set after/icons.bin's version (bytes 4..11, little endian; n < 256).
