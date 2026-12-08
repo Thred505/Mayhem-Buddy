@@ -677,6 +677,51 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_shipped_list_gives_paths_and_fourth_items_with_names_icons_and_gold() {
+        use augur_core::icons::Icons;
+        let json = include_str!("../../../data/styles.json");
+        assert!(json.len() <= crate::MAX_LIST_BYTES, "styles.json is {} bytes", json.len());
+        let (list, warnings) = StylePack::from_json(json).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let icons = Icons::decode(include_bytes!("../../../data/icons.bin")).unwrap();
+        // A name, an icon and the gold of a finished item (so never boots).
+        let shown = |id: &i64| {
+            list.items.contains_key(id)
+                && icons.png.contains_key(id)
+                && list.item_gold.get(id).is_some_and(|g| *g >= items::FINISHED_GOLD)
+        };
+        let with_builds: Vec<&ChampionData> =
+            list.champions.values().filter(|c| !c.builds.is_empty()).collect();
+        let two = with_builds.iter().filter(|c| c.paths.len() >= 2).count();
+        assert!(
+            two * 20 >= with_builds.len() * 19,
+            "{two} of {} champions with builds have two or more paths",
+            with_builds.len()
+        );
+        for (id, c) in &list.champions {
+            assert!(c.paths.len() <= crate::paths::MAX_PATHS, "champion {id}: {} paths", c.paths.len());
+            assert!(
+                c.fourth.len() <= crate::paths::MAX_FOURTH,
+                "champion {id}: {} 4th items",
+                c.fourth.len()
+            );
+            assert!(c.paths.windows(2).all(|w| w[0].lift >= w[1].lift), "champion {id}: best path first");
+            assert!(
+                c.fourth.windows(2).all(|w| w[0].lift >= w[1].lift),
+                "champion {id}: best 4th item first"
+            );
+            let mut sets = BTreeSet::new();
+            for p in &c.paths {
+                let set: BTreeSet<&i64> = p.items.iter().collect();
+                assert!(set.len() == 3 && p.items.iter().all(shown), "champion {id}: path {:?}", p.items);
+                assert!(sets.insert(set), "champion {id}: {:?} twice", p.items);
+            }
+            let ids: BTreeSet<i64> = c.fourth.iter().map(|f| f.id).collect();
+            assert!(ids.len() == c.fourth.len() && ids.iter().all(shown), "champion {id}: {:?}", c.fourth);
+        }
+    }
+
     const PACK: &str = r#"{"patch": "16.23", "aramhex_seq": 24,
       "augments": [{"id": 1068, "name": "Recursion", "rarity": "gold"},
                    {"id": 1388, "name": "Infinite Recursion", "rarity": "prismatic"},
