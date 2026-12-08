@@ -194,7 +194,7 @@ pub fn judge(details_json: &str, items: &Items) -> Result<Judged, String> {
     #[serde(rename_all = "camelCase")]
     struct Details {
         #[serde(default)]
-        champion: Champion,
+        champion: Option<Champion>,
         augments: Augments,
         #[serde(default)]
         augment_combinations: Vec<Pair>,
@@ -203,7 +203,7 @@ pub fn judge(details_json: &str, items: &Items) -> Result<Judged, String> {
         #[serde(default)]
         items: builds::ItemScopes,
     }
-    #[derive(Default, Deserialize)]
+    #[derive(Deserialize)]
     struct Champion {
         #[serde(default)]
         stats: Option<Stats>,
@@ -238,7 +238,7 @@ pub fn judge(details_json: &str, items: &Items) -> Result<Judged, String> {
     );
     let builds = builds::read(archetypes, &d.items.unfiltered, items);
     // Item paths compare each build with the champion's own average, from the same file.
-    let (paths, fourth) = match d.champion.stats.and_then(|s| s.win_rate) {
+    let (paths, fourth) = match d.champion.and_then(|c| c.stats).and_then(|s| s.win_rate) {
         Some(average) => (
             paths::aramkit_paths(&d.builds.filtered.archetypes, average, items),
             paths::aramkit_fourth(&d.items.filtered, average, items),
@@ -460,6 +460,23 @@ mod tests {
         {"rank": 6, "augmentIds": [1420, 3002], "sampleCount": 5000, "winRate": 0.60},
         {"rank": 7, "augmentIds": [3001, 3002], "sampleCount": 5000, "winRate": 0.56}]}"#;
     const ANNIE: &str = r#"{"augments": {"all": []}}"#;
+    // Cut down from Jinx's 16.23 file (Data: aramkit.com): her average, two crit profiles of
+    // the filtered scope, a lethality profile only the unfiltered scope lists, and slot 4.
+    const JINX: &str = r#"{"champion": {"id": 222, "stats": {"sampleCount": 5601920, "winRate": 0.474}},
+      "augments": {"all": []},
+      "builds": {
+        "filtered": {"archetypes": [{"key": "crit", "sampleCount": 3193642, "profiles": [
+          {"sampleCount": 387096, "winRate": 0.508, "itemSet": [{"id": 3031}, {"id": 3032}, {"id": 3085}],
+           "routes": [{"sampleCount": 241582, "purchaseOrder": [{"id": 3032}, {"id": 3085}, {"id": 3031}]},
+                      {"sampleCount": 109102, "purchaseOrder": [{"id": 3032}, {"id": 3031}, {"id": 3085}]}]},
+          {"sampleCount": 931213, "winRate": 0.4984, "itemSet": [{"id": 3031}, {"id": 3085}, {"id": 6676}],
+           "routes": [{"sampleCount": 578009, "purchaseOrder": [{"id": 6676}, {"id": 3085}, {"id": 3031}]}]}]}]},
+        "unfiltered": {"archetypes": [{"key": "lethality", "sampleCount": 118341, "profiles": [
+          {"sampleCount": 47973, "winRate": 0.4131, "itemSet": [{"id": 3036}, {"id": 6676}, {"id": 6672}]}]}]}},
+      "items": {"filtered": {"slots": {"4": [
+          {"id": 3031, "sampleCount": 1049020, "pickRate": 0.2232, "winRate": 0.4932},
+          {"id": 3036, "sampleCount": 916642, "pickRate": 0.1951, "winRate": 0.4829},
+          {"id": 3008, "sampleCount": 300000, "pickRate": 0.1, "winRate": 0.518}]}}}}"#;
 
     fn item(id: i64, stats: &str) -> String {
         format!(
@@ -796,23 +813,7 @@ mod tests {
 
     #[test]
     fn the_digest_keeps_each_champions_paths_and_fourth_items_with_their_lifts() {
-        // Cut down from Jinx's 16.23 file (Data: aramkit.com): her average, two crit profiles of
-        // the filtered scope, a lethality profile only the unfiltered scope lists, and slot 4.
-        let file = r#"{"champion": {"id": 222, "stats": {"sampleCount": 5601920, "winRate": 0.474}},
-          "augments": {"all": []},
-          "builds": {
-            "filtered": {"archetypes": [{"key": "crit", "sampleCount": 3193642, "profiles": [
-              {"sampleCount": 387096, "winRate": 0.508, "itemSet": [{"id": 3031}, {"id": 3032}, {"id": 3085}],
-               "routes": [{"sampleCount": 241582, "purchaseOrder": [{"id": 3032}, {"id": 3085}, {"id": 3031}]},
-                          {"sampleCount": 109102, "purchaseOrder": [{"id": 3032}, {"id": 3031}, {"id": 3085}]}]},
-              {"sampleCount": 931213, "winRate": 0.4984, "itemSet": [{"id": 3031}, {"id": 3085}, {"id": 6676}],
-               "routes": [{"sampleCount": 578009, "purchaseOrder": [{"id": 6676}, {"id": 3085}, {"id": 3031}]}]}]}]},
-            "unfiltered": {"archetypes": [{"key": "lethality", "sampleCount": 118341, "profiles": [
-              {"sampleCount": 47973, "winRate": 0.4131, "itemSet": [{"id": 3036}, {"id": 6676}, {"id": 6672}]}]}]}},
-          "items": {"filtered": {"slots": {"4": [
-              {"id": 3031, "sampleCount": 1049020, "pickRate": 0.2232, "winRate": 0.4932},
-              {"id": 3036, "sampleCount": 916642, "pickRate": 0.1951, "winRate": 0.4829},
-              {"id": 3008, "sampleCount": 300000, "pickRate": 0.1, "winRate": 0.518}]}}}}"#;
+        let file = JINX;
         let mut f = fake();
         let p = "B/data/16.23-20261202-0210df8b018f/stats/all";
         f.bodies.insert(format!("{p}/champion-details/1.json"), file.to_string());
@@ -844,6 +845,26 @@ mod tests {
             let judged = judge(&file, &crate::paths::tests::items()).unwrap();
             assert!(judged.paths.is_empty() && judged.fourth.is_empty(), "{stats}");
         }
+        let null = ASHE.replace(r#""champion": {"id": 22}"#, r#""champion": null"#);
+        assert_ne!(null, ASHE, "the fixture changed");
+        let judged = judge(&null, &crate::paths::tests::items()).unwrap();
+        assert!(judged.paths.is_empty() && judged.fourth.is_empty() && !judged.chains.is_empty());
+    }
+
+    #[test]
+    fn judged_pairs_and_item_paths_come_back_together() {
+        // Jinx's builds and slot 4 with Ashe's five judged pairs: judge takes its full return.
+        let mut file: serde_json::Value = serde_json::from_str(JINX).unwrap();
+        let ashe: serde_json::Value = serde_json::from_str(ASHE).unwrap();
+        file["augments"] = ashe["augments"].clone();
+        file["augmentCombinations"] = ashe["augmentCombinations"].clone();
+        let items = crate::paths::tests::items();
+        let both = judge(&file.to_string(), &items).unwrap();
+        let (pairs, paths) = (judge(ASHE, &items).unwrap(), judge(JINX, &items).unwrap());
+        assert!(!pairs.chains.is_empty() && !paths.paths.is_empty(), "each fixture alone has its part");
+        assert_eq!((&both.chains, &both.strong), (&pairs.chains, &pairs.strong));
+        assert_eq!((&both.paths, &both.fourth), (&paths.paths, &paths.fourth));
+        assert_eq!((&both.builds, &both.main_build), (&paths.builds, &paths.main_build));
     }
 
     #[test]
