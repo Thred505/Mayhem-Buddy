@@ -938,8 +938,9 @@ mod tests {
     }
 
     /// sample_styles with Annie's core build Malignance, Zhonya's, Cosmic Drive and Void Staff, her
-    /// Weapon of Destiny items Rabadon's then Malignance, and their gold. Spirit Visage is finished but
-    /// in none of her lists, as `item_gold` holds every finished item; Blasting Wand is a component.
+    /// Weapon of Destiny items Rabadon's then Malignance, and their gold. Spirit Visage is finished
+    /// but in none of her lists, as `item_gold` holds every finished item; Blasting Wand and Needlessly
+    /// Large Rod are components.
     fn destined() -> StylePack {
         let mut styles = sample_styles(1);
         for (id, name, gold) in [
@@ -952,7 +953,7 @@ mod tests {
             styles.items.insert(id, name.into());
             styles.item_gold.insert(id, gold);
         }
-        styles.item_gold.extend([(3065, 2700), (1026, 850)]);
+        styles.item_gold.extend([(3065, 2700), (1026, 850), (1058, 1250)]);
         let annie = styles.champions.get_mut(&1).unwrap();
         (annie.core_items, annie.wod) = (vec![3118, 3157, 4629, 3135], vec![3089, 3118]);
         styles
@@ -975,6 +976,9 @@ mod tests {
         let wand = owning(&[1026]);
         let annie = scene(&pack, &styles, 1, &WOD, Some(&wand));
         assert_eq!(annie.items_left(), vec![3089, 3118, 3157, 4629], "a Blasting Wand is only a component");
+        let parts = owning(&[1026, 1058]);
+        let annie = scene(&pack, &styles, 1, &WOD, Some(&parts));
+        assert_eq!(annie.destiny(), Some(3089), "two components are still no finished item");
         let zhonyas = owning(&[3157]);
         let annie = scene(&pack, &styles, 1, &WOD, Some(&zhonyas));
         assert_eq!(annie.destiny(), None, "Zhonya's came first, so it's the one that grows");
