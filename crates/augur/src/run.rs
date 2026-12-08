@@ -214,6 +214,9 @@ pub struct Runner<'a> {
     start: StartWindow,
     /// The Mayhem games started this run: the main window minimizes once for each.
     games: u64,
+    /// The client's id for the game counted last: a game started again with the same id (its session
+    /// lost for a moment during the loading screen, or the client restarted) still counts once.
+    counted: Option<i64>,
     /// When the current pass started: how old `build` is.
     clock: Instant,
     /// Said this game: which stats the game sends, and the starting items; said for this death:
@@ -339,6 +342,7 @@ impl<'a> Runner<'a> {
             respawned: None,
             start: StartWindow::default(),
             games: 0,
+            counted: None,
             clock: now,
             stats_said: false,
             stats_none_said: false,
@@ -1090,7 +1094,11 @@ impl<'a> Runner<'a> {
             }
         }
         self.say("Mayhem game started");
-        self.games += 1;
+        let id = self.watcher.game().and_then(|g| g.id);
+        if id.is_none() || id != self.counted {
+            self.games += 1;
+        }
+        self.counted = id;
         (self.build, self.respawned) = (None, None);
         (self.start, self.start_said) = (StartWindow::default(), false);
         (self.stats_said, self.stats_none_said, self.dead_said) = (false, false, false);
@@ -4059,7 +4067,15 @@ pub(crate) mod tests {
         env.session("InProgress", 2400, 77);
         tick_until(&mut r, &mut env, t0, 0, 2_000);
         assert_eq!(r.games(), 1, "the session's InProgress, before the game answers");
-        let mut at = 2_000;
+        // The session lost for three reads during the loading screen, then back with the same id:
+        // the watcher starts the game again, but it's one game.
+        let session = env.lcu.remove(SESSION).unwrap();
+        tick_until(&mut r, &mut env, t0, 2_000, 9_000);
+        env.lcu.insert(SESSION.into(), session);
+        tick_until(&mut r, &mut env, t0, 9_000, 11_000);
+        assert_eq!(read_log(&dir, "augur.log").matches("Mayhem game started").count(), 2, "started again");
+        assert_eq!(r.games(), 1, "game 77 again");
+        let mut at = 11_000;
         for (phase, id, games) in [("EndOfGame", 77, 1), ("Lobby", 0, 1), ("InProgress", 78, 2)] {
             env.session(phase, 2400, id);
             tick_until(&mut r, &mut env, t0, at, at + 2_000);

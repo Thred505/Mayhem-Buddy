@@ -112,6 +112,25 @@ mod tests {
     }
 
     #[test]
+    fn with_no_pass_the_decision_reads_the_window_as_logic_sees_it() {
+        let ctx = Context::default();
+        let (log, said) = mpsc::channel();
+        let mut m = GameMinimize::default();
+        // As eframe calls `logic` while it runs no pass of the window: the minimizes it sent.
+        let mut logic = |games, minimized| {
+            let mut input = RawInput::default();
+            input.viewports.entry(ViewportId::ROOT).or_default().minimized = Some(minimized);
+            let out = ctx.run_logic(&input, |ctx| minimize_for_game(ctx, &mut m, games, &log));
+            let sent = out.viewport_commands.get(&ViewportId::ROOT).cloned().unwrap_or_default();
+            sent.into_iter().filter(|c| matches!(c, ViewportCommand::Minimized(_))).collect::<Vec<_>>()
+        };
+        assert_eq!(logic(1, true), vec![], "already minimized: left");
+        assert_eq!(logic(1, false), vec![], "restored later in that game: left");
+        assert_eq!(logic(2, false), vec![ViewportCommand::Minimized(true)], "the next game");
+        assert_eq!(said.try_iter().collect::<Vec<_>>(), vec![MINIMIZED]);
+    }
+
+    #[test]
     fn a_pass_is_asked_for_even_while_the_main_window_is_minimized() {
         let ctx = Context::default();
         let mut input = RawInput::default();
