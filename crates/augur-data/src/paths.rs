@@ -130,8 +130,7 @@ pub fn aramkit_fourth(slots: &SlotScope, average: f64, items: &Items) -> Vec<Fou
 
 /// AramHex's per-champion games and win rate, the average its core builds are measured against.
 pub const AVERAGES_FILE: &str = "equipment_recommendation_heroes.json";
-
-/// It is about 17 KiB.
+/// The most the averages file may be; it is about 17 KiB.
 pub const AVERAGES_MAX_BYTES: u64 = 256 * 1024;
 
 /// AramHex's `core_builds.json` as measured rows: champion id -> each core build's items in
@@ -364,7 +363,6 @@ pub(crate) mod tests {
         {"games": 4000, "items": ["3032", "x", "3031"], "win": 0.6},
         {"games": 4000, "items": ["3032", "3036", "3031"]}],
       "1": []}"#;
-
     const AVERAGES: &str = r#"{"222": {"games": 1913691, "low_sample": false, "win_rate": 0.467035},
       "1": {"games": 10, "low_sample": true, "win_rate": 0.9}}"#;
 
@@ -382,7 +380,7 @@ pub(crate) mod tests {
         assert_eq!(
             paths[&222],
             vec![path([3032, 3085, 3031], 39), path([6676, 3085, 3031], 33)],
-            "Yun Tal's path +3.9 as the spec has it; the same three items bought another way are one path"
+            "Yun Tal's path: +3.9 against AramHex's own average; the same three items bought another way are one path"
         );
         assert!(!paths.contains_key(&1), "no core builds, no paths");
         assert!(aramhex_rows("[]").unwrap_err().starts_with("AramHex core_builds.json"));

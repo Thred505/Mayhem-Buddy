@@ -152,7 +152,8 @@ fn build_styles(
     let edits = style_build::load_edits(&read_or_empty(&dir.join("styles.edits.json"))?)?;
 
     println!(
-        "\nPlay styles: Data Dragon items and champions, AramHex core builds, averages and Weapon of Destiny items…"
+        "\nPlay styles: Data Dragon items and champions, AramHex core builds, averages and Weapon of Destiny \
+         items…"
     );
     let version = items::latest_version(&get(items::VERSIONS_URL, items::VERSIONS_MAX_BYTES)?)?;
     let items = items::Items::parse(&get(&items::item_url(&version), items::ITEM_MAX_BYTES)?)?;

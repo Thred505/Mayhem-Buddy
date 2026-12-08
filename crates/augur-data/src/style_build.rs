@@ -967,7 +967,8 @@ mod tests {
     #[test]
     fn paths_come_from_aramkit_else_aramhex_and_bring_their_item_names() {
         // Stormsurge is only on Alistar's AramHex path and Spirit Visage only a 4th item: the list
-        // names both. Annie's second ARAMKit path holds an item this patch doesn't sell (9999).
+        // names both. Annie's second ARAMKit path holds an item this patch doesn't sell (9999), and
+        // champion 122's only ARAMKit path does, so AramHex's takes its place.
         let mut sample: serde_json::Value = serde_json::from_str(BUILD_ITEMS).unwrap();
         let data = sample["data"].as_object_mut().unwrap();
         for (id, name, gold) in [("4646", "Stormsurge", 2800), ("3065", "Spirit Visage", 2900)] {
@@ -977,7 +978,10 @@ mod tests {
         let path = |items, lift| ItemPath { items, lift };
         let f = Fixture {
             items: Items::parse(&sample.to_string()).unwrap(),
-            paths: BTreeMap::from([(1, vec![path([3118, 4629, 3161], 34), path([3118, 9999, 3161], 20)])]),
+            paths: BTreeMap::from([
+                (1, vec![path([3118, 4629, 3161], 34), path([3118, 9999, 3161], 20)]),
+                (122, vec![path([3118, 9999, 3161], 40)]),
+            ]),
             fourth: BTreeMap::from([
                 (1, vec![FourthItem { id: 7050, lift: 30 }, FourthItem { id: 3161, lift: 12 }]),
                 (12, vec![FourthItem { id: 3065, lift: 5 }]),
@@ -985,6 +989,7 @@ mod tests {
             fallback_paths: BTreeMap::from([
                 (1, vec![path([4629, 3118, 3161], 50)]),
                 (12, vec![path([4646, 3161, 3118], -3)]),
+                (122, vec![path([4629, 3118, 3161], 15)]),
             ]),
             ..with_builds()
         };
@@ -998,8 +1003,13 @@ mod tests {
             vec![FourthItem { id: 3065, lift: 5 }],
             "and ARAMKit's 4th items"
         );
-        assert!(s.champions[&122].paths.is_empty() && s.champions[&122].fourth.is_empty());
-        assert_eq!(built.fallback, BTreeSet::from([12]));
+        assert_eq!(
+            s.champions[&122].paths,
+            vec![path([4629, 3118, 3161], 15)],
+            "its ARAMKit path isn't sold"
+        );
+        assert!(s.champions[&122].fourth.is_empty());
+        assert_eq!(built.fallback, BTreeSet::from([12, 122]));
         assert_eq!((s.items[&4646].as_str(), s.items[&3065].as_str()), ("Stormsurge", "Spirit Visage"));
         assert!(
             built.json.contains("[3118, 4629, 3161, 34]") && built.json.contains("[3065, 5]"),
