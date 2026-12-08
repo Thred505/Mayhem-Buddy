@@ -52,7 +52,7 @@ pub enum Track {
 /// What the tracker shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Combo {
-    /// The style's name, or "Core build" with none started.
+    /// The style's name; with none started, the build's ("AD build", "AP build", "Tank build") or "Core build".
     pub title: String,
     /// A ✦ before the title, a fun style's mark. No style carries it yet.
     pub star: bool,
@@ -80,7 +80,7 @@ pub struct Combo {
 impl Combo {
     /// The tracker for `scene`: expanded (while dead and just after), or compact while fighting.
     /// `None` without a fresh answer from the game, while fighting with nothing to track, and when
-    /// it would show no style and no items.
+    /// it would show no style, no items and no rows.
     pub fn new(scene: &Scene, expanded: bool) -> Option<Combo> {
         scene.build?;
         let style = scene.active();
@@ -535,5 +535,31 @@ mod tests {
         let all = Build { items: vec![2503, 4645, 3089, 3135], ..build(0.0, true) };
         let c = Combo::new(&scene(&pack, &styles, 103, &[], Some(&all)), true).unwrap();
         assert!(c.items.is_empty() && c.rows[0].items.iter().all(|i| i.owned), "all done");
+    }
+
+    #[test]
+    fn a_style_row_is_its_items_left_with_the_destiny_item_first_then_the_core_build() {
+        let pack = sample_pack();
+        let mut styles = crate::builds::fixtures::styles();
+        let jinx = styles.champions[&222].clone();
+        let wukong = styles.champions.get_mut(&62).unwrap();
+        (wukong.paths, wukong.fourth) = (jinx.paths, jinx.fourth);
+        (wukong.core_items, wukong.wod) = (vec![3118], vec![3036]);
+        let dead = build(0.0, true);
+        let picks = [1002, WEAPON_OF_DESTINY];
+        let s = scene(&pack, &styles, 62, &picks, Some(&dead));
+        let row = &s.rows()[0];
+        assert_eq!((ids_of(row), row.lift), (vec![3036, 4629, 3118], None), "Destiny, style, core");
+        assert!(row.items.iter().all(|i| !i.owned));
+        let dead_panel = s.dead().unwrap();
+        assert_eq!((dead_panel.items, dead_panel.title.as_str()), (vec![3036, 4629, 3118], "Waltz Wukong"));
+        let c = Combo::new(&s, true).unwrap();
+        assert_eq!((c.destiny, ids(&c.items), c.rows.len()), (true, vec![3036, 4629, 3118], 2));
+        assert_eq!(c.rows[1].lift, Some(34));
+    }
+
+    /// A row's item ids.
+    fn ids_of(row: &PathRow) -> Vec<i64> {
+        row.items.iter().map(|i| i.item.id).collect()
     }
 }

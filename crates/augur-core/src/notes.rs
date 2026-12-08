@@ -12,7 +12,7 @@ use crate::styles::{
     ChampionData, Damage, Goal, Hold, Kind, SLOTS, Source, Style, StylePack, WEAPON_OF_DESTINY,
 };
 
-/// The title while you're dead with no style started.
+/// The title with no style started when there's no build family to name (`Scene::build_title`).
 pub const CORE_BUILD: &str = "Core build";
 /// The most items suggested at once, while fighting and while dead.
 pub const ITEMS: usize = 4;
@@ -1432,7 +1432,8 @@ mod tests {
             let mut paths: Vec<crate::styles::ItemPath> = Vec::new();
             for set in data.builds.iter().flat_map(|b| &b.sets).filter(|s| s.len() == 3) {
                 let items = [set[0], set[1], set[2]];
-                if !paths.iter().any(|p| p.items == items) {
+                let same = |p: &crate::styles::ItemPath| items.iter().all(|i| p.items.contains(i));
+                if !paths.iter().any(same) {
                     let lift = 100 - paths.len() as i16;
                     paths.push(crate::styles::ItemPath { items, lift });
                 }
@@ -1469,6 +1470,9 @@ mod tests {
                         );
                         assert!(ids.iter().enumerate().all(|(k, id)| !ids[..k].contains(id)), "{ids:?}");
                     }
+                }
+                if builds::finished(&styles, &path.items).len() == 3 {
+                    assert!(on, "champion {champion}: never reached {:?}", path.items);
                 }
                 walks += 1;
             }

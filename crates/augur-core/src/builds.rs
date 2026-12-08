@@ -403,6 +403,12 @@ mod tests {
             (Some(34), Some(25)),
             "none starts with it"
         );
+        let later = [path([3032, 3031, 3085], 34), path([3031, 3085, 3036], 25)];
+        assert_eq!(
+            lifts(chosen(&later, &[], Some(3031), false)),
+            (Some(25), Some(34)),
+            "the path starting with it beats the best one holding it later"
+        );
     }
 
     #[test]
