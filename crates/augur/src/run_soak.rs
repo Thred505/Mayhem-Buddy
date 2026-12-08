@@ -873,6 +873,66 @@ fn alive_with_the_compact_tracker_up_wakes_ten_times_a_second_and_repaints_nothi
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// After the first pick, the Start tracker is up within the alive budget: the overlay's tick, no
+/// overlay or view published while it stays the same. Measured: 200 wakes and 14 captures in its
+/// first 20 s, a pass about 32 us in debug and 7 us in release on Linux. The whole start bought
+/// between two answers takes it down with one publish, back to the compact tracker.
+#[test]
+fn the_start_tracker_after_the_first_pick_wakes_at_the_overlay_s_tick_and_goes_with_the_last_buy() {
+    let dir = logs_dir("wakes-start");
+    let ocr = Lines(RefCell::new(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    r.swap_styles(super::tests::start_styles(), "built in", &[]);
+    let mut e = like_app();
+    let mut at = 0;
+    e.env.lock = Some(lockfile(50_000));
+    e.env.session("Lobby", 2400, 0);
+    run_like_app(&mut r, &mut e, t0, &mut at, 5_000);
+    // In a game at level 3, the cards up, Mystic Punch clicked, the cards close: its style starts.
+    in_game(&mut e.env, 77);
+    e.env.window = Some(SMALL);
+    e.env.screen = Some(small_no_cards());
+    run_like_app(&mut r, &mut e, t0, &mut at, 2_000);
+    *ocr.0.borrow_mut() = three_names();
+    e.env.screen = Some(small_cards());
+    run_like_app(&mut r, &mut e, t0, &mut at, 1_000);
+    e.env.clicks = vec![LEFT_CARD];
+    run_like_app(&mut r, &mut e, t0, &mut at, 1_000);
+    ocr.0.borrow_mut().clear();
+    e.env.screen = Some(small_no_cards());
+    e.env.build(3, false);
+    // The quiet gap after the pick, then the Start tracker in the tracker's place.
+    run_like_app(&mut r, &mut e, t0, &mut at, 8_000);
+    let combo = on_screen(&e).and_then(|o| o.combo.clone()).expect("the Start tracker is up");
+    assert_eq!((combo.title.as_str(), combo.expanded), ("Start", true));
+    // Twenty seconds up: a third of the alive minute's budget, and nothing repaints.
+    let (published, views, captures) = (e.published.len(), e.views, e.captures);
+    let wakes = run_like_app(&mut r, &mut e, t0, &mut at, 20_000);
+    assert!(wakes <= ALIVE_COMPACT_WAKES / 3, "the Start tracker up: {wakes} wakes");
+    assert_eq!(
+        (e.published.len() - published, e.views - views),
+        (0, 0),
+        "nothing changed, so nothing repaints"
+    );
+    assert!(e.captures - captures <= ALIVE_COMPACT_CAPTURES / 3, "{} captures", e.captures - captures);
+    // The whole start bought between two answers, the potions in one slot.
+    let published = e.published.len();
+    e.env.build_with(3, false, &[(1056, 1), (2003, 2)]);
+    run_like_app(&mut r, &mut e, t0, &mut at, 2_500);
+    let combo = on_screen(&e).and_then(|o| o.combo.clone()).expect("the compact tracker");
+    assert_eq!((combo.title.as_str(), combo.expanded), ("Punch loop", false));
+    assert_eq!(e.published.len() - published, 1, "one publish to take it down");
+    // Then a minute alive as before.
+    let (wakes, captures, published) = a_minute(&mut r, &mut e, t0, &mut at);
+    assert!(wakes <= ALIVE_COMPACT_WAKES && published == 0, "after: {wakes} wakes, {published} published");
+    assert!(captures <= ALIVE_COMPACT_CAPTURES, "{captures} captures");
+    let game = read_log(&dir, "game-");
+    assert_eq!(game.matches("Start: Doran's Ring, Health Potion ×2").count(), 1, "{game}");
+    assert_eq!(game.matches("Start gone: all bought").count(), 1, "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn half_an_hour_without_a_client_then_in_the_lobby_publishes_nothing() {
     let dir = logs_dir("idle");
