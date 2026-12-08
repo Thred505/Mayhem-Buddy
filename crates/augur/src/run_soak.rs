@@ -786,7 +786,7 @@ fn each_state_wakes_the_loop_within_its_budget() {
     e.env.build(3, true);
     let (wakes, _, published) = a_minute(&mut r, &mut e, t0, &mut at);
     assert!(on_screen(&e).is_some_and(|o| o.combo.is_some()), "the panel is up");
-    assert!(wakes <= 610 && published <= 2, "dead: {wakes} wakes, {published} published");
+    assert!(wakes <= DEAD_WAKES && published <= DEAD_PUBLISHED, "dead: {wakes} wakes, {published} published");
     // Alive at level 7, the next cards up; then League goes behind.
     e.env.build(7, false);
     *ocr.0.borrow_mut() = three_names();
@@ -811,6 +811,34 @@ fn each_state_wakes_the_loop_within_its_budget() {
     let (wakes, captures, _) = a_minute(&mut r, &mut e, t0, &mut at);
     assert!(wakes <= 330 && captures == 0, "Fullscreen: {wakes} wakes, {captures} captures");
     assert!(!e.hooked && on_screen(&e).is_none(), "Fullscreen: the hook is off and the overlay hidden");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A minute dead: the overlay follows League at its tick, and the panel is published once or twice.
+const DEAD_WAKES: usize = 610;
+const DEAD_PUBLISHED: usize = 2;
+
+#[test]
+fn dead_with_two_path_rows_keeps_to_the_dead_budget() {
+    let dir = logs_dir("wakes-dead-rows");
+    let ocr = Lines(RefCell::new(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    r.swap_styles(super::tests::path_styles(), "built in", &[]);
+    let mut e = like_app();
+    let mut at = 0;
+    in_game(&mut e.env, 77);
+    e.env.window = Some(SMALL);
+    e.env.screen = Some(small_no_cards());
+    run_like_app(&mut r, &mut e, t0, &mut at, 2_000);
+    e.env.build(3, true);
+    let (wakes, _, published) = a_minute(&mut r, &mut e, t0, &mut at);
+    let combo = on_screen(&e).and_then(|o| o.combo.as_ref()).expect("the tracker while dead");
+    assert!(combo.expanded && combo.rows.len() == 2, "{combo:?}");
+    assert!(
+        wakes <= DEAD_WAKES && published <= DEAD_PUBLISHED,
+        "dead with two rows: {wakes} wakes, {published} published"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
