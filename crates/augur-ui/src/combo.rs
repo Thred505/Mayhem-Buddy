@@ -2,17 +2,19 @@
 //! then sans lines (how far along you are with the number a size up in the state's color, the rank
 //! to hold in violet italic beside a margin rule, a style's tip), then the items as icons, or
 //! expanded one per row with its name (a quiet "Destiny" under the Weapon of Destiny item's icon,
-//! a quiet "×2" after a starting item to buy twice). On an edgeless elliptical shade; every effect is
+//! a quiet "×2" after a starting item to buy twice), or as item path rows (four icons, an owned one
+//! dimmed with a ✓, and the path's ± after them). On an edgeless elliptical shade; every effect is
 //! plain egui, with no blur.
 
 use crate::overlay::{HAND_OUTLINE, ItemIcons, SANS_OUTLINE, balance, cut, icon, outlined_at, scrim_color};
 use crate::place::{self, ComboPlace, Scale};
 use crate::theme::{CONDITION, FAR, INK, NEAR, OUTLINE, QUIET, REACHED, TEXT};
 use crate::{brand, fonts};
+use augur_core::builds::{PathRow, lift_number};
 use augur_core::combo::{Combo, Progress, Track};
-use egui::epaint::Mesh;
+use egui::epaint::{Mesh, RectShape};
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Align2, Color32, FontId, Galley, Painter, Pos2, Rect, Shape, Vec2, pos2, vec2};
+use egui::{Align2, Color32, FontId, Galley, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2};
 use std::f32::consts::{FRAC_PI_4, TAU};
 use std::sync::Arc;
 
@@ -36,6 +38,17 @@ const RULE: [Pos2; 4] = [pos2(5.5, 1.5), pos2(6.2, 8.0), pos2(6.1, 14.0), pos2(5
 const RULE_WIDTH: (f32, f32) = (5.2, 2.2);
 /// The Weapon of Destiny item's label, under its icon while expanded.
 const DESTINY: &str = "Destiny";
+/// A path row's ± is teal from +1.0, red from −1.0 and quiet between, in tenths of a point.
+const NEAR_ZERO: i16 = 10;
+/// An owned item on a path row: the icon under black at 150 / 255, and a ✓ 17 px across, 3 px inside
+/// its lower-right corner, drawn as a 6 px outline-ink stroke under a 3 px teal one.
+const DONE_DIM: u8 = 150;
+const CHECK: f32 = 17.0;
+const CHECK_IN: f32 = 3.0;
+const CHECK_POINTS: [Vec2; 3] = [vec2(0.0, 0.55), vec2(0.38, 0.92), vec2(1.0, 0.12)];
+const CHECK_WIDTH: (f32, f32) = (6.0, 3.0);
+/// The word before row 2.
+const OR: &str = "or";
 
 /// Paint `combo` on `painter`, the overlay window's, at the scale of the game under it.
 pub fn paint(painter: &Painter, combo: &Combo, s: Scale, icons: &mut ItemIcons) {
@@ -62,7 +75,9 @@ pub fn paint(painter: &Painter, combo: &Combo, s: Scale, icons: &mut ItemIcons) 
         let lines = painter.layout_job(LayoutJob::single_section(tip, sans(body.clone(), TEXT, row)));
         outlined_at(painter, &lines, rect.min, Some(TEXT), SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
     }
-    for (k, item) in combo.items.iter().enumerate() {
+    // With path rows, the rows stand in for the items and their names.
+    let items = if p.rows.is_empty() { &combo.items[..] } else { &[] };
+    for (k, item) in items.iter().enumerate() {
         let (Some(at), texture) = (p.icons.get(k), icons.texture(painter.ctx(), item.id)) else { continue };
         if let Some(texture) = texture {
             icon(painter, *at, texture, 4.0, s);
@@ -90,6 +105,58 @@ pub fn paint(painter: &Painter, combo: &Combo, s: Scale, icons: &mut ItemIcons) 
             painter.layout_job(LayoutJob::single_section(DESTINY.into(), sans(font, QUIET, rect.height())));
         outlined_at(painter, &label, rect.min, Some(QUIET), SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
     }
+    for (row, at) in combo.rows.iter().zip(&p.rows) {
+        path_row(painter, row, at, s, icons);
+    }
+}
+
+/// A path row: its icons (an owned one done), its ± ("+3.4%", the "%" quiet) and, on row 2, a quiet
+/// "or" against its box's right edge. No plate, box or keyline.
+fn path_row(painter: &Painter, row: &PathRow, at: &place::RowPlace, s: Scale, icons: &mut ItemIcons) {
+    for (item, rect) in row.items.iter().zip(&at.icons) {
+        if let Some(texture) = icons.texture(painter.ctx(), item.item.id) {
+            icon(painter, *rect, texture, 4.0, s);
+        }
+        if item.owned {
+            done(painter, *rect, s);
+        }
+    }
+    let font = fonts::strong(s.len(LABEL));
+    if let Some(lift) = row.lift {
+        let mut job = LayoutJob::default();
+        job.append(&lift_number(lift), 0.0, sans(font.clone(), lift_color(lift), at.lift.height()));
+        job.append("%", 0.0, sans(font.clone(), QUIET, at.lift.height()));
+        let number = painter.layout_job(job);
+        outlined_at(painter, &number, at.lift.min, None, SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
+    }
+    if let Some(or) = at.or {
+        let word = painter.layout_job(LayoutJob::single_section(OR.into(), sans(font, QUIET, or.height())));
+        let pos = pos2(or.right() - word.size().x, or.top());
+        outlined_at(painter, &word, pos, Some(QUIET), SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
+    }
+}
+
+/// A lift's colour: `REACHED` from +1.0, `FAR` from −1.0, `QUIET` between.
+fn lift_color(tenths: i16) -> Color32 {
+    if tenths >= NEAR_ZERO {
+        REACHED
+    } else if tenths <= -NEAR_ZERO {
+        FAR
+    } else {
+        QUIET
+    }
+}
+
+/// An owned item's mark over its icon in `rect`: the icon dimmed, and a ✓ inside its lower-right
+/// corner.
+fn done(painter: &Painter, rect: Rect, s: Scale) {
+    painter.add(RectShape::filled(rect, s.len(4.0), Color32::from_black_alpha(DONE_DIM)));
+    let side = s.len(CHECK);
+    let at = rect.right_bottom() - Vec2::splat(side + s.len(CHECK_IN));
+    let points: Vec<Pos2> = CHECK_POINTS.iter().map(|p| at + *p * side).collect();
+    let (under, over) = CHECK_WIDTH;
+    painter.add(Shape::line(points.clone(), Stroke::new(s.len(under), OUTLINE)));
+    painter.add(Shape::line(points, Stroke::new(s.len(over), REACHED)));
 }
 
 /// A sans section: `font` in `color`, on rows `row` high.
@@ -260,7 +327,7 @@ mod tests {
 
     /// Icons for every item but 4628 (Horizon Focus).
     fn icons() -> ItemIcons {
-        let ids = [4629, 3118, 4005, 3032, 3085, 3153, 3031, 3078];
+        let ids = [4629, 3118, 4005, 3032, 3085, 3153, 3031, 3078, 6676, 2523];
         ItemIcons::new(Icons {
             version: 1,
             png: ids.iter().map(|id| (*id, png(48))).collect::<BTreeMap<_, _>>(),
@@ -650,5 +717,178 @@ mod tests {
             "{:?}",
             cut.galley.text()
         );
+    }
+
+    /// A path row of `ids` (each with whether you own it) and its lift.
+    fn row(items: &[(i64, bool)], lift: Option<i16>) -> PathRow {
+        use augur_core::builds::RowItem;
+        let items = items
+            .iter()
+            .map(|(id, owned)| RowItem { item: Item { id: *id, name: String::new() }, owned: *owned });
+        PathRow { items: items.collect(), lift }
+    }
+
+    /// Jinx dead, no style: Yun Tal's path at +3.4, then The Collector's at +2.5.
+    fn jinx() -> Combo {
+        let mut c = ashe(true);
+        (c.title, c.track, c.condition) = ("Core build".into(), None, None);
+        let first = [(3032, false), (3085, false), (3031, false), (2523, false)];
+        let second = [(6676, false), (3085, false), (3031, false), (2523, false)];
+        c.rows = vec![row(&first, Some(34)), row(&second, Some(25))];
+        c
+    }
+
+    /// A stroke's one colour.
+    fn solid(mode: &egui::epaint::ColorMode) -> Color32 {
+        match mode {
+            egui::epaint::ColorMode::Solid(c) => *c,
+            _ => Color32::TRANSPARENT,
+        }
+    }
+
+    /// The ✓ strokes: the line paths, in paint order.
+    fn checks(shapes: &[Shape]) -> Vec<&egui::epaint::PathShape> {
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Path(p) if !p.closed => Some(p),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn path_rows_draw_four_icons_each_where_place_puts_them_and_no_names() {
+        let shapes = painted(&jinx(), 1.0);
+        let p = place::combo(&jinx(), 0, Scale::new(1080, 1.0));
+        let drawn: Vec<Rect> = pictures(&shapes).iter().map(|r| r.rect).collect();
+        let placed: Vec<Rect> = p.rows.iter().flat_map(|r| r.icons.clone()).collect();
+        assert_eq!(drawn, placed, "eight icons, 4 px corners");
+        assert!(pictures(&shapes).iter().all(|r| r.corner_radius.nw == 4));
+        let texts: Vec<&str> = lines(&shapes).iter().map(|t| t.galley.text()).collect();
+        assert_eq!(texts, vec!["Core build", "+3.4%", "+2.5%", "or"], "no item names");
+        assert!(checks(&shapes).is_empty(), "nothing owned, nothing done");
+    }
+
+    #[test]
+    fn the_lift_is_signed_with_a_quiet_percent_teal_from_plus_one_red_from_minus_one() {
+        let cases = [
+            (34, "+3.4", REACHED),
+            (10, "+1.0", REACHED),
+            (9, "+0.9", QUIET),
+            (0, "0.0", QUIET),
+            (-9, "\u{2212}0.9", QUIET),
+            (-10, "\u{2212}1.0", FAR),
+            (-14, "\u{2212}1.4", FAR),
+        ];
+        for (lift, number, color) in cases {
+            let mut c = jinx();
+            c.rows[0].lift = Some(lift);
+            let shapes = painted(&c, 1.0);
+            let t = line(&shapes, &format!("{number}%"));
+            // A quiet number and its quiet "%" are one section.
+            let expect = match color {
+                QUIET => vec![(format!("{number}%"), QUIET, 16.0)],
+                _ => vec![(number.into(), color, 16.0), ("%".into(), QUIET, 16.0)],
+            };
+            assert_eq!(sections(t), expect, "{lift}");
+            assert_eq!(t.override_text_color, None, "each part keeps its colour");
+            let p = place::combo(&c, 0, Scale::new(1080, 1.0));
+            assert_eq!(t.pos, p.rows[0].lift.min, "{lift}");
+        }
+    }
+
+    #[test]
+    fn a_style_row_draws_its_icons_and_no_number() {
+        let mut c = jinx();
+        c.rows[0] = row(&[(4629, false), (3118, false)], None);
+        let shapes = painted(&c, 1.0);
+        let texts: Vec<&str> = lines(&shapes).iter().map(|t| t.galley.text()).collect();
+        assert_eq!(texts, vec!["Core build", "+2.5%", "or"]);
+        assert_eq!(pictures(&shapes)[..2].iter().map(|r| r.rect).collect::<Vec<_>>(), {
+            let p = place::combo(&c, 0, Scale::new(1080, 1.0));
+            p.rows[0].icons.clone()
+        });
+    }
+
+    #[test]
+    fn an_owned_item_is_dimmed_with_a_teal_check_inside_its_lower_right_corner() {
+        let mut c = jinx();
+        c.rows[0].items[1].owned = true;
+        let shapes = painted(&c, 1.0);
+        let at = place::combo(&c, 0, Scale::new(1080, 1.0)).rows[0].icons[1];
+        let dims: Vec<&RectShape> = shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Rect(r) if r.brush.is_none() && r.fill == Color32::from_black_alpha(150) => Some(r),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(dims.len(), 1);
+        assert_eq!((dims[0].rect, dims[0].corner_radius.nw), (at, 4));
+        let strokes: Vec<(f32, Color32)> =
+            checks(&shapes).iter().map(|p| (p.stroke.width, solid(&p.stroke.color))).collect();
+        assert_eq!(strokes, vec![(6.0, OUTLINE), (3.0, REACHED)], "the underlay, then the teal");
+        let corner = at.right_bottom() - Vec2::splat(20.0);
+        let expect = [vec2(0.0, 9.35), vec2(6.46, 15.64), vec2(17.0, 2.04)].map(|v| corner + v);
+        for (got, want) in checks(&shapes)[1].points.iter().zip(expect) {
+            assert!((*got - want).length() < 0.01, "{got:?} {want:?}");
+        }
+        for check in checks(&shapes) {
+            assert!(
+                at.expand(0.01).contains_rect(Shape::Path(check.clone()).visual_bounding_rect()),
+                "inside"
+            );
+        }
+    }
+
+    #[test]
+    fn row_two_has_a_quiet_or_set_against_its_box_left_of_the_icons() {
+        let shapes = painted(&jinx(), 1.0);
+        let or = place::combo(&jinx(), 0, Scale::new(1080, 1.0)).rows[1].or.unwrap();
+        let t = line(&shapes, "or");
+        assert_eq!((t.override_text_color, sections(t)[0].2), (Some(QUIET), 16.0));
+        assert!((t.pos.x + t.galley.size().x - or.right()).abs() < 0.01 && t.pos.y == or.top());
+        assert_eq!(lines(&shapes).iter().filter(|t| t.galley.text() == "or").count(), 1, "row 2 only");
+    }
+
+    #[test]
+    fn the_widest_lift_fits_its_box_and_destiny_sits_under_row_ones_first_icon() {
+        for ppp in [1.0, 1.5] {
+            let mut c = jinx();
+            (c.rows[0].lift, c.destiny) = (Some(100), true);
+            let shapes = painted(&c, ppp);
+            let p = place::combo(&c, 0, Scale::new(1080, ppp));
+            let t = line(&shapes, "+10.0%");
+            assert!(p.rows[0].lift.contains_rect(Rect::from_min_size(t.pos, t.galley.size())), "{ppp}");
+            assert_eq!(line(&shapes, "Destiny").pos, p.destiny.unwrap().min);
+        }
+    }
+
+    #[test]
+    fn two_thousand_frames_of_path_rows_add_no_textures_and_no_shapes() {
+        let ctx = Context::default();
+        fonts::install(&ctx, UiFaces::default());
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0))),
+            ..Default::default()
+        };
+        let mut icons = icons();
+        let mut combo = jinx();
+        combo.rows[1].items[0].owned = true;
+        let mut frame = || {
+            let mut out = ctx
+                .run_ui(input.clone(), |ui| paint(ui.painter(), &combo, Scale::new(1080, 1.0), &mut icons));
+            out.textures_delta.clear();
+            out.shapes.len()
+        };
+        frame();
+        let shapes = frame();
+        let textures = ctx.tex_manager().read().num_allocated();
+        assert_eq!(textures, 1 + 5, "the font atlas and the five items' icons, decoded once");
+        for _ in 0..2000 {
+            assert_eq!(frame(), shapes);
+        }
+        assert_eq!(ctx.tex_manager().read().num_allocated(), textures);
     }
 }
