@@ -322,6 +322,24 @@ mod tests {
     }
 
     #[test]
+    fn a_tracker_line_does_not_count_as_a_card_to_open_the_third_card_search() {
+        // One title read cleanly, one a little wrong, and the tracker's line at the left edge
+        // naming another augment. The third-card search needs two real cards, so the hard-to-read
+        // title stays unread: one card, not a guess helped by the tracker.
+        let (x0, _) = crate::geometry::card_span(1536, 712);
+        let left = (x0 as f32 - 20.0) / 1536.0;
+        let r = band_reading(vec![
+            line("Titan's Resolve", left, 0.5),
+            line("Sneakerhead", 0.5, 0.5),
+            line("Symphny o Wr", 0.74, 0.5),
+        ]);
+        assert_eq!(r.slots, vec![None, Some(2), None], "only the clean card");
+        assert_eq!(r.cards.len(), 1);
+        assert!(!r.cards_up());
+        assert!(in_columns(&r), "{:?}", r.cards);
+    }
+
+    #[test]
     fn two_names_in_one_slot_are_not_two_cards() {
         let r = band_reading(vec![line("Mystic Punch", 0.44, 0.5), line("Sneakerhead", 0.56, 0.5)]);
         assert_eq!(r.cards.len(), 2);
