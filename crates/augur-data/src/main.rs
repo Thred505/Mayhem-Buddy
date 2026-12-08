@@ -33,8 +33,18 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-/// The list's size limit. Augur refuses lists over 512 KB; staying well under keeps room.
-const MAX_LIST_BYTES: usize = 300 * 1024;
+/// The list's size limit, under what Augur takes (`MAX_STYLES_BYTES`, 2 MiB) to keep room. Augurs
+/// before 0.6.0 take 512 KiB at most and keep their old list when it's bigger.
+const MAX_LIST_BYTES: usize = 1536 * 1024;
+const _: () = assert!(MAX_LIST_BYTES < styles::MAX_STYLES_BYTES, "the build stays under Augur's cap");
+
+/// Refuses a list over `MAX_LIST_BYTES`.
+fn check_list_size(len: usize) -> Result<(), String> {
+    if len > MAX_LIST_BYTES {
+        return Err(format!("styles.json would be {len} bytes, over the {MAX_LIST_BYTES}-byte limit"));
+    }
+    Ok(())
+}
 
 fn data_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data")
@@ -142,7 +152,7 @@ fn build_styles(
     let edits = style_build::load_edits(&read_or_empty(&dir.join("styles.edits.json"))?)?;
 
     println!(
-        "\nPlay styles: Data Dragon items and champions, AramHex core builds and Weapon of Destiny items…"
+        "\nPlay styles: Data Dragon items and champions, AramHex core builds, averages and Weapon of Destiny items…"
     );
     let version = items::latest_version(&get(items::VERSIONS_URL, items::VERSIONS_MAX_BYTES)?)?;
     let items = items::Items::parse(&get(&items::item_url(&version), items::ITEM_MAX_BYTES)?)?;
@@ -156,7 +166,18 @@ fn build_styles(
         aramhex::CORE_BUILDS_FILE,
         aramhex::CORE_BUILDS_MAX_BYTES,
     )?;
-    let core_builds = items::core_builds(&text(core_bytes)?)?;
+    let core_text = text(core_bytes)?;
+    let core_builds = items::core_builds(&core_text)?;
+    let averages = aramhex::download_bytes(
+        http,
+        aramhex::BASE,
+        latest,
+        paths::AVERAGES_FILE,
+        paths::AVERAGES_MAX_BYTES,
+    )?;
+    let aramhex_rows = paths::aramhex_rows(&core_text)?;
+    let fallback_paths =
+        paths::aramhex_paths(&aramhex_rows, &paths::aramhex_averages(&text(averages)?)?, &items);
     let wod_bytes = aramhex::download_bytes(
         http,
         aramhex::BASE,
@@ -252,18 +273,17 @@ fn build_styles(
         main_build: &digest.main_build,
         builds: &digest.builds,
         cards: &cards,
+        paths: &digest.paths,
+        fourth: &digest.fourth,
+        fallback_paths: &fallback_paths,
         auto: &auto,
     };
     let built = style_build::build(&edits, &game, previous.as_deref())?;
     write(&review_file("wod-items.md"), &wod::report(pack, &wod, &built.styles))?;
+    let item_paths = paths::report(pack, &built.styles, &digest.paths, &aramhex_rows, &built.fallback);
+    write(&review_file("item-paths.md"), &item_paths.text)?;
     let json = built.json.clone();
-    if json.len() > MAX_LIST_BYTES {
-        return Err(format!(
-            "styles.json would be {} KB, over {} KB",
-            json.len() / 1024,
-            MAX_LIST_BYTES / 1024
-        ));
-    }
+    check_list_size(json.len())?;
 
     let ranked: Vec<Champion> =
         pack.champions.iter().filter(|c| pack.tiers.contains_key(&c.id)).cloned().collect();
@@ -340,6 +360,7 @@ fn build_styles(
          target/wod-items.md (not committed).",
         built.styles.champions.len()
     ));
+    wrote.push(item_paths.line);
     wrote.push(format!("Wrote data/icons.bin ({} KB).", icon_bytes.len() / 1024));
     let lines: usize =
         reasons.reasons.strong.values().chain(reasons.reasons.weak.values()).map(BTreeMap::len).sum();
@@ -575,6 +596,21 @@ mod write_all_tests {
         assert!(!dir.join("a.json.tmp").exists());
         assert!(!dir.join("b.bin").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod list_size_tests {
+    use super::*;
+
+    #[test]
+    fn a_list_up_to_one_and_a_half_mib_is_written_and_a_byte_more_is_refused() {
+        assert_eq!(MAX_LIST_BYTES, 1536 * 1024);
+        assert_eq!(check_list_size(MAX_LIST_BYTES), Ok(()));
+        assert_eq!(
+            check_list_size(MAX_LIST_BYTES + 1),
+            Err("styles.json would be 1572865 bytes, over the 1572864-byte limit".to_string())
+        );
     }
 }
 

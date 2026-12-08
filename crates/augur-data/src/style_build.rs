@@ -11,8 +11,8 @@ use crate::layout;
 use augur_core::goals::{best_ranks, loop_target};
 use augur_core::pack::DataPack;
 use augur_core::styles::{
-    BuildOption, ChampionData, Cooldowns, Damage, Goal, Hold, Kind, SCHEMA, SLOTS, Source, Style, StyleItems,
-    StylePack, Target,
+    BuildOption, ChampionData, Cooldowns, Damage, FourthItem, Goal, Hold, ItemPath, Kind, SCHEMA, SLOTS,
+    Source, Style, StyleItems, StylePack, Target,
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -131,6 +131,11 @@ pub struct GameData<'a> {
     pub main_build: &'a BTreeMap<i64, Family>,
     /// Champion id -> its ARAMKit builds (`aramkit::Digest::builds`).
     pub builds: &'a BTreeMap<i64, ChampionBuilds>,
+    /// Champion id -> its ARAMKit item paths and 4th items (`aramkit::Digest::paths`, `fourth`).
+    pub paths: &'a BTreeMap<i64, Vec<ItemPath>>,
+    pub fourth: &'a BTreeMap<i64, Vec<FourthItem>>,
+    /// Champion id -> AramHex's paths, for a champion without ARAMKit ones (`paths::aramhex_paths`).
+    pub fallback_paths: &'a BTreeMap<i64, Vec<ItemPath>>,
     /// Champion id -> the cards that lean to each of its builds, in the builds' order (`leans::cards`).
     pub cards: &'a BTreeMap<i64, Vec<Vec<i64>>>,
     /// Chains made from published data (`chains::build`), and their traps.
@@ -146,6 +151,8 @@ pub struct Built {
     pub review: Vec<String>,
     /// Hand edits that no longer match an auto entry, for the build log.
     pub log: Vec<String>,
+    /// The champions whose paths are AramHex's: no ARAMKit path of theirs is still sold.
+    pub fallback: BTreeSet<i64>,
 }
 
 /// Build the list: the hand entries, then the auto entries a hand entry doesn't replace (same
@@ -155,6 +162,7 @@ pub struct Built {
 pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<Built, String> {
     let pack = game.pack;
     let mut champions = BTreeMap::new();
+    let mut fallback = BTreeSet::new();
     for c in &pack.champions {
         let roles = game.roles.get(&c.id).cloned().unwrap_or_default();
         let core_items: Vec<i64> = game
@@ -184,10 +192,27 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
             .filter(|id| game.items.finished(*id))
             .take(crate::wod::MAX_WOD)
             .collect();
-        champions.insert(
-            c.id,
-            ChampionData { roles, damage, core_items, cooldowns, builds, wod, paths: vec![], fourth: vec![] },
-        );
+        // A digest can be older than this patch's items: a path stays only while all three of
+        // its items are still finished items the Abyss sells.
+        let sold = |p: &&ItemPath| p.items.iter().all(|id| game.items.finished(*id));
+        let mut paths: Vec<ItemPath> =
+            game.paths.get(&c.id).into_iter().flatten().filter(sold).copied().collect();
+        if paths.is_empty() {
+            paths = game.fallback_paths.get(&c.id).into_iter().flatten().filter(sold).copied().collect();
+            if !paths.is_empty() {
+                fallback.insert(c.id);
+            }
+        }
+        let fourth: Vec<FourthItem> = game
+            .fourth
+            .get(&c.id)
+            .into_iter()
+            .flatten()
+            .filter(|f| game.items.finished(f.id))
+            .copied()
+            .collect();
+        champions
+            .insert(c.id, ChampionData { roles, damage, core_items, cooldowns, builds, wod, paths, fourth });
     }
 
     let mut grants: BTreeMap<i64, BTreeMap<String, f64>> = BTreeMap::new();
@@ -257,6 +282,8 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
         .chain(champions.values().flat_map(|c| &c.builds).flat_map(build_items))
         .chain(champions.values().flat_map(|c| &c.builds).flat_map(|b| &b.starters))
         .chain(champions.values().flat_map(|c| &c.wod))
+        .chain(champions.values().flat_map(|c| &c.paths).flat_map(|p| &p.items))
+        .chain(champions.values().flat_map(|c| &c.fourth).map(|f| &f.id))
         .copied()
         .collect();
     let items = used.into_iter().map(|id| (id, game.items.by_id[&id].name.clone())).collect();
@@ -294,7 +321,7 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
     if let Some(w) = warnings.iter().chain(&trimmed).next() {
         return Err(format!("the built list doesn't load cleanly: {w}"));
     }
-    Ok(Built { styles: next, json, review, log })
+    Ok(Built { styles: next, json, review, log, fallback })
 }
 
 /// The list as `data/styles.json` holds it (`layout::one_line_lists`).
@@ -689,6 +716,9 @@ mod tests {
         main_build: BTreeMap<i64, Family>,
         builds: BTreeMap<i64, ChampionBuilds>,
         cards: BTreeMap<i64, Vec<Vec<i64>>>,
+        paths: BTreeMap<i64, Vec<ItemPath>>,
+        fourth: BTreeMap<i64, Vec<FourthItem>>,
+        fallback_paths: BTreeMap<i64, Vec<ItemPath>>,
     }
 
     fn cd(q: f64, w: f64, e: f64) -> Cooldowns {
@@ -742,6 +772,9 @@ mod tests {
             main_build: BTreeMap::new(),
             builds: BTreeMap::new(),
             cards: BTreeMap::new(),
+            paths: BTreeMap::new(),
+            fourth: BTreeMap::new(),
+            fallback_paths: BTreeMap::new(),
         }
     }
 
@@ -777,6 +810,9 @@ mod tests {
             main_build: &f.main_build,
             builds: &f.builds,
             cards: &f.cards,
+            paths: &f.paths,
+            fourth: &f.fourth,
+            fallback_paths: &f.fallback_paths,
             auto,
         };
         build(&load_edits(edits)?, &game, previous)
@@ -926,6 +962,50 @@ mod tests {
         assert_eq!(s.items[&4646], "Stormsurge");
         assert_eq!(s.item_gold.get(&4646), Some(&2800), "a finished item you may own first");
         assert!(built.json.contains(r#""wod": [4629, 3118, 3161]"#), "{}", built.json);
+    }
+
+    #[test]
+    fn paths_come_from_aramkit_else_aramhex_and_bring_their_item_names() {
+        // Stormsurge is only on Alistar's AramHex path and Spirit Visage only a 4th item: the list
+        // names both. Annie's second ARAMKit path holds an item this patch doesn't sell (9999).
+        let mut sample: serde_json::Value = serde_json::from_str(BUILD_ITEMS).unwrap();
+        let data = sample["data"].as_object_mut().unwrap();
+        for (id, name, gold) in [("4646", "Stormsurge", 2800), ("3065", "Spirit Visage", 2900)] {
+            let item = serde_json::json!({"name": name, "maps": {"12": true}, "gold": {"purchasable": true, "total": gold}});
+            data.insert(id.into(), item);
+        }
+        let path = |items, lift| ItemPath { items, lift };
+        let f = Fixture {
+            items: Items::parse(&sample.to_string()).unwrap(),
+            paths: BTreeMap::from([(1, vec![path([3118, 4629, 3161], 34), path([3118, 9999, 3161], 20)])]),
+            fourth: BTreeMap::from([
+                (1, vec![FourthItem { id: 7050, lift: 30 }, FourthItem { id: 3161, lift: 12 }]),
+                (12, vec![FourthItem { id: 3065, lift: 5 }]),
+            ]),
+            fallback_paths: BTreeMap::from([
+                (1, vec![path([4629, 3118, 3161], 50)]),
+                (12, vec![path([4646, 3161, 3118], -3)]),
+            ]),
+            ..with_builds()
+        };
+        let built = run_fixture(EDITS, None, &Auto::default(), &f).unwrap();
+        let s = &built.styles;
+        assert_eq!(s.champions[&1].paths, vec![path([3118, 4629, 3161], 34)], "ARAMKit's, still sold");
+        assert_eq!(s.champions[&1].fourth, vec![FourthItem { id: 3161, lift: 12 }], "Twin isn't finished");
+        assert_eq!(s.champions[&12].paths, vec![path([4646, 3161, 3118], -3)], "AramHex stands in");
+        assert_eq!(
+            s.champions[&12].fourth,
+            vec![FourthItem { id: 3065, lift: 5 }],
+            "and ARAMKit's 4th items"
+        );
+        assert!(s.champions[&122].paths.is_empty() && s.champions[&122].fourth.is_empty());
+        assert_eq!(built.fallback, BTreeSet::from([12]));
+        assert_eq!((s.items[&4646].as_str(), s.items[&3065].as_str()), ("Stormsurge", "Spirit Visage"));
+        assert!(
+            built.json.contains("[3118, 4629, 3161, 34]") && built.json.contains("[3065, 5]"),
+            "{}",
+            built.json
+        );
     }
 
     #[test]
