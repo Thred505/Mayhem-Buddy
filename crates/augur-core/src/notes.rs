@@ -2,12 +2,15 @@
 //! cards, and what shows while you're dead. Pure: the run loop and the overlay only display what this
 //! returns.
 
-use crate::builds::FINISHED_GOLD;
+use crate::builds::{self, PathRow, RowItem};
 use crate::goals::{base_at_rank, cooldown_now};
+use crate::overlay::Item;
 use crate::pack::{DataPack, Tier};
 use crate::reasons::Reasons;
 use crate::riot::Build;
-use crate::styles::{Damage, Goal, Hold, Kind, SLOTS, Source, Style, StylePack, WEAPON_OF_DESTINY};
+use crate::styles::{
+    ChampionData, Damage, Goal, Hold, Kind, SLOTS, Source, Style, StylePack, WEAPON_OF_DESTINY,
+};
 
 /// The title while you're dead with no style started.
 pub const CORE_BUILD: &str = "Core build";
@@ -54,11 +57,13 @@ impl Note {
     }
 }
 
-/// What shows while you're dead: the style and its goal, and up to `ITEMS` item ids.
+/// What shows while you're dead: the style and its goal, up to `ITEMS` item ids to buy next, and
+/// the item paths' rows (`Scene::rows`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dead {
     pub title: String,
     pub items: Vec<i64>,
+    pub rows: Vec<PathRow>,
 }
 
 /// The Live Client's name for a goal stat ("haste" is `abilityHaste`). `None` for a stat Augur
@@ -354,40 +359,49 @@ impl Scene<'_> {
         }
     }
 
+    /// Your champion's data in the list.
+    fn data(&self) -> Option<&ChampionData> {
+        self.champion.and_then(|c| self.styles.champions.get(&c))
+    }
+
+    /// The base ids of what you own; nothing without a fresh answer from the game.
+    fn owned(&self) -> Vec<i64> {
+        self.build.map(|b| b.items.iter().map(|i| base_item(*i)).collect()).unwrap_or_default()
+    }
+
+    /// The items `style` names for you: its list for your champion, else its AP or AD list by your
+    /// champion's damage.
+    fn style_items<'s>(&self, style: &'s Style) -> &'s [i64] {
+        match (self.champion.and_then(|c| style.champion_items.get(&c)), self.data()) {
+            (Some(own), _) => own,
+            (None, Some(d)) if d.damage == Damage::Ad => &style.items.ad,
+            (None, _) => &style.items.ap,
+        }
+    }
+
     /// The champion's `wod[0]`, while Weapon of Destiny is in your picks and you own no finished item
-    /// yet (`builds::FINISHED_GOLD` or more by `styles.item_gold`), and the list has its name.
+    /// yet (`builds::finished`), and the list has its name.
     pub fn destiny(&self) -> Option<i64> {
         if !self.picks.contains(&WEAPON_OF_DESTINY) {
             return None;
         }
         // The first finished item you buy is the one that grows: once you own one, it's done its
         // work. Without a fresh answer you own nothing yet, as in `items_left`.
-        let finished =
-            |id: &i64| self.styles.item_gold.get(&base_item(*id)).is_some_and(|g| *g >= FINISHED_GOLD);
-        if self.build.is_some_and(|b| b.items.iter().any(finished)) {
+        if !builds::finished(self.styles, &self.owned()).is_empty() {
             return None;
         }
-        let id = *self.champion.and_then(|c| self.styles.champions.get(&c))?.wod.first()?;
+        let id = *self.data()?.wod.first()?;
         self.styles.items.contains_key(&id).then_some(id)
     }
 
     /// Up to `ITEMS` items you don't own yet, in order: the Weapon of Destiny item while it shows
-    /// (`destiny`), the active style's own items (your champion's, else its AP or AD list by your
-    /// champion's damage), then your champion's core build. Boots, repeats and items the list has no
-    /// name for are left out; without a build you own nothing yet.
+    /// (`destiny`), the active style's own items (`style_items`), then your champion's core build.
+    /// Boots, repeats and items the list has no name for are left out; without a build you own
+    /// nothing yet.
     pub fn items_left(&self) -> Vec<i64> {
-        let data = self.champion.and_then(|c| self.styles.champions.get(&c));
-        let for_style = match self.active() {
-            None => &[][..],
-            Some(style) => match (self.champion.and_then(|c| style.champion_items.get(&c)), data) {
-                (Some(own), _) => own.as_slice(),
-                (None, Some(d)) if d.damage == Damage::Ad => style.items.ad.as_slice(),
-                (None, _) => style.items.ap.as_slice(),
-            },
-        };
-        let core = data.map(|d| d.core_items.as_slice()).unwrap_or(&[]);
-        let owned: Vec<i64> =
-            self.build.map(|b| b.items.iter().map(|i| base_item(*i)).collect()).unwrap_or_default();
+        let for_style = self.active().map_or(&[][..], |style| self.style_items(style));
+        let core = self.data().map(|d| d.core_items.as_slice()).unwrap_or(&[]);
+        let owned = self.owned();
         let mut items: Vec<i64> = Vec::new();
         // The Weapon of Destiny item first; when the usual list has it too, it isn't repeated.
         for id in self.destiny().iter().chain(for_style).chain(core) {
@@ -403,21 +417,69 @@ impl Scene<'_> {
         items
     }
 
-    /// While you're dead: with a style started, the style (and goal) and `items_left`. With none
-    /// started, "Core build" and `items_left`; `None` when there are none left.
+    /// The expanded tracker's rows, from your champion's item paths (`builds::chosen`): the first is
+    /// the active style's items (as `items_left` gives them) when the style has items of its own and
+    /// one is left to buy, else the best path that fits what you own; the second is the next path.
+    /// Each path row holds the path's 3 items and a 4th (`builds::measured`), with Weapon of Destiny's
+    /// item first on the first row while it shows. Empty without paths.
+    pub fn rows(&self) -> Vec<PathRow> {
+        let Some(data) = self.data().filter(|d| !d.paths.is_empty()) else { return vec![] };
+        let owned = self.owned();
+        // A style's row stays while one of its own items is left to buy; then the paths take over.
+        let left = |id: &i64| {
+            !owned.contains(id) && self.styles.items.contains_key(id) && !BOOTS.contains(&base_item(*id))
+        };
+        let style = self.active().filter(|s| self.style_items(s).iter().any(left)).map(|_| {
+            let items = (self.items_left().into_iter())
+                .filter_map(|id| Some(Item { id, name: self.styles.items.get(&id)?.clone() }))
+                .map(|item| RowItem { item, owned: false });
+            PathRow { items: items.collect(), lift: None }
+        });
+        let destiny = self.destiny();
+        let finished = builds::finished(self.styles, &owned);
+        let (first, second) = builds::chosen(&data.paths, &finished, destiny, style.is_some());
+        let row = |path, destiny| builds::measured(self.styles, path, &data.fourth, &owned, destiny);
+        style.into_iter().chain(first.map(|p| row(p, destiny))).chain(second.map(|p| row(p, None))).collect()
+    }
+
+    /// Up to `ITEMS` items to buy next: the first of `rows` (`Scene::rows`) without what you own, else
+    /// `items_left`.
+    pub fn next_items(&self, rows: &[PathRow]) -> Vec<i64> {
+        match rows.first() {
+            Some(row) => row.items.iter().filter(|i| !i.owned).map(|i| i.item.id).take(ITEMS).collect(),
+            None => self.items_left(),
+        }
+    }
+
+    /// The title with no style started: "AD build" (or "AP", "Tank") when your champion has two
+    /// builds or more and its paths show, by the build that lists most of the first row's path
+    /// (`builds::family_of`); else "Core build".
+    pub fn build_title(&self) -> String {
+        let family = self.data().filter(|d| d.builds.len() > 1).and_then(|d| {
+            let finished = builds::finished(self.styles, &self.owned());
+            let (first, _) = builds::chosen(&d.paths, &finished, self.destiny(), false);
+            builds::family_of(&d.builds, first?)
+        });
+        family.map_or_else(|| CORE_BUILD.to_string(), |f| format!("{} build", builds::family_name(f)))
+    }
+
+    /// While you're dead: with a style started, the style (and goal); with none, `build_title`. Then
+    /// the items to buy next (`next_items`) and the rows (`rows`). `None` with no style, no items
+    /// left and no rows.
     pub fn dead(&self) -> Option<Dead> {
         self.build.filter(|b| b.dead)?;
         let style = self.active();
         let title = match (style, self.goal_line()) {
             (Some(style), Some(goal)) => format!("{} · {goal}", style.name),
             (Some(style), None) => style.name.clone(),
-            (None, _) => CORE_BUILD.to_string(),
+            (None, _) => self.build_title(),
         };
-        let items = self.items_left();
-        if style.is_none() && items.is_empty() {
+        let rows = self.rows();
+        let items = self.next_items(&rows);
+        if style.is_none() && items.is_empty() && rows.is_empty() {
             return None;
         }
-        Some(Dead { title, items })
+        Some(Dead { title, items, rows })
     }
 }
 
@@ -431,6 +493,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::builds::fixtures;
     use crate::pack::{Augment, Rarity, sample_pack};
     use crate::reasons::{Reasons, sample_reasons};
     use crate::styles::sample_styles;
@@ -659,18 +722,21 @@ mod tests {
         let mut b = Build { dead: true, ..build(85.0) };
         let s = scene(&pack, &styles, 1, &[1001], Some(&b));
         // Annie is AP: the style's AP items, then her core build; 3118 once.
-        assert_eq!(s.dead(), Some(Dead { title: "Missile loop · haste 85 / 135".into(), items: vec![3118] }));
+        assert_eq!(
+            s.dead(),
+            Some(Dead { title: "Missile loop · haste 85 / 135".into(), items: vec![3118], rows: vec![] })
+        );
         b.items = vec![773118]; // a mode copy of Malignance counts as owning it
         let s = scene(&pack, &styles, 1, &[1001], Some(&b));
         assert_eq!(s.dead().unwrap().items, Vec::<i64>::new());
         let w = scene(&pack, &styles, 62, &[1002], Some(&b));
-        assert_eq!(w.dead(), Some(Dead { title: "Waltz Wukong".into(), items: vec![4629] }));
+        assert_eq!(w.dead(), Some(Dead { title: "Waltz Wukong".into(), items: vec![4629], rows: vec![] }));
         let alive = build(85.0);
         assert_eq!(scene(&pack, &styles, 1, &[1001], Some(&alive)).dead(), None);
         let fresh = Build { dead: true, ..build(85.0) };
         assert_eq!(
             scene(&pack, &styles, 1, &[], Some(&fresh)).dead(),
-            Some(Dead { title: "Core build".into(), items: vec![3118] }),
+            Some(Dead { title: "Core build".into(), items: vec![3118], rows: vec![] }),
             "no style started: the core build"
         );
         assert_eq!(scene(&pack, &styles, 1, &[], Some(&b)).dead(), None, "owning every core item");
@@ -1020,7 +1086,10 @@ mod tests {
         let dead = Build { dead: true, ..owning(&[]) };
         let annie = scene(&pack, &styles, 1, &WOD, Some(&dead));
         let items = vec![4629, 3118, 3157, 3135];
-        assert_eq!(annie.dead(), Some(Dead { title: "Core build".into(), items: items.clone() }));
+        assert_eq!(
+            annie.dead(),
+            Some(Dead { title: "Core build".into(), items: items.clone(), rows: vec![] })
+        );
         let picks = [1001, WEAPON_OF_DESTINY];
         let missile = scene(&pack, &styles, 1, &picks, Some(&dead)).dead().unwrap();
         assert_eq!(missile.items, items, "the style's Malignance after it");
@@ -1035,7 +1104,7 @@ mod tests {
         without.champions.values_mut().for_each(|d| d.wod.clear());
         let mut with = without.clone();
         let finished: Vec<i64> = (shipped.item_gold.iter())
-            .filter(|(id, gold)| **gold >= FINISHED_GOLD && shipped.items.contains_key(*id))
+            .filter(|(id, gold)| **gold >= builds::FINISHED_GOLD && shipped.items.contains_key(*id))
             .map(|(id, _)| *id)
             .collect();
         let (mut steps, mut first) = (0, 0);
@@ -1142,5 +1211,268 @@ mod tests {
         let plain = sample_styles(1);
         let a = Scene { reasons: &reasons, ..scene(&pack, &plain, 1, &[1002], None) };
         assert_eq!(a.note(WEAPON_OF_DESTINY).unwrap().text(), "Strong with Blade Waltz");
+    }
+
+    // Item paths. builds::fixtures::styles: Jinx (222) has one build and three paths (Yun Tal → Runaan's
+    // → IE +3.4, The Collector → Runaan's → IE +2.5, The Collector → IE → Lord Dominik's +1.2), and 4th
+    // items IE, Hexoptics, Mortal Reminder, Lord Dominik's. Urgot (6): Tank and AD builds, a tank path
+    // (Heartsteel → Warmog's → Bloodmail +5.9) and a bruiser one (Heartsteel → Titanic → Black Cleaver
+    // +3.0). Ahri (103): one AP build, two paths. Trundle (48): three builds, no paths.
+
+    /// Dead, owning `items`.
+    fn dead_owning(items: &[i64]) -> Build {
+        Build { dead: true, ..owning(items) }
+    }
+
+    /// Each row's item ids and lift.
+    fn shape(rows: &[PathRow]) -> Vec<(Vec<i64>, Option<i16>)> {
+        rows.iter().map(|r| (r.items.iter().map(|i| i.item.id).collect(), r.lift)).collect()
+    }
+
+    /// Each row's owned marks.
+    fn marks(rows: &[PathRow]) -> Vec<Vec<bool>> {
+        rows.iter().map(|r| r.items.iter().map(|i| i.owned).collect()).collect()
+    }
+
+    #[test]
+    fn jinx_starts_on_yun_tal_and_after_the_collector_its_path_leads_and_yun_tal_is_gone() {
+        let (pack, styles) = (sample_pack(), fixtures::styles());
+        let none = dead_owning(&[]);
+        let jinx = scene(&pack, &styles, 222, &[], Some(&none));
+        let dead = jinx.dead().unwrap();
+        assert_eq!(
+            shape(&dead.rows),
+            vec![(vec![3032, 3085, 3031, 2523], Some(34)), (vec![6676, 3085, 3031, 2523], Some(25))]
+        );
+        assert_eq!((dead.title.as_str(), dead.items), ("Core build", vec![3032, 3085, 3031, 2523]));
+        assert_eq!(dead.rows[0].items[0].item.name, "Yun Tal Wildarrows");
+        let collector = dead_owning(&[6676]);
+        let dead = scene(&pack, &styles, 222, &[], Some(&collector)).dead().unwrap();
+        assert_eq!(
+            shape(&dead.rows),
+            vec![(vec![6676, 3085, 3031, 2523], Some(25)), (vec![6676, 3031, 3036, 2523], Some(12))]
+        );
+        assert_eq!(marks(&dead.rows), vec![vec![true, false, false, false]; 2], "The Collector is done");
+        assert_eq!(dead.items, vec![3085, 3031, 2523], "the first row's items you don't own");
+    }
+
+    #[test]
+    fn urgot_goes_tank_or_bruiser_by_what_he_owns_and_the_title_names_the_family() {
+        let (pack, styles) = (sample_pack(), fixtures::styles());
+        let none = dead_owning(&[]);
+        let dead = scene(&pack, &styles, 6, &[], Some(&none)).dead().unwrap();
+        assert_eq!(dead.title, "Tank build", "both builds list the tank path: the most played");
+        assert_eq!(shape(&dead.rows)[0], (vec![3084, 3083, 2501, 6665], Some(59)));
+        let cleaver = dead_owning(&[3084, 3071]);
+        let dead = scene(&pack, &styles, 6, &[], Some(&cleaver)).dead().unwrap();
+        assert_eq!(dead.title, "AD build", "Black Cleaver is the AD build's");
+        assert_eq!(
+            shape(&dead.rows),
+            vec![(vec![3084, 3748, 3071, 6665], Some(30)), (vec![3084, 3083, 2501, 6665], Some(59))],
+            "only the bruiser path fits; the tank path is still the other"
+        );
+        assert_eq!(marks(&dead.rows)[0], vec![true, false, true, false]);
+    }
+
+    #[test]
+    fn ahri_has_one_build_so_her_title_stays_core_build() {
+        let (pack, styles) = (sample_pack(), fixtures::styles());
+        let none = dead_owning(&[]);
+        let ahri = scene(&pack, &styles, 103, &[], Some(&none));
+        assert_eq!(ahri.build_title(), "Core build");
+        assert_eq!(
+            shape(&ahri.rows()),
+            vec![(vec![2503, 4645, 3089, 3135], Some(20)), (vec![3118, 4645, 3089, 3135], Some(8))]
+        );
+    }
+
+    #[test]
+    fn when_no_path_holds_all_you_own_the_paths_holding_the_most_of_it_count() {
+        let (pack, styles) = (sample_pack(), fixtures::styles());
+        let both = dead_owning(&[3032, 3036]);
+        let rows = scene(&pack, &styles, 222, &[], Some(&both)).rows();
+        assert_eq!(
+            shape(&rows),
+            vec![(vec![3032, 3085, 3031, 2523], Some(34)), (vec![6676, 3031, 3036, 2523], Some(12))]
+        );
+        assert_eq!(marks(&rows), vec![vec![true, false, false, false], vec![false, false, true, false]]);
+    }
+
+    #[test]
+    fn a_stacked_slot_counts_its_item_once() {
+        let (pack, styles) = (sample_pack(), fixtures::styles());
+        // Lord Dominik's twice: counted twice, the Collector path holding it would win alone.
+        let stacked = dead_owning(&[3032, 3036, 3036, 2003, 2003]);
+        let rows = scene(&pack, &styles, 222, &[], Some(&stacked)).rows();
+        assert_eq!(shape(&rows)[0], (vec![3032, 3085, 3031, 2523], Some(34)), "one each: a tie, best lift");
+    }
+
+    #[test]
+    fn a_style_with_items_of_its_own_takes_the_first_row_and_the_best_path_the_second() {
+        let pack = sample_pack();
+        let mut styles = fixtures::styles();
+        let jinx = styles.champions[&222].clone();
+        let wukong = styles.champions.get_mut(&62).unwrap();
+        (wukong.paths, wukong.fourth) = (jinx.paths, jinx.fourth);
+        let none = dead_owning(&[]);
+        let dead = scene(&pack, &styles, 62, &[1002], Some(&none)).dead().unwrap();
+        assert_eq!(dead.title, "Waltz Wukong");
+        assert_eq!(
+            shape(&dead.rows),
+            vec![(vec![4629], None), (vec![3032, 3085, 3031, 2523], Some(34))],
+            "Cosmic Drive, his style's own, then the best path"
+        );
+        assert_eq!((dead.items, marks(&dead.rows)[0].clone()), (vec![4629], vec![false]));
+        let drive = dead_owning(&[4629]);
+        let dead = scene(&pack, &styles, 62, &[1002], Some(&drive)).dead().unwrap();
+        assert_eq!(dead.title, "Waltz Wukong", "its items all owned: the paths, under its name");
+        assert_eq!(
+            shape(&dead.rows),
+            vec![(vec![3032, 3085, 3031, 2523], Some(34)), (vec![6676, 3085, 3031, 2523], Some(25))]
+        );
+    }
+
+    #[test]
+    fn a_style_whose_own_items_are_all_owned_gives_the_first_row_to_the_best_path() {
+        let pack = sample_pack();
+        let mut styles = fixtures::styles();
+        let jinx = styles.champions[&222].clone();
+        let wukong = styles.champions.get_mut(&62).unwrap();
+        (wukong.paths, wukong.fourth, wukong.core_items) = (jinx.paths, jinx.fourth, vec![3118]);
+        let drive = dead_owning(&[4629]);
+        let s = scene(&pack, &styles, 62, &[1002], Some(&drive));
+        assert_eq!(s.items_left(), vec![3118], "Malignance, from his core build, is still left");
+        let rows = s.rows();
+        assert_eq!(shape(&rows)[0], (vec![3032, 3085, 3031, 2523], Some(34)), "the best path, measured");
+        assert_eq!(s.dead().unwrap().title, "Waltz Wukong");
+        assert_eq!(s.next_items(&rows), vec![3032, 3085, 3031, 2523], "the compact shows that row");
+    }
+
+    #[test]
+    fn a_style_with_no_items_of_its_own_puts_the_best_path_first_under_its_title() {
+        let pack = sample_pack();
+        let mut styles = fixtures::styles();
+        styles.styles[0].items.ap.clear();
+        let ahri = styles.champions[&103].clone();
+        let annie = styles.champions.get_mut(&1).unwrap();
+        (annie.paths, annie.fourth) = (ahri.paths, ahri.fourth);
+        let none = dead_owning(&[]);
+        let dead = scene(&pack, &styles, 1, &[1001], Some(&none)).dead().unwrap();
+        assert!(dead.title.starts_with("Missile loop"), "{}", dead.title);
+        assert_eq!(
+            shape(&dead.rows),
+            vec![(vec![2503, 4645, 3089, 3135], Some(20)), (vec![3118, 4645, 3089, 3135], Some(8))]
+        );
+    }
+
+    #[test]
+    fn with_weapon_of_destiny_its_item_leads_the_first_row_until_a_finished_item() {
+        let pack = sample_pack();
+        let mut styles = fixtures::styles();
+        let first = |styles: &StylePack, wod: i64, items: &[i64]| {
+            let mut styles = styles.clone();
+            styles.champions.get_mut(&222).unwrap().wod = vec![wod];
+            let b = dead_owning(items);
+            shape(&scene(&pack, &styles, 222, &WOD, Some(&b)).rows())
+        };
+        assert_eq!(
+            first(&styles, 6676, &[]),
+            vec![(vec![6676, 3085, 3031, 2523], Some(25)), (vec![3032, 3085, 3031, 2523], Some(34))],
+            "the best path starting with it"
+        );
+        assert_eq!(
+            first(&styles, 3036, &[])[0],
+            (vec![3036, 3085, 3031, 3032], Some(34)),
+            "none starts with it or holds it: it comes first, Yun Tal 4th"
+        );
+        assert_eq!(
+            first(&styles, 3031, &[])[0],
+            (vec![3031, 3032, 3085, 2523], Some(34)),
+            "the best path holds it later: it moves up"
+        );
+        assert_eq!(
+            first(&styles, 3036, &[3032])[0],
+            (vec![3032, 3085, 3031, 2523], Some(34)),
+            "a finished item"
+        );
+        styles.champions.get_mut(&222).unwrap().paths.clear();
+        assert_eq!(first(&styles, 3036, &[]), vec![], "no paths, no rows");
+    }
+
+    #[test]
+    fn one_path_gives_one_row_and_a_list_without_paths_none() {
+        let (pack, mut styles) = (sample_pack(), fixtures::styles());
+        styles.champions.get_mut(&103).unwrap().paths.truncate(1);
+        let none = dead_owning(&[]);
+        assert_eq!(scene(&pack, &styles, 103, &[], Some(&none)).rows().len(), 1);
+        let trundle = scene(&pack, &styles, 48, &[], Some(&none));
+        assert_eq!(
+            (trundle.rows(), trundle.build_title()),
+            (vec![], CORE_BUILD.to_string()),
+            "builds, no paths"
+        );
+        let annie = scene(&pack, &styles, 1, &[], Some(&none));
+        assert_eq!(annie.dead(), Some(Dead { title: "Core build".into(), items: vec![3118], rows: vec![] }));
+    }
+
+    #[test]
+    fn with_rows_the_dead_panel_shows_even_when_you_own_the_whole_first_row() {
+        let (pack, mut styles) = (sample_pack(), fixtures::styles());
+        styles.champions.get_mut(&103).unwrap().paths.truncate(1);
+        let all = dead_owning(&[2503, 4645, 3089, 3135]);
+        let dead = scene(&pack, &styles, 103, &[], Some(&all)).dead().unwrap();
+        assert_eq!((dead.items, marks(&dead.rows)), (vec![], vec![vec![true; 3]]), "all owned, drawn done");
+    }
+
+    #[test]
+    fn on_the_shipped_list_buying_a_paths_items_keeps_the_first_row_on_a_path_holding_them() {
+        let (mut styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        // A list from before paths: each champion's build sets stand in for them, most played first.
+        for data in styles.champions.values_mut().filter(|d| d.paths.is_empty()) {
+            let mut paths: Vec<crate::styles::ItemPath> = Vec::new();
+            for set in data.builds.iter().flat_map(|b| &b.sets).filter(|s| s.len() == 3) {
+                let items = [set[0], set[1], set[2]];
+                if !paths.iter().any(|p| p.items == items) {
+                    let lift = 100 - paths.len() as i16;
+                    paths.push(crate::styles::ItemPath { items, lift });
+                }
+            }
+            data.paths = paths;
+        }
+        let pack = sample_pack();
+        let mut walks = 0;
+        for (champion, data) in styles.champions.iter().filter(|(_, d)| !d.paths.is_empty()) {
+            for path in &data.paths {
+                let mut on = false;
+                for n in 1..=3 {
+                    // A stacked potion with the items, as the game lists two.
+                    let owned: Vec<i64> = path.items[..n].iter().copied().chain([2003, 2003]).collect();
+                    let b = dead_owning(&owned);
+                    let rows = scene(&pack, &styles, *champion, &[], Some(&b)).rows();
+                    let first: Vec<i64> = rows[0].items.iter().map(|i| i.item.id).collect();
+                    for id in builds::finished(&styles, &owned) {
+                        let done = rows[0].items.iter().any(|i| i.item.id == id && i.owned);
+                        assert!(
+                            done,
+                            "champion {champion}: {owned:?} leaves {id} off the first row {first:?}"
+                        );
+                    }
+                    let here = first[..3.min(first.len())] == path.items[..];
+                    assert!(!on || here, "champion {champion}: off {:?} again at {owned:?}", path.items);
+                    on |= here;
+                    assert!(rows.len() == 2 || data.paths.len() == 1, "champion {champion}: no second row");
+                    for row in &rows {
+                        let ids: Vec<i64> = row.items.iter().map(|i| base_item(i.item.id)).collect();
+                        assert!(
+                            ids.iter().all(|id| !BOOTS.contains(id)),
+                            "champion {champion}: boots {ids:?}"
+                        );
+                        assert!(ids.iter().enumerate().all(|(k, id)| !ids[..k].contains(id)), "{ids:?}");
+                    }
+                }
+                walks += 1;
+            }
+        }
+        assert!(walks >= 300, "{walks} walks: the list has its champions' paths");
     }
 }

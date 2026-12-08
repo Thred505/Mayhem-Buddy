@@ -6,7 +6,7 @@
 //! Pure: the overlay paints what this returns.
 
 use crate::builds::PathRow;
-use crate::notes::{CORE_BUILD, Scene, amount, base_item, label, shown};
+use crate::notes::{Scene, amount, base_item, label, shown};
 use crate::overlay::Item;
 use crate::styles::{Kind, Source};
 use std::time::Duration;
@@ -88,13 +88,15 @@ impl Combo {
         if !expanded && track.is_none() {
             return None;
         }
+        let rows = scene.rows();
         let items: Vec<Item> = scene
-            .items_left()
+            .next_items(&rows)
             .into_iter()
-            // `items_left` only gives named ids, so the lookup reads the name.
+            // `next_items` only gives named ids, so the lookup reads the name.
             .filter_map(|id| Some(Item { id, name: scene.styles.items.get(&id)?.clone() }))
             .collect();
-        if style.is_none() && items.is_empty() {
+        // With rows, an expanded tracker shows even when you own all of the first.
+        if style.is_none() && items.is_empty() && rows.is_empty() {
             return None;
         }
         // Only when it's shown first: an owned item the list has no gold for is left out instead.
@@ -104,13 +106,14 @@ impl Combo {
             .map(|s| s.play.split_whitespace().collect::<Vec<_>>().join(" "))
             .filter(|play| !play.is_empty());
         Some(Combo {
-            title: style.map_or_else(|| CORE_BUILD.to_string(), |s| s.name.clone()),
+            title: style.map_or_else(|| scene.build_title(), |s| s.name.clone()),
             star: false,
             track,
             condition: style.and_then(|s| scene.hold_line(s)),
             tip,
             items,
-            rows: vec![],
+            // The compact tracker shows the first row's items alone.
+            rows: if expanded { rows } else { vec![] },
             expanded,
             destiny,
             counts: vec![],
@@ -491,5 +494,46 @@ mod tests {
         );
         let usual = Combo::new(&scene(&pack, &starting(&[1056]), 1, &[], Some(&b)), true).unwrap();
         assert!(usual.counts.is_empty() && usual.count(0) == 1, "the usual tracker counts one of each");
+    }
+
+    #[test]
+    fn expanded_the_tracker_carries_the_rows_and_the_compact_one_the_first_rows_items() {
+        let pack = sample_pack();
+        let mut styles = crate::builds::fixtures::styles();
+        let jinx = styles.champions[&222].clone();
+        let wukong = styles.champions.get_mut(&62).unwrap();
+        (wukong.paths, wukong.fourth) = (jinx.paths, jinx.fourth);
+        let alive = build(0.0, false);
+        let fighting = Combo::new(&scene(&pack, &styles, 62, &[1002], Some(&alive)), false).unwrap();
+        assert_eq!((ids(&fighting.items), fighting.rows.len()), (vec![4629], 0), "compact: no rows");
+        let c = Combo::new(&scene(&pack, &styles, 62, &[1002], Some(&alive)), true).unwrap();
+        assert_eq!((c.title.as_str(), c.rows.len(), ids(&c.items)), ("Waltz Wukong", 2, vec![4629]));
+        assert_eq!(c.rows[1].lift, Some(34));
+        let dead = build(0.0, true);
+        let jinx = Combo::new(&scene(&pack, &styles, 222, &[], Some(&dead)), true).unwrap();
+        assert_eq!((jinx.title.as_str(), ids(&jinx.items)), ("Core build", vec![3032, 3085, 3031, 2523]));
+        let urgot = Combo::new(&scene(&pack, &styles, 6, &[], Some(&dead)), true).unwrap();
+        assert_eq!(urgot.title, "Tank build");
+    }
+
+    #[test]
+    fn with_weapon_of_destiny_the_first_rows_first_icon_is_its_item_and_marked() {
+        let pack = sample_pack();
+        let mut styles = crate::builds::fixtures::styles();
+        styles.champions.get_mut(&222).unwrap().wod = vec![3036];
+        let dead = build(0.0, true);
+        let c = Combo::new(&scene(&pack, &styles, 222, &[WEAPON_OF_DESTINY], Some(&dead)), true).unwrap();
+        assert_eq!((c.destiny, c.items[0].id, c.rows[0].items[0].item.id), (true, 3036, 3036));
+        assert_eq!(c.rows[0].lift, Some(34), "the path keeps its own lift");
+    }
+
+    #[test]
+    fn with_rows_the_tracker_shows_when_you_own_everything_on_the_first() {
+        let pack = sample_pack();
+        let mut styles = crate::builds::fixtures::styles();
+        styles.champions.get_mut(&103).unwrap().paths.truncate(1);
+        let all = Build { items: vec![2503, 4645, 3089, 3135], ..build(0.0, true) };
+        let c = Combo::new(&scene(&pack, &styles, 103, &[], Some(&all)), true).unwrap();
+        assert!(c.items.is_empty() && c.rows[0].items.iter().all(|i| i.owned), "all done");
     }
 }
