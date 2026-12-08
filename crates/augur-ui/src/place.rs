@@ -25,15 +25,15 @@ pub const NOTE_TYPE: f32 = 16.0;
 pub const RATE_SIZE: f32 = 24.0;
 /// The win rate's type size at 1080p: Segoe UI Semibold, the tracker's sans.
 pub const RATE_TYPE: f32 = 21.0;
-/// The card marks' baseline: this far above the card frame's bottom edge. The grade, pen stroke,
-/// win rate and note are placed from it and from the frame's left edge.
+/// The card marks' line: this far above the card frame's bottom edge. The grade, pen stroke, win
+/// rate and note are placed from it and from the frame's left edge.
 const MARK_UP: f32 = 100.0;
 /// The scrim: `SCRIM_INSET` inside the frame's sides and bottom, up to `SCRIM_TOP` above its bottom
 /// (107 px tall), with `SCRIM_CORNER` lower corners.
 const SCRIM_INSET: f32 = 4.0;
 const SCRIM_TOP: f32 = 111.0;
 const SCRIM_CORNER: f32 = 8.0;
-/// From the frame's left edge and the marks' baseline: the grade cell's centre, the pen stroke's
+/// From the frame's left edge and the marks' line: the grade cell's center, the pen stroke's
 /// top-left, the win rate's top-left and the note's top-left. The note ends `NOTE_RIGHT` inside the
 /// frame's right edge.
 const GRADE_AT: Vec2 = vec2(67.0, 36.0);
@@ -41,11 +41,13 @@ const STROKE_AT: Vec2 = vec2(30.0, 70.0);
 const RATE_AT: Vec2 = vec2(112.0, 58.0);
 const NOTE_AT: Vec2 = vec2(110.0, 6.0);
 const NOTE_RIGHT: f32 = 18.0;
-/// The grade's cell (its letter is `GRADE_TYPE` px Caveat Brush), the pen stroke's box and the win
-/// rate's width: what the marks can cover, for the capture mask.
+/// The grade's cell, about whose center its letter turns: the most the letter covers.
 pub const GRADE_CELL: Vec2 = vec2(70.0, 76.0);
+/// The grade letter's type size: Caveat Brush.
 pub const GRADE_TYPE: f32 = 76.0;
+/// The pen stroke's box, from its top-left.
 pub const STROKE_BOX: Vec2 = vec2(80.0, 18.0);
+/// The win rate's width, from its top-left: the most its number takes.
 pub const RATE_WIDTH: f32 = 80.0;
 /// From game pixels to window points: `unit` game pixels per 1080p pixel, and the window's
 /// pixels per point.
@@ -340,14 +342,16 @@ mod tests {
                         frame.contains_rect(m.scrim) && frame.contains_rect(m.note),
                         "{w}x{h} {layout:?}"
                     );
-                    let rate = Rect::from_min_size(m.rate, vec2(80.0 * u, RATE_SIZE * u));
+                    let rate = Rect::from_min_size(m.rate, vec2(RATE_WIDTH * u, RATE_SIZE * u));
                     assert!(m.scrim.contains_rect(rate), "{w}x{h} {layout:?}: the number stays in the strip");
                     assert!(
-                        rate.top() >= m.note.bottom() && rate.left() >= m.stroke.x + 80.0 * u,
+                        rate.top() >= m.note.bottom() && rate.left() >= m.stroke.x + STROKE_BOX.x * u,
                         "clear of the note and the stroke"
                     );
                     // Nothing reaches above the strip: the scrim's top is the highest mark.
-                    assert!(m.note.top() > m.scrim.top() && m.grade.y - 38.0 * u > m.scrim.top());
+                    assert!(
+                        m.note.top() > m.scrim.top() && m.grade.y - GRADE_CELL.y / 2.0 * u > m.scrim.top()
+                    );
                 }
             }
         }

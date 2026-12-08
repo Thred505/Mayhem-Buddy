@@ -78,7 +78,7 @@ pub fn install(ctx: &egui::Context, faces: UiFaces) {
 
 /// Caveat SemiBold at `size` points: the overlay's handwriting, the lines under the cards. A glyph
 /// Caveat lacks (an arrow, a dot) comes from Segoe UI Semibold when the system has it, then from
-/// egui's own faces, and last from Hack.
+/// egui's proportional faces, and last from its monospace Hack.
 pub fn hand(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(HAND.into()))
 }
@@ -142,7 +142,7 @@ mod tests {
     }
 
     #[test]
-    fn the_hand_family_is_caveat_first_and_has_every_glyph_the_notes_use() {
+    fn the_hand_family_is_caveat_first_and_has_every_glyph_the_lines_under_the_cards_use() {
         for faces in
             [UiFaces::default(), UiFaces { semibold: Some(CAVEAT_BRUSH.to_vec()), ..UiFaces::default() }]
         {

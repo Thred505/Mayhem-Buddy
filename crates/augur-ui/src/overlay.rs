@@ -4,7 +4,7 @@
 //! edge (`combo`). Every effect is plain egui: meshes with vertex colors, triangle strips and offset
 //! copies of the text, no blur. `paint` draws an `Overlay` on the overlay window's painter.
 
-use crate::place::{self, NOTE_ROW, NOTE_TYPE, RATE_SIZE, RATE_TYPE, Scale};
+use crate::place::{self, GRADE_TYPE, NOTE_ROW, NOTE_TYPE, RATE_SIZE, RATE_TYPE, Scale};
 use crate::theme::{FADED, FAR, INK, LOW_TIER, NEAR, OUTLINE, QUIET, REACHED, SCRIM};
 use crate::{brand, fonts};
 use augur_core::geometry;
@@ -217,7 +217,7 @@ fn paint_card(painter: &Painter, card: &Card, s: Scale) {
     if stroke {
         brand::pen_stroke_in(painter, m.stroke, s.len(1.0), color);
     }
-    let grade = painter.layout_no_wrap(letter.to_string(), fonts::brush(s.len(place::GRADE_TYPE)), color);
+    let grade = painter.layout_no_wrap(letter.to_string(), fonts::brush(s.len(GRADE_TYPE)), color);
     let at = m.grade - grade.size() / 2.0;
     outlined(painter, &grade, at, color, GRADE_OUTLINE, TILT.to_radians(), s);
     let (font, row, width) = (fonts::strong(s.len(NOTE_TYPE)), s.len(NOTE_ROW), m.note.width());
@@ -473,26 +473,34 @@ mod tests {
             .collect()
     }
 
-    /// One outlined text as the painter draws it: its drop copy first, then 8 outline copies, then
-    /// its ink.
+    /// One outlined text as the painter draws it: its drop copy, 8 outline copies, then its ink.
     struct Outlined<'a> {
         drop: &'a TextShape,
+        outlines: Vec<&'a TextShape>,
         ink: &'a TextShape,
     }
 
-    /// Each outlined text in paint order (on a card: the grade, then each note row).
+    impl Outlined<'_> {
+        /// Every copy, in paint order.
+        fn copies(&self) -> impl Iterator<Item = &TextShape> {
+            std::iter::once(self.drop).chain(self.outlines.iter().copied()).chain(std::iter::once(self.ink))
+        }
+    }
+
+    /// Each outlined text in paint order. On a card: the grade, its win rate when shown, then its
+    /// note (one text, however many rows); on a few-games card: the "?", "few games", then its fit.
     fn outlined(shapes: &[Shape]) -> Vec<Outlined<'_>> {
         let t = texts(shapes);
         assert_eq!(t.len() % 10, 0, "every text with a drop and 8 outline copies");
-        t.chunks(10).map(|c| Outlined { drop: c[0], ink: c[9] }).collect()
+        t.chunks(10).map(|c| Outlined { drop: c[0], outlines: c[1..9].to_vec(), ink: c[9] }).collect()
     }
 
     #[test]
     fn a_rate_is_the_sans_its_number_in_the_tier_s_color_and_its_percent_quiet() {
         for (letter, color) in [('S', REACHED), ('A', REACHED), ('B', NEAR), ('C', FAR), ('D', FAR)] {
             let shapes = painted(&rated(Grade::Letter(letter), 54.2, None), 1.0);
-            let t = texts(&shapes);
-            let rate = t[19];
+            let number = &outlined(&shapes)[1];
+            let rate = number.ink;
             assert_eq!(rate.galley.text(), "54.2%", "{letter}");
             let parts: Vec<(&str, Color32, FontId)> = rate
                 .galley
@@ -512,10 +520,10 @@ mod tests {
             assert_eq!(rate.override_text_color, None, "each part keeps its own color");
             assert_eq!(rate.galley.job.sections[0].format.line_height, Some(RATE_SIZE));
             // The sans outline: a drop 2 px below at 50 %, then 8 copies 1 px away.
-            assert_eq!(t[10].override_text_color, Some(Color32::from_black_alpha(128)));
-            assert!((t[10].pos - rate.pos - vec2(0.0, 2.0)).length() < 1e-4);
-            assert!(t[11..19].iter().all(|c| c.override_text_color == Some(OUTLINE)));
-            assert!(t[11..19].iter().all(|c| (c.pos - rate.pos).length() <= 1.5));
+            assert_eq!(number.drop.override_text_color, Some(Color32::from_black_alpha(128)));
+            assert!((number.drop.pos - rate.pos - vec2(0.0, 2.0)).length() < 1e-4);
+            assert!(number.outlines.iter().all(|c| c.override_text_color == Some(OUTLINE)));
+            assert!(number.outlines.iter().all(|c| (c.pos - rate.pos).length() <= 1.5));
         }
     }
 
@@ -572,12 +580,12 @@ mod tests {
             vec![("S".into(), INK), ("54.2%".into(), REACHED), ("Fits Back To Basics".into(), QUIET)],
             "grade, its number, then the note"
         );
-        let texts = texts(&shapes);
-        let rate = texts[19];
+        let number = &outlined(&shapes)[1];
+        let rate = number.ink;
         let m = place::card(frames(Layout::Three)[1], Scale::new(1080, 1.0));
         assert!((rate.pos - m.rate).length() < 0.01, "{:?} {:?}", rate.pos, m.rate);
         assert_eq!(rate.angle, 0.0);
-        assert_eq!(texts[10].override_text_color, Some(Color32::from_black_alpha(128)), "the sans drop");
+        assert_eq!(number.drop.override_text_color, Some(Color32::from_black_alpha(128)), "the sans drop");
         let box_ = Rect::from_min_size(rate.pos, rate.galley.size());
         assert!(box_.width() < 80.0 && box_.top() >= m.note.bottom(), "{box_:?}");
     }
@@ -600,14 +608,15 @@ mod tests {
         let meshes: Vec<_> = shapes[..3].iter().map(first).collect();
         let clear = Color32::from_rgba_unmultiplied(SCRIM.r(), SCRIM.g(), SCRIM.b(), 0);
         assert_eq!(meshes, vec![Some(clear), Some(OUTLINE), Some(INK)], "scrim, stroke underlay, stroke ink");
-        let texts = texts(&shapes);
-        assert_eq!(texts.len(), 20, "the grade and the note, each with a drop and 8 outline copies");
-        let colors: Vec<Color32> = texts[..10].iter().map(|t| t.override_text_color.unwrap()).collect();
-        assert_eq!(colors[0], Color32::from_black_alpha(140));
-        assert!(colors[1..9].iter().all(|c| *c == OUTLINE) && colors[9] == INK);
-        assert!(texts[..10].iter().all(|t| (t.angle - TILT.to_radians()).abs() < 1e-6));
-        assert!(texts[10..].iter().all(|t| t.angle == 0.0));
-        assert_eq!(texts[10].override_text_color, Some(Color32::from_black_alpha(128)));
+        let groups = outlined(&shapes);
+        assert_eq!(groups.len(), 2, "the grade and the note, each with a drop and 8 outline copies");
+        let (grade, note) = (&groups[0], &groups[1]);
+        assert_eq!(grade.drop.override_text_color, Some(Color32::from_black_alpha(140)));
+        assert!(grade.outlines.iter().all(|c| c.override_text_color == Some(OUTLINE)));
+        assert_eq!(grade.ink.override_text_color, Some(INK));
+        assert!(grade.copies().all(|t| (t.angle - TILT.to_radians()).abs() < 1e-6));
+        assert!(note.copies().all(|t| t.angle == 0.0));
+        assert_eq!(note.drop.override_text_color, Some(Color32::from_black_alpha(128)));
         assert_eq!(inked(&shapes), vec![("S".into(), INK), ("Fits Back To Basics".into(), QUIET)]);
     }
 
@@ -637,6 +646,7 @@ mod tests {
             ink.pos + egui::emath::Rot2::from_angle(ink.angle) * (ink.galley.rect.center().to_vec2());
         let cell = place::card(frames(Layout::Three)[1], Scale::new(1080, 1.0)).grade;
         assert!((center - cell).length() < 0.01, "{center:?} {cell:?}");
+        assert_eq!(ink.galley.job.sections[0].format.font_id, fonts::brush(76.0), "the mocks' 76 px brush");
         // The drop copy sits 4 px straight below the ink.
         assert!((grade.drop.pos - ink.pos - vec2(0.0, 4.0)).length() < 1e-4);
     }
@@ -746,8 +756,8 @@ mod tests {
         let s = painted(&o, 1.0);
         let meshes = s.iter().filter(|s| matches!(s, Shape::Mesh(_))).count();
         assert_eq!(meshes, 4, "scrim, two stroke strips, then the shade");
-        let t = texts(&s);
-        let (one, two) = (t[19], t[29]);
+        let lines = outlined(&s);
+        let (one, two) = (lines[1].ink, lines[2].ink);
         let (cut_line, whole) = (shown(&one.galley), shown(&two.galley));
         assert!(
             cut_line.len() == 1 && cut_line[0].ends_with("and buy the…") && one.galley.size().x <= 1034.0
