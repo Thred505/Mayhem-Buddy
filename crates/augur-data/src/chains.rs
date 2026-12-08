@@ -298,6 +298,8 @@ pub fn build(input: &Inputs) -> Auto {
                     goal: None,
                     targets: BTreeMap::new(),
                     source: Source::Auto,
+                    fun: false,
+                    why: String::new(),
                 };
                 (style, review)
             })

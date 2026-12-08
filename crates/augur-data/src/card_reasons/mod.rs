@@ -359,6 +359,8 @@ mod tests {
             goal: None,
             targets: BTreeMap::new(),
             source: Source::Auto,
+            fun: false,
+            why: String::new(),
         };
         let styles = StylePack {
             schema: augur_core::styles::SCHEMA,

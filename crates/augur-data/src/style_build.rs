@@ -547,6 +547,8 @@ fn build_style(
         goal,
         targets,
         source: Source::Hand,
+        fun: false,
+        why: String::new(),
     })
 }
 
@@ -880,6 +882,8 @@ mod tests {
             goal: None,
             targets: BTreeMap::new(),
             source: Source::Auto,
+            fun: false,
+            why: String::new(),
         }
     }
 

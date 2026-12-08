@@ -188,6 +188,16 @@ pub struct Style {
     /// in-game tier gate.
     #[serde(default, skip_serializing_if = "Source::is_hand")]
     pub source: Source,
+    /// A unique play style (✦): its notes show on any tier, a measured style wins over it in
+    /// "Unlocks" and in ties, and the card note and tracker title carry the ✦. Lists from before
+    /// it have none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fun: bool,
+    /// One sentence on why the cards work together, our words (at most 120 characters, no digit,
+    /// no "%", none of the pick words). Empty when the style has none, or while the card-text
+    /// guard holds it. Shown once a game under the cards.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
 }
 
 impl Style {
@@ -742,6 +752,8 @@ pub(crate) fn sample_styles(version: u64) -> StylePack {
                     Target { spells: vec!["Q".into(), "W".into()], value: 135.0, hold: None },
                 )]),
                 source: Source::Hand,
+                fun: false,
+                why: String::new(),
             },
             Style {
                 id: "waltz-wukong".into(),
@@ -759,6 +771,8 @@ pub(crate) fn sample_styles(version: u64) -> StylePack {
                 goal: None,
                 targets: BTreeMap::new(),
                 source: Source::Hand,
+                fun: false,
+                why: String::new(),
             },
         ],
         champions: BTreeMap::from([
@@ -1386,6 +1400,26 @@ pub(crate) mod tests {
         let (old, _) = StylePack::from_json(&plain).unwrap();
         assert!(old.champions.values().all(|c| c.wod.is_empty()), "a list from before has none");
         assert!(old.champions.values().flat_map(|c| &c.builds).all(|b| b.starters.is_empty()));
+    }
+
+    #[test]
+    fn fun_and_why_round_trip_and_a_list_without_them_names_none() {
+        let mut pack = sample_styles(1);
+        pack.styles[1].fun = true;
+        pack.styles[1].why = "Each dash resets the waltz.".into();
+        let json = pack.to_json();
+        let (back, warnings) = StylePack::from_json(&json).unwrap();
+        assert_eq!(back, pack);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let v: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["styles"][1]["fun"], serde_json::json!(true));
+        assert_eq!(v["styles"][1]["why"], serde_json::json!("Each dash resets the waltz."));
+        let plain = sample_styles(1).to_json();
+        for field in ["fun", "why"] {
+            assert!(!plain.contains(&format!("\"{field}\"")), "{field} isn't written when unset");
+        }
+        let (old, _) = StylePack::from_json(&plain).unwrap();
+        assert!(old.styles.iter().all(|s| !s.fun && s.why.is_empty()), "a list from before has none");
     }
 
     #[test]
