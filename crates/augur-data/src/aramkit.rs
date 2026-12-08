@@ -1,11 +1,14 @@
 //! ARAMKit (aramkit.com) public data. Its terms allow republishing its data with credit ("Data:
 //! aramkit.com") and ask for no heavy load, so champion files are fetched one a second and only
 //! when ARAMKit publishes a new data set; a download that stops part way resumes where it stopped.
-//! Rates are compared here and in `builds`, and never leave those two modules.
+//! Rates are compared here, in `builds` and in `paths`. Only the item paths' and 4th items' lifts
+//! leave them, and no game counts.
 
 use crate::builds::{self, ChampionBuilds};
 use crate::items::Items;
+use crate::paths;
 use augur_core::fetch::{Fetch, text};
+use augur_core::styles::{FourthItem, ItemPath};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
@@ -26,17 +29,19 @@ pub const STRONG_LIFT_OVER_MEDIAN: f64 = 0.015;
 pub const MIN_PAIRS_TO_JUDGE: usize = 5;
 /// The most pairs kept per champion, best lift first.
 pub const MAX_PAIRS: usize = 3;
-/// Goes up whenever the pair rule above or the build rule (`builds`) changes, so a saved digest
-/// made by an older rule is read again instead of reused. 6: builds keep their starting items.
-pub const RULE: u32 = 6;
+/// Goes up whenever the pair rule above, the build rule (`builds`) or the path rule (`paths`)
+/// changes, so a saved digest made by an older rule is read again instead of reused. 6: builds
+/// keep their starting items. 7: each champion's item paths and 4th items, with their lifts.
+pub const RULE: u32 = 7;
 const MAX_FILE: usize = 2 * 1024 * 1024;
 /// `data/versions.json` is a few hundred bytes.
 const VERSIONS_MAX_BYTES: u64 = 64 * 1024;
 /// `champion-rankings.json` is under 100 KiB.
 const RANKINGS_MAX_BYTES: u64 = 4 * 1024 * 1024;
 
-/// What the build keeps from one ARAMKit data set: no rates, only the pairs that passed and each
-/// champion's builds as ids.
+/// What the build keeps from one ARAMKit data set: the pairs that passed, each champion's builds as
+/// ids, and its item paths and 4th items as ids with their lifts. No game counts, and no other
+/// rates.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Digest {
     /// The pair rule and build rule that made it (`RULE`).
@@ -63,6 +68,12 @@ pub struct Digest {
     /// Champion id -> its builds and the augments measured with them (`builds::read`). Ids only.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub builds: BTreeMap<i64, ChampionBuilds>,
+    /// Champion id -> its item paths, best lift first (`paths::aramkit_paths`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub paths: BTreeMap<i64, Vec<ItemPath>>,
+    /// Champion id -> its 4th items, best lift first (`paths::aramkit_fourth`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fourth: BTreeMap<i64, Vec<FourthItem>>,
 }
 
 /// What a build's items add up to, judged from the items and not from ARAMKit's own build names
@@ -161,6 +172,9 @@ pub struct Judged {
     pub main_build: Option<Family>,
     /// The champion's builds; `None` when the file lists no builds.
     pub builds: Option<ChampionBuilds>,
+    /// The champion's item paths and 4th items; none when the file has no average win rate.
+    pub paths: Vec<ItemPath>,
+    pub fourth: Vec<FourthItem>,
 }
 
 /// The chain pairs of one champion file (`judge`); only the tests read them alone now.
@@ -177,6 +191,8 @@ pub fn judge(details_json: &str, items: &Items) -> Result<Judged, String> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Details {
+        #[serde(default)]
+        champion: Champion,
         augments: Augments,
         #[serde(default)]
         augment_combinations: Vec<Pair>,
@@ -184,6 +200,16 @@ pub fn judge(details_json: &str, items: &Items) -> Result<Judged, String> {
         builds: builds::Scopes,
         #[serde(default)]
         items: builds::ItemScopes,
+    }
+    #[derive(Default, Deserialize)]
+    struct Champion {
+        #[serde(default)]
+        stats: Option<Stats>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Stats {
+        win_rate: f64,
     }
     #[derive(Deserialize)]
     struct Augments {
@@ -208,6 +234,14 @@ pub fn judge(details_json: &str, items: &Items) -> Result<Judged, String> {
         archetypes.iter().map(|a| (archetype_family(&a.key, a.sets(), items), a.sample_count)).collect(),
     );
     let builds = builds::read(archetypes, &d.items.unfiltered, items);
+    // Item paths compare each build with the champion's own average, from the same file.
+    let (paths, fourth) = match d.champion.stats {
+        Some(s) => (
+            paths::aramkit_paths(&d.builds.filtered.archetypes, s.win_rate, items),
+            paths::aramkit_fourth(&d.items.filtered, s.win_rate, items),
+        ),
+        None => (Vec::new(), Vec::new()),
+    };
     let alone: HashMap<i64, f64> = d.augments.all.iter().map(|a| (a.id, a.win_rate)).collect();
     let mut judged: Vec<([i64; 2], f64)> = Vec::new();
     for p in d.augment_combinations.iter().filter(|p| p.sample_count >= MIN_GAMES) {
@@ -219,7 +253,7 @@ pub fn judge(details_json: &str, items: &Items) -> Result<Judged, String> {
         }
     }
     if judged.len() < MIN_PAIRS_TO_JUDGE {
-        return Ok(Judged { main_build, builds, ..Judged::default() });
+        return Ok(Judged { main_build, builds, paths, fourth, ..Judged::default() });
     }
     let mut lifts: Vec<f64> = judged.iter().map(|j| j.1).collect();
     lifts.sort_by(f64::total_cmp);
@@ -237,7 +271,7 @@ pub fn judge(details_json: &str, items: &Items) -> Result<Judged, String> {
         .take(MAX_PAIRS)
         .collect();
     chains.sort();
-    Ok(Judged { chains, strong, main_build, builds })
+    Ok(Judged { chains, strong, main_build, builds, paths, fourth })
 }
 
 /// One archetype's family from its items, not its key. `sets` are its profiles: games and item
@@ -326,6 +360,8 @@ pub fn fetch_digest(
         strong: BTreeMap::new(),
         main_build: BTreeMap::new(),
         builds: BTreeMap::new(),
+        paths: BTreeMap::new(),
+        fourth: BTreeMap::new(),
     });
     let rankings = format!("{base}/{data_path}/stats/all/champion-rankings.json");
     let ids = fetch
@@ -353,6 +389,12 @@ pub fn fetch_digest(
                 }
                 if let Some(builds) = found.builds {
                     digest.builds.insert(id, builds);
+                }
+                if !found.paths.is_empty() {
+                    digest.paths.insert(id, found.paths);
+                }
+                if !found.fourth.is_empty() {
+                    digest.fourth.insert(id, found.fourth);
                 }
                 digest.done.push(id);
             }
@@ -745,7 +787,47 @@ mod tests {
         assert!(json.contains(r#""starters": [2003, 2003, 1055]"#), "{json}");
         assert!(!json.contains("sample") && !json.contains("0.4"), "no counts or rates: {json}");
         assert_eq!(Digest::from_json(&json).unwrap(), d);
-        assert_eq!(RULE, 6, "digests from before starting items are read again");
+    }
+
+    #[test]
+    fn the_digest_keeps_each_champions_paths_and_fourth_items_with_their_lifts() {
+        // Cut down from Jinx's 16.23 file (Data: aramkit.com): her average, two crit profiles of
+        // the filtered scope, a lethality profile only the unfiltered scope lists, and slot 4.
+        let file = r#"{"champion": {"id": 222, "stats": {"sampleCount": 5601920, "winRate": 0.474}},
+          "augments": {"all": []},
+          "builds": {
+            "filtered": {"archetypes": [{"key": "crit", "sampleCount": 3193642, "profiles": [
+              {"sampleCount": 387096, "winRate": 0.508, "itemSet": [{"id": 3031}, {"id": 3032}, {"id": 3085}],
+               "routes": [{"sampleCount": 241582, "purchaseOrder": [{"id": 3032}, {"id": 3085}, {"id": 3031}]},
+                          {"sampleCount": 109102, "purchaseOrder": [{"id": 3032}, {"id": 3031}, {"id": 3085}]}]},
+              {"sampleCount": 931213, "winRate": 0.4984, "itemSet": [{"id": 3031}, {"id": 3085}, {"id": 6676}],
+               "routes": [{"sampleCount": 578009, "purchaseOrder": [{"id": 6676}, {"id": 3085}, {"id": 3031}]}]}]}]},
+            "unfiltered": {"archetypes": [{"key": "lethality", "sampleCount": 118341, "profiles": [
+              {"sampleCount": 47973, "winRate": 0.4131, "itemSet": [{"id": 3036}, {"id": 6676}, {"id": 6672}]}]}]}},
+          "items": {"filtered": {"slots": {"4": [
+              {"id": 3031, "sampleCount": 1049020, "pickRate": 0.2232, "winRate": 0.4932},
+              {"id": 3036, "sampleCount": 916642, "pickRate": 0.1951, "winRate": 0.4829},
+              {"id": 3008, "sampleCount": 300000, "pickRate": 0.1, "winRate": 0.518}]}}}}"#;
+        let mut f = fake();
+        let p = "B/data/16.23-20261202-0210df8b018f/stats/all";
+        f.bodies.insert(format!("{p}/champion-details/1.json"), file.to_string());
+        let d = fetch_digest(&f, "B", None, Duration::ZERO, &crate::paths::tests::items()).unwrap();
+        let path = |items, lift| ItemPath { items, lift };
+        assert_eq!(
+            d.paths[&1],
+            vec![path([3032, 3085, 3031], 34), path([6676, 3085, 3031], 24)],
+            "the filtered scope, in each set's most-played order"
+        );
+        assert_eq!(d.fourth[&1], vec![FourthItem { id: 3031, lift: 19 }, FourthItem { id: 3036, lift: 9 }]);
+        assert!(!d.paths.contains_key(&22) && !d.fourth.contains_key(&22), "no average, no paths");
+        let json = d.to_json();
+        assert!(json.contains("[3032, 3085, 3031, 34]") && json.contains("[3036, 9]"), "{json}");
+        assert!(
+            !json.contains("sample") && !json.contains("0.4"),
+            "no counts and no rates but lifts: {json}"
+        );
+        assert_eq!(Digest::from_json(&json).unwrap(), d);
+        assert_eq!(RULE, 7, "digests from before item paths are read again");
     }
 
     #[test]

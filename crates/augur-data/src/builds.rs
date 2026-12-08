@@ -30,11 +30,14 @@ pub const MAX_SETS: usize = 5;
 /// A starting set needs this many games, summed over the build's archetypes' routes.
 pub const MIN_START_GAMES: u64 = 1_000;
 
-/// `builds` in a champion file: the raw scope ("unfiltered") is the one with augment links.
+/// `builds` in a champion file: the raw scope ("unfiltered") is the one with augment links; the
+/// scope ARAMKit's site shows ("filtered") is the one item paths are read from.
 #[derive(Debug, Default, Deserialize)]
 pub struct Scopes {
     #[serde(default)]
     pub unfiltered: Scope,
+    #[serde(default)]
+    pub filtered: Scope,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -68,6 +71,9 @@ impl Archetype {
 pub struct Profile {
     #[serde(default)]
     pub sample_count: u64,
+    /// How often its games were won, a fraction; read only for item paths.
+    #[serde(default)]
+    pub win_rate: Option<f64>,
     #[serde(default)]
     pub item_set: Vec<Piece>,
     #[serde(default)]
@@ -133,11 +139,13 @@ pub struct Id {
 }
 
 /// `items` in a champion file: how often all of the champion's players build each item in each
-/// slot, the base a link is measured against.
+/// slot, the base a link is measured against (unfiltered) and where 4th items come from (filtered).
 #[derive(Debug, Default, Deserialize)]
 pub struct ItemScopes {
     #[serde(default)]
     pub unfiltered: SlotScope,
+    #[serde(default)]
+    pub filtered: SlotScope,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -150,8 +158,14 @@ pub struct SlotScope {
 #[serde(rename_all = "camelCase")]
 pub struct SlotItem {
     pub id: i64,
+    /// Its share of all the champion's buys in that slot.
     #[serde(default)]
     pub pick_rate: f64,
+    #[serde(default)]
+    pub sample_count: u64,
+    /// How often games with it in that slot were won, a fraction; read only for 4th items.
+    #[serde(default)]
+    pub win_rate: Option<f64>,
 }
 
 /// One build as the digest keeps it: ids and ARAMKit's archetype keys, no counts or rates.
@@ -338,7 +352,7 @@ fn starters(archetypes: &[Archetype], members: &[usize], items: &Items) -> Vec<i
 }
 
 /// The route most games took; the first of equals.
-fn most_played(routes: &[Route]) -> Option<&Route> {
+pub(crate) fn most_played(routes: &[Route]) -> Option<&Route> {
     // `max_by_key` keeps the last of equal maxima; reversed, that is the first.
     routes.iter().rev().max_by_key(|r| r.sample_count)
 }

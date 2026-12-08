@@ -17,6 +17,7 @@ mod items;
 mod kiwi;
 mod layout;
 mod leans;
+mod paths;
 mod style_build;
 mod summoner;
 mod tags;
