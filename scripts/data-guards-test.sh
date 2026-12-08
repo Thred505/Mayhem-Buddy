@@ -44,6 +44,18 @@ expect_warn() {
     not_ok "$name should warn with guard $want" "$out"
   fi
 }
+# expect_quiet <name> <guard number> <command...>: passes, with no "WARN <n> " line.
+expect_quiet() {
+  local name=$1 want=$2 out
+  shift 2
+  if ! out=$("$@" 2>&1); then
+    not_ok "$name should pass" "$out"
+  elif grep -q "^WARN $want " <<<"$out"; then
+    not_ok "$name should not warn with guard $want" "$out"
+  else
+    ok
+  fi
+}
 # expect_usage <name> <command...>: exits 2, the usage error.
 expect_usage() {
   local name=$1 code=0
@@ -81,6 +93,17 @@ pad() {
   jq --rawfile p "$tmp/pad" '.pad = $p' "$tmp/after/$1" >"$tmp/x.json"
   mv "$tmp/x.json" "$tmp/after/$1"
 }
+# sized_list <bytes>: a fresh copy whose list is one version up (with its icons), written compact
+# and padded with trailing spaces to exactly that many bytes.
+sized_list() {
+  local v n
+  fresh
+  v=$(($(jq .version "$tmp/before/styles.json") + 1))
+  jq -c ".version = $v" "$tmp/before/styles.json" >"$tmp/after/styles.json"
+  icons_v "$v"
+  n=$(wc -c <"$tmp/after/styles.json" | tr -d ' ')
+  head -c "$(($1 - n))" /dev/zero | tr '\0' ' ' >>"$tmp/after/styles.json"
+}
 files() { "$guards" files "$tmp/before" "$tmp/after"; }
 
 # --- files mode ---
@@ -92,10 +115,15 @@ expect_pass "a new list one version up" files
 expect_usage "a missing folder" "$guards" files "$tmp/before" "$tmp/nowhere"
 expect_usage "a missing argument" "$guards" files "$tmp/before"
 
-fresh
-pad styles.json 600000
-jqa styles.json '.version += 1'
-icons_v "$(jq .version "$tmp/after/styles.json")"
+sized_list $((512 * 1024))
+expect_quiet "styles.json at what Augur before 0.6.0 takes" 2 files
+sized_list $((512 * 1024 + 1))
+expect_warn "styles.json over what Augur before 0.6.0 takes" 2 files
+want="WARN 2 size: styles.json is 524289 bytes, over 524288: Augur older than 0.6.0 keeps its old data"
+if grep -qxF "$want" <<<"$(files)"; then ok; else not_ok "the size WARN names older Augurs" "$(files)"; fi
+sized_list $((2 * 1024 * 1024))
+expect_warn "styles.json at its cap" 2 files
+sized_list $((2 * 1024 * 1024 + 1))
 expect_fail "styles.json over its cap" 2 files
 fresh
 pad sources/aramkit.json 300000

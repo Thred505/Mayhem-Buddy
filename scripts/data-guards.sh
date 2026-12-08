@@ -79,14 +79,16 @@
 #        git add data && git commit -m "Data: back to the data from <good-commit>, above main's versions"
 set -euo pipefail
 
-# Limits. Change them only in a reviewed commit. Sizes on 2026-12-07 (patch 16.23): styles.json
-# 225419 bytes, icons.bin 588714, reasons.json 201694, starter.json 246403, tags.auto.json 18988,
-# sources/aramkit.json 103657.
-# The build itself refuses a list over 1.5 MiB (augur-data's MAX_LIST_BYTES). STYLES_CAP stays at
-# 512 KiB, what Augur before 0.6.0 takes, so a bigger list FAILs here until the v0.6.0 tag.
-STYLES_CAP=$((512 * 1024))     # Augur before 0.6.0 refuses a bigger list
-ICONS_CAP=$((2 * 1024 * 1024)) # MAX_ICONS_BYTES
-REASONS_CAP=$((1024 * 1024))   # MAX_REASONS_BYTES
+# Limits. Change them only in a reviewed commit. Sizes with the item paths (patch 16.23, AramHex
+# seq 25): styles.json 317356 bytes, icons.bin 754162, reasons.json 216859, starter.json 249533,
+# tags.auto.json 18988, sources/aramkit.json 179661.
+# The build itself refuses a list over 1.5 MiB (augur-data's MAX_LIST_BYTES). Augur takes a list up
+# to 2 MiB; Augur before 0.6.0 refuses one over 512 KiB and keeps its old data, so a list past that
+# WARNs.
+STYLES_CAP=$((2 * 1024 * 1024)) # MAX_STYLES_BYTES
+STYLES_OLD_CAP=$((512 * 1024))  # what Augur before 0.6.0 takes
+ICONS_CAP=$((2 * 1024 * 1024))  # MAX_ICONS_BYTES
+REASONS_CAP=$((1024 * 1024))    # MAX_REASONS_BYTES
 STARTER_CAP=$((1024 * 1024))
 STARTER_GROWTH_PCT=150 # starter.json may grow to this share of its old size
 TAGS_CAP=$((256 * 1024))
@@ -110,11 +112,17 @@ listed() { paste -sd ' ' - <<<"$1"; }
 either() { if [[ -n $3 ]]; then fail "$1: $2: $(listed "$3")"; else pass "$1"; fi; }
 is_number() { [[ $1 =~ ^[0-9]+$ ]]; }
 
-# cap <file> <limit>
+# cap <file> <limit> [<warn size> <why>]: FAIL over the limit; WARN, saying why, over the warn size.
 cap() {
   local n
   n=$(bytes "$after/$1")
-  if ((n > $2)); then fail "2 size: $1 is $n bytes, over $2"; else pass "2 size: $1 $n bytes (cap $2)"; fi
+  if ((n > $2)); then
+    fail "2 size: $1 is $n bytes, over $2"
+  elif (($# > 2)) && ((n > $3)); then
+    warn "2 size: $1 is $n bytes, over $3: $4"
+  else
+    pass "2 size: $1 $n bytes (cap $2)"
+  fi
 }
 
 # version_up <file>: a changed file must carry a higher version.
@@ -195,7 +203,7 @@ files_mode() {
     fi
   done
 
-  cap styles.json "$STYLES_CAP"
+  cap styles.json "$STYLES_CAP" "$STYLES_OLD_CAP" "Augur older than 0.6.0 keeps its old data"
   cap icons.bin "$ICONS_CAP"
   cap reasons.json "$REASONS_CAP"
   cap starter.json "$STARTER_CAP"
