@@ -38,13 +38,17 @@ impl Reading {
     }
 }
 
-/// The names that lie within the cards' columns. No card title lies outside them: a name there
-/// (the combo tracker's lines at the left edge, say) is not a card, however `slot_of` would
-/// clamp it.
-fn in_span(cards: Vec<Card>, w: u32, h: u32) -> Vec<Card> {
+/// The lines that lie within the cards' columns. No card title lies outside them: a line there
+/// (the combo tracker's at the left edge, say) is not a card, however `slot_of` would clamp it.
+/// They are left out before the matcher looks, so such a line can't take part in its choices
+/// either: the best reading of each name, one name per column, the row, the four it keeps, the
+/// third card.
+/// Every card it finds then lies in the span too, since a card's place is a line's, or halfway
+/// between two (a title on two lines).
+fn in_span(lines: &[Line], w: u32, h: u32) -> Vec<Line> {
     let (x0, x1) = card_span(w, h);
     let range = x0 as f32..=x1 as f32;
-    cards.into_iter().filter(|c| range.contains(&(c.x * w as f32))).collect()
+    lines.iter().filter(|l| range.contains(&(l.x * w as f32))).cloned().collect()
 }
 
 /// The layout the names fit, and each card in the slot whose center is nearest; of two cards in
@@ -74,7 +78,7 @@ pub fn read_cards(ocr: &dyn Ocr, matcher: &Matcher, bgra: &[u8], w: u32, h: u32)
     let band_failed = band_lines.is_none();
     let band_lines = band_lines.unwrap_or_default();
     let pitch = pitch(w, h);
-    let band = in_span(matcher.find_in(&band_lines, pitch), w, h);
+    let band = matcher.find_in(&in_span(&band_lines, w, h), pitch);
     if band.len() >= 2 {
         let (layout, slots) = fill_slots(&band, w, h);
         return Reading {
@@ -89,7 +93,7 @@ pub fn read_cards(ocr: &dyn Ocr, matcher: &Matcher, bgra: &[u8], w: u32, h: u32)
     let whole_lines = ocr.recognize(bgra, w, h);
     let whole_failed = whole_lines.is_none();
     let whole_lines = whole_lines.unwrap_or_default();
-    let whole = in_span(matcher.find_in(&whole_lines, pitch), w, h);
+    let whole = matcher.find_in(&in_span(&whole_lines, w, h), pitch);
     if whole.len() >= band.len() && !whole_failed {
         let (layout, slots) = fill_slots(&whole, w, h);
         Reading { lines: whole_lines, cards: whole, layout, slots, engine_failed: false, from_band: false }
@@ -177,6 +181,12 @@ mod tests {
         assert_eq!(*ocr.sizes.borrow().last().unwrap(), (1536, 712));
     }
 
+    /// Every card in `r` lies in the cards' columns of a 1536 x 712 capture.
+    fn in_columns(r: &Reading) -> bool {
+        let (x0, x1) = crate::geometry::card_span(1536, 712);
+        r.cards.iter().all(|c| (x0 as f32..=x1 as f32).contains(&(c.x * 1536.0)))
+    }
+
     fn band_reading(lines: Vec<Line>) -> Reading {
         let ocr = FakeOcr { band: Some(lines), whole: Some(vec![]), sizes: RefCell::new(vec![]) };
         read_cards(&ocr, &matcher(), &capture(), 1536, 712)
@@ -191,6 +201,7 @@ mod tests {
         let r = band_reading(vec![line("Mystic Punch", left, 0.5), line("Sneakerhead", 0.5, 0.5)]);
         assert_eq!(r.slots, vec![None, Some(2), None], "the tracker's line is dropped, the card read");
         assert!(!r.cards_up());
+        assert!(in_columns(&r), "{:?}", r.cards);
         // Just inside the span, a name still counts.
         let inside = (x0 as f32 + 20.0) / 1536.0;
         let r = band_reading(vec![line("Mystic Punch", inside, 0.5), line("Sneakerhead", 0.5, 0.5)]);
@@ -218,6 +229,7 @@ mod tests {
         assert!(r.cards_up(), "{:?}", r.slots);
         assert_eq!(r.slots.iter().flatten().count(), 3);
         assert_eq!(r.cards.len(), 3);
+        assert!(in_columns(&r), "{:?}", r.cards);
     }
 
     #[test]
@@ -239,6 +251,74 @@ mod tests {
         assert!(!r.from_band, "the whole capture's reading");
         assert_eq!(r.slots, vec![None, Some(2), Some(3)], "the tracker's line is dropped");
         assert_eq!(r.cards.iter().map(|c| c.id).collect::<Vec<_>>(), vec![2, 3]);
+        assert!(in_columns(&r), "{:?}", r.cards);
+    }
+
+    #[test]
+    fn a_tracker_line_on_the_cards_row_does_not_push_the_fourth_card_out() {
+        // A Maestro screen's four titles and, level with them at the left edge, the tracker's
+        // chain line naming another augment. At most four names are kept, so the tracker's line
+        // must not take one of their places.
+        let m = Matcher::new(
+            [(1, "Mystic Punch"), (2, "Sneakerhead"), (3, "Symphony of War"), (4, "Titan's Resolve")]
+                .into_iter()
+                .chain([(5, "Tank Engine")]),
+        );
+        let (x0, _) = crate::geometry::card_span(1536, 712);
+        let left = (x0 as f32 - 20.0) / 1536.0;
+        let p = crate::geometry::pitch(1536, 712);
+        let at = |k: f32| 0.5 + k * p;
+        let lines = vec![
+            line("Tank Engine", left, 0.5),
+            line("Mystic Punch", at(-1.5), 0.5),
+            line("Sneakerhead", at(-0.5), 0.5),
+            line("Symphony of War", at(0.5), 0.5),
+            line("Titan's Resolve", at(1.5), 0.5),
+        ];
+        let ocr = FakeOcr { band: Some(lines), whole: Some(vec![]), sizes: RefCell::new(vec![]) };
+        let r = read_cards(&ocr, &m, &capture(), 1536, 712);
+        assert!(r.from_band);
+        assert_eq!(r.slots, vec![Some(1), Some(2), Some(3), Some(4)], "all four cards");
+        assert_eq!(r.lines.len(), 5, "every line read is kept in the reading");
+        assert!(in_columns(&r), "{:?}", r.cards);
+    }
+
+    #[test]
+    fn a_tracker_line_naming_a_card_does_not_win_that_name_over_the_card() {
+        // The tracker names an augment that is on offer, read cleanly at the left edge, while the
+        // card's own title is read a little wrong. The card's reading still counts.
+        let (x0, _) = crate::geometry::card_span(1536, 712);
+        let left = (x0 as f32 - 20.0) / 1536.0;
+        let ocr = FakeOcr {
+            band: Some(vec![line("Sneakerhead", 0.5, 0.5)]),
+            whole: Some(vec![
+                line("Mystic Punch", left, 0.5),
+                line("Mystic Punc", 0.26, 0.5),
+                line("Sneakerhead", 0.5, 0.5),
+                line("Symphony of War", 0.74, 0.5),
+            ]),
+            sizes: RefCell::new(vec![]),
+        };
+        let r = read_cards(&ocr, &matcher(), &capture(), 1536, 712);
+        assert!(!r.from_band, "the whole capture's reading");
+        assert_eq!(r.slots, vec![Some(1), Some(2), Some(3)], "the card keeps its name");
+        assert!(in_columns(&r), "{:?}", r.cards);
+    }
+
+    #[test]
+    fn a_tracker_line_on_the_cards_row_does_not_hide_the_third_card() {
+        // Two titles read cleanly, the third a little wrong (only the third-card search reads it),
+        // and level with them at the left edge the tracker's line naming another augment.
+        let (x0, _) = crate::geometry::card_span(1536, 712);
+        let left = (x0 as f32 - 20.0) / 1536.0;
+        let r = band_reading(vec![
+            line("Titan's Resolve", left, 0.5),
+            line("Mystic Punch", 0.26, 0.5),
+            line("Sneakerhead", 0.5, 0.5),
+            line("Symphny o Wr", 0.74, 0.5),
+        ]);
+        assert_eq!(r.slots, vec![Some(1), Some(2), Some(3)], "the third card is found");
+        assert!(in_columns(&r), "{:?}", r.cards);
     }
 
     #[test]
