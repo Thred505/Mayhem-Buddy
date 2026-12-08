@@ -3660,9 +3660,10 @@ pub(crate) mod tests {
         r.tick(&mut env, t0);
         assert!(r.overlay().combo.as_ref().is_some_and(|c| c.expanded), "the tracker while dead");
         // A Maestro screen comes up while dead. Its left title sits where the tracker is drawn
-        // (x 330 to 370; the tracker's shade reaches 404), so it can't be read through it.
+        // (x 260 to 300; the tracker's shade reaches 293 at 70 %, 404 before), so it can't be read
+        // through it.
         let mut four = cards_at(&[-1.5, -0.5, 0.5, 1.5]);
-        paint_at(&mut four, 1536, title_at(350), MP);
+        paint_at(&mut four, 1536, title_at(280), MP);
         for (slot, rgb) in [(1, SH), (2, SW), (3, BW)] {
             paint_at(&mut four, 1536, title_block(Layout::Four, slot), rgb);
         }
