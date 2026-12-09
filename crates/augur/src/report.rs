@@ -65,6 +65,60 @@ pub fn clear_bands(dir: &Path) -> usize {
         .count()
 }
 
+/// What a clear took: how many files, and their bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cleared {
+    pub files: usize,
+    pub bytes: u64,
+}
+
+impl Cleared {
+    /// "Logs cleared: 12 files, 5.3 MB".
+    pub fn line(&self) -> String {
+        let files = if self.files == 1 { "file" } else { "files" };
+        format!("Logs cleared: {} {files}, {:.1} MB", self.files, self.bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+/// Delete the files Augur writes in its logs folder `dir`, except those in `keep`: the last run's
+/// log, the game logs, the saved title bands, the Live Client field names and the watch logs, each
+/// with its rolled-over copy. augur.log is never deleted (the game loop empties it). Nothing else is
+/// touched: not a name Augur doesn't make, not a folder, not the launcher's log. A missing folder
+/// has nothing to clear, and a file that can't be deleted stays and isn't counted.
+pub fn clear_logs(dir: &Path, keep: &[PathBuf]) -> Cleared {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Cleared::default() };
+    let mut cleared = Cleared::default();
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        let ours = path.file_name().and_then(|n| n.to_str()).is_some_and(augur_made);
+        let file = entry.file_type().is_ok_and(|t| t.is_file());
+        if !ours || !file || keep.contains(&path) {
+            continue;
+        }
+        let bytes = entry.metadata().map_or(0, |m| m.len());
+        if std::fs::remove_file(&path).is_ok() {
+            cleared.files += 1;
+            cleared.bytes += bytes;
+        }
+    }
+    cleared
+}
+
+/// Whether `name` is one of the files Augur writes in its logs folder, other than augur.log, by its
+/// exact pattern: a fixed name, or a prefix, the zero-padded time `stamp` makes, and a suffix.
+fn augur_made(name: &str) -> bool {
+    let stamped = |prefix: &str, suffix: &str| {
+        name.strip_prefix(prefix)
+            .and_then(|rest| rest.strip_suffix(suffix))
+            .is_some_and(|time| !time.is_empty() && time.bytes().all(|b| b.is_ascii_digit()))
+    };
+    matches!(name, "augur.old.log" | "watch.log" | "watch.old.log")
+        || stamped("game-", ".log")
+        || stamped("game-", ".old.log")
+        || stamped("band-", ".png")
+        || stamped("live-fields-", ".txt")
+}
+
 /// Milliseconds since 1970, zero-padded, for file names that sort by time.
 pub fn stamp() -> String {
     format!("{:015}", millis())
@@ -204,6 +258,25 @@ impl Log {
         self
     }
 
+    /// Where the log is written.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Empty the file in place, the way `roll_over` clears one. It's closed first, then cut to
+    /// nothing through a handle of its own: on Windows one that only appends can't change the length,
+    /// and one that doesn't append would go on writing at its old offset. Then it's opened again to
+    /// append. Returns the bytes it held, once emptied; `None` when it couldn't be.
+    pub fn clear(&mut self) -> Option<u64> {
+        let held = std::fs::metadata(&self.path).map_or(0, |m| m.len());
+        self.file = None;
+        let cleared =
+            std::fs::OpenOptions::new().write(true).open(&self.path).and_then(|f| f.set_len(0)).is_ok();
+        self.held = None;
+        self.reopen();
+        cleared.then_some(held)
+    }
+
     pub fn say(&mut self, line: &str) {
         self.say_at(line, Instant::now());
     }
@@ -294,7 +367,7 @@ impl Log {
 }
 
 /// `augur.log` -> `augur.old.log`.
-fn old_path(path: &Path) -> PathBuf {
+pub(crate) fn old_path(path: &Path) -> PathBuf {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("log");
     path.with_file_name(format!("{stem}.old.log"))
 }
@@ -619,6 +692,82 @@ mod tests {
             }
         }
         assert_eq!(&line[19..], " text");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clearing_takes_only_the_files_augur_makes_and_keeps_the_ones_asked() {
+        let dir = std::env::temp_dir().join(format!("augur-test-clear-logs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // A folder with a log's name is never deleted.
+        std::fs::create_dir_all(dir.join("game-000000000000009.log")).unwrap();
+        let gone = [
+            "augur.old.log",
+            "watch.log",
+            "watch.old.log",
+            "game-000000000000001.log",
+            "game-000000000000001.old.log",
+            "band-000000000000002.png",
+            "live-fields-000000000000003.txt",
+        ];
+        let stay = [
+            "augur.log",
+            "launcher.log",
+            "game-notes.log",
+            "band-.png",
+            "band-12a.png",
+            "live-fields-1.txt.bak",
+            "notes.txt",
+            "game-000000000000004.log",
+            "game-000000000000004.old.log",
+        ];
+        for (i, name) in gone.iter().chain(stay.iter()).enumerate() {
+            std::fs::write(dir.join(name), vec![b'x'; 10 * (i + 1)]).unwrap();
+        }
+        let keep = [dir.join("game-000000000000004.log"), dir.join("game-000000000000004.old.log")];
+        let cleared = clear_logs(&dir, &keep);
+        let bytes: u64 = (1..=gone.len() as u64).map(|i| 10 * i).sum();
+        assert_eq!(cleared, Cleared { files: gone.len(), bytes });
+        for name in gone {
+            assert!(!dir.join(name).exists(), "{name} is one of Augur's, so it goes");
+        }
+        for name in stay {
+            assert!(dir.join(name).exists(), "{name} stays");
+        }
+        assert!(dir.join("game-000000000000009.log").is_dir());
+        assert_eq!(clear_logs(&dir.join("missing"), &[]), Cleared::default(), "no folder, nothing to clear");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_cleared_line() {
+        assert_eq!(Cleared { files: 1, bytes: 0 }.line(), "Logs cleared: 1 file, 0.0 MB");
+        assert_eq!(
+            Cleared { files: 12, bytes: 5 * 1024 * 1024 + 300_000 }.line(),
+            "Logs cleared: 12 files, 5.3 MB"
+        );
+    }
+
+    #[test]
+    fn clearing_a_log_empties_it_and_its_next_line_starts_the_file() {
+        let dir = std::env::temp_dir().join(format!("augur-test-clear-one-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("augur.log");
+        // Started fresh, as the game loop starts augur.log: a handle that doesn't append.
+        let mut log = Log::fresh(&path, false).unwrap().capped(LOG_CAP);
+        log.say("one");
+        log.say("two");
+        let held = std::fs::metadata(&path).unwrap().len();
+        assert_eq!(log.clear(), Some(held));
+        assert_eq!(log.path(), path.as_path());
+        log.say("three");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.lines().count(), 1, "{text:?}");
+        assert!(
+            text.ends_with(" three\n") && !text.contains('\0'),
+            "no gap where the old lines were: {text:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
