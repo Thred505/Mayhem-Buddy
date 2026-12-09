@@ -261,10 +261,10 @@ pub enum Pace {
 }
 
 impl Pace {
-    /// The pace at `level` with `recorded` picks so far; `window` while within `FAST_WINDOW` of a
-    /// pick level or a pick. The cards up win, then dead, then a pick owed, then the window. `None`
-    /// while the level isn't known.
-    pub fn of(level: i64, recorded: usize, cards_up: bool, dead: bool, window: bool) -> Option<Pace> {
+    /// The pace at `level` with `picks` of the four pick levels' so far; `window` while within
+    /// `FAST_WINDOW` of a pick level or a pick. The cards up win, then dead, then a pick owed, then
+    /// the window. `None` while the level isn't known.
+    pub fn of(level: i64, picks: usize, cards_up: bool, dead: bool, window: bool) -> Option<Pace> {
         if level <= 0 {
             return None;
         }
@@ -272,11 +272,11 @@ impl Pace {
             Pace::Cards
         } else if dead {
             Pace::Dead
-        } else if picks_due(level) > recorded {
+        } else if picks_due(level) > picks {
             Pace::Owed
         } else if window {
             Pace::Window
-        } else if recorded >= PICK_LEVELS.len() {
+        } else if picks >= PICK_LEVELS.len() {
             Pace::Finished
         } else {
             Pace::Alive
@@ -819,7 +819,7 @@ mod tests {
     #[test]
     fn the_reader_s_pace_in_the_order_that_decides_it() {
         use Pace::*;
-        // (level, recorded, cards up, dead, window): the pace.
+        // (level, picks, cards up, dead, window): the pace.
         let rows = [
             ((0, 0, true, true, true), None),
             // The cards up win.
@@ -848,9 +848,9 @@ mod tests {
             ((15, 4, false, false, false), Some(Finished)),
             ((18, 5, false, false, false), Some(Finished)),
         ];
-        for ((level, recorded, cards_up, dead, window), pace) in rows {
-            let row = (level, recorded, cards_up, dead, window);
-            assert_eq!(Pace::of(level, recorded, cards_up, dead, window), pace, "{row:?}");
+        for ((level, picks, cards_up, dead, window), pace) in rows {
+            let row = (level, picks, cards_up, dead, window);
+            assert_eq!(Pace::of(level, picks, cards_up, dead, window), pace, "{row:?}");
         }
         let pauses = [Owed, Dead, Window, Alive, Finished, Cards].map(Pace::pause);
         let want = [SCAN_FAST, SCAN_FAST, SCAN_FAST, HEARTBEAT, HEARTBEAT_FINISHED, SCAN_CARDS];
@@ -1112,7 +1112,10 @@ mod tests {
         assert!(!w.open());
         // Augur came in late: that, not the potions.
         let mut w = StartWindow::default();
-        assert_eq!(w.answer(&[], &[2031], secs(90), t), Some(StartEnd::NotShown(StartGone::Late(START_CAP))));
+        assert_eq!(
+            w.answer(&[], &[2031], secs(90), t),
+            Some(StartEnd::NotShown(StartGone::Late(Duration::from_secs(90))))
+        );
     }
 
     #[test]

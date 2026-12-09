@@ -914,7 +914,7 @@ fn alive_with_the_compact_tracker_up_wakes_ten_times_a_second_and_repaints_nothi
 }
 
 /// Ten seconds into the game, the Start tracker is up within the alive budget: the overlay's tick, no
-/// overlay or view published while it stays the same. Measured: 200 wakes and 14 captures in its
+/// overlay or view published while it stays the same. Measured: 210 wakes and 13 captures in its
 /// first 20 s, a pass about 32 us in debug and 7 us in release on Linux. The whole start bought
 /// between two answers takes it down with one publish, back to the compact tracker.
 #[test]
