@@ -170,7 +170,9 @@ impl Scene<'_> {
         self.styles
             .styles
             .iter()
-            .filter(|s| (s.source == Source::Hand && s.kind != Kind::Champion) || self.suits(s))
+            // A generic hand style starts for anyone who takes its card (the haste loop works for
+            // all champions), but a unique one only for a champion it suits.
+            .filter(|s| (s.source == Source::Hand && s.kind != Kind::Champion && !s.fun) || self.suits(s))
             .filter(|s| self.picks.iter().any(|p| s.core.contains(p)))
             .filter_map(|s| {
                 let held = self.picks.iter().filter(|p| Self::is_member(s, **p)).count() as u32;
@@ -284,12 +286,13 @@ impl Scene<'_> {
         recent().find_map(|p| self.reasons.feed(offer, p)).map(|line| Note::Feed { line: line.to_string() })
     }
 
-    /// A hand style that names your champion always passes; otherwise the offer's tier for your
-    /// champion must be C or better (or "few games"). Auto entries never skip it, so a chain
-    /// whose augment has gone bad since the list was built goes quiet.
+    /// A unique style (`Style::fun`, generic ones too) and a hand style that names your champion
+    /// always pass; otherwise the offer's tier for your champion must be C or better (or "few
+    /// games"). Auto entries never skip it, so a chain whose augment has gone bad since the list
+    /// was built goes quiet.
     fn passes_gate(&self, s: &Style, offer: i64) -> bool {
         let Some(c) = self.champion else { return false };
-        (s.champions.contains(&c) && s.source == Source::Hand) || self.pack.tier(c, offer) != Tier::D
+        s.fun || (s.champions.contains(&c) && s.source == Source::Hand) || self.pack.tier(c, offer) != Tier::D
     }
 
     /// The lines under the cards: "<style>: <play>", then the goal's numbers when there's a goal.
@@ -1596,6 +1599,42 @@ mod tests {
         assert_eq!(
             on.note(1003),
             Some(Note::Builds { style: "Missile loop".into(), n: 2, full: 2, star: true })
+        );
+    }
+
+    #[test]
+    fn a_unique_style_unlocks_on_a_d_card_unless_the_card_is_a_trap() {
+        let (pack, mut styles) = (sample_pack(), sample_styles(1));
+        // Missile loop suits Wukong (62) too, whose Magic Missile is D.
+        styles.styles[0].roles.push("fighter".into());
+        let note = |styles: &StylePack| scene(&pack, styles, 62, &[], None).note(1001);
+        assert_eq!(note(&styles), None, "a measured generic style stays gated on D");
+        styles.styles[0].fun = true;
+        assert_eq!(note(&styles), Some(Note::Unlocks { style: "Missile loop".into(), star: true }));
+        styles.traps.insert(62, vec![1001]);
+        assert_eq!(note(&styles), None, "a trap still wins");
+    }
+
+    #[test]
+    fn a_unique_generic_style_starts_only_for_a_champion_it_suits() {
+        // Tristana (18), a marksman, takes Clown College (here Magic Missile, 1001): Kamikaze is
+        // for tanks and fighters.
+        let (pack, mut styles) = (sample_pack(), sample_styles(1));
+        let kamikaze = &mut styles.styles[0];
+        (kamikaze.name, kamikaze.roles, kamikaze.fun) =
+            ("Kamikaze".into(), vec!["tank".into(), "fighter".into()], true);
+        let annie = styles.champions[&1].clone();
+        styles.champions.insert(18, ChampionData { roles: vec!["marksman".into()], ..annie });
+        let tristana = scene(&pack, &styles, 18, &[1001], None);
+        assert_eq!(tristana.active(), None);
+        assert_eq!(tristana.note(1003), None, "no ✦ Builds Kamikaze");
+        // A measured generic style keeps today's rule: it starts for anyone (archmage-loop's).
+        styles.styles[0].fun = false;
+        let plain = scene(&pack, &styles, 18, &[1001], None);
+        assert_eq!(plain.active().map(|s| s.name.as_str()), Some("Kamikaze"));
+        assert_eq!(
+            plain.note(1003),
+            Some(Note::Builds { style: "Kamikaze".into(), n: 2, full: 2, star: false })
         );
     }
 }
