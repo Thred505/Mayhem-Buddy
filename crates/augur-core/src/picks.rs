@@ -177,7 +177,7 @@ impl Tracker {
         self.picks.iter().filter_map(|p| if let Pick::Known(id) = p { Some(*id) } else { None }).collect()
     }
 
-    /// The slots of the screen the newest pick came from, as it closed (34's pick count reads it
+    /// The slots of the screen the newest pick came from, as it closed (the runner's pick count reads it
     /// as the pick lands). A pick clicked as the cards went lands at the settle, the next screen or
     /// the game's end: each time this is still that hidden screen, never the next one.
     pub fn closed(&self) -> Option<&[Option<i64>]> {
@@ -320,6 +320,9 @@ impl Tracker {
             if s.unread < UNREAD_TO_HIDE {
                 return vec![];
             }
+            // The cards stayed in view by the pixel check all that time: a click as they went
+            // wasn't the pick.
+            s.went = None;
         } else {
             s.held.clear();
             (s.away, s.unread_last) = (true, false);
@@ -410,6 +413,10 @@ impl Tracker {
             return vec![];
         }
         let how = if s.unread_last { How::Unread } else { How::InView };
+        if s.frame_of(x, y).is_some() {
+            // A newer click on a card supersedes the ones held before it.
+            s.held.clear();
+        }
         vec![s.choose(x, y, how)]
     }
 }
@@ -721,7 +728,7 @@ mod tests {
         t.missed();
         t.click(MIDDLE.0, MIDDLE.1);
         assert_eq!(t.seen(&ABC, frames()), vec![Event::Chose(1)]);
-        // A tooltip: unread looks, then a click on the hovered card that picks it (P-1). Unread
+        // A tooltip: unread looks, then a click on the hovered card that picks it. Unread
         // looks don't count toward the close: five looks without the cards do.
         let mut t = Tracker::default();
         t.seen(&ABC, frames());
@@ -734,7 +741,7 @@ mod tests {
 
     #[test]
     fn a_long_hover_keeps_the_cards_up_until_fifteen_seconds_of_unread_looks() {
-        // B-4: a tooltip over two titles. The pixel check still sees the cards.
+        // A tooltip over two titles. The pixel check still sees the cards.
         let mut t = Tracker::default();
         t.seen(&ABC, frames());
         for _ in 1..UNREAD_TO_HIDE {
@@ -749,7 +756,7 @@ mod tests {
         t.seen(&ABC, frames());
         let all: Vec<_> = (0..UNREAD_TO_HIDE).flat_map(|_| t.unread()).collect();
         assert_eq!(all, vec![Event::Hidden { clicks: 0, went: None }]);
-        // A card clicked in view, then the pixel check stuck on "yes" for 15 s (36): that's the pick.
+        // A card clicked in view, then the pixel check stuck on "yes" for 15 s: that's the pick.
         let mut t = Tracker::default();
         t.seen(&ABC, frames());
         t.click(MIDDLE.0, MIDDLE.1);
@@ -759,7 +766,7 @@ mod tests {
 
     #[test]
     fn a_held_click_the_cards_outlast_was_not_the_pick() {
-        // The show control, or a popup's close button, over a card's frame (P-5, R2-3).
+        // The show control, or a popup's close button, over a card's frame.
         let mut t = Tracker::default();
         t.seen(&ABC, frames());
         close_cards(&mut t);
@@ -768,9 +775,9 @@ mod tests {
         assert_eq!(t.seen(&ABC, frames()), vec![]);
         assert_eq!(t.seen(&ABC, frames()), vec![]);
         assert_eq!(t.seen(&ABC, frames()), vec![Event::ChoiceDropped(0)], "three reads later: they stayed");
-        t.click(1328, 700); // the pick, outside every frame (F-3)
+        t.click(1328, 700); // the pick, outside every frame
         assert_eq!(close_cards(&mut t), vec![Event::Hidden { clicks: 2, went: None }], "not a wrong pick");
-        // A held click the cards don't outlast is the pick: the cards go at once (Yasuo, F-2).
+        // A held click the cards don't outlast is the pick: the cards go at once.
         let mut t = Tracker::default();
         t.seen(&ABC, frames());
         close_cards(&mut t);
@@ -806,7 +813,7 @@ mod tests {
         let mut t = hidden_after(&ABC);
         let next = [Some(1), Some(5), Some(6)];
         assert_eq!(t.seen(&next, frames()), vec![unknown(0), Event::Shown(next.to_vec())]);
-        // One the same, one changed and one unread is too little after a hide (P-4).
+        // One the same, one changed and one unread is too little after a hide.
         let mut t = hidden_after(&ABC);
         let next = [Some(1), Some(7), None];
         assert_eq!(t.seen(&next, frames()), vec![unknown(0), Event::Shown(next.to_vec())]);
@@ -824,7 +831,7 @@ mod tests {
 
     #[test]
     fn back_on_one_card_forgets_a_slot_it_didnt_read_and_back_on_two_keeps_it() {
-        // Back on one card, nothing changed: the slot that look left unread isn't trusted (P-4).
+        // Back on one card, nothing changed: the slot that look left unread isn't trusted.
         let mut t = Tracker::default();
         t.seen(&[Some(1), None, Some(3)], frames());
         close_cards(&mut t);
@@ -833,7 +840,7 @@ mod tests {
             vec![Event::Back, Event::ReadLate { slot: 1, id: 5 }]
         );
         assert_eq!(t.slots(), Some(vec![Some(1), Some(5), None]));
-        // Back on two: the third keeps its name, so a pick clicked as they come back is known (R2-4).
+        // Back on two: the third keeps its name, so a pick clicked as they come back is known.
         let mut t = Tracker::default();
         t.seen(&ABC, frames());
         close_cards(&mut t);
@@ -895,8 +902,33 @@ mod tests {
     }
 
     #[test]
+    fn a_click_on_a_card_in_view_supersedes_the_clicks_held_before_it() {
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.missed();
+        assert_eq!(t.click(LEFT.0, LEFT.1), vec![], "held");
+        assert_eq!(t.unread(), vec![]);
+        assert_eq!(t.click(MIDDLE.0, MIDDLE.1), vec![Event::Chose(1)]);
+        let read = t.seen(&ABC, frames());
+        assert!(!read.contains(&Event::Chose(0)), "the older click doesn't come back: {read:?}");
+        assert_eq!(close_cards(&mut t), vec![Event::Picked(2)]);
+    }
+
+    #[test]
+    fn a_click_before_fifteen_seconds_of_unread_looks_is_not_the_pick_as_they_go() {
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.missed();
+        assert_eq!(t.click(MIDDLE.0, MIDDLE.1), vec![], "held");
+        let all: Vec<_> = (0..UNREAD_TO_HIDE).flat_map(|_| t.unread()).collect();
+        assert_eq!(all, vec![Event::Hidden { clicks: 0, went: None }]);
+        assert_eq!(t.settle(), vec![]);
+        assert_eq!(t.picks(), &[]);
+    }
+
+    #[test]
     fn a_click_as_the_cards_go_is_the_pick_when_they_dont_come_back() {
-        // 36's case (R2-8 too): a pixel "no", then the pick click, then the cards are gone.
+        // A pixel "no", then the pick click, then the cards are gone.
         let mut t = gone_after_a_click();
         assert_eq!(t.seen(&DEF, frames()), vec![Event::PickedGoing(2), Event::Shown(DEF.to_vec())]);
         assert_eq!(t.picks(), &[Pick::Known(2)]);
@@ -975,7 +1007,7 @@ mod tests {
 
     #[test]
     fn the_screen_a_pick_came_from_is_the_hidden_one_wherever_its_pick_lands() {
-        // 36 for 34's pick count, which reads `closed()` as a pick lands: a pick clicked as the
+        // The runner's pick count reads `closed()` as a pick lands. A pick clicked as the
         // cards went lands at the settle, the next screen or the game's end, from the hidden screen.
         let mut t = gone_after_a_click();
         assert_eq!(t.closed(), None, "nothing closed yet");

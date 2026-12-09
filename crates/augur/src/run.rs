@@ -1331,8 +1331,9 @@ impl<'a> Runner<'a> {
             self.hide_ended(now.saturating_duration_since(at));
         }
         let events = self.tracker.finish();
+        // No `count_picks` here: `counts` is reset below and nothing reads it after this.
         self.report(events);
-        self.say_outside_more(); // the cards in view at the end (R2-10)
+        self.say_outside_more(); // the cards in view at the end
         let picks = self.tracker.picks().to_vec();
         let line = format!("Game over. Picks recorded: {}", self.pick_names(&picks));
         self.say(&line);
@@ -3725,7 +3726,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_click_long_into_a_hide_counts_at_the_next_look() {
-        // Picked late, when dead (36's check): the cards back after a long hide, clicked at once.
+        // Picked late, when dead: the cards back after a long hide, clicked at once.
         // A pick is owed, so the looks come every 0.5 s and a click can't bring one sooner.
         let dir = logs_dir("run-hidden-click");
         let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
@@ -3805,7 +3806,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_pentakill_screen_clicked_as_it_went_stays_the_event_s_at_the_settle_and_at_the_next_screen() {
-        // 36 for 34's pick count, which asks `closed()` which screen a pick came from as it lands.
+        // The runner's pick count asks `closed()` which screen a pick came from as it lands.
         // Clicked as the cards went, the pick lands at the settle or at the next screen: each time
         // from the hidden screen, so the event's pick stays the event's and level 3's stays owed.
         let dir = logs_dir("run-went-event");
@@ -3870,7 +3871,7 @@ pub(crate) mod tests {
         let t0 = Instant::now();
         let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
         let at = hide(&mut r, &mut env, &ocr, t0, 0);
-        assert_eq!(r.tracker.picks(), &[], "no pick until the game's end (R2-7)");
+        assert_eq!(r.tracker.picks(), &[], "no pick until the game's end");
         env.hook_events = 1234;
         env.hook_late = 16;
         env.session("EndOfGame", 2400, 77);
@@ -3886,6 +3887,45 @@ pub(crate) mod tests {
             game.contains("Mouse hook: 1234 mouse events, the slowest reached Augur 16 ms after it happened"),
             "{game}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_new_reader_lines_read_as_planned() {
+        let dir = logs_dir("run-reader-lines");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
+        // A pixel "no", then a click outside every frame as the cards come back: the next look
+        // reads them and applies the held click.
+        ocr.0.borrow_mut().clear();
+        env.screen = Some(capture_of(&screen_with_cards(false)).0);
+        tick_until(&mut r, &mut env, t0, 0, 400);
+        env.clicks = vec![(10, 10)];
+        unhide(&mut env, &ocr);
+        tick_until(&mut r, &mut env, t0, 400, 1_000);
+        let game = read_log(&dir, "game-");
+        assert!(
+            game.contains(
+                "Click outside the cards at x 0.005, y 0.009 of the game window, made while they were out of view"
+            ),
+            "{game}"
+        );
+        // The same, with a click on card 2: the cards stay, so it wasn't the pick.
+        ocr.0.borrow_mut().clear();
+        env.screen = Some(capture_of(&screen_with_cards(false)).0);
+        tick_until(&mut r, &mut env, t0, 1_000, 1_600);
+        env.clicks = vec![(960, 450)];
+        unhide(&mut env, &ocr);
+        tick_until(&mut r, &mut env, t0, 1_600, 5_000);
+        let game = read_log(&dir, "game-");
+        assert!(game.contains("Clicked card 2"), "{game}");
+        assert!(game.contains("The cards stayed after the click on card 2: it wasn't the pick"), "{game}");
+        // The game ends with the hook having seen nothing.
+        env.session("EndOfGame", 2400, 77);
+        tick_until(&mut r, &mut env, t0, 5_000, 7_000);
+        let game = read_log(&dir, "game-");
+        assert!(game.contains("Mouse hook: no mouse events this game"), "{game}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

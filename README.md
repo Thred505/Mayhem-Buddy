@@ -213,7 +213,7 @@ Of Riot's services, Augur talks only to the local APIs on 127.0.0.1, and checks 
 against Riot's root (`crates/augur-core/certs/riotgames.pem`). It also downloads public game data
 (AramHex and this repo on GitHub, CommunityDragon), and the launcher checks this repo's releases
 and downloads updates from them.
-While the cards are up it records where you click,
+While the cards are up, or hidden for a moment (Tab, the shop, the game's hide button), it records where you click,
 with a low-level mouse hook. In champion select it can set your summoner spells when you click a
 suggestion (the client's own local API, the same one rune and spell import tools use). It never
 sends game input and never reads game memory.

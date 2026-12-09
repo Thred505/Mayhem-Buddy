@@ -477,7 +477,7 @@ fn a_popup_over_the_cards_then_a_pick_as_they_come_back_is_a_known_pick() {
     *ocr.0.borrow_mut() = three_names();
     e.env.clicks = vec![(960, 450)];
     // The next look (the cards pace, in the watch) still finds them: the pick's animation. A click
-    // in the watch brings no look sooner (R2-7): the click check's tests are in run.rs.
+    // in the watch brings no look sooner: the click check's tests are in run.rs.
     run_until(&mut r, &mut e, t0, &mut at, 3_300);
     assert!(read_log(&dir, "game-").contains("Clicked card 2"));
     e.env.screen = Some(no_cards());
@@ -489,7 +489,7 @@ fn a_popup_over_the_cards_then_a_pick_as_they_come_back_is_a_known_pick() {
 
 #[test]
 fn a_long_hover_then_a_click_on_the_hovered_card_is_a_known_pick() {
-    // B-4 (R2-1, R2-2): a tooltip over the titles for 2.6 s. The pixel check still sees the cards;
+    // A tooltip over the titles for 2.6 s. The pixel check still sees the cards;
     // the first unread look is read, the next ones repeat it (`Same`). Then a click on card 3.
     let dir = logs_dir("long-hover");
     let ocr = Lines(RefCell::new(three_names()));
@@ -896,7 +896,7 @@ fn each_state_wakes_the_loop_within_its_budget() {
 
 #[test]
 fn a_settled_hide_through_a_fight_of_clicks_keeps_to_the_hidden_budget() {
-    // 36: a settled screen can stay hidden for minutes. Its click check and the looks the clicks
+    // A settled screen can stay hidden for minutes. Its click check and the looks the clicks
     // bring stay within 1,250 wakes and 125 captures a minute in a fight full of left clicks.
     let dir = logs_dir("wakes-settled");
     let ocr = Lines(RefCell::new(three_names()));
