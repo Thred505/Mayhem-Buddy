@@ -913,12 +913,12 @@ fn alive_with_the_compact_tracker_up_wakes_ten_times_a_second_and_repaints_nothi
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// After the first pick, the Start tracker is up within the alive budget: the overlay's tick, no
+/// Ten seconds into the game, the Start tracker is up within the alive budget: the overlay's tick, no
 /// overlay or view published while it stays the same. Measured: 200 wakes and 14 captures in its
 /// first 20 s, a pass about 32 us in debug and 7 us in release on Linux. The whole start bought
 /// between two answers takes it down with one publish, back to the compact tracker.
 #[test]
-fn the_start_tracker_after_the_first_pick_wakes_at_the_overlay_s_tick_and_goes_with_the_last_buy() {
+fn the_start_tracker_wakes_at_the_overlay_s_tick_and_goes_with_the_last_buy() {
     let dir = logs_dir("wakes-start");
     let ocr = Lines(RefCell::new(vec![]));
     let t0 = Instant::now();
@@ -942,7 +942,7 @@ fn the_start_tracker_after_the_first_pick_wakes_at_the_overlay_s_tick_and_goes_w
     ocr.0.borrow_mut().clear();
     e.env.screen = Some(small_no_cards());
     e.env.build(3, false);
-    // The quiet gap after the pick, then the Start tracker in the tracker's place.
+    // Ten seconds into the game, the Start tracker in the tracker's place.
     run_like_app(&mut r, &mut e, t0, &mut at, 8_000);
     let combo = on_screen(&e).and_then(|o| o.combo.clone()).expect("the Start tracker is up");
     assert_eq!((combo.title.as_str(), combo.expanded), ("Start", true));
