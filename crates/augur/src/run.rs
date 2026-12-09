@@ -275,13 +275,12 @@ fn after_comma(note: &Note) -> String {
     }
 }
 
-/// "Health Potion ×2" for more than one copy, the name alone for one.
+/// "Dagger ×2" for more than one copy, the name alone for one.
 fn with_count(name: String, n: usize) -> String {
     if n > 1 { format!("{name} ×{n}") } else { name }
 }
 
-/// The Start tracker's items, a repeated one with how many are left: "Doran's Ring, Health Potion
-/// ×2".
+/// The Start tracker's items, a repeated one with how many are left: "Doran's Ring, Dagger ×2".
 fn start_items(start: &Combo) -> String {
     let names: Vec<String> = start
         .items
@@ -1053,7 +1052,7 @@ impl<'a> Runner<'a> {
         names.join(", ")
     }
 
-    /// "Start: Doran's Ring, Health Potion ×2 (last held: the pick)", once a game, when the starting
+    /// "Start: Doran's Ring, Dagger ×2 (last held: the pick)", once a game, when the starting
     /// items first show; and their end at the cap.
     fn say_start(&mut self, now: Instant) {
         if let Some(end) = self.start.capped(now) {
@@ -1072,7 +1071,7 @@ impl<'a> Runner<'a> {
     }
 
     /// How the starting items ended: why they went, after their `Start:` line; or, when they never
-    /// showed, the buy that ended them first.
+    /// showed, what ended them first: a buy, or a start of only potions.
     fn say_end(&mut self, end: StartEnd) {
         let line = match end {
             StartEnd::Gone(_) if !self.start_said => return,
@@ -1085,8 +1084,11 @@ impl<'a> Runner<'a> {
             StartEnd::NotShown(StartGone::AllBought) => {
                 "Start not shown: all bought before it showed".to_string()
             }
-            // The cap only ends a window that showed.
-            StartEnd::NotShown(StartGone::Cap) => return,
+            StartEnd::NotShown(StartGone::OnlyPotions) => {
+                "Start not shown: the starting items are only potions".to_string()
+            }
+            // The cap only ends a window that showed, and a start of only potions never does.
+            StartEnd::NotShown(StartGone::Cap) | StartEnd::Gone(StartGone::OnlyPotions) => return,
         };
         self.say(&line);
     }
@@ -1870,8 +1872,8 @@ pub(crate) mod tests {
         StylePack::from_json(json).unwrap().0
     }
 
-    /// `styles()` with one build for Annie, whose starting items are Doran's Ring and two Health
-    /// Potions; Boots has a name too.
+    /// `styles()` with one build for Annie, whose starting items are Doran's Ring, two Daggers and a
+    /// Health Potion, which the Start never names; Boots has a name too.
     pub fn start_styles() -> StylePack {
         let mut styles = styles();
         styles.champions.get_mut(&1).unwrap().builds = vec![BuildOption {
@@ -1880,10 +1882,11 @@ pub(crate) mod tests {
             next: vec![],
             sets: vec![vec![3118]],
             cards: vec![],
-            starters: vec![1056, 2003, 2003],
+            starters: vec![1056, 1042, 1042, 2003],
         }];
         styles.items.extend([
             (1056, "Doran's Ring".to_string()),
+            (1042, "Dagger".to_string()),
             (2003, "Health Potion".to_string()),
             (1001, "Boots".to_string()),
         ]);
@@ -3940,7 +3943,7 @@ pub(crate) mod tests {
         let t1 = ms(t0, 3_000);
         let picked = pick_symphony(&mut r, &mut env, &ocr, t1, 3, &[]);
         tick_until(&mut r, &mut env, t1, picked, 7_200);
-        assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Health Potion", 2)]));
+        assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Dagger", 2)]));
         let game = read_log(&dir, "game-");
         assert_eq!(game.matches("Start baseline: holding nothing").count(), 1, "{game}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -3963,10 +3966,10 @@ pub(crate) mod tests {
         tick_until(&mut r, &mut env, t0, 5_700, 7_200);
         let combo = r.overlay().combo.expect("the Start tracker at the look of 7.2 s");
         assert_eq!((combo.title.as_str(), combo.expanded, combo.track.is_none()), ("Start", true, true));
-        assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Health Potion", 2)]));
+        assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Dagger", 2)]));
         let game = read_log(&dir, "game-");
         assert_eq!(game.matches("Start baseline: holding nothing").count(), 1, "{game}");
-        let line = "Start: Doran's Ring, Health Potion ×2 (last held: the pick)";
+        let line = "Start: Doran's Ring, Dagger ×2 (last held: the pick)";
         assert_eq!(game.matches(line).count(), 1, "{game}");
         tick_until(&mut r, &mut env, t0, 7_200, 20_000);
         assert_eq!(read_log(&dir, "game-").matches("Start:").count(), 1, "said once");
@@ -3983,18 +3986,17 @@ pub(crate) mod tests {
         r.swap_styles(start_styles(), "built in", &[]);
         let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
         tick_until(&mut r, &mut env, t0, picked, 7_200);
-        env.build_with(3, false, &[(2003, 1)]);
+        env.build_with(3, false, &[(1042, 1)]);
         tick_until(&mut r, &mut env, t0, 7_200, 9_000);
-        assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Health Potion", 1)]), "one potion bought");
-        // The second potion stacks in the same slot.
-        env.build_with(3, false, &[(2003, 2)]);
+        assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Dagger", 1)]), "one Dagger bought");
+        env.build_with(3, false, &[(1042, 1), (1042, 1)]);
         tick_until(&mut r, &mut env, t0, 9_000, 11_000);
         assert_eq!(start_left(&r), left(&[("Doran's Ring", 1)]));
-        // One drunk: it doesn't come back.
-        env.build_with(3, false, &[(2003, 1)]);
+        // One sold: it doesn't come back.
+        env.build_with(3, false, &[(1042, 1)]);
         tick_until(&mut r, &mut env, t0, 11_000, 13_000);
         assert_eq!(start_left(&r), left(&[("Doran's Ring", 1)]));
-        env.build_with(3, false, &[(2003, 1), (1056, 1)]);
+        env.build_with(3, false, &[(1042, 1), (1056, 1)]);
         tick_until(&mut r, &mut env, t0, 13_000, 15_000);
         assert_eq!(r.overlay(), Overlay::default(), "all bought: gone, and nothing else to track");
         let game = read_log(&dir, "game-");
@@ -4006,7 +4008,7 @@ pub(crate) mod tests {
     #[test]
     fn a_whole_start_bought_at_once_or_an_item_off_its_list_ends_the_start() {
         for (name, held, line) in [
-            ("start-all", &[(1056, 1), (2003, 2)][..], "Start gone: all bought"),
+            ("start-all", &[(1056, 1), (1042, 1), (1042, 1)][..], "Start gone: all bought"),
             ("start-off-list", &[(1001, 1)][..], "Start gone: bought Boots"),
         ] {
             let dir = logs_dir(name);
@@ -4028,20 +4030,67 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_potion_is_never_named_by_the_start_and_one_bought_ends_nothing() {
+        let dir = logs_dir("start-potions");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        r.swap_styles(start_styles(), "built in", &[]);
+        // A Health Potion held at the first answer: named by the baseline line, not by the Start.
+        let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[(2003, 1)]);
+        tick_until(&mut r, &mut env, t0, picked, 7_200);
+        assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Dagger", 2)]));
+        // Potions bought while it shows, a Refillable and its mode copy too: still there.
+        env.build_with(3, false, &[(2003, 3), (2031, 1), (772033, 1)]);
+        tick_until(&mut r, &mut env, t0, 7_200, 11_000);
+        assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Dagger", 2)]));
+        // The rest bought beside the potions: all bought.
+        env.build_with(3, false, &[(2003, 3), (1056, 1), (1042, 1), (1042, 1)]);
+        tick_until(&mut r, &mut env, t0, 11_000, 13_000);
+        assert_eq!(r.overlay(), Overlay::default());
+        let game = read_log(&dir, "game-");
+        assert!(game.contains("Start baseline: holding Health Potion\n"), "{game}");
+        assert!(game.contains("Start: Doran's Ring, Dagger ×2 (last held: the pick)\n"), "{game}");
+        assert_eq!(game.matches("Start gone: all bought").count(), 1, "{game}");
+        assert!(!game.contains("Start gone: bought"), "{game}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_start_of_only_potions_never_shows_and_the_first_pick_says_so() {
+        let dir = logs_dir("start-only-potions");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        let mut list = start_styles();
+        list.champions.get_mut(&1).unwrap().builds[0].starters = vec![2003, 2003];
+        r.swap_styles(list, "built in", &[]);
+        let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+        tick_until(&mut r, &mut env, t0, picked, 20_000);
+        assert_eq!(r.overlay(), Overlay::default());
+        let game = read_log(&dir, "game-");
+        assert_eq!(game.matches("Start not shown: the starting items are only potions").count(), 1, "{game}");
+        assert!(!game.contains("Start:") && !game.contains("Start gone"), "{game}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn what_you_hold_at_the_first_answer_leaves_the_start_and_a_start_ended_first_says_so() {
-        // A potion bought before the game's first answer: one potion left.
+        // A Dagger bought before the game's first answer: one Dagger left.
         let dir = logs_dir("start-held");
         let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
         let t0 = Instant::now();
         let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv::default();
         r.swap_styles(start_styles(), "built in", &[]);
-        let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[(2003, 1)]);
+        let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[(1042, 1)]);
         tick_until(&mut r, &mut env, t0, picked, 7_200);
-        assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Health Potion", 1)]));
+        assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Dagger", 1)]));
         let game = read_log(&dir, "game-");
-        assert!(game.contains("Start baseline: holding Health Potion\n"), "{game}");
-        assert!(game.contains("Start: Doran's Ring, Health Potion (last held: the pick)"), "{game}");
+        assert!(game.contains("Start baseline: holding Dagger\n"), "{game}");
+        assert!(game.contains("Start: Doran's Ring, Dagger (last held: the pick)"), "{game}");
         let _ = std::fs::remove_dir_all(&dir);
         // The whole start held at the first answer: never shown, and the pick says why.
         let dir = logs_dir("start-held-all");
@@ -4049,11 +4098,11 @@ pub(crate) mod tests {
         let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv::default();
         r.swap_styles(start_styles(), "built in", &[]);
-        let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[(1056, 1), (2003, 2)]);
+        let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[(1056, 1), (1042, 1), (1042, 1)]);
         tick_until(&mut r, &mut env, t0, picked, 20_000);
         assert_eq!(r.overlay(), Overlay::default());
         let game = read_log(&dir, "game-");
-        assert!(game.contains("Start baseline: holding Doran's Ring, Health Potion ×2"), "{game}");
+        assert!(game.contains("Start baseline: holding Doran's Ring, Dagger ×2"), "{game}");
         assert_eq!(game.matches("Start not shown: all bought before it showed").count(), 1, "{game}");
         assert!(!game.contains("Start:") && !game.contains("Start gone"), "{game}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -4082,12 +4131,12 @@ pub(crate) mod tests {
         let mut env = FakeEnv::default();
         // Augur started after the first pick, holding the whole start.
         r.swap_styles(start_styles(), "built in", &[]);
-        let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 7, &[(1056, 1), (2003, 2)]);
+        let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 7, &[(1056, 1), (1042, 1), (1042, 1)]);
         assert_eq!(r.tracker.known(), vec![3]);
         tick_until(&mut r, &mut env, t0, picked, 20_000);
         assert_eq!(r.overlay(), Overlay::default());
         let game = read_log(&dir, "game-");
-        assert!(game.contains("Start baseline: holding Doran's Ring, Health Potion ×2"), "{game}");
+        assert!(game.contains("Start baseline: holding Doran's Ring, Dagger ×2"), "{game}");
         assert!(!game.contains("Start:") && !game.contains("Start not shown"), "{game}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4106,17 +4155,10 @@ pub(crate) mod tests {
         tick_until(&mut r, &mut env, t0, picked, 25_200);
         assert_eq!(start_left(&r), None, "the last unread look inside the window was at 20.7 s");
         tick_until(&mut r, &mut env, t0, 25_200, 26_700);
-        assert_eq!(
-            start_left(&r),
-            left(&[("Doran's Ring", 1), ("Health Potion", 2)]),
-            "with the shop still open"
-        );
+        assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Dagger", 2)]), "with the shop still open");
         let game = read_log(&dir, "game-");
         assert!(game.contains("Cards up but unread"), "{game}");
-        assert!(
-            game.contains("Start: Doran's Ring, Health Potion ×2 (last held: unread at +19.5 s)"),
-            "{game}"
-        );
+        assert!(game.contains("Start: Doran's Ring, Dagger ×2 (last held: unread at +19.5 s)"), "{game}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4456,11 +4498,11 @@ pub(crate) mod tests {
         assert_eq!(r.tracker.known(), vec![3]);
         assert_eq!(start_left(&r), None, "the new game's start waits for its own quiet gap");
         tick_until(&mut r, &mut env, t0, at + 2_400, at + 9_000);
-        assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Health Potion", 2)]));
+        assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Dagger", 2)]));
         let log = read_log(&dir, "augur.log");
         assert_eq!(log.matches("Mayhem game started").count(), 2, "{log}");
         assert_eq!(log.matches("Start baseline:").count(), 2, "{log}");
-        assert_eq!(log.matches("Start: Doran's Ring, Health Potion ×2").count(), 2, "{log}");
+        assert_eq!(log.matches("Start: Doran's Ring, Dagger ×2").count(), 2, "{log}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4478,7 +4520,7 @@ pub(crate) mod tests {
         // Dead while it shows: the Start tracker keeps the dead tracker's place.
         env.build(3, true);
         tick_until(&mut r, &mut env, t0, 7_200, 9_200);
-        assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Health Potion", 2)]), "over the dead one");
+        assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Dagger", 2)]), "over the dead one");
         assert!(read_log(&dir, "game-").contains("Dead: Core build; buy Malignance"));
         env.build(3, false);
         *ocr.0.borrow_mut() = three_cards().0.unwrap();
@@ -4488,7 +4530,7 @@ pub(crate) mod tests {
         assert_eq!((o.cards.len(), o.combo), (3, None), "the cards win");
         // They close: the Start tracker is back while its 90 s last.
         close_cards(&mut r, &mut env, t0, 11_200);
-        assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Health Potion", 2)]), "back");
+        assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Dagger", 2)]), "back");
         let _ = std::fs::remove_dir_all(&dir);
         // Without starting items in the list, the same game shows nothing after the pick.
         let dir = logs_dir("start-none");
@@ -4516,7 +4558,7 @@ pub(crate) mod tests {
         let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv::default();
         let mut list = start_styles();
-        list.items.retain(|id, _| ![1056, 2003].contains(id));
+        list.items.retain(|id, _| ![1056, 1042].contains(id));
         r.swap_styles(list, "built in", &[]);
         // Mystic Punch, the left card, starts the Punch loop.
         in_mayhem_game(&mut env);

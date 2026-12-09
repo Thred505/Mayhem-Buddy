@@ -6,6 +6,7 @@
 //! Pure: the overlay paints what this returns.
 
 use crate::builds::PathRow;
+use crate::game::POTIONS;
 use crate::notes::{Scene, amount, base_item, label, shown};
 use crate::overlay::Item;
 use crate::styles::{Kind, Source};
@@ -127,17 +128,17 @@ impl Combo {
 }
 
 /// The "Start" tracker: your champion's main build's starting items (`BuildOption::starters`) you
-/// don't hold yet, in buying order, a repeated one once with how many copies are left; expanded,
-/// with nothing to track. `held` is, per id, the most copies held at once since the game's start,
-/// one entry per copy; ids match by `notes::base_item`. `None` without a fresh answer from the game,
-/// or with no starting item left that the list has a name for.
+/// don't hold yet, in buying order, a repeated one once with how many copies are left, never a
+/// potion (`game::POTIONS`); expanded, with nothing to track. `held` is, per id, the most copies
+/// held at once since the game's start, one entry per copy; ids match by `notes::base_item`. `None`
+/// without a fresh answer from the game, or with no starting item left that the list has a name for.
 pub fn start(scene: &Scene, held: &[i64]) -> Option<Combo> {
     scene.build?;
     let data = scene.champion.and_then(|c| scene.styles.champions.get(&c))?;
     let starters = &data.builds.first()?.starters;
     let copies = |list: &[i64], id: i64| list.iter().filter(|i| base_item(**i) == base_item(id)).count();
     let (mut items, mut counts) = (Vec::<Item>::new(), Vec::<u8>::new());
-    for id in starters {
+    for id in starters.iter().filter(|id| !POTIONS.contains(&base_item(**id))) {
         let left = copies(starters, *id).saturating_sub(copies(held, *id));
         // Each id once, at its first place, so a stack partly held keeps its place in the list.
         let listed = items.iter().any(|i| base_item(i.id) == base_item(*id));
@@ -409,7 +410,15 @@ mod tests {
     /// Long Swords; and the starting items' names, Boots among them.
     fn starting(starters: &[i64]) -> StylePack {
         let mut styles = sample_styles(1);
-        let names = [(1001, "Boots"), (1036, "Long Sword"), (1056, "Doran's Ring"), (2003, "Health Potion")];
+        let names = [
+            (1001, "Boots"),
+            (1036, "Long Sword"),
+            (1042, "Dagger"),
+            (1056, "Doran's Ring"),
+            (2003, "Health Potion"),
+            (2031, "Refillable Potion"),
+            (2033, "Corrupting Potion"),
+        ];
         styles.items.extend(names.map(|(id, name)| (id, name.to_string())));
         let option = |family, starters: &[i64]| BuildOption {
             family,
@@ -435,7 +444,7 @@ mod tests {
 
     #[test]
     fn the_start_tracker_lists_the_main_builds_starting_items_a_repeat_once_with_its_count() {
-        let (pack, styles) = (sample_pack(), starting(&[1056, 2003, 2003]));
+        let (pack, styles) = (sample_pack(), starting(&[1056, 1042, 1042]));
         let b = build(0.0, false);
         // Upgrade Immolate starts no style, as most first picks: no usual tracker, and Start still shows.
         let s = scene(&pack, &styles, 1, &[1003], Some(&b));
@@ -444,9 +453,9 @@ mod tests {
         assert_eq!((c.title.as_str(), c.expanded, c.star, c.destiny), ("Start", true, false, false));
         assert_eq!((&c.track, &c.condition, &c.tip), (&None, &None, &None));
         assert!(c.rows.is_empty(), "no paths on the Start tracker");
-        assert_eq!(ids(&c.items), vec![1056, 2003], "in buying order, the potions once");
+        assert_eq!(ids(&c.items), vec![1056, 1042], "in buying order, the Daggers once");
         assert_eq!((c.counts.as_slice(), c.count(1), c.count(9)), (&[1, 2][..], 2, 1));
-        assert_eq!(counted(&c), names(&[("Doran's Ring", 1), ("Health Potion", 2)]));
+        assert_eq!(counted(&c), names(&[("Doran's Ring", 1), ("Dagger", 2)]));
         let boots = starting(&[1001, 1056]);
         let c = start(&scene(&pack, &boots, 1, &[1003], Some(&b)), &[]).unwrap();
         assert_eq!(ids(&c.items), vec![1001, 1056], "boots too, and never the AD build's Long Swords");
@@ -454,26 +463,45 @@ mod tests {
 
     #[test]
     fn a_starter_you_hold_drops_off_the_list_copy_by_copy() {
-        let (pack, styles) = (sample_pack(), starting(&[1056, 2003, 2003]));
+        let (pack, styles) = (sample_pack(), starting(&[1056, 1042, 1042]));
         let b = build(0.0, false);
         let s = scene(&pack, &styles, 1, &[1003], Some(&b));
         let left = |held: &[i64]| start(&s, held).map(|c| counted(&c));
-        let ring_and_potion = names(&[("Doran's Ring", 1), ("Health Potion", 1)]);
-        assert_eq!(left(&[2003]), Some(ring_and_potion), "one of two potions held: ×1");
-        let potions = names(&[("Health Potion", 2)]);
-        assert_eq!(left(&[1056]), Some(potions), "a Doran's Ring held at the first answer isn't listed");
-        assert_eq!(left(&[2003, 1056, 2003]), None, "every starter held");
+        let ring_and_dagger = names(&[("Doran's Ring", 1), ("Dagger", 1)]);
+        assert_eq!(left(&[1042]), Some(ring_and_dagger), "one of two Daggers held: ×1");
+        let daggers = names(&[("Dagger", 2)]);
+        assert_eq!(left(&[1056]), Some(daggers), "a Doran's Ring held at the first answer isn't listed");
+        assert_eq!(left(&[1042, 1056, 1042]), None, "every starter held");
         assert_eq!(left(&[3070, 1036]), left(&[]), "a non-starter held changes nothing");
         let ring = names(&[("Doran's Ring", 1)]);
-        assert_eq!(left(&[2003, 2003, 2003]), Some(ring), "more copies than listed are neither");
-        assert_eq!(left(&[772003]), left(&[2003]), "a mode copy counts as its item");
-        let potion_first = starting(&[2003, 1056, 2003]);
-        let s = scene(&pack, &potion_first, 1, &[1003], Some(&b));
+        assert_eq!(left(&[1042, 1042, 1042]), Some(ring), "more copies than listed are neither");
+        assert_eq!(left(&[771042]), left(&[1042]), "a mode copy counts as its item");
+        let dagger_first = starting(&[1042, 1056, 1042]);
+        let s = scene(&pack, &dagger_first, 1, &[1003], Some(&b));
         assert_eq!(
-            start(&s, &[2003]).map(|c| ids(&c.items)),
-            Some(vec![2003, 1056]),
+            start(&s, &[1042]).map(|c| ids(&c.items)),
+            Some(vec![1042, 1056]),
             "the copy left keeps its place"
         );
+    }
+
+    #[test]
+    fn the_start_tracker_never_lists_a_potion() {
+        let (pack, b) = (sample_pack(), build(0.0, false));
+        let start_of = |starters: &[i64], held: &[i64]| {
+            let styles = starting(starters);
+            start(&scene(&pack, &styles, 1, &[1003], Some(&b)), held).map(|c| counted(&c))
+        };
+        let ring = names(&[("Doran's Ring", 1)]);
+        assert_eq!(
+            start_of(&[1056, 2003, 2003], &[]),
+            Some(ring),
+            "two Health Potions listed: neither shows"
+        );
+        let daggers = names(&[("Dagger", 2)]);
+        assert_eq!(start_of(&[1042, 2031, 1042], &[]), Some(daggers), "a Refillable Potion between");
+        assert_eq!(start_of(&[1042, 1042, 2003], &[1042]), Some(names(&[("Dagger", 1)])), "×2 counts down");
+        assert_eq!(start_of(&[2003, 2031, 2033], &[]), None, "only potions: no Start");
     }
 
     #[test]

@@ -265,6 +265,10 @@ pub const START_UNREAD_WINDOW: Duration = Duration::from_secs(20);
 /// Items whose count goes up without a buy, by base id: Poro-Snax, Stealth Ward, Farsight
 /// Alteration and Oracle Lens. The starting items never count them, unless they list them.
 pub const NOT_A_BUY: [i64; 4] = [2052, 3340, 3363, 3364];
+/// The potions, by base id: Health Potion, Refillable Potion and Corrupting Potion. The starting
+/// items never list them, and one bought is neither on the list nor off it. Elixirs and wards
+/// aren't potions.
+pub const POTIONS: [i64; 3] = [2003, 2031, 2033];
 
 /// What one card-reader look saw, for the starting items' quiet gap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -287,6 +291,8 @@ pub enum StartGone {
     OffList(i64),
     /// `START_CAP` passed.
     Cap,
+    /// Every starting item is a potion: there's nothing to show.
+    OnlyPotions,
 }
 
 /// How the starting items ended, once a game.
@@ -294,8 +300,8 @@ pub enum StartGone {
 pub enum StartEnd {
     /// They showed, then went.
     Gone(StartGone),
-    /// A buy ended them before they showed: after the pick that armed them, or before a pick that
-    /// would have.
+    /// A buy ended them before they showed (after the pick that armed them, or before a pick that
+    /// would have), or every starting item is a potion.
     NotShown(StartGone),
 }
 
@@ -322,7 +328,8 @@ enum StartPhase {
     /// No pick yet this game.
     #[default]
     Unarmed,
-    /// A buy ended them before any pick: the first pick says why, if it would have armed them.
+    /// A buy ended them before any pick, or every starting item is a potion: the first pick says
+    /// why, if it would have armed them.
     Spent(StartGone),
     /// Waiting out the quiet gap.
     Waiting(Gap),
@@ -336,13 +343,15 @@ enum StartPhase {
 /// `START_QUIET` after the game's first pick (or after a later look that held the gap open), until
 /// you hold every starting item, buy an item they don't list, or `START_CAP`, whichever comes
 /// first. The items held count from the game's first answer, so a starter held then isn't listed;
-/// an item off the list held then isn't a buy. Ids are compared by base. One per game: the caller
-/// starts a new one with each game.
+/// an item off the list held then isn't a buy. Potions (`POTIONS`) are left out: never listed, never
+/// a buy, and a start of only potions never shows. Ids are compared by base. One per game: the
+/// caller starts a new one with each game.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StartWindow {
     /// The base ids held at the game's first answer, once per copy; `None` before it.
     baseline: Option<Vec<i64>>,
-    /// The most copies of each id held at once, the baseline's included; a potion drunk stays.
+    /// The most copies of each id held at once, the baseline's included; one built into an item
+    /// stays.
     held: Vec<i64>,
     /// The most copies of each id held beyond the baseline's: the buys, for the off-list test.
     bought: Vec<i64>,
@@ -358,11 +367,15 @@ impl StartWindow {
     /// One answer from the game: the item ids you hold, once per copy, and your champion's starting
     /// items. How they ended, when this answer ends them.
     pub fn answer(&mut self, items: &[i64], starters: &[i64], now: Instant) -> Option<StartEnd> {
-        let starters: Vec<i64> = starters.iter().map(|id| base_item(*id)).collect();
+        let listed = !starters.is_empty();
+        // Potions are left out on both sides: never listed, and never a buy.
+        let starters: Vec<i64> =
+            starters.iter().map(|id| base_item(*id)).filter(|id| !POTIONS.contains(id)).collect();
         // Poro-Snax and the trinkets come and go without a buy, unless the start lists them.
         let now_held: Vec<i64> = items
             .iter()
             .map(|id| base_item(*id))
+            .filter(|id| !POTIONS.contains(id))
             .filter(|id| !NOT_A_BUY.contains(id) || starters.contains(id))
             .collect();
         let baseline = self.baseline.get_or_insert_with(|| now_held.clone());
@@ -380,8 +393,14 @@ impl StartWindow {
             return Some(cap);
         }
         if starters.is_empty() {
-            // Nothing to show for this champion: no line, and no wake.
-            self.phase = StartPhase::Over;
+            // Nothing to show for this champion, and no wake. A start of only potions says so at
+            // the first pick, as a buy before it does.
+            self.phase = match self.phase {
+                StartPhase::Unarmed | StartPhase::Spent(_) if listed => {
+                    StartPhase::Spent(StartGone::OnlyPotions)
+                }
+                _ => StartPhase::Over,
+            };
             return None;
         }
         let why = if starters.iter().all(|id| copies(&self.held, *id) >= copies(&starters, *id)) {
@@ -401,7 +420,8 @@ impl StartWindow {
 
     /// A pick recorded at `level`. The game's first arms the starting items when it's the first pick
     /// level's, so an Augur started later in the game never shows them; a later one, before they
-    /// show, holds the gap open. How they ended, when a buy ended them before this first pick.
+    /// show, holds the gap open. How they ended, when a buy (or a start of only potions) ended them
+    /// before this first pick.
     pub fn picked(&mut self, level: i64, now: Instant) -> Option<StartEnd> {
         let first_level = level < PICK_LEVELS[1];
         let (phase, end) = match self.phase {
@@ -456,14 +476,15 @@ impl StartWindow {
         })
     }
 
-    /// The base ids held at the game's first answer, once per copy, without the `NOT_A_BUY` items;
-    /// `None` before it.
+    /// The base ids held at the game's first answer, once per copy, without the `NOT_A_BUY` items
+    /// and the potions; `None` before it.
     pub fn baseline(&self) -> Option<&[i64]> {
         self.baseline.as_deref()
     }
 
     /// The base ids held since the game's first answer, once per copy: the most copies of each
-    /// held at once, without the `NOT_A_BUY` items. What `combo::start` leaves off the list.
+    /// held at once, without the `NOT_A_BUY` items and the potions. What `combo::start` leaves off
+    /// the list.
     pub fn held(&self) -> Vec<i64> {
         self.held.clone()
     }
@@ -797,8 +818,8 @@ mod tests {
         assert_eq!(scan_pause(15, 4, false), Some(HEARTBEAT_FINISHED), "all four picked");
     }
 
-    /// Doran's Ring and two Health Potions.
-    const START: [i64; 3] = [1056, 2003, 2003];
+    /// Two Daggers and Aether Wisp (a real start); potions are never starters (`POTIONS`).
+    const START: [i64; 3] = [1042, 1042, 3113];
 
     fn at(t: Instant, ms: u64) -> Instant {
         t + Duration::from_millis(ms)
@@ -920,7 +941,7 @@ mod tests {
         assert!(w.showing(at(t, 6_000)), "level 6 is still the first pick's");
         // Never armed: a start held before that pick ends with nothing to say.
         let mut w = StartWindow::default();
-        assert_eq!(w.answer(&[1056, 2003, 2003], &START, t), None);
+        assert_eq!(w.answer(&[3113, 1042, 1042], &START, t), None);
         assert_eq!(w.picked(PICK_LEVELS[1], at(t, 1_000)), None);
     }
 
@@ -928,16 +949,16 @@ mod tests {
     fn a_two_item_start_bought_one_item_at_a_time_goes_with_the_last() {
         let t = Instant::now();
         let mut w = shown(t);
-        assert_eq!(w.answer(&[2003], &START, at(t, 7_000)), None);
-        assert_eq!(w.held(), vec![2003]);
-        // The game stacks the second potion in the same slot: the id twice.
-        assert_eq!(w.answer(&[2003, 2003], &START, at(t, 9_000)), None);
-        assert_eq!(w.held(), vec![2003, 2003]);
-        assert!(w.showing(at(t, 9_000)), "Doran's Ring is still to buy");
+        assert_eq!(w.answer(&[1042], &START, at(t, 7_000)), None);
+        assert_eq!(w.held(), vec![1042]);
+        // Two Daggers: the id twice.
+        assert_eq!(w.answer(&[1042, 1042], &START, at(t, 9_000)), None);
+        assert_eq!(w.held(), vec![1042, 1042]);
+        assert!(w.showing(at(t, 9_000)), "Aether Wisp is still to buy");
         let all = Some(StartEnd::Gone(StartGone::AllBought));
-        assert_eq!(w.answer(&[2003, 2003, 1056], &START, at(t, 11_000)), all);
+        assert_eq!(w.answer(&[1042, 1042, 3113], &START, at(t, 11_000)), all);
         assert!(!w.showing(at(t, 11_000)));
-        assert_eq!(w.answer(&[2003, 2003, 1056], &START, at(t, 13_000)), None, "said once");
+        assert_eq!(w.answer(&[1042, 1042, 3113], &START, at(t, 13_000)), None, "said once");
     }
 
     #[test]
@@ -945,19 +966,19 @@ mod tests {
         let t = Instant::now();
         let mut w = shown(t);
         let all = StartGone::AllBought;
-        assert_eq!(w.answer(&[1056, 2003, 2003], &START, at(t, 7_000)), Some(StartEnd::Gone(all)));
+        assert_eq!(w.answer(&[3113, 1042, 1042], &START, at(t, 7_000)), Some(StartEnd::Gone(all)));
         assert!(!w.showing(at(t, 7_000)) && w.ends().is_none());
         // After the pick, before it shows: it never does, and says so.
         let mut w = StartWindow::default();
         w.answer(&[], &START, t);
         w.picked(3, at(t, 1_000));
-        assert_eq!(w.answer(&[1056, 2003, 2003], &START, at(t, 2_000)), Some(StartEnd::NotShown(all)));
+        assert_eq!(w.answer(&[3113, 1042, 1042], &START, at(t, 2_000)), Some(StartEnd::NotShown(all)));
         w.look(Look::Quiet, at(t, 9_000));
         assert!(!w.showing(at(t, 9_000)));
         // Before the pick: the pick says so.
         let mut w = StartWindow::default();
         w.answer(&[], &START, t);
-        assert_eq!(w.answer(&[1056, 2003, 2003], &START, at(t, 2_000)), None);
+        assert_eq!(w.answer(&[3113, 1042, 1042], &START, at(t, 2_000)), None);
         assert_eq!(w.picked(3, at(t, 3_000)), Some(StartEnd::NotShown(all)));
         w.look(Look::Quiet, at(t, 9_000));
         assert!(!w.showing(at(t, 9_000)));
@@ -965,27 +986,27 @@ mod tests {
         // A starter bought before it shows only leaves the list.
         let mut w = StartWindow::default();
         w.answer(&[], &START, t);
-        w.answer(&[1056], &START, at(t, 2_000));
+        w.answer(&[3113], &START, at(t, 2_000));
         w.picked(3, at(t, 3_000));
         w.look(Look::Quiet, at(t, 9_000));
         assert!(w.showing(at(t, 9_000)));
-        assert_eq!(w.held(), vec![1056]);
+        assert_eq!(w.held(), vec![3113]);
     }
 
     #[test]
     fn an_off_list_buy_ends_it_and_copies_beyond_the_list_are_neither() {
         let t = Instant::now();
         let mut w = shown(t);
-        // A mode copy of Doran's Ring is Doran's Ring.
-        assert_eq!(w.answer(&[221056], &START, at(t, 7_000)), None);
-        assert_eq!(w.held(), vec![1056]);
+        // A mode copy of Aether Wisp is Aether Wisp.
+        assert_eq!(w.answer(&[223113], &START, at(t, 7_000)), None);
+        assert_eq!(w.held(), vec![3113]);
         let mut w = shown(t);
-        // A third potion is more than the start lists, and not off the list.
-        assert_eq!(w.answer(&[2003, 2003, 2003], &START, at(t, 7_000)), None);
+        // A third Dagger is more than the start lists, and not off the list.
+        assert_eq!(w.answer(&[1042, 1042, 1042], &START, at(t, 7_000)), None);
         assert!(w.showing(at(t, 7_000)));
         let mut w = shown(t);
         let boots = StartGone::OffList(1001);
-        assert_eq!(w.answer(&[2003, 1001], &START, at(t, 7_000)), Some(StartEnd::Gone(boots)));
+        assert_eq!(w.answer(&[1042, 1001], &START, at(t, 7_000)), Some(StartEnd::Gone(boots)));
         assert!(!w.showing(at(t, 7_000)));
         // Off the list before it shows: it never does, and says so at the pick.
         let mut w = StartWindow::default();
@@ -1015,40 +1036,88 @@ mod tests {
         assert!(w.showing(at(t, 7_000)) && w.baseline() == Some(&[][..]));
         // One the start lists counts like any starter.
         let mut w = shown(t);
-        assert_eq!(w.answer(&[3340], &[1056, 3340], at(t, 7_000)), None);
+        assert_eq!(w.answer(&[3340], &[3113, 3340], at(t, 7_000)), None);
         assert_eq!(w.held(), vec![3340]);
         let all = Some(StartEnd::Gone(StartGone::AllBought));
-        assert_eq!(w.answer(&[3340, 1056], &[1056, 3340], at(t, 9_000)), all);
+        assert_eq!(w.answer(&[3340, 3113], &[3113, 3340], at(t, 9_000)), all);
     }
 
     #[test]
-    fn a_potion_drunk_after_it_is_bought_stays_held() {
+    fn a_dagger_built_into_an_item_after_it_is_bought_stays_held() {
         let t = Instant::now();
         let mut w = shown(t);
-        w.answer(&[2003, 2003], &START, at(t, 7_000));
-        w.answer(&[2003], &START, at(t, 9_000));
+        w.answer(&[1042, 1042], &START, at(t, 7_000));
+        w.answer(&[1042], &START, at(t, 9_000));
         w.answer(&[], &START, at(t, 11_000));
-        assert_eq!(w.held(), vec![2003, 2003], "drunk, not sold");
-        // Bought again after one is drunk: still the most held at once, so not counted.
-        w.answer(&[2003, 2003], &START, at(t, 13_000));
-        assert_eq!(w.held(), vec![2003, 2003]);
+        assert_eq!(w.held(), vec![1042, 1042], "built into an item, not sold");
+        // Bought again after one is built into an item: still the most held at once, so not counted.
+        w.answer(&[1042, 1042], &START, at(t, 13_000));
+        assert_eq!(w.held(), vec![1042, 1042]);
         let all = Some(StartEnd::Gone(StartGone::AllBought));
-        assert_eq!(w.answer(&[1056], &START, at(t, 15_000)), all);
+        assert_eq!(w.answer(&[3113], &START, at(t, 15_000)), all);
+    }
+
+    #[test]
+    fn a_potion_is_never_a_starter_and_never_a_buy() {
+        let t = Instant::now();
+        assert_eq!(POTIONS, [2003, 2031, 2033]);
+        // Anivia's start: Blasting Wand, Refillable Potion and Tear of the Goddess.
+        let start = [1026, 2031, 3070];
+        let mut w = StartWindow::default();
+        assert_eq!(w.answer(&[2003], &start, t), None);
+        assert_eq!(w.baseline(), Some(&[][..]), "a potion held at the first answer isn't held");
+        w.picked(3, t);
+        w.look(Look::Quiet, at(t, 5_000));
+        assert!(w.showing(at(t, 5_000)));
+        // Any potion bought, a mode copy too, ends nothing and isn't held.
+        for id in POTIONS {
+            assert_eq!(w.answer(&[id, 220000 + id], &start, at(t, 7_000)), None, "{id}");
+        }
+        assert!(w.showing(at(t, 7_000)) && w.held().is_empty());
+        // The two that aren't potions: all bought, the potion never needed.
+        let all = Some(StartEnd::Gone(StartGone::AllBought));
+        assert_eq!(w.answer(&[1026, 3070], &start, at(t, 9_000)), all);
+        // Two Daggers with a potion listed: the Daggers alone end it.
+        let mut w = shown(t);
+        let start = [1042, 1042, 2003];
+        assert_eq!(w.answer(&[1042, 2003], &start, at(t, 7_000)), None);
+        assert_eq!(w.answer(&[1042, 1042], &start, at(t, 9_000)), all);
+    }
+
+    #[test]
+    fn a_start_of_only_potions_never_shows_and_the_first_pick_says_so() {
+        let t = Instant::now();
+        let only = StartEnd::NotShown(StartGone::OnlyPotions);
+        let mut w = StartWindow::default();
+        assert_eq!(w.answer(&[], &[2003, 2003], t), None);
+        assert_eq!(w.picked(3, at(t, 1_000)), Some(only));
+        w.look(Look::Quiet, at(t, 9_000));
+        assert!(!w.showing(at(t, 9_000)));
+        assert_eq!(w.answer(&[2003], &[2003, 2003], at(t, 10_000)), None);
+        assert_eq!(w.picked(3, at(t, 11_000)), None, "said once");
+        // No starting items at all: nothing to say.
+        let mut w = StartWindow::default();
+        assert_eq!(w.answer(&[], &[], t), None);
+        assert_eq!(w.picked(3, at(t, 1_000)), None);
+        // A first pick past the first pick level (Augur started late): nothing either.
+        let mut w = StartWindow::default();
+        w.answer(&[], &[2031], t);
+        assert_eq!(w.picked(PICK_LEVELS[1], at(t, 1_000)), None);
     }
 
     #[test]
     fn what_the_first_answer_holds_is_held_and_never_off_the_list() {
         let t = Instant::now();
-        // A potion bought before the game's first answer is held, so it isn't listed.
+        // A Dagger bought before the game's first answer is held, so it isn't listed.
         let mut w = StartWindow::default();
         assert_eq!(w.baseline(), None);
-        w.answer(&[2003], &START, t);
-        assert_eq!((w.baseline(), w.held()), (Some(&[2003][..]), vec![2003]));
+        w.answer(&[1042], &START, t);
+        assert_eq!((w.baseline(), w.held()), (Some(&[1042][..]), vec![1042]));
         w.picked(3, t);
         w.look(Look::Quiet, at(t, 5_000));
-        assert!(w.showing(at(t, 5_000)), "Doran's Ring and a potion are left");
-        assert_eq!(w.answer(&[2003, 2003], &START, at(t, 7_000)), None);
-        assert_eq!(w.held(), vec![2003, 2003]);
+        assert!(w.showing(at(t, 5_000)), "Aether Wisp and a Dagger are left");
+        assert_eq!(w.answer(&[1042, 1042], &START, at(t, 7_000)), None);
+        assert_eq!(w.held(), vec![1042, 1042]);
         // An item off the list held at the first answer (Augur started late) isn't a buy.
         let mut w = StartWindow::default();
         w.answer(&[3089], &START, t);
@@ -1058,7 +1127,7 @@ mod tests {
         assert!(w.showing(at(t, 7_000)));
         // A whole start held at the first answer never shows, and the pick says so.
         let mut w = StartWindow::default();
-        assert_eq!(w.answer(&[1056, 2003, 2003], &START, t), None);
+        assert_eq!(w.answer(&[3113, 1042, 1042], &START, t), None);
         let all = Some(StartEnd::NotShown(StartGone::AllBought));
         assert_eq!(w.picked(3, at(t, 1_000)), all);
         w.look(Look::Quiet, at(t, 7_000));

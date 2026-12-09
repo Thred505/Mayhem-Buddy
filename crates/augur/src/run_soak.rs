@@ -948,9 +948,9 @@ fn the_start_tracker_after_the_first_pick_wakes_at_the_overlay_s_tick_and_goes_w
         "nothing changed, so nothing repaints"
     );
     assert!(e.captures - captures <= ALIVE_COMPACT_CAPTURES / 3, "{} captures", e.captures - captures);
-    // The whole start bought between two answers, the potions in one slot.
+    // The whole start bought between two answers.
     let published = e.published.len();
-    e.env.build_with(3, false, &[(1056, 1), (2003, 2)]);
+    e.env.build_with(3, false, &[(1056, 1), (1042, 1), (1042, 1)]);
     run_like_app(&mut r, &mut e, t0, &mut at, 2_500);
     let combo = on_screen(&e).and_then(|o| o.combo.clone()).expect("the compact tracker");
     assert_eq!((combo.title.as_str(), combo.expanded), ("Punch loop", false));
@@ -960,7 +960,7 @@ fn the_start_tracker_after_the_first_pick_wakes_at_the_overlay_s_tick_and_goes_w
     assert!(wakes <= ALIVE_COMPACT_WAKES && published == 0, "after: {wakes} wakes, {published} published");
     assert!(captures <= ALIVE_COMPACT_CAPTURES, "{captures} captures");
     let game = read_log(&dir, "game-");
-    assert_eq!(game.matches("Start: Doran's Ring, Health Potion ×2").count(), 1, "{game}");
+    assert_eq!(game.matches("Start: Doran's Ring, Dagger ×2").count(), 1, "{game}");
     assert_eq!(game.matches("Start gone: all bought").count(), 1, "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
