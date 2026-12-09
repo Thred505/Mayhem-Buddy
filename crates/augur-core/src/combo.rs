@@ -2,7 +2,7 @@
 //! you're going for, how far along you are, the rank to hold and the next items as icons; while
 //! you're dead, and for `AFTER_RESPAWN` after, it grows to name the items, or to show the item paths
 //! (`builds::PathRow`).
-//! After the first pick, the "Start" tracker (`start`) names the starting items to buy.
+//! Ten seconds into the game, the "Start" tracker (`start`) names the starting items to buy.
 //! Pure: the overlay paints what this returns.
 
 use crate::builds::PathRow;
