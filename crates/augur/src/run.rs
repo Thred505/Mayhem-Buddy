@@ -18,7 +18,7 @@ use augur_core::live_fields;
 use augur_core::lobby::LobbySpells;
 use augur_core::localapi::{QUICK, Response};
 use augur_core::matcher::Matcher;
-use augur_core::notes::{Dead, Note, Scene, base_item};
+use augur_core::notes::{Dead, Note, STAR, Scene, base_item};
 use augur_core::overlay::Overlay;
 use augur_core::pack::DataPack;
 use augur_core::picks::{Check, Event, Pick, Tracker, check};
@@ -304,10 +304,16 @@ fn lower_first(text: &str) -> String {
 
 /// A note as it reads after a comma. Only a note that starts with a word of ours loses its
 /// capital: a pair, a feed or a reason can start with a name or an acronym ("AP augment, you're
-/// AD"), and a goal starts with "+".
+/// AD"), and a goal starts with "+". A unique style's star stays in front ("✦ unlocks Kamikaze").
 fn after_comma(note: &Note) -> String {
     match note {
-        Note::Builds { .. } | Note::Unlocks { .. } => lower_first(&note.text()),
+        Note::Builds { .. } | Note::Unlocks { .. } => {
+            let text = note.text();
+            match text.strip_prefix(STAR) {
+                Some(rest) => format!("{STAR}{}", lower_first(rest)),
+                None => lower_first(&text),
+            }
+        }
         Note::Goal { .. } | Note::Pair { .. } | Note::Feed { .. } | Note::Reason { .. } => note.text(),
     }
 }
@@ -2391,6 +2397,12 @@ pub(crate) mod tests {
         assert_eq!(
             note(Note::Builds { style: "Punch loop".into(), n: 2, full: 2, star: false }),
             "builds Punch loop (2 of 2)"
+        );
+        // A unique style's note keeps its star; the word after it loses its capital.
+        assert_eq!(note(Note::Unlocks { style: "Kamikaze".into(), star: true }), "✦ unlocks Kamikaze");
+        assert_eq!(
+            note(Note::Builds { style: "Bloodlust medic".into(), n: 2, full: 3, star: true }),
+            "✦ builds Bloodlust medic (2 of 3)"
         );
     }
 
