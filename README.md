@@ -196,7 +196,9 @@ match history. Everything goes to `%LOCALAPPDATA%\Augur\logs`: `augur.log` for t
 `augur.old.log` once it passes 5 MB), and one `game-<time>.log` per game (the last 20 are kept).
 When it sees cards it can't read, it saves that title band as `band-<time>.png` in the same
 folder, at most 5 a game; those images are deleted when the game ends, and any left over from an
-earlier run are deleted at startup. `augur.exe --check` also says whether the League client is
+earlier run are deleted at startup. Once a game, after your first pick, it saves
+`live-fields-<time>.txt`: the names, never the values, of the fields in the game's live data (the
+last 20 are kept). `augur.exe --check` also says whether the League client is
 running and answering, and its window mode. `augur.exe --data` prints the data summary.
 
 `--check`, `--watch` and `--data` print to the terminal they're started from. `augur.exe` has no
