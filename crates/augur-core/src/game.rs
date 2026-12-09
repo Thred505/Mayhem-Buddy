@@ -9,7 +9,7 @@ use crate::pack::DataPack;
 use crate::riot::{Live, MAYHEM_MODE, MAYHEM_QUEUE, Phase, Session, champion_of};
 use std::time::{Duration, Instant};
 
-/// The levels of the pick screens. A screen at another level is still seen: see `scan_pause`.
+/// The levels of the pick screens. A screen at another level is still seen: see `Pace`.
 pub const PICK_LEVELS: [i64; 4] = [3, 7, 11, 15];
 /// Failed session reads in a row before the phase counts as lost. One slow reply doesn't end a game.
 const SESSION_MISSES: u32 = 3;
@@ -23,15 +23,19 @@ const LOADING_MISSES: u32 = 150;
 /// How often the card reader looks while the cards are up: a reroll shows within a fifth of a
 /// second. A look at an unchanged title band costs a capture and a hash, no OCR.
 pub const SCAN_CARDS: Duration = Duration::from_millis(200);
-/// How often the card reader looks from the moment a pick level is reached until that pick is
-/// recorded. The game holds a pick until your shop opens (at spawn, while dead, or in the
-/// fountain), so the wait can be long; a look without cards costs a capture and the pixel check,
-/// no OCR.
+/// How often the card reader looks while a pick is owed (from the moment its level is reached
+/// until it is recorded), while you're dead, and for `FAST_WINDOW` after a pick level or a pick.
+/// The game holds a pick until your shop opens (at spawn, while dead, or in the fountain), so the
+/// wait can be long, and a screen nobody expected comes while the shop is open too; a look without
+/// cards costs a capture and the pixel check, no OCR.
 pub const SCAN_FAST: Duration = Duration::from_millis(500);
+/// How long the card reader stays fast after a pick level is reached or a pick is recorded: a
+/// screen that follows a pick comes while the shop is still open.
+pub const FAST_WINDOW: Duration = Duration::from_secs(5);
 /// How often the card reader looks the rest of the game: a pick screen can come when nobody
 /// expected it (a Headliner's extra screen, for one).
 pub const HEARTBEAT: Duration = Duration::from_millis(1500);
-/// The pace after the four normal picks: a fifth screen is rare.
+/// The pace alive after the four normal picks: a fifth screen is rare.
 pub const HEARTBEAT_FINISHED: Duration = Duration::from_secs(5);
 
 /// What the tray will say.
@@ -238,22 +242,56 @@ pub fn picks_due(level: i64) -> usize {
     PICK_LEVELS.iter().filter(|&&l| level >= l).count()
 }
 
-/// The pause before the card reader's next look, with `recorded` picks so far; `None` while the
-/// level isn't known. Fastest while the cards are up, fast while a pick is owed, slower once it
-/// is picked.
-pub fn scan_pause(level: i64, recorded: usize, cards_up: bool) -> Option<Duration> {
-    if level <= 0 {
-        return None;
+/// What sets the card reader's pace: `Pace::of` decides it; the timing log names them in this order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pace {
+    /// A pick is owed and you're alive, the first pick's at spawn included: `SCAN_FAST`.
+    Owed,
+    /// You're dead, as the Live Client says, a pick owed or not: your shop is open. A revive (an
+    /// ally's, or an augment's) ends it as a respawn does: the next answer says alive. `SCAN_FAST`.
+    Dead,
+    /// Nothing owed, within `FAST_WINDOW` of a pick level or a pick: `SCAN_FAST`.
+    Window,
+    /// Alive with nothing owed: `HEARTBEAT`.
+    Alive,
+    /// Alive after the four normal picks: `HEARTBEAT_FINISHED`.
+    Finished,
+    /// The cards are up: `SCAN_CARDS`.
+    Cards,
+}
+
+impl Pace {
+    /// The pace at `level` with `recorded` picks so far; `window` while within `FAST_WINDOW` of a
+    /// pick level or a pick. The cards up win, then dead, then a pick owed, then the window. `None`
+    /// while the level isn't known.
+    pub fn of(level: i64, recorded: usize, cards_up: bool, dead: bool, window: bool) -> Option<Pace> {
+        if level <= 0 {
+            return None;
+        }
+        Some(if cards_up {
+            Pace::Cards
+        } else if dead {
+            Pace::Dead
+        } else if picks_due(level) > recorded {
+            Pace::Owed
+        } else if window {
+            Pace::Window
+        } else if recorded >= PICK_LEVELS.len() {
+            Pace::Finished
+        } else {
+            Pace::Alive
+        })
     }
-    Some(if cards_up {
-        SCAN_CARDS
-    } else if picks_due(level) > recorded {
-        SCAN_FAST
-    } else if recorded >= PICK_LEVELS.len() {
-        HEARTBEAT_FINISHED
-    } else {
-        HEARTBEAT
-    })
+
+    /// The pause before the card reader's next look.
+    pub fn pause(self) -> Duration {
+        match self {
+            Pace::Owed | Pace::Dead | Pace::Window => SCAN_FAST,
+            Pace::Alive => HEARTBEAT,
+            Pace::Finished => HEARTBEAT_FINISHED,
+            Pace::Cards => SCAN_CARDS,
+        }
+    }
 }
 
 /// No pick screen seen for this long after the first pick before the starting items show.
@@ -802,20 +840,45 @@ mod tests {
     }
 
     #[test]
-    fn looks_fast_from_a_pick_level_until_the_pick_then_slower() {
-        assert_eq!(scan_pause(0, 0, false), None, "level not known yet");
-        assert_eq!(scan_pause(3, 0, false), Some(SCAN_FAST), "level 3, at spawn: the first pick is owed");
-        assert_eq!(scan_pause(3, 1, false), Some(HEARTBEAT), "picked");
-        assert_eq!(scan_pause(6, 1, true), Some(SCAN_CARDS), "cards up when nothing was owed");
-        assert_eq!(
-            scan_pause(3, 0, true),
-            Some(SCAN_CARDS),
-            "cards up: rerolls show within a fifth of a second"
-        );
-        assert!(SCAN_CARDS < SCAN_FAST);
-        assert_eq!(scan_pause(7, 1, false), Some(SCAN_FAST), "level 7: owed until picked, however long");
-        assert_eq!(scan_pause(12, 2, false), Some(SCAN_FAST), "level 11's pick is owed too");
-        assert_eq!(scan_pause(15, 4, false), Some(HEARTBEAT_FINISHED), "all four picked");
+    fn the_reader_s_pace_in_the_order_that_decides_it() {
+        use Pace::*;
+        // (level, recorded, cards up, dead, window): the pace.
+        let rows = [
+            ((0, 0, true, true, true), None),
+            // The cards up win.
+            ((3, 0, true, true, true), Some(Cards)),
+            ((6, 1, true, false, false), Some(Cards)),
+            ((15, 4, true, false, false), Some(Cards)),
+            // Then dead, owed or not, after the four picks too.
+            ((3, 0, false, true, true), Some(Dead)),
+            ((3, 0, false, true, false), Some(Dead)),
+            ((6, 1, false, true, false), Some(Dead)),
+            ((15, 4, false, true, false), Some(Dead)),
+            // Then a pick owed: the first one at spawn, and however long it waits.
+            ((3, 0, false, false, false), Some(Owed)),
+            ((7, 1, false, false, false), Some(Owed)),
+            ((12, 0, false, false, false), Some(Owed)),
+            ((7, 1, false, false, true), Some(Owed)),
+            // Then the window.
+            ((3, 1, false, false, true), Some(Window)),
+            ((7, 2, false, false, true), Some(Window)),
+            ((15, 4, false, false, true), Some(Window)),
+            // Then the heartbeat, and after the four picks the finished pace.
+            ((1, 0, false, false, false), Some(Alive)),
+            ((3, 1, false, false, false), Some(Alive)),
+            ((6, 2, false, false, false), Some(Alive)),
+            ((12, 3, false, false, false), Some(Alive)),
+            ((15, 4, false, false, false), Some(Finished)),
+            ((18, 5, false, false, false), Some(Finished)),
+        ];
+        for ((level, recorded, cards_up, dead, window), pace) in rows {
+            let row = (level, recorded, cards_up, dead, window);
+            assert_eq!(Pace::of(level, recorded, cards_up, dead, window), pace, "{row:?}");
+        }
+        let pauses = [Owed, Dead, Window, Alive, Finished, Cards].map(Pace::pause);
+        let want = [SCAN_FAST, SCAN_FAST, SCAN_FAST, HEARTBEAT, HEARTBEAT_FINISHED, SCAN_CARDS];
+        assert_eq!(pauses, want);
+        assert!(SCAN_CARDS < SCAN_FAST && SCAN_FAST < HEARTBEAT && HEARTBEAT < HEARTBEAT_FINISHED);
     }
 
     /// Two Daggers and Aether Wisp (a real start); potions are never starters (`POTIONS`).
@@ -844,7 +907,7 @@ mod tests {
         w.look(Look::Quiet, at(t, 500));
         assert!(!w.showing(at(t, 500)) && w.gap_held_by().is_none(), "no pick yet");
         w.picked(3, at(t, 1_000));
-        // The reader's heartbeat looks after the pick, every 1.5 s.
+        // Quiet looks after the pick, 1.5 s apart.
         for ms in [2_500, 4_000, 5_500] {
             w.look(Look::Quiet, at(t, ms));
             assert!(!w.showing(at(t, ms)), "at {ms} ms");

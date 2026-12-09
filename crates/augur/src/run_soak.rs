@@ -784,12 +784,17 @@ fn each_state_wakes_the_loop_within_its_budget() {
     run_like_app(&mut r, &mut e, t0, &mut at, 2_000);
     assert_eq!(r.tracker.picks(), &[Pick::Known(2)]);
     let (wakes, ..) = a_minute(&mut r, &mut e, t0, &mut at);
-    assert!(wakes <= 75, "picked: {wakes} wakes");
+    // Measured 75: the heartbeat and the 2 s polls, after the 5 s of looks each half second that
+    // follow the pick; plus 20 %.
+    assert!(wakes <= 90, "picked: {wakes} wakes");
     // Dead for a minute: the panel comes up once and the overlay follows League at its tick.
     e.env.build(3, true);
-    let (wakes, _, published) = a_minute(&mut r, &mut e, t0, &mut at);
+    let (wakes, captures, published) = a_minute(&mut r, &mut e, t0, &mut at);
     assert!(on_screen(&e).is_some_and(|o| o.combo.is_some()), "the panel is up");
-    assert!(wakes <= DEAD_WAKES && published <= DEAD_PUBLISHED, "dead: {wakes} wakes, {published} published");
+    assert!(
+        wakes <= DEAD_WAKES && published <= DEAD_PUBLISHED && captures <= DEAD_CAPTURES,
+        "dead: {wakes} wakes, {published} published, {captures} captures"
+    );
     // Alive at level 7, the next cards up; then League goes behind.
     e.env.build(7, false);
     *ocr.0.borrow_mut() = three_names();
@@ -821,6 +826,9 @@ fn each_state_wakes_the_loop_within_its_budget() {
 const DEAD_WAKES: usize = 610;
 /// Overlays published in a minute dead: the panel, once or twice.
 const DEAD_PUBLISHED: usize = 2;
+/// Captures in a minute dead: a look each half second, a pick owed or not. Measured 120 either way
+/// (with nothing owed, 40 before the dead pace).
+const DEAD_CAPTURES: usize = 125;
 
 #[test]
 fn dead_with_two_path_rows_keeps_to_the_dead_budget() {
@@ -836,12 +844,12 @@ fn dead_with_two_path_rows_keeps_to_the_dead_budget() {
     e.env.screen = Some(small_no_cards());
     run_like_app(&mut r, &mut e, t0, &mut at, 2_000);
     e.env.build(3, true);
-    let (wakes, _, published) = a_minute(&mut r, &mut e, t0, &mut at);
+    let (wakes, captures, published) = a_minute(&mut r, &mut e, t0, &mut at);
     let combo = on_screen(&e).and_then(|o| o.combo.as_ref()).expect("the tracker while dead");
     assert!(combo.expanded && combo.rows.len() == 2, "{combo:?}");
     assert!(
-        wakes <= DEAD_WAKES && published <= DEAD_PUBLISHED,
-        "dead with two rows: {wakes} wakes, {published} published"
+        wakes <= DEAD_WAKES && published <= DEAD_PUBLISHED && captures <= DEAD_CAPTURES,
+        "dead with two rows: {wakes} wakes, {published} published, {captures} captures"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1215,13 +1223,14 @@ fn fifty_games_moving_fullscreen_and_swapping() {
         let largest = files.iter().filter(|(name, _)| name.starts_with("game-")).map(|f| f.1).max().unwrap();
         let total: u64 = files.iter().map(|f| f.1).sum();
         assert!(total <= 2 * LOG_CAP + 20 * largest, "game {g}: {total} bytes in {files:?}");
-        // What a game costs, the ones with Fullscreen the most: 9 to 11 overlays published, 41 to 68
-        // requests to the local APIs and 33 to 80 captures.
+        // What a game costs, the ones with Fullscreen the most: 9 to 13 overlays published, 42 to 69
+        // requests to the local APIs and 42 to 90 captures (the looks each half second for 5 s after
+        // the pick, and while dead).
         let requests = e.env.asked.iter().filter(|a| *a != "capture").count();
         let (published, captures) = (e.published.len() - published, e.captures - captures);
         assert!(published <= 14, "game {g}: {published} overlays published");
-        assert!(requests <= 69, "game {g}: {requests} requests");
-        assert!(captures <= 83, "game {g}: {captures} captures");
+        assert!(requests <= 72, "game {g}: {requests} requests");
+        assert!(captures <= 94, "game {g}: {captures} captures");
     }
     // The hook came on with each game's cards, and again after each Fullscreen.
     assert_eq!((e.starts, e.stops), (60, 60));

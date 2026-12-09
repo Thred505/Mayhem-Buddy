@@ -4,14 +4,14 @@
 //! Windows calls sit behind `Env`, so the whole loop runs with fakes on Linux.
 
 use crate::ink::{self, Ink};
-use crate::reader_log::{ReaderLog, Waiting};
+use crate::reader_log::ReaderLog;
 use crate::report::{LOG_CAP, Log, clear_bands, keep_newest, save_band, stamp_after};
 use crate::watch::{Seen, Watch};
 use augur_core::builds::lift_number;
 use augur_core::combo::{self, AFTER_RESPAWN, Combo};
 use augur_core::game::{
-    Change, HEARTBEAT, Look, START_CAP, StartEnd, StartGone, StartWindow, Status, Watcher, picks_due,
-    scan_pause,
+    Change, FAST_WINDOW, HEARTBEAT, Look, Pace, START_CAP, StartEnd, StartGone, StartWindow, Status, Watcher,
+    picks_due,
 };
 use augur_core::geometry::{Layout, Rect, capture_rect, card_frames};
 use augur_core::live_fields;
@@ -186,6 +186,10 @@ pub struct Runner<'a> {
     ink: Ink,
     /// `None` while the reader is off.
     next_scan: Option<Instant>,
+    /// The end of the reader's fast window: `FAST_WINDOW` after a pick level or a pick.
+    fast_until: Option<Instant>,
+    /// The picks due at the game's last level: one more opens the fast window.
+    due: usize,
     capture_failed: bool,
     /// Since when the captures have been failing.
     failing_since: Option<Instant>,
@@ -204,7 +208,7 @@ pub struct Runner<'a> {
     /// This game's saved title bands, and when an unread look was last said.
     bands_saved: u32,
     unread_said: Option<Instant>,
-    /// This game's looks: how many, their time, and what the reader waited for.
+    /// This game's looks: how many, their time, and the pace they kept.
     reader: ReaderLog,
     /// The play-style list as loaded or refreshed, and the same list fitted to the data pack.
     styles_all: Option<StylePack>,
@@ -331,6 +335,8 @@ impl<'a> Runner<'a> {
             ink_in_captures: false,
             ink: Ink::default(),
             next_scan: None,
+            fast_until: None,
+            due: 0,
             capture_failed: false,
             failing_since: None,
             game_window: None,
@@ -968,7 +974,15 @@ impl<'a> Runner<'a> {
                     let line = format!("Champion: {name}");
                     self.say(&line);
                 }
-                Change::Level(level) => self.say(&format!("Level {level}")),
+                Change::Level(level) => {
+                    self.say(&format!("Level {level}"));
+                    // A pick level reached: a look in this pass, then the fast window.
+                    let due = picks_due(level);
+                    if due > self.due {
+                        (self.fast_until, self.next_scan) = (Some(now + FAST_WINDOW), None);
+                    }
+                    self.due = due;
+                }
             }
         }
     }
@@ -1133,6 +1147,7 @@ impl<'a> Runner<'a> {
             (false, false, false, None);
         (self.bands_saved, self.unread_said) = (0, None);
         (self.last_slots, self.cards_gone, self.next_scan) = (None, false, None);
+        (self.fast_until, self.due) = (None, 0);
         self.reader = ReaderLog::default();
         // Read for each game: the client can switch accounts between games.
         self.puuid = self.read_puuid(env);
@@ -1173,7 +1188,7 @@ impl<'a> Runner<'a> {
         }
         self.cleared_bands();
         self.tracker = Tracker::default();
-        (self.next_scan, self.fullscreen, self.failing_since) = (None, false, None);
+        (self.next_scan, self.fast_until, self.fullscreen, self.failing_since) = (None, None, false, None);
         self.game_window = None;
         // Nothing after a game's end reads the starting items; a window left showing would wake
         // the loop at its cap and log its end.
@@ -1196,13 +1211,14 @@ impl<'a> Runner<'a> {
             self.reader.at(None, now);
             return;
         };
-        let Some(pause) = scan_pause(level, self.tracker.picks().len(), self.tracker.cards_up()) else {
+        let Some(pace) = self.pace(level, now) else {
             self.next_scan = None;
             self.reader.at(None, now);
             return;
         };
-        // Every pass of a game, so the time goes to what the reader waited for, looking or not.
-        self.reader.at(Some(self.waiting(level)), now);
+        // Every pass of a game, so the time goes to the pace the reader kept, looking or not.
+        self.reader.at(Some(pace), now);
+        let pause = pace.pause();
         if self.next_scan.is_some_and(|at| now < at) {
             return;
         }
@@ -1291,26 +1307,31 @@ impl<'a> Runner<'a> {
             Look::Unread
         };
         self.start.look(look, now);
-        if events.iter().any(|e| matches!(e, Event::Picked(_) | Event::UnknownPick { .. }))
-            && let Some(end) = self.start.picked(level, now)
-        {
-            self.say_end(end);
+        if events.iter().any(|e| matches!(e, Event::Picked(_) | Event::UnknownPick { .. })) {
+            // A screen that follows a pick comes while the shop is still open.
+            self.fast_until = Some(now + FAST_WINDOW);
+            if let Some(end) = self.start.picked(level, now) {
+                self.say_end(end);
+            }
         }
         if self.tracker.cards_up() != self.listening {
             self.listen(env, self.tracker.cards_up());
         }
-        // The next look follows what this one found: cards that just came up get the cards-up pace.
-        if let Some(pause) = scan_pause(level, self.tracker.picks().len(), self.tracker.cards_up()) {
-            self.next_scan = Some(now + pause);
+        // The next look follows what this one found: cards that just came up get the cards-up pace,
+        // a pick the fast window.
+        let pace = self.pace(level, now);
+        if let Some(pace) = pace {
+            self.next_scan = Some(now + pace.pause());
         }
-        self.reader.at(Some(self.waiting(level)), now);
+        self.reader.at(pace, now);
         self.report(events);
     }
 
-    /// What the card reader waits for at `level`: dead is the Live Client's, as for the tracker.
-    fn waiting(&self, level: i64) -> Waiting {
+    /// The card reader's pace at `level`: dead is the Live Client's, as for the tracker.
+    fn pace(&self, level: i64, now: Instant) -> Option<Pace> {
         let dead = self.build.as_ref().is_some_and(|(b, _)| b.dead);
-        Waiting::of(self.tracker.cards_up(), dead, picks_due(level) > self.tracker.picks().len())
+        let window = self.fast_until.is_some_and(|end| now < end);
+        Pace::of(level, self.tracker.picks().len(), self.tracker.cards_up(), dead, window)
     }
 
     /// A failed capture with League in front. The hook stays: clicks still count against the cards'
@@ -2914,7 +2935,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_game_s_end_logs_the_reader_s_looks_by_what_it_waited_for() {
+    fn the_game_s_end_logs_the_reader_s_looks_by_its_pace() {
         let dir = logs_dir("reader-waits");
         // Nothing to read: no cards come up.
         let ocr = FakeOcr(Some(vec![]));
@@ -2945,8 +2966,9 @@ pub(crate) mod tests {
         // Client's answer at 6 s: the loading screen's 4 s, then the wait for that answer.
         assert_eq!(
             lines[1],
-            "Card reader in 1.0 min of game: a pick owed alive 63 looks in 0.5 min (120 a minute); a pick owed \
-             dead 57 in 0.5 min (120 a minute); nothing owed 0 in 0.0 min; cards up 0 in 0.0 min",
+            "Card reader in 1.0 min of game: a pick owed alive 63 looks in 0.5 min (120 a minute); dead \
+             57 in 0.5 min (120 a minute); fast window 0 in 0.0 min; nothing owed 0 in 0.0 min; after the \
+             4th pick 0 in 0.0 min; cards up 0 in 0.0 min",
             "{game}"
         );
         // The next game's lines hold only its own time: 8 s owed alive, from its start.
@@ -2962,11 +2984,193 @@ pub(crate) mod tests {
         let game = read_log(&dir, "game-");
         assert!(
             game.contains(
-                "Card reader in 0.1 min of game: a pick owed alive 16 looks in 0.1 min (120 a minute); a pick \
-                 owed dead 0 in 0.0 min; nothing owed 0 in 0.0 min; cards up 0 in 0.0 min"
+                "Card reader in 0.1 min of game: a pick owed alive 16 looks in 0.1 min (120 a minute); \
+                 dead 0 in 0.0 min; fast window 0 in 0.0 min; nothing owed 0 in 0.0 min; after the 4th \
+                 pick 0 in 0.0 min; cards up 0 in 0.0 min"
             ),
             "{game}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Tick as `tick_until` does; the times of the passes that captured the screen: the looks.
+    fn looks_until(r: &mut Runner, env: &mut FakeEnv, t0: Instant, from: u64, until: u64) -> Vec<u64> {
+        let captures = |env: &FakeEnv| env.asked.iter().filter(|a| *a == "capture").count();
+        let (mut at, mut looks) = (from, Vec::new());
+        loop {
+            let before = captures(env);
+            let next = r.tick(env, ms(t0, at)).saturating_duration_since(t0).as_millis() as u64;
+            if captures(env) > before {
+                looks.push(at);
+            }
+            if at >= until {
+                return looks;
+            }
+            at = next.clamp(at + 1, until);
+        }
+    }
+
+    /// The gaps between `looks`, in ms.
+    fn gaps(looks: &[u64]) -> Vec<u64> {
+        looks.windows(2).map(|w| w[1] - w[0]).collect()
+    }
+
+    /// When the next Live Client read is due, in ms after `t0`.
+    fn next_live(r: &Runner, t0: Instant) -> u64 {
+        r.next_live.saturating_duration_since(t0).as_millis() as u64
+    }
+
+    #[test]
+    fn after_a_pick_the_reader_looks_each_half_second_for_5_s_then_at_the_heartbeat() {
+        for clicked in [true, false] {
+            let dir = logs_dir(if clicked { "pace-picked" } else { "pace-picked-unknown" });
+            let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+            let t0 = Instant::now();
+            let mut r = Runner::new(&ocr, pack(), &dir, t0);
+            let mut env = FakeEnv::default();
+            r.swap_styles(styles(), "built in", &[]);
+            // The only pick owed so far, known or not: the window opens all the same.
+            let picked = if clicked {
+                pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[])
+            } else {
+                in_mayhem_game(&mut env);
+                env.build(3, false);
+                env.window = Some(Window { rect: CLIENT, foreground: true });
+                env.screen = Some(capture_of(&screen_with_cards(true)).0);
+                r.tick(&mut env, t0);
+                let at = close_cards(&mut r, &mut env, t0, 0);
+                ocr.0.borrow_mut().clear();
+                assert_eq!(r.tracker.picks(), &[Pick::Unknown]);
+                at
+            };
+            assert_eq!(r.tracker.picks().len(), picks_due(3));
+            let looks = looks_until(&mut r, &mut env, t0, picked, picked + 12_000);
+            let fast = (picked + 500..=picked + 5_000).step_by(500);
+            let want: Vec<u64> =
+                fast.chain([picked + 6_500, picked + 8_000, picked + 9_500, picked + 11_000]).collect();
+            assert_eq!(looks, want, "clicked {clicked}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_pick_level_reached_alive_gets_a_look_in_the_pass_that_learns_it_then_one_each_half_second() {
+        let dir = logs_dir("pace-level");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        r.swap_styles(styles(), "built in", &[]);
+        let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+        // Levels 4 to 6, out fighting: no pick level, so the heartbeat only.
+        let mut at = picked + 6_000;
+        tick_until(&mut r, &mut env, t0, picked, at);
+        let mut seen = Vec::new();
+        for level in 4..=6 {
+            env.build(level, false);
+            seen.extend(looks_until(&mut r, &mut env, t0, at, at + 6_000));
+            at += 6_000;
+        }
+        assert!(gaps(&seen).iter().all(|g| *g == 1_500), "{seen:?}");
+        // Level 7: the next read learns it, and that pass looks, off the heartbeat; then a look each
+        // half second while the pick is owed, however long.
+        env.build(7, false);
+        let learned = next_live(&r, t0);
+        let looks = looks_until(&mut r, &mut env, t0, at, at + 20_000);
+        seen.extend(looks.iter().filter(|l| **l < learned));
+        let last = *seen.last().unwrap();
+        assert!(learned - last < 1_500, "the heartbeat's next look is at {}", last + 1_500);
+        let after: Vec<u64> = looks.iter().filter(|l| **l >= learned).map(|l| l - learned).collect();
+        assert_eq!(after.first(), Some(&0), "{looks:?}");
+        assert!(after.len() > 30 && gaps(&after).iter().all(|g| *g == 500), "{after:?}");
+        let game = read_log(&dir, "game-");
+        assert_eq!(game.matches("Level 7").count(), 1, "{game}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dead_the_reader_looks_each_half_second_owed_or_not_and_a_pick_level_gets_a_look_at_once() {
+        let dir = logs_dir("pace-dead");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        r.swap_styles(styles(), "built in", &[]);
+        let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+        let mut at = picked + 6_000;
+        tick_until(&mut r, &mut env, t0, picked, at);
+        // Dead at level 6, nothing owed: a screen nobody expected comes while the shop is open.
+        env.build(6, true);
+        tick_until(&mut r, &mut env, t0, at, at + 2_000);
+        at += 2_000;
+        let mut seen = looks_until(&mut r, &mut env, t0, at, at + 6_000);
+        assert!(seen.len() >= 12 && gaps(&seen).iter().all(|g| *g == 500), "{seen:?}");
+        at += 6_000;
+        // Level 7 while dead: the pass that learns it looks, off the half-second looks.
+        env.build(7, true);
+        let learned = next_live(&r, t0);
+        let looks = looks_until(&mut r, &mut env, t0, at, at + 3_000);
+        seen.extend(looks.iter().filter(|l| **l < learned));
+        let last = *seen.last().unwrap();
+        assert!(learned - last < 500, "the next half-second look is at {}", last + 500);
+        assert!(looks.contains(&learned), "{learned} in {looks:?}");
+        assert!(gaps(&looks).iter().all(|g| *g <= 500), "{looks:?}");
+        // A surprise screen while dead: read at the next look, within half a second.
+        let up = ocr_up(&mut r, &mut env, &ocr, t0, at + 3_000, three_cards().0.unwrap());
+        assert!(up <= at + 3_500, "read at {up}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Put cards reading `lines` on the screen at `from` and tick until the reader has them up.
+    /// Returns when.
+    fn ocr_up(
+        r: &mut Runner,
+        env: &mut FakeEnv,
+        ocr: &Script,
+        t0: Instant,
+        from: u64,
+        lines: Vec<augur_core::matcher::Line>,
+    ) -> u64 {
+        *ocr.0.borrow_mut() = lines;
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        let mut at = from;
+        while !r.tracker.cards_up() {
+            assert!(at < from + 5_000, "no cards up by {at}");
+            at = (r.tick(env, ms(t0, at)).saturating_duration_since(t0).as_millis() as u64).max(at + 1);
+        }
+        at
+    }
+
+    #[test]
+    fn a_pick_level_with_nothing_owed_gets_the_window_and_it_runs_on_from_the_level() {
+        let dir = logs_dir("pace-extend");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        r.swap_styles(styles(), "built in", &[]);
+        let first = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+        // A screen nobody expected at level 6, two of its names read, Blade Waltz picked: two picks
+        // recorded, one more than level 6 owes.
+        env.build(6, false);
+        tick_until(&mut r, &mut env, t0, first, first + 8_000);
+        let lines = vec![line("Blade Waltz", 0.26), line("Mystic Punch", 0.74)];
+        let at = ocr_up(&mut r, &mut env, &ocr, t0, first + 8_000, lines);
+        env.clicks = vec![(CLIENT.x + 500, CLIENT.y + 450)];
+        r.tick(&mut env, ms(t0, at + 200));
+        let second = close_cards(&mut r, &mut env, t0, at + 200);
+        ocr.0.borrow_mut().clear();
+        assert_eq!(r.tracker.picks().len(), 2);
+        // Level 7 inside that pick's window: nothing owed, so the window keeps the pace, for 5 s from
+        // the level; then the heartbeat.
+        tick_until(&mut r, &mut env, t0, second, second + 1_000);
+        env.build(7, false);
+        let learned = next_live(&r, t0);
+        assert!(learned > second && learned < second + 5_000, "{second} {learned}");
+        let looks = looks_until(&mut r, &mut env, t0, second + 1_000, learned + 9_000);
+        let last_fast = looks.windows(2).rev().find(|w| w[1] - w[0] == 500).map(|w| w[1]);
+        assert_eq!(last_fast, Some(learned + 5_000), "{looks:?}");
+        assert!(looks.contains(&(learned + 6_500)), "then the heartbeat: {looks:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3019,17 +3223,18 @@ pub(crate) mod tests {
             assert!(game.contains(line), "{line:?} in\n{game}");
         }
         assert_eq!(game.matches("Clicked card").count(), 1, "the reroll button is outside the frames");
-        // Picked: the reader slows to the heartbeat, 1.5 s after the look that saw the close.
-        assert_eq!(r.tick(&mut env, ms(t0, 2000)), ms(t0, 2700));
+        // Picked: the fast window, a look every half second; after it, the heartbeat.
+        assert_eq!(r.tick(&mut env, ms(t0, 2000)), ms(t0, 2500));
         env.session("EndOfGame", 2400, 77);
         r.tick(&mut env, ms(t0, 4000));
         let game = read_log(&dir, "game-");
-        assert!(game.contains("Card reader: 7 looks ("), "{game}");
+        assert!(game.contains("Card reader: 8 looks ("), "{game}");
         assert!(game.contains("), 1 of them read text ("), "{game}");
         assert!(
             game.contains(
-                "Card reader in 0.1 min of game: a pick owed alive 1 look in 0.0 min; a pick owed dead 0 in 0.0 \
-                 min; nothing owed 0 in 0.0 min (0 a minute); cards up 6 in 0.0 min (300 a minute)"
+                "Card reader in 0.1 min of game: a pick owed alive 1 look in 0.0 min; dead 0 in 0.0 min; \
+                 fast window 1 in 0.0 min (21 a minute); nothing owed 0 in 0.0 min; after the 4th pick 0 in \
+                 0.0 min; cards up 6 in 0.0 min (300 a minute)"
             ),
             "{game}"
         );
@@ -3316,8 +3521,8 @@ pub(crate) mod tests {
         let at = close_cards(&mut r, &mut env, t0, 0);
         assert!(!r.tracker.cards_up(), "the first screen closed");
         env.screen = Some(capture_of(&screen_with_cards(true)).0);
-        // After a pick the reader is back at the 1.5 s pace.
-        r.tick(&mut env, ms(t0, at + 1500));
+        // After a pick the reader looks each half second for a while.
+        r.tick(&mut env, ms(t0, at + 500));
         assert!(r.tracker.cards_up(), "a second screen");
         let game = read_log(&dir, "game-");
         let line = "The mouse hook was refused, so picks will be unknown";
@@ -3960,11 +4165,11 @@ pub(crate) mod tests {
         let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
         assert_eq!((picked, r.tracker.known()), (1_200, vec![3]), "Symphony of War is in no style");
         assert_eq!(r.overlay(), Overlay::default(), "no tracker: nothing to track");
-        // The heartbeat looks after the pick, at 2.7, 4.2 and 5.7 s, are under 5 s from it.
-        tick_until(&mut r, &mut env, t0, picked, 5_700);
+        // The looks after the pick, each half second to 5.7 s, are under 5 s from it.
+        tick_until(&mut r, &mut env, t0, picked, 6_100);
         assert_eq!(r.overlay(), Overlay::default());
-        tick_until(&mut r, &mut env, t0, 5_700, 7_200);
-        let combo = r.overlay().combo.expect("the Start tracker at the look of 7.2 s");
+        tick_until(&mut r, &mut env, t0, 6_100, 6_200);
+        let combo = r.overlay().combo.expect("the Start tracker at the look of 6.2 s");
         assert_eq!((combo.title.as_str(), combo.expanded, combo.track.is_none()), ("Start", true, true));
         assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Dagger", 2)]));
         let game = read_log(&dir, "game-");
@@ -4153,12 +4358,13 @@ pub(crate) mod tests {
         // The shop over the screen: the pixel check sees cards, and OCR reads no names.
         env.screen = Some(capture_of(&screen_with_cards(true)).0);
         tick_until(&mut r, &mut env, t0, picked, 25_200);
-        assert_eq!(start_left(&r), None, "the last unread look inside the window was at 20.7 s");
+        // The look at 21.2 s is 20 s after the pick: out of the window.
+        assert_eq!(start_left(&r), None, "the last unread look inside the window was at 19.7 s");
         tick_until(&mut r, &mut env, t0, 25_200, 26_700);
         assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Dagger", 2)]), "with the shop still open");
         let game = read_log(&dir, "game-");
         assert!(game.contains("Cards up but unread"), "{game}");
-        assert!(game.contains("Start: Doran's Ring, Dagger ×2 (last held: unread at +19.5 s)"), "{game}");
+        assert!(game.contains("Start: Doran's Ring, Dagger ×2 (last held: unread at +18.5 s)"), "{game}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4187,7 +4393,7 @@ pub(crate) mod tests {
         tick_until(&mut r, &mut env, t0, closed, closed + 4_500);
         assert_eq!(start_left(&r), None);
         tick_until(&mut r, &mut env, t0, closed + 4_500, closed + 6_000);
-        assert!(start_left(&r).is_some(), "the heartbeat's first look 5 s after the close");
+        assert!(start_left(&r).is_some(), "the look 5 s after the close");
         let game = read_log(&dir, "game-");
         let held = format!("(last held: a pick at +{:.1} s)", (closed - picked) as f64 / 1000.0);
         assert!(game.contains(&held), "{held} in\n{game}");
@@ -4209,8 +4415,8 @@ pub(crate) mod tests {
         // and the polls off it.
         tick_until(&mut r, &mut env, t0, 8_900, 96_000);
         assert!(start_left(&r).is_some(), "up at 96 s");
-        let asked = tick_until(&mut r, &mut env, t0, 96_000, 97_300);
-        assert!(asked.contains(&97_200), "a wake at the end, 7.2 + 90 s: {asked:?}");
+        let asked = tick_until(&mut r, &mut env, t0, 96_000, 96_300);
+        assert!(asked.contains(&96_200), "a wake at the end, 6.2 + 90 s: {asked:?}");
         assert_eq!(r.overlay(), Overlay::default());
         let game = read_log(&dir, "game-");
         assert_eq!(game.matches("Start gone: 90 s").count(), 1, "{game}");
@@ -4239,7 +4445,7 @@ pub(crate) mod tests {
         assert!(log.contains("Game over"), "{log}");
         let asked = tick_until(&mut r, &mut env, t0, at, 100_000);
         assert_eq!(start_left(&r), None);
-        assert!(!asked.contains(&97_200), "no wake for the cap of a game that is over: {asked:?}");
+        assert!(!asked.contains(&96_200), "no wake for the cap of a game that is over: {asked:?}");
         let log = read_log(&dir, "augur.log");
         assert!(!log.contains("Start gone"), "{log}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -4428,8 +4634,8 @@ pub(crate) mod tests {
         assert_eq!(r.tracker.picks(), &[Pick::Unknown]);
         tick_until(&mut r, &mut env, t0, at, at + 6_000);
         assert!(field_files(&dir).is_empty(), "{:?}", field_files(&dir));
-        // The same cards are back (that close wasn't a pick: the next look, on the heartbeat, sees
-        // them), and a click picks one.
+        // The same cards are back (that close wasn't a pick: the next look sees them), and a click
+        // picks one.
         *ocr.0.borrow_mut() = three_cards().0.unwrap();
         env.screen = Some(capture_of(&screen_with_cards(true)).0);
         tick_until(&mut r, &mut env, t0, at + 6_000, at + 8_000);
@@ -4571,7 +4777,7 @@ pub(crate) mod tests {
         let picked = close_cards(&mut r, &mut env, t0, 200);
         ocr.0.borrow_mut().clear();
         assert_eq!(r.tracker.known(), vec![1]);
-        // Its window is open from 7.2 s, but there's nothing to list: the usual tracker stays.
+        // Its window is open from 6.2 s, but there's nothing to list: the usual tracker stays.
         let punch_loop = |r: &Runner| r.overlay().combo.map(|c| (c.title, c.expanded));
         tick_until(&mut r, &mut env, t0, picked, 20_000);
         assert_eq!(punch_loop(&r), Some(("Punch loop".to_string(), false)), "while it shows");
