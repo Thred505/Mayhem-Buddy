@@ -89,12 +89,17 @@ pub fn cards(
         painter.rect_stroke(rect, 10.0 * u, Stroke::new(2.0 * u, frame), StrokeKind::Inside);
         let cx = rect.center().x;
         glow(painter, pos2(cx, rect.top() + 102.0 * u), vec2(56.0, 56.0) * u, frame.gamma_multiply(0.8));
+        // A title wider than the card shrinks to fit, as the game's does.
+        let cream = Color32::from_rgb(0xf3, 0xea, 0xd2);
+        let room = rect.width() - 24.0 * u;
+        let wide = painter.layout_no_wrap(card.title.to_string(), fonts::strong(25.0 * u), cream).size().x;
+        let size = if wide > room { 25.0 * u * room / wide } else { 25.0 * u };
         painter.text(
             pos2(cx, rect.top() + 202.0 * u),
             Align2::CENTER_TOP,
             card.title,
-            fonts::strong(25.0 * u),
-            Color32::from_rgb(0xf3, 0xea, 0xd2),
+            fonts::strong(size),
+            cream,
         );
         let desc = painter.layout(
             card.description.to_string(),
