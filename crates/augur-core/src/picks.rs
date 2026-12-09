@@ -211,7 +211,8 @@ pub struct PickCheck {
 /// has it; then the longest run of the other picks the two share in order; then a recorded pick
 /// found elsewhere in the history matches out of place; then, between two picks matched in order,
 /// what's left pairs up from the right when the history has more (its extras come first), from the
-/// left otherwise; last, an unknown pick still left stands for an event's card still left.
+/// left otherwise; last, an unknown pick or an event's card still left stands for an event's card
+/// still left.
 pub fn check(recorded: &[Pick], history: &[i64], known: impl Fn(i64) -> bool) -> PickCheck {
     let n = recorded.len();
     // Each recorded pick's history index, and whether it matches.
@@ -271,13 +272,18 @@ pub fn check(recorded: &[Pick], history: &[i64], known: impl Fn(i64) -> bool) ->
         }
         from = (end_i + 1, end_j + 1);
     }
-    // An unknown pick still left is an event's card the history still has, in order: an event's
-    // screen closed without a click.
-    let unknown: Vec<usize> =
-        (0..n).filter(|&i| paired[i].is_none() && recorded[i] == Pick::Unknown).collect();
+    // A pick still left that is unknown or an event's card is an event's card the history still
+    // has, in order: an event's screen closed without a click, or one card read as another.
+    let left: Vec<usize> = (0..n)
+        .filter(|&i| paired[i].is_none())
+        .filter(|&i| {
+            matches!(recorded[i], Pick::Unknown)
+                || matches!(recorded[i], Pick::Known(id) if EVENT_CARDS.contains(&id))
+        })
+        .collect();
     let cards: Vec<usize> =
         (0..history.len()).filter(|&j| !used[j] && EVENT_CARDS.contains(&history[j])).collect();
-    for (&i, &j) in unknown.iter().zip(&cards) {
+    for (&i, &j) in left.iter().zip(&cards) {
         (paired[i], used[j]) = (Some((j, false)), true);
     }
     let lines = (0..n)
@@ -513,9 +519,10 @@ mod tests {
         assert_eq!(check(&[], &[7], any), PickCheck { lines: vec![], extras: vec![7] });
     }
 
-    /// The Pentakill event's holder (never a card), and its cards HEAVY, THRASH and DOOM.
+    /// The Pentakill event's holder (never a card), and its cards HEAVY, POWER, THRASH and DOOM.
     const HOLDER: i64 = 3176;
     const HEAVY: i64 = EVENT_CARDS[0];
+    const POWER: i64 = EVENT_CARDS[1];
     const THRASH: i64 = EVENT_CARDS[2];
     const DOOM: i64 = EVENT_CARDS[3];
 
@@ -552,6 +559,11 @@ mod tests {
         let c = check(&[k(5), Pick::Unknown, k(6), k(7), k(8)], &[HOLDER, HEAVY, 5, 6, 7, 8], augment);
         let mut lines = vec![Check::Match(5), Check::Unknown { history: HEAVY }];
         lines.extend([6, 7, 8].map(Check::Match));
+        assert_eq!(c, PickCheck { lines, extras: vec![HOLDER] });
+        // An event's card read as another of them: a mismatch with the history's.
+        let c = check(&[k(1), k(2), k(3), k(4), k(POWER)], &[HOLDER, HEAVY, 1, 2, 3, 4], augment);
+        let mut lines = [1, 2, 3, 4].map(Check::Match).to_vec();
+        lines.push(Check::Mismatch { recorded: POWER, history: HEAVY });
         assert_eq!(c, PickCheck { lines, extras: vec![HOLDER] });
         // The holder never stands for a pick, even beside an unknown one.
         let c = check(&[Pick::Unknown, k(9)], &[HOLDER, 10, 9], augment);
