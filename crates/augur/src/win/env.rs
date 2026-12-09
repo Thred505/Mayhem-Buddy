@@ -61,4 +61,8 @@ impl Env for WinEnv {
     fn clicks(&mut self) -> Vec<(i32, i32)> {
         self.hook.as_ref().map_or_else(Vec::new, MouseHook::drain)
     }
+
+    fn hook_stats(&mut self) -> (u64, u32) {
+        crate::win::hook::take_stats()
+    }
 }

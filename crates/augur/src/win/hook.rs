@@ -1,15 +1,16 @@
 //! Left clicks while the cards are up, from a low-level mouse hook (`WH_MOUSE_LL`). The hook only
 //! records where the click was; it never blocks, changes or sends input. It lives on its own thread
-//! with a message loop, from when the cards come up until they close.
+//! with a message loop, from when the cards come up until they close, and through a hide.
 
 use std::cell::RefCell;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::{
     GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
 };
@@ -21,6 +22,18 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// How many times the hook thread is asked to quit, this far apart, before it's not waited for.
 const POST_TRIES: u32 = 5;
 const POST_PAUSE: Duration = Duration::from_millis(20);
+
+/// Mouse events the hook saw, and the most milliseconds any one reached it after it happened (by
+/// the event's own time stamp; the clock's step is about 16 ms), since `take_stats`. Statics,
+/// since the hook's callback has no state of its own. An old hook thread can count one last event
+/// after a new one starts, which only adds one to the count.
+static EVENTS: AtomicU64 = AtomicU64::new(0);
+static SLOWEST: AtomicU32 = AtomicU32::new(0);
+
+/// The counts since the last call, and start them again.
+pub fn take_stats() -> (u64, u32) {
+    (EVENTS.swap(0, Ordering::Relaxed), SLOWEST.swap(0, Ordering::Relaxed))
+}
 
 thread_local! {
     /// Where the hook thread's callback sends clicks.
@@ -35,14 +48,22 @@ unsafe extern "system" fn on_mouse(code: i32, wparam: WPARAM, lparam: LPARAM) ->
     if STOP.with(|s| s.borrow().as_ref().is_some_and(|stop| stop.load(Ordering::SeqCst))) {
         unsafe { PostQuitMessage(0) };
     }
-    if code >= 0 && wparam.0 as u32 == WM_LBUTTONDOWN {
+    if code >= 0 {
         // Per-monitor aware screen pixels, the same as the capture's.
         let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-        CLICKS.with(|c| {
-            if let Some(tx) = c.borrow().as_ref() {
-                let _ = tx.send((info.pt.x, info.pt.y));
-            }
-        });
+        // Every message, moves too: count it, and how late it came. Two atomics and a clock read.
+        EVENTS.fetch_add(1, Ordering::Relaxed);
+        let late = unsafe { GetTickCount() }.wrapping_sub(info.time);
+        if late < 60_000 {
+            SLOWEST.fetch_max(late, Ordering::Relaxed);
+        }
+        if wparam.0 as u32 == WM_LBUTTONDOWN {
+            CLICKS.with(|c| {
+                if let Some(tx) = c.borrow().as_ref() {
+                    let _ = tx.send((info.pt.x, info.pt.y));
+                }
+            });
+        }
     }
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
