@@ -75,6 +75,12 @@ impl Tracker {
         self.screen.is_some()
     }
 
+    /// The slots of the last screen that closed, until the next one shows: the screen the newest
+    /// pick came from, as it closed.
+    pub fn closed(&self) -> Option<&[Option<i64>]> {
+        self.closed.as_deref()
+    }
+
     /// The augment in each slot of the cards that are up.
     pub fn slots(&self) -> Option<Vec<Option<i64>>> {
         self.screen.as_ref().map(|s| s.slots.clone())
