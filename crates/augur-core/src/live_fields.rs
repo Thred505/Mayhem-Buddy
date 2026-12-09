@@ -15,7 +15,8 @@ pub struct Fields {
     /// The paths, sorted, once each.
     pub names: Vec<String>,
     /// Keys left out, each once where it is, with all under them: not a plain name (letters, digits
-    /// and `_`, 1 to 64), all digits (an id), or a text value in the answer, as a player's name is.
+    /// and `_`, 1 to 64), an id (all digits, or 6 or more), or a text value in the answer, as a
+    /// player's name is.
     pub left_out: usize,
     /// Fields past `DEPTH`, or past `BYTES` of names, each once.
     pub cut: usize,
@@ -38,7 +39,7 @@ pub fn fields(json: &str) -> Option<Fields> {
 }
 
 /// Every text value in `v` in the forms a key could take: lowercased, each part of a Riot id
-/// (`Name#TAG`), and those without spaces and `_`.
+/// (`Name#TAG`), and those without spaces, `_` and `#`.
 fn gather_texts(v: &Value, texts: &mut HashSet<String>) {
     match v {
         Value::String(s) => {
@@ -54,9 +55,9 @@ fn gather_texts(v: &Value, texts: &mut HashSet<String>) {
     }
 }
 
-/// `text` without its spaces and `_`.
+/// `text` without its spaces, `_` and `#`.
 fn fold(text: &str) -> String {
-    text.chars().filter(|c| *c != ' ' && *c != '_').collect()
+    text.chars().filter(|c| *c != ' ' && *c != '_' && *c != '#').collect()
 }
 
 /// A key that can be written: letters, digits and `_`, 1 to 64 of them.
@@ -79,11 +80,13 @@ impl Walk {
     fn object(&mut self, map: &Map<String, Value>, path: &str, depth: usize) {
         let mut walked = false;
         for (key, v) in map {
-            // A key that names a player (or anything the answer also sends as text), or a number (an
-            // id), never goes in.
+            // A key that names a player (or anything the answer also sends as text), or an id (all
+            // digits, or 6 or more of them), never goes in.
             let lower = key.to_lowercase();
+            let digits = key.bytes().filter(u8::is_ascii_digit).count();
             if !plain(key)
-                || key.bytes().all(|b| b.is_ascii_digit())
+                || digits == key.len()
+                || digits >= 6
                 || self.texts.contains(&lower)
                 || self.texts.contains(&fold(&lower))
             {
@@ -209,7 +212,8 @@ mod tests {
             r#"{{"allPlayers":[{{"riotIdGameName":"Faker","items":[]}},{{"riotId":"Other Name#EUW","items":[]}}],
             "scores":{{"Faker":{{"kills":3}},"FAKER":{{"kills":3}},"Other Name":{{"kills":1}},"Other_Name":{{"kills":1}},
                 "OtherName":{{"kills":1}},"EUW":{{"kills":1}},"Name#TAG":{{"kills":0}},"ok_key_1":{{"kills":2}},
-                "20431":{{"kills":5}}}},
+                "20431":{{"kills":5}},"OtherNameEUW":{{"kills":1}},"Other_Name_EUW":{{"kills":1}},
+                "x1y2z3w4v5u6":{{"kills":0}},"slot12345":{{"kills":0}}}},
             "long":{{"{}":1,"{}":1}},"":{{"x":1}},"név":2}}"#,
             "a".repeat(64),
             "b".repeat(65)
@@ -223,18 +227,19 @@ mod tests {
                 "allPlayers[].riotId",
                 "allPlayers[].riotIdGameName",
                 sixty_four.as_str(),
-                "scores.ok_key_1.kills"
+                "scores.ok_key_1.kills",
+                "scores.slot12345.kills"
             ]
         );
         // Faker and FAKER (a text value, any case), "Other Name" (a space), Other_Name and OtherName
         // (a text value without its space), EUW (a Riot id's tag), "Name#TAG", 20431 (a number), the
-        // 65-letter key, "" and "név".
-        assert_eq!(f.left_out, 11);
+        // 65-letter key, "" and "név", OtherNameEUW and Other_Name_EUW (a Riot id without its `#`),
+        // x1y2z3w4v5u6 (6 digits: an id).
+        assert_eq!(f.left_out, 14);
         let text = f.text().to_lowercase();
         for value in ["faker", "other", "euw", "20431", "bbb"] {
             assert!(!text.contains(value), "{value} in\n{text}");
         }
-        assert!(!f.text().to_lowercase().contains("faker"));
     }
 
     /// Every text value in `json`, lowercased, and its Riot id parts.
@@ -328,6 +333,25 @@ mod tests {
             f.line("live-fields-1.txt"),
             "Live Client fields: 3 names saved to live-fields-1.txt; with \"augment\" in the name: \
              activePlayer.augments[].id, x.AugmentSlot; 3 keys left out; 1 cut"
+        );
+        // Ten are listed; past them, how many more.
+        let ten = Fields { names: (0..10).map(|k| format!("augment{k:02}")).collect(), left_out: 0, cut: 0 };
+        let listed: Vec<String> = (0..10).map(|k| format!("augment{k:02}")).collect();
+        assert_eq!(
+            ten.line("f.txt"),
+            format!(
+                "Live Client fields: 10 names saved to f.txt; with \"augment\" in the name: {}",
+                listed.join(", ")
+            )
+        );
+        let eleven =
+            Fields { names: (0..11).map(|k| format!("augment{k:02}")).collect(), left_out: 0, cut: 0 };
+        assert_eq!(
+            eleven.line("f.txt"),
+            format!(
+                "Live Client fields: 11 names saved to f.txt; with \"augment\" in the name: {} and 1 more",
+                listed.join(", ")
+            )
         );
     }
 }
