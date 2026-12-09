@@ -4,11 +4,13 @@
 //! edge (`combo`). Every effect is plain egui: meshes with vertex colors, triangle strips and offset
 //! copies of the text, no blur. `paint` draws an `Overlay` on the overlay window's painter.
 
+use crate::combo::{StarOutline, star};
 use crate::place::{self, GRADE_TYPE, NOTE_ROW, NOTE_TYPE, RATE_SIZE, RATE_TYPE, Scale};
 use crate::theme::{FADED, FAR, INK, LOW_TIER, NEAR, OUTLINE, QUIET, REACHED, SCRIM};
 use crate::{brand, fonts};
 use augur_core::geometry;
 use augur_core::icons::Icons;
+use augur_core::notes;
 use augur_core::overlay::{Card, Grade, Overlay};
 use augur_core::pack::percent;
 use egui::epaint::{Mesh, RectShape, TextShape};
@@ -45,6 +47,15 @@ pub(crate) const HAND_OUTLINE: Outline = Outline { axial: 1.5, diagonal: 1.0, dr
 /// Around every line in the sans (the rate, the note, the tracker): 8 dark copies 1 px away and a
 /// drop 2 px below, at 50 %.
 pub(crate) const SANS_OUTLINE: Outline = Outline { axial: 1.0, diagonal: 1.0, drop: 2.0, drop_alpha: 128 };
+/// The ✦ before a unique style's note: 12 px across at the note's 16 px type, its text 4 px after
+/// it (so it takes the type's own width), centred on the line's middle and moved by
+/// `NOTE_STAR_DY`; set off as the note's sans is (`SANS_OUTLINE`: its 1 px underlay and its 2 px
+/// drop; `star` draws every drop at 50 %, as the sans's is).
+const NOTE_STAR: f32 = 12.0;
+const NOTE_STAR_GAP: f32 = 4.0;
+const NOTE_STAR_DY: f32 = 0.0;
+const NOTE_STAR_OUTLINE: StarOutline =
+    StarOutline { grow: SANS_OUTLINE.axial, drop: SANS_OUTLINE.drop, drop_grow: 0.0 };
 
 impl Outline {
     fn offsets(self, s: Scale) -> [Vec2; 8] {
@@ -230,12 +241,28 @@ fn paint_card(painter: &Painter, card: &Card, s: Scale) {
     let at = |pos: Pos2, galley: &Arc<Galley>, color: Color32| {
         outlined_at(painter, galley, pos, Some(color), SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
     };
+    // A unique style's note: the ✦ drawn at its first line's start, the rest laid out after it.
+    let note = card.note.as_deref().map(|n| match n.strip_prefix(notes::STAR) {
+        Some(rest) => (rest, s.len(NOTE_STAR + NOTE_STAR_GAP)),
+        None => (n, 0.0),
+    });
+    let mark = |top: f32| {
+        let center = pos2(m.note.left() + s.len(NOTE_STAR / 2.0), top + row / 2.0 + s.len(NOTE_STAR_DY));
+        star(painter, center, NOTE_STAR, QUIET, NOTE_STAR_OUTLINE, s);
+    };
     match card.grade {
         // "few games" on line 1 and the note on line 2, each on one line.
         Grade::FewGames => {
             at(m.note.min, &sans(cut("few games", width, measure), FADED), FADED);
-            if let Some(note) = &card.note {
-                at(m.note.min + vec2(0.0, row), &sans(cut(note, width, measure), QUIET), QUIET);
+            if let Some((text, indent)) = note {
+                if indent > 0.0 {
+                    mark(m.note.top() + row);
+                }
+                // A ✦ note whose count won't fit drops it: "✦ Walking statue".
+                let room = width - indent;
+                let uncounted = (indent > 0.0 && measure(text) > room).then(|| notes::without_count(text));
+                let text = uncounted.flatten().unwrap_or(text);
+                at(m.note.min + vec2(indent, row), &sans(cut(text, room, measure), QUIET), QUIET);
             }
         }
         Grade::Letter(letter) => {
@@ -243,8 +270,15 @@ fn paint_card(painter: &Painter, card: &Card, s: Scale) {
                 let line = rate_line(painter, letter, rate, s);
                 outlined_at(painter, &line, m.rate, None, SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
             }
-            if let Some(note) = &card.note {
-                at(m.note.min, &sans(balance(note, width, measure), QUIET), QUIET);
+            if let Some((text, indent)) = note {
+                if indent > 0.0 {
+                    mark(m.note.top());
+                }
+                at(
+                    m.note.min + vec2(indent, 0.0),
+                    &sans(balance(text, width - indent, measure), QUIET),
+                    QUIET,
+                );
             }
         }
     }
@@ -847,5 +881,121 @@ mod tests {
         assert!((b.pos - a.pos.to_vec2().to_pos2() / 1.5).length() < 0.01);
         let size = |t: &TextShape| t.galley.job.sections[0].format.font_id.size;
         assert!((size(b) - NOTE_TYPE / 1.5).abs() < 1e-4);
+    }
+
+    /// The ✦'s three fans in paint order (drop, underlay, ink): the meshes of 9 vertices.
+    fn star_fans(shapes: &[Shape]) -> Vec<&Mesh> {
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Mesh(m) if m.vertices.len() == 9 => Some(&**m),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// How far a fan reaches from its middle.
+    fn reach(fan: &Mesh) -> f32 {
+        fan.vertices.iter().map(|v| (v.pos - fan.vertices[0].pos).length()).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn a_unique_style_s_note_starts_with_a_drawn_star_and_the_text_after_it() {
+        for ppp in [1.0, 1.5] {
+            let s = Scale::new(1080, ppp);
+            let o = one_card(Grade::Letter('D'), Some("✦ Builds Bloodlust medic (2 of 3)"));
+            let m = place::card(o.cards[0].frame, s);
+            let shapes = painted(&o, ppp);
+            let fans = star_fans(&shapes);
+            let colors: Vec<Color32> = fans.iter().map(|f| f.vertices[0].color).collect();
+            assert_eq!(colors, vec![Color32::from_black_alpha(128), OUTLINE, QUIET], "{ppp}");
+            assert!(texts(&shapes).iter().all(|t| !t.galley.text().contains('✦')), "the ✦ is drawn, not set");
+            let note =
+                outlined(&shapes).into_iter().find(|o| o.ink.galley.text().starts_with("Builds")).unwrap();
+            let advance = s.len(NOTE_STAR + NOTE_STAR_GAP);
+            assert!((note.ink.pos.x - (m.note.left() + advance)).abs() < 0.01, "{ppp}");
+            let (drop, under, ink) = (fans[0], fans[1], fans[2]);
+            assert!((reach(ink) - s.len(NOTE_STAR / 2.0)).abs() < 1e-3, "{} px across, {ppp}", NOTE_STAR);
+            assert!(
+                (reach(under) - s.len(NOTE_STAR / 2.0 + SANS_OUTLINE.axial)).abs() < 1e-3,
+                "the sans's underlay"
+            );
+            let fall = drop.vertices[0].pos - ink.vertices[0].pos;
+            assert!((fall - vec2(0.0, s.len(SANS_OUTLINE.drop))).length() < 1e-3, "the sans's drop");
+            assert!((reach(drop) - s.len(NOTE_STAR / 2.0)).abs() < 1e-3, "the drop isn't grown");
+            let right = ink.vertices.iter().map(|v| v.pos.x).fold(f32::MIN, f32::max);
+            assert!(right + s.len(NOTE_STAR_GAP) <= note.ink.pos.x + 0.01, "the ✦ never touches the text");
+            let middle = ink.vertices[0].pos.y;
+            assert!(middle > m.note.top() && middle < m.note.top() + s.len(NOTE_ROW), "on line 1, {ppp}");
+            // A few-games card: the note's one line is line 2, the ✦ with it, the words after it.
+            let few = painted(&one_card(Grade::FewGames, Some("✦ Long-arm melee")), ppp);
+            let ink = star_fans(&few)[2];
+            let row = s.len(NOTE_ROW);
+            let middle = ink.vertices[0].pos.y;
+            assert!(middle > m.note.top() + row && middle < m.note.top() + 2.0 * row, "on line 2, {ppp}");
+            let words = outlined(&few).pop().expect("the note is the card's last text").ink;
+            assert!((words.pos.x - (m.note.left() + advance)).abs() < 0.01, "after the ✦, {ppp}");
+            let right = ink.vertices.iter().map(|v| v.pos.x).fold(f32::MIN, f32::max);
+            assert!(right + s.len(NOTE_STAR_GAP) <= words.pos.x + 0.01, "never touching, {ppp}");
+        }
+        let plain = painted(&one_card(Grade::Letter('B'), Some("Unlocks Archmage loop")), 1.0);
+        assert!(star_fans(&plain).is_empty(), "no ✦ on a plain note");
+    }
+
+    #[test]
+    fn a_star_note_is_laid_out_in_the_width_the_star_leaves() {
+        // Its words fit the note's line on a plain note, but not the line less the ✦'s advance.
+        let rest = "Unlocks Walking statue";
+        let note = |grade, text: &str| {
+            let shapes = painted(&one_card(grade, Some(text)), 1.0);
+            let last = outlined(&shapes).pop().expect("the note is the card's last text");
+            last.ink.galley.clone()
+        };
+        let m = place::card(frames(Layout::Three)[1], Scale::new(1080, 1.0));
+        let plain = note(Grade::Letter('B'), rest);
+        let left = m.note.width() - NOTE_STAR - NOTE_STAR_GAP;
+        assert_eq!(shown(&plain), [rest]);
+        assert!(plain.size().x > left, "{} of {left}", plain.size().x);
+        let star = format!("{}{rest}", notes::STAR);
+        assert_eq!(
+            shown(&note(Grade::Letter('B'), &star)),
+            ["Unlocks", "Walking statue"],
+            "two lines after the ✦"
+        );
+        // A few-games card's note comes narrow from augur-core. What the ✦ leaves decides both
+        // whether its count goes and where it's cut: each of these fits the plain line, not that.
+        let (counted, long) = ("Walking statue (2 of 3)", "Lethal juggernaut loop");
+        for rest in [counted, long] {
+            let w = note(Grade::Letter('B'), rest).size().x;
+            assert!(w > left && w <= m.note.width(), "{rest}: {w} of {left}");
+        }
+        let few = |rest: &str| shown(&note(Grade::FewGames, &format!("{}{rest}", notes::STAR)));
+        assert_eq!(few(counted), ["Walking statue"], "160 of 154 px: the count goes");
+        assert_eq!(few(long), ["Lethal juggernaut…"], "162 of 154 px: cut");
+    }
+
+    #[test]
+    fn a_few_games_star_note_drops_its_count_only_when_the_count_won_t_fit() {
+        let line = |note: &str| {
+            let shapes = painted(&one_card(Grade::FewGames, Some(note)), 1.0);
+            shown(&outlined(&shapes).pop().expect("the note is the card's last text").ink.galley)
+        };
+        assert_eq!(line("✦ Kamikaze (2 of 3)"), ["Kamikaze (2 of 3)"], "it fits, so it keeps its count");
+        assert_eq!(line("✦ Walking statue (2 of 3)"), ["Walking statue"]);
+        assert_eq!(line("✦ Walking statue"), ["Walking statue"]);
+        // Past full and plain notes have no count to drop: cut as any long line.
+        assert_eq!(line("✦ Builds Heartsteel Pantheon"), ["Builds Heartsteel…"]);
+        assert_eq!(
+            line("Builds Crit Culling (2 of 2)"),
+            ["Builds Crit Culling (2…"],
+            "a plain note as today"
+        );
+        let lettered = painted(&one_card(Grade::Letter('B'), Some("✦ Builds Walking statue (2 of 3)")), 1.0);
+        let note = outlined(&lettered).pop().unwrap().ink.galley.clone();
+        assert_eq!(
+            shown(&note),
+            ["Builds Walking", "statue (2 of 3)"],
+            "a lettered card keeps the whole note"
+        );
     }
 }

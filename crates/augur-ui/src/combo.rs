@@ -191,7 +191,8 @@ fn title(painter: &Painter, combo: &Combo, p: &ComboPlace, s: Scale) {
     let at = pos2(p.title.left() + indent, p.title.center().y - galley.size().y / 2.0);
     outlined_at(painter, &galley, at, Some(INK), HAND_OUTLINE, (TILT.to_radians(), Align2::LEFT_CENTER), s);
     if combo.star {
-        star(painter, pos2(p.title.left(), p.title.center().y) + STAR_AT * s.len(1.0), s);
+        let center = pos2(p.title.left(), p.title.center().y) + STAR_AT * s.len(1.0);
+        star(painter, center, STAR, INK, TITLE_STAR, s);
     }
 }
 
@@ -254,9 +255,29 @@ fn margin_rule(painter: &Painter, rect: Rect, s: Scale) {
     painter.add(Shape::mesh(brand::ribbon(&curve, w0 * u, w1 * u, CONDITION)));
 }
 
-/// The ✦ centered on `center`: a four-point star in ink over an outline-ink underlay and a drop.
-fn star(painter: &Painter, center: Pos2, s: Scale) {
-    let r = s.len(STAR / 2.0);
+/// How a ✦ stands off what's under it: an underlay `grow` px wider all round in outline ink, and a
+/// drop `drop` px below, `drop_grow` px wider, at 50 % (1080p px, scaled).
+#[derive(Clone, Copy)]
+pub(crate) struct StarOutline {
+    pub(crate) grow: f32,
+    pub(crate) drop: f32,
+    pub(crate) drop_grow: f32,
+}
+
+/// The tracker title's ✦: a 1.75 px underlay and a 3 px drop, 1.5 px wider.
+const TITLE_STAR: StarOutline = StarOutline { grow: 1.75, drop: 3.0, drop_grow: 1.5 };
+
+/// A ✦ `size` px across (at 1080p) centered on `center`: a four-point star in `color` over an
+/// outline-ink underlay and a drop, as `outline` sets them.
+pub(crate) fn star(
+    painter: &Painter,
+    center: Pos2,
+    size: f32,
+    color: Color32,
+    outline: StarOutline,
+    s: Scale,
+) {
+    let r = s.len(size / 2.0);
     let points = |grow: f32| -> Vec<Pos2> {
         (0..8)
             .map(|j| {
@@ -277,9 +298,10 @@ fn star(painter: &Painter, center: Pos2, s: Scale) {
         }
         Shape::mesh(mesh)
     };
-    painter.add(fan(points(s.len(1.5)), vec2(0.0, s.len(3.0)), Color32::from_black_alpha(128)));
-    painter.add(fan(points(s.len(1.75)), Vec2::ZERO, OUTLINE));
-    painter.add(fan(points(0.0), Vec2::ZERO, INK));
+    let drop = vec2(0.0, s.len(outline.drop));
+    painter.add(fan(points(s.len(outline.drop_grow)), drop, Color32::from_black_alpha(128)));
+    painter.add(fan(points(s.len(outline.grow)), Vec2::ZERO, OUTLINE));
+    painter.add(fan(points(0.0), Vec2::ZERO, color));
 }
 
 /// The shade: an elliptical fan of vertex colors filling `rect`, darkest in the middle and clear at
@@ -588,6 +610,11 @@ mod tests {
         );
         assert_eq!(star[2].vertices[0].pos, center);
         assert!(star[2].vertices.iter().all(|v| (v.pos - center).length() <= STAR / 2.0 + 1e-3));
+        let reach =
+            |m: &Mesh| m.vertices.iter().map(|v| (v.pos - m.vertices[0].pos).length()).fold(0.0, f32::max);
+        assert!((reach(star[1]) - (STAR / 2.0 + 1.75)).abs() < 1e-3, "a 1.75 px underlay");
+        assert_eq!(star[0].vertices[0].pos, center + vec2(0.0, 3.0), "a 3 px drop");
+        assert!((reach(star[0]) - (STAR / 2.0 + 1.5)).abs() < 1e-3, "the drop 1.5 px wider");
         assert!(meshes(&unstarred).iter().all(|m| m.vertices.len() != 9), "no star without the mark");
     }
 
