@@ -18,16 +18,18 @@
 #      next build resumes. Run it again.
 #      A "Card text changed: <style id> (…)" line means that style ships its card names in place
 #      of its tip (guard 14 WARNs). Re-read those cards (target/card-text.md) against the style's
-#      play and why in data/styles.edits.json, fix them if needed, and run
+#      play and why in data/styles.edits.json, fix the play or why there if needed, and run
 #        cargo run --release -p augur-data -- texts --confirm <style id>
-#      in a reviewed commit of its own on main (the record is a hand file: a refresh can't change
-#      it). Then start the refresh again from step 1.
+#      in a reviewed commit of its own on main (the record is a hand file: guard 5 FAILs a
+#      refresh that changes it). Once that commit is on origin/main, remove this worktree and its
+#      branch, then start again from step 1.
 #   4. Guards, with their output kept for the reviewer:
 #        { scripts/data-guards.sh files "$before" data && scripts/data-guards.sh paths "$base"; } |
 #          tee "$(dirname "$before")/guards.txt"
 #      A FAIL stops the refresh: find the cause and fix it in a reviewed commit of its own, then
-#      rebuild. A WARN goes to the reviewer with the summary. The reviewer reads every WARN; a
-#      "14 held tips" WARN names the styles shipping without their tip (step 3 says what to do).
+#      rebuild. A WARN goes to the reviewer with the summary. The reviewer reads every WARN. A
+#      "14 held tips" WARN names styles shipping without their tip: step 3 was missed, so the
+#      refresh goes back to step 3.
 #   5. Tests:  cargo test --workspace
 #      Some of them read the shipped data/: every build, first item, starting item, item path and
 #      4th item has a name and an icon (first items, paths and 4th items also finished-item gold);
@@ -57,7 +59,8 @@
 #      sources/aramkit.json go back too: re-apply hand edits made since <good-commit> after the
 #      rollback commit (step 7), in a commit of their own (they reach styles.json at the next
 #      refresh's build; leave out one that caused the bad data). A file the bad push added stays:
-#      git rm it.
+#      git rm it. Except sources/card-text.json: a <good-commit> from before the record has none,
+#      so keep main's (the build and the tests need it) and cp it into "$good/data" before step 4.
 #   3. Raise the versions above what main published, once (a second run raises them again):
 #        cargo run --release -p augur-data -- bump
 #   4. Guards against the good copy, so only the versions differ (the bad copy's patch and AramHex

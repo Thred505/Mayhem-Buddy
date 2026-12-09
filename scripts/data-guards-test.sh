@@ -80,11 +80,12 @@ icons_v() {
   printf '%b' "\\x$(printf %02x "$1")\\0\\0\\0\\0\\0\\0\\0" |
     dd of="$tmp/after/icons.bin" bs=1 seek=4 conv=notrunc status=none
 }
-# A real-looking new list: one style's play line changes and the version goes up with its icons.
+# A real-looking new list: one auto style's play line changes and the version goes up with its
+# icons. (styles[1] is an auto entry; a hand style's play differing from its edits warns 14.)
 new_list() {
   local v
   v=$(($(jq .version "$tmp/before/styles.json") + 1))
-  jqa styles.json ".styles[0].play = \"Alternate the loop spells.\" | .version = $v"
+  jqa styles.json ".styles[1].play = \"Alternate the loop spells.\" | .version = $v"
   icons_v "$v"
 }
 # pad <file> <bytes>: grow after/<file> by about that many bytes.
@@ -163,7 +164,14 @@ fresh
 jqa sources/card-text.json '.confirmed["archmage-loop"]["2087"].text = "changed"'
 expect_fail "a changed card-text record" 5 files
 fresh
-expect_quiet "every hand style with its own tip" 14 files
+# Every hand style's play as in its edits, whatever the real tree holds right now.
+jq -c --slurpfile e "$tmp/after/styles.edits.json" \
+  '(($e[0].styles // []) | map({(.id): .play}) | add // {}) as $plays | .styles |= map(.play = ($plays[.id] // .play))' \
+  "$tmp/after/styles.json" >"$tmp/x.json"
+mv "$tmp/x.json" "$tmp/after/styles.json"
+cp "$tmp/after/styles.json" "$tmp/before/styles.json"
+want="PASS 14 held tips: every hand style ships its own tip"
+if grep -qxF "$want" <<<"$(files)"; then ok; else not_ok "every hand style with its own tip" "$(files)"; fi
 fresh
 jqa styles.json '(.styles[] | select(.id == "archmage-loop") | .play) = "Archmage, then Recursion" | .version += 1'
 icons_v "$(jq .version "$tmp/after/styles.json")"
