@@ -72,6 +72,8 @@ struct Found {
     reference: String,
     /// Its place among every chain found, for "first seen".
     order: usize,
+    /// Members dropped because the champion is never offered them (`Tier::NoData`).
+    dropped: usize,
 }
 
 /// A combined chain: its members, which sources and how many chains back each, and the first
@@ -151,8 +153,8 @@ fn augment(pack: &DataPack, name: &str) -> Option<i64> {
     found.map(|a| a.id)
 }
 
-/// C or better, or "few games". No data means the champion has no games with the augment: it
-/// isn't offered to them, so a chain holding it can't happen.
+/// C or better, or "few games". The rescue has already taken out each member the champion has no
+/// data for, so a no-data member never reaches here; it still fails, to be safe.
 fn passes(pack: &DataPack, champion: i64, augment: i64) -> bool {
     matches!(pack.tier(champion, augment), Tier::S | Tier::A | Tier::B | Tier::C | Tier::FewGames)
 }
@@ -203,7 +205,14 @@ pub fn build(input: &Inputs) -> Auto {
             continue;
         }
         let order = found.len();
-        found.push(Found { champion, members, source: ARAMMAYHEM, reference: c.url.clone(), order });
+        found.push(Found {
+            champion,
+            members,
+            source: ARAMMAYHEM,
+            reference: c.url.clone(),
+            order,
+            dropped: 0,
+        });
     }
     for (champion, pairs) in input.aramkit {
         if pack.champions.binary_search_by_key(champion, |c| c.id).is_err() {
@@ -220,6 +229,7 @@ pub fn build(input: &Inputs) -> Auto {
                     source: ARAMKIT,
                     reference,
                     order,
+                    dropped: 0,
                 });
             } else {
                 trimmed += 1;
@@ -240,9 +250,19 @@ pub fn build(input: &Inputs) -> Auto {
     too_short += before - found.len();
     auto.candidates = candidates(input, &found);
 
+    // The rescue: a member the champion is never offered can't come up in a game, so it leaves the
+    // chain rather than taking the whole chain down. A chain left with fewer than two members is
+    // dropped, and counted with the gate's drops.
+    for f in &mut found {
+        let before = f.members.len();
+        f.members.retain(|m| pack.tier(f.champion, *m) != Tier::NoData);
+        f.dropped = before - f.members.len();
+    }
     let before = found.len();
-    found.retain(|f| f.members.iter().all(|m| passes(pack, f.champion, *m)));
+    found.retain(|f| f.members.len() >= 2 && f.members.iter().all(|m| passes(pack, f.champion, *m)));
     let gated = before - found.len();
+    let rescued = found.iter().filter(|f| f.dropped > 0).count();
+    let never_offered: usize = found.iter().map(|f| f.dropped).sum();
 
     let mut groups: BTreeMap<i64, Vec<Group>> = BTreeMap::new();
     for f in &found {
@@ -336,7 +356,8 @@ pub fn build(input: &Inputs) -> Auto {
         format!(
             "Dropped: {gated} chains by the tier gate, {too_short} with under 2 known augments; \
              {trimmed} augment names not in Mayhem; {unknown_champions} unknown champions; \
-             {trap_members} trap augments kept out of their champion's chains."
+             {trap_members} trap augments kept out of their champion's chains; \
+             rescued {rescued} chains by dropping {never_offered} never-offered augments."
         ),
     ];
     auto
@@ -459,6 +480,55 @@ mod tests {
     }
 
     #[test]
+    fn a_never_offered_member_leaves_its_chain_and_the_chain_stays_with_two_or_more() {
+        let a = run(
+            &[
+                // Archmage has no data on Annie: it goes, and Steel Your Heart + Tank Engine stay.
+                combo(1, "Annie", &["Steel Your Heart", "Tank Engine", "Archmage"], &[]),
+                // One member left: dropped, and counted with the gate.
+                combo(2, "Annie", &["Steel Your Heart", "Archmage"], &[]),
+                // Archmage is D on Pantheon, offered but weak: the gate drops the chain as today.
+                combo(3, "Pantheon", &["Tank Engine", "Archmage", "Goliath"], &[]),
+            ],
+            &[],
+        );
+        let kept: Vec<(Vec<i64>, Vec<i64>)> =
+            a.styles.iter().map(|s| (s.champions.clone(), members(s))).collect();
+        assert_eq!(kept, vec![(vec![1], vec![1, 2])]);
+        let s = &a.styles[0];
+        assert_eq!(s.id, "auto-annie-steel-your-heart-tank-engine");
+        assert_eq!(
+            (s.full, s.source, s.play.as_str(), s.fun, s.why.as_str()),
+            (2, Source::Auto, "", false, "")
+        );
+        assert!(a.log[1].starts_with("Dropped: 2 chains by the tier gate,"), "{:?}", a.log);
+        assert!(
+            a.log[1].ends_with("; rescued 1 chains by dropping 1 never-offered augments."),
+            "{:?}",
+            a.log
+        );
+    }
+
+    #[test]
+    fn a_rescued_chain_combines_with_one_that_shares_two_members() {
+        let a = run(
+            &[
+                combo(1, "Annie", &["Steel Your Heart", "Archmage", "Tank Engine"], &[]),
+                combo(2, "Annie", &["Tank Engine", "Steel Your Heart"], &[]),
+            ],
+            &[],
+        );
+        assert_eq!(a.styles.len(), 1, "{:?}", a.styles);
+        assert_eq!(members(&a.styles[0]).len(), 2);
+        assert_eq!(a.review[0].refs.len(), 2, "both sources stay on the entry");
+        assert!(
+            a.log[1].ends_with("; rescued 1 chains by dropping 1 never-offered augments."),
+            "{:?}",
+            a.log
+        );
+    }
+
+    #[test]
     fn unknown_names_are_trimmed_and_short_chains_dropped() {
         let a = run(
             &[
@@ -574,6 +644,7 @@ mod tests {
                 source: ARAMMAYHEM,
                 reference: format!("r{c}"),
                 order,
+                dropped: 0,
             })
             .collect();
         let aramkit = BTreeMap::from([(22, vec![[2, 3]])]);
