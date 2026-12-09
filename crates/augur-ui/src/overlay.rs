@@ -319,10 +319,13 @@ fn tier_color(letter: char) -> Color32 {
     }
 }
 
+/// The lines under the cards in Caveat: row 1 at 26 px, row 2 at 24.
+const UNDER_TYPE: [f32; 2] = [26.0, 24.0];
+
 fn paint_under(painter: &Painter, row: geometry::Rect, lines: &[String], s: Scale) {
     let place = place::under(row, lines.len(), s);
     painter.add(Shape::mesh(shade(place.shade)));
-    for ((text, (top, height)), size) in lines.iter().zip(&place.rows).zip([26.0, 24.0]) {
+    for ((text, (top, height)), size) in lines.iter().zip(&place.rows).zip(UNDER_TYPE) {
         let text = cut(text, place.width, measure(painter, s.len(size)));
         let line = hand(painter, &text, s.len(size), *height, INK);
         let at = pos2(place.center - line.size().x / 2.0, *top);
@@ -997,5 +1000,88 @@ mod tests {
             ["Builds Walking", "statue (2 of 3)"],
             "a lettered card keeps the whole note"
         );
+    }
+
+    /// The widest drafted why (Durand shield's, 1012 of 1034 px), measured even before the list
+    /// carries it.
+    const WIDEST_WHY: &str = "Shield of Durand charges in place like a channel, so Don't Change the Channel adds \
+                              shields; Bread And Jam brings W back.";
+    /// A why a few words too long for row 2, so the check is seen to fail.
+    const TOO_LONG_WHY: &str = "Shield of Durand charges in place like a channel, so Don't Change the Channel \
+                                adds shields; Bread And Jam brings W back at once.";
+
+    #[test]
+    fn every_why_in_the_list_fits_the_second_line_under_three_cards_whole() {
+        let (list, _) = augur_core::styles::StylePack::from_json(include_str!("../../../data/styles.json"))
+            .expect("the shipped list loads");
+        let mut whys: Vec<&str> =
+            list.styles.iter().map(|s| s.why.as_str()).filter(|w| !w.is_empty()).collect();
+        whys.extend([WIDEST_WHY, TOO_LONG_WHY]);
+        let frames = frames(Layout::Three);
+        let last = frames[2];
+        let row = geometry::Rect { w: last.x + last.w - frames[0].x, ..frames[0] };
+        let width = place::under(row, 2, Scale::new(1080, 1.0)).width;
+        let ctx = Context::default();
+        fonts::install(&ctx, UiFaces::default());
+        let mut cut_whys = Vec::new();
+        // The second frame, once the fonts are laid out.
+        for frame in 0..2 {
+            let mut out = ctx.run_ui(RawInput::default(), |ui| {
+                if frame == 1 {
+                    let row_two = measure(ui.painter(), UNDER_TYPE[1]);
+                    cut_whys = whys.iter().filter(|w| cut(w, width, &row_two) != **w).copied().collect();
+                }
+            });
+            // The font atlas's upload; egui panics on a dropped, unhandled one.
+            out.textures_delta.clear();
+        }
+        assert_eq!(width, 1034.0);
+        assert_eq!(cut_whys, [TOO_LONG_WHY], "cut on row 2: only the long one");
+    }
+
+    /// The widest drafted unique style's name and its size, measured even before the list carries it.
+    const WIDEST_STYLE: (&str, u32) = ("Heartsteel Pantheon", 3);
+    /// A chain name too long for a lettered card (measured 2026-12-09), so the check below is seen
+    /// to fail.
+    const TOO_LONG: &str = "Mystic Punch + The Boom and the Bass chain";
+
+    #[test]
+    fn every_style_s_notes_show_whole_on_a_lettered_card_and_a_unique_one_s_on_a_few_games_card() {
+        // Measured in egui's built-in sans (`UiFaces::default()`). Windows draws the notes in Segoe
+        // UI Semibold, which isn't measured here: estimated between this sans and DejaVu Sans Bold,
+        // nearer this one.
+        // A lettered card: every style's Unlocks note and each Builds note, past full too. A
+        // few-games card: a ✦ style's narrow Unlocks and Builds notes (a plain note reads there as
+        // today, cut when long, and a ✦ note past full keeps its "Builds").
+        let (list, _) = augur_core::styles::StylePack::from_json(include_str!("../../../data/styles.json"))
+            .expect("the shipped list loads");
+        let mut styles: Vec<(String, u32, bool)> =
+            list.styles.iter().map(|s| (s.name.clone(), s.full, s.fun)).collect();
+        styles.push((WIDEST_STYLE.0.into(), WIDEST_STYLE.1, true));
+        let frame = frames(Layout::Three)[1];
+        let card = |grade, note: String| Card { frame, grade, win_rate: None, note: Some(note) };
+        let mut cards = Vec::new();
+        for (style, full, star) in &styles {
+            let unlocks = notes::Note::Unlocks { style: style.clone(), star: *star };
+            let builds = |n| notes::Note::Builds { style: style.clone(), n, full: *full, star: *star };
+            for note in std::iter::once(unlocks.clone()).chain((2..=full + 1).map(builds)) {
+                cards.push(card(Grade::Letter('B'), note.text()));
+            }
+            if *star {
+                for note in std::iter::once(unlocks).chain((2..=*full).map(builds)) {
+                    cards.push(card(Grade::FewGames, note.narrow_text()));
+                }
+            }
+        }
+        let too_long = card(Grade::Letter('B'), format!("Unlocks {TOO_LONG}"));
+        cards.push(too_long);
+        let lettered = cards.iter().filter(|c| c.grade != Grade::FewGames).count();
+        let few = cards.len() - lettered;
+        let shapes = painted(&Overlay { client: CLIENT, cards, ..Overlay::default() }, 1.0);
+        let texts = outlined(&shapes);
+        // A lettered card: its letter and its note; a few-games card: "?", "few games" and its note.
+        assert_eq!(texts.len(), 2 * lettered + 3 * few);
+        let cut: Vec<&str> = texts.iter().map(|o| o.ink.galley.text()).filter(|t| t.contains('…')).collect();
+        assert!(cut.len() == 1 && cut[0].starts_with("Unlocks Mystic Punch"), "cut: {cut:?}");
     }
 }

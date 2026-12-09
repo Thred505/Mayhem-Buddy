@@ -342,7 +342,7 @@ mod tests {
     use augur_core::overlay::Item;
     use egui::epaint::{RectShape, TextShape};
     use egui::{Context, RawInput, ViewportId};
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     /// A `side` × `side` PNG of one color.
     fn png(side: u32) -> Vec<u8> {
@@ -1004,5 +1004,38 @@ mod tests {
             assert_eq!(frame(), shapes);
         }
         assert_eq!(ctx.tex_manager().read().num_allocated(), textures);
+    }
+
+    #[test]
+    fn every_style_name_in_the_list_fits_the_tracker_title_whole() {
+        // The title is in the bundled Caveat Brush, so this measures what Windows draws.
+        let (list, _) = augur_core::styles::StylePack::from_json(include_str!("../../../data/styles.json"))
+            .expect("the shipped list loads");
+        // A chain name too long for the title (measured 2026-12-09), so the check is seen to fail.
+        let too_long = "Mystic Punch + The Boom and the Bass chain";
+        // The widest drafted unique style, so the room the ✦ leaves is measured before LIVE too.
+        let extra = [("Heartsteel Pantheon", true), (too_long, false)];
+        let names = list.styles.iter().map(|s| (s.name.as_str(), s.fun)).chain(extra);
+        let names: Vec<(&str, bool)> = names.collect();
+        let ctx = Context::default();
+        fonts::install(&ctx, UiFaces::default());
+        let s = Scale::new(1080, 1.0);
+        let mut titles = BTreeSet::new();
+        // The second frame, once the fonts are laid out.
+        for frame in 0..2 {
+            let mut out = ctx.run_ui(RawInput::default(), |ui| {
+                for (name, star) in names.iter().filter(|_| frame == 1) {
+                    let combo = Combo { title: name.to_string(), star: *star, ..ashe(false) };
+                    title(ui.painter(), &combo, &place::combo(&combo, 0, s), s);
+                }
+            });
+            out.textures_delta.clear();
+            let shapes: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+            titles = lines(&shapes).iter().map(|t| t.galley.text().to_string()).collect();
+        }
+        let cut: Vec<&String> = titles.iter().filter(|t| t.ends_with('…')).collect();
+        assert_eq!(cut, ["Mystic Punch + The Boom and…"], "only the long one is cut");
+        let unique: BTreeSet<&str> = names.iter().map(|(name, _)| *name).collect();
+        assert_eq!(titles.len(), unique.len(), "one title for each name");
     }
 }
