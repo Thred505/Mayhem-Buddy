@@ -19,20 +19,25 @@ use crate::styles::{
 pub const CORE_BUILD: &str = "Core build";
 /// The most items suggested at once, while fighting and while dead.
 pub const ITEMS: usize = 4;
+/// The mark before a unique style's note ("✦ Unlocks Kamikaze"). The overlay draws it as a shape
+/// and lays the rest of the note out after it.
+pub const STAR: &str = "✦ ";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Note {
     /// "+25 haste → 110 / 230": the offer adds to the stat your running goal needs.
     Goal { stat: String, add: f64, now: f64, target: f64 },
     /// "Builds Spellblade (2 of 3)": the offer belongs to a style you've started; `n` counts it.
-    Builds { style: String, n: u32, full: u32 },
+    /// `star` for a unique style (`Style::fun`), whose note starts with `STAR`.
+    Builds { style: String, n: u32, full: u32, star: bool },
     /// "Strong with Goliath": the offer and one of your picks are measured strong together on
     /// your champion.
     Pair { line: String },
     /// "Feeds Goliath: size" or "Goliath feeds it: size": one of the two powers the other.
     Feed { line: String },
-    /// "Unlocks Archmage loop": taking the offer starts a style that suits your champion.
-    Unlocks { style: String },
+    /// "Unlocks Archmage loop": taking the offer starts a style that suits your champion. `star` for
+    /// a unique style, as in `Builds`.
+    Unlocks { style: String, star: bool },
     /// Why the card is strong (S, A) or weak (D) on your champion.
     Reason { line: String },
 }
@@ -47,12 +52,19 @@ impl Note {
                 amount(stat, now + add),
                 amount(stat, *target)
             ),
-            Note::Builds { style, n, full } if n <= full => format!("Builds {style} ({n} of {full})"),
-            Note::Builds { style, .. } => format!("Builds {style}"),
-            Note::Unlocks { style } => format!("Unlocks {style}"),
+            Note::Builds { style, n, full, star } if n <= full => {
+                format!("{}Builds {style} ({n} of {full})", mark(*star))
+            }
+            Note::Builds { style, star, .. } => format!("{}Builds {style}", mark(*star)),
+            Note::Unlocks { style, star } => format!("{}Unlocks {style}", mark(*star)),
             Note::Pair { line } | Note::Feed { line } | Note::Reason { line } => line.clone(),
         }
     }
+}
+
+/// `STAR` for a unique style's note, else nothing.
+fn mark(star: bool) -> &'static str {
+    if star { STAR } else { "" }
 }
 
 /// What shows while you're dead: the style and its goal, up to `ITEMS` item ids to buy next, and
@@ -228,7 +240,7 @@ impl Scene<'_> {
             .filter(|(s, _, _)| Self::is_member(s, offer) && !self.picks.contains(&offer))
             .min_by_key(|(s, _, _)| Some(s.id.as_str()) != active);
         if let Some((s, held, _)) = builds {
-            return Some(Note::Builds { style: s.name.clone(), n: held + 1, full: s.full });
+            return Some(Note::Builds { style: s.name.clone(), n: held + 1, full: s.full, star: s.fun });
         }
         let tier = self.champion.map_or(Tier::NoData, |c| self.pack.tier(c, offer));
         if !trap
@@ -246,7 +258,7 @@ impl Scene<'_> {
             .filter(|s| self.suits(s) && self.passes_gate(s, offer))
             .min_by_key(|s| s.kind != Kind::Champion);
         if let Some(s) = unlocks {
-            return Some(Note::Unlocks { style: s.name.clone() });
+            return Some(Note::Unlocks { style: s.name.clone(), star: s.fun });
         }
         let c = self.champion?;
         let line = match tier {
@@ -532,7 +544,7 @@ mod tests {
     fn an_offer_that_starts_a_style_unlocks_it() {
         let (pack, styles) = (sample_pack(), sample_styles(1));
         let s = scene(&pack, &styles, 1, &[], None);
-        assert_eq!(s.note(1001), Some(Note::Unlocks { style: "Missile loop".into() }));
+        assert_eq!(s.note(1001), Some(Note::Unlocks { style: "Missile loop".into(), star: false }));
         assert_eq!(s.note(1002), None); // Wukong's style doesn't suit Annie
         let w = scene(&pack, &styles, 62, &[], None);
         assert_eq!(w.note(1002).unwrap().text(), "Unlocks Waltz Wukong");
@@ -1564,5 +1576,26 @@ mod tests {
             }
         }
         assert!(walks >= 300, "{walks} walks: the list has its champions' paths");
+    }
+
+    #[test]
+    fn a_unique_style_s_note_starts_with_the_star() {
+        let unlocks = |star| Note::Unlocks { style: "Kamikaze".into(), star }.text();
+        assert_eq!((unlocks(true), unlocks(false)), ("✦ Unlocks Kamikaze".into(), "Unlocks Kamikaze".into()));
+        let builds = |n, star| Note::Builds { style: "Bloodlust medic".into(), n, full: 3, star }.text();
+        assert_eq!(builds(2, true), "✦ Builds Bloodlust medic (2 of 3)");
+        assert_eq!(builds(4, true), "✦ Builds Bloodlust medic", "past full");
+        assert_eq!(builds(2, false), "Builds Bloodlust medic (2 of 3)");
+        assert!(unlocks(true).starts_with(STAR));
+        let (pack, mut styles) = (sample_pack(), sample_styles(1));
+        styles.styles[0].fun = true;
+        let s = scene(&pack, &styles, 1, &[], None);
+        assert_eq!(s.note(1001), Some(Note::Unlocks { style: "Missile loop".into(), star: true }));
+        // Started (no build, so no goal note): its next card builds it, with the star.
+        let on = scene(&pack, &styles, 1, &[1001], None);
+        assert_eq!(
+            on.note(1003),
+            Some(Note::Builds { style: "Missile loop".into(), n: 2, full: 2, star: true })
+        );
     }
 }

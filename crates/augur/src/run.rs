@@ -2042,9 +2042,9 @@ pub(crate) mod tests {
         let note = |n: Note| after_comma(&n);
         assert_eq!(note(Note::Reason { line: "AP augment, you're AD".into() }), "AP augment, you're AD");
         assert_eq!(note(Note::Feed { line: "Bees!!! feeds it: on-hit".into() }), "Bees!!! feeds it: on-hit");
-        assert_eq!(note(Note::Unlocks { style: "Punch loop".into() }), "unlocks Punch loop");
+        assert_eq!(note(Note::Unlocks { style: "Punch loop".into(), star: false }), "unlocks Punch loop");
         assert_eq!(
-            note(Note::Builds { style: "Punch loop".into(), n: 2, full: 2 }),
+            note(Note::Builds { style: "Punch loop".into(), n: 2, full: 2, star: false }),
             "builds Punch loop (2 of 2)"
         );
     }
