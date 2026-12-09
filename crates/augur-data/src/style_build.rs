@@ -115,8 +115,9 @@ pub struct Override {
     /// A hand-set target instead of the math.
     #[serde(default)]
     pub target: Option<f64>,
-    /// With `target` on a loop: lower ranks and the haste they need, from a source (Ashe's ammo E
-    /// has no cooldown for the maths). Augur shows it when it saves `HOLD_MIN` or more.
+    /// With `target` and `spells` on a loop: lower ranks and the haste they need, from a source
+    /// (Ashe's ammo E has no cooldown for the maths). It must save `HOLD_MIN` or more, the least
+    /// Augur shows.
     #[serde(default)]
     pub hold: Option<EditHold>,
 }
@@ -539,7 +540,10 @@ fn build_style(
         if let Some(hold) = hand_hold(name, o)? {
             holds.insert(id, hold);
         }
-        overrides.insert(id, o);
+        // A name and an alias (or two spellings) reach the same champion; two entries would mix.
+        if overrides.insert(id, o).is_some() {
+            return Err(format!("{name}: this champion has two overrides"));
+        }
     }
     let skip: Vec<i64> = overrides.iter().filter(|(_, o)| o.skip).map(|(id, _)| *id).collect();
     let mut champion_items = BTreeMap::new();
@@ -1645,7 +1649,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hand_set_target_has_no_hold() {
+    fn a_hand_set_target_drops_the_computed_hold() {
         let edits = EDITS
             .replace(r#""Wukong": {"skip": true}"#, r#""Wukong": {"skip": true}, "Swain": {"target": 300}"#);
         let built = run(&edits, None).unwrap();
@@ -1668,6 +1672,13 @@ mod tests {
         assert_eq!(t, &want);
         assert_eq!(t.shown_value(), 205.0, "it saves 60, so Augur shows it");
         assert!(!built.review.iter().any(|l| l.contains("Wukong")), "{:?}", built.review);
+        // A hold that saves exactly `HOLD_MIN` is the least Augur shows, so the build keeps it.
+        let edits = EDITS.replace(
+            r#""Wukong": {"skip": true}"#,
+            r#""Wukong": {"spells": ["E", "R"], "target": 265, "hold": {"ranks": {"E": 4}, "value": 215}}"#,
+        );
+        let built = run(&edits, None).unwrap();
+        assert_eq!(built.styles.style("archmage-loop").unwrap().targets[&62].shown_value(), 215.0);
     }
 
     #[test]
@@ -1676,6 +1687,10 @@ mod tests {
         let cases = [
             (
                 r#"{"spells": ["E", "R"], "hold": {"ranks": {"E": 4}, "value": 205}}"#,
+                "Wukong: a hold needs a hand-set target and its spells",
+            ),
+            (
+                r#"{"target": 265, "hold": {"ranks": {"E": 4}, "value": 205}}"#,
                 "Wukong: a hold needs a hand-set target and its spells",
             ),
             (
@@ -1718,6 +1733,29 @@ mod tests {
             "overrides": {"Annie": {"spells": ["Q", "W"], "target": 0.7, "hold": {"ranks": {"Q": 1}, "value": 0.1}}}}]}"#;
         let err = run(stat, None).err().unwrap_or_default();
         assert!(err.contains("Annie: a hold is for a spell_loop goal"), "got {err:?}");
+        let no_goal =
+            wukong(r#"{"spells": ["E", "R"], "target": 265, "hold": {"ranks": {"E": 4}, "value": 205}}"#)
+                .replace(r#""goal": {"type": "spell_loop", "loop_s": 0.75},"#, "");
+        let err = run(&no_goal, None).err().unwrap_or_default();
+        assert!(err.contains("Wukong: a hold is for a spell_loop goal"), "got {err:?}");
+        // The whole message, as the build prints it.
+        let err =
+            run(&wukong(r#"{"spells": ["E", "R"], "hold": {"ranks": {"E": 4}, "value": 205}}"#), None).err();
+        assert_eq!(
+            err.as_deref(),
+            Some("style archmage-loop: Wukong: a hold needs a hand-set target and its spells")
+        );
+    }
+
+    #[test]
+    fn a_champion_named_twice_in_the_overrides_is_an_error() {
+        // "MonkeyKing" is Wukong's alias: both keys reach champion 62.
+        let edits = EDITS.replace(
+            r#""Wukong": {"skip": true}"#,
+            r#""Wukong": {"skip": true}, "MonkeyKing": {"skip": true}"#,
+        );
+        let err = run(&edits, None).err().unwrap_or_default();
+        assert!(err.contains("this champion has two overrides"), "got {err:?}");
     }
 
     #[test]

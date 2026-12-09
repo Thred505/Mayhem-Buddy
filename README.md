@@ -92,7 +92,8 @@ installed Augur with a higher version ignores it.
   `{ "type": "stat", "stat": "crit", "target": 1.0 }`.
 - `overrides`, per champion: `skip`, `spells`, `items`, `target` (a hand-set number instead of the
   math), and with a loop `target`, `hold` (e.g. `{ "ranks": { "E": 4 }, "value": 205 }`: lower
-  ranks and the haste they need; Augur shows it when it saves 50 haste or more).
+  ranks and the haste they need; it needs `spells` and must save 50 haste or more, the least
+  Augur shows).
 - `odd_kits`: champions whose kit breaks the cooldown math. They get no loop target unless an
   override sets their `spells` or `target`. Champions with an ammo, passive or zero-cooldown basic
   spell are flagged by themselves. The build prints every flagged champion as `review:`.
