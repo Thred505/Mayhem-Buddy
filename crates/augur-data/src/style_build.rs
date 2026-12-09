@@ -14,8 +14,10 @@ use augur_core::styles::{
     BuildOption, ChampionData, Cooldowns, Damage, FourthItem, Goal, Hold, ItemPath, Kind, SCHEMA, SLOTS,
     Source, Style, StyleItems, StylePack, Target,
 };
+use regex::Regex;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::LazyLock;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -62,6 +64,12 @@ pub struct EditStyle {
     /// Champion name -> changes for that champion.
     #[serde(default)]
     pub overrides: BTreeMap<String, Override>,
+    /// A unique play style (✦), copied to the list.
+    #[serde(default)]
+    pub fun: bool,
+    /// One line on why the cards work together, copied to the list (`check_words`).
+    #[serde(default)]
+    pub why: String,
 }
 
 fn default_full() -> u32 {
@@ -414,6 +422,33 @@ fn champion_id(pack: &DataPack, name: &str) -> Result<i64, String> {
     pack.champion_by_name(name).map(|c| c.id).ok_or_else(|| format!("no champion called \"{name}\""))
 }
 
+/// The longest `why`, in characters.
+const MAX_WHY: usize = 120;
+/// Words that tell the player what to take; a line informs (the import checker's list).
+static PICK_WORDS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(pick|choose|always take|must take)\b").expect("pick words regex"));
+
+/// A hand entry's `play` and `why` quote no number, since the card-text guard ignores a number
+/// change. `why` is short, has no "%", and never says what to take.
+pub(crate) fn check_words(e: &EditStyle) -> Result<(), String> {
+    let n = e.why.chars().count();
+    if n > MAX_WHY {
+        return Err(format!("why is {n} characters, over {MAX_WHY}"));
+    }
+    for (what, text) in [("play", &e.play), ("why", &e.why)] {
+        if text.chars().any(|c| c.is_ascii_digit()) {
+            return Err(format!("{what} has a digit: {text:?}"));
+        }
+    }
+    if e.why.contains('%') {
+        return Err(format!("why has a %: {:?}", e.why));
+    }
+    if PICK_WORDS.is_match(&e.why) {
+        return Err(format!("why tells the player what to take: {:?}", e.why));
+    }
+    Ok(())
+}
+
 fn build_style(
     e: &EditStyle,
     game: &GameData,
@@ -422,6 +457,7 @@ fn build_style(
     review: &mut Vec<String>,
 ) -> Result<Style, String> {
     let pack = game.pack;
+    check_words(e)?;
     if let Some(r) = e.roles.iter().find(|r| !ROLES.contains(&r.as_str())) {
         return Err(format!("unknown role \"{r}\" (roles are {ROLES:?})"));
     }
@@ -547,8 +583,8 @@ fn build_style(
         goal,
         targets,
         source: Source::Hand,
-        fun: false,
-        why: String::new(),
+        fun: e.fun,
+        why: e.why.clone(),
     })
 }
 
@@ -752,6 +788,16 @@ mod tests {
       }]
     }"#;
 
+    /// EDITS' play line, for tests that add a field after it.
+    const PLAY: &str = r#""play": "Alternate your two loop spells; keep the others ready.","#;
+
+    /// EDITS with `field` (e.g. `"why": "…"`) added after the play line.
+    fn with_field(field: &str) -> String {
+        let edits = EDITS.replace(PLAY, &format!("{PLAY} {field},"));
+        assert_ne!(edits, EDITS, "EDITS' play line changed");
+        edits
+    }
+
     struct Fixture {
         pack: DataPack,
         roles: BTreeMap<i64, Vec<String>>,
@@ -885,6 +931,40 @@ mod tests {
             fun: false,
             why: String::new(),
         }
+    }
+
+    #[test]
+    fn fun_and_why_reach_the_list_and_a_style_without_them_has_neither() {
+        let built = run(&with_field(r#""fun": true, "why": "Each refund lands on the loop""#), None).unwrap();
+        let s = &built.styles.styles[0];
+        assert!(s.fun);
+        assert_eq!(s.why, "Each refund lands on the loop");
+        let plain = &run(EDITS, None).unwrap().styles.styles[0];
+        assert!(!plain.fun && plain.why.is_empty());
+    }
+
+    #[test]
+    fn a_why_or_play_that_quotes_a_number_or_says_what_to_take_is_an_error() {
+        let long = format!(r#""why": "{}""#, "a".repeat(121));
+        let cases = [
+            (long.as_str(), "why is 121 characters, over 120"),
+            (r#""why": "Blade Waltz strikes up to 8 times""#, "why has a digit"),
+            (r#""why": "Most of it as % health""#, "why has a %"),
+            (r#""why": "Pick the haste when you can""#, "why tells the player what to take"),
+            (r#""why": "Choose haste over damage""#, "why tells the player what to take"),
+            (r#""why": "You must take the refund""#, "why tells the player what to take"),
+            (r#""why": "ALWAYS TAKE the loop""#, "why tells the player what to take"),
+        ];
+        for (field, want) in cases {
+            let err = run(&with_field(field), None).err().expect("an error");
+            assert!(err.starts_with("style archmage-loop: ") && err.contains(want), "{field}: {err}");
+        }
+        let digit = EDITS.replace("keep the others ready.", "keep the other 2 ready.");
+        assert!(run(&digit, None).err().expect("an error").contains("play has a digit"));
+        // At the limit, counted in characters, and words that only contain a pick word, pass.
+        let edge = format!(r#""why": "{}""#, "é".repeat(120));
+        assert!(run(&with_field(&edge), None).is_ok());
+        assert!(run(&with_field(r#""why": "Each refund lands on the spell you picked""#), None).is_ok());
     }
 
     #[test]
