@@ -3403,6 +3403,43 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn an_event_s_screen_right_after_a_pick_never_counts_for_the_level_read_next() {
+        let dir = logs_dir("pace-event-window");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        // Blade Waltz with HEAVY's id, and POWER: the event's cards.
+        let mut pack = pack();
+        pack.augments.iter_mut().find(|a| a.id == 4).unwrap().id = EVENT_CARDS[0];
+        pack.augments.push(Augment {
+            id: EVENT_CARDS[1],
+            name: "POWER".into(),
+            rarity: Rarity::Gold,
+            tags: vec![],
+        });
+        let mut r = Runner::new(&ocr, pack, &dir, t0);
+        let mut env = FakeEnv::default();
+        let first = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+        // The event's screen 1 s after level 3's pick, HEAVY picked.
+        let lines = vec![line("Blade Waltz", 0.26), line("POWER", 0.74)];
+        let at = ocr_up(&mut r, &mut env, &ocr, t0, first + 1_000, lines);
+        env.clicks = vec![(CLIENT.x + 500, CLIENT.y + 450)];
+        r.tick(&mut env, ms(t0, at + 200));
+        let second = close_cards(&mut r, &mut env, t0, at + 200);
+        ocr.0.borrow_mut().clear();
+        assert_eq!(r.tracker.known(), vec![3, EVENT_CARDS[0]]);
+        // Level 7 read within `FAST_WINDOW` of it: HEAVY stays the event's, and level 7's pick is
+        // owed.
+        env.build(7, false);
+        let learned = next_live(&r, t0);
+        assert!(learned < second + 5_000, "{second} {learned}");
+        tick_until(&mut r, &mut env, t0, second, learned + 200);
+        assert_eq!(r.counts.iter().map(|c| matches!(c, Counts::Event)).collect::<Vec<_>>(), [false, true]);
+        assert_eq!(levels(&r), vec![true, false]);
+        assert_eq!(r.pace(7, ms(t0, learned + 6_000)), Some(Pace::Owed));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Whether each pick the tracker holds this game counts for a pick level.
     fn levels(r: &Runner) -> Vec<bool> {
         r.counts.iter().map(|c| *c == Counts::Level).collect()
