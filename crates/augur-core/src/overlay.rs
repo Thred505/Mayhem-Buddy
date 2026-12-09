@@ -78,7 +78,11 @@ impl Overlay {
                 let id = (*slot)?;
                 let tier = scene.champion.map_or(Tier::NoData, |c| scene.pack.tier(c, id));
                 let win_rate = scene.champion.and_then(|c| scene.pack.win_rate(c, id));
-                Some(Card { frame, grade: Grade::of(tier), win_rate, note: scene.note(id).map(|n| n.text()) })
+                let grade = Grade::of(tier);
+                // A few-games card has one line for its note.
+                let note =
+                    scene.note(id).map(|n| if grade == Grade::FewGames { n.narrow_text() } else { n.text() });
+                Some(Card { frame, grade, win_rate, note })
             })
             .collect();
         let under = if cards.is_empty() { Vec::new() } else { scene.under() };
@@ -147,6 +151,26 @@ mod tests {
         assert_eq!(o.cards[0].note.as_deref(), Some("Unlocks Missile loop"));
         assert_eq!((o.cards[1].note.as_ref(), o.cards[2].note.as_ref()), (None, None));
         assert!(o.under.is_empty() && o.combo.is_none() && !o.is_empty(), "{o:?}");
+    }
+
+    #[test]
+    fn a_few_games_card_shows_a_unique_style_s_note_in_its_narrow_form() {
+        let (pack, mut styles) = (sample_pack(), sample_styles(1));
+        // Missile loop also starts with 1004, which has no data for Annie (few games); 1003 (few
+        // games) builds it; 1001 is S.
+        styles.styles[0].core.push(1004);
+        let notes = |styles: &StylePack, picks: &[i64]| -> Vec<Option<String>> {
+            let s = scene(&pack, styles, Some(1), picks, None);
+            let o = Overlay::new(&s, Some(&[Some(1001), Some(1003), Some(1004)]), CLIENT, false);
+            o.cards.iter().map(|c| c.note.clone()).collect()
+        };
+        let some = |text: &str| Some(text.to_string());
+        assert_eq!(notes(&styles, &[]), [some("Unlocks Missile loop"), None, some("Unlocks Missile loop")]);
+        styles.styles[0].fun = true;
+        assert_eq!(notes(&styles, &[]), [some("✦ Unlocks Missile loop"), None, some("✦ Missile loop")]);
+        let started = [None, some("✦ Missile loop (2 of 2)"), some("✦ Missile loop (2 of 2)")];
+        assert_eq!(notes(&styles, &[1001]), started);
+        assert_eq!(notes(&styles, &[1001, 1004]), [None, some("✦ Builds Missile loop"), None], "past full");
     }
 
     #[test]

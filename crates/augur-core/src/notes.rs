@@ -61,6 +61,28 @@ impl Note {
             Note::Pair { line } | Note::Feed { line } | Note::Reason { line } => line.clone(),
         }
     }
+
+    /// The note as a few-games card shows it on its one line: a unique style's note without its
+    /// verb, since the ✦ says it ("✦ Flash dance", "✦ Bloodlust medic (2 of 3)"). Past full it
+    /// keeps "Builds", which dropped would read as the unlock. Any other note as `text` writes it.
+    pub fn narrow_text(&self) -> String {
+        match self {
+            Note::Unlocks { style, star: true } => format!("{STAR}{style}"),
+            Note::Builds { style, n, full, star: true } if n <= full => {
+                format!("{STAR}{style} ({n} of {full})")
+            }
+            note => note.text(),
+        }
+    }
+}
+
+/// `text` without the count it ends in: "✦ Bloodlust medic" from "✦ Bloodlust medic (2 of 3)".
+/// The overlay shows a narrow note so when its count won't fit. `None` when it ends in no count.
+pub fn without_count(text: &str) -> Option<&str> {
+    let (head, count) = text.strip_suffix(')')?.rsplit_once(" (")?;
+    let (n, full) = count.split_once(" of ")?;
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    (number(n) && number(full)).then_some(head)
 }
 
 /// `STAR` for a unique style's note, else nothing.
@@ -1801,5 +1823,44 @@ mod tests {
         let w = scene(&pack, &styles, 62, &[], None);
         assert_eq!(w.note(1002), Some(Note::Unlocks { style: "Chain".into(), star: false }));
         assert_eq!(w.why(&[1002], &BTreeSet::new()).map(|y| y.why), Some("The measured one's why.".into()));
+    }
+
+    #[test]
+    fn a_unique_style_s_narrow_note_drops_its_verb_and_keeps_its_count() {
+        let unlocks = |star| Note::Unlocks { style: "Flash dance".into(), star };
+        let builds = |n, star| Note::Builds { style: "Bloodlust medic".into(), n, full: 3, star };
+        assert_eq!(unlocks(true).narrow_text(), "✦ Flash dance");
+        assert_eq!(builds(2, true).narrow_text(), "✦ Bloodlust medic (2 of 3)");
+        assert_eq!(builds(4, true).narrow_text(), "✦ Builds Bloodlust medic", "past full keeps its verb");
+        let plain = [
+            unlocks(false),
+            builds(2, false),
+            builds(4, false),
+            Note::Goal { stat: "haste".into(), add: 25.0, now: 85.0, target: 230.0 },
+            Note::Pair { line: "Strong with Goliath".into() },
+            Note::Feed { line: "Feeds Goliath: size".into() },
+            Note::Reason { line: "Missiles for your spells".into() },
+        ];
+        assert!(plain.iter().all(|n| n.narrow_text() == n.text()), "every other note as it reads wide");
+    }
+
+    #[test]
+    fn a_narrow_note_s_count_comes_off_and_nothing_else_does() {
+        assert_eq!(without_count("✦ Bloodlust medic (2 of 3)"), Some("✦ Bloodlust medic"));
+        assert_eq!(without_count("Walking statue (12 of 13)"), Some("Walking statue"));
+        assert_eq!(
+            without_count("Crit Culling (Lucian) (2 of 3)"),
+            Some("Crit Culling (Lucian)"),
+            "the last one"
+        );
+        let others =
+            ["✦ Flash dance", "✦ Builds Bloodlust medic", "Crit Culling (Lucian)", "x ( of 3)", "x (2 of )"];
+        for text in others.into_iter().chain(["x (2 of y)", "x (y of 2)"]) {
+            assert_eq!(without_count(text), None, "{text}");
+        }
+        // A style named as if counted would lose part of its name.
+        let (list, _) =
+            StylePack::from_json(include_str!("../../../data/styles.json")).expect("the list loads");
+        assert!(list.styles.iter().all(|s| without_count(&s.name).is_none()));
     }
 }
