@@ -4,6 +4,7 @@
 
 use crate::aramkit::Family;
 use crate::builds::{ChampionBuilds, same_items};
+use crate::card_text;
 use crate::chains::Auto;
 use crate::champdata::ROLES;
 use crate::items::{self, Items};
@@ -129,6 +130,10 @@ pub struct GameData<'a> {
     pub cooldowns: &'a BTreeMap<i64, Cooldowns>,
     /// Augment id -> data values (`kiwi::augment_values`).
     pub values: &'a HashMap<i64, BTreeMap<String, f64>>,
+    /// Augment id -> tooltip text as kiwi has it (`kiwi::augment_texts`), for the card-text guard.
+    pub texts: &'a HashMap<i64, String>,
+    /// What a person confirmed each hand style's cards said (`card_text`).
+    pub card_text: &'a card_text::Record,
     pub items: &'a Items,
     /// Summoner spell id -> name, carried into the list as it is.
     pub spells: &'a BTreeMap<i64, String>,
@@ -162,6 +167,9 @@ pub struct Built {
     /// `never_offered`'s lines, for the build log: each champion a hand style names that is never
     /// offered one of its cards, and each generic style's count.
     pub offered: Vec<String>,
+    /// Hand styles shipped without their tip and why: their cards read differently from what was
+    /// confirmed, or were never confirmed (`card_text::held`).
+    pub held: Vec<card_text::Held>,
     /// The champions whose paths are AramHex's: no ARAMKit path of theirs is still sold.
     pub fallback: BTreeSet<i64>,
 }
@@ -169,7 +177,9 @@ pub struct Built {
 /// Build the list: the hand entries, then the auto entries a hand entry doesn't replace (same
 /// id) and `skip_auto` doesn't drop. `previous` is the current `styles.json`: the version stays
 /// when nothing changed and goes up by one when anything did. `None` starts at version 1; a `previous` that
-/// doesn't parse is an error, so a damaged file can't silently reset the version.
+/// doesn't parse is an error, so a damaged file can't silently reset the version. A hand style
+/// whose cards don't read as confirmed (`card_text`) ships with its card names as `play` and no
+/// `why`.
 pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<Built, String> {
     let pack = game.pack;
     let mut champions = BTreeMap::new();
@@ -259,6 +269,19 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
         styles.push(style);
     }
 
+    // The card-text guard: a hand style whose cards don't read as a person confirmed ships its card
+    // names in place of its tip, and no why. It never fails the build. Only hand entries are in
+    // `styles` here; the auto entries come below.
+    let mut held = Vec::new();
+    for s in &mut styles {
+        let members: Vec<i64> = s.core.iter().chain(&s.support).copied().collect();
+        if let Some(h) = card_text::held(&s.id, &members, game.card_text, game.texts, pack) {
+            s.play = card_text::member_line(&s.core, &s.support, pack);
+            s.why.clear();
+            held.push(h);
+        }
+    }
+
     let mut log = Vec::new();
     let is_auto = |id: &str| game.auto.styles.iter().any(|a| a.id == id);
     for id in edits.skip_auto.iter().filter(|id| !is_auto(id)) {
@@ -335,7 +358,7 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
     if let Some(w) = warnings.iter().chain(&trimmed).next() {
         return Err(format!("the built list doesn't load cleanly: {w}"));
     }
-    Ok(Built { styles: next, json, review, log, offered, fallback })
+    Ok(Built { styles: next, json, review, log, offered, held, fallback })
 }
 
 /// The list as `data/styles.json` holds it (`layout::one_line_lists`).
@@ -428,6 +451,18 @@ fn champion_id(pack: &DataPack, name: &str) -> Result<i64, String> {
     pack.champion_by_name(name).map(|c| c.id).ok_or_else(|| format!("no champion called \"{name}\""))
 }
 
+/// A hand entry's core and support augments by id; a name not in Mayhem, or a card listed twice,
+/// is an error.
+pub(crate) fn member_ids(e: &EditStyle, pack: &DataPack) -> Result<(Vec<i64>, Vec<i64>), String> {
+    let core = e.core.iter().map(|n| augment_id(pack, n)).collect::<Result<Vec<_>, _>>()?;
+    let support = e.support.iter().map(|n| augment_id(pack, n)).collect::<Result<Vec<_>, _>>()?;
+    let mut members = BTreeSet::new();
+    if let Some(dup) = core.iter().chain(&support).find(|id| !members.insert(**id)) {
+        return Err(format!("augment {} is listed twice", pack.augment(*dup).expect("resolved").name));
+    }
+    Ok((core, support))
+}
+
 /// The longest `why`, in characters.
 const MAX_WHY: usize = 120;
 /// Words that tell the player what to take (the import checker's list, hyphenated forms too): a
@@ -473,12 +508,7 @@ fn build_style(
         return Err("no core augments".into());
     }
     let named = e.champions.iter().map(|n| champion_id(pack, n)).collect::<Result<Vec<_>, _>>()?;
-    let core = e.core.iter().map(|n| augment_id(pack, n)).collect::<Result<Vec<_>, _>>()?;
-    let support = e.support.iter().map(|n| augment_id(pack, n)).collect::<Result<Vec<_>, _>>()?;
-    let mut members = BTreeSet::new();
-    if let Some(dup) = core.iter().chain(&support).find(|id| !members.insert(**id)) {
-        return Err(format!("augment {} is listed twice", pack.augment(*dup).expect("resolved").name));
-    }
+    let (core, support) = member_ids(e, pack)?;
     let item_ids =
         |names: &[String]| names.iter().map(|n| game.items.resolve(n)).collect::<Result<Vec<_>, _>>();
     let items = StyleItems { ap: item_ids(&e.items.ap)?, ad: item_ids(&e.items.ad)? };
@@ -878,6 +908,10 @@ mod tests {
         paths: BTreeMap<i64, Vec<ItemPath>>,
         fourth: BTreeMap<i64, Vec<FourthItem>>,
         fallback_paths: BTreeMap<i64, Vec<ItemPath>>,
+        /// Augment id -> raw kiwi text (the real 2026-12-05 strings for the three test augments).
+        texts: HashMap<i64, String>,
+        /// The card-text record; `None` confirms every style in the edits as its cards read in `texts`.
+        confirmed: Option<card_text::Record>,
     }
 
     fn cd(q: f64, w: f64, e: f64) -> Cooldowns {
@@ -934,6 +968,21 @@ mod tests {
             paths: BTreeMap::new(),
             fourth: BTreeMap::new(),
             fallback_paths: BTreeMap::new(),
+            texts: HashMap::from([
+                (1068, "Gain @AbilityHaste@ Ability Haste.".to_string()),
+                (
+                    1388,
+                    "Gain @StartingHaste@ Ability Haste, plus @HastePerStack@ Ability Haste per takedown."
+                        .to_string(),
+                ),
+                (
+                    2087,
+                    "Casting a spell refunds another random spell's cost by @RefundPercent*100@% of the \
+                     original spell's Cooldown."
+                        .to_string(),
+                ),
+            ]),
+            confirmed: None,
         }
     }
 
@@ -955,6 +1004,8 @@ mod tests {
     }
 
     fn run_fixture(edits: &str, previous: Option<&str>, auto: &Auto, f: &Fixture) -> Result<Built, String> {
+        let edits = load_edits(edits)?;
+        let record = f.confirmed.clone().unwrap_or_else(|| confirm_all(&edits, &f.pack, &f.texts));
         let spells = BTreeMap::from([(4, "Flash".to_string()), (32, "Mark".to_string())]);
         let game = GameData {
             pack: &f.pack,
@@ -972,9 +1023,66 @@ mod tests {
             paths: &f.paths,
             fourth: &f.fourth,
             fallback_paths: &f.fallback_paths,
+            texts: &f.texts,
+            card_text: &record,
             auto,
         };
-        build(&load_edits(edits)?, &game, previous)
+        build(&edits, &game, previous)
+    }
+
+    /// A record that confirms every style in `edits` as its cards read in `texts` (a style whose
+    /// names don't resolve is left out; the build then reports the name).
+    fn confirm_all(edits: &Edits, pack: &DataPack, texts: &HashMap<i64, String>) -> card_text::Record {
+        let mut r = card_text::Record::default();
+        for e in &edits.styles {
+            if let Ok((core, support)) = member_ids(e, pack) {
+                let members: Vec<i64> = core.into_iter().chain(support).collect();
+                if let Ok(entry) = card_text::entry(&members, texts, pack) {
+                    r.confirmed.insert(e.id.clone(), entry);
+                }
+            }
+        }
+        r
+    }
+
+    #[test]
+    fn a_style_whose_cards_read_differently_ships_its_card_names_without_its_why() {
+        let edits = with_field(r#""why": "Each refund lands on the loop""#);
+        let confirmed = confirm_all(&load_edits(&edits).unwrap(), &fixture().pack, &fixture().texts);
+        let on = |texts: HashMap<i64, String>, record: card_text::Record| {
+            let f = Fixture { texts, confirmed: Some(record), ..fixture() };
+            run_fixture(&edits, None, &Auto::default(), &f).unwrap()
+        };
+        let built = on(fixture().texts, confirmed.clone());
+        let s = &built.styles.styles[0];
+        assert_eq!(
+            (s.play.as_str(), s.why.as_str()),
+            ("Alternate your two loop spells; keep the others ready.", "Each refund lands on the loop")
+        );
+        assert!(built.held.is_empty());
+        let mut texts = fixture().texts;
+        texts.insert(1068, "Gain @AbilityHaste@ Ability Haste and a shield.".into());
+        let built = on(texts, confirmed);
+        let s = &built.styles.styles[0];
+        assert_eq!((s.play.as_str(), s.why.as_str()), ("Archmage, then Recursion, Infinite Recursion", ""));
+        assert_eq!(built.held.len(), 1);
+        assert_eq!(
+            card_text::line(&built.held[0]),
+            "Card text changed: archmage-loop (Recursion); its tip is held"
+        );
+        // Never confirmed: held too, and the list still loads (the build checks that).
+        let built = on(fixture().texts, card_text::Record::default());
+        assert_eq!(built.styles.styles[0].play, "Archmage, then Recursion, Infinite Recursion");
+    }
+
+    #[test]
+    fn auto_entries_are_never_held() {
+        let auto =
+            Auto { styles: vec![auto_entry("auto-annie-archmage", 1, vec![2087, 1068])], ..Auto::default() };
+        let f = Fixture { confirmed: Some(card_text::Record::default()), ..fixture() };
+        let built = run_fixture(EDITS, None, &auto, &f).unwrap();
+        assert_eq!(built.held.iter().map(|h| h.style.as_str()).collect::<Vec<_>>(), vec!["archmage-loop"]);
+        assert_eq!(built.styles.style("auto-annie-archmage").unwrap().play, "");
     }
 
     fn auto_entry(id: &str, champion: i64, core: Vec<i64>) -> Style {

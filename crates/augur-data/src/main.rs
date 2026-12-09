@@ -3,12 +3,15 @@
 //!   augur-data build                      download every source, rewrite data/
 //!   augur-data bump [<rev>]               for a rollback: versions above what <rev> (HEAD) published
 //!   augur-data score <champion> <augment>... [--picked <augment>...]
+//!   augur-data texts [--confirm] <style id>...  a hand style's cards beside its tip; --confirm
+//!                                         records them as read (data/sources/card-text.json)
 
 mod aramkit;
 mod bins;
 mod builds;
 mod bump;
 mod card_reasons;
+mod card_text;
 mod chains;
 mod champdata;
 mod combos;
@@ -62,8 +65,10 @@ fn main() -> ExitCode {
         Some("build") => build(&data_dir()),
         Some("bump") if args.len() <= 2 => bump_cmd(&data_dir(), args.get(1).map_or("HEAD", String::as_str)),
         Some("score") => score_cmd(&data_dir(), &args[1..]),
+        Some("texts") => texts_cmd(&data_dir(), &args[1..]),
         _ => Err("usage: augur-data build | augur-data bump [<rev>] | \
-                  augur-data score <champion> <augment>... [--picked <augment>...]"
+                  augur-data score <champion> <augment>... [--picked <augment>...] | \
+                  augur-data texts [--confirm] <style id>..."
             .into()),
     };
     match result {
@@ -129,6 +134,9 @@ fn build(dir: &Path) -> Result<(), String> {
         println!("{line}");
     }
     report(&pack, &texts, &total, &warnings);
+    for line in &styled.card_lines {
+        println!("{line}");
+    }
     Ok(())
 }
 
@@ -136,6 +144,8 @@ fn build(dir: &Path) -> Result<(), String> {
 struct Styled {
     files: Vec<(&'static str, Vec<u8>)>,
     wrote: Vec<String>,
+    /// The card-text guard's lines, printed last so they're seen.
+    card_lines: Vec<String>,
 }
 
 /// `data/styles.json`, `data/icons.bin` and `data/reasons.json` from `data/styles.edits.json` and
@@ -261,12 +271,19 @@ fn build_styles(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("data/styles.json: {e}")),
     };
+    let record_path = dir.join(card_text::FILE);
+    let record = match read_optional(&record_path)? {
+        Some(s) => card_text::Record::from_json(&s)?,
+        None => card_text::Record::default(),
+    };
     let game = style_build::GameData {
         pack,
         patch: &patch,
         roles: &roles,
         cooldowns: &cooldowns,
         values: &values,
+        texts,
+        card_text: &record,
         items: &items,
         spells: &spell_names,
         core_builds: &core_builds,
@@ -283,6 +300,16 @@ fn build_styles(
     write(&review_file("wod-items.md"), &wod::report(pack, &wod, &built.styles))?;
     let item_paths = paths::report(pack, &built.styles, &digest.paths, &aramhex_rows, &built.fallback);
     write(&review_file("item-paths.md"), &item_paths.text)?;
+    write(&review_file("card-text.md"), &card_text::review(&built.held))?;
+    let mut card_lines: Vec<String> = built.held.iter().map(card_text::line).collect();
+    if card_lines.is_empty() {
+        card_lines.push(format!(
+            "Card text: every hand style's cards read as confirmed ({} styles).",
+            edits.styles.len()
+        ));
+    } else {
+        card_lines.push("Re-read those cards: see target/card-text.md (not committed).".into());
+    }
     let json = built.json.clone();
     check_list_size(json.len())?;
 
@@ -397,7 +424,7 @@ fn build_styles(
         (styles::ICONS_FILE, icon_bytes),
         (REASONS_FILE, reasons.json.into_bytes()),
     ];
-    Ok(Styled { files, wrote })
+    Ok(Styled { files, wrote, card_lines })
 }
 
 /// Rewrite the list, its icons and the card reasons at versions above what `rev` published.
@@ -425,6 +452,84 @@ fn bump_cmd(dir: &Path, rev: &str) -> Result<(), String> {
     write_all(dir, &files)?;
     for line in &out.log {
         println!("{line}");
+    }
+    Ok(())
+}
+
+/// `texts [--confirm] <style id>...`: whether to confirm, and the style ids.
+fn texts_args(args: &[String]) -> Result<(bool, Vec<&str>), String> {
+    let (confirm, ids) = match args.split_first() {
+        Some((flag, rest)) if flag == "--confirm" => (true, rest),
+        _ => (false, args),
+    };
+    if ids.is_empty() || ids.iter().any(|id| id.starts_with('-')) {
+        return Err("usage: augur-data texts [--confirm] <style id>...".into());
+    }
+    Ok((confirm, ids.iter().map(String::as_str).collect()))
+}
+
+/// Print each named hand style's cards as kiwi has them now, beside its play and why. With
+/// `--confirm`, record them as read for those styles in `data/sources/card-text.json`. That's all
+/// or nothing: a style that isn't found, or a card without text, writes nothing.
+fn texts_cmd(dir: &Path, args: &[String]) -> Result<(), String> {
+    let (confirm, ids) = texts_args(args)?;
+    let edits = style_build::load_edits(&read_or_empty(&dir.join("styles.edits.json"))?)?;
+    let found = ids
+        .iter()
+        .map(|id| {
+            edits
+                .styles
+                .iter()
+                .find(|s| s.id == *id)
+                .ok_or_else(|| format!("data/styles.edits.json has no style {id}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let http = Http::new();
+    let get = |url: &str, max: u64| -> Result<String, String> { text(http.get_capped(url, max)?) };
+    // The build's own augment list, so a card new this patch can be confirmed before any rebuild.
+    println!("CommunityDragon augment list…");
+    let list = |file| get(&cdragon::url(cdragon::BASE, file), cdragon::MAX_BYTES);
+    let pack = DataPack {
+        patch: String::new(),
+        aramhex_seq: 0,
+        augments: cdragon::mayhem_augments(&list(cdragon::CHERRY)?, &list(cdragon::LISTS)?)?,
+        champions: Vec::new(),
+        tiers: BTreeMap::new(),
+        rates: BTreeMap::new(),
+        spells: BTreeMap::new(),
+    };
+    let mut styles = Vec::new();
+    for e in found {
+        let (core, support) =
+            style_build::member_ids(e, &pack).map_err(|err| format!("style {}: {err}", e.id))?;
+        styles.push((e, core, support));
+    }
+    println!("Augment text (about 45 MB)…");
+    let texts = kiwi::augment_texts(
+        &get(kiwi::KIWI_BIN_URL, kiwi::KIWI_BIN_MAX_BYTES)?,
+        &get(kiwi::STRINGTABLE_URL, kiwi::STRINGTABLE_MAX_BYTES)?,
+    )?;
+    let path = dir.join(card_text::FILE);
+    let mut record = match read_optional(&path)? {
+        Some(s) => card_text::Record::from_json(&s)?,
+        None => card_text::Record::default(),
+    };
+    for (e, core, support) in &styles {
+        println!("\n{}", card_text::show(e, core, support, &record, &texts, &pack));
+    }
+    if confirm {
+        // Every entry first, so one card without text writes nothing.
+        let mut entries = Vec::new();
+        for (e, core, support) in &styles {
+            let members: Vec<i64> = core.iter().chain(support).copied().collect();
+            let entry =
+                card_text::entry(&members, &texts, &pack).map_err(|err| format!("style {}: {err}", e.id))?;
+            entries.push((e.id.clone(), entry));
+        }
+        record.confirmed.extend(entries);
+        std::fs::create_dir_all(dir.join("sources")).map_err(|e| format!("data/sources: {e}"))?;
+        write_all(dir, &[(card_text::FILE, record.to_json().as_bytes())])?;
+        println!("Confirmed {} in data/{}.", ids.join(", "), card_text::FILE);
     }
     Ok(())
 }
@@ -600,6 +705,22 @@ mod write_all_tests {
         assert!(!dir.join("a.json.tmp").exists());
         assert!(!dir.join("b.bin").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod texts_args_tests {
+    use super::texts_args;
+
+    #[test]
+    fn texts_takes_one_or_more_style_ids_and_an_optional_confirm_first() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(texts_args(&args(&["a"])).unwrap(), (false, vec!["a"]));
+        assert_eq!(texts_args(&args(&["--confirm", "a", "b"])).unwrap(), (true, vec!["a", "b"]));
+        let bad: [&[&str]; 4] = [&[], &["--confirm"], &["a", "--confirm"], &["--force", "a"]];
+        for bad in bad {
+            assert!(texts_args(&args(bad)).is_err(), "{bad:?}");
+        }
     }
 }
 
