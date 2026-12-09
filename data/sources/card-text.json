@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "confirmed": {
+    "archmage-loop": {
+      "1056": {
+        "name": "Mind to Matter",
+        "text": "increase max health by half of your mana ."
+      },
+      "1068": {
+        "name": "Recursion",
+        "text": "gain # ability haste."
+      },
+      "1373": {
+        "name": "Shrink Engine",
+        "text": "takedowns makes you smaller and grant ability haste and movement speed . lose #% stacks on death."
+      },
+      "1388": {
+        "name": "Infinite Recursion",
+        "text": "gain # ability haste, plus # ability haste per takedown."
+      },
+      "2087": {
+        "name": "Archmage",
+        "text": "casting a spell refunds another random spell's cost by #% of the original spell's cooldown."
+      }
+    }
+  }
+}

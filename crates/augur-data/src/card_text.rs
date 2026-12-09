@@ -431,6 +431,23 @@ mod tests {
     }
 
     #[test]
+    fn the_shipped_record_confirms_every_hand_style_with_its_members() {
+        // Ids only: whether the text still reads the same needs kiwi, so the build checks that. The
+        // words are checked too, so a digit or a pick word fails here before any rebuild.
+        let edits = crate::style_build::load_edits(include_str!("../../../data/styles.edits.json")).unwrap();
+        let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
+        let record = Record::from_json(include_str!("../../../data/sources/card-text.json")).unwrap();
+        for e in &edits.styles {
+            let (core, support) = crate::style_build::member_ids(e, &pack).unwrap();
+            let want: std::collections::BTreeSet<i64> = core.into_iter().chain(support).collect();
+            let have: std::collections::BTreeSet<i64> =
+                record.confirmed.get(&e.id).map(|c| c.keys().copied().collect()).unwrap_or_default();
+            assert_eq!(have, want, "style {}: run augur-data texts --confirm {}", e.id, e.id);
+            crate::style_build::check_words(e).unwrap_or_else(|err| panic!("style {}: {err}", e.id));
+        }
+    }
+
+    #[test]
     fn the_review_file_shows_each_held_card_as_confirmed_and_as_it_reads_now() {
         let mut changed = texts();
         changed.insert(1068, "Gain @AbilityHaste@ Ability Haste and a shield.".into());
