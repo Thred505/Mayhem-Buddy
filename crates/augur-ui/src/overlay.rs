@@ -928,14 +928,19 @@ mod tests {
             assert!((reach(drop) - s.len(NOTE_STAR / 2.0)).abs() < 1e-3, "the drop isn't grown");
             let right = ink.vertices.iter().map(|v| v.pos.x).fold(f32::MIN, f32::max);
             assert!(right + s.len(NOTE_STAR_GAP) <= note.ink.pos.x + 0.01, "the ✦ never touches the text");
+            let row = s.len(NOTE_ROW);
             let middle = ink.vertices[0].pos.y;
-            assert!(middle > m.note.top() && middle < m.note.top() + s.len(NOTE_ROW), "on line 1, {ppp}");
+            assert!(middle > m.note.top() && middle < m.note.top() + row, "on line 1, {ppp}");
+            let center = |top: f32| {
+                pos2(m.note.left() + s.len(NOTE_STAR / 2.0), top + row / 2.0 + s.len(NOTE_STAR_DY))
+            };
+            assert!((ink.vertices[0].pos - center(m.note.top())).length() < 1e-3, "the ✦'s middle, {ppp}");
             // A few-games card: the note's one line is line 2, the ✦ with it, the words after it.
             let few = painted(&one_card(Grade::FewGames, Some("✦ Long-arm melee")), ppp);
             let ink = star_fans(&few)[2];
-            let row = s.len(NOTE_ROW);
             let middle = ink.vertices[0].pos.y;
             assert!(middle > m.note.top() + row && middle < m.note.top() + 2.0 * row, "on line 2, {ppp}");
+            assert!((ink.vertices[0].pos - center(m.note.top() + row)).length() < 1e-3, "its middle, {ppp}");
             let words = outlined(&few).pop().expect("the note is the card's last text").ink;
             assert!((words.pos.x - (m.note.left() + advance)).abs() < 0.01, "after the ✦, {ppp}");
             let right = ink.vertices.iter().map(|v| v.pos.x).fold(f32::MIN, f32::max);
