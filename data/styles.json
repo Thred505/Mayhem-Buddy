@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "version": 10,
-  "patch": "16.23",
+  "version": 11,
+  "patch": "16.24",
   "styles": [
     {
       "id": "archmage-loop",
@@ -115,6 +115,16 @@
         "21": {
           "spells": ["W", "E"],
           "value": 225.0
+        },
+        "22": {
+          "spells": ["E", "R"],
+          "value": 265.0,
+          "hold": {
+            "ranks": {
+              "E": 4
+            },
+            "value": 205.0
+          }
         },
         "25": {
           "spells": ["Q", "W"],
@@ -1200,46 +1210,6 @@
       "source": "auto"
     },
     {
-      "id": "auto-ashe-shrink-engine-infinite-recursion",
-      "name": "Shrink Engine chain",
-      "kind": "champion",
-      "champions": [22],
-      "core": [1373, 1388, 2018, 1038, 1048],
-      "full": 5,
-      "play": "",
-      "source": "auto"
-    },
-    {
-      "id": "auto-ashe-eureka-archmage",
-      "name": "Eureka chain",
-      "kind": "champion",
-      "champions": [22],
-      "core": [1030, 2087],
-      "full": 2,
-      "play": "",
-      "source": "auto"
-    },
-    {
-      "id": "auto-ashe-infinite-recursion-archmage",
-      "name": "Infinite Recursion chain",
-      "kind": "champion",
-      "champions": [22],
-      "core": [1388, 2087],
-      "full": 2,
-      "play": "",
-      "source": "auto"
-    },
-    {
-      "id": "auto-ashe-purist-caster-archmage",
-      "name": "Purist - Caster chain",
-      "kind": "champion",
-      "champions": [22],
-      "core": [2018, 2087],
-      "full": 2,
-      "play": "",
-      "source": "auto"
-    },
-    {
       "id": "auto-tryndamere-scopier-weapons-upgrade-infinity-edge",
       "name": "Scopier Weapons chain",
       "kind": "champion",
@@ -1345,16 +1315,6 @@
       "kind": "champion",
       "champions": [26],
       "core": [1388, 3060],
-      "full": 2,
-      "play": "",
-      "source": "auto"
-    },
-    {
-      "id": "auto-zilean-archmage-blue-barrier",
-      "name": "Archmage chain",
-      "kind": "champion",
-      "champions": [26],
-      "core": [2087, 3051],
       "full": 2,
       "play": "",
       "source": "auto"
@@ -6229,7 +6189,7 @@
         "q": [8.0, 7.5, 7.0, 6.5, 6.0],
         "w": [22.0, 21.0, 20.0, 19.0, 18.0],
         "e": [10.0, 9.25, 8.5, 7.75, 7.0],
-        "r": [130.0, 110.0, 90.0]
+        "r": [130.0, 120.0, 110.0]
       },
       "builds": [
         {
