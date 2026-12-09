@@ -9,7 +9,7 @@ use crate::chains::Auto;
 use crate::champdata::ROLES;
 use crate::items::{self, Items};
 use crate::layout;
-use augur_core::goals::{best_ranks, loop_target};
+use augur_core::goals::{HOLD_MIN, best_ranks, loop_target};
 use augur_core::pack::{DataPack, Tier};
 use augur_core::styles::{
     BuildOption, ChampionData, Cooldowns, Damage, FourthItem, Goal, Hold, ItemPath, Kind, SCHEMA, SLOTS,
@@ -115,6 +115,19 @@ pub struct Override {
     /// A hand-set target instead of the math.
     #[serde(default)]
     pub target: Option<f64>,
+    /// With `target` on a loop: lower ranks and the haste they need, from a source (Ashe's ammo E
+    /// has no cooldown for the maths). Augur shows it when it saves `HOLD_MIN` or more.
+    #[serde(default)]
+    pub hold: Option<EditHold>,
+}
+
+/// A hand-set hold beside a hand-set loop `target`: the spells held below their top rank and the
+/// haste the loop needs then.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EditHold {
+    pub ranks: BTreeMap<String, u32>,
+    pub value: f64,
 }
 
 pub fn load_edits(json: &str) -> Result<Edits, String> {
@@ -514,11 +527,19 @@ fn build_style(
     let items = StyleItems { ap: item_ids(&e.items.ap)?, ad: item_ids(&e.items.ad)? };
 
     let mut overrides = BTreeMap::new();
+    let mut holds = BTreeMap::new();
     for (name, o) in &e.overrides {
         if let Some(bad) = o.spells.iter().flatten().find(|s| !SLOTS.contains(&s.as_str())) {
             return Err(format!("{name}: \"{bad}\" isn't Q, W, E or R"));
         }
-        overrides.insert(champion_id(pack, name)?, o);
+        if o.hold.is_some() && !matches!(e.goal, Some(EditGoal::SpellLoop { .. })) {
+            return Err(format!("{name}: a hold is for a spell_loop goal"));
+        }
+        let id = champion_id(pack, name)?;
+        if let Some(hold) = hand_hold(name, o)? {
+            holds.insert(id, hold);
+        }
+        overrides.insert(id, o);
     }
     let skip: Vec<i64> = overrides.iter().filter(|(_, o)| o.skip).map(|(id, _)| *id).collect();
     let mut champion_items = BTreeMap::new();
@@ -572,7 +593,7 @@ fn build_style(
                     (None, _) => two_fastest(&data.cooldowns).unwrap_or_default(),
                 };
                 let (value, hold) = match o.and_then(|o| o.target) {
-                    Some(t) => (t, None),
+                    Some(t) => (t, holds.get(&id).cloned()),
                     None => {
                         // A loop spell's cooldowns by rank, and its max-rank one when that's above 0.
                         let by_rank = |i: usize| {
@@ -682,6 +703,38 @@ fn never_offered(
         }
     }
     Ok(lines)
+}
+
+/// An override's hand-set hold, checked: it needs a hand-set `target` and the spells, names only
+/// loop spells, each at a rank below its top (Q, W, E 5; R 3), and saves `HOLD_MIN` or more, since
+/// Augur shows no smaller hold.
+fn hand_hold(name: &str, o: &Override) -> Result<Option<Hold>, String> {
+    let Some(h) = &o.hold else { return Ok(None) };
+    let (Some(target), Some(spells)) = (o.target, &o.spells) else {
+        return Err(format!("{name}: a hold needs a hand-set target and its spells"));
+    };
+    if h.ranks.is_empty() {
+        return Err(format!("{name}: the hold names no rank"));
+    }
+    for (slot, rank) in &h.ranks {
+        if !spells.contains(slot) {
+            return Err(format!("{name}: the hold's {slot} isn't one of its loop spells"));
+        }
+        let top = if slot == "R" { 3 } else { 5 };
+        if *rank < 1 || *rank >= top {
+            return Err(format!("{name}: the hold keeps {slot} at rank {rank}; it must be 1 to {}", top - 1));
+        }
+    }
+    if h.value <= 0.0 {
+        return Err(format!("{name}: the hold's {} haste isn't above 0", h.value));
+    }
+    if target - h.value < HOLD_MIN {
+        return Err(format!(
+            "{name}: the hold's {} haste saves under {HOLD_MIN} on {target}, so Augur never shows it",
+            h.value
+        ));
+    }
+    Ok(Some(Hold { ranks: h.ranks.clone(), value: h.value }))
 }
 
 /// The ranks of `spells` that need the least haste (`goals::best_ranks`), when they need less than
@@ -1598,6 +1651,73 @@ mod tests {
         let built = run(&edits, None).unwrap();
         let t = &built.styles.style("archmage-loop").unwrap().targets[&50];
         assert_eq!((t.value, &t.hold), (300.0, &None));
+    }
+
+    #[test]
+    fn a_hand_set_hold_ships_beside_a_hand_set_target() {
+        // Wukong has no cooldowns in the fixture, as Ashe's ammo E has none in Data Dragon: his
+        // spells, target and hold all come from the override, and he gets no review line.
+        let edits = EDITS.replace(
+            r#""Wukong": {"skip": true}"#,
+            r#""Wukong": {"spells": ["E", "R"], "target": 265, "hold": {"ranks": {"E": 4}, "value": 205}}"#,
+        );
+        let built = run(&edits, None).unwrap();
+        let t = &built.styles.style("archmage-loop").unwrap().targets[&62];
+        let hold = Hold { ranks: BTreeMap::from([("E".to_string(), 4)]), value: 205.0 };
+        let want = Target { spells: vec!["E".to_string(), "R".to_string()], value: 265.0, hold: Some(hold) };
+        assert_eq!(t, &want);
+        assert_eq!(t.shown_value(), 205.0, "it saves 60, so Augur shows it");
+        assert!(!built.review.iter().any(|l| l.contains("Wukong")), "{:?}", built.review);
+    }
+
+    #[test]
+    fn a_hand_set_hold_is_checked() {
+        let wukong = |o: &str| EDITS.replace(r#""Wukong": {"skip": true}"#, &format!(r#""Wukong": {o}"#));
+        let cases = [
+            (
+                r#"{"spells": ["E", "R"], "hold": {"ranks": {"E": 4}, "value": 205}}"#,
+                "Wukong: a hold needs a hand-set target and its spells",
+            ),
+            (
+                r#"{"spells": ["E", "R"], "target": 265, "hold": {"ranks": {"Q": 1}, "value": 205}}"#,
+                "Wukong: the hold's Q isn't one of its loop spells",
+            ),
+            (
+                r#"{"spells": ["E", "R"], "target": 265, "hold": {"ranks": {"E": 5}, "value": 205}}"#,
+                "Wukong: the hold keeps E at rank 5; it must be 1 to 4",
+            ),
+            (
+                r#"{"spells": ["E", "R"], "target": 265, "hold": {"ranks": {"R": 0}, "value": 205}}"#,
+                "Wukong: the hold keeps R at rank 0; it must be 1 to 2",
+            ),
+            (
+                r#"{"spells": ["E", "R"], "target": 265, "hold": {"ranks": {}, "value": 205}}"#,
+                "Wukong: the hold names no rank",
+            ),
+            (
+                r#"{"spells": ["E", "R"], "target": 265, "hold": {"ranks": {"E": 4}, "value": 230}}"#,
+                "Wukong: the hold's 230 haste saves under 50 on 265, so Augur never shows it",
+            ),
+            (
+                r#"{"spells": ["E", "R"], "target": 265, "hold": {"ranks": {"E": 4}, "value": 0}}"#,
+                "Wukong: the hold's 0 haste isn't above 0",
+            ),
+            (
+                r#"{"spells": ["E", "R"], "target": 265, "hold": {"ranks": {"E": 4}, "value": 205, "rank": 4}}"#,
+                "unknown field `rank`",
+            ),
+        ];
+        for (o, want) in cases {
+            let err = run(&wukong(o), None).err().unwrap_or_default();
+            assert!(err.contains(want), "{o}: got {err:?}");
+        }
+        // A hold is for a loop goal only.
+        let stat = r#"{"styles": [{"id": "crit", "name": "Crit spells", "kind": "champion",
+            "champions": ["Annie"], "core": ["Archmage"], "play": "Crit everything.",
+            "goal": {"type": "stat", "stat": "crit", "target": 1.0},
+            "overrides": {"Annie": {"spells": ["Q", "W"], "target": 0.7, "hold": {"ranks": {"Q": 1}, "value": 0.1}}}}]}"#;
+        let err = run(stat, None).err().unwrap_or_default();
+        assert!(err.contains("Annie: a hold is for a spell_loop goal"), "got {err:?}");
     }
 
     #[test]

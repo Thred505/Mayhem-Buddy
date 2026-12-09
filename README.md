@@ -91,7 +91,8 @@ installed Augur with a higher version ignores it.
   sets one threshold, e.g.
   `{ "type": "stat", "stat": "crit", "target": 1.0 }`.
 - `overrides`, per champion: `skip`, `spells`, `items`, `target` (a hand-set number instead of the
-  math).
+  math), and with a loop `target`, `hold` (e.g. `{ "ranks": { "E": 4 }, "value": 205 }`: lower
+  ranks and the haste they need; Augur shows it when it saves 50 haste or more).
 - `odd_kits`: champions whose kit breaks the cooldown math. They get no loop target unless an
   override sets their `spells` or `target`. Champions with an ammo, passive or zero-cooldown basic
   spell are flagged by themselves. The build prints every flagged champion as `review:`.
@@ -239,6 +240,6 @@ Data credits (each line includes what `augur.exe --data` prints):
 - Augment and summoner-spell stats: AramHex (github.com/czgreat/aramhex-data), CC BY-NC 4.0
 - Augment chains: Data: arammayhem.com (CC BY 4.0), https://arammayhem.com/data/
 - Augment pairs, build items, item paths and card-to-item links: Data: aramkit.com, https://aramkit.com
-- Card reasons: DeepARAM (MIT), https://github.com/nicothomas02/DeepARAM
+- Card reasons, and Ashe's Archmage target: DeepARAM (MIT), https://github.com/nicothomas02/DeepARAM
 
 See `THIRD-PARTY-NOTICES.md` for data and art credits.

@@ -29,9 +29,16 @@
       },
       "goal": { "type": "spell_loop", "loop_s": 0.75 },
       "overrides": {
-        "Ashe": { "spells": ["E", "R"] },
+        "Ashe": { "spells": ["E", "R"], "target": 265, "hold": { "ranks": { "E": 4 }, "value": 205 } },
         "Miss Fortune": { "spells": ["W", "E"] }
       }
     }
+  ],
+  "skip_auto": [
+    "auto-ashe-eureka-archmage",
+    "auto-ashe-infinite-recursion-archmage",
+    "auto-ashe-purist-caster-archmage",
+    "auto-ashe-shrink-engine-infinite-recursion",
+    "auto-zilean-archmage-blue-barrier"
   ]
 }

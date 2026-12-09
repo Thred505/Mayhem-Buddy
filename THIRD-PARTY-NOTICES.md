@@ -39,7 +39,9 @@ Card reasons and card leans read DeepARAM's augment catalog (what each augment g
 uses) and its per-champion kit numbers (dash count, on-hit hits, armor and magic resist ratios,
 ultimate cooldown), from github.com/nicothomas02/DeepARAM at version 0347a6b; credited "DeepARAM (MIT)".
 Augur keeps only yes/no facts and counts from them and writes its own lines; none of DeepARAM's
-text is copied. Used under the MIT License:
+text is copied. Ashe's Archmage loop target (265 haste, 205 with E held at rank 4) is two numbers
+from its `data/estimates/ashe_archmage.json` at the same version, set by hand in data/styles.edits.json.
+Used under the MIT License:
 
 ```
 MIT License
