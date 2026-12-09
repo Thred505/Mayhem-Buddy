@@ -503,7 +503,7 @@ fn start_workers(
     }
     let (ctx, logs) = (ctx.clone(), logs.to_path_buf());
     let mut windows = Windows { ctx: ctx.clone(), shared: shared.clone(), games };
-    std::thread::spawn(move || {
+    let game_loop = std::thread::spawn(move || {
         let ran = std::panic::catch_unwind(AssertUnwindSafe(|| {
             crate::run::run(pack, styles, reasons, &loaded, icons_version, &logs, updated, said, &mut windows)
         }));
@@ -530,6 +530,8 @@ fn start_workers(
             ctx.request_repaint_of(ViewportId::ROOT);
         }
     });
+    // The main window wakes the game loop with this when it asks for a clear.
+    Shared::lock(shared).game_loop = Some(game_loop.thread().clone());
 }
 
 /// The windows as the game loop reaches them: what it publishes goes into `Shared`, and only the
@@ -573,6 +575,10 @@ impl AppWindows for Windows {
 
     fn spell_clicks(&mut self) -> Vec<[i64; 2]> {
         std::mem::take(&mut Shared::lock(&self.shared).spell_clicks)
+    }
+
+    fn clear_logs_asked(&mut self) -> bool {
+        std::mem::take(&mut Shared::lock(&self.shared).clear_logs)
     }
 
     /// A window that can't show anything draws no marks to blank.

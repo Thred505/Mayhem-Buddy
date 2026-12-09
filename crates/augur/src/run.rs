@@ -5,7 +5,7 @@
 
 use crate::ink::{self, Ink};
 use crate::reader_log::ReaderLog;
-use crate::report::{LOG_CAP, Log, clear_bands, keep_newest, save_band, stamp_after};
+use crate::report::{LOG_CAP, Log, clear_bands, clear_logs, keep_newest, old_path, save_band, stamp_after};
 use crate::watch::{Seen, Watch};
 use augur_core::builds::lift_number;
 use augur_core::combo::{self, AFTER_RESPAWN, Combo};
@@ -173,6 +173,8 @@ pub struct Runner<'a> {
     log: Option<Log>,
     /// `game-<time>.log`: one game, from its start to its pick check.
     game_log: Option<Log>,
+    /// How many times the logs were cleared this run (`View::cleared`).
+    cleared: u32,
     /// The size at which augur.log and each game log roll over: `LOG_CAP`, smaller in tests.
     log_cap: u64,
     watcher: Watcher,
@@ -392,6 +394,7 @@ impl<'a> Runner<'a> {
             logs: logs.to_path_buf(),
             log,
             game_log: None,
+            cleared: 0,
             log_cap: LOG_CAP,
             watcher: Watcher::default(),
             lock: None,
@@ -590,7 +593,7 @@ impl<'a> Runner<'a> {
                 .map(|c| c.name.clone()),
             data,
             logs_on: self.log.is_some(),
-            cleared: 0,
+            cleared: self.cleared,
         }
     }
 
@@ -838,6 +841,22 @@ impl<'a> Runner<'a> {
         while let Ok(line) = lines.try_recv() {
             self.say(&line);
         }
+    }
+
+    /// Clear the logs at the main window's ask (`report::clear_logs`): this game's log and its
+    /// rolled-over copy stay, and augur.log is emptied to one line that says what went. Between
+    /// passes, on the game loop's thread, which holds every log.
+    pub fn clear_logs(&mut self) {
+        let keep: Vec<PathBuf> =
+            self.game_log.iter().flat_map(|g| [g.path().to_path_buf(), old_path(g.path())]).collect();
+        let mut cleared = clear_logs(&self.logs, &keep);
+        // augur.log counts too: emptied rather than deleted, as the loop goes on writing to it.
+        if let Some(bytes) = self.log.as_mut().and_then(|log| log.clear()) {
+            cleared.files += 1;
+            cleared.bytes += bytes;
+        }
+        self.cleared += 1;
+        self.say(&cleared.line());
     }
 
     fn poll_client(&mut self, env: &mut dyn Env, now: Instant) {
@@ -2022,6 +2041,8 @@ pub trait AppWindows {
     /// How many Mayhem games have started this run (`Runner::games`): the main window minimizes once
     /// for each.
     fn games(&mut self, games: u64);
+    /// Whether the main window asked to clear the logs since the last call.
+    fn clear_logs_asked(&mut self) -> bool;
 }
 
 /// Follow League for as long as the app runs. The startup update's pack, then the rest, arrive on
@@ -2069,6 +2090,9 @@ pub fn run(
         }
         runner.say_sent(&said);
         runner.say_sent(&ocr_said);
+        if windows.clear_logs_asked() {
+            runner.clear_logs();
+        }
         // Clicks queued meanwhile: the last one is what's wanted, and each costs two requests.
         if let Some(pair) = windows.spell_clicks().pop() {
             runner.click_spells(&mut env, pair, Instant::now());
@@ -2092,7 +2116,9 @@ pub fn run(
             undrawn_said = true;
             runner.say("The overlay window couldn't be drawn");
         }
-        std::thread::sleep(sleep_for(next, Instant::now(), drawn || lobby));
+        // Parked rather than slept: the main window wakes it for a clear (`Shared::game_loop`). Any
+        // other wake only brings the next pass forward.
+        std::thread::park_timeout(sleep_for(next, Instant::now(), drawn || lobby));
     }
 }
 
@@ -6844,6 +6870,52 @@ pub(crate) mod tests {
         }
         let reads = env.asked.iter().filter(|a| *a == CURRENT_SUMMONER).count();
         assert_eq!(reads, 2, "the account is read once a game");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clearing_the_logs_keeps_this_games_log_and_leaves_augur_log_one_line() {
+        let dir = logs_dir("clear");
+        let ocr = FakeOcr(None);
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        // Earlier runs' and games' files, and one Augur doesn't make.
+        for (name, bytes) in [
+            ("game-000000000000001.log", 1000),
+            ("augur.old.log", 500),
+            ("band-000000000000002.png", 300),
+            ("notes.txt", 10),
+        ] {
+            std::fs::write(dir.join(name), vec![b'x'; bytes]).unwrap();
+        }
+        let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+        env.session("InProgress", 2400, 0);
+        r.tick(&mut env, t0);
+        let games = || -> Vec<String> {
+            let mut v: Vec<String> = std::fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(|e| e.ok()?.file_name().into_string().ok())
+                .filter(|n| n.starts_with("game-"))
+                .collect();
+            v.sort();
+            v
+        };
+        let this_game = games().pop().expect("this game's log");
+        assert_ne!(this_game, "game-000000000000001.log");
+        assert_eq!(r.view().cleared, 0);
+        r.clear_logs();
+        assert_eq!(games(), std::slice::from_ref(&this_game), "only this game's log is left");
+        assert!(dir.join("notes.txt").exists() && !dir.join("augur.old.log").exists());
+        assert!(!dir.join("band-000000000000002.png").exists());
+        let augur = std::fs::read_to_string(dir.join("augur.log")).unwrap();
+        assert_eq!(augur.lines().count(), 1, "{augur}");
+        // Three deleted, and augur.log emptied.
+        assert!(augur.trim_end().ends_with("Logs cleared: 4 files, 0.0 MB"), "{augur}");
+        assert_eq!(r.view().cleared, 1, "the main window sees it");
+        // This game's log goes on, and so does augur.log.
+        r.say("After the clear");
+        assert!(read_log(&dir, &this_game).contains("After the clear"));
+        assert_eq!(std::fs::read_to_string(dir.join("augur.log")).unwrap().lines().count(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
