@@ -10,8 +10,8 @@ use crate::watch::{Seen, Watch};
 use augur_core::builds::lift_number;
 use augur_core::combo::{self, AFTER_RESPAWN, Combo};
 use augur_core::game::{
-    Change, FAST_WINDOW, HEARTBEAT, NOT_A_BUY, POTIONS, Pace, START_CAP, StartEnd, StartGone, StartWindow,
-    Status, Watcher, picks_due,
+    Change, EVENT_CARDS, FAST_WINDOW, HEARTBEAT, NOT_A_BUY, POTIONS, Pace, START_CAP, StartEnd, StartGone,
+    StartWindow, Status, Watcher, picks_due,
 };
 use augur_core::geometry::{Layout, Rect, capture_rect, card_frames};
 use augur_core::live_fields;
@@ -191,6 +191,9 @@ pub struct Runner<'a> {
     fast_until: Option<Instant>,
     /// The picks due at the game's last level: one more opens the fast window.
     due: usize,
+    /// Each pick the tracker holds this game, in order: whether it was one of the four pick levels'
+    /// (see `count_regular`).
+    regular: Vec<bool>,
     capture_failed: bool,
     /// Since when the captures have been failing.
     failing_since: Option<Instant>,
@@ -360,6 +363,7 @@ impl<'a> Runner<'a> {
             bands_saved: 0,
             unread_said: None,
             reader: ReaderLog::default(),
+            regular: Vec::new(),
             styles_all: None,
             styles: None,
             reasons: Reasons::default(),
@@ -1224,7 +1228,7 @@ impl<'a> Runner<'a> {
         (self.start, self.start_said) = (StartWindow::default(), false);
         (self.not_buys_said, self.game_names) = (Vec::new(), BTreeMap::new());
         (self.stats_said, self.stats_none_said, self.dead_said) = (false, false, false);
-        self.tracker = Tracker::default();
+        (self.tracker, self.regular) = (Tracker::default(), Vec::new());
         self.watch = Watch::default();
         (self.hook_refused, self.pixel_missed, self.slow_said, self.failing_since) =
             (false, false, false, None);
@@ -1270,7 +1274,7 @@ impl<'a> Runner<'a> {
             self.say(&line);
         }
         self.cleared_bands();
-        self.tracker = Tracker::default();
+        (self.tracker, self.regular) = (Tracker::default(), Vec::new());
         (self.next_scan, self.fast_until, self.fullscreen, self.failing_since) = (None, None, false, None);
         self.game_window = None;
         // Nothing after a game's end reads the starting items; a window left showing would wake
@@ -1380,6 +1384,7 @@ impl<'a> Runner<'a> {
             Some((layout, slots)) => self.tracker.seen(&slots, card_frames(window.rect, layout)),
             None => self.tracker.missed(),
         };
+        self.count_regular(level);
         if events.iter().any(|e| matches!(e, Event::Picked(_) | Event::UnknownPick { .. })) {
             // A screen that follows a pick comes while the shop is still open.
             self.fast_until = Some(now + FAST_WINDOW);
@@ -1401,7 +1406,28 @@ impl<'a> Runner<'a> {
     fn pace(&self, level: i64, now: Instant) -> Option<Pace> {
         let dead = self.build.as_ref().is_some_and(|(b, _)| b.dead);
         let window = self.fast_until.is_some_and(|end| now < end);
-        Pace::of(level, self.tracker.picks().len(), self.tracker.cards_up(), dead, window)
+        Pace::of(level, self.regular_picks(), self.tracker.cards_up(), dead, window)
+    }
+
+    /// Follow the tracker's picks at `level`: a new one is one of the four pick levels' when a pick
+    /// was due as it was recorded, and it isn't an event's card (`EVENT_CARDS`). So an extra
+    /// screen (an event's, or a pick level's follow-up) doesn't count, a pick level's screen opened
+    /// late does, and so does an unknown pick on a screen that was due. A pick taken back (the same
+    /// cards back) goes. It goes by count, not by screen: an extra screen held open past the next
+    /// pick level counts, and that level's own screen after it doesn't, so the total stays right.
+    fn count_regular(&mut self, level: i64) {
+        let picks = self.tracker.picks();
+        self.regular.truncate(picks.len());
+        for &pick in &picks[self.regular.len()..] {
+            let due = picks_due(level) > self.regular.iter().filter(|r| **r).count();
+            let event = matches!(pick, Pick::Known(id) if EVENT_CARDS.contains(&id));
+            self.regular.push(due && !event);
+        }
+    }
+
+    /// The picks this game that count for the four pick levels.
+    fn regular_picks(&self) -> usize {
+        self.regular.iter().filter(|r| **r).count()
     }
 
     /// A failed capture with League in front. The hook stays: clicks still count against the cards'
@@ -3288,7 +3314,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_pick_level_with_nothing_owed_gets_the_window_and_it_runs_on_from_the_level() {
+    fn a_screen_nobody_expected_before_a_pick_level_leaves_that_level_s_pick_owed() {
         let dir = logs_dir("pace-extend");
         let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
         let t0 = Instant::now();
@@ -3297,7 +3323,7 @@ pub(crate) mod tests {
         r.swap_styles(styles(), "built in", &[]);
         let first = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
         // A screen nobody expected at level 6, two of its names read, Blade Waltz picked: two picks
-        // recorded, one more than level 6 owes.
+        // recorded, but only level 3's counts.
         env.build(6, false);
         tick_until(&mut r, &mut env, t0, first, first + 8_000);
         let lines = vec![line("Blade Waltz", 0.26), line("Mystic Punch", 0.74)];
@@ -3306,17 +3332,17 @@ pub(crate) mod tests {
         r.tick(&mut env, ms(t0, at + 200));
         let second = close_cards(&mut r, &mut env, t0, at + 200);
         ocr.0.borrow_mut().clear();
-        assert_eq!(r.tracker.picks().len(), 2);
-        // Level 7 inside that pick's window: nothing owed, so the window keeps the pace, for 5 s from
-        // the level; then the heartbeat.
+        assert_eq!((r.tracker.picks().len(), r.regular_picks()), (2, 1));
+        // Level 7 inside that pick's window: its pick is owed, so the pace stays fast past the window
+        // until that pick.
         tick_until(&mut r, &mut env, t0, second, second + 1_000);
         env.build(7, false);
         let learned = next_live(&r, t0);
         assert!(learned > second && learned < second + 5_000, "{second} {learned}");
         let looks = looks_until(&mut r, &mut env, t0, second + 1_000, learned + 9_000);
-        let last_fast = looks.windows(2).rev().find(|w| w[1] - w[0] == 500).map(|w| w[1]);
-        assert_eq!(last_fast, Some(learned + 5_000), "{looks:?}");
-        assert!(looks.contains(&(learned + 6_500)), "then the heartbeat: {looks:?}");
+        let late: Vec<u64> = looks.iter().copied().filter(|&l| l > learned + 5_000).collect();
+        assert!(late.len() >= 6 && late.windows(2).all(|w| w[1] - w[0] == 500), "{looks:?}");
+        assert_eq!(r.pace(7, ms(t0, learned + 9_000)), Some(Pace::Owed));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4252,6 +4278,134 @@ pub(crate) mod tests {
         let at = close_cards(r, env, t0, 200);
         ocr.0.borrow_mut().clear();
         at
+    }
+
+    #[test]
+    fn an_event_pick_leaves_the_pick_level_s_pick_owed_and_an_unknown_one_counts() {
+        let t0 = Instant::now();
+        let dir = logs_dir("event-pick");
+        // Symphony of War with HEAVY's id: an event's card.
+        let mut events = pack();
+        events.augments.iter_mut().find(|a| a.id == 3).unwrap().id = EVENT_CARDS[0];
+        for (pack, owed) in [(events.clone(), true), (pack(), false)] {
+            let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+            let mut r = Runner::new(&ocr, pack, &dir, t0);
+            let mut env = FakeEnv::default();
+            let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+            assert_eq!(r.tracker.known(), vec![if owed { EVENT_CARDS[0] } else { 3 }]);
+            // Past the fast window after the pick: the level 3 pick is still owed after an event's.
+            let pace = r.pace(3, ms(t0, picked + 6_000));
+            assert_eq!(pace, Some(if owed { Pace::Owed } else { Pace::Alive }), "event {owed}");
+        }
+        // Cards closed without a click: an unknown pick, which counts.
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let mut r = Runner::new(&ocr, events, &dir, t0);
+        let mut env = FakeEnv::default();
+        in_mayhem_game(&mut env);
+        env.build(3, false);
+        env.window = Some(Window { rect: CLIENT, foreground: true });
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        r.tick(&mut env, t0);
+        let closed = close_cards(&mut r, &mut env, t0, 0);
+        assert_eq!(r.tracker.picks(), &[Pick::Unknown]);
+        assert_eq!(r.pace(3, ms(t0, closed + 6_000)), Some(Pace::Alive));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_screen_closed_while_no_pick_is_due_is_an_extra_and_a_pick_level_s_screen_opened_late_counts() {
+        let dir = logs_dir("extra-screens");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        let screen = |ocr: &Script, env: &mut FakeEnv, names: [&str; 2]| {
+            *ocr.0.borrow_mut() = vec![line(names[0], 0.26), line(names[1], 0.5)];
+            env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        };
+        // Level 3's pick, then a screen right after it (an event's follow-up), closed without a click.
+        let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+        screen(&ocr, &mut env, ["Sneakerhead", "Blade Waltz"]);
+        tick_until(&mut r, &mut env, t0, picked, picked + 1_000);
+        assert!(r.tracker.cards_up());
+        ocr.0.borrow_mut().clear();
+        let closed = close_cards(&mut r, &mut env, t0, picked + 1_000);
+        assert_eq!(r.tracker.picks(), &[Pick::Known(3), Pick::Unknown]);
+        assert_eq!((r.regular.clone(), r.regular_picks()), (vec![true, false], 1));
+        // The same cards back: that close wasn't a pick, and it leaves the count too.
+        screen(&ocr, &mut env, ["Sneakerhead", "Blade Waltz"]);
+        tick_until(&mut r, &mut env, t0, closed, closed + 1_000);
+        assert_eq!(r.tracker.picks(), &[Pick::Known(3)]);
+        assert_eq!(r.regular, vec![true]);
+        ocr.0.borrow_mut().clear();
+        let closed = close_cards(&mut r, &mut env, t0, closed + 1_000);
+        assert_eq!(r.regular, vec![true, false]);
+        // Level 7 reached, its screen opened only at level 9: it counts.
+        env.build(9, false);
+        tick_until(&mut r, &mut env, t0, closed, closed + 2_000);
+        screen(&ocr, &mut env, ["Mystic Punch", "Blade Waltz"]);
+        tick_until(&mut r, &mut env, t0, closed + 2_000, closed + 3_000);
+        ocr.0.borrow_mut().clear();
+        let closed = close_cards(&mut r, &mut env, t0, closed + 3_000);
+        assert_eq!(r.regular, vec![true, false, true]);
+        assert_eq!(r.pace(9, ms(t0, closed + 6_000)), Some(Pace::Alive), "both pick levels' picks are in");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_extra_screen_held_past_a_pick_level_counts_in_its_place_and_the_total_stays_right() {
+        let dir = logs_dir("extra-held");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        let screen = |ocr: &Script, env: &mut FakeEnv, names: [&str; 2]| {
+            *ocr.0.borrow_mut() = vec![line(names[0], 0.26), line(names[1], 0.5)];
+            env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        };
+        let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+        // An extra screen first shown at level 6, still up when level 7 comes, then closed.
+        env.build(6, false);
+        tick_until(&mut r, &mut env, t0, picked, picked + 2_000);
+        screen(&ocr, &mut env, ["Sneakerhead", "Blade Waltz"]);
+        tick_until(&mut r, &mut env, t0, picked + 2_000, picked + 3_000);
+        assert!(r.tracker.cards_up());
+        env.build(7, false);
+        tick_until(&mut r, &mut env, t0, picked + 3_000, picked + 5_000);
+        assert_eq!(r.watcher.game().map(|g| g.level), Some(7));
+        ocr.0.borrow_mut().clear();
+        let closed = close_cards(&mut r, &mut env, t0, picked + 5_000);
+        assert_eq!(r.regular, vec![true, true], "due when it closed: it counts for level 7");
+        // Level 7's own screen after it: the extra, by count.
+        screen(&ocr, &mut env, ["Mystic Punch", "Blade Waltz"]);
+        tick_until(&mut r, &mut env, t0, closed, closed + 1_000);
+        ocr.0.borrow_mut().clear();
+        let closed = close_cards(&mut r, &mut env, t0, closed + 1_000);
+        assert_eq!(r.regular, vec![true, true, false]);
+        assert_eq!(r.regular_picks(), 2, "two pick levels, two picks: neither counted twice");
+        assert_eq!(r.pace(7, ms(t0, closed + 6_000)), Some(Pace::Alive));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_augur_started_late_counts_its_first_screen_as_a_pick_level_s() {
+        let dir = logs_dir("late-screen");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        // Augur comes in at level 12, with three picks due and none recorded; a screen closes
+        // without a click.
+        in_mayhem_game(&mut env);
+        env.build(12, false);
+        env.window = Some(Window { rect: CLIENT, foreground: true });
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        tick_until(&mut r, &mut env, t0, 0, 1_000);
+        ocr.0.borrow_mut().clear();
+        let closed = close_cards(&mut r, &mut env, t0, 1_000);
+        assert_eq!((r.tracker.picks(), r.regular.as_slice()), (&[Pick::Unknown][..], &[true][..]));
+        assert_eq!(r.pace(12, ms(t0, closed + 6_000)), Some(Pace::Owed), "two more due");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Tick at the times the loop asks for, from `from` to `until` ms after `t0`, the last tick at
