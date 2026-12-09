@@ -26,6 +26,9 @@ pub struct Inputs<'a> {
     pub aramkit: &'a BTreeMap<i64, Vec<[i64; 2]>>,
     /// The ARAMKit file a champion's pairs came from, kept as a ref.
     pub aramkit_ref: &'a dyn Fn(i64) -> String,
+    /// Auto ids that won't ship: `styles.edits.json`'s `skip_auto`, and the auto ids its hand entries
+    /// replace. They take no part in naming, so a chain whose only twin is left out keeps its name.
+    pub left_out: &'a BTreeSet<String>,
 }
 
 #[derive(Debug, Default)]
@@ -329,16 +332,21 @@ pub fn build(input: &Inputs) -> Auto {
                 .cmp(&(ra.sources.len(), a.core.len()))
                 .then_with(|| a.core.cmp(&b.core))
         });
-        // Two of one champion's chains can share a name (the same first card). Each of those takes
-        // the first name still free on the champion: the card that tells it apart, first.
+        // Two of one champion's shipped chains can share a name (the same first card). Each of those
+        // takes the first name still free on the champion: the card that tells it apart, first. A
+        // chain that won't ship takes no part.
+        let ships = |s: &Style| !input.left_out.contains(&s.id);
         let mut seen: BTreeMap<String, usize> = BTreeMap::new();
-        for (s, _) in &entries {
+        for (s, _) in entries.iter().filter(|(s, _)| ships(s)) {
             *seen.entry(s.name.clone()).or_default() += 1;
         }
-        let mut taken: BTreeSet<String> =
-            entries.iter().filter(|(s, _)| seen[&s.name] == 1).map(|(s, _)| s.name.clone()).collect();
+        let mut taken: BTreeSet<String> = entries
+            .iter()
+            .filter(|(s, _)| ships(s) && seen[&s.name] == 1)
+            .map(|(s, _)| s.name.clone())
+            .collect();
         for (s, _) in &mut entries {
-            if seen[&s.name] == 1 {
+            if !ships(s) || seen[&s.name] == 1 {
                 continue;
             }
             let (a, b) = (name(s.core[0]), name(s.core[1]));
@@ -461,7 +469,14 @@ mod tests {
         let roles = BTreeMap::from([(80, vec!["fighter".to_string()]), (22, vec!["marksman".to_string()])]);
         let aramkit: BTreeMap<i64, Vec<[i64; 2]>> = aramkit.iter().cloned().collect();
         let refs = |id: i64| format!("ak/{id}.json");
-        build(&Inputs { pack: &pack, roles: &roles, combos, aramkit: &aramkit, aramkit_ref: &refs })
+        build(&Inputs {
+            pack: &pack,
+            roles: &roles,
+            combos,
+            aramkit: &aramkit,
+            aramkit_ref: &refs,
+            left_out: &BTreeSet::new(),
+        })
     }
 
     fn members(s: &Style) -> Vec<i64> {
@@ -682,6 +697,7 @@ mod tests {
             combos: &[],
             aramkit: &aramkit,
             aramkit_ref: &|_| String::new(),
+            left_out: &BTreeSet::new(),
         };
         let c = candidates(&input, &found);
         assert_eq!(c.len(), 1);
@@ -726,6 +742,11 @@ mod tests {
 
     // One champion (Pantheon, every card B) with named cards, for the naming tests.
     fn named_run(cards: &[&str], chains: &[&[&str]]) -> Auto {
+        named_run_leaving_out(cards, chains, &[])
+    }
+
+    fn named_run_leaving_out(cards: &[&str], chains: &[&[&str]], left_out: &[&str]) -> Auto {
+        let left_out: BTreeSet<String> = left_out.iter().map(|s| s.to_string()).collect();
         let augments: Vec<String> = cards
             .iter()
             .enumerate()
@@ -744,7 +765,14 @@ mod tests {
             chains.iter().enumerate().map(|(i, c)| combo(i as i64 + 1, "Pantheon", c, &[])).collect();
         let aramkit = BTreeMap::new();
         let refs = |id: i64| format!("ak/{id}.json");
-        build(&Inputs { pack: &pack, roles: &roles, combos: &combos, aramkit: &aramkit, aramkit_ref: &refs })
+        build(&Inputs {
+            pack: &pack,
+            roles: &roles,
+            combos: &combos,
+            aramkit: &aramkit,
+            aramkit_ref: &refs,
+            left_out: &left_out,
+        })
     }
 
     fn names(a: &Auto) -> Vec<(&str, &str)> {
@@ -816,6 +844,43 @@ mod tests {
                 ("auto-pantheon-big-shot-y", "Big Shot chain")
             ]
         );
+    }
+
+    #[test]
+    fn a_chain_whose_only_twin_is_left_out_keeps_its_name() {
+        // Yuumi's shape: skip_auto drops one of her two Circle of Death chains.
+        let a = named_run_leaving_out(
+            &["Circle of Death", "Critical Healing", "X", "Tank Engine"],
+            &[&["Circle of Death", "Critical Healing", "X"], &["Circle of Death", "Tank Engine"]],
+            &["auto-pantheon-circle-of-death-critical-healing"],
+        );
+        assert_eq!(name_of(&a, "auto-pantheon-circle-of-death-tank-engine"), "Circle of Death chain");
+    }
+
+    #[test]
+    fn chains_that_are_all_left_out_change_no_name() {
+        // Lucian's shape: both Jeweled Gauntlet chains are skipped, and a shipped chain is called
+        // after one's second card.
+        let a = named_run_leaving_out(
+            &["Jeweled Gauntlet", "Vulnerability", "Big Shot", "Y"],
+            &[&["Jeweled Gauntlet", "Vulnerability"], &["Jeweled Gauntlet", "Big Shot"], &["Big Shot", "Y"]],
+            &["auto-pantheon-jeweled-gauntlet-vulnerability", "auto-pantheon-jeweled-gauntlet-big-shot"],
+        );
+        assert_eq!(name_of(&a, "auto-pantheon-big-shot-y"), "Big Shot chain");
+        assert_eq!(name_of(&a, "auto-pantheon-jeweled-gauntlet-vulnerability"), "Jeweled Gauntlet chain");
+        assert_eq!(name_of(&a, "auto-pantheon-jeweled-gauntlet-big-shot"), "Jeweled Gauntlet chain");
+    }
+
+    #[test]
+    fn a_chain_that_is_left_out_reserves_no_name() {
+        // "Mad Scientist chain" belongs to a chain that won't ship, so a shipped twin may take it.
+        let a = named_run_leaving_out(
+            &["Eureka", "Mad Scientist", "One Hit Wonder", "Q"],
+            &[&["Eureka", "Mad Scientist"], &["Eureka", "One Hit Wonder"], &["Mad Scientist", "Q"]],
+            &["auto-pantheon-mad-scientist-q"],
+        );
+        assert_eq!(name_of(&a, "auto-pantheon-eureka-mad-scientist"), "Mad Scientist chain");
+        assert_eq!(name_of(&a, "auto-pantheon-eureka-one-hit-wonder"), "One Hit Wonder chain");
     }
 
     #[test]

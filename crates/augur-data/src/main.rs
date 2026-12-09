@@ -31,7 +31,7 @@ use augur_core::icons::Icons;
 use augur_core::pack::{Champion, DataPack};
 use augur_core::reasons::REASONS_FILE;
 use augur_core::{aramhex, cdragon, score, spell_pairs, styles, tiers};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -239,12 +239,20 @@ fn build_styles(
     };
     save_digest(&digest)?;
     let aramkit_ref = |id| aramkit::champion_url(aramkit::BASE, &digest.data_path, id);
+    // Autos that won't ship take no part in naming.
+    let left_out: BTreeSet<String> = edits
+        .skip_auto
+        .iter()
+        .cloned()
+        .chain(edits.styles.iter().filter(|e| e.id.starts_with("auto-")).map(|e| e.id.clone()))
+        .collect();
     let auto = chains::build(&chains::Inputs {
         pack,
         roles: &roles,
         combos: &combos,
         aramkit: &digest.pairs,
         aramkit_ref: &aramkit_ref,
+        left_out: &left_out,
     });
     for line in &auto.log {
         println!("{line}");
