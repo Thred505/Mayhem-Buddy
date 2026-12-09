@@ -147,7 +147,8 @@ The same workflow then creates the release `v0.1.0` on the Releases page, with `
 download, and `augur-app.exe` with its signed manifest (`augur-app.json` and `augur-app.json.sig`)
 for the launcher. It signs with the `release` environment's secret `AUGUR_SIGNING_KEY` and checks
 the signature against the key built into the launcher (`crates/augur-sign/src/lib.rs`) before it
-publishes anything. The tag must be `v` plus the version in Cargo.toml.
+publishes anything. The tag must be `v` plus the version in Cargo.toml. It must also be on main:
+a tag on any other commit publishes nothing.
 
 ## Installing and updating
 
