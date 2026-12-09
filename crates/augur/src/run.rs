@@ -589,6 +589,8 @@ impl<'a> Runner<'a> {
                 .and_then(|id| self.pack.champions.iter().find(|c| c.id == id))
                 .map(|c| c.name.clone()),
             data,
+            logs_on: self.log.is_some(),
+            cleared: 0,
         }
     }
 
@@ -2116,6 +2118,8 @@ pub(crate) mod tests {
             status: Status::WaitingForLeague,
             champion: Some(champion.to_string()),
             data: String::new(),
+            logs_on: true,
+            cleared: 0,
         };
         let mut shown = None;
         let published = std::cell::RefCell::new(Vec::new());

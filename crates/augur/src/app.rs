@@ -57,6 +57,9 @@ pub fn run(
         status: Status::WaitingForLeague,
         champion: None,
         data: data_line(&pack.patch, Some(styles.styles.len())),
+        // No Clear logs until the game loop says the logs are on.
+        logs_on: false,
+        cleared: 0,
     };
     let shared = Arc::new(Mutex::new(Shared {
         startup: Startup::new(Instant::now()).updated_to(crate::just_updated_to()),
@@ -185,7 +188,8 @@ impl eframe::App for App {
                 }
             }
             Action::Quit => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
-            Action::None => {}
+            // The shell asks first, then hands a Yes to the game loop.
+            Action::ClearLogs | Action::ClearYes | Action::ClearNo | Action::None => {}
         }
         if let Some(after) = frame.repaint_after {
             ui.ctx().request_repaint_after(after);

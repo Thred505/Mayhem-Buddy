@@ -499,7 +499,7 @@ impl Shell {
                     skipped = true;
                 }
             }
-            Content::Main(view) => action = status::draw(ui, &view),
+            Content::Main(view) => action = status::draw(ui, &view, status::Row::Buttons),
         }
         let width = if self.screen == Screen::Startup { STARTUP_WIDTH } else { MAIN_WIDTH };
         let want = vec2(width, ui.min_rect().max.y.ceil());
@@ -537,6 +537,8 @@ mod tests {
             status: Status::WaitingForLeague,
             champion: None,
             data: status::data_line("16.23", Some(1)),
+            logs_on: true,
+            cleared: 0,
         };
         Arc::new(Mutex::new(Shared {
             startup: Startup::new(now),

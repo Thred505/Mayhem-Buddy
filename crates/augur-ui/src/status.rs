@@ -1,5 +1,5 @@
 //! The main window: the brush wordmark, what Augur is doing (brush-lettered, with your champion in
-//! red ink), the data it uses, and two buttons. Status only: picks and cards belong to the overlay,
+//! red ink), the data it uses, and its buttons. Status only: picks and cards belong to the overlay,
 //! and the spells to their own window beside the League client.
 
 use crate::theme::{self, BUTTON, BUTTON_TEXT, DATA, INK, MAIN_WIDTH, SUB, TEXT};
@@ -12,9 +12,11 @@ use std::sync::Arc;
 /// The sub-line's width: it wraps 14 points short of the 344-point text column, so a long line
 /// ends clear of the window's right edge.
 const SUB_WIDTH: f32 = 330.0;
-/// The least space between the data line and the Open logs button, on top of the row's 6-point
-/// spacing between items.
+/// The least space between the data line and the buttons, on top of the row's 6-point spacing
+/// between items.
 const DATA_GAP: f32 = 12.0;
+/// A button's padding: 12 points each side of its label, 4 above and below.
+const BUTTON_PAD: Vec2 = vec2(12.0, 4.0);
 /// The data line's row height: two rows fit the buttons' 30-point row in any 12-point face.
 const DATA_ROW: f32 = 14.0;
 
@@ -26,6 +28,22 @@ pub struct View {
     pub champion: Option<String>,
     /// "Patch 16.23 · 248 play styles", with " · logs off" when they are.
     pub data: String,
+    /// The logs are on, so there's something to clear: the row has Clear logs.
+    pub logs_on: bool,
+    /// How many times the game loop has cleared the logs this run: the row says "Logs cleared"
+    /// when it goes up.
+    pub cleared: u32,
+}
+
+/// What the bottom row shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Row {
+    /// Clear logs (while the logs are on), Open logs, Quit.
+    Buttons,
+    /// "Delete all logs?" Yes / No, after a click on Clear logs.
+    Asking,
+    /// "Logs cleared", for a moment after the game loop has cleared them.
+    Cleared,
 }
 
 /// What a click asked for.
@@ -34,6 +52,10 @@ pub enum Action {
     None,
     OpenLogs,
     Quit,
+    /// Clear logs: ask first.
+    ClearLogs,
+    ClearYes,
+    ClearNo,
 }
 
 /// The main window's text for one status.
@@ -121,8 +143,21 @@ fn sub_line(ui: &Ui, text: &Lines, width: f32) -> SubLine {
     SubLine { name: Some(name), rest, rest_at }
 }
 
-/// Paint the main window's content.
-pub fn draw(ui: &mut Ui, view: &View) -> Action {
+/// The width the resting buttons take at the row's right, with the row's 6-point spacing after
+/// each. The data line's room is the rest in every row, so it never moves or wraps differently
+/// when the row changes. `clear` counts Clear logs.
+fn reserve(ui: &Ui, clear: bool) -> f32 {
+    let labels: &[&str] = if clear { &["Quit", "Open logs", "Clear logs"] } else { &["Quit", "Open logs"] };
+    labels
+        .iter()
+        .map(|l| {
+            ui.painter().layout_no_wrap((*l).into(), fonts::ui(13.0), SUB).size().x + 2.0 * BUTTON_PAD.x + 6.0
+        })
+        .sum()
+}
+
+/// Paint the main window's content, with `row` along its bottom.
+pub fn draw(ui: &mut Ui, view: &View, row: Row) -> Action {
     let (pad_x, pad_top, pad_bottom) = (28.0, 10.0, 22.0);
     let width = MAIN_WIDTH - 2.0 * pad_x;
     let text = lines(view.status, view.champion.as_deref());
@@ -150,22 +185,61 @@ pub fn draw(ui: &mut Ui, view: &View) -> Action {
         ui.painter().galley(area.min + sub.rest_at, sub.rest, SUB);
         ui.allocate_ui_with_layout(vec2(width, 30.0), Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
-            ui.spacing_mut().button_padding = vec2(12.0, 4.0);
-            let quit =
-                egui::Button::new(RichText::new("Quit").font(fonts::ui(13.0))).min_size(vec2(0.0, 30.0));
-            if ui.scope(|ui| button_look(ui, Color32::TRANSPARENT, SUB).add(quit)).inner.clicked() {
-                action = Action::Quit;
-            }
-            let logs = egui::Button::new(RichText::new("Open logs").font(fonts::ui(13.0)))
-                .corner_radius(6.0)
-                .min_size(vec2(0.0, 30.0));
-            if ui.scope(|ui| button_look(ui, BUTTON, BUTTON_TEXT).add(logs)).inner.clicked() {
-                action = Action::OpenLogs;
+            ui.spacing_mut().button_padding = BUTTON_PAD;
+            let row_rect = ui.max_rect();
+            // Quiet: text only, like Quit. Filled: like Open logs.
+            let quiet = |ui: &mut Ui, label: &str| {
+                let b =
+                    egui::Button::new(RichText::new(label).font(fonts::ui(13.0))).min_size(vec2(0.0, 30.0));
+                ui.scope(|ui| button_look(ui, Color32::TRANSPARENT, SUB).add(b)).inner.clicked()
+            };
+            let filled = |ui: &mut Ui, label: &str| {
+                let b = egui::Button::new(RichText::new(label).font(fonts::ui(13.0)))
+                    .corner_radius(6.0)
+                    .min_size(vec2(0.0, 30.0));
+                ui.scope(|ui| button_look(ui, BUTTON, BUTTON_TEXT).add(b)).inner.clicked()
+            };
+            // Plain words in the row: no button, and not selectable (no I-beam, no highlight).
+            let words = |ui: &mut Ui, text: &str, color: Color32| {
+                ui.add(
+                    egui::Label::new(RichText::new(text).font(fonts::ui(13.0)).color(color))
+                        .selectable(false),
+                );
+            };
+            match row {
+                Row::Buttons => {
+                    if quiet(ui, "Quit") {
+                        action = Action::Quit;
+                    }
+                    if filled(ui, "Open logs") {
+                        action = Action::OpenLogs;
+                    }
+                    if view.logs_on && quiet(ui, "Clear logs") {
+                        action = Action::ClearLogs;
+                    }
+                }
+                // Right-aligned: No where Quit was, Yes where Open logs was, and the question, no
+                // button, where Clear logs was.
+                Row::Asking => {
+                    if quiet(ui, "No") {
+                        action = Action::ClearNo;
+                    }
+                    if filled(ui, "Yes") {
+                        action = Action::ClearYes;
+                    }
+                    words(ui, "Delete all logs?", TEXT);
+                }
+                Row::Cleared => {
+                    ui.add_space(BUTTON_PAD.x);
+                    words(ui, "Logs cleared", SUB);
+                }
             }
             // The data line left of the buttons, centred on their row: it wraps to a second row
-            // rather than reach Open logs.
-            let (row, left) = (ui.max_rect(), ui.available_rect_before_wrap());
-            let room = (left.right() - row.left() - DATA_GAP).max(0.0);
+            // rather than reach them. Its room is the resting buttons' (`reserve`) in every row; the
+            // asking and cleared rows only come while the logs are on, and are drawn as narrower than
+            // three buttons even if asked for without.
+            let clear = view.logs_on || row != Row::Buttons;
+            let room = (row_rect.width() - reserve(ui, clear) - DATA_GAP).max(0.0);
             let mut job = egui::text::LayoutJob::default();
             job.append(
                 &view.data,
@@ -182,7 +256,7 @@ pub fn draw(ui: &mut Ui, view: &View) -> Action {
                 overflow_character: Some('…'),
             };
             let data = ui.painter().layout_job(job);
-            ui.painter().galley(pos2(row.left(), row.center().y - data.size().y / 2.0), data, DATA);
+            ui.painter().galley(pos2(row_rect.left(), row_rect.center().y - data.size().y / 2.0), data, DATA);
         });
     });
     action
@@ -236,7 +310,13 @@ mod tests {
     /// The buttons' labels and the Open logs ground as painted in a frame with the pointer at
     /// `pointer`, after the frames before it on `ctx`: where each is, and its colour.
     fn painted_buttons(ctx: &egui::Context, pointer: Option<Pos2>) -> Vec<(String, egui::Rect, Color32)> {
-        let view = View { status: Status::InLobby, champion: None, data: "Patch 16.23".into() };
+        let view = View {
+            status: Status::InLobby,
+            champion: None,
+            data: "Patch 16.23".into(),
+            logs_on: true,
+            cleared: 0,
+        };
         let mut input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(MAIN_WIDTH, 400.0))),
             ..Default::default()
@@ -246,13 +326,13 @@ mod tests {
             None => egui::Event::PointerGone,
         });
         let mut out = ctx.run_ui(input, |ui| {
-            draw(ui, &view);
+            draw(ui, &view, Row::Buttons);
         });
         out.textures_delta.clear();
         let mut found = Vec::new();
         for clipped in &out.shapes {
             match &clipped.shape {
-                Shape::Text(t) if ["Open logs", "Quit"].contains(&t.galley.text()) => {
+                Shape::Text(t) if ["Clear logs", "Open logs", "Quit"].contains(&t.galley.text()) => {
                     let color = t.fallback_color;
                     found.push((
                         t.galley.text().to_string(),
@@ -280,7 +360,7 @@ mod tests {
         fonts::install(&ctx, fonts::UiFaces::default());
         painted_buttons(&ctx, None);
         let rest = painted_buttons(&ctx, None);
-        assert_eq!(rest.len(), 3, "two labels and the Open logs ground: {rest:?}");
+        assert_eq!(rest.len(), 4, "three labels and the Open logs ground: {rest:?}");
         for (name, rect, _) in rest.clone() {
             if name == "ground" {
                 continue;
@@ -305,9 +385,15 @@ mod tests {
                 pressed: true,
                 modifiers: Default::default(),
             });
-            let view = View { status: Status::InLobby, champion: None, data: "Patch 16.23".into() };
+            let view = View {
+                status: Status::InLobby,
+                champion: None,
+                data: "Patch 16.23".into(),
+                logs_on: true,
+                cleared: 0,
+            };
             let mut out = ctx.run_ui(input, |ui| {
-                draw(ui, &view);
+                draw(ui, &view, Row::Buttons);
             });
             out.textures_delta.clear();
             let pressed = painted_buttons(&ctx, Some(rect.center()));
@@ -405,8 +491,13 @@ mod tests {
     fn data_and_button(data: &str, ppp: f32) -> (egui::Rect, usize, egui::Rect) {
         let ctx = egui::Context::default();
         fonts::install(&ctx, fonts::UiFaces::default());
-        let view =
-            View { status: Status::InLobby, champion: Some("Nunu & Willump".into()), data: data.into() };
+        let view = View {
+            status: Status::InLobby,
+            champion: Some("Nunu & Willump".into()),
+            data: data.into(),
+            logs_on: false,
+            cleared: 0,
+        };
         let mut input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(MAIN_WIDTH, 400.0))),
             ..Default::default()
@@ -415,7 +506,7 @@ mod tests {
         let mut found = (None, None);
         for _ in 0..2 {
             let mut out = ctx.run_ui(input.clone(), |ui| {
-                draw(ui, &view);
+                draw(ui, &view, Row::Buttons);
             });
             out.textures_delta.clear();
             for c in &out.shapes {
@@ -454,6 +545,175 @@ mod tests {
                     text.top() >= ground.top() - 0.5 && text.bottom() <= ground.bottom() + 0.5,
                     "{data} at {ppp}"
                 );
+            }
+        }
+    }
+
+    /// Every name the bottom row can paint.
+    const ROW_NAMES: [&str; 7] =
+        ["Clear logs", "Open logs", "Quit", "Delete all logs?", "Yes", "No", "Logs cleared"];
+
+    /// What one frame of `draw` painted.
+    struct Painted {
+        /// What a click asked for.
+        action: Action,
+        /// The bottom row's texts, where their glyphs are, in paint order.
+        texts: Vec<(String, egui::Rect)>,
+        /// The filled grounds (Open logs or Yes).
+        grounds: Vec<egui::Rect>,
+        /// The data line: where it is, the text of each of its rows, and whether it was cut.
+        data: (egui::Rect, Vec<String>, bool),
+    }
+
+    /// `draw` for `view` in `row` at `ppp` pixels per point: a frame to settle, then one frame for
+    /// each of `events`; what the last one painted.
+    fn painted(view: &View, row: Row, ppp: f32, events: Vec<Vec<egui::Event>>) -> Painted {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx, fonts::UiFaces::default());
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(MAIN_WIDTH, 400.0))),
+            ..Default::default()
+        };
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+        let mut last = None;
+        for evs in std::iter::once(Vec::new()).chain(events) {
+            let mut action = Action::None;
+            let frame = egui::RawInput { events: evs, ..input.clone() };
+            let mut out = ctx.run_ui(frame, |ui| action = draw(ui, view, row));
+            out.textures_delta.clear();
+            let (mut texts, mut grounds, mut data) = (Vec::new(), Vec::new(), None);
+            for c in &out.shapes {
+                match &c.shape {
+                    Shape::Text(t) => {
+                        // Where the glyphs are: a label in a right-to-left row is placed by its right edge.
+                        let rect = t.galley.rect.translate(t.pos.to_vec2());
+                        let text = t.galley.text();
+                        if text.starts_with("Patch") {
+                            let rows = t.galley.rows.iter().map(|r| r.text()).collect();
+                            data = Some((rect, rows, t.galley.elided));
+                        } else if ROW_NAMES.contains(&text) {
+                            texts.push((text.to_string(), rect));
+                        }
+                    }
+                    Shape::Rect(r) if r.fill == BUTTON => grounds.push(r.rect),
+                    _ => {}
+                }
+            }
+            last = Some(Painted { action, texts, grounds, data: data.expect("the data line") });
+        }
+        last.expect("a frame ran")
+    }
+
+    fn view_with(logs_on: bool, data: &str) -> View {
+        View { status: Status::InLobby, champion: None, data: data.into(), logs_on, cleared: 0 }
+    }
+
+    fn names(p: &Painted) -> Vec<&str> {
+        p.texts.iter().map(|(t, _)| t.as_str()).collect()
+    }
+
+    fn rect_of(p: &Painted, label: &str) -> egui::Rect {
+        p.texts.iter().find(|(t, _)| t == label).unwrap_or_else(|| panic!("{label} is drawn")).1
+    }
+
+    /// A click on `label`'s centre: moved there and pressed, then let go.
+    fn click_on(view: &View, row: Row, label: &str) -> Action {
+        let at = rect_of(&painted(view, row, 1.0, Vec::new()), label).center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        painted(view, row, 1.0, vec![vec![egui::Event::PointerMoved(at), button(true)], vec![button(false)]])
+            .action
+    }
+
+    #[test]
+    fn clear_logs_shows_only_while_the_logs_are_on() {
+        let on = painted(&view_with(true, "Patch 16.23"), Row::Buttons, 1.0, Vec::new());
+        assert_eq!(names(&on), ["Quit", "Open logs", "Clear logs"]);
+        let off = painted(&view_with(false, "Patch 16.23"), Row::Buttons, 1.0, Vec::new());
+        assert_eq!(names(&off), ["Quit", "Open logs"], "with the logs off, today's row");
+        assert_eq!(click_on(&view_with(true, "Patch 16.23"), Row::Buttons, "Clear logs"), Action::ClearLogs);
+    }
+
+    #[test]
+    fn the_asking_row_has_the_question_yes_and_no_and_nothing_else() {
+        let view = view_with(true, "Patch 16.23");
+        let asking = painted(&view, Row::Asking, 1.0, Vec::new());
+        assert_eq!(names(&asking), ["No", "Yes", "Delete all logs?"]);
+        assert_eq!(asking.grounds.len(), 1, "only Yes is filled");
+        assert!(asking.grounds[0].contains(rect_of(&asking, "Yes").center()));
+        assert_eq!(click_on(&view, Row::Asking, "Yes"), Action::ClearYes);
+        assert_eq!(click_on(&view, Row::Asking, "No"), Action::ClearNo);
+        assert_eq!(
+            click_on(&view, Row::Asking, "Delete all logs?"),
+            Action::None,
+            "the question is no button"
+        );
+    }
+
+    #[test]
+    fn a_second_click_where_clear_logs_was_never_says_yes() {
+        let view = view_with(true, "Patch 16.23 · 255 play styles");
+        for ppp in [1.0, 1.5, 2.0] {
+            // Clear logs' button: its label with the padding each side, the row's 30 points tall.
+            let label = rect_of(&painted(&view, Row::Buttons, ppp, Vec::new()), "Clear logs");
+            let clear =
+                egui::Rect::from_center_size(label.center(), vec2(label.width() + 2.0 * BUTTON_PAD.x, 30.0));
+            let yes = painted(&view, Row::Asking, ppp, Vec::new()).grounds[0];
+            assert!(!yes.intersects(clear), "at {ppp}: Yes {yes:?} under Clear logs {clear:?}");
+        }
+    }
+
+    #[test]
+    fn the_cleared_row_says_so_and_has_no_buttons() {
+        let cleared = painted(&view_with(true, "Patch 16.23"), Row::Cleared, 1.0, Vec::new());
+        assert_eq!(names(&cleared), ["Logs cleared"]);
+        assert!(cleared.grounds.is_empty());
+    }
+
+    #[test]
+    fn the_data_line_never_moves_or_rewraps_when_the_row_changes() {
+        for ppp in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            for data in ["Patch 16.23", "Patch 16.23 · 255 play styles", "Patch 16.24 · 9999 play styles"] {
+                let view = view_with(true, data);
+                // Where it is, each row's text, and whether it was cut: all the same in every row.
+                let rest = painted(&view, Row::Buttons, ppp, Vec::new()).data;
+                assert_eq!(
+                    rest.1.len(),
+                    if data == "Patch 16.23" { 1 } else { 2 },
+                    "{data} at {ppp}: {rest:?}"
+                );
+                for row in [Row::Asking, Row::Cleared] {
+                    assert_eq!(painted(&view, row, ppp, Vec::new()).data, rest, "{data} at {ppp}: {row:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn with_clear_logs_the_widest_data_line_fits_its_two_rows_in_every_row_and_scale() {
+        let data = "Patch 16.24 · 9999 play styles";
+        for ppp in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            for row in [Row::Buttons, Row::Asking, Row::Cleared] {
+                let p = painted(&view_with(true, data), row, ppp, Vec::new());
+                let (text, rows, cut) = (p.data.0, p.data.1.len(), p.data.2);
+                assert!(rows <= 2 && !cut, "{row:?} at {ppp}: {rows} rows, cut {cut}");
+                // Two 14-point rows, snapped to whole pixels (28.8 points at 125 %), inside the 30-point row.
+                assert!(text.height() <= 30.0, "{row:?} at {ppp}: {text:?}");
+                // The row's first control: a button's ground starts its padding left of the label, and a
+                // plain label starts at its text.
+                let first = p
+                    .texts
+                    .iter()
+                    .map(|(name, r)| match name.as_str() {
+                        "Delete all logs?" | "Logs cleared" => r.left(),
+                        _ => r.left() - BUTTON_PAD.x,
+                    })
+                    .fold(f32::MAX, f32::min);
+                assert!(text.right() + DATA_GAP <= first, "{row:?} at {ppp}: {text:?} reaches {first}");
             }
         }
     }

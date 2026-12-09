@@ -75,10 +75,16 @@ fn main() {
     ];
     let windows = startups.len() + mains.len();
     for (name, st) in mains {
-        let view = status::View { status: st, champion: Some("Senna".into()), data: data.clone() };
+        let view = status::View {
+            status: st,
+            champion: Some("Senna".into()),
+            data: data.clone(),
+            logs_on: true,
+            cleared: 0,
+        };
         let img =
             raster::render_window(theme::MAIN_WIDTH, scale, theme::BG, faces(fonts_dir.as_deref()), |ui| {
-                status::draw(ui, &view);
+                status::draw(ui, &view, status::Row::Buttons);
             });
         img.save(out.join(format!("{name}.png"))).expect("save the PNG");
     }
