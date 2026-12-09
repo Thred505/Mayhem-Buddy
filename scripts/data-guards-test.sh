@@ -7,6 +7,8 @@ repo=$(cd "$here/.." && pwd)
 guards="$here/data-guards.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+# The list puts its hand styles first; cases that touch auto styles start past them.
+hand=$(jq '[.styles[] | select(.source != "auto")] | length' "$repo/data/styles.json")
 passed=0
 failed=0
 
@@ -80,12 +82,12 @@ icons_v() {
   printf '%b' "\\x$(printf %02x "$1")\\0\\0\\0\\0\\0\\0\\0" |
     dd of="$tmp/after/icons.bin" bs=1 seek=4 conv=notrunc status=none
 }
-# A real-looking new list: one auto style's play line changes and the version goes up with its
-# icons. (styles[1] is an auto entry; a hand style's play differing from its edits warns 14.)
+# A real-looking new list: the first auto style's play line changes and the version goes up with
+# its icons. (A hand style's play differing from its edits warns 14.)
 new_list() {
   local v
   v=$(($(jq .version "$tmp/before/styles.json") + 1))
-  jqa styles.json ".styles[1].play = \"Alternate the loop spells.\" | .version = $v"
+  jqa styles.json ".styles[$hand].play = \"Alternate the loop spells.\" | .version = $v"
   icons_v "$v"
 }
 # pad <file> <bytes>: grow after/<file> by about that many bytes.
@@ -232,14 +234,14 @@ for k in $((styles / 2)) $((styles / 2 + 1)); do
   fi
 done
 # New styles don't count against the old ones; a renamed style counts once, as removed. The
-# renames skip the first style, the hand style archmage-loop (guard 7 would FAIL on it).
+# renames skip the hand styles, which come first (guard 7 would FAIL on a renamed one).
 fresh
-jqa styles.json '.styles += (.styles | map(.id += "-new")) + [.styles[1] | .id += "-more"] | .version += 1'
+jqa styles.json ".styles += (.styles | map(.id += \"-new\")) + [.styles[$hand] | .id += \"-more\"] | .version += 1"
 icons_v "$(jq .version "$tmp/after/styles.json")"
 expect_pass "one more new style than there were" files
 for k in $((styles / 2)) $((styles / 2 + 1)); do
   fresh
-  jqa styles.json ".styles |= [.[0]] + (.[1:$((k + 1))] | map(.id += \"-new\")) + .[$((k + 1)):] | .version += 1"
+  jqa styles.json ".styles |= .[:$hand] + (.[$hand:$((hand + k))] | map(.id += \"-new\")) + .[$((hand + k)):] | .version += 1"
   icons_v "$(jq .version "$tmp/after/styles.json")"
   if ((k * 2 > styles)); then
     expect_fail "$k of $styles styles renamed" 12 files

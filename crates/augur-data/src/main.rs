@@ -160,7 +160,7 @@ fn build_styles(
 ) -> Result<Styled, String> {
     let get = |url: &str, max: u64| -> Result<String, String> { text(http.get_capped(url, max)?) };
     let edits = style_build::load_edits(&read_or_empty(&dir.join("styles.edits.json"))?)?;
-    // Read before the downloads, so a damaged record stops the build at once.
+    // Read before the play-style downloads, so a damaged record stops the build early.
     let record = read_record(dir)?;
 
     println!(

@@ -35,8 +35,9 @@
 #      4th item has a name and an icon (first items, paths and 4th items also finished-item gold);
 #      damage comes from the main build; no play style lists boots; and on the shipped list Weapon
 #      of Destiny leads and buying a path's items keeps the tracker's first row on a path that
-#      holds them. Alone:
-#        cargo test -p augur-data the_shipped_list
+#      holds them; and every hand style has its cards confirmed (sources/card-text.json) and its
+#      words pass the build's checks. Alone:
+#        cargo test -p augur-data the_shipped
 #        cargo test -p augur-core -- on_the_shipped_list the_built_in_play_styles_list_no_boots
 #      When any test fails on the new data (a build that flaps, a champion without its items),
 #      stop and send the reviewer the champion and the items. Never loosen or skip a test.
@@ -96,7 +97,7 @@ set -euo pipefail
 # Limits. Change them only in a reviewed commit. Sizes with the item paths (patch 16.23, AramHex
 # seq 25): styles.json 317356 bytes, icons.bin 754162, reasons.json 216859, starter.json 249533,
 # tags.auto.json 18988, sources/aramkit.json 179661; sources/card-text.json 757 with archmage-loop
-# alone (about 23 KB with every hand style).
+# alone (about 150 bytes a confirmed card).
 # The build itself refuses a list over 1.5 MiB (augur-data's MAX_LIST_BYTES). Augur takes a list up
 # to 2 MiB; Augur before 0.6.0 refuses one over 512 KiB and keeps its old data, so a list past that
 # WARNs.
