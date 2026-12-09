@@ -1666,11 +1666,23 @@ impl<'a> Runner<'a> {
 
     fn report(&mut self, events: Vec<Event>) {
         for event in events {
-            // A why lasts for its screen. Cards that close end it, but the same cards may come back
-            // (that close wasn't a pick), and its why with them.
+            // A why lasts for its screen. Cards that close or hide set it aside, but the same cards may
+            // come back (that close wasn't a pick, or the hide is over), and its why with them.
             match &event {
-                Event::Picked(_) | Event::UnknownPick { .. } => self.why_closed = self.why_now.take(),
-                Event::Reopened => self.why_now = self.why_closed.take(),
+                Event::Picked(_)
+                | Event::PickedGoing(_)
+                | Event::UnknownPick { .. }
+                | Event::Hidden { .. } => {
+                    // Only a why that's up: a pick settled while hidden finds it set aside already.
+                    if let Some(why) = self.why_now.take() {
+                        self.why_closed = Some(why);
+                    }
+                }
+                Event::Reopened | Event::Back => {
+                    if let Some(why) = self.why_closed.take() {
+                        self.why_now = Some(why);
+                    }
+                }
                 _ => {}
             }
             // The outside clicks past the lines, before the pick's line.
@@ -1757,7 +1769,8 @@ impl<'a> Runner<'a> {
                         self.say(&format!("Under the cards: {}", under.join(" / ")));
                     }
                 }
-                Event::Rerolled { .. } if self.why_now.is_none() => {
+                // A reroll, or a card read late, can bring a why while none shows.
+                Event::Rerolled { .. } | Event::ReadLate { .. } if self.why_now.is_none() => {
                     if let Some(slots) = self.tracker.slots() {
                         self.show_why(&slots);
                     }
@@ -5957,6 +5970,68 @@ pub(crate) mod tests {
             "{log}"
         );
         assert_eq!(log.matches("Why: Punch loop").count(), 1, "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_why_waits_through_a_hide_and_a_pick_made_as_the_cards_went_that_their_return_undoes() {
+        let dir = logs_dir("why-went");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        r.swap_styles(why_styles(true, false), "built in", &[]);
+        let mut env = FakeEnv::default();
+        in_mayhem_game(&mut env);
+        env.build(3, false);
+        env.window = Some(Window { rect: CLIENT, foreground: true });
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        r.tick(&mut env, t0);
+        let punch = ["Punch loop", "Each spell's punch refunds the loop."];
+        assert_eq!(r.overlay().under, punch);
+        // A popup under the cursor: one look without the cards, then a click on card 2 as they go.
+        ocr.0.borrow_mut().clear();
+        env.screen = Some(capture_of(&screen_with_cards(false)).0);
+        r.tick(&mut env, ms(t0, 200));
+        env.clicks = vec![(960, 450)];
+        let gone = close_cards(&mut r, &mut env, t0, 200);
+        assert!(r.tracker.hidden() && r.overlay().under.is_empty());
+        assert!(r.why_now.is_none() && r.why_closed.is_some(), "set aside while hidden");
+        // The watch ends: that click is the pick, the cards still hidden.
+        tick_until(&mut r, &mut env, t0, gone, 21_500);
+        assert_eq!(r.tracker.picks(), &[Pick::Known(2)]);
+        // The same cards back undo it, and their why comes back with them, said once.
+        unhide(&mut env, &ocr);
+        tick_until(&mut r, &mut env, t0, 21_500, 25_000);
+        assert!(r.tracker.cards_up() && r.tracker.picks().is_empty());
+        assert_eq!(r.overlay().under, punch);
+        let game = read_log(&dir, "game-");
+        assert!(game.contains("that close wasn't a pick"), "{game}");
+        assert_eq!(game.matches("Why: ").count(), 1, "{game}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_style_s_card_read_late_brings_its_why_on_that_screen() {
+        let dir = logs_dir("why-read-late");
+        // Mystic Punch, whose style has a why, unread at first.
+        let ocr =
+            Script(std::cell::RefCell::new(vec![line("Sneakerhead", 0.5), line("Symphony of War", 0.74)]));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        r.swap_styles(why_styles(true, false), "built in", &[]);
+        let mut env = FakeEnv::default();
+        in_mayhem_game(&mut env);
+        env.build(3, false);
+        env.window = Some(Window { rect: CLIENT, foreground: true });
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        r.tick(&mut env, t0);
+        assert!(r.why_now.is_none() && r.overlay().under.is_empty());
+        *ocr.0.borrow_mut() = three_cards().0.unwrap();
+        tick_until(&mut r, &mut env, t0, 0, 12_000);
+        let game = read_log(&dir, "game-");
+        assert_eq!(game.matches("Card 1 read: Mystic Punch").count(), 1, "{game}");
+        assert_eq!(r.overlay().under, ["Punch loop", "Each spell's punch refunds the loop."]);
+        assert_eq!(game.matches("Why: Punch loop").count(), 1, "{game}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
