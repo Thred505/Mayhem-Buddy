@@ -69,7 +69,8 @@ fn fill_slots(cards: &[Card], w: u32, h: u32) -> (Layout, Vec<Option<i64>>) {
 
 /// Read the offered augments in a capture (BGRA, made by `geometry::capture_rect`). Windows OCR
 /// sometimes finds no lines on a whole capture with clear cards; the band alone reads well and is
-/// faster, so it goes first.
+/// faster, so it goes first. The whole capture is read too when the band finds fewer than two cards
+/// or leaves a slot empty.
 pub fn read_cards(ocr: &dyn Ocr, matcher: &Matcher, bgra: &[u8], w: u32, h: u32) -> Reading {
     let band_lines = title_band(bgra, w, h, ocr.max_side()).and_then(|b| {
         ocr.recognize(&b.bgra, b.w, b.h)
@@ -81,13 +82,26 @@ pub fn read_cards(ocr: &dyn Ocr, matcher: &Matcher, bgra: &[u8], w: u32, h: u32)
     let band = matcher.find_in(&in_span(&band_lines, w, h), pitch);
     if band.len() >= 2 {
         let (layout, slots) = fill_slots(&band, w, h);
+        let band_reading =
+            Reading { lines: band_lines, cards: band, layout, slots, engine_failed: false, from_band: true };
+        if band_reading.slots.iter().all(Option::is_some) {
+            return band_reading;
+        }
+        // A card the band missed (a hover, a title still fading in): the whole capture may read it.
+        let Some(whole_lines) = ocr.recognize(bgra, w, h) else { return band_reading };
+        let whole = matcher.find_in(&in_span(&whole_lines, w, h), pitch);
+        let (whole_layout, whole_slots) = fill_slots(&whole, w, h);
+        let filled = |s: &[Option<i64>]| s.iter().flatten().count();
+        if filled(&whole_slots) <= filled(&band_reading.slots) {
+            return band_reading;
+        }
         return Reading {
-            lines: band_lines,
-            cards: band,
-            layout,
-            slots,
+            lines: whole_lines,
+            cards: whole,
+            layout: whole_layout,
+            slots: whole_slots,
             engine_failed: false,
-            from_band: true,
+            from_band: false,
         };
     }
     let whole_lines = ocr.recognize(bgra, w, h);
@@ -148,20 +162,46 @@ mod tests {
     }
 
     #[test]
-    fn the_band_alone_is_enough_when_it_finds_two_cards() {
+    fn the_band_alone_is_enough_when_it_reads_every_card() {
         let ocr = FakeOcr {
-            band: Some(vec![line("Mystic Punch", 0.2, 0.5), line("Sneakerhead", 0.5, 0.5)]),
+            band: Some(vec![
+                line("Mystic Punch", 0.2, 0.5),
+                line("Sneakerhead", 0.5, 0.5),
+                line("Symphony of War", 0.8, 0.5),
+            ]),
             whole: None,
             sizes: RefCell::new(vec![]),
         };
         let r = read_cards(&ocr, &matcher(), &capture(), 1536, 712);
         assert!(r.cards_up() && r.from_band);
-        assert_eq!(r.cards.iter().map(|c| c.id).collect::<Vec<_>>(), vec![1, 2]);
+        assert_eq!(r.cards.iter().map(|c| c.id).collect::<Vec<_>>(), vec![1, 2, 3]);
         assert_eq!(ocr.sizes.borrow().len(), 1, "no whole-capture read");
         // Band lines come back as fractions of the whole capture: inside the band rows.
         let (top, rows) = crate::geometry::band_rows(712);
         let y = r.cards[0].y * 712.0;
         assert!(y > top as f32 && y < (top + rows) as f32, "{y}");
+    }
+
+    #[test]
+    fn a_band_that_misses_a_card_tries_the_whole_capture() {
+        let two = || vec![line("Mystic Punch", 0.2, 0.5), line("Sneakerhead", 0.5, 0.5)];
+        let three = vec![
+            line("Mystic Punch", 0.2, 0.42),
+            line("Sneakerhead", 0.5, 0.42),
+            line("Symphony of War", 0.8, 0.42),
+        ];
+        let ocr = FakeOcr { band: Some(two()), whole: Some(three), sizes: RefCell::new(vec![]) };
+        let r = read_cards(&ocr, &matcher(), &capture(), 1536, 712);
+        assert!(!r.from_band && r.slots.iter().all(Option::is_some), "{:?}", r.slots);
+        assert_eq!(ocr.sizes.borrow().len(), 2);
+        // The whole capture filling no more slots keeps the band's reading.
+        let ocr = FakeOcr { band: Some(two()), whole: Some(two()), sizes: RefCell::new(vec![]) };
+        let r = read_cards(&ocr, &matcher(), &capture(), 1536, 712);
+        assert!(r.from_band && r.cards.len() == 2);
+        // A failed whole capture is no engine failure.
+        let ocr = FakeOcr { band: Some(two()), whole: None, sizes: RefCell::new(vec![]) };
+        let r = read_cards(&ocr, &matcher(), &capture(), 1536, 712);
+        assert!(r.from_band && !r.engine_failed && r.cards.len() == 2);
     }
 
     #[test]

@@ -14,6 +14,9 @@ const REUSE_MAX: Duration = Duration::from_secs(10);
 /// A band that gave no cards (or an engine failure) is tried again this often. After two such
 /// looks in a row, any band waits this long: one unread look can be the cards fading in or a hover.
 const UNREAD_RETRY: Duration = Duration::from_secs(2);
+/// A read that left a card unread is trusted only this long the first time, then read once more:
+/// the card may read once the mouse moves off it or its title finishes fading in.
+const PARTIAL_REUSE: Duration = UNREAD_RETRY;
 /// After the pixel check has said no for this long in a row, the cards are read anyway, and again
 /// each time this long passes: in case it misses them on some screen (a resolution, HDR or colour
 /// setting nobody has tried). The full read is Hexsight's idea, its FULL_READ_EVERY
@@ -47,8 +50,12 @@ type Key = (Option<u64>, u32, u32);
 
 #[derive(Default)]
 pub struct Watch {
-    /// The last band read well with a working engine, from the title band or the whole capture.
-    read: Option<(Key, Instant)>,
+    /// The last band read well with a working engine, from the title band or the whole capture,
+    /// and how long it's trusted.
+    read: Option<(Key, Instant, Duration)>,
+    /// The band whose read left a card unread: its next read is trusted the usual time, read in
+    /// full or not, so a card that never reads costs one retry.
+    partial: Option<Key>,
     /// The last band that came back unread, and the reads in a row that gave it.
     unread: Option<(Key, Instant)>,
     unread_reads: u8,
@@ -101,7 +108,7 @@ impl Watch {
         let full_read = pixel_no;
         let sig = band_signature(bgra, w, h);
         let key = (sig, w, h);
-        let read_fresh = sig.is_some() && self.read.is_some_and(|(k, at)| k == key && since(at) < REUSE_MAX);
+        let read_fresh = sig.is_some() && self.read.is_some_and(|(k, at, keep)| k == key && since(at) < keep);
         // From the second unread look, any band: one that keeps changing (the scene behind moving)
         // would be read at every look.
         let unread_recent = self
@@ -116,7 +123,10 @@ impl Watch {
         let up = if full_read { r.slots.iter().all(Option::is_some) } else { r.cards_up() };
         if up {
             (self.unread, self.unread_reads, self.unread_streak) = (None, 0, 0);
-            self.read = (sig.is_some() && !r.engine_failed).then_some((key, now));
+            let full = r.slots.iter().all(Option::is_some);
+            let keep = if full || self.partial == Some(key) { REUSE_MAX } else { PARTIAL_REUSE };
+            self.partial = (!full).then_some(key);
+            self.read = (sig.is_some() && !r.engine_failed).then_some((key, now, keep));
             self.overruled |= full_read;
             Seen::Read { reading: r, overruled: full_read }
         } else if full_read {
@@ -496,6 +506,31 @@ pub(crate) mod tests {
         assert_eq!(watch.step(&BandThenWhole, &m, &cards, w, h, secs(t0, 1)), Seen::Same);
         let again = watch.step(&BandThenWhole, &m, &cards, w, h, secs(t0, 11));
         assert!(matches!(again, Seen::Read { .. }), "10 s is up: {again:?}");
+    }
+
+    #[test]
+    fn a_read_that_left_a_card_unread_is_read_again_once_after_two_seconds() {
+        let two = || FakeOcr(Some(vec![line("Mystic Punch", 0.26), line("Sneakerhead", 0.5)]));
+        let ocr = Counted::new(two());
+        let (cards, w, h) = capture_of(&screen_with_cards(true));
+        let (m, t0) = (matcher(), Instant::now());
+        let at = |millis| t0 + Duration::from_millis(millis);
+        let mut watch = Watch::default();
+        assert!(matches!(watch.step(&ocr, &m, &cards, w, h, t0), Seen::Read { .. }));
+        assert_eq!(watch.step(&ocr, &m, &cards, w, h, at(1_900)), Seen::Same);
+        let calls = ocr.calls.get();
+        assert!(matches!(watch.step(&ocr, &m, &cards, w, h, at(2_000)), Seen::Read { .. }), "read again");
+        assert!(ocr.calls.get() > calls);
+        // The same band still missing that card: the usual ten seconds now (a card that never reads
+        // costs one retry, not a read every two seconds).
+        assert_eq!(watch.step(&ocr, &m, &cards, w, h, at(11_900)), Seen::Same);
+        // A band whose second read finds every card is read in full.
+        let mut watch = Watch::default();
+        ocr.answer(two());
+        watch.step(&ocr, &m, &cards, w, h, t0);
+        ocr.answer(three());
+        let full = watch.step(&ocr, &m, &cards, w, h, at(2_000));
+        assert!(matches!(full, Seen::Read { reading: ref r, .. } if r.cards.len() == 3), "{full:?}");
     }
 
     /// Answers every image with the lines it is set to (or fails when `None`), counting the images.
