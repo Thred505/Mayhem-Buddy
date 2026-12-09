@@ -19,6 +19,10 @@ use std::time::{Duration, Instant};
 
 /// While the startup view is up, it redraws this often, for its countdown and its minimum time.
 pub const STARTUP_TICK: Duration = Duration::from_millis(250);
+/// How long the main window asks "Delete all logs?" before its buttons come back.
+pub const ASK_FOR: Duration = Duration::from_secs(5);
+/// How long the row says "Logs cleared" once the game loop has cleared them.
+pub const CLEARED_FOR: Duration = Duration::from_secs(2);
 
 /// The overlay window's title. Not "Augur": the one-Augur guard raises the window it finds by
 /// that title, and that has to be the main one.
@@ -407,6 +411,12 @@ pub struct Shared {
     /// The pairs clicked in the spells window, for the game loop to set. Only the spells window
     /// adds to it, and only the game loop takes from it.
     pub spell_clicks: Vec<[i64; 2]>,
+    /// The main window's Yes to "Delete all logs?", for the game loop, which owns the logs. Only
+    /// the main window sets it, and only the game loop takes it.
+    pub clear_logs: bool,
+    /// The game loop's thread, once it runs: the main window wakes it with a Yes, so the clear
+    /// doesn't wait out the loop's sleep.
+    pub game_loop: Option<std::thread::Thread>,
     /// Item icons for the overlay, new since its last pass: the startup ones, then the update's.
     /// The overlay window or the spells window takes them, whichever passes first.
     pub icons: Option<Icons>,
@@ -450,11 +460,23 @@ pub struct Shell {
     recenter: Option<Pos2>,
     /// The item and spell icons' textures, shared with the overlay and spells windows: see `icons`.
     icons: Arc<Mutex<ItemIcons>>,
+    /// Since when the main window asks before clearing the logs.
+    asking: Option<Instant>,
+    /// The game loop's clear count at the last frame (`View::cleared`), and when it last went up.
+    cleared: (u32, Option<Instant>),
 }
 
 impl Shell {
     pub fn new(shared: Arc<Mutex<Shared>>) -> Shell {
-        Shell { shared, screen: Screen::Startup, center: None, recenter: None, icons: Arc::default() }
+        Shell {
+            shared,
+            screen: Screen::Startup,
+            center: None,
+            recenter: None,
+            icons: Arc::default(),
+            asking: None,
+            cleared: (0, None),
+        }
     }
 
     /// The icons the overlay window and the spells window draw with. Either fills them from
@@ -499,7 +521,23 @@ impl Shell {
                     skipped = true;
                 }
             }
-            Content::Main(view) => action = status::draw(ui, &view, status::Row::Buttons),
+            Content::Main(view) => {
+                let row = self.row(&view, now);
+                action = status::draw(ui, &view, row);
+                match action {
+                    Action::ClearLogs => self.asking = Some(now),
+                    Action::ClearNo => self.asking = None,
+                    Action::ClearYes => {
+                        self.asking = None;
+                        let mut shared = Shared::lock(&self.shared);
+                        shared.clear_logs = true;
+                        if let Some(game_loop) = &shared.game_loop {
+                            game_loop.unpark();
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
         let width = if self.screen == Screen::Startup { STARTUP_WIDTH } else { MAIN_WIDTH };
         let want = vec2(width, ui.min_rect().max.y.ceil());
@@ -518,9 +556,39 @@ impl Shell {
         let repaint_after = match self.screen {
             Screen::Startup if skipped => Some(Duration::ZERO),
             Screen::Startup => Some(STARTUP_TICK),
-            Screen::Main => None,
+            Screen::Main => self.next_change(now),
         };
         Frame { commands, action, repaint_after }
+    }
+
+    /// What the main window's bottom row shows at `now`:
+    /// - asking, for up to `ASK_FOR` after a click on Clear logs, and never while the logs are off;
+    /// - "Logs cleared", for `CLEARED_FOR` after the game loop's count goes up;
+    /// - otherwise the buttons.
+    fn row(&mut self, view: &View, now: Instant) -> status::Row {
+        if view.cleared != self.cleared.0 {
+            self.cleared = (view.cleared, Some(now));
+        }
+        if !view.logs_on || self.asking.is_some_and(|at| now.saturating_duration_since(at) >= ASK_FOR) {
+            self.asking = None;
+        }
+        if self.asking.is_some() {
+            status::Row::Asking
+        } else if self.cleared.1.is_some_and(|at| now.saturating_duration_since(at) < CLEARED_FOR) {
+            status::Row::Cleared
+        } else {
+            status::Row::Buttons
+        }
+    }
+
+    /// How long until the bottom row changes by itself: the asking's or "Logs cleared"'s end.
+    fn next_change(&self, now: Instant) -> Option<Duration> {
+        [self.asking.map(|at| at + ASK_FOR), self.cleared.1.map(|at| at + CLEARED_FOR)]
+            .into_iter()
+            .flatten()
+            .filter(|end| *end > now)
+            .min()
+            .map(|end| end - now)
     }
 }
 
@@ -550,6 +618,8 @@ mod tests {
             overlay_excluded: false,
             overlay_pass: None,
             icons: None,
+            clear_logs: false,
+            game_loop: None,
         }))
     }
 
@@ -1034,6 +1104,113 @@ mod tests {
         assert_eq!(textures, 0);
         assert_eq!(ctx.memory(|m| m.data.len()), memory);
         assert!(ctx.fonts(|f| f.num_galleys_in_cache()) <= galleys * 2 + 10);
+    }
+
+    /// A shell on its main screen (the startup skipped), and its context.
+    fn main_shell(t: Instant) -> (Context, Shell, Arc<Mutex<Shared>>) {
+        let sh = shared(t);
+        Shared::lock(&sh).startup.skip();
+        let (ctx, mut shell) = (ctx(), Shell::new(sh.clone()));
+        frame(&ctx, &mut shell, t, None, 0.0);
+        assert_eq!(shell.screen(), Screen::Main);
+        (ctx, shell, sh)
+    }
+
+    /// A click on the text `label` at `now`; the frame of the release.
+    fn click_label(ctx: &Context, shell: &mut Shell, now: Instant, label: &str) -> Frame {
+        let (_, full, _) = run(ctx, shell, now, None, 0.0, None);
+        let at = texts(&full)
+            .into_iter()
+            .find(|(t, _)| t == label)
+            .unwrap_or_else(|| panic!("{label}"))
+            .1
+            .center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut press = |events: Vec<egui::Event>| {
+            run_with(ctx, shell, now, RawInput { events, ..input(None, 0.0, None) }).0
+        };
+        press(vec![egui::Event::PointerMoved(at), button(true)]);
+        press(vec![button(false)])
+    }
+
+    /// The texts a frame at `now` paints, and the size it asks for.
+    fn shown(ctx: &Context, shell: &mut Shell, now: Instant) -> (Vec<String>, Option<egui::Vec2>) {
+        let (f, full, _) = run(ctx, shell, now, None, 0.0, None);
+        (texts(&full).into_iter().map(|(t, _)| t).collect(), size_asked(&f))
+    }
+
+    fn has(shown: &(Vec<String>, Option<egui::Vec2>), text: &str) -> bool {
+        shown.0.iter().any(|t| t == text)
+    }
+
+    #[test]
+    fn clear_logs_asks_first_and_the_buttons_come_back_after_five_seconds() {
+        let t = Instant::now();
+        let (ctx, mut shell, sh) = main_shell(t);
+        let rest = shown(&ctx, &mut shell, t);
+        let f = click_label(&ctx, &mut shell, t, "Clear logs");
+        assert_eq!(f.repaint_after, Some(ASK_FOR), "drawn again when the asking ends");
+        let asking = shown(&ctx, &mut shell, t);
+        assert!(has(&asking, "Delete all logs?") && !has(&asking, "Clear logs"), "{asking:?}");
+        assert_eq!(asking.1, rest.1, "the window keeps its size");
+        let f = frame(&ctx, &mut shell, t + Duration::from_secs(1), None, 0.0);
+        assert_eq!(f.repaint_after, Some(Duration::from_secs(4)));
+        assert!(has(&shown(&ctx, &mut shell, t + ASK_FOR - Duration::from_millis(1)), "Yes"));
+        assert!(has(&shown(&ctx, &mut shell, t + ASK_FOR), "Clear logs"), "back after 5 s");
+        assert_eq!(frame(&ctx, &mut shell, t + ASK_FOR, None, 0.0).repaint_after, None);
+        assert!(!Shared::lock(&sh).clear_logs, "nothing asked of the game loop");
+    }
+
+    #[test]
+    fn no_puts_the_buttons_back_and_asks_nothing() {
+        let t = Instant::now();
+        let (ctx, mut shell, sh) = main_shell(t);
+        click_label(&ctx, &mut shell, t, "Clear logs");
+        click_label(&ctx, &mut shell, t, "No");
+        assert!(has(&shown(&ctx, &mut shell, t), "Clear logs"));
+        assert!(!Shared::lock(&sh).clear_logs);
+    }
+
+    #[test]
+    fn yes_asks_and_wakes_the_game_loop_and_logs_cleared_shows_once_it_has() {
+        let t = Instant::now();
+        let (ctx, mut shell, sh) = main_shell(t);
+        let rest = shown(&ctx, &mut shell, t);
+        // This test's thread stands in for the game loop's.
+        Shared::lock(&sh).game_loop = Some(std::thread::current());
+        click_label(&ctx, &mut shell, t, "Clear logs");
+        click_label(&ctx, &mut shell, t, "Yes");
+        assert!(Shared::lock(&sh).clear_logs, "asked");
+        let parked = Instant::now();
+        std::thread::park_timeout(Duration::from_secs(10));
+        assert!(parked.elapsed() < Duration::from_secs(5), "woken");
+        // Until the game loop has cleared, the buttons.
+        assert!(has(&shown(&ctx, &mut shell, t), "Clear logs"));
+        // It clears (taking the ask) and publishes its count.
+        Shared::lock(&sh).clear_logs = false;
+        Shared::lock(&sh).view.cleared = 1;
+        let later = t + Duration::from_millis(300);
+        let cleared = shown(&ctx, &mut shell, later);
+        assert!(has(&cleared, "Logs cleared") && !has(&cleared, "Clear logs"), "{cleared:?}");
+        assert_eq!(cleared.1, rest.1, "the window keeps its size");
+        let f = frame(&ctx, &mut shell, later + Duration::from_secs(1), None, 0.0);
+        assert_eq!(f.repaint_after, Some(Duration::from_secs(1)), "drawn again when it ends");
+        assert!(has(&shown(&ctx, &mut shell, later + CLEARED_FOR), "Clear logs"));
+    }
+
+    #[test]
+    fn with_the_logs_off_there_is_nothing_to_ask() {
+        let t = Instant::now();
+        let (ctx, mut shell, sh) = main_shell(t);
+        click_label(&ctx, &mut shell, t, "Clear logs");
+        Shared::lock(&sh).view.logs_on = false;
+        let off = shown(&ctx, &mut shell, t);
+        assert!(!has(&off, "Delete all logs?") && !has(&off, "Clear logs"), "{off:?}");
     }
 }
 

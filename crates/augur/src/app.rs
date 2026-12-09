@@ -71,6 +71,9 @@ pub fn run(
         overlay_excluded: false,
         overlay_pass: None,
         icons: Some(icons),
+        clear_logs: false,
+        // Set once the game loop's thread is spawned.
+        game_loop: None,
     }));
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Augur")
