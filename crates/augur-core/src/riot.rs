@@ -6,6 +6,7 @@
 use crate::pack::DataPack;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 /// ARAM: Mayhem. The client names the queue, the game names the mode.
 pub const MAYHEM_QUEUE: i64 = 2400;
@@ -123,6 +124,30 @@ pub struct Live {
     pub champion_raw: String,
     pub champion_name: String,
     pub build: Build,
+    /// `gameData.gameTime`: how far into the game this answer is, on the game's own clock (the
+    /// loading screen doesn't count). `None` when it's absent or not a time.
+    pub game_time: Option<Duration>,
+    /// What the game says of each item you hold, by `itemID`.
+    pub item_facts: BTreeMap<i64, ItemFacts>,
+}
+
+/// What the game says of one item: `displayName`, as `shown_name` keeps it, and `price`, its gold
+/// cost.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ItemFacts {
+    pub name: Option<String>,
+    pub price: Option<i64>,
+}
+
+/// The most characters kept of a name the game sends.
+const NAME_CHARS: usize = 48;
+
+/// A name the game sends, fit for one log line: control characters dropped, at most `NAME_CHARS`
+/// characters, trimmed. `None` when nothing is left.
+fn shown_name(text: &str) -> Option<String> {
+    let name: String = text.chars().filter(|c| !c.is_control()).take(NAME_CHARS).collect();
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 /// Your stats, spell ranks and items right now, for play-style goals and item suggestions.
@@ -174,12 +199,29 @@ pub fn parse_live(json: &str) -> Option<Live> {
         .flatten()
         .collect();
     let dead = player.and_then(|p| p["isDead"].as_bool()).unwrap_or(false);
+    let item_facts = player
+        .and_then(|p| p["items"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|i| {
+            let facts = ItemFacts {
+                name: i["displayName"].as_str().and_then(shown_name),
+                price: i["price"].as_i64(),
+            };
+            Some((i["itemID"].as_i64()?, facts))
+        })
+        .collect();
     Some(Live {
         mode: v.pointer("/gameData/gameMode").and_then(Value::as_str).map(str::to_string),
         level,
         champion_raw: text("rawChampionName"),
         champion_name: text("championName"),
         build: Build { stats, ranks, dead, items },
+        game_time: v
+            .pointer("/gameData/gameTime")
+            .and_then(Value::as_f64)
+            .and_then(|t| Duration::try_from_secs_f64(t).ok()),
+        item_facts,
     })
 }
 
@@ -199,8 +241,11 @@ pub fn parse_puuid(json: &str) -> Option<String> {
     v["puuid"].as_str().filter(|p| !p.is_empty()).map(str::to_string)
 }
 
+/// The picks a game's match history keeps at most: `playerAugment1` to `playerAugment6`.
+pub const HISTORY_SLOTS: usize = 6;
+
 /// Your augments in pick order from `/lol-match-history/v1/games/<gameId>`: `playerAugment1` to
-/// `playerAugment6`, zeros left out. `None` when the game or you aren't in the answer.
+/// `playerAugment6` (`HISTORY_SLOTS`), zeros left out. `None` when the game or you aren't in the answer.
 pub fn history_picks(json: &str, puuid: &str) -> Option<Vec<i64>> {
     let v: Value = serde_json::from_str(json).ok()?;
     let pid = v["participantIdentities"]
@@ -210,7 +255,7 @@ pub fn history_picks(json: &str, puuid: &str) -> Option<Vec<i64>> {
         .as_i64()?;
     let me = v["participants"].as_array()?.iter().find(|p| p["participantId"].as_i64() == Some(pid))?;
     Some(
-        (1..=6)
+        (1..=HISTORY_SLOTS)
             .filter_map(|n| me["stats"][format!("playerAugment{n}")].as_i64())
             .filter(|&id| id > 0)
             .collect(),
@@ -347,6 +392,41 @@ mod tests {
         for odd in ["", r#", "count": 0"#, r#", "count": -1"#, r#", "count": "2""#, r#", "count": 1.5"#] {
             assert_eq!(items(&format!(r#"{{"itemID": 2003{odd}}}"#)), vec![2003], "{odd:?}");
         }
+    }
+
+    #[test]
+    fn reads_the_game_s_clock_and_the_names_and_prices_of_your_items() {
+        let ms = Duration::from_millis;
+        assert_eq!(parse_live(LIVE).unwrap().game_time, Some(ms(312_500)));
+        let clock = |data: &str| {
+            let json = format!(r#"{{"activePlayer": {{"level": 3, "riotId": "Me#1"}}, "gameData": {data}}}"#);
+            parse_live(&json).unwrap().game_time
+        };
+        assert_eq!(clock(r#"{"gameTime": 0}"#), Some(Duration::ZERO));
+        for odd in [r#"{}"#, r#"{"gameTime": -1.0}"#, r#"{"gameTime": "12"}"#, r#"{"gameTime": 1e300}"#] {
+            assert_eq!(clock(odd), None, "{odd}");
+        }
+        let facts = |slots: &str| {
+            let json = format!(
+                r#"{{"activePlayer": {{"level": 3, "riotId": "Me#1"}},
+                    "allPlayers": [{{"riotId": "Me#1", "items": [{slots}]}}]}}"#
+            );
+            parse_live(&json).unwrap().item_facts
+        };
+        let held = facts(
+            r#"{"itemID": 1029, "displayName": "Cloth Armor", "price": 300},
+               {"itemID": 13, "displayName": "  A gift\n\u0007 ", "price": 0}, {"itemID": 2003}"#,
+        );
+        let fact = |name: Option<&str>, price| ItemFacts { name: name.map(str::to_string), price };
+        assert_eq!(held.get(&1029), Some(&fact(Some("Cloth Armor"), Some(300))));
+        assert_eq!(held.get(&13), Some(&fact(Some("A gift"), Some(0))), "control characters out, trimmed");
+        assert_eq!(held.get(&2003), Some(&fact(None, None)));
+        let long = "x".repeat(200);
+        let held = facts(&format!(
+            r#"{{"itemID": 1, "displayName": "{long}"}}, {{"itemID": 2, "displayName": " "}}"#
+        ));
+        assert_eq!(held[&1].name.as_deref().map(str::len), Some(NAME_CHARS));
+        assert_eq!(held[&2].name, None);
     }
 
     #[test]
