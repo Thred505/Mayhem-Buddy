@@ -288,11 +288,11 @@ pub fn build(input: &Inputs) -> Auto {
             .iter()
             .find(|c| c.id == champion)
             .map_or(String::new(), |c| c.alias.to_lowercase());
+        let name = |id: i64| pack.augment(id).expect("members are known augments").name.clone();
         let mut entries: Vec<(Style, Review)> = list
             .into_iter()
             .map(|g| {
                 let members = g.ranked();
-                let name = |id: i64| pack.augment(id).expect("members are known augments").name.clone();
                 let first = name(members[0]);
                 let review = Review {
                     id: String::new(),
@@ -329,6 +329,27 @@ pub fn build(input: &Inputs) -> Auto {
                 .cmp(&(ra.sources.len(), a.core.len()))
                 .then_with(|| a.core.cmp(&b.core))
         });
+        // Two of one champion's chains can share a name (the same first card). Each of those takes
+        // the first name still free on the champion: the card that tells it apart, first.
+        let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+        for (s, _) in &entries {
+            *seen.entry(s.name.clone()).or_default() += 1;
+        }
+        let mut taken: BTreeSet<String> =
+            entries.iter().filter(|(s, _)| seen[&s.name] == 1).map(|(s, _)| s.name.clone()).collect();
+        for (s, _) in &mut entries {
+            if seen[&s.name] == 1 {
+                continue;
+            }
+            let (a, b) = (name(s.core[0]), name(s.core[1]));
+            // The card that tells it apart, else its first card (once), else both (always free).
+            let pick = [format!("{b} chain"), format!("{a} chain")]
+                .into_iter()
+                .find(|n| !taken.contains(n))
+                .unwrap_or_else(|| format!("{a} + {b} chain"));
+            taken.insert(pick.clone());
+            s.name = pick;
+        }
         for (mut e, mut r) in entries {
             let base = e.id.clone();
             let mut n = 2;
@@ -701,6 +722,100 @@ mod tests {
         assert_eq!(chains, vec![(22, vec![1, 2]), (80, vec![2, 3])]);
         assert!(a.log[1].contains("3 trap augments kept out"), "{:?}", a.log);
         assert!(a.log[1].contains("2 with under 2 known augments"), "{:?}", a.log);
+    }
+
+    // One champion (Pantheon, every card B) with named cards, for the naming tests.
+    fn named_run(cards: &[&str], chains: &[&[&str]]) -> Auto {
+        let augments: Vec<String> = cards
+            .iter()
+            .enumerate()
+            .map(|(i, n)| format!(r#"{{"id": {}, "name": "{n}", "rarity": "gold"}}"#, i + 1))
+            .collect();
+        let json = format!(
+            r#"{{"patch": "16.23", "aramhex_seq": 24, "augments": [{}],
+              "champions": [{{"id": 80, "name": "Pantheon", "alias": "Pantheon"}}],
+              "tiers": {{"80": "{}"}}}}"#,
+            augments.join(","),
+            "B".repeat(cards.len())
+        );
+        let pack = DataPack::from_json(&json).unwrap();
+        let roles = BTreeMap::new();
+        let combos: Vec<Combo> =
+            chains.iter().enumerate().map(|(i, c)| combo(i as i64 + 1, "Pantheon", c, &[])).collect();
+        let aramkit = BTreeMap::new();
+        let refs = |id: i64| format!("ak/{id}.json");
+        build(&Inputs { pack: &pack, roles: &roles, combos: &combos, aramkit: &aramkit, aramkit_ref: &refs })
+    }
+
+    fn names(a: &Auto) -> Vec<(&str, &str)> {
+        a.styles.iter().map(|s| (s.id.as_str(), s.name.as_str())).collect()
+    }
+
+    fn name_of<'a>(a: &'a Auto, id: &str) -> &'a str {
+        &a.styles.iter().find(|s| s.id == id).unwrap_or_else(|| panic!("{id} in {:?}", names(a))).name
+    }
+
+    #[test]
+    fn chains_that_share_a_first_card_are_named_by_the_card_that_tells_them_apart() {
+        // A single chain lists its cards by id (nothing else tells them apart), so each chain's
+        // first card has the lowest id of its chain.
+        let a = named_run(
+            &[
+                "Eureka",
+                "Mad Scientist",
+                "X",
+                "One Hit Wonder",
+                "Jeweled Gauntlet",
+                "Vulnerability",
+                "Z",
+                "Big Shot",
+                "Y",
+            ],
+            &[
+                &["Jeweled Gauntlet", "Vulnerability", "Z"],
+                &["Jeweled Gauntlet", "Big Shot"],
+                &["Eureka", "Mad Scientist", "X"],
+                &["Eureka", "One Hit Wonder"],
+                &["Big Shot", "Y"],
+            ],
+        );
+        assert_eq!(a.styles.len(), 5, "{:?}", names(&a));
+        assert_eq!(name_of(&a, "auto-pantheon-eureka-mad-scientist"), "Mad Scientist chain");
+        assert_eq!(name_of(&a, "auto-pantheon-eureka-one-hit-wonder"), "One Hit Wonder chain");
+        assert_eq!(name_of(&a, "auto-pantheon-big-shot-y"), "Big Shot chain");
+        assert_eq!(name_of(&a, "auto-pantheon-jeweled-gauntlet-vulnerability"), "Vulnerability chain");
+        // "Big Shot chain" is taken, so this one keeps its first card.
+        assert_eq!(name_of(&a, "auto-pantheon-jeweled-gauntlet-big-shot"), "Jeweled Gauntlet chain");
+    }
+
+    #[test]
+    fn a_chain_whose_two_single_cards_are_taken_is_named_by_both() {
+        let a = named_run(
+            &["Eureka", "Big Shot", "Y", "Wonder", "V"],
+            &[&["Eureka", "Big Shot"], &["Eureka", "Wonder"], &["Big Shot", "Y"], &["Wonder", "V"]],
+        );
+        assert_eq!(a.styles.len(), 4, "{:?}", names(&a));
+        // "Big Shot chain" and "Wonder chain" belong to chains that don't collide.
+        assert_eq!(name_of(&a, "auto-pantheon-big-shot-y"), "Big Shot chain");
+        assert_eq!(name_of(&a, "auto-pantheon-wonder-v"), "Wonder chain");
+        // The first of the two takes its first card; the other has neither card left.
+        assert_eq!(name_of(&a, "auto-pantheon-eureka-big-shot"), "Eureka chain");
+        assert_eq!(name_of(&a, "auto-pantheon-eureka-wonder"), "Eureka + Wonder chain");
+    }
+
+    #[test]
+    fn names_that_do_not_collide_stay_as_they_are() {
+        let a = named_run(
+            &["Eureka", "Mad Scientist", "Big Shot", "Y"],
+            &[&["Eureka", "Mad Scientist"], &["Big Shot", "Y"]],
+        );
+        assert_eq!(
+            names(&a),
+            vec![
+                ("auto-pantheon-eureka-mad-scientist", "Eureka chain"),
+                ("auto-pantheon-big-shot-y", "Big Shot chain")
+            ]
+        );
     }
 
     #[test]
