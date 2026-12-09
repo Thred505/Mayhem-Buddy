@@ -168,6 +168,10 @@ mod tests {
         assert_eq!(notes(&styles, &[]), [some("Unlocks Missile loop"), None, some("Unlocks Missile loop")]);
         styles.styles[0].fun = true;
         assert_eq!(notes(&styles, &[]), [some("✦ Unlocks Missile loop"), None, some("✦ Missile loop")]);
+        // A pack from before win rates: the S card has a letter but no rate, and keeps the wide form.
+        let old = DataPack { rates: BTreeMap::new(), ..sample_pack() };
+        let o = Overlay::new(&scene(&old, &styles, Some(1), &[], None), Some(&[Some(1001)]), CLIENT, false);
+        assert_eq!(o.cards[0].note.as_deref(), Some("✦ Unlocks Missile loop"), "a letter, no rate");
         let started = [None, some("✦ Missile loop (2 of 2)"), some("✦ Missile loop (2 of 2)")];
         assert_eq!(notes(&styles, &[1001]), started);
         assert_eq!(notes(&styles, &[1001, 1004]), [None, some("✦ Builds Missile loop"), None], "past full");
