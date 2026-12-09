@@ -9,7 +9,7 @@ use crate::champdata::ROLES;
 use crate::items::{self, Items};
 use crate::layout;
 use augur_core::goals::{best_ranks, loop_target};
-use augur_core::pack::DataPack;
+use augur_core::pack::{DataPack, Tier};
 use augur_core::styles::{
     BuildOption, ChampionData, Cooldowns, Damage, FourthItem, Goal, Hold, ItemPath, Kind, SCHEMA, SLOTS,
     Source, Style, StyleItems, StylePack, Target,
@@ -159,6 +159,8 @@ pub struct Built {
     pub review: Vec<String>,
     /// Hand edits that no longer match an auto entry, for the build log.
     pub log: Vec<String>,
+    /// Hand styles whose champions are never offered a card (`never_offered`), for the build log.
+    pub offered: Vec<String>,
     /// The champions whose paths are AramHex's: no ARAMKit path of theirs is still sold.
     pub fallback: BTreeSet<i64>,
 }
@@ -243,6 +245,7 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
 
     let mut styles = Vec::new();
     let mut review = Vec::new();
+    let mut offered = Vec::new();
     let mut seen = BTreeSet::new();
     for e in &edits.styles {
         if !seen.insert(e.id.clone()) {
@@ -250,6 +253,8 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
         }
         let style = build_style(e, game, &champions, &odd, &mut review)
             .map_err(|err| format!("style {}: {err}", e.id))?;
+        offered
+            .extend(never_offered(&style, pack, &champions).map_err(|err| format!("style {}: {err}", e.id))?);
         styles.push(style);
     }
 
@@ -329,7 +334,7 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
     if let Some(w) = warnings.iter().chain(&trimmed).next() {
         return Err(format!("the built list doesn't load cleanly: {w}"));
     }
-    Ok(Built { styles: next, json, review, log, fallback })
+    Ok(Built { styles: next, json, review, log, offered, fallback })
 }
 
 /// The list as `data/styles.json` holds it (`layout::one_line_lists`).
@@ -588,6 +593,56 @@ fn build_style(
     })
 }
 
+/// Whether a hand style's champions are ever offered its cards (`Tier::NoData`: no games at all
+/// in the pack's snapshot). That can flap for a rarely played pair, so only a style that none of
+/// its named champions can start is an error. A champion without a card is a line, and a generic
+/// style gets one count over its suiting champions with tiers.
+fn never_offered(
+    s: &Style,
+    pack: &DataPack,
+    champions: &BTreeMap<i64, ChampionData>,
+) -> Result<Vec<String>, String> {
+    let offered = |c: i64, m: i64| pack.tier(c, m) != Tier::NoData;
+    let card = |m: i64| pack.augment(m).map_or_else(|| m.to_string(), |a| a.name.clone());
+    let champion =
+        |c: i64| pack.champions.iter().find(|x| x.id == c).map_or_else(|| c.to_string(), |x| x.name.clone());
+    let mut lines = Vec::new();
+    match s.kind {
+        Kind::Champion => {
+            let named: Vec<i64> = s.champions.iter().copied().filter(|c| !s.skip.contains(c)).collect();
+            if !named.is_empty() && named.iter().all(|c| s.core.iter().all(|m| !offered(*c, *m))) {
+                return Err("no champion it names is offered any of its core cards".into());
+            }
+            for c in &named {
+                for (what, cards) in [("core", &s.core), ("support", &s.support)] {
+                    for m in cards.iter().filter(|m| !offered(*c, **m)) {
+                        lines.push(format!(
+                            "style {}: {} is never offered {}, a {what} card",
+                            s.id,
+                            champion(*c),
+                            card(*m)
+                        ));
+                    }
+                }
+            }
+        }
+        Kind::Generic => {
+            let suiting: Vec<i64> = champions
+                .iter()
+                .filter(|(id, data)| pack.tiers.contains_key(*id) && s.suits(**id, &data.roles))
+                .map(|(id, _)| *id)
+                .collect();
+            let every = suiting.iter().filter(|c| s.core.iter().all(|m| offered(**c, *m))).count();
+            lines.push(format!(
+                "style {}: {every} of {} suiting champions are offered every core card",
+                s.id,
+                suiting.len()
+            ));
+        }
+    }
+    Ok(lines)
+}
+
 /// The ranks of `spells` that need the least haste (`goals::best_ranks`), when they need less than
 /// max ranks do (`maxed`). Only the spells held below their top rank are named.
 fn loop_hold(spells: &[String], a: &[f64], b: &[f64], maxed: f64, refund: f64, loop_s: f64) -> Option<Hold> {
@@ -771,7 +826,7 @@ mod tests {
                     {"id": 62, "name": "Wukong", "alias": "MonkeyKing"},
                     {"id": 122, "name": "Darius", "alias": "Darius"},
                     {"id": 126, "name": "Jayce", "alias": "Jayce"}],
-      "tiers": {}}"#;
+      "tiers": {"1": "BBB", "12": "BBB", "21": "BBB", "50": "BBB", "62": "BBB", "122": "BBB", "126": "BBB"}}"#;
 
     const EDITS: &str = r#"{
       "odd_kits": {"Jayce": "transforms"},
@@ -965,6 +1020,58 @@ mod tests {
         let edge = format!(r#""why": "{}""#, "é".repeat(120));
         assert!(run(&with_field(&edge), None).is_ok());
         assert!(run(&with_field(r#""why": "Each refund lands on the spell you picked""#), None).is_ok());
+    }
+
+    /// The fixture with Annie's (1) tiers for Recursion, Infinite Recursion and Archmage.
+    fn annie_tiers(letters: &str) -> Fixture {
+        let mut f = fixture();
+        f.pack.tiers.insert(1, letters.into());
+        f
+    }
+
+    #[test]
+    fn a_hand_style_whose_champions_are_never_offered_its_cards_is_flagged() {
+        let edits = r#"{"styles": [{"id": "annie-haste", "name": "Haste Annie", "kind": "champion",
+            "champions": ["Annie", "Alistar"], "core": ["Recursion", "Archmage"],
+            "support": ["Infinite Recursion"], "play": "Stack haste early."}]}"#;
+        let run_on = |f: &Fixture| run_fixture(edits, None, &Auto::default(), f);
+        // Every card offered: no lines.
+        assert!(run_on(&fixture()).unwrap().offered.is_empty());
+        // Annie is never offered Archmage (a core card) or Infinite Recursion (support): a line each.
+        let built = run_on(&annie_tiers("B--")).unwrap();
+        assert_eq!(
+            built.offered,
+            vec![
+                "style annie-haste: Annie is never offered Archmage, a core card",
+                "style annie-haste: Annie is never offered Infinite Recursion, a support card",
+            ]
+        );
+        // Neither champion is offered any core card: the style can't start, an error.
+        let mut f = annie_tiers("-B-");
+        f.pack.tiers.insert(12, "-B-".into());
+        let err = run_on(&f).err().expect("an error");
+        assert_eq!(err, "style annie-haste: no champion it names is offered any of its core cards");
+        // One of them is offered one core card: it can start, so lines only.
+        f.pack.tiers.insert(12, "BB-".into());
+        assert_eq!(run_on(&f).unwrap().offered.len(), 3, "Annie: both core cards; Alistar: Archmage");
+    }
+
+    #[test]
+    fn a_generic_style_gets_one_count_of_its_suiting_champions_offered_every_core_card() {
+        // archmage-loop suits mages, tanks and marksmen except Wukong: Annie, Alistar, Miss Fortune,
+        // Swain, Darius, Jayce.
+        let built = run(EDITS, None).unwrap();
+        assert_eq!(
+            built.offered,
+            vec!["style archmage-loop: 6 of 6 suiting champions are offered every core card"]
+        );
+        let mut f = annie_tiers("BB-");
+        f.pack.tiers.remove(&12); // Alistar has no tier row: not counted
+        let built = run_fixture(EDITS, None, &Auto::default(), &f).unwrap();
+        assert_eq!(
+            built.offered,
+            vec!["style archmage-loop: 4 of 5 suiting champions are offered every core card"]
+        );
     }
 
     #[test]

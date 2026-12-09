@@ -378,6 +378,9 @@ fn build_styles(
     for line in &built.log {
         println!("{line}");
     }
+    for line in &built.offered {
+        println!("{line}");
+    }
     println!(
         "Wrote target/style-candidates.json ({} generic candidates) and target/style-auto-sources.json \
          (not committed).",
