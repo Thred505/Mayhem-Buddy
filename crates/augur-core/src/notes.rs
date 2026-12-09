@@ -14,6 +14,7 @@ use crate::riot::Build;
 use crate::styles::{
     ChampionData, Damage, Goal, Hold, Kind, SLOTS, Source, Style, StylePack, WEAPON_OF_DESTINY,
 };
+use std::collections::BTreeSet;
 
 /// The title with no style started when there's no build family to name (`Scene::build_title`).
 pub const CORE_BUILD: &str = "Core build";
@@ -78,6 +79,14 @@ pub struct Dead {
     pub items: Vec<i64>,
     /// The rows (`Scene::rows`): a style's items or an item path each; none, one or two.
     pub rows: Vec<PathRow>,
+}
+
+/// A style's why line (`Style::why`) for the window to show once a game, under the cards.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Why {
+    pub id: String,
+    pub name: String,
+    pub why: String,
 }
 
 /// The Live Client's name for a goal stat ("haste" is `abilityHaste`). `None` for a stat Augur
@@ -230,10 +239,28 @@ impl Scene<'_> {
     /// or strong line (a D card keeps its weak line, Weapon of Destiny its line), and a D card no
     /// pair or feed, so a note never argues with the letter.
     pub fn note(&self, offer: i64) -> Option<Note> {
+        self.noted(offer).map(|(note, _)| note)
+    }
+
+    /// The first style whose why hasn't shown yet (`shown` holds style ids): the active style, then
+    /// the style behind each offer's note, left to right, when that note is Builds or Unlocks. The
+    /// note's own choice gives the style, by id, since auto names repeat. `None` when no style there
+    /// has a why left to show.
+    pub fn why(&self, offers: &[i64], shown: &BTreeSet<String>) -> Option<Why> {
+        let behind = offers.iter().filter_map(|o| self.noted(*o).and_then(|(_, s)| s));
+        self.active()
+            .into_iter()
+            .chain(behind)
+            .find(|s| !s.why.is_empty() && !shown.contains(&s.id))
+            .map(|s| Why { id: s.id.clone(), name: s.name.clone(), why: s.why.clone() })
+    }
+
+    /// `note`, with the style behind it when the note is Builds or Unlocks.
+    fn noted(&self, offer: i64) -> Option<(Note, Option<&Style>)> {
         if let Some((_, stat, now, target)) = self.goal()
             && let Some(add) = self.styles.grants.get(&offer).and_then(|g| g.get(stat)).filter(|a| **a > 0.0)
         {
-            return Some(Note::Goal { stat: stat.to_string(), add: *add, now, target });
+            return Some((Note::Goal { stat: stat.to_string(), add: *add, now, target }, None));
         }
         let trap = self.is_trap(offer);
         let started = self.started();
@@ -245,14 +272,17 @@ impl Scene<'_> {
             // The active style first, then a measured one before a unique one, then list order.
             .min_by_key(|(s, _, _)| (Some(s.id.as_str()) != active, s.fun));
         if let Some((s, held, _)) = builds {
-            return Some(Note::Builds { style: s.name.clone(), n: held + 1, full: s.full, star: s.fun });
+            return Some((
+                Note::Builds { style: s.name.clone(), n: held + 1, full: s.full, star: s.fun },
+                Some(*s),
+            ));
         }
         let tier = self.champion.map_or(Tier::NoData, |c| self.pack.tier(c, offer));
         if !trap
             && tier != Tier::D
             && let Some(note) = self.link(offer)
         {
-            return Some(note);
+            return Some((note, None));
         }
         let unlocks = self
             .styles
@@ -264,7 +294,7 @@ impl Scene<'_> {
             // Measured before unique, then champion before generic, then list order.
             .min_by_key(|s| (s.fun, s.kind != Kind::Champion));
         if let Some(s) = unlocks {
-            return Some(Note::Unlocks { style: s.name.clone(), star: s.fun });
+            return Some((Note::Unlocks { style: s.name.clone(), star: s.fun }, Some(s)));
         }
         let c = self.champion?;
         let line = match tier {
@@ -276,7 +306,7 @@ impl Scene<'_> {
             Tier::D => self.reasons.weak(c, offer),
             _ => None,
         }?;
-        Some(Note::Reason { line: line.to_string() })
+        Some((Note::Reason { line: line.to_string() }, None))
     }
 
     /// A measured strong pair with one of your picks, else a pick the offer feeds or that feeds
@@ -1716,5 +1746,60 @@ mod tests {
         let w = scene(&pack, &styles, 62, &[1002, 1004], None);
         assert_eq!(w.active().map(|s| s.id.as_str()), Some("fun-lead"));
         assert_eq!(w.note(1003), Some(Note::Builds { style: "fun-lead".into(), n: 3, full: 3, star: true }));
+    }
+
+    #[test]
+    fn the_why_is_the_active_style_s_then_each_noted_style_s_left_to_right_once() {
+        let (pack, mut styles) = (sample_pack(), sample_styles(1));
+        styles.styles[0].roles.push("fighter".into());
+        (styles.styles[0].fun, styles.styles[0].why) = (true, "Missiles refund the loop.".into());
+        styles.styles[1].why = "Each waltz strike stacks.".into();
+        let none = BTreeSet::new();
+        let id = |w: Option<Why>| w.map(|w| w.id);
+        // Wukong, nothing picked: 1003 has no note, 1002 unlocks Waltz Wukong, 1001 ✦ Missile loop.
+        let w = scene(&pack, &styles, 62, &[], None);
+        assert_eq!(id(w.why(&[1003, 1002, 1001], &none)), Some("waltz-wukong".into()), "left to right");
+        let shown = BTreeSet::from(["waltz-wukong".to_string()]);
+        assert_eq!(id(w.why(&[1003, 1002, 1001], &shown)), Some("missile-loop".into()), "shown once");
+        // Started: your style first, before the one behind 1001's note (✦ Unlocks Missile loop).
+        let on = scene(&pack, &styles, 62, &[1002], None);
+        assert_eq!(
+            on.why(&[1001], &none),
+            Some(Why {
+                id: "waltz-wukong".into(),
+                name: "Waltz Wukong".into(),
+                why: "Each waltz strike stacks.".into()
+            })
+        );
+        // Missile loop is yours (the later pick) and shown; 1004 builds Waltz Wukong, so its why.
+        let both = scene(&pack, &styles, 62, &[1002, 1001], None);
+        let mine = BTreeSet::from(["missile-loop".to_string()]);
+        assert_eq!(
+            id(both.why(&[1004], &mine)),
+            Some("waltz-wukong".into()),
+            "the style behind a Builds note"
+        );
+        styles.styles[0].why.clear();
+        let w = scene(&pack, &styles, 62, &[], None);
+        assert_eq!(w.why(&[1003, 1002, 1001], &shown), None, "a style with no why is passed over");
+    }
+
+    #[test]
+    fn the_why_follows_the_style_the_note_names_by_id() {
+        // Two entries named alike (auto names repeat): the note names the measured one, so its why
+        // shows, not the first one's by name.
+        let (pack, mut styles) = (sample_pack(), sample_styles(1));
+        let named = |id: &str, fun: bool, why: &str| Style {
+            name: "Chain".into(),
+            why: why.into(),
+            ..wukong_style(&styles, id, Kind::Champion, fun)
+        };
+        styles.styles = vec![
+            named("chain-fun", true, "The unique one's why."),
+            named("chain", false, "The measured one's why."),
+        ];
+        let w = scene(&pack, &styles, 62, &[], None);
+        assert_eq!(w.note(1002), Some(Note::Unlocks { style: "Chain".into(), star: false }));
+        assert_eq!(w.why(&[1002], &BTreeSet::new()).map(|y| y.why), Some("The measured one's why.".into()));
     }
 }
