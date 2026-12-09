@@ -159,7 +159,8 @@ pub struct Built {
     pub review: Vec<String>,
     /// Hand edits that no longer match an auto entry, for the build log.
     pub log: Vec<String>,
-    /// Hand styles whose champions are never offered a card (`never_offered`), for the build log.
+    /// `never_offered`'s lines, for the build log: each champion a hand style names that is never
+    /// offered one of its cards, and each generic style's count.
     pub offered: Vec<String>,
     /// The champions whose paths are AramHex's: no ARAMKit path of theirs is still sold.
     pub fallback: BTreeSet<i64>,
@@ -429,9 +430,11 @@ fn champion_id(pack: &DataPack, name: &str) -> Result<i64, String> {
 
 /// The longest `why`, in characters.
 const MAX_WHY: usize = 120;
-/// Words that tell the player what to take; a line informs (the import checker's list).
-static PICK_WORDS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\b(pick|choose|always take|must take)\b").expect("pick words regex"));
+/// Words that tell the player what to take (the import checker's list, hyphenated forms too): a
+/// why line explains, it doesn't direct.
+static PICK_WORDS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(pick|choose|always[ -]take|must[ -]take)\b").expect("pick words regex")
+});
 
 /// A hand entry's `play` and `why` quote no number, since the card-text guard ignores a number
 /// change. `why` is short, has no "%", and never says what to take.
@@ -594,50 +597,58 @@ fn build_style(
 }
 
 /// Whether a hand style's champions are ever offered its cards (`Tier::NoData`: no games at all
-/// in the pack's snapshot). That can flap for a rarely played pair, so only a style that none of
-/// its named champions can start is an error. A champion without a card is a line, and a generic
-/// style gets one count over its suiting champions with tiers.
+/// in the pack's snapshot). That can flap for a rarely played pair, so only a style that no
+/// champion can start (none is offered any of its core cards) is an error. Each champion the
+/// style names that isn't offered one of its cards gets a line. A generic style also gets one
+/// count over the champions it suits that have tiers; a line for each of those would be hundreds.
 fn never_offered(
     s: &Style,
     pack: &DataPack,
     champions: &BTreeMap<i64, ChampionData>,
 ) -> Result<Vec<String>, String> {
     let offered = |c: i64, m: i64| pack.tier(c, m) != Tier::NoData;
+    let can_start = |c: i64| s.core.iter().any(|m| offered(c, *m));
     let card = |m: i64| pack.augment(m).map_or_else(|| m.to_string(), |a| a.name.clone());
     let champion =
         |c: i64| pack.champions.iter().find(|x| x.id == c).map_or_else(|| c.to_string(), |x| x.name.clone());
+    let named: Vec<i64> = s.champions.iter().copied().filter(|c| !s.skip.contains(c)).collect();
     let mut lines = Vec::new();
     match s.kind {
-        Kind::Champion => {
-            let named: Vec<i64> = s.champions.iter().copied().filter(|c| !s.skip.contains(c)).collect();
-            if !named.is_empty() && named.iter().all(|c| s.core.iter().all(|m| !offered(*c, *m))) {
-                return Err("no champion it names is offered any of its core cards".into());
-            }
-            for c in &named {
-                for (what, cards) in [("core", &s.core), ("support", &s.support)] {
-                    for m in cards.iter().filter(|m| !offered(*c, **m)) {
-                        lines.push(format!(
-                            "style {}: {} is never offered {}, a {what} card",
-                            s.id,
-                            champion(*c),
-                            card(*m)
-                        ));
-                    }
-                }
-            }
+        // With no champions at all, the list's own check refuses the style.
+        Kind::Champion if named.is_empty() && !s.champions.is_empty() => {
+            lines.push(format!("style {}: every champion it names is skipped", s.id));
         }
+        Kind::Champion if !named.is_empty() && !named.iter().any(|c| can_start(*c)) => {
+            return Err("no champion it names is offered any of its core cards".into());
+        }
+        Kind::Champion => {}
         Kind::Generic => {
             let suiting: Vec<i64> = champions
                 .iter()
                 .filter(|(id, data)| pack.tiers.contains_key(*id) && s.suits(**id, &data.roles))
                 .map(|(id, _)| *id)
                 .collect();
+            if !suiting.is_empty() && !suiting.iter().any(|c| can_start(*c)) {
+                return Err("no champion it suits is offered any of its core cards".into());
+            }
             let every = suiting.iter().filter(|c| s.core.iter().all(|m| offered(**c, *m))).count();
             lines.push(format!(
                 "style {}: {every} of {} suiting champions are offered every core card",
                 s.id,
                 suiting.len()
             ));
+        }
+    }
+    for c in &named {
+        for (what, cards) in [("core", &s.core), ("support", &s.support)] {
+            for m in cards.iter().filter(|m| !offered(*c, **m)) {
+                lines.push(format!(
+                    "style {}: {} is never offered {}, a {what} card",
+                    s.id,
+                    champion(*c),
+                    card(*m)
+                ));
+            }
         }
     }
     Ok(lines)
@@ -994,8 +1005,16 @@ mod tests {
         let s = &built.styles.styles[0];
         assert!(s.fun);
         assert_eq!(s.why, "Each refund lands on the loop");
-        let plain = &run(EDITS, None).unwrap().styles.styles[0];
-        assert!(!plain.fun && plain.why.is_empty());
+        assert!(built.json.contains(r#""fun": true"#) && built.json.contains(r#""why": "Each refund"#));
+        // Each on its own.
+        let fun = &run(&with_field(r#""fun": true"#), None).unwrap().styles.styles[0];
+        assert!(fun.fun && fun.why.is_empty());
+        let why =
+            &run(&with_field(r#""why": "Each refund lands on the loop""#), None).unwrap().styles.styles[0];
+        assert!(!why.fun && why.why == "Each refund lands on the loop");
+        let plain = run(EDITS, None).unwrap();
+        assert!(!plain.styles.styles[0].fun && plain.styles.styles[0].why.is_empty());
+        assert!(!plain.json.contains(r#""fun""#) && !plain.json.contains(r#""why""#));
     }
 
     #[test]
@@ -1009,11 +1028,15 @@ mod tests {
             (r#""why": "Choose haste over damage""#, "why tells the player what to take"),
             (r#""why": "You must take the refund""#, "why tells the player what to take"),
             (r#""why": "ALWAYS TAKE the loop""#, "why tells the player what to take"),
+            (r#""why": "A must-take for loop mages""#, "why tells the player what to take"),
         ];
         for (field, want) in cases {
             let err = run(&with_field(field), None).err().expect("an error");
             assert!(err.starts_with("style archmage-loop: ") && err.contains(want), "{field}: {err}");
         }
+        let err =
+            run(&with_field(r#""why": "Blade Waltz strikes up to 8 times""#), None).err().expect("an error");
+        assert_eq!(err, r#"style archmage-loop: why has a digit: "Blade Waltz strikes up to 8 times""#);
         let digit = EDITS.replace("keep the others ready.", "keep the other 2 ready.");
         assert!(run(&digit, None).err().expect("an error").contains("play has a digit"));
         // At the limit, counted in characters, and words that only contain a pick word, pass.
@@ -1054,6 +1077,23 @@ mod tests {
         // One of them is offered one core card: it can start, so lines only.
         f.pack.tiers.insert(12, "BB-".into());
         assert_eq!(run_on(&f).unwrap().offered.len(), 3, "Annie: both core cards; Alistar: Archmage");
+        // A support card alone never offered: lines, never an error.
+        let mut f = annie_tiers("B-B");
+        f.pack.tiers.insert(12, "B-B".into());
+        assert_eq!(
+            run_on(&f).unwrap().offered,
+            vec![
+                "style annie-haste: Annie is never offered Infinite Recursion, a support card",
+                "style annie-haste: Alistar is never offered Infinite Recursion, a support card",
+            ]
+        );
+        // Every champion it names skipped: one line.
+        let skipped = edits.replace(
+            r#""play": "Stack haste early.""#,
+            r#""play": "Stack haste early.", "overrides": {"Annie": {"skip": true}, "Alistar": {"skip": true}}"#,
+        );
+        let built = run_fixture(&skipped, None, &Auto::default(), &fixture()).unwrap();
+        assert_eq!(built.offered, vec!["style annie-haste: every champion it names is skipped"]);
     }
 
     #[test]
@@ -1072,6 +1112,23 @@ mod tests {
             built.offered,
             vec!["style archmage-loop: 4 of 5 suiting champions are offered every core card"]
         );
+        // A champion it names also gets its own line.
+        let named =
+            run_fixture(&with_field(r#""champions": ["Annie"]"#), None, &Auto::default(), &f).unwrap();
+        assert_eq!(
+            named.offered,
+            vec![
+                "style archmage-loop: 4 of 5 suiting champions are offered every core card",
+                "style archmage-loop: Annie is never offered Archmage, a core card",
+            ]
+        );
+        // No champion it suits is offered Archmage: no one can start it, an error.
+        let mut f = fixture();
+        for t in f.pack.tiers.values_mut() {
+            *t = "BB-".into();
+        }
+        let err = run_fixture(EDITS, None, &Auto::default(), &f).err().expect("an error");
+        assert_eq!(err, "style archmage-loop: no champion it suits is offered any of its core cards");
     }
 
     #[test]
