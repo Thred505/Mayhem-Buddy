@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Tests for scripts/build-windows.sh without building anything: a copy of it runs in a temp repo
+# with a stand-in mise on PATH, which records each cargo run and writes a dummy exe for the
+# script's checks. Run: bash scripts/build-windows-test.sh
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/repo/scripts" "$tmp/bin" "$tmp/sysroot"
+cp "$here/build-windows.sh" "$tmp/repo/scripts/"
+log=$tmp/cargo-runs
+cat >"$tmp/bin/mise" <<'EOF'
+#!/usr/bin/env bash
+# The stand-in mise: "exec -- <tool> …" only.
+[ "$1" = exec ] && [ "$2" = -- ] || { echo "stand-in mise: unexpected $*" >&2; exit 2; }
+shift 2
+case "$1 ${2:-}" in
+  "rustc --print") echo "$STUB_SYSROOT" ;;
+  "rustc -vV") echo "commit-hash: 0000000" ;;
+  "cargo zigbuild")
+    # One argument a line, then a line with "end".
+    printf '%s\n' "$@" end >>"$STUB_LOG"
+    exe=
+    while [ $# -gt 0 ]; do
+      [ "$1" = -p ] && case $2 in augur) exe=augur-app.exe ;; augur-launcher) exe=augur.exe ;; esac
+      shift
+    done
+    mkdir -p target/x86_64-pc-windows-gnu/release
+    printf 'MZ stand-in\n' >"target/x86_64-pc-windows-gnu/release/$exe"
+    ;;
+  *) echo "stand-in mise: unexpected exec $*" >&2; exit 2 ;;
+esac
+EOF
+chmod +x "$tmp/bin/mise"
+passed=0
+failed=0
+ok() { passed=$((passed + 1)); }
+not_ok() {
+  failed=$((failed + 1))
+  printf 'not ok: %s\n%s\n' "$1" "$2"
+}
+
+status=0
+out=$(env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS -u RUSTC PATH="$tmp/bin:$PATH" \
+  STUB_SYSROOT="$tmp/sysroot" STUB_LOG="$log" bash "$tmp/repo/scripts/build-windows.sh" 2>&1) || status=$?
+if [ "$status" -eq 0 ]; then ok; else not_ok "the script should succeed with the stand-in" "$out"; fi
+runs=$(grep -cx zigbuild "$log" || true)
+if [ "$runs" = 2 ]; then ok; else not_ok "two cargo zigbuild runs, got $runs" "$(cat "$log")"; fi
+locked=$(grep -cx -- --locked "$log" || true)
+if [ "$locked" = 2 ]; then ok; else not_ok "each cargo zigbuild run has --locked, got $locked" "$(cat "$log")"; fi
+for package in augur augur-launcher; do
+  if grep -qx -- "$package" "$log"; then ok; else not_ok "a run builds $package" "$(cat "$log")"; fi
+done
+
+printf '%s passed, %s failed\n' "$passed" "$failed"
+[ "$failed" -eq 0 ]

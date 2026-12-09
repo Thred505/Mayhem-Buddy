@@ -4,6 +4,8 @@
 # Paths from this machine (the home folder, the cargo and rustup folders, the standard library's
 # sources, the repo) are rewritten in the exe to ~, /cargo, /rustup, /rustc/<commit> and /augur,
 # so an exe built here names no user. The build fails if one is still there.
+# Both build with --locked: cargo stops rather than change Cargo.lock, so a release never takes a
+# crate version the lock doesn't name. (CI's earlier lint and test runs are locked too.)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 rustc=${RUSTC:-rustc}
@@ -96,7 +98,7 @@ for build in augur:augur-app.exe augur-launcher:augur.exe; do
   package=${build%%:*}
   exe=$release/${build#*:}
   rm -f "$exe.paths-left"
-  mise exec -- cargo zigbuild --release --target x86_64-pc-windows-gnu -p "$package" ${config[@]+"${config[@]}"}
+  mise exec -- cargo zigbuild --release --locked --target x86_64-pc-windows-gnu -p "$package" ${config[@]+"${config[@]}"}
   check "$exe"
 done
 
