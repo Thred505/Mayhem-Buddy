@@ -122,7 +122,8 @@ impl Matcher {
         self.best_with(text, None, &[])
     }
 
-    /// The best name for `text`, leaving out the ids in `skip`. `floor` replaces the usual bar.
+    /// The best name for `text`, leaving out the ids in `skip`. `floor` lowers the bar for names
+    /// of 7 letters or more.
     fn best_with(&self, text: &str, floor: Option<f32>, skip: &[i64]) -> Option<(i64, f32)> {
         let t = shape(text);
         if t.len() < 3 {
@@ -137,12 +138,13 @@ impl Matcher {
                 continue;
             }
             let s = similarity(&t, name);
-            // Short names must be near exact; long names allow more OCR noise.
-            let need = floor.unwrap_or(match ln as usize {
+            // Short names must be near exact, even in the free column: a fragment of a longer title
+            // ("Down") is often a near miss of one ("DOOM"). Long names allow more OCR noise.
+            let need = match ln as usize {
                 0..7 => 0.9,
-                7..15 => 0.78,
-                _ => 0.72,
-            });
+                7..15 => floor.unwrap_or(0.78),
+                _ => floor.unwrap_or(0.72),
+            };
             if s >= need && best.is_none_or(|b| s > b.1) {
                 best = Some((*id, s));
             }
@@ -151,7 +153,7 @@ impl Matcher {
     }
 
     /// With two cards found, the third title sits in the same row, in the free column. OCR often
-    /// garbles a short title, so a line there gets the lower `THIRD_CARD_BAR`.
+    /// garbles a title of 7 letters or more, so a line there gets the lower `THIRD_CARD_BAR`.
     fn third_card(&self, lines: &[Line], two: &[Card], pitch: f32) -> Option<Card> {
         let (a, b) = (two[0], two[1]);
         lines
@@ -375,6 +377,38 @@ mod tests {
         // In the row but in a found card's column: not the third card.
         lines[2] = line("Tyhon", 0.30, 0.44);
         assert_eq!(ids(m.find(&lines)), vec![1, 2]);
+    }
+
+    #[test]
+    fn a_short_name_keeps_its_bar_in_the_free_column() {
+        // Smolder's screen (2026-12-08): a lone "Down" from Take'em Down Down Down is DOOM at 0.75,
+        // under a four-letter name's 0.9.
+        let m = Matcher::new(
+            [
+                (1, "Mystic Punch"),
+                (2, "Sneakerhead"),
+                (3, "Symphony of War"),
+                (12, "Take'em Down Down Down"),
+                (13, "DOOM"),
+            ]
+            .into_iter(),
+        );
+        let right =
+            vec![line("Mystic Punch", 0.26, 0.44), line("Sneakerhead", 0.50, 0.44), line("Down", 0.74, 0.44)];
+        assert_eq!(ids(m.find(&right)), vec![1, 2]);
+        let left = vec![
+            line("Down", 0.26, 0.44),
+            line("Sneakerhead", 0.50, 0.44),
+            line("Symphony of War", 0.74, 0.44),
+        ];
+        assert_eq!(ids(m.find(&left)), vec![2, 3]);
+        // The whole title still reads.
+        let whole = vec![
+            line("Mystic Punch", 0.26, 0.44),
+            line("Sneakerhead", 0.50, 0.44),
+            line("Take'em Down Down Down", 0.74, 0.44),
+        ];
+        assert_eq!(ids(m.find(&whole)), vec![1, 2, 12]);
     }
 
     #[test]
