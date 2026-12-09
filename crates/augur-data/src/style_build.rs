@@ -794,6 +794,78 @@ mod tests {
     }
 
     #[test]
+    fn the_shipped_archmage_loop_gives_ashe_and_miss_fortune_their_loops() {
+        let (list, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        let style = list.style("archmage-loop").unwrap();
+        let t = |id: i64| {
+            let t = style.targets.get(&id)?;
+            let hold = t.hold.as_ref().map(|h| (h.ranks.clone().into_iter().collect::<Vec<_>>(), h.value));
+            Some((t.spells.join("+"), t.value, hold))
+        };
+        // Ashe (22), set by hand from DeepARAM's ashe_archmage.json (Archmage alone, R rank 3, no
+        // ultimate haste): Hawkshot charges ammo, so the loop runs at its 5 s gap, and its table
+        // gives the least haste at which R is back for 90 % of the Hawkshots, in steps of 5: 205
+        // with E at rank 4 (60 s recharge), 265 at rank 5 (50 s).
+        assert_eq!(t(22), Some(("E+R".to_string(), 265.0, Some((vec![("E".to_string(), 4)], 205.0)))));
+        // Those numbers rest on R's 100/80/60 s; a patch that moves it fails here, and the edit
+        // needs a new number from the source. (E's recharge isn't in the list, so it can't be checked.)
+        assert_eq!(list.champions[&22].cooldowns.r, [100.0, 80.0, 60.0]);
+        // Miss Fortune (21), from the build's maths: W 12 s, E 14 s. E needs
+        // 100 × (14 / (0.75 + 0.3 × 12) − 1) = 221.8 and W 100 × (12 / (0.75 + 0.3 × 14) − 1) = 142.4,
+        // so 225.
+        assert_eq!(t(21), Some(("W+E".to_string(), 225.0, None)));
+    }
+
+    #[test]
+    fn the_shipped_list_keeps_the_archmage_goal_on_ashe_and_zilean_with_their_usual_partners() {
+        use augur_core::notes::Scene;
+        use augur_core::reasons::Reasons;
+        use augur_core::riot::Build;
+        let (list, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
+        let reasons = Reasons::from_json(include_str!("../../../data/reasons.json")).unwrap();
+        // The auto chains that took the active style off archmage-loop there, so its goal went.
+        for gone in [
+            "auto-ashe-eureka-archmage",
+            "auto-ashe-infinite-recursion-archmage",
+            "auto-ashe-purist-caster-archmage",
+            "auto-ashe-shrink-engine-infinite-recursion",
+            "auto-zilean-archmage-blue-barrier",
+        ] {
+            assert!(list.style(gone).is_none(), "{gone} is left out");
+        }
+        let id = |name: &str| pack.augment_by_name(name).unwrap_or_else(|| panic!("{name}")).id;
+        let build =
+            Build { stats: BTreeMap::from([("abilityHaste".to_string(), 100.0)]), ..Build::default() };
+        let cases: [(i64, &[&str], &str); 7] = [
+            (22, &["Archmage", "Purist - Caster"], "Keep E at rank 4 · haste 100 / 205 (265 maxed)"),
+            (22, &["Purist - Caster", "Archmage"], "Keep E at rank 4 · haste 100 / 205 (265 maxed)"),
+            (22, &["Archmage", "Eureka"], "Keep E at rank 4 · haste 100 / 205 (265 maxed)"),
+            (22, &["Archmage", "Infinite Recursion"], "Keep E at rank 4 · haste 100 / 205 (265 maxed)"),
+            (
+                22,
+                &["Archmage", "Purist - Caster", "Eureka"],
+                "Keep E at rank 4 · haste 100 / 205 (265 maxed)",
+            ),
+            (26, &["Archmage", "Blue Barrier"], "Keep W at rank 4 · haste 100 / 155 (215 maxed)"),
+            (26, &["Blue Barrier", "Archmage"], "Keep W at rank 4 · haste 100 / 155 (215 maxed)"),
+        ];
+        for (champion, names, goal) in cases {
+            let picks: Vec<i64> = names.iter().map(|n| id(n)).collect();
+            let scene = Scene {
+                pack: &pack,
+                styles: &list,
+                champion: Some(champion),
+                picks: &picks,
+                build: Some(&build),
+                reasons: &reasons,
+            };
+            assert_eq!(scene.active().map(|s| s.id.as_str()), Some("archmage-loop"), "{champion} {names:?}");
+            assert_eq!(scene.goal_line().as_deref(), Some(goal), "{champion} {names:?}");
+        }
+    }
+
+    #[test]
     fn the_shipped_list_carries_builds_with_named_items_and_icons() {
         use augur_core::icons::Icons;
         use augur_core::styles::Family::{Ad, Ap};
