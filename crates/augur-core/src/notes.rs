@@ -183,15 +183,17 @@ impl Scene<'_> {
     }
 
     /// The style you're on: the started one with the most members picked; on a tie, the one you
-    /// added to most recently, then the earlier in the list.
+    /// added to most recently, then a measured style before a unique one (`Style::fun`), then the
+    /// earlier in the list.
     pub fn active(&self) -> Option<&Style> {
-        let mut best: Option<(&Style, u32, usize)> = None;
+        let mut best: Option<(&Style, (u32, usize, bool))> = None;
         for (s, held, last) in self.started() {
-            if best.is_none_or(|(_, h, l)| (held, last) > (h, l)) {
-                best = Some((s, held, last));
+            let key = (held, last, !s.fun);
+            if best.is_none_or(|(_, k)| key > k) {
+                best = Some((s, key));
             }
         }
-        best.map(|(s, _, _)| s)
+        best.map(|(s, _)| s)
     }
 
     /// The style names your champion, or is generic and shares one of its roles; and doesn't skip it.
@@ -240,7 +242,8 @@ impl Scene<'_> {
             .iter()
             .filter(|_| !trap)
             .filter(|(s, _, _)| Self::is_member(s, offer) && !self.picks.contains(&offer))
-            .min_by_key(|(s, _, _)| Some(s.id.as_str()) != active);
+            // The active style first, then a measured one before a unique one, then list order.
+            .min_by_key(|(s, _, _)| (Some(s.id.as_str()) != active, s.fun));
         if let Some((s, held, _)) = builds {
             return Some(Note::Builds { style: s.name.clone(), n: held + 1, full: s.full, star: s.fun });
         }
@@ -258,7 +261,8 @@ impl Scene<'_> {
             .filter(|_| !trap)
             .filter(|s| s.core.contains(&offer) && !started.iter().any(|(t, _, _)| t.id == s.id))
             .filter(|s| self.suits(s) && self.passes_gate(s, offer))
-            .min_by_key(|s| s.kind != Kind::Champion);
+            // Measured before unique, then champion before generic, then list order.
+            .min_by_key(|s| (s.fun, s.kind != Kind::Champion));
         if let Some(s) = unlocks {
             return Some(Note::Unlocks { style: s.name.clone(), star: s.fun });
         }
@@ -1636,5 +1640,81 @@ mod tests {
             plain.note(1003),
             Some(Note::Builds { style: "Kamikaze".into(), n: 2, full: 2, star: false })
         );
+    }
+
+    /// Wukong (62) styles cloned from Waltz Wukong (core 1002 and 1004, full 2).
+    fn wukong_style(styles: &StylePack, id: &str, kind: Kind, fun: bool) -> Style {
+        let base = styles.styles[1].clone();
+        Style { id: id.into(), name: id.into(), kind, roles: vec!["fighter".into()], fun, ..base }
+    }
+
+    #[test]
+    fn inside_unlocks_a_measured_style_wins_over_a_unique_one() {
+        let (pack, mut styles) = (sample_pack(), sample_styles(1));
+        styles.styles = vec![
+            wukong_style(&styles, "fun-generic", Kind::Generic, true),
+            wukong_style(&styles, "fun-champion", Kind::Champion, true),
+            wukong_style(&styles, "generic", Kind::Generic, false),
+            wukong_style(&styles, "champion", Kind::Champion, false),
+        ];
+        for want in ["champion", "generic", "fun-champion", "fun-generic"] {
+            let note = scene(&pack, &styles, 62, &[], None).note(1002);
+            assert_eq!(note, Some(Note::Unlocks { style: want.into(), star: want.starts_with("fun") }));
+            styles.styles.retain(|s| s.id != want);
+        }
+    }
+
+    #[test]
+    fn on_a_tie_the_measured_style_is_the_one_you_re_on() {
+        let (pack, mut styles) = (sample_pack(), sample_styles(1));
+        let fun = wukong_style(&styles, "fun-wukong", Kind::Champion, true);
+        styles.styles.insert(1, fun);
+        let w = scene(&pack, &styles, 62, &[1002], None);
+        assert_eq!(w.active().map(|s| s.id.as_str()), Some("waltz-wukong"), "same members, same pick");
+        assert_eq!(
+            w.note(1004),
+            Some(Note::Builds { style: "Waltz Wukong".into(), n: 2, full: 2, star: false })
+        );
+        // The latest pick comes before the measured one: a unique style picked later is yours.
+        let mut later = sample_styles(1);
+        let fun = Style { core: vec![1003], ..wukong_style(&later, "fun-later", Kind::Champion, true) };
+        later.styles.push(fun);
+        let w = scene(&pack, &later, 62, &[1002, 1003], None);
+        assert_eq!(w.active().map(|s| s.id.as_str()), Some("fun-later"), "the later pick still wins");
+    }
+
+    #[test]
+    fn builds_names_a_measured_style_before_a_unique_one_after_the_active_one() {
+        let (pack, mut styles) = (sample_pack(), sample_styles(1));
+        let style = |id: &str, support: i64, fun: bool| Style {
+            core: vec![1002],
+            support: vec![support],
+            full: 3,
+            ..wukong_style(&styles, id, Kind::Champion, fun)
+        };
+        styles.styles =
+            vec![style("lead", 1004, false), style("fun-side", 1003, true), style("side", 1003, false)];
+        let w = scene(&pack, &styles, 62, &[1002, 1004], None);
+        assert_eq!(w.active().map(|s| s.id.as_str()), Some("lead"));
+        assert_eq!(w.note(1003), Some(Note::Builds { style: "side".into(), n: 2, full: 3, star: false }));
+    }
+
+    #[test]
+    fn builds_names_the_style_you_re_on_first_even_a_unique_one() {
+        let (pack, mut styles) = (sample_pack(), sample_styles(1));
+        let base = wukong_style(&styles, "base", Kind::Champion, false);
+        let style = |id: &str, support: Vec<i64>, fun: bool| Style {
+            id: id.into(),
+            name: id.into(),
+            core: vec![1002],
+            support,
+            full: 3,
+            fun,
+            ..base.clone()
+        };
+        styles.styles = vec![style("side", vec![1003], false), style("fun-lead", vec![1004, 1003], true)];
+        let w = scene(&pack, &styles, 62, &[1002, 1004], None);
+        assert_eq!(w.active().map(|s| s.id.as_str()), Some("fun-lead"));
+        assert_eq!(w.note(1003), Some(Note::Builds { style: "fun-lead".into(), n: 3, full: 3, star: true }));
     }
 }

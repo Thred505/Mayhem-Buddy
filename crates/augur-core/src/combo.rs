@@ -55,7 +55,7 @@ pub enum Track {
 pub struct Combo {
     /// The style's name; with none started, the build's ("AD build", "AP build", "Tank build") or "Core build".
     pub title: String,
-    /// A ✦ before the title, a fun style's mark. No style carries it yet.
+    /// A ✦ before the title: the active style is a unique one (`Style::fun`).
     pub star: bool,
     /// The progress line; `None` with nothing to track (then only the expanded tracker shows).
     pub track: Option<Track>,
@@ -108,7 +108,7 @@ impl Combo {
             .filter(|play| !play.is_empty());
         Some(Combo {
             title: style.map_or_else(|| scene.build_title(), |s| s.name.clone()),
-            star: false,
+            star: style.is_some_and(|s| s.fun),
             track,
             condition: style.and_then(|s| scene.hold_line(s)),
             tip,
@@ -589,5 +589,36 @@ mod tests {
     /// A row's item ids.
     fn ids_of(row: &PathRow) -> Vec<i64> {
         row.items.iter().map(|i| i.item.id).collect()
+    }
+
+    #[test]
+    fn a_unique_style_s_tracker_carries_the_star() {
+        let (pack, mut styles) = (sample_pack(), sample_styles(1));
+        let dead = build(85.0, true);
+        let star = |styles: &StylePack| {
+            Combo::new(&scene(&pack, styles, 1, &[1001], Some(&dead)), true).map(|c| c.star)
+        };
+        assert_eq!(star(&styles), Some(false));
+        styles.styles[0].fun = true;
+        assert_eq!(star(&styles), Some(true), "Missile loop, marked unique");
+    }
+
+    #[test]
+    fn a_style_with_no_items_of_its_own_names_the_tracker_over_your_champion_s_paths() {
+        let pack = sample_pack();
+        let mut styles = crate::builds::fixtures::styles();
+        let jinx = styles.champions[&222].clone();
+        let wukong = styles.champions.get_mut(&62).unwrap();
+        (wukong.paths, wukong.fourth) = (jinx.paths, jinx.fourth);
+        let waltz = styles.styles.iter_mut().find(|s| s.name == "Waltz Wukong").expect("Wukong's style");
+        (waltz.items, waltz.champion_items) = (crate::styles::StyleItems::default(), BTreeMap::new());
+        waltz.fun = true;
+        let dead = build(0.0, true);
+        let paths = Combo::new(&scene(&pack, &styles, 62, &[], Some(&dead)), true).unwrap();
+        let c = Combo::new(&scene(&pack, &styles, 62, &[1002], Some(&dead)), true).unwrap();
+        assert_eq!((c.title.as_str(), c.star), ("Waltz Wukong", true), "the style's name, not the build's");
+        assert_ne!(paths.title, c.title);
+        assert_eq!(c.rows, paths.rows, "the rows are your champion's paths");
+        assert!(c.rows[0].lift.is_some(), "a path row, not the style's");
     }
 }
