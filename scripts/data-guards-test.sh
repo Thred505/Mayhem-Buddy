@@ -156,6 +156,20 @@ expect_fail "a new file" 5 files
 fresh
 jqa styles.edits.json '.odd_kits.Ryze = "changed"'
 expect_fail "a changed hand file" 5 files
+fresh
+pad sources/card-text.json 300000
+expect_fail "the card-text record over its cap" 2 files
+fresh
+jqa sources/card-text.json '.confirmed["archmage-loop"]["2087"].text = "changed"'
+expect_fail "a changed card-text record" 5 files
+fresh
+expect_quiet "every hand style with its own tip" 14 files
+fresh
+jqa styles.json '(.styles[] | select(.id == "archmage-loop") | .play) = "Archmage, then Recursion" | .version += 1'
+icons_v "$(jq .version "$tmp/after/styles.json")"
+expect_warn "a hand style shipping its card names" 14 files
+want="WARN 14 held tips: hand styles shipping their card names, not their tip: archmage-loop"
+if grep -qxF "$want" <<<"$(files)"; then ok; else not_ok "the held-tips WARN names the style" "$(files)"; fi
 
 fresh
 printf '{' >>"$tmp/after/tags.auto.json"

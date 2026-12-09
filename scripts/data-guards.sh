@@ -16,11 +16,18 @@
 #   3. Rebuild from every source:  cargo run --release -p augur-data -- build
 #      A failed build leaves data/ as it was, except sources/aramkit.json, which it keeps so the
 #      next build resumes. Run it again.
+#      A "Card text changed: <style id> (…)" line means that style ships its card names in place
+#      of its tip (guard 14 WARNs). Re-read those cards (target/card-text.md) against the style's
+#      play and why in data/styles.edits.json, fix them if needed, and run
+#        cargo run --release -p augur-data -- texts --confirm <style id>
+#      in a reviewed commit of its own on main (the record is a hand file: a refresh can't change
+#      it). Then start the refresh again from step 1.
 #   4. Guards, with their output kept for the reviewer:
 #        { scripts/data-guards.sh files "$before" data && scripts/data-guards.sh paths "$base"; } |
 #          tee "$(dirname "$before")/guards.txt"
 #      A FAIL stops the refresh: find the cause and fix it in a reviewed commit of its own, then
-#      rebuild. A WARN goes to the reviewer with the summary.
+#      rebuild. A WARN goes to the reviewer with the summary. The reviewer reads every WARN; a
+#      "14 held tips" WARN names the styles shipping without their tip (step 3 says what to do).
 #   5. Tests:  cargo test --workspace
 #      Some of them read the shipped data/: every build, first item, starting item, item path and
 #      4th item has a name and an icon (first items, paths and 4th items also finished-item gold);
@@ -46,10 +53,11 @@
 #        bad=$(mktemp -d) && git archive "$base" data | tar -x -C "$bad"
 #        good=$(mktemp -d) && git archive <good-commit> data | tar -x -C "$good"
 #        git checkout <good-commit> -- data
-#      The hand files (styles.edits.json, tags.edits.json) and sources/aramkit.json go back too:
-#      re-apply hand edits made since <good-commit> after the rollback commit (step 7), in a commit
-#      of their own (they reach styles.json at the next refresh's build; leave out one that caused
-#      the bad data). A file the bad push added stays: git rm it.
+#      The hand files (styles.edits.json, tags.edits.json, sources/card-text.json) and
+#      sources/aramkit.json go back too: re-apply hand edits made since <good-commit> after the
+#      rollback commit (step 7), in a commit of their own (they reach styles.json at the next
+#      refresh's build; leave out one that caused the bad data). A file the bad push added stays:
+#      git rm it.
 #   3. Raise the versions above what main published, once (a second run raises them again):
 #        cargo run --release -p augur-data -- bump
 #   4. Guards against the good copy, so only the versions differ (the bad copy's patch and AramHex
@@ -84,7 +92,8 @@ set -euo pipefail
 
 # Limits. Change them only in a reviewed commit. Sizes with the item paths (patch 16.23, AramHex
 # seq 25): styles.json 317356 bytes, icons.bin 754162, reasons.json 216859, starter.json 249533,
-# tags.auto.json 18988, sources/aramkit.json 179661.
+# tags.auto.json 18988, sources/aramkit.json 179661; sources/card-text.json 757 with archmage-loop
+# alone (about 23 KB with every hand style).
 # The build itself refuses a list over 1.5 MiB (augur-data's MAX_LIST_BYTES). Augur takes a list up
 # to 2 MiB; Augur before 0.6.0 refuses one over 512 KiB and keeps its old data, so a list past that
 # WARNs.
@@ -105,7 +114,7 @@ STYLES_DROP_PCT=30   # styles in the list
 REASONS_DROP_PCT=30  # card lines
 STYLES_CHANGE_PCT=40 # share of the list's entries (styles and champions) that changes without a WARN
 STYLES_FAIL_PCT=50   # share of the old styles removed or changed before a FAIL (refreshes: under 3%)
-HAND_FILES=(styles.edits.json tags.edits.json)
+HAND_FILES=(styles.edits.json tags.edits.json sources/card-text.json)
 
 failed=0
 pass() { printf 'PASS %s\n' "$1"; }
@@ -217,6 +226,7 @@ files_mode() {
   cap starter.json "$STARTER_CAP"
   cap tags.auto.json "$TAGS_CAP"
   cap sources/aramkit.json "$ARAMKIT_CAP"
+  cap sources/card-text.json "$ARAMKIT_CAP"
   local sb sa
   sb=$(bytes "$before/starter.json")
   sa=$(bytes "$after/starter.json")
@@ -307,6 +317,18 @@ files_mode() {
     fail "13 no local paths: in $(listed "${leaks//"$after"\//}")"
   else
     pass "13 no local paths"
+  fi
+
+  # 14: a hand style ships its own tip unless the card-text guard held it (its cards read
+  # differently from what a person confirmed); the build copies the tip as it is otherwise.
+  local held
+  held=$(jq -rn --slurpfile e "$after/styles.edits.json" --slurpfile s "$after/styles.json" '
+    [$e[0].styles[]? as $h | $s[0].styles[] | select(.id == $h.id and .play != $h.play) | .id]
+    | join(" ")')
+  if [[ -n $held ]]; then
+    warn "14 held tips: hand styles shipping their card names, not their tip: $held"
+  else
+    pass "14 held tips: every hand style ships its own tip"
   fi
 }
 
