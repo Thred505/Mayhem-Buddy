@@ -409,8 +409,9 @@ mod tests {
     use super::*;
 
     // Augments: 1 Steel Your Heart, 2 Tank Engine, 3 Goliath, 4 Heavy Hitter, 5 Archmage,
-    // 6 Shrink Engine. Champions: 1 Annie, 22 Ashe, 80 Pantheon.
+    // 6 Shrink Engine. Champions: 1 Annie, 22 Ashe, 23 Tryndamere, 80 Pantheon.
     // Tiers by augment 1..6 — Pantheon: S A B C D ?   Ashe: B B B B S ?   Annie: A A - - - -
+    // Tryndamere: A D - - - -
     const PACK: &str = r#"{"patch": "16.23", "aramhex_seq": 24,
       "augments": [{"id": 1, "name": "Steel Your Heart", "rarity": "prismatic"},
                    {"id": 2, "name": "Tank Engine", "rarity": "prismatic"},
@@ -420,8 +421,9 @@ mod tests {
                    {"id": 6, "name": "Shrink Engine", "rarity": "gold"}],
       "champions": [{"id": 1, "name": "Annie", "alias": "Annie"},
                     {"id": 22, "name": "Ashe", "alias": "Ashe"},
+                    {"id": 23, "name": "Tryndamere", "alias": "Tryndamere"},
                     {"id": 80, "name": "Pantheon", "alias": "Pantheon"}],
-      "tiers": {"80": "SABCD?", "22": "BBBBS?", "1": "AA----"}}"#;
+      "tiers": {"80": "SABCD?", "22": "BBBBS?", "1": "AA----", "23": "AD----"}}"#;
 
     fn combo(id: i64, champion: &str, augments: &[&str], types: &[&str]) -> Combo {
         Combo {
@@ -465,8 +467,9 @@ mod tests {
     }
 
     #[test]
-    fn the_gate_drops_a_chain_with_a_weak_or_unoffered_augment() {
-        // Archmage (5) is D on Pantheon and has no data on Annie: not offered to her.
+    fn the_gate_drops_a_chain_with_a_weak_augment_or_one_card_left() {
+        // Archmage (5) is D on Pantheon: the gate drops that chain. It has no data on Annie, so it
+        // leaves her chain, and one card is too few.
         let a = run(
             &[
                 combo(1, "Pantheon", &["Tank Engine", "Archmage"], &[]),
@@ -489,6 +492,9 @@ mod tests {
                 combo(2, "Annie", &["Steel Your Heart", "Archmage"], &[]),
                 // Archmage is D on Pantheon, offered but weak: the gate drops the chain as today.
                 combo(3, "Pantheon", &["Tank Engine", "Archmage", "Goliath"], &[]),
+                // Archmage goes (no data on Tryndamere), and then Tank Engine, D on him, gates the
+                // two left. Not counted as rescued.
+                combo(4, "Tryndamere", &["Steel Your Heart", "Tank Engine", "Archmage"], &[]),
             ],
             &[],
         );
@@ -501,7 +507,7 @@ mod tests {
             (s.full, s.source, s.play.as_str(), s.fun, s.why.as_str()),
             (2, Source::Auto, "", false, "")
         );
-        assert!(a.log[1].starts_with("Dropped: 2 chains by the tier gate,"), "{:?}", a.log);
+        assert!(a.log[1].starts_with("Dropped: 3 chains by the tier gate,"), "{:?}", a.log);
         assert!(
             a.log[1].ends_with("; rescued 1 chains by dropping 1 never-offered augments."),
             "{:?}",
@@ -520,7 +526,7 @@ mod tests {
         );
         assert_eq!(a.styles.len(), 1, "{:?}", a.styles);
         assert_eq!(members(&a.styles[0]).len(), 2);
-        assert_eq!(a.review[0].refs.len(), 2, "both sources stay on the entry");
+        assert_eq!(a.review[0].refs.len(), 2, "both chains' pages stay on the entry");
         assert!(
             a.log[1].ends_with("; rescued 1 chains by dropping 1 never-offered augments."),
             "{:?}",
