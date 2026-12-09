@@ -10,8 +10,8 @@ use crate::watch::{Seen, Watch};
 use augur_core::builds::lift_number;
 use augur_core::combo::{self, AFTER_RESPAWN, Combo};
 use augur_core::game::{
-    Change, EVENT_CARDS, FAST_WINDOW, HEARTBEAT, NOT_A_BUY, POTIONS, Pace, START_CAP, StartEnd, StartGone,
-    StartWindow, Status, Watcher, picks_due,
+    Change, EVENT_CARDS, FAST_WINDOW, HEARTBEAT, NOT_A_BUY, POTIONS, Pace, SCAN_CARDS, SCAN_FAST, START_CAP,
+    StartEnd, StartGone, StartWindow, Status, Watcher, picks_due,
 };
 use augur_core::geometry::{Layout, Rect, capture_rect, card_frames};
 use augur_core::live_fields;
@@ -61,6 +61,14 @@ const LIVE_FIELDS_KEPT: usize = GAME_LOGS;
 /// Title bands saved per game; past them, an unread look is said at most this often, unsaved.
 const BANDS_PER_GAME: u32 = 5;
 const UNREAD_SAY_EVERY: Duration = Duration::from_secs(60);
+/// How long hidden cards keep the cards-up pace: the scoreboard, a popup or the shop is usually
+/// shorter. The mouse hook stays on for the whole hide.
+const HIDDEN_WATCH: Duration = Duration::from_secs(20);
+/// While the cards are hidden past the watch at a slow pace, how often the loop checks for a click,
+/// which brings the next look sooner: a pick clicked as they come back is read before they go.
+const CLICK_CHECK: Duration = Duration::from_millis(50);
+/// Outside-click lines a screen; the rest are counted in one line when it closes.
+const OUTSIDE_SAID: usize = 5;
 /// Your build from the Live Client is used for this long; after that its numbers are left out.
 const BUILD_FRESH: Duration = Duration::from_secs(10);
 /// In a game, League's window mode is read again this often: the player may switch it mid-game.
@@ -112,6 +120,11 @@ pub trait Env {
     fn listen_clicks(&mut self, on: bool) -> bool;
     /// The left clicks since the last call, in screen pixels.
     fn clicks(&mut self) -> Vec<(i32, i32)>;
+    /// Mouse events the hook saw since the last call, and the most any one reached it after it
+    /// happened, in ms. The Windows hook counts them; elsewhere there are none.
+    fn hook_stats(&mut self) -> (u64, u32) {
+        (0, 0)
+    }
 }
 
 /// What the startup update sends the game loop, in this order: the data pack as soon as it's
@@ -213,6 +226,18 @@ pub struct Runner<'a> {
     unread_said: Option<Instant>,
     /// This game's looks: how many, their time, and the pace they kept.
     reader: ReaderLog,
+    /// When the cards were last hidden, the hides this game, all their time and the longest.
+    hidden_at: Option<Instant>,
+    hides: u32,
+    hidden_for: Duration,
+    longest_hide: Duration,
+    /// Clicks taken from the hook while the cards were hidden, for the look they bring.
+    clicks_waiting: Vec<(i32, i32)>,
+    /// When the reader last looked.
+    looked_at: Option<Instant>,
+    /// Outside-click lines said for this screen, and the clicks past them.
+    outside_said: usize,
+    outside_more: usize,
     /// The play-style list as loaded or refreshed, and the same list fitted to the data pack.
     styles_all: Option<StylePack>,
     styles: Option<StylePack>,
@@ -374,6 +399,14 @@ impl<'a> Runner<'a> {
             bands_saved: 0,
             unread_said: None,
             reader: ReaderLog::default(),
+            hidden_at: None,
+            hides: 0,
+            hidden_for: Duration::ZERO,
+            longest_hide: Duration::ZERO,
+            clicks_waiting: Vec::new(),
+            looked_at: None,
+            outside_said: 0,
+            outside_more: 0,
             counts: Vec::new(),
             styles_all: None,
             styles: None,
@@ -736,6 +769,16 @@ impl<'a> Runner<'a> {
         // The same when the starting items are due, and at their cap: two wakes a game.
         if let Some(end) = self.start.due().or(self.start.ends()).filter(|end| *end > now) {
             next = next.min(end);
+        }
+        // While the cards are hidden, check for a click every `CLICK_CHECK`, but only when one could
+        // bring a look sooner than the pace: past the watch, at the heartbeat. In the watch and at
+        // half a second the floor is the pace, so the check would only add wakes.
+        if self.listening
+            && self.tracker.hidden()
+            && let (Some(scan), Some(at)) = (self.next_scan, self.looked_at)
+            && scan > at + self.click_gap(now)
+        {
+            next = next.min(now + CLICK_CHECK);
         }
         next.max(now)
     }
@@ -1240,6 +1283,12 @@ impl<'a> Runner<'a> {
         (self.not_buys_said, self.game_names) = (Vec::new(), BTreeMap::new());
         (self.stats_said, self.stats_none_said, self.dead_said) = (false, false, false);
         (self.tracker, self.counts) = (Tracker::default(), Vec::new());
+        (self.hidden_at, self.hides, self.hidden_for, self.longest_hide) =
+            (None, 0, Duration::ZERO, Duration::ZERO);
+        (self.clicks_waiting, self.looked_at, self.outside_said, self.outside_more) =
+            (Vec::new(), None, 0, 0);
+        // The hook's counts so far belong to no game.
+        let _ = env.hook_stats();
         self.watch = Watch::default();
         (self.hook_refused, self.pixel_missed, self.slow_said, self.failing_since) =
             (false, false, false, None);
@@ -1277,12 +1326,38 @@ impl<'a> Runner<'a> {
     fn game_ended(&mut self, env: &mut dyn Env, id: Option<i64>, now: Instant) {
         self.listening = false;
         env.listen_clicks(false);
+        // Cards still hidden at the end were that pick: unknown, or the card clicked as they went.
+        if let Some(at) = self.hidden_at.take() {
+            self.hide_ended(now.saturating_duration_since(at));
+        }
+        let events = self.tracker.finish();
+        self.report(events);
+        self.say_outside_more(); // the cards in view at the end (R2-10)
         let picks = self.tracker.picks().to_vec();
         let line = format!("Game over. Picks recorded: {}", self.pick_names(&picks));
         self.say(&line);
         self.reader.at(None, now);
         for line in self.reader.lines() {
             self.say(&line);
+        }
+        let hidden = match self.hides {
+            0 => "Cards hidden: never".to_string(),
+            n => format!(
+                "Cards hidden: {n} time{}, {} s in all, the longest {} s",
+                if n == 1 { "" } else { "s" },
+                self.hidden_for.as_secs_f64().round(),
+                self.longest_hide.as_secs_f64().round()
+            ),
+        };
+        let hook = match env.hook_stats() {
+            (0, _) => "Mouse hook: no mouse events this game".to_string(),
+            (events, late) => format!(
+                "Mouse hook: {events} mouse events, the slowest reached Augur {late} ms after it happened"
+            ),
+        };
+        if let Some(g) = self.game_log.as_mut() {
+            g.say(&hidden);
+            g.say(&hook);
         }
         self.cleared_bands();
         (self.tracker, self.counts) = (Tracker::default(), Vec::new());
@@ -1317,14 +1392,26 @@ impl<'a> Runner<'a> {
         // Every pass of a game, so the time goes to the pace the reader kept, looking or not.
         self.reader.at(Some(pace), now);
         let pause = pace.pause();
+        // While the cards are hidden, a click brings the next look sooner (though never within
+        // `click_gap` of the last): if it was on the cards coming back, that look still finds them.
+        if self.listening && self.tracker.hidden() {
+            let clicks = env.clicks();
+            if !clicks.is_empty() {
+                self.clicks_waiting.extend(clicks);
+                let soon = self.looked_at.map_or(now, |at| at + self.click_gap(now));
+                self.next_scan = Some(self.next_scan.map_or(soon, |at| at.min(soon)));
+            }
+        }
         if self.next_scan.is_some_and(|at| now < at) {
             return;
         }
         self.next_scan = Some(now + pause);
+        self.looked_at = Some(now);
         if self.fullscreen {
             // Clicks in Fullscreen can't be placed on the cards: drop them, and stop the hook until
             // League is in Borderless again.
             let _ = env.clicks();
+            self.clicks_waiting.clear();
             if self.listening {
                 self.listen(env, false);
             }
@@ -1332,7 +1419,8 @@ impl<'a> Runner<'a> {
         }
         // Clicks first: they came before this look's picture. Clicks made while League isn't in
         // front belong to other apps: drop them.
-        let clicks = env.clicks();
+        let mut clicks = std::mem::take(&mut self.clicks_waiting);
+        clicks.extend(env.clicks());
         let Some(window) = self.read_window(env).filter(|w| w.foreground) else {
             // The next look in front turns the hook back on; the pace stays, so that comes quickly.
             if self.listening {
@@ -1351,6 +1439,7 @@ impl<'a> Runner<'a> {
                 self.say("Capture failed");
                 self.capture_failed = true;
             }
+            self.tracker.no_look();
             self.failed_capture(now, pause);
             return;
         };
@@ -1373,6 +1462,9 @@ impl<'a> Runner<'a> {
         let seen = self.watch.look(self.ocr, &self.matcher, &bgra, w, h, now, marks_up);
         self.reader.look(started.elapsed(), matches!(seen, Seen::Read { .. } | Seen::Unread { .. }));
         self.cards_gone = matches!(seen, Seen::NoCards);
+        // An unread look, or a `Same` that repeats one (a read's `Same` keeps its slots).
+        let unread =
+            matches!(seen, Seen::Unread { .. }) || (matches!(seen, Seen::Same) && self.last_slots.is_none());
         let slots = match seen {
             Seen::Read { reading: r, overruled } => {
                 if overruled && !self.pixel_missed {
@@ -1391,17 +1483,35 @@ impl<'a> Runner<'a> {
             Seen::NoCards => None,
         };
         self.last_slots = slots.clone();
-        let events = match slots {
+        let mut events = match slots {
             Some((layout, slots)) => self.tracker.seen(&slots, card_frames(window.rect, layout)),
+            None if unread => self.tracker.unread(),
             None => self.tracker.missed(),
         };
+        if events.iter().any(|e| matches!(e, Event::Hidden { .. })) {
+            (self.hidden_at, self.hides) = (Some(now), self.hides + 1);
+        }
+        // The watch is over with no Back: a card clicked as the cards went is the pick.
+        if self.hidden_at.is_some() && !self.watching(now) {
+            events.extend(self.tracker.settle());
+        }
+        if !self.tracker.hidden()
+            && let Some(at) = self.hidden_at.take()
+        {
+            self.hide_ended(now.saturating_duration_since(at));
+        }
         self.count_picks(level, now);
-        if events.iter().any(|e| matches!(e, Event::Picked(_) | Event::UnknownPick { .. })) {
+        if events
+            .iter()
+            .any(|e| matches!(e, Event::Picked(_) | Event::PickedGoing(_) | Event::UnknownPick { .. }))
+        {
             // A screen that follows a pick comes while the shop is still open.
             self.fast_until = Some(now + FAST_WINDOW);
         }
-        if self.tracker.cards_up() != self.listening {
-            self.listen(env, self.tracker.cards_up());
+        // The hook stays on while the cards are hidden: a click as they come back counts.
+        let want = self.tracker.cards_up() || self.tracker.hidden();
+        if want != self.listening {
+            self.listen(env, want);
         }
         // The next look follows what this one found: cards that just came up get the cards-up pace,
         // a pick the fast window.
@@ -1417,7 +1527,8 @@ impl<'a> Runner<'a> {
     fn pace(&self, level: i64, now: Instant) -> Option<Pace> {
         let dead = self.build.as_ref().is_some_and(|(b, _)| b.dead);
         let window = self.fast_until.is_some_and(|end| now < end);
-        Pace::of(level, self.regular_picks(), self.tracker.cards_up(), dead, window)
+        let cards = self.tracker.cards_up() || (self.tracker.hidden() && self.watching(now));
+        Pace::of(level, self.regular_picks(), cards, dead, window)
     }
 
     /// Follow the tracker's picks at `level`, at `now`. A new one is one of the four pick levels'
@@ -1459,6 +1570,32 @@ impl<'a> Runner<'a> {
         self.counts.iter().filter(|c| **c == Counts::Level).count()
     }
 
+    /// A hide that lasted `took`.
+    fn hide_ended(&mut self, took: Duration) {
+        self.hidden_for += took;
+        self.longest_hide = self.longest_hide.max(took);
+    }
+
+    /// Hidden cards still in `HIDDEN_WATCH`.
+    fn watching(&self, now: Instant) -> bool {
+        self.hidden_at.is_some_and(|at| now.saturating_duration_since(at) < HIDDEN_WATCH)
+    }
+
+    /// How soon after the last look a click while hidden can bring the next: the cards-up pace in
+    /// the watch, then half a second, so a fight's clicks can't drive the captures up.
+    fn click_gap(&self, now: Instant) -> Duration {
+        if self.watching(now) { SCAN_CARDS } else { SCAN_FAST }
+    }
+
+    /// The outside clicks past `OUTSIDE_SAID`, in one line, then the count starts again.
+    fn say_outside_more(&mut self) {
+        let n = std::mem::take(&mut self.outside_more);
+        self.outside_said = 0;
+        if n > 0 {
+            self.say(&format!("…and {n} more click{} outside the cards", if n == 1 { "" } else { "s" }));
+        }
+    }
+
     /// A failed capture with League in front. The hook stays: clicks still count against the cards'
     /// last frames. After `FAILING_SLOW` of these, the reader looks at the heartbeat's pace.
     fn failed_capture(&mut self, now: Instant, pause: Duration) {
@@ -1497,6 +1634,10 @@ impl<'a> Runner<'a> {
 
     fn report(&mut self, events: Vec<Event>) {
         for event in events {
+            // The outside clicks past the lines, before the pick's line.
+            if matches!(event, Event::Picked(_) | Event::PickedGoing(_) | Event::UnknownPick { .. }) {
+                self.say_outside_more();
+            }
             let line = match event {
                 Event::Shown(slots) => format!("Cards: {}", self.views(&slots)),
                 Event::Rerolled { slot, from, to } => {
@@ -1508,17 +1649,57 @@ impl<'a> Runner<'a> {
                         self.name(to)
                     )
                 }
+                Event::ReadLate { slot, id } => format!("Card {} read: {}", slot + 1, self.name(id)),
                 Event::Chose(slot) => format!("Clicked card {}", slot + 1),
+                Event::Outside { x, y, held } => {
+                    let Some(r) = self.game_window.map(|w| w.rect).filter(|r| r.w > 0 && r.h > 0) else {
+                        continue;
+                    };
+                    if self.outside_said == OUTSIDE_SAID {
+                        self.outside_more += 1;
+                        continue;
+                    }
+                    self.outside_said += 1;
+                    format!(
+                        "Click outside the cards at x {:.3}, y {:.3} of the game window{}",
+                        (x - r.x) as f32 / r.w as f32,
+                        (y - r.y) as f32 / r.h as f32,
+                        if held { ", made while they were out of view" } else { "" }
+                    )
+                }
+                Event::ChoiceDropped(slot) => {
+                    format!("The cards stayed after the click on card {}: it wasn't the pick", slot + 1)
+                }
                 Event::ChoiceCleared(slot) => {
                     format!("Card {} changed after the click: it was a reroll", slot + 1)
                 }
                 Event::Picked(id) => format!("Picked {}", self.name(id)),
-                Event::UnknownPick { clicks } => {
+                Event::PickedGoing(id) => {
+                    format!("Picked {} (clicked as the cards went out of view)", self.name(id))
+                }
+                Event::UnknownPick { clicked: Some(k), .. } => {
+                    format!(
+                        "Cards closed after a click on card {}, whose name was never read: unknown pick",
+                        k + 1
+                    )
+                }
+                Event::UnknownPick { clicks, clicked: None } => {
                     let s = if clicks == 1 { "" } else { "s" };
                     format!(
                         "Cards closed without a click on a card ({clicks} click{s} elsewhere): unknown pick"
                     )
                 }
+                Event::Hidden { went: Some(k), .. } => {
+                    format!(
+                        "Cards hidden right after a click on card {}: that's the pick unless they come back",
+                        k + 1
+                    )
+                }
+                Event::Hidden { clicks, went: None } => {
+                    let s = if clicks == 1 { "" } else { "s" };
+                    format!("Cards hidden with no card clicked ({clicks} click{s} elsewhere): not a pick")
+                }
+                Event::Back => "The same cards are back".into(),
                 Event::Reopened => "The same cards are back: that close wasn't a pick".into(),
             };
             let shown = line.starts_with("Cards: ");
@@ -1900,6 +2081,10 @@ pub(crate) mod tests {
         /// The game's clock, in seconds, in each answer `level` and `build` write: 0 by default, which
         /// they write as `JUST_STARTED`.
         pub clock: f64,
+        /// Mouse events the hook saw, and the most any one reached it after it happened, in ms:
+        /// `hook_stats` returns them and starts again.
+        pub hook_events: u64,
+        pub hook_late: u32,
     }
 
     impl FakeEnv {
@@ -1960,6 +2145,9 @@ pub(crate) mod tests {
         }
         fn clicks(&mut self) -> Vec<(i32, i32)> {
             std::mem::take(&mut self.clicks)
+        }
+        fn hook_stats(&mut self) -> (u64, u32) {
+            (std::mem::take(&mut self.hook_events), std::mem::take(&mut self.hook_late))
         }
     }
 
@@ -3234,14 +3422,20 @@ pub(crate) mod tests {
             let picked = if clicked {
                 pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[])
             } else {
+                // Two names read, and a click on the card whose name never was: an unknown pick.
+                *ocr.0.borrow_mut() = vec![line("Mystic Punch", 0.26), line("Sneakerhead", 0.5)];
                 in_mayhem_game(&mut env);
                 env.build(3, false);
                 env.window = Some(Window { rect: CLIENT, foreground: true });
                 env.screen = Some(capture_of(&screen_with_cards(true)).0);
                 r.tick(&mut env, t0);
-                let at = close_cards(&mut r, &mut env, t0, 0);
+                env.clicks = vec![(CLIENT.x + 1300, CLIENT.y + 450)];
+                r.tick(&mut env, ms(t0, 200));
+                let at = close_cards(&mut r, &mut env, t0, 200);
                 ocr.0.borrow_mut().clear();
                 assert_eq!(r.tracker.picks(), &[Pick::Unknown]);
+                let unknown = "Cards closed after a click on card 3, whose name was never read: unknown pick";
+                assert!(read_log(&dir, "game-").contains(unknown));
                 at
             };
             assert_eq!(r.tracker.picks().len(), picks_due(3));
@@ -3457,6 +3651,310 @@ pub(crate) mod tests {
         at
     }
 
+    /// A Mayhem game with the three cards up and read at `t0`.
+    fn cards_up_at_t0<'a>(ocr: &'a Script, dir: &Path, t0: Instant) -> (Runner<'a>, FakeEnv) {
+        let mut r = Runner::new(ocr, pack(), dir, t0);
+        let mut env = FakeEnv::default();
+        in_mayhem_game(&mut env);
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        r.tick(&mut env, t0);
+        assert!(r.tracker.cards_up());
+        (r, env)
+    }
+
+    fn looks(env: &FakeEnv) -> usize {
+        env.asked.iter().filter(|a| *a == "capture").count()
+    }
+
+    /// The cards gone with no click (the OCR cleared too, so the 30 s full read finds nothing).
+    fn hide(r: &mut Runner, env: &mut FakeEnv, ocr: &Script, t0: Instant, from_ms: u64) -> u64 {
+        ocr.0.borrow_mut().clear();
+        close_cards(r, env, t0, from_ms)
+    }
+
+    /// The cards back on screen and readable.
+    fn unhide(env: &mut FakeEnv, ocr: &Script) {
+        *ocr.0.borrow_mut() = three_cards().0.unwrap();
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    }
+
+    #[test]
+    fn hidden_cards_say_so_and_keep_the_hook() {
+        let dir = logs_dir("run-hidden");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
+        let at = hide(&mut r, &mut env, &ocr, t0, 0);
+        assert!(r.tracker.hidden() && env.listening, "hidden keeps the hook");
+        assert_eq!(r.tracker.picks(), &[]);
+        let game = read_log(&dir, "game-");
+        assert!(
+            game.contains("Cards hidden with no card clicked (0 clicks elsewhere): not a pick"),
+            "{game}"
+        );
+        assert!(!game.contains("unknown pick"), "{game}");
+        unhide(&mut env, &ocr);
+        tick_until(&mut r, &mut env, t0, at, at + 300);
+        let game = read_log(&dir, "game-");
+        assert!(
+            game.contains("The same cards are back") && !game.contains("that close wasn't a pick"),
+            "{game}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hidden_cards_keep_the_cards_pace_for_twenty_seconds_and_the_hook_all_along() {
+        let dir = logs_dir("run-hidden-watch");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
+        let hidden = hide(&mut r, &mut env, &ocr, t0, 0);
+        let before = looks(&env);
+        tick_until(&mut r, &mut env, t0, hidden, hidden + 10_000);
+        let n = looks(&env) - before;
+        assert!((48..=51).contains(&n), "the cards pace: {n} looks in 10 s");
+        tick_until(&mut r, &mut env, t0, hidden + 10_000, hidden + 20_400);
+        let before = looks(&env);
+        tick_until(&mut r, &mut env, t0, hidden + 20_400, hidden + 30_400);
+        let n = looks(&env) - before;
+        assert!((19..=21).contains(&n), "a pick owed: {n} looks in 10 s");
+        assert!(env.listening, "the hook stays on through the hide");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_click_long_into_a_hide_counts_at_the_next_look() {
+        // Picked late, when dead (36's check): the cards back after a long hide, clicked at once.
+        // A pick is owed, so the looks come every 0.5 s and a click can't bring one sooner.
+        let dir = logs_dir("run-hidden-click");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
+        let hidden = hide(&mut r, &mut env, &ocr, t0, 0);
+        // The last look at +30.0 s, the next due at +30.5 s; a click at +30.25 s.
+        tick_until(&mut r, &mut env, t0, hidden, hidden + 30_250);
+        unhide(&mut env, &ocr);
+        env.clicks = vec![(960, 450)];
+        let before = looks(&env);
+        tick_until(&mut r, &mut env, t0, hidden + 30_250, hidden + 30_450);
+        assert_eq!(looks(&env), before, "no look before the pace's");
+        tick_until(&mut r, &mut env, t0, hidden + 30_450, hidden + 30_550);
+        assert_eq!(looks(&env) - before, 1);
+        assert!(read_log(&dir, "game-").contains("Clicked card 2"));
+        ocr.0.borrow_mut().clear();
+        close_cards(&mut r, &mut env, t0, hidden + 30_550);
+        assert_eq!(r.tracker.picks(), &[Pick::Known(2)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_click_as_the_cards_go_is_the_pick_after_twenty_seconds_and_their_return_undoes_it() {
+        let dir = logs_dir("run-went");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
+        // A popup under the cursor: one look without the cards, then a click on card 2.
+        ocr.0.borrow_mut().clear();
+        env.screen = Some(capture_of(&screen_with_cards(false)).0);
+        r.tick(&mut env, ms(t0, 200));
+        env.clicks = vec![(960, 450)];
+        let gone = close_cards(&mut r, &mut env, t0, 200);
+        let game = read_log(&dir, "game-");
+        assert!(
+            game.contains(
+                "Cards hidden right after a click on card 2: that's the pick unless they come back"
+            ),
+            "{game}"
+        );
+        assert_eq!(r.tracker.picks(), &[]);
+        // The watch ends with no Back: that click was the pick, for the notes; the hook stays on.
+        tick_until(&mut r, &mut env, t0, gone, 21_500);
+        assert!(
+            read_log(&dir, "game-").contains("Picked Sneakerhead (clicked as the cards went out of view)")
+        );
+        assert_eq!(r.tracker.picks(), &[Pick::Known(2)]);
+        assert!(r.tracker.hidden() && env.listening, "still hidden, the hook on");
+        // Past the fast window, at the heartbeat: find a look, then click 100 ms after it, with the
+        // cards back. The look comes half a second after the last (the floor), not at once.
+        tick_until(&mut r, &mut env, t0, 21_500, 28_000);
+        let (before, mut at) = (looks(&env), 28_000);
+        while looks(&env) == before {
+            at += 50;
+            r.tick(&mut env, ms(t0, at));
+        }
+        unhide(&mut env, &ocr);
+        env.clicks = vec![(592, 450)];
+        let before = looks(&env);
+        tick_until(&mut r, &mut env, t0, at + 100, at + 450);
+        assert_eq!(looks(&env), before, "no look within half a second of the last");
+        tick_until(&mut r, &mut env, t0, at + 450, at + 550);
+        assert_eq!(looks(&env) - before, 1, "the click's look, at the floor");
+        let game = read_log(&dir, "game-");
+        assert!(
+            game.contains("The same cards are back: that close wasn't a pick")
+                && game.contains("Clicked card 1"),
+            "{game}"
+        );
+        assert_eq!(r.tracker.picks(), &[]);
+        ocr.0.borrow_mut().clear();
+        close_cards(&mut r, &mut env, t0, at + 550);
+        assert_eq!(r.tracker.picks(), &[Pick::Known(1)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pentakill_screen_clicked_as_it_went_stays_the_event_s_at_the_settle_and_at_the_next_screen() {
+        // 36 for 34's pick count, which asks `closed()` which screen a pick came from as it lands.
+        // Clicked as the cards went, the pick lands at the settle or at the next screen: each time
+        // from the hidden screen, so the event's pick stays the event's and level 3's stays owed.
+        let dir = logs_dir("run-went-event");
+        let t0 = Instant::now();
+        let mut event = pack();
+        for (a, id) in event.augments.iter_mut().zip([EVENT_CARDS[1], EVENT_CARDS[2], EVENT_CARDS[0]]) {
+            a.id = id;
+        }
+        for next_screen in [false, true] {
+            let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+            let mut r = Runner::new(&ocr, event.clone(), &dir, t0);
+            let mut env = FakeEnv::default();
+            in_mayhem_game(&mut env);
+            env.build(3, false);
+            env.screen = Some(capture_of(&screen_with_cards(true)).0);
+            r.tick(&mut env, t0);
+            // A look without the cards, a click on card 2 (THRASH's id) as they go, then the hide.
+            ocr.0.borrow_mut().clear();
+            env.screen = Some(capture_of(&screen_with_cards(false)).0);
+            r.tick(&mut env, ms(t0, 200));
+            env.clicks = vec![(960, 450)];
+            let gone = close_cards(&mut r, &mut env, t0, 200);
+            assert_eq!(r.tracker.picks(), &[], "next screen {next_screen}");
+            if next_screen {
+                // Within the watch: two cards changed, another screen.
+                *ocr.0.borrow_mut() = vec![line("Blade Waltz", 0.26), line("Mystic Punch", 0.5)];
+                env.screen = Some(capture_of(&screen_with_cards(true)).0);
+                tick_until(&mut r, &mut env, t0, gone, gone + 500);
+                assert!(r.tracker.cards_up());
+            } else {
+                tick_until(&mut r, &mut env, t0, gone, 21_500);
+                assert!(r.tracker.hidden(), "settled, still hidden");
+            }
+            assert_eq!(r.tracker.picks(), &[Pick::Known(EVENT_CARDS[2])], "next screen {next_screen}");
+            let events: Vec<bool> = r.counts.iter().map(|c| matches!(c, Counts::Event)).collect();
+            assert_eq!((events, r.regular_picks()), (vec![true], 0), "next screen {next_screen}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_capture_while_hidden_drops_the_click_held_for_the_next_look() {
+        let dir = logs_dir("run-hidden-no-look");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
+        let at = hide(&mut r, &mut env, &ocr, t0, 0);
+        env.clicks = vec![(960, 450)];
+        env.screen = None; // the capture fails
+        tick_until(&mut r, &mut env, t0, at, at + 250);
+        unhide(&mut env, &ocr);
+        tick_until(&mut r, &mut env, t0, at + 250, at + 700);
+        let game = read_log(&dir, "game-");
+        assert!(game.contains("The same cards are back") && !game.contains("Clicked card 2"), "{game}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hidden_cards_that_never_come_back_are_an_unknown_pick_at_the_game_s_end() {
+        let dir = logs_dir("run-hidden-gone");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
+        let at = hide(&mut r, &mut env, &ocr, t0, 0);
+        assert_eq!(r.tracker.picks(), &[], "no pick until the game's end (R2-7)");
+        env.hook_events = 1234;
+        env.hook_late = 16;
+        env.session("EndOfGame", 2400, 77);
+        tick_until(&mut r, &mut env, t0, at, at + 2_000);
+        let game = read_log(&dir, "game-");
+        let unknown = game
+            .find("Cards closed without a click on a card (0 clicks elsewhere): unknown pick")
+            .expect(&game);
+        assert!(unknown < game.find("Game over").expect(&game), "{game}");
+        assert!(game.contains("Picks recorded: unknown"), "{game}");
+        assert!(game.contains("Cards hidden: 1 time, "), "{game}");
+        assert!(
+            game.contains("Mouse hook: 1234 mouse events, the slowest reached Augur 16 ms after it happened"),
+            "{game}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_game_without_a_hide_says_so() {
+        let dir = logs_dir("run-hidden-never");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
+        env.session("EndOfGame", 2400, 77);
+        tick_until(&mut r, &mut env, t0, 0, 2_000);
+        assert!(read_log(&dir, "game-").contains("Cards hidden: never"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hidden_cards_followed_by_other_cards_are_an_unknown_pick_before_the_new_cards() {
+        let dir = logs_dir("run-hidden-next");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
+        let at = hide(&mut r, &mut env, &ocr, t0, 0);
+        // `pack()` holds only names 1–4: another screen is those names in other slots.
+        *ocr.0.borrow_mut() =
+            vec![line("Blade Waltz", 0.26), line("Mystic Punch", 0.5), line("Sneakerhead", 0.74)];
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        tick_until(&mut r, &mut env, t0, at, at + 400);
+        let game = read_log(&dir, "game-");
+        assert!(game.find("unknown pick").expect(&game) < game.rfind("Cards: ").unwrap(), "{game}");
+        assert_eq!(r.tracker.picks(), &[Pick::Unknown]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clicks_outside_the_cards_say_where_they_landed_five_times_a_screen() {
+        let dir = logs_dir("run-outside");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
+        // Under the right card's frame (y 227–691 at 1080p): 1301/1920, 712/1080; then five more.
+        env.clicks = vec![(1301, 712), (10, 10), (20, 10), (30, 10), (40, 10), (50, 10), (60, 10)];
+        tick_until(&mut r, &mut env, t0, 0, 300);
+        let game = read_log(&dir, "game-");
+        assert!(game.contains("Click outside the cards at x 0.678, y 0.659 of the game window"), "{game}");
+        assert_eq!(game.matches("Click outside the cards").count(), 5, "{game}");
+        env.clicks = vec![(960, 450)];
+        tick_until(&mut r, &mut env, t0, 300, 500);
+        ocr.0.borrow_mut().clear();
+        close_cards(&mut r, &mut env, t0, 500);
+        let game = read_log(&dir, "game-");
+        let more = game.find("…and 2 more clicks outside the cards").expect(&game);
+        assert!(more < game.find("Picked Sneakerhead").expect(&game), "{game}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_card_read_late_is_logged_once() {
+        // Smolder's 23:10:35 screen: one card unread at first.
+        let dir = logs_dir("run-read-late");
+        let ocr = Script(std::cell::RefCell::new(vec![line("Mystic Punch", 0.26), line("Sneakerhead", 0.5)]));
+        let t0 = Instant::now();
+        let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
+        assert!(read_log(&dir, "game-").contains("| (unread)"));
+        *ocr.0.borrow_mut() = three_cards().0.unwrap();
+        tick_until(&mut r, &mut env, t0, 0, 12_000);
+        assert_eq!(read_log(&dir, "game-").matches("Card 3 read: Symphony of War").count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn reads_the_cards_tracks_a_click_and_records_the_pick() {
         let dir = logs_dir("pick");
@@ -3540,7 +4038,11 @@ pub(crate) mod tests {
         *ocr.0.borrow_mut() =
             vec![line("Mystic Punch", 0.26), line("Blade Waltz", 0.5), line("Symphony of War", 0.74)];
         r.tick(&mut env, ms(t0, 11_000));
-        close_cards(&mut r, &mut env, t0, 11_000);
+        // Hidden with no card chosen, then another screen: the hidden one was an unknown pick.
+        let at = hide(&mut r, &mut env, &ocr, t0, 11_000);
+        *ocr.0.borrow_mut() = vec![line("Blade Waltz", 0.26), line("Mystic Punch", 0.5)];
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        tick_until(&mut r, &mut env, t0, at, at + 500);
         let game = read_log(&dir, "game-");
         for line in [
             "Clicked card 2",
@@ -3774,8 +4276,12 @@ pub(crate) mod tests {
         env.window = front;
         close_cards(&mut r, &mut env, t0, 500);
         let game = read_log(&dir, "game-");
-        assert!(game.contains("unknown pick"), "{game}");
+        assert!(
+            game.contains("Cards hidden with no card clicked (0 clicks elsewhere): not a pick"),
+            "{game}"
+        );
         assert!(!game.contains("Clicked card"), "{game}");
+        assert_eq!(r.tracker.picks(), &[]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3790,11 +4296,11 @@ pub(crate) mod tests {
         env.screen = Some(capture_of(&screen_with_cards(true)).0);
         r.tick(&mut env, t0);
         let at = close_cards(&mut r, &mut env, t0, 0);
-        assert!(!r.tracker.cards_up(), "the first screen closed");
+        assert!(!r.tracker.cards_up(), "the cards hidden");
         env.screen = Some(capture_of(&screen_with_cards(true)).0);
-        // After a pick the reader looks each half second for a while.
+        // Hidden cards keep the cards-up pace for a while.
         r.tick(&mut env, ms(t0, at + 500));
-        assert!(r.tracker.cards_up(), "a second screen");
+        assert!(r.tracker.cards_up(), "the same cards back");
         let game = read_log(&dir, "game-");
         let line = "The mouse hook was refused, so picks will be unknown";
         assert_eq!(game.matches(line).count(), 1, "{game}");
@@ -4405,8 +4911,8 @@ pub(crate) mod tests {
             let pace = r.pace(3, ms(t0, picked + 6_000));
             assert_eq!(pace, Some(if owed { Pace::Owed } else { Pace::Alive }), "event {owed}");
         }
-        // Cards closed without a click: an unknown pick, the event's on its screen, else a pick
-        // level's.
+        // Cards hidden with no click, then another screen: an unknown pick, the event's on its
+        // screen, else a pick level's.
         for (pack, owed) in [(event, true), (pack(), false)] {
             let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
             let mut r = Runner::new(&ocr, pack, &dir, t0);
@@ -4416,10 +4922,13 @@ pub(crate) mod tests {
             env.window = Some(Window { rect: CLIENT, foreground: true });
             env.screen = Some(capture_of(&screen_with_cards(true)).0);
             r.tick(&mut env, t0);
-            let closed = close_cards(&mut r, &mut env, t0, 0);
+            let hidden = close_cards(&mut r, &mut env, t0, 0);
+            // Two cards changed: another screen, for both packs.
+            *ocr.0.borrow_mut() = vec![line("Blade Waltz", 0.26), line("Mystic Punch", 0.5)];
+            env.screen = Some(capture_of(&screen_with_cards(true)).0);
+            tick_until(&mut r, &mut env, t0, hidden, hidden + 500);
             assert_eq!(r.tracker.picks(), &[Pick::Unknown]);
-            let pace = r.pace(3, ms(t0, closed + 6_000));
-            assert_eq!(pace, Some(if owed { Pace::Owed } else { Pace::Alive }), "event {owed}");
+            assert_eq!(r.regular_picks(), if owed { 0 } else { 1 }, "event {owed}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4435,12 +4944,16 @@ pub(crate) mod tests {
             *ocr.0.borrow_mut() = vec![line(names[0], 0.26), line(names[1], 0.5)];
             env.screen = Some(capture_of(&screen_with_cards(true)).0);
         };
-        // Level 3's pick, then a screen right after it (an event's follow-up), closed without a click.
+        // A click on the third card, whose name these screens never read: an unknown pick.
+        let unread_card = (CLIENT.x + 1300, CLIENT.y + 450);
+        // Level 3's pick, then a screen right after it (an event's follow-up), closed with no pick
+        // known.
         let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
         screen(&ocr, &mut env, ["Sneakerhead", "Blade Waltz"]);
         tick_until(&mut r, &mut env, t0, picked, picked + 1_000);
         assert!(r.tracker.cards_up());
         ocr.0.borrow_mut().clear();
+        env.clicks = vec![unread_card];
         let closed = close_cards(&mut r, &mut env, t0, picked + 1_000);
         assert_eq!(r.tracker.picks(), &[Pick::Known(3), Pick::Unknown]);
         assert_eq!((levels(&r), r.regular_picks()), (vec![true, false], 1));
@@ -4450,6 +4963,7 @@ pub(crate) mod tests {
         assert_eq!(r.tracker.picks(), &[Pick::Known(3)]);
         assert_eq!(levels(&r), vec![true]);
         ocr.0.borrow_mut().clear();
+        env.clicks = vec![unread_card];
         let closed = close_cards(&mut r, &mut env, t0, closed + 1_000);
         assert_eq!(levels(&r), vec![true, false]);
         // Well past that close (`FAST_WINDOW`), level 7 reached, its screen opened only at level 9: it
@@ -4461,6 +4975,7 @@ pub(crate) mod tests {
         screen(&ocr, &mut env, ["Mystic Punch", "Blade Waltz"]);
         tick_until(&mut r, &mut env, t0, closed + 2_000, closed + 3_000);
         ocr.0.borrow_mut().clear();
+        env.clicks = vec![unread_card];
         let closed = close_cards(&mut r, &mut env, t0, closed + 3_000);
         assert_eq!(levels(&r), vec![true, false, true]);
         assert_eq!(r.pace(9, ms(t0, closed + 6_000)), Some(Pace::Alive), "both pick levels' picks are in");
@@ -4478,6 +4993,8 @@ pub(crate) mod tests {
             *ocr.0.borrow_mut() = vec![line(names[0], 0.26), line(names[1], 0.5)];
             env.screen = Some(capture_of(&screen_with_cards(true)).0);
         };
+        // A click on the third card, whose name these screens never read: an unknown pick.
+        let unread_card = (CLIENT.x + 1300, CLIENT.y + 450);
         let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
         // An extra screen first shown at level 6, still up when level 7 comes, then closed.
         env.build(6, false);
@@ -4489,12 +5006,14 @@ pub(crate) mod tests {
         tick_until(&mut r, &mut env, t0, picked + 3_000, picked + 5_000);
         assert_eq!(r.watcher.game().map(|g| g.level), Some(7));
         ocr.0.borrow_mut().clear();
+        env.clicks = vec![unread_card];
         let closed = close_cards(&mut r, &mut env, t0, picked + 5_000);
         assert_eq!(levels(&r), vec![true, true], "due when it closed: it counts for level 7");
         // Level 7's own screen after it: the extra, by count.
         screen(&ocr, &mut env, ["Mystic Punch", "Blade Waltz"]);
         tick_until(&mut r, &mut env, t0, closed, closed + 1_000);
         ocr.0.borrow_mut().clear();
+        env.clicks = vec![unread_card];
         let closed = close_cards(&mut r, &mut env, t0, closed + 1_000);
         assert_eq!(levels(&r), vec![true, true, false]);
         assert_eq!(r.regular_picks(), 2, "two pick levels, two picks: neither counted twice");
@@ -4505,18 +5024,20 @@ pub(crate) mod tests {
     #[test]
     fn an_augur_started_late_counts_its_first_screen_as_a_pick_level_s() {
         let dir = logs_dir("late-screen");
-        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let two = vec![line("Mystic Punch", 0.26), line("Sneakerhead", 0.5)];
+        let ocr = Script(std::cell::RefCell::new(two));
         let t0 = Instant::now();
         let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv::default();
         // Augur comes in at level 12, with three picks due and none recorded; a screen closes
-        // without a click.
+        // after a click on its card never read.
         in_mayhem_game(&mut env);
         env.build(12, false);
         env.window = Some(Window { rect: CLIENT, foreground: true });
         env.screen = Some(capture_of(&screen_with_cards(true)).0);
         tick_until(&mut r, &mut env, t0, 0, 1_000);
         ocr.0.borrow_mut().clear();
+        env.clicks = vec![(CLIENT.x + 1300, CLIENT.y + 450)];
         let closed = close_cards(&mut r, &mut env, t0, 1_000);
         assert_eq!((r.tracker.picks(), levels(&r)), (&[Pick::Unknown][..], vec![true]));
         assert_eq!(r.pace(12, ms(t0, closed + 6_000)), Some(Pace::Owed), "two more due");
@@ -5076,7 +5597,8 @@ pub(crate) mod tests {
     #[test]
     fn an_unknown_pick_saves_no_field_names_and_the_known_one_after_it_does() {
         let dir = logs_dir("live-fields-unknown");
-        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let two = vec![line("Mystic Punch", 0.26), line("Sneakerhead", 0.5)];
+        let ocr = Script(std::cell::RefCell::new(two));
         let t0 = Instant::now();
         let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv::default();
@@ -5085,8 +5607,11 @@ pub(crate) mod tests {
         env.window = Some(Window { rect: CLIENT, foreground: true });
         env.screen = Some(capture_of(&screen_with_cards(true)).0);
         r.tick(&mut env, t0);
-        // The cards go unread for five looks, with no click: an unknown pick, and answers after it.
-        let at = close_cards(&mut r, &mut env, t0, 0);
+        // A click on the card whose name was never read, then the cards go: an unknown pick, and
+        // answers after it.
+        env.clicks = vec![(CLIENT.x + 1300, CLIENT.y + 450)];
+        r.tick(&mut env, ms(t0, 200));
+        let at = close_cards(&mut r, &mut env, t0, 200);
         ocr.0.borrow_mut().clear();
         assert_eq!(r.tracker.picks(), &[Pick::Unknown]);
         tick_until(&mut r, &mut env, t0, at, at + 6_000);
@@ -5697,7 +6222,7 @@ pub(crate) mod tests {
     #[test]
     fn the_unknown_pick_line_counts_the_clicks_outside_the_cards() {
         let dir = logs_dir("clicks");
-        let ocr = three_cards();
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
         let t0 = Instant::now();
         let mut r = Runner::new(&ocr, pack(), &dir, t0);
         let mut env = FakeEnv::default();
@@ -5706,7 +6231,11 @@ pub(crate) mod tests {
         r.tick(&mut env, t0);
         env.clicks = vec![(960, 760), (100, 100)];
         r.tick(&mut env, ms(t0, 500));
-        close_cards(&mut r, &mut env, t0, 500);
+        // Hidden with no card clicked, then another screen.
+        let at = hide(&mut r, &mut env, &ocr, t0, 500);
+        *ocr.0.borrow_mut() = vec![line("Blade Waltz", 0.26), line("Mystic Punch", 0.5)];
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        tick_until(&mut r, &mut env, t0, at, at + 500);
         let game = read_log(&dir, "game-");
         assert!(
             game.contains("Cards closed without a click on a card (2 clicks elsewhere): unknown pick"),

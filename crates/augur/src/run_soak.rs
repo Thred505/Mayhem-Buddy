@@ -456,6 +456,63 @@ fn one_unreadable_look_keeps_the_cards_up() {
 }
 
 #[test]
+fn a_popup_over_the_cards_then_a_pick_as_they_come_back_is_a_known_pick() {
+    // Item 13's second (2026-12-08): the cards gone 2 s with no click, then clicked the moment they
+    // come back, before a look has seen them.
+    let dir = logs_dir("popup");
+    let ocr = Lines(RefCell::new(three_names()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut e = Counted::default();
+    in_game(&mut e.env, 77);
+    e.env.screen = Some(cards());
+    let mut at = 0;
+    run_until(&mut r, &mut e, t0, &mut at, 1_000);
+    assert!(r.tracker.cards_up() && e.hooked);
+    e.env.screen = Some(no_cards());
+    ocr.0.borrow_mut().clear();
+    run_until(&mut r, &mut e, t0, &mut at, 3_000);
+    assert!(r.tracker.hidden() && e.hooked && e.stops == 0, "the hook stays on while hidden");
+    e.env.screen = Some(cards());
+    *ocr.0.borrow_mut() = three_names();
+    e.env.clicks = vec![(960, 450)];
+    // The next look (the cards pace, in the watch) still finds them: the pick's animation. A click
+    // in the watch brings no look sooner (R2-7): the click check's tests are in run.rs.
+    run_until(&mut r, &mut e, t0, &mut at, 3_300);
+    assert!(read_log(&dir, "game-").contains("Clicked card 2"));
+    e.env.screen = Some(no_cards());
+    ocr.0.borrow_mut().clear();
+    run_until(&mut r, &mut e, t0, &mut at, 5_000);
+    assert_eq!(r.tracker.picks(), &[Pick::Known(2)]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_long_hover_then_a_click_on_the_hovered_card_is_a_known_pick() {
+    // B-4 (R2-1, R2-2): a tooltip over the titles for 2.6 s. The pixel check still sees the cards;
+    // the first unread look is read, the next ones repeat it (`Same`). Then a click on card 3.
+    let dir = logs_dir("long-hover");
+    let ocr = Lines(RefCell::new(three_names()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut e = Counted::default();
+    in_game(&mut e.env, 77);
+    e.env.screen = Some(cards());
+    let mut at = 0;
+    run_until(&mut r, &mut e, t0, &mut at, 1_000);
+    ocr.0.borrow_mut().clear();
+    e.env.screen = Some(cards_unreadable());
+    run_until(&mut r, &mut e, t0, &mut at, 3_600);
+    assert!(r.tracker.cards_up() && e.hooked && e.stops == 0, "the cards stay up through the hover");
+    e.env.clicks = vec![(1328, 450)];
+    run_until(&mut r, &mut e, t0, &mut at, 3_800);
+    e.env.screen = Some(no_cards());
+    run_until(&mut r, &mut e, t0, &mut at, 6_000);
+    assert_eq!(r.tracker.picks(), &[Pick::Known(3)]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_game_saves_five_unread_bands_then_says_so_once_a_minute() {
     let dir = logs_dir("unread-cap");
     // Three bands, each up for 4 s (8 looks): read twice in a row at the 2 s retry, so each is
@@ -587,7 +644,8 @@ fn fullscreen_with_the_cards_up_stops_the_hook_and_drops_its_clicks() {
     run_until(&mut r, &mut e, t0, &mut at, 23_000);
     let game = read_log(&dir, "game-");
     assert!(!game.contains("Clicked card") && !game.contains("Picked"), "{game}");
-    assert!(game.contains("unknown pick"), "{game}");
+    assert!(game.contains("Cards hidden with no card clicked (0 clicks elsewhere): not a pick"), "{game}");
+    assert_eq!(r.tracker.picks(), &[]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -773,6 +831,20 @@ fn each_state_wakes_the_loop_within_its_budget() {
     assert_eq!(r.status(), Status::InGame);
     let (wakes, ..) = a_minute(&mut r, &mut e, t0, &mut at);
     assert!(wakes <= 125, "pick owed: {wakes} wakes");
+    // Cards hidden, after the 20 s watch: a look every 0.5 s (a pick owed), and no click check (a
+    // click can't bring a look sooner at that pace).
+    e.env.window = Some(SMALL);
+    e.env.screen = Some(small_cards()); // the small game's cards (see `small_no_cards`)
+    *ocr.0.borrow_mut() = three_names();
+    run_like_app(&mut r, &mut e, t0, &mut at, 1_000);
+    ocr.0.borrow_mut().clear();
+    e.env.screen = Some(small_no_cards());
+    run_like_app(&mut r, &mut e, t0, &mut at, 25_000);
+    assert!(r.tracker.hidden());
+    let (wakes, captures, _) = a_minute(&mut r, &mut e, t0, &mut at);
+    // Measured 150 wakes: 120 looks at 0.5 s and 30 two-second polls, because after the hide's
+    // 200 ms looks the looks are off the poll grid; plus 20 %.
+    assert!(wakes <= 180 && captures <= 125, "hidden: {wakes} wakes, {captures} captures");
     // The cards come up, the middle one is clicked, they close.
     *ocr.0.borrow_mut() = three_names();
     e.env.screen = Some(small_cards());
@@ -819,6 +891,59 @@ fn each_state_wakes_the_loop_within_its_budget() {
     let (wakes, captures, _) = a_minute(&mut r, &mut e, t0, &mut at);
     assert!(wakes <= 330 && captures == 0, "Fullscreen: {wakes} wakes, {captures} captures");
     assert!(!e.hooked && on_screen(&e).is_none(), "Fullscreen: the hook is off and the overlay hidden");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_settled_hide_through_a_fight_of_clicks_keeps_to_the_hidden_budget() {
+    // 36: a settled screen can stay hidden for minutes. Its click check and the looks the clicks
+    // bring stay within 1,250 wakes and 125 captures a minute in a fight full of left clicks.
+    let dir = logs_dir("wakes-settled");
+    let ocr = Lines(RefCell::new(three_names()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut e = like_app();
+    in_game(&mut e.env, 77);
+    e.env.window = Some(SMALL);
+    e.env.screen = Some(small_cards());
+    let mut at = 0;
+    run_like_app(&mut r, &mut e, t0, &mut at, 1_000);
+    assert!(r.tracker.cards_up() && e.hooked);
+    // A popup under the cursor: one look without the cards, then a click on the middle card.
+    ocr.0.borrow_mut().clear();
+    e.env.screen = Some(small_no_cards());
+    run_like_app(&mut r, &mut e, t0, &mut at, 250);
+    e.env.clicks = vec![MIDDLE_CARD];
+    run_like_app(&mut r, &mut e, t0, &mut at, 22_000);
+    assert_eq!(r.tracker.picks(), &[Pick::Known(2)], "settled");
+    assert!(r.tracker.hidden() && e.hooked);
+    // A minute of fighting: a left click every 250 ms, where the middle card was and elsewhere.
+    let (captures, mut wakes) = (e.captures, 0);
+    for i in 0..240 {
+        e.env.clicks = vec![if i % 2 == 0 { MIDDLE_CARD } else { CORNER }];
+        wakes += run_like_app(&mut r, &mut e, t0, &mut at, 250);
+    }
+    let captures = e.captures - captures;
+    assert!(wakes <= 1_250 && captures <= 125, "settled: {wakes} wakes, {captures} captures");
+    assert!(r.tracker.hidden() && e.hooked && r.tracker.picks() == [Pick::Known(2)]);
+    // The cards back, and the left card clicked: that close wasn't the pick, this one is.
+    *ocr.0.borrow_mut() = three_names();
+    e.env.screen = Some(small_cards());
+    e.env.clicks = vec![LEFT_CARD];
+    // The click's look (within half a second) reads them; the pick then makes them go, before a
+    // third read would drop the tentative choice.
+    for _ in 0..20 {
+        if r.tracker.cards_up() {
+            break;
+        }
+        run_like_app(&mut r, &mut e, t0, &mut at, 50);
+    }
+    assert!(r.tracker.cards_up(), "read within a second of the click");
+    ocr.0.borrow_mut().clear();
+    e.env.screen = Some(small_no_cards());
+    run_like_app(&mut r, &mut e, t0, &mut at, 2_000);
+    assert!(read_log(&dir, "game-").contains("The same cards are back: that close wasn't a pick"));
+    assert_eq!(r.tracker.picks(), &[Pick::Known(1)]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
