@@ -73,7 +73,7 @@ fn main() {
         ("main-in-game", Status::InGame),
         ("main-borderless", Status::SetBorderless),
     ];
-    let windows = startups.len() + mains.len();
+    let windows = startups.len() + mains.len() + 2;
     for (name, st) in mains {
         let view = status::View {
             status: st,
@@ -85,6 +85,22 @@ fn main() {
         let img =
             raster::render_window(theme::MAIN_WIDTH, scale, theme::BG, faces(fonts_dir.as_deref()), |ui| {
                 status::draw(ui, &view, status::Row::Buttons);
+            });
+        img.save(out.join(format!("{name}.png"))).expect("save the PNG");
+    }
+    // The bottom row asking before it clears the logs, and just after.
+    let rows = [("main-asking", status::Row::Asking), ("main-cleared", status::Row::Cleared)];
+    for (name, row) in rows {
+        let view = status::View {
+            status: Status::InGame,
+            champion: Some("Senna".into()),
+            data: data.clone(),
+            logs_on: true,
+            cleared: 0,
+        };
+        let img =
+            raster::render_window(theme::MAIN_WIDTH, scale, theme::BG, faces(fonts_dir.as_deref()), |ui| {
+                status::draw(ui, &view, row);
             });
         img.save(out.join(format!("{name}.png"))).expect("save the PNG");
     }
