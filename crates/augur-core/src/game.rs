@@ -310,6 +310,10 @@ pub const NOT_A_BUY: [i64; 5] = [13, 2052, 3340, 3363, 3364];
 /// items never list them, and one bought is neither on the list nor off it. Elixirs and wards
 /// aren't potions.
 pub const POTIONS: [i64; 3] = [2003, 2031, 2033];
+/// The Pentakill event's cards, GoH_PentakillAug_Q, W, E and R: HEAVY, POWER, THRASH and DOOM. One
+/// comes on a screen of its own, beside the four pick levels', so it never counts as theirs, and the
+/// match history lists it out of place. 3176 is the event's HUD holder, never a card.
+pub const EVENT_CARDS: [i64; 4] = [3170, 3171, 3172, 3173];
 
 /// Why the starting items ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

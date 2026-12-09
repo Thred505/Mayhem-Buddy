@@ -1547,10 +1547,21 @@ impl<'a> Runner<'a> {
         self.game_log = None;
     }
 
+    /// The pick check's lines: how many match, one per recorded pick, and the history's picks left
+    /// over. A pick after the last one the history has, when the history is full or more than
+    /// `HISTORY_SLOTS` were recorded, says the history keeps no more.
     fn report_check(&mut self, game_id: i64, picks: &[Pick], history: &[i64]) {
-        let lines = check(picks, history);
+        let checked = check(picks, history, |id| self.pack.augment(id).is_some());
+        let lines = checked.lines;
         let matches = lines.iter().filter(|c| matches!(c, Check::Match(_))).count();
-        self.say(&format!("Pick check, game {game_id}: {matches} of {} picks match", history.len()));
+        self.say(&format!("Pick check, game {game_id}: {matches} of {} picks match", lines.len()));
+        let full = if history.len() >= riot::HISTORY_SLOTS || picks.len() > riot::HISTORY_SLOTS {
+            format!(", which keeps {}", riot::HISTORY_SLOTS)
+        } else {
+            String::new()
+        };
+        // Only a pick after the last one the history has can be past its slots.
+        let tail = lines.iter().rposition(|c| !matches!(c, Check::Extra(_))).map_or(0, |last| last + 1);
         for (i, c) in lines.iter().enumerate() {
             let line = match *c {
                 Check::Match(id) => format!("{}: match", self.name(id)),
@@ -1562,10 +1573,16 @@ impl<'a> Runner<'a> {
                     )
                 }
                 Check::Unknown { history } => format!("unknown, the history says {}", self.name(history)),
-                Check::Missed { history } => format!("not recorded, the history says {}", self.name(history)),
-                Check::Extra(p) => format!("recorded {}, not in the history", self.pick_names(&[p])),
+                Check::Extra(p) => {
+                    let full = if i >= tail { full.as_str() } else { "" };
+                    format!("recorded {}, not in the history{full}", self.pick_names(&[p]))
+                }
             };
             self.say(&format!("  {}. {line}", i + 1));
+        }
+        if !checked.extras.is_empty() {
+            let names: Vec<String> = checked.extras.iter().map(|id| self.name(*id)).collect();
+            self.say(&format!("  Also in the history, not recorded: {}", names.join(", ")));
         }
     }
 
@@ -2248,13 +2265,58 @@ pub(crate) mod tests {
             "Champion: Annie",
             "Level 3",
             "Game over. Picks recorded: none",
-            "Pick check, game 77: 0 of 2 picks match",
-            "  1. not recorded, the history says Sneakerhead",
-            "  2. not recorded, the history says Symphony of War",
+            "Pick check, game 77: 0 of 0 picks match",
+            "  Also in the history, not recorded: Sneakerhead, Symphony of War",
         ] {
             assert!(game.contains(line), "{line:?} in\n{game}");
         }
         assert!(read_log(&dir, "augur.log").contains("Pick check, game 77"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_pick_check_lines_up_around_the_history_s_extras_and_names_its_six_slots() {
+        let dir = logs_dir("pick-check-extras");
+        let ocr = FakeOcr(None);
+        let mut r = Runner::new(&ocr, pack(), &dir, Instant::now());
+        // As in the Pentakill games: the event's holder first, an event pick before the pick it
+        // followed, and a full history without the last pick. 3170 and up aren't in the pack.
+        let recorded = [Pick::Known(1), Pick::Known(2), Pick::Known(3), Pick::Known(3170)];
+        r.report_check(5, &recorded, &[3176, 2, 1, 3, 3177, 3178]);
+        let log = read_log(&dir, "augur.log");
+        let lines: Vec<&str> = log.lines().map(|l| &l[20..]).collect();
+        assert_eq!(
+            lines[lines.len() - 6..],
+            [
+                "Pick check, game 5: 3 of 4 picks match",
+                "  1. Mystic Punch: match",
+                "  2. Sneakerhead: match",
+                "  3. Symphony of War: match",
+                "  4. recorded augment 3170, not in the history, which keeps 6",
+                "  Also in the history, not recorded: augment 3176, augment 3177, augment 3178",
+            ],
+            "{log}"
+        );
+        // Seven picks recorded, five in the history: the history keeps six.
+        let seven = [1, 2, 3, 1, 2, 3, 4].map(Pick::Known);
+        r.report_check(7, &seven, &[1, 2, 3, 1, 2]);
+        let log = read_log(&dir, "augur.log");
+        assert!(log.contains("  6. recorded Symphony of War, not in the history, which keeps 6\n"), "{log}");
+        assert!(log.contains("  7. recorded Blade Waltz, not in the history, which keeps 6\n"), "{log}");
+        // A full history says nothing of its slots for a pick before the last one it has.
+        r.report_check(
+            8,
+            &[Pick::Known(1), Pick::Unknown, Pick::Known(2), Pick::Known(3)],
+            &[3176, 1, 2, 3, 3177, 3178],
+        );
+        let log = read_log(&dir, "augur.log");
+        assert!(log.contains("Pick check, game 8: 3 of 4 picks match\n"), "{log}");
+        assert!(log.contains("  2. recorded unknown, not in the history\n"), "{log}");
+        // A history with room left says nothing of its slots.
+        r.report_check(6, &[Pick::Known(1), Pick::Unknown], &[1]);
+        let log = read_log(&dir, "augur.log");
+        assert!(log.contains("Pick check, game 6: 1 of 2 picks match\n"), "{log}");
+        assert!(log.contains("  2. recorded unknown, not in the history\n"), "{log}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5449,7 +5511,7 @@ pub(crate) mod tests {
             }
             let game = read_log(&dir, "game-");
             assert!(
-                game.contains(&format!("Pick check, game {id}: 0 of 1 picks match")),
+                game.contains(&format!("Pick check, game {id}: 0 of 0 picks match")),
                 "game {id}:\n{game}"
             );
         }

@@ -5,6 +5,7 @@
 //! same screen" are Hexsight's rules from real games (adapted from Hexsight
 //! (github.com/bard58/hexsight, MIT; see THIRD-PARTY-NOTICES.md)).
 
+use crate::game::EVENT_CARDS;
 use crate::geometry::Rect;
 
 /// Looks without cards in a row before the cards count as closed: about a second at the cards-up
@@ -184,28 +185,105 @@ pub enum Check {
     Unknown {
         history: i64,
     },
-    /// In the history, never recorded.
-    Missed {
-        history: i64,
-    },
     /// Recorded, not in the history.
     Extra(Pick),
 }
 
-/// Line the recorded picks up with the match history's, both in pick order.
-pub fn check(recorded: &[Pick], history: &[i64]) -> Vec<Check> {
-    (0..recorded.len().max(history.len()))
-        .filter_map(|i| {
-            Some(match (recorded.get(i).copied(), history.get(i).copied()) {
-                (Some(Pick::Known(r)), Some(h)) if r == h => Check::Match(h),
-                (Some(Pick::Known(r)), Some(h)) => Check::Mismatch { recorded: r, history: h },
-                (Some(Pick::Unknown), Some(h)) => Check::Unknown { history: h },
-                (None, Some(h)) => Check::Missed { history: h },
-                (Some(p), None) => Check::Extra(p),
-                (None, None) => return None,
-            })
+/// The post-game check: a line per recorded pick, in pick order, and the history's picks left
+/// over.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PickCheck {
+    pub lines: Vec<Check>,
+    /// In the history, lined up with no recorded pick, in its order: an event's holder or extra
+    /// picks, or a pick Augur didn't see.
+    pub extras: Vec<i64>,
+}
+
+/// Line the recorded picks up with the match history's, where `known` says an id is an augment
+/// (one that isn't, such as an event's holder, never stands for a pick). The history lists an
+/// event's card (`EVENT_CARDS`) out of place, so: first an event's card matches wherever the history
+/// has it; then the longest run of the other picks the two share in order; then a recorded pick
+/// found elsewhere in the history matches out of place; then, between two picks matched in order,
+/// what's left pairs up from the right when the history has more (its extras come first), from the
+/// left otherwise; last, an unknown pick still left stands for an event's card still left.
+pub fn check(recorded: &[Pick], history: &[i64], known: impl Fn(i64) -> bool) -> PickCheck {
+    let n = recorded.len();
+    // Each recorded pick's history index, and whether it matches.
+    let mut paired: Vec<Option<(usize, bool)>> = vec![None; n];
+    let mut used = vec![false; history.len()];
+    let anywhere = |paired: &mut [Option<(usize, bool)>], used: &mut [bool], which: fn(i64) -> bool| {
+        for i in 0..n {
+            let Pick::Known(id) = recorded[i] else { continue };
+            if paired[i].is_none()
+                && which(id)
+                && let Some(j) = (0..history.len()).find(|&j| !used[j] && history[j] == id)
+            {
+                (paired[i], used[j]) = (Some((j, true)), true);
+            }
+        }
+    };
+    anywhere(&mut paired, &mut used, |id| EVENT_CARDS.contains(&id));
+    let rest: Vec<usize> = (0..n).filter(|&i| paired[i].is_none()).collect();
+    let open: Vec<usize> = (0..history.len()).filter(|&j| !used[j] && known(history[j])).collect();
+    let (r, m) = (rest.len(), open.len());
+    let same = |a: usize, k: usize| recorded[rest[a]] == Pick::Known(history[open[k]]);
+    // The longest shared run from each (a, k) on.
+    let mut run = vec![vec![0usize; m + 1]; r + 1];
+    for a in (0..r).rev() {
+        for k in (0..m).rev() {
+            run[a][k] = if same(a, k) { run[a + 1][k + 1] + 1 } else { run[a + 1][k].max(run[a][k + 1]) };
+        }
+    }
+    let mut in_order = Vec::new();
+    let (mut a, mut k) = (0, 0);
+    while a < r && k < m {
+        if same(a, k) {
+            let (i, j) = (rest[a], open[k]);
+            (paired[i], used[j]) = (Some((j, true)), true);
+            in_order.push((i, j));
+            (a, k) = (a + 1, k + 1);
+        } else if run[a + 1][k] >= run[a][k + 1] {
+            a += 1;
+        } else {
+            k += 1;
+        }
+    }
+    anywhere(&mut paired, &mut used, |_| true);
+    // The gaps before, between and after the picks matched in order.
+    let mut from = (0, 0);
+    for (end_i, end_j) in in_order.iter().copied().chain([(n, history.len())]) {
+        let picks: Vec<usize> = (from.0..end_i).filter(|&i| paired[i].is_none()).collect();
+        let left: Vec<usize> =
+            open.iter().copied().filter(|&j| j >= from.1 && j < end_j && !used[j]).collect();
+        let (picks, left) = if left.len() > picks.len() {
+            (&picks[..], &left[left.len() - picks.len()..])
+        } else {
+            (&picks[..left.len()], &left[..])
+        };
+        for (&i, &j) in picks.iter().zip(left) {
+            (paired[i], used[j]) = (Some((j, false)), true);
+        }
+        from = (end_i + 1, end_j + 1);
+    }
+    // An unknown pick still left is an event's card the history still has, in order: an event's
+    // screen closed without a click.
+    let unknown: Vec<usize> =
+        (0..n).filter(|&i| paired[i].is_none() && recorded[i] == Pick::Unknown).collect();
+    let cards: Vec<usize> =
+        (0..history.len()).filter(|&j| !used[j] && EVENT_CARDS.contains(&history[j])).collect();
+    for (&i, &j) in unknown.iter().zip(&cards) {
+        (paired[i], used[j]) = (Some((j, false)), true);
+    }
+    let lines = (0..n)
+        .map(|i| match (recorded[i], paired[i]) {
+            (_, Some((j, true))) => Check::Match(history[j]),
+            (Pick::Known(r), Some((j, false))) => Check::Mismatch { recorded: r, history: history[j] },
+            (Pick::Unknown, Some((j, _))) => Check::Unknown { history: history[j] },
+            (p, None) => Check::Extra(p),
         })
-        .collect()
+        .collect();
+    let extras = (0..history.len()).filter(|&j| !used[j]).map(|j| history[j]).collect();
+    PickCheck { lines, extras }
 }
 
 #[cfg(test)]
@@ -414,17 +492,93 @@ mod tests {
 
     #[test]
     fn checks_the_picks_against_the_match_history() {
+        let any = |_| true;
         let recorded = [Pick::Known(1), Pick::Known(2), Pick::Unknown, Pick::Known(4)];
+        let lines = vec![
+            Check::Match(1),
+            Check::Mismatch { recorded: 2, history: 5 },
+            Check::Unknown { history: 3 },
+            Check::Extra(Pick::Known(4)),
+        ];
+        assert_eq!(check(&recorded, &[1, 5, 3], any), PickCheck { lines, extras: vec![] });
+        let one = check(&[Pick::Known(1)], &[1, 2], any);
+        assert_eq!(one, PickCheck { lines: vec![Check::Match(1)], extras: vec![2] });
+        assert_eq!(check(&[], &[], any), PickCheck::default());
+        assert_eq!(check(&[], &[7], any), PickCheck { lines: vec![], extras: vec![7] });
+    }
+
+    /// The Pentakill event's holder (never a card), and its cards HEAVY, THRASH and DOOM.
+    const HOLDER: i64 = 3176;
+    const HEAVY: i64 = EVENT_CARDS[0];
+    const THRASH: i64 = EVENT_CARDS[2];
+    const DOOM: i64 = EVENT_CARDS[3];
+
+    fn augment(id: i64) -> bool {
+        id != HOLDER
+    }
+
+    #[test]
+    fn an_event_s_holder_and_picks_listed_first_shift_nothing() {
+        // Riven: Pursuit of Haste (1), then HEAVY on the screen after it, Recursion (2), Slap Around
+        // (3), Transmute: Chaos (4), and THRASH at 18; the history has six slots, the holder first.
+        let k = Pick::Known;
+        let recorded = [k(1), k(HEAVY), k(2), k(3), k(4), k(THRASH)];
+        let c = check(&recorded, &[HOLDER, HEAVY, 1, 2, 3, 4], augment);
+        let lines = vec![
+            Check::Match(1),
+            Check::Match(HEAVY),
+            Check::Match(2),
+            Check::Match(3),
+            Check::Match(4),
+            Check::Extra(k(THRASH)),
+        ];
+        assert_eq!(c, PickCheck { lines, extras: vec![HOLDER] });
+        // Darius: the same, five picks.
+        let c = check(&[k(5), k(HEAVY), k(6), k(7), k(8)], &[HOLDER, HEAVY, 5, 6, 7, 8], augment);
+        assert_eq!(c.lines, [5, HEAVY, 6, 7, 8].map(Check::Match));
+        assert_eq!(c.extras, vec![HOLDER]);
+        // An event's card listed first doesn't take the place of the picks around it.
+        let c = check(&[Pick::Unknown, k(1), k(HEAVY), k(2)], &[HEAVY, 9, 1, 2], augment);
+        let lines =
+            vec![Check::Unknown { history: 9 }, Check::Match(1), Check::Match(HEAVY), Check::Match(2)];
+        assert_eq!(c, PickCheck { lines, extras: vec![] });
+        // An event's screen closed without a click: the unknown pick is the history's card.
+        let c = check(&[k(5), Pick::Unknown, k(6), k(7), k(8)], &[HOLDER, HEAVY, 5, 6, 7, 8], augment);
+        let mut lines = vec![Check::Match(5), Check::Unknown { history: HEAVY }];
+        lines.extend([6, 7, 8].map(Check::Match));
+        assert_eq!(c, PickCheck { lines, extras: vec![HOLDER] });
+        // The holder never stands for a pick, even beside an unknown one.
+        let c = check(&[Pick::Unknown, k(9)], &[HOLDER, 10, 9], augment);
+        assert_eq!(c.lines, vec![Check::Unknown { history: 10 }, Check::Match(9)]);
+        assert_eq!(c.extras, vec![HOLDER]);
+    }
+
+    #[test]
+    fn a_misread_pick_is_a_mismatch_in_its_place_and_extras_come_from_the_history_s_front() {
+        let k = Pick::Known;
+        // Smolder: an unknown pick, then Take'em Down Down Down (12) misread as DOOM.
+        let c = check(&[Pick::Unknown, k(DOOM), k(13)], &[11, 12, 13], augment);
+        let lines = vec![
+            Check::Unknown { history: 11 },
+            Check::Mismatch { recorded: DOOM, history: 12 },
+            Check::Match(13),
+        ];
+        assert_eq!(c, PickCheck { lines, extras: vec![] });
+        // More in the history than recorded between two matches: the first ones are the extras.
+        let c = check(&[k(1), k(9), k(4)], &[1, 2, 3, 4], augment);
         assert_eq!(
-            check(&recorded, &[1, 5, 3]),
-            vec![
-                Check::Match(1),
-                Check::Mismatch { recorded: 2, history: 5 },
-                Check::Unknown { history: 3 },
-                Check::Extra(Pick::Known(4)),
-            ]
+            c.lines,
+            vec![Check::Match(1), Check::Mismatch { recorded: 9, history: 3 }, Check::Match(4)]
         );
-        assert_eq!(check(&[Pick::Known(1)], &[1, 2]), vec![Check::Match(1), Check::Missed { history: 2 }]);
-        assert_eq!(check(&[], &[]), vec![]);
+        assert_eq!(c.extras, vec![2]);
+        // More recorded than the history has: the last ones aren't in it.
+        let c = check(&[k(1), k(8), k(9)], &[1, 2], augment);
+        assert_eq!(
+            c.lines,
+            vec![Check::Match(1), Check::Mismatch { recorded: 8, history: 2 }, Check::Extra(k(9))]
+        );
+        // A pick out of place matches there; the rest lines up around it.
+        let c = check(&[k(1), k(2), k(3)], &[2, 1, 3], augment);
+        assert_eq!(c.lines, [1, 2, 3].map(Check::Match));
     }
 }
