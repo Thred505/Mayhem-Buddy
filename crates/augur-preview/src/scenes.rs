@@ -490,3 +490,103 @@ pub fn paths(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
     }
     shown
 }
+
+/// The unique styles' marks: "✦ Unlocks Kamikaze" and "✦ Builds Bloodlust medic (2 of 3)" on D
+/// cards, and on few-games cards their narrow form, "✦ Long-arm melee" and "✦ Durand shield
+/// (2 of 3)" (whose count goes where it won't fit); the widest why line (Durand shield's) on row 2
+/// under the style's name, and under its play line once it's started; and the tracker with ✦.
+/// Each at 1080p and 1440p, 100 % and 150 %. Returns how many.
+pub fn stars(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
+    use Grade::{FewGames, Letter};
+    const WHY: &str = "Shield of Durand charges in place like a channel, so Don't Change the Channel adds \
+                       shields; Bread And Jam brings W back.";
+    const PLAY: &str =
+        "Durand shield: Hold W in the middle of fights: it shields you while charging, then taunts.";
+    let icons = Icons::decode(ICONS).expect("the built-in icons are valid");
+    let card = |title, description| StandIn { title, description };
+    let marked = [
+        card("Dive Bomber", "When you die, explode, damaging and slowing nearby enemies."),
+        card(
+            "Back To Basics",
+            "Your Ultimate is sealed. Gain bonus Ability Power, Attack Damage, Health and Ability Haste.",
+        ),
+        card("Scopiest Weapons", "Gain a lot of Attack Range."),
+    ];
+    // Galio's cards for Durand shield, their effects in short words.
+    let recursion = || card("Infinite Recursion", "Gain Ability Haste, plus more for each takedown.");
+    let bomber = || card("Dive Bomber", "When you die, explode, damaging and slowing nearby enemies.");
+    let durand = [card("Don't Change the Channel", "Channeling shields you."), recursion(), bomber()];
+    let durand_on = [recursion(), card("Bread And Jam", "Your W comes back sooner."), bomber()];
+    let star_marks = [
+        (Letter('D'), Some("✦ Unlocks Kamikaze")),
+        (Letter('D'), Some("✦ Builds Bloodlust medic (2 of 3)")),
+        (FewGames, Some("✦ Long-arm melee")),
+    ];
+    let why_marks =
+        [(Letter('C'), Some("✦ Unlocks Durand shield")), (Letter('B'), None), (Letter('A'), None)];
+    let on_marks = [
+        (Letter('A'), Some("✦ Builds Durand shield (2 of 3)")),
+        (FewGames, Some("✦ Durand shield (2 of 3)")),
+        (Letter('C'), None),
+    ];
+    /// One screen: its name, the stand-in cards, their marks and the lines under them.
+    struct Shot<'a> {
+        name: &'a str,
+        cards: &'a [StandIn<'a>],
+        marks: &'a [(Grade, Option<&'a str>)],
+        under: &'a [&'a str],
+    }
+    let shots = [
+        Shot { name: "overlay-star-notes", cards: &marked, marks: &star_marks, under: &[] },
+        Shot {
+            name: "overlay-why-two-rows",
+            cards: &durand,
+            marks: &why_marks,
+            under: &["Durand shield", WHY],
+        },
+        Shot { name: "overlay-why-row-two", cards: &durand_on, marks: &on_marks, under: &[PLAY, WHY] },
+    ];
+    let tracker = Combo {
+        title: "Bloodlust medic".into(),
+        star: true,
+        track: Some(Track::Needs { picks: vec!["ADAPt".into()], progress: Progress::Near }),
+        condition: None,
+        tip: None,
+        items: vec![],
+        rows: vec![],
+        expanded: false,
+        destiny: false,
+        counts: vec![],
+    };
+    let sizes = [
+        ("", 1920u32, 1080u32, 1.0f32),
+        ("-1080p-150", 1920, 1080, 1.5),
+        ("-1440p", 2560, 1440, 1.0),
+        ("-1440p-150", 2560, 1440, 1.5),
+    ];
+    let mut shown = 0;
+    for (size, w, h, ppp) in sizes {
+        let (pw, ph) = (w as f32 / ppp, h as f32 / ppp);
+        for shot in &shots {
+            let overlay = on_cards(w as i32, h as i32, Layout::Three, shot.marks, shot.under);
+            let mut items = ItemIcons::new(icons.clone());
+            let img = raster::render_screen_at(w, h, ppp, Color32::BLACK, faces(), |ui| {
+                stand_in::backdrop(ui.painter(), pw, ph, false);
+                // The stand-in cards are drawn in points, the overlay's frames are in pixels.
+                stand_in::cards(ui.painter(), pw as i32, ph as i32, Layout::Three, GOLD, false, shot.cards);
+                overlay::paint(ui.painter(), &overlay, &mut items);
+            });
+            img.save(out.join(format!("{}{size}.png", shot.name))).expect("save the PNG");
+            shown += 1;
+        }
+        let mut items = ItemIcons::new(icons.clone());
+        let img = raster::render_screen_at(w, h, ppp, Color32::BLACK, faces(), |ui| {
+            stand_in::backdrop(ui.painter(), pw, ph, false);
+            stand_in::hud(ui.painter(), ph);
+            augur_ui::combo::paint(ui.painter(), &tracker, Scale::new(h as i32, ppp), &mut items);
+        });
+        img.save(out.join(format!("combo-star{size}.png"))).expect("save the PNG");
+        shown += 1;
+    }
+    shown
+}
