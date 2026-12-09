@@ -23,6 +23,9 @@
 #      in a reviewed commit of its own on main (the record is a hand file: guard 5 FAILs a
 #      refresh that changes it). Once that commit is on origin/main, remove this worktree and its
 #      branch, then start again from step 1.
+#      A "no champion it names is offered any of its core cards" error stops the build: skip that
+#      champion (overrides.<Champion>.skip in data/styles.edits.json) in a reviewed commit of its
+#      own on main, then start again from step 1 in the same way.
 #   4. Guards, with their output kept for the reviewer:
 #        { scripts/data-guards.sh files "$before" data && scripts/data-guards.sh paths "$base"; } |
 #          tee "$(dirname "$before")/guards.txt"
