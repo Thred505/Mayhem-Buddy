@@ -259,9 +259,10 @@ pub struct Runner<'a> {
     fields_saved: bool,
     /// The styles whose why line has shown this game, by id: each shows once a game.
     whys_shown: BTreeSet<String>,
-    /// The why line under the cards that are up, from the screen's first look or a reroll.
+    /// The why line under the cards that are up, from the screen's first look, a reroll or a card
+    /// read late, or back with the same cards.
     why_now: Option<Why>,
-    /// The why of the cards that closed last, back if the same cards come back.
+    /// The why of the cards that closed or hid last, back if the same cards come back.
     why_closed: Option<Why>,
     /// The Mayhem games started this run: the main window minimizes once for each.
     games: u64,
@@ -5839,11 +5840,11 @@ pub(crate) mod tests {
             at("Under the cards: Punch loop / Each spell's punch refunds the loop."),
         );
         assert!(cards < why && why < under, "in that order:\n{log}");
-        // Picked: the screen is over, and so is its why.
+        // Picked: the screen is over, its why set aside in case the same cards come back.
         env.clicks = vec![(CLIENT.x + 500, CLIENT.y + 450)];
         r.tick(&mut env, ms(t0, 200));
         let at = close_cards(&mut r, &mut env, t0, 200);
-        assert!(r.why_now.is_none());
+        assert!(r.why_now.is_none() && r.why_closed.is_some());
         // Level 7: Punch loop's play and its goal fill the two lines, so Blade Waltz's Waltz waits.
         *ocr.0.borrow_mut() = vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5)];
         env.build(7, false);
@@ -6007,6 +6008,45 @@ pub(crate) mod tests {
         let game = read_log(&dir, "game-");
         assert!(game.contains("that close wasn't a pick"), "{game}");
         assert_eq!(game.matches("Why: ").count(), 1, "{game}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_screen_drops_the_last_screen_s_why_so_its_return_never_brings_it() {
+        let dir = logs_dir("why-new-screen");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        // Punch loop without its goal: one line under the cards once it's started.
+        r.swap_styles(why_styles(false, false), "built in", &[]);
+        let mut env = FakeEnv::default();
+        in_mayhem_game(&mut env);
+        env.build(3, false);
+        env.window = Some(Window { rect: CLIENT, foreground: true });
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        r.tick(&mut env, t0);
+        // Mystic Punch picked, its why set aside with its screen.
+        env.clicks = vec![(CLIENT.x + 500, CLIENT.y + 450)];
+        r.tick(&mut env, ms(t0, 200));
+        let at = close_cards(&mut r, &mut env, t0, 200);
+        assert!(r.why_now.is_none() && r.why_closed.is_some());
+        // Level 7's screen, with no why of its own, hidden and back.
+        let level7 = vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5)];
+        *ocr.0.borrow_mut() = level7.clone();
+        env.build(7, false);
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        let from = 2000.max(at + 200);
+        tick_until(&mut r, &mut env, t0, from, from + 3_000);
+        assert!(r.tracker.cards_up());
+        let at = hide(&mut r, &mut env, &ocr, t0, from + 3_000);
+        assert!(r.tracker.hidden());
+        *ocr.0.borrow_mut() = level7;
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        tick_until(&mut r, &mut env, t0, at, at + 2_000);
+        assert!(read_log(&dir, "game-").contains("The same cards are back\n"));
+        // Back with only its own line: Punch loop's why stayed with the first screen.
+        assert_eq!(r.overlay().under, ["Punch loop: Weave autos between spells."]);
+        assert!(r.why_now.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
