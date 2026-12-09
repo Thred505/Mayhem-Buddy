@@ -51,9 +51,11 @@ impl Record {
     }
 }
 
-static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]*>").expect("tag regex"));
-static ICON: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"%i:[^%]*%").expect("icon regex"));
-static VALUE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"@[^@]*@").expect("value regex"));
+// No space inside an icon or a value, and no `<` inside a tag: a stray `<`, `@` or `%i:` then
+// matches nothing, rather than swallowing the words up to the next one.
+static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^<>]*>").expect("tag regex"));
+static ICON: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"%i:[^%\s]*%").expect("icon regex"));
+static VALUE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"@[^@\s]*@").expect("value regex"));
 static NUMBER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[0-9]+(?:[.,][0-9]+)*").expect("number regex"));
 static INCLUDE: LazyLock<Regex> =
@@ -66,10 +68,11 @@ static SPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").expect("spac
 /// 3. each `@…@` value becomes `#`;
 /// 4. each number becomes `#`;
 /// 5. `{{ name }}` becomes `{{name}}`;
-/// 6. lowercase, with runs of space made one.
+/// 6. lowercase, with runs of space made one, and trimmed.
 ///
 /// So a number change alone keeps the tip (no tip quotes a number), but a changed word or include
-/// doesn't.
+/// doesn't. A digit inside an include's name counts as a number too: `{{ Spell_Q1 }}` and
+/// `{{ Spell_Q2 }}` read the same.
 pub fn normalize(raw: &str) -> String {
     let t = TAG.replace_all(raw, " ");
     let t = ICON.replace_all(&t, "");
@@ -226,7 +229,27 @@ pub fn show(
             }
         }
     }
+    let members: Vec<i64> = core.iter().chain(support).copied().collect();
+    for (id, card) in entry.into_iter().flatten().filter(|(id, _)| !members.contains(id)) {
+        out.push_str(&format!("\n{} ({id}): no longer a member\n  confirmed: {}\n", card.name, card.text));
+    }
     out
+}
+
+/// The record with each `(style id, members)` entry replaced by its cards as they read now. All
+/// or nothing: one card without text is an error, and the record passed in stays as it was.
+pub fn confirm(
+    record: &Record,
+    styles: &[(&str, Vec<i64>)],
+    texts: &HashMap<i64, String>,
+    pack: &DataPack,
+) -> Result<Record, String> {
+    let mut next = record.clone();
+    for (style, members) in styles {
+        let e = entry(members, texts, pack).map_err(|err| format!("style {style}: {err}"))?;
+        next.confirmed.insert(style.to_string(), e);
+    }
+    Ok(next)
 }
 
 /// `target/card-text.md`: each held style's cards, as confirmed and as they read now.
@@ -293,6 +316,13 @@ mod tests {
         assert_eq!(normalize("{{ Item_Keyword_OnHit }} x"), normalize("{{Item_Keyword_OnHit}}  X"));
         assert_ne!(normalize("{{ Item_Keyword_OnHit }}"), normalize("{{ Item_Keyword_OnKill }}"));
         assert_ne!(normalize(&GOLIATH.replace("Health", "Armor")), normalize(GOLIATH));
+        // A stray `@`, `<` or `%i:` doesn't swallow the words after it.
+        assert_ne!(normalize("x @ word one here @A@ y"), normalize("x @ word two here @A@ y"));
+        assert_ne!(
+            normalize("below 50% < health, deal <b>more</b>"),
+            normalize("below 50% < wealth, deal <b>more</b>")
+        );
+        assert_eq!(normalize("%i:scaleAP gain @A@% Power"), "%i:scaleap gain #% power");
     }
 
     /// Augments 1068 Recursion, 1388 Infinite Recursion, 2087 Archmage.
@@ -425,26 +455,53 @@ mod tests {
         }
         let fresh = show(&e, &[2087], &[1068, 1388], &Record::default(), &texts(), &pack());
         assert!(fresh.contains("core Archmage (2087): not confirmed"), "{fresh}");
+        // A card the entry has but the style no longer lists.
+        let gone = show(&e, &[2087], &[1068], &confirmed("archmage-loop"), &texts(), &pack());
+        assert!(gone.contains("Infinite Recursion (1388): no longer a member"), "{gone}");
         let bare =
             edit_style(r#"{"id": "x", "name": "X", "kind": "generic", "core": ["Archmage"], "play": "p"}"#);
         assert!(show(&bare, &[2087], &[], &Record::default(), &texts(), &pack()).contains("why: (none)"));
     }
 
     #[test]
-    fn the_shipped_record_confirms_every_hand_style_with_its_members() {
+    fn the_shipped_record_confirms_every_hand_style_with_its_members_and_their_words_pass() {
         // Ids only: whether the text still reads the same needs kiwi, so the build checks that. The
         // words are checked too, so a digit or a pick word fails here before any rebuild.
         let edits = crate::style_build::load_edits(include_str!("../../../data/styles.edits.json")).unwrap();
         let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
         let record = Record::from_json(include_str!("../../../data/sources/card-text.json")).unwrap();
         for e in &edits.styles {
-            let (core, support) = crate::style_build::member_ids(e, &pack).unwrap();
+            let (core, support) = crate::style_build::member_ids(e, &pack)
+                .unwrap_or_else(|err| panic!("style {}: {err}", e.id));
             let want: std::collections::BTreeSet<i64> = core.into_iter().chain(support).collect();
             let have: std::collections::BTreeSet<i64> =
                 record.confirmed.get(&e.id).map(|c| c.keys().copied().collect()).unwrap_or_default();
             assert_eq!(have, want, "style {}: run augur-data texts --confirm {}", e.id, e.id);
+            for (id, card) in &record.confirmed[&e.id] {
+                assert_eq!(
+                    normalize(&card.text),
+                    card.text,
+                    "style {} card {id}: only the tool writes the record",
+                    e.id
+                );
+            }
             crate::style_build::check_words(e).unwrap_or_else(|err| panic!("style {}: {err}", e.id));
         }
+    }
+
+    #[test]
+    fn confirm_replaces_only_the_named_styles_and_writes_nothing_when_a_card_has_no_text() {
+        let (pack, texts) = (pack(), texts());
+        let mut record = confirmed("other-loop");
+        record.confirmed.insert("archmage-loop".into(), BTreeMap::new());
+        let next = confirm(&record, &[("archmage-loop", MEMBERS.to_vec())], &texts, &pack).unwrap();
+        assert_eq!(next.confirmed["archmage-loop"], confirmed("archmage-loop").confirmed["archmage-loop"]);
+        assert_eq!(next.confirmed["other-loop"], record.confirmed["other-loop"], "the other entry stays");
+        let mut none = texts.clone();
+        none.remove(&1388);
+        let both = [("new-loop", vec![2087]), ("archmage-loop", MEMBERS.to_vec())];
+        let err = confirm(&record, &both, &none, &pack).unwrap_err();
+        assert_eq!(err, "style archmage-loop: Infinite Recursion has no text in kiwi; nothing to confirm");
     }
 
     #[test]

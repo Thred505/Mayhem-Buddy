@@ -167,8 +167,8 @@ pub struct Built {
     /// `never_offered`'s lines, for the build log: each champion a hand style names that is never
     /// offered one of its cards, and each generic style's count.
     pub offered: Vec<String>,
-    /// Hand styles shipped without their tip and why: their cards read differently from what was
-    /// confirmed, or were never confirmed (`card_text::held`).
+    /// Hand styles shipped without their tip and why (`card_text::held`): a card was never
+    /// confirmed for the style, reads differently now, has no text, or is no longer a member.
     pub held: Vec<card_text::Held>,
     /// The champions whose paths are AramHex's: no ARAMKit path of theirs is still sold.
     pub fallback: BTreeSet<i64>,

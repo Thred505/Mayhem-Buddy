@@ -160,6 +160,8 @@ fn build_styles(
 ) -> Result<Styled, String> {
     let get = |url: &str, max: u64| -> Result<String, String> { text(http.get_capped(url, max)?) };
     let edits = style_build::load_edits(&read_or_empty(&dir.join("styles.edits.json"))?)?;
+    // Read before the downloads, so a damaged record stops the build at once.
+    let record = read_record(dir)?;
 
     println!(
         "\nPlay styles: Data Dragon items and champions, AramHex core builds, averages and Weapon of Destiny \
@@ -270,11 +272,6 @@ fn build_styles(
         Ok(s) => Some(s),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("data/styles.json: {e}")),
-    };
-    let record_path = dir.join(card_text::FILE);
-    let record = match read_optional(&record_path)? {
-        Some(s) => card_text::Record::from_json(&s)?,
-        None => card_text::Record::default(),
     };
     let game = style_build::GameData {
         pack,
@@ -456,6 +453,14 @@ fn bump_cmd(dir: &Path, rev: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// `data/sources/card-text.json`, or an empty record (every hand style held) when there is none.
+fn read_record(dir: &Path) -> Result<card_text::Record, String> {
+    match read_optional(&dir.join(card_text::FILE))? {
+        Some(s) => card_text::Record::from_json(&s),
+        None => Ok(card_text::Record::default()),
+    }
+}
+
 /// `texts [--confirm] <style id>...`: whether to confirm, and the style ids.
 fn texts_args(args: &[String]) -> Result<(bool, Vec<&str>), String> {
     let (confirm, ids) = match args.split_first() {
@@ -474,6 +479,7 @@ fn texts_args(args: &[String]) -> Result<(bool, Vec<&str>), String> {
 fn texts_cmd(dir: &Path, args: &[String]) -> Result<(), String> {
     let (confirm, ids) = texts_args(args)?;
     let edits = style_build::load_edits(&read_or_empty(&dir.join("styles.edits.json"))?)?;
+    let record = read_record(dir)?;
     let found = ids
         .iter()
         .map(|id| {
@@ -509,26 +515,17 @@ fn texts_cmd(dir: &Path, args: &[String]) -> Result<(), String> {
         &get(kiwi::KIWI_BIN_URL, kiwi::KIWI_BIN_MAX_BYTES)?,
         &get(kiwi::STRINGTABLE_URL, kiwi::STRINGTABLE_MAX_BYTES)?,
     )?;
-    let path = dir.join(card_text::FILE);
-    let mut record = match read_optional(&path)? {
-        Some(s) => card_text::Record::from_json(&s)?,
-        None => card_text::Record::default(),
-    };
     for (e, core, support) in &styles {
         println!("\n{}", card_text::show(e, core, support, &record, &texts, &pack));
     }
     if confirm {
-        // Every entry first, so one card without text writes nothing.
-        let mut entries = Vec::new();
-        for (e, core, support) in &styles {
-            let members: Vec<i64> = core.iter().chain(support).copied().collect();
-            let entry =
-                card_text::entry(&members, &texts, &pack).map_err(|err| format!("style {}: {err}", e.id))?;
-            entries.push((e.id.clone(), entry));
-        }
-        record.confirmed.extend(entries);
+        let named: Vec<(&str, Vec<i64>)> = styles
+            .iter()
+            .map(|(e, core, support)| (e.id.as_str(), core.iter().chain(support).copied().collect()))
+            .collect();
+        let next = card_text::confirm(&record, &named, &texts, &pack)?;
         std::fs::create_dir_all(dir.join("sources")).map_err(|e| format!("data/sources: {e}"))?;
-        write_all(dir, &[(card_text::FILE, record.to_json().as_bytes())])?;
+        write_all(dir, &[(card_text::FILE, next.to_json().as_bytes())])?;
         println!("Confirmed {} in data/{}.", ids.join(", "), card_text::FILE);
     }
     Ok(())
