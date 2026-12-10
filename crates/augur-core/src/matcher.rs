@@ -245,7 +245,7 @@ impl Matcher {
     /// used up as another title's second line made. OCR can split a title line in two on its row,
     /// and a long title can wrap to two lines on its card, so a line is also read joined with its
     /// next part: the line just right of it on its row, then the nearest line below it in its
-    /// column, the first that joins. The join wins when it reads at least as well as the line
+    /// column, the first whose join wins. A join wins when it reads at least as well as the line
     /// alone (or matches more of the card while reading nearly as well, `Hit::joins_over`), and the
     /// line it takes reads as another augment alone, or as the same one but worse. That line is then
     /// the title's tail and no card of its own: "Infinite" / "Recursion" is never Recursion, while
@@ -269,12 +269,13 @@ impl Matcher {
             let two = tail_of(lines, i, &used, pitch).into_iter().flatten().find_map(|j| {
                 let n = &lines[j];
                 let (id, s, m) = self.best(&format!("{} {}", l.text, n.text))?;
-                ones[j]
-                    .is_none_or(|own| own.card.id != id || s > own.score)
-                    .then(|| (j, at(l, id, (l.x + n.x) / 2.0, s, m)))
+                let t = at(l, id, (l.x + n.x) / 2.0, s, m);
+                (ones[j].is_none_or(|own| own.card.id != id || s > own.score)
+                    && ones[i].is_none_or(|o| t.joins_over(&o)))
+                .then_some((j, t))
             });
             match (ones[i], two) {
-                (one, Some((j, t))) if one.is_none_or(|o| t.joins_over(&o)) => {
+                (_, Some((j, t))) => {
                     (used[j], tail[j]) = (true, Some(t));
                     hits.push(t);
                 }
@@ -806,13 +807,14 @@ pub(crate) mod tests {
     #[test]
     fn a_stray_line_beside_a_wrapped_titles_first_line_does_not_stop_its_join() {
         // A speck read just right of a wrapped title's first line, on its row: the join with it
-        // reads nothing, so the line below is tried next.
-        let lines = with_right(vec![
-            line("Infinite", 0.74, 0.44),
-            line("e", 0.79, 0.44),
-            line("Recursion", 0.742, 0.465),
-        ]);
-        assert_eq!(ids(wraps().find(&lines)), vec![1, 2, 3]);
+        // reads nothing ("Infinite e"), or reads a name worse than the first line alone ("Stats on
+        // Stats on e" is Stats on Stats! at 0.80, the line alone 0.86), so the line below is tried
+        // next.
+        for (head, tail, id) in [("Infinite", "Recursion", 3), ("Stats on Stats on", "Stats!", 7)] {
+            let lines =
+                with_right(vec![line(head, 0.74, 0.44), line("e", 0.79, 0.44), line(tail, 0.742, 0.465)]);
+            assert_eq!(ids(wraps().find(&lines)), vec![1, 2, id], "{head} / {tail}");
+        }
     }
 
     #[test]
