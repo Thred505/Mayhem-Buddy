@@ -96,9 +96,9 @@ fn score(a: &[char], b: &[char]) -> (f32, usize) {
 /// The similarity a line in the free column of the title row needs to be the third card.
 const THIRD_CARD_BAR: f32 = 0.6;
 
-/// One card pitch as a fraction of the width of a 16:9 capture (368 of 1536 pixels at 1080p), the
-/// one `find` assumes. Column distances below are in pitches, so `find_in` with the real pitch
-/// works on 21:9 and 32:9 screens too.
+/// One card pitch as a fraction of the width of a 16:9 capture (368 of 1536 pixels at 1080p). The
+/// column distances below are in pitches, so `find_in` with the real pitch works on 21:9 and 32:9
+/// screens too.
 pub const PITCH_16_9: f32 = 0.2393;
 /// A wrapped title's second line sits within this many pitches of its first: 0.08 of a 16:9 capture.
 const WRAP_PITCHES: f32 = 0.08 / PITCH_16_9;
@@ -137,7 +137,7 @@ pub struct Matcher {
 impl Matcher {
     pub fn new<'a>(names: impl Iterator<Item = (i64, &'a str)>) -> Matcher {
         let mut v: Vec<(String, i64)> =
-            names.map(|(id, n)| (shape(n), id)).filter(|(n, _)| n.len() >= 3).collect();
+            names.map(|(id, n)| (shape(n), id)).filter(|(n, _)| n.chars().count() >= 3).collect();
         // One id per name: the lowest, when a pack lists one name twice.
         v.sort();
         v.dedup_by(|a, b| a.0 == b.0);
@@ -157,16 +157,15 @@ impl Matcher {
     /// that score the same are no answer: the text can't tell them apart ("Pursuit of" is as much
     /// Pursuit of Haste as Pursuit of Power), and the first in the list would be a guess.
     fn best_with(&self, text: &str, floor: Option<f32>, skip: &[i64]) -> Option<(i64, f32, usize)> {
-        let t = shape(text);
+        let t: Vec<char> = shape(text).chars().collect();
         if t.len() < 3 {
             return None;
         }
-        let t: Vec<char> = t.chars().collect();
         let max_gap = if floor.is_some() { 0.5 } else { 0.35 };
         let mut best: Option<(i64, f32, usize)> = None;
         let mut tied = false;
         for (name, id) in &self.names {
-            // Titles are whole lines: skip far length differences early.
+            // Titles are whole lines: skip far length differences early (only a skip: the bar decides).
             let (ln, lt) = (name.chars().count() as f32, t.len() as f32);
             if (ln - lt).abs() / ln.max(lt) > max_gap || skip.contains(id) {
                 continue;
@@ -220,14 +219,16 @@ impl Matcher {
             .map(|h| h.0)
     }
 
-    /// Offered augments, left to right, at most 4 (the Maestro Headliner shows four), each with the
-    /// place of its title line. Only names that share one row count, so a name in the chat never
-    /// joins the cards. Assumes a 16:9 screen; `find_in` takes the capture's card pitch.
-    pub fn find(&self, lines: &[Line]) -> Vec<Card> {
+    /// `find_in` at a 16:9 screen's pitch, for the tests.
+    #[cfg(test)]
+    fn find(&self, lines: &[Line]) -> Vec<Card> {
         self.find_in(lines, PITCH_16_9)
     }
 
-    /// `find` for a capture whose card pitch is `pitch` of its width (`geometry::pitch`).
+    /// Offered augments, left to right, at most 4 (the Maestro Headliner shows four), each with the
+    /// place of its title line, in a capture whose card pitch is `pitch` of its width
+    /// (`geometry::pitch`). Only names that share one row count, so a name in the chat never joins
+    /// the cards.
     pub fn find_in(&self, lines: &[Line], pitch: f32) -> Vec<Card> {
         let (hits, tail) = self.hits(lines, pitch);
         let mut row: Vec<Card> = best_row(&hits, pitch).into_iter().take(4).map(|h| h.card).collect();
@@ -660,6 +661,17 @@ pub(crate) mod tests {
         let mut lines = vec![line("Mystic Punch", 0.26, 0.44), line("Sneakerhead", 0.50, 0.44)];
         lines.extend(right);
         lines
+    }
+
+    #[test]
+    fn names_and_lines_under_three_letters_are_left_out_in_any_script() {
+        // "ΩΩ" is two letters in four bytes.
+        let m = Matcher::new([(1, "Mystic Punch"), (2, "Sneakerhead"), (3, "ΩΩ")].into_iter());
+        assert_eq!(ids(m.find(&with_right(vec![line("ΩΩ", 0.74, 0.44)]))), vec![1, 2]);
+        // Each guard on its own: such a name is left out, and so is such a line.
+        assert!(Matcher::new([(3, "ΩΩ")].into_iter()).names.is_empty());
+        let two_letters = Matcher { names: vec![("ωω".into(), 3)] };
+        assert_eq!(two_letters.best("ΩΩ"), None);
     }
 
     #[test]
