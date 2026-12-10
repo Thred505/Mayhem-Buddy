@@ -775,6 +775,23 @@ mod tests {
     use crate::items::ITEMS_SAMPLE;
 
     #[test]
+    fn the_shipped_list_names_each_champions_styles_apart() {
+        let (list, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
+        let mut clashes = Vec::new();
+        for c in &pack.champions {
+            let roles = list.champions.get(&c.id).map(|f| f.roles.clone()).unwrap_or_default();
+            let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
+            for s in list.styles.iter().filter(|s| s.suits(c.id, &roles)) {
+                if let Some(other) = seen.insert(s.name.as_str(), s.id.as_str()) {
+                    clashes.push(format!("{}: {other} and {} are both {:?}", c.name, s.id, s.name));
+                }
+            }
+        }
+        assert!(clashes.is_empty(), "{clashes:#?}");
+    }
+
+    #[test]
     fn the_shipped_list_takes_these_champions_damage_from_their_main_build() {
         let (list, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
         let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();

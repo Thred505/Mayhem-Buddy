@@ -32,6 +32,931 @@
         "Ashe": { "spells": ["E", "R"], "target": 265, "hold": { "ranks": { "E": 4 }, "value": 205 } },
         "Miss Fortune": { "spells": ["W", "E"] }
       }
+    },
+    {
+      "id": "big-tahm",
+      "name": "Big Tahm",
+      "kind": "champion",
+      "champions": ["Tahm Kench"],
+      "core": ["Goliath", "Tank Engine"],
+      "support": ["Mad Scientist", "Titan's Resolve", "Growth Spurt", "Steel Your Heart"],
+      "full": 3,
+      "play": "Grow first, then Tongue Lash from max range; dying costs you Tank Engine size.",
+      "items": {
+        "ap": ["Heartsteel", "Riftmaker", "Dusk and Dawn", "Rabadon's Deathcap"]
+      },
+      "fun": true,
+      "why": "Goliath, Tank Engine and Heartsteel make you huge, size stretches Tongue Lash, and Riftmaker turns health into AP."
+    },
+    {
+      "id": "spark-veigar",
+      "name": "Spark Veigar",
+      "kind": "champion",
+      "champions": ["Zeri"],
+      "core": ["Phenomenal Evil", "Marksmage"],
+      "support": ["Magic Missile", "Eureka"],
+      "full": 3,
+      "play": "Auto champions from max range: each attack counts as a spell and stacks AP.",
+      "overrides": {
+        "Zeri": { "items": ["Malignance", "Rabadon's Deathcap", "Shadowflame", "Stormsurge"] }
+      },
+      "fun": true,
+      "why": "Zeri's attacks are treated as spells, so Phenomenal Evil stacks on every auto and Marksmage pays the AP back on hits."
+    },
+    {
+      "id": "bloodlust-medic",
+      "name": "Bloodlust medic",
+      "kind": "champion",
+      "champions": ["Tryndamere"],
+      "core": ["Circle of Death"],
+      "support": ["ADAPt", "Back To Basics", "Tank It Or Leave It"],
+      "full": 3,
+      "play": "Fill Fury, then Bloodlust next to a foe; every heal also hits the nearest enemy.",
+      "overrides": {
+        "Tryndamere": { "items": ["Riftmaker", "Spirit Visage", "Rabadon's Deathcap", "Warmog's Armor"] }
+      },
+      "fun": true,
+      "why": "Bloodlust heals more with AP, and Circle of Death makes that healing also deal magic damage to the closest enemy."
+    },
+    {
+      "id": "double-snowball",
+      "name": "Double snowball",
+      "kind": "champion",
+      "champions": ["Zoe"],
+      "core": ["Biggest Snowball Ever"],
+      "support": ["Pinball", "Snowday", "Holy Snowball"],
+      "full": 3,
+      "play": "Throw Mark, and grab the snowball shards enemies drop: stolen ones are upgraded too.",
+      "items": {
+        "ap": ["Luden's Echo", "Stormsurge", "Rabadon's Deathcap", "Shadowflame"]
+      },
+      "fun": true,
+      "why": "Snowball cards stack on Mark, and Spell Thief's stolen snowballs carry the same upgrades, so each card counts twice."
+    },
+    {
+      "id": "walking-statue",
+      "name": "Walking statue",
+      "kind": "champion",
+      "champions": ["Fiddlesticks"],
+      "core": ["Upgrade Zhonya's"],
+      "support": ["Wooglet's Witchcap", "Clown College"],
+      "full": 3,
+      "play": "Crowstorm in, then Zhonya's: you keep walking in stasis while the storm hits.",
+      "items": {
+        "ap": ["Zhonya's Hourglass", "Rabadon's Deathcap", "Shadowflame", "Cosmic Drive"]
+      },
+      "fun": true,
+      "why": "Upgrade Zhonya's lets you move in stasis, and Crowstorm stays on you, so the storm keeps going while you're untouchable."
+    },
+    {
+      "id": "waltz-stuns",
+      "name": "Waltz stuns",
+      "kind": "champion",
+      "champions": ["Braum"],
+      "core": ["Blade Waltz"],
+      "support": ["Typhoon", "Cruelty", "Courage of the Colossus"],
+      "full": 3,
+      "play": "Blade Waltz through their team: each hit adds Concussive Blows, so stuns pop.",
+      "items": {
+        "ap": ["Guinsoo's Rageblade", "Heartsteel", "Unending Despair", "Bandlepipes"]
+      },
+      "fun": true,
+      "why": "Blade Waltz strikes many times and each strike stacks your passive; Typhoon and Guinsoo's add stacks on more hits."
+    },
+    {
+      "id": "pillar-mage",
+      "name": "Pillar mage",
+      "kind": "champion",
+      "champions": ["Trundle"],
+      "core": ["Terrain'd"],
+      "support": ["Archmage", "Circle of Death", "Ravenous Bind", "BEES!!!"],
+      "full": 3,
+      "play": "Drop Pillar of Ice where they must walk; the pillar burns everyone around it.",
+      "items": {
+        "ap": ["Liandry's Torment", "Blackfire Torch", "Imperial Mandate", "Rabadon's Deathcap"]
+      },
+      "fun": true,
+      "why": "Pillar of Ice is terrain, and Terrain'd makes it damage everything around it; Archmage can bring it back sooner."
+    },
+    {
+      "id": "burning-arena",
+      "name": "Burning arena",
+      "kind": "champion",
+      "champions": ["Jarvan IV"],
+      "core": ["Terrain'd"],
+      "support": ["Fey Magic", "Can't Touch This", "Ultimate Awakening"],
+      "full": 3,
+      "play": "Flag and Dragon Strike them together, then Cataclysm: the ring burns all inside.",
+      "overrides": {
+        "Jarvan IV": { "items": ["Malignance", "Shadowflame", "Rabadon's Deathcap", "Liandry's Torment"] }
+      },
+      "fun": true,
+      "why": "Cataclysm builds a ring of terrain, and Terrain'd turns that terrain into a damage zone around them."
+    },
+    {
+      "id": "four-sad-ults",
+      "name": "Four sad ults",
+      "kind": "champion",
+      "champions": ["Amumu"],
+      "core": ["Echo Cast", "Ultimate Revolution"],
+      "support": ["Stuck In Here With Me", "Can't Touch This", "Ultimate Recursion"],
+      "full": 3,
+      "play": "If Echo Cast is on your ult: ult in, the clone ults too, then refresh it for two more.",
+      "items": {
+        "ap": ["Malignance", "Liandry's Torment", "Riftmaker", "Zhonya's Hourglass"]
+      },
+      "fun": true,
+      "why": "If Echo Cast copies Curse of the Sad Mummy, Ultimate Revolution refreshes it once: up to four ults a fight."
+    },
+    {
+      "id": "duality-xin",
+      "name": "Duality Xin",
+      "kind": "champion",
+      "champions": ["Xin Zhao"],
+      "core": ["Master of Duality"],
+      "support": ["ADAPt", "Witchful Thinking", "Zealot", "Mystic Punch"],
+      "full": 3,
+      "play": "Max W, then E; attack nonstop so every hit stacks AP for your spells.",
+      "overrides": {
+        "Xin Zhao": { "items": ["Statikk Shiv", "Dusk and Dawn", "Nashor's Tooth", "Rabadon's Deathcap"] }
+      },
+      "fun": true,
+      "why": "Master of Duality turns attacks into AP, and Xin's W, E and passive heal all scale with AP."
+    },
+    {
+      "id": "storm-battery",
+      "name": "Storm battery",
+      "kind": "champion",
+      "champions": ["Anivia"],
+      "core": ["Overflow"],
+      "support": ["Blue Barrier", "Ocean Soul"],
+      "full": 3,
+      "play": "Stand inside Glacial Storm: its mana drain keeps refreshing your Blue Barrier shield.",
+      "items": {
+        "ap": ["Rod of Ages", "Archangel's Staff", "Malignance", "Frozen Heart"]
+      },
+      "fun": true,
+      "why": "Glacial Storm costs mana every second; Overflow doubles that cost and Blue Barrier shields you for part of it."
+    },
+    {
+      "id": "poison-sprint",
+      "name": "Poison sprint",
+      "kind": "champion",
+      "champions": ["Singed"],
+      "core": ["Don't Blink"],
+      "support": ["Ominous Pact", "Leg Day", "Homeguard", "With Haste"],
+      "full": 3,
+      "play": "Run ahead with Poison Trail on: the faster you are than them, the harder it hits.",
+      "items": {
+        "ap": ["Rylai's Crystal Scepter", "Liandry's Torment", "Riftmaker", "Force of Nature"]
+      },
+      "fun": true,
+      "why": "With Don't Blink you hit harder the more speed you have over them; Singed's passive, Leg Day and Ominous Pact add speed."
+    },
+    {
+      "id": "healing-hurts",
+      "name": "Healing hurts",
+      "kind": "champion",
+      "champions": ["Yuumi", "Soraka", "Sona", "Nami", "Taric", "Lulu", "Karma"],
+      "core": ["Circle of Death"],
+      "support": ["Critical Healing", "First-Aid Kit", "Protein Shake"],
+      "full": 3,
+      "play": "Keep healing: each heal and regen tick also hits the nearest enemy champion.",
+      "items": {
+        "ap": ["Moonstone Renewer", "Redemption", "Warmog's Armor", "Spirit Visage"]
+      },
+      "fun": true,
+      "why": "Circle of Death makes your heals and health regen also hit the nearest enemy; heal-power cards make your heals bigger."
+    },
+    {
+      "id": "long-arm",
+      "name": "Long-arm melee",
+      "kind": "champion",
+      "champions": ["Rek'Sai", "Trundle", "Nasus", "Tryndamere", "Kled", "Bel'Veth", "Udyr", "Master Yi"],
+      "core": ["Scopiest Weapons"],
+      "support": ["Scopier Weapons", "Scoped Weapons"],
+      "full": 3,
+      "play": "Stack the scopes and attack from range; melee champions gain the most from them.",
+      "items": {
+        "ap": ["Blade of The Ruined King", "Guinsoo's Rageblade", "Wit's End", "Terminus"],
+        "ad": ["Blade of The Ruined King", "Guinsoo's Rageblade", "Wit's End", "Terminus"]
+      },
+      "fun": true,
+      "why": "Scope cards add more range to melee champions than ranged ones, so all three make a melee attacker ranged."
+    },
+    {
+      "id": "double-jewel",
+      "name": "Double jewel",
+      "kind": "champion",
+      "champions": ["Corki", "Caitlyn", "Graves", "Draven", "Akshan", "Nilah"],
+      "core": ["Jeweled Gauntlet", "Jeweled Bracelet"],
+      "support": [],
+      "full": 2,
+      "play": "With both Jeweled cards, the shared spell's crits stack into huge hits. Build crit.",
+      "items": {
+        "ad": ["Infinity Edge", "The Collector", "Lord Dominik's Regards"]
+      },
+      "fun": true,
+      "why": "Jeweled Gauntlet and Jeweled Bracelet both make a spell crit, and their crit damage multiplies on that spell."
+    },
+    {
+      "id": "lucian-crit-culling",
+      "name": "Crit Culling",
+      "kind": "champion",
+      "champions": ["Lucian"],
+      "core": ["Jeweled Gauntlet"],
+      "support": ["Big Shot", "Vulnerability", "Jeweled Bracelet"],
+      "full": 2,
+      "play": "Ult up close: every Culling bullet can crit. Dash in, then fire The Culling.",
+      "items": {
+        "ad": ["Infinity Edge", "The Collector", "Lord Dominik's Regards", "Essence Reaver"]
+      },
+      "fun": false,
+      "why": "Jeweled Gauntlet lets abilities crit, and The Culling fires a stream of bullets, so crit cards turn it into burst."
+    },
+    {
+      "id": "tongue-on-hit",
+      "name": "On-hit tongue",
+      "kind": "champion",
+      "champions": ["Tahm Kench"],
+      "core": ["Ethereal Weapon"],
+      "support": ["BEES!!!", "Juiced", "Mystic Punch"],
+      "full": 3,
+      "play": "Tongue Lash now carries on-hit: lash, auto, lash again to stack the stun fast.",
+      "items": {
+        "ap": ["Dusk and Dawn", "Heartsteel", "Riftmaker", "Nashor's Tooth"]
+      },
+      "fun": true,
+      "why": "Ethereal Weapon puts on-hit effects on your spells, so Juiced, Mystic Punch and Dusk and Dawn ride on every Tongue Lash."
+    },
+    {
+      "id": "heartsteel-pantheon",
+      "name": "Heartsteel Pantheon",
+      "kind": "champion",
+      "champions": ["Pantheon"],
+      "core": ["Steel Your Heart"],
+      "support": ["Tank Engine", "Goliath", "Heavy Hitter"],
+      "full": 3,
+      "play": "Buy Heartsteel first and proc it every fight; Steel Your Heart multiplies the stacks.",
+      "items": {
+        "ad": ["Heartsteel", "Overlord's Bloodmail", "Warmog's Armor", "Titanic Hydra"]
+      },
+      "fun": true,
+      "why": "Steel Your Heart multiplies Heartsteel stacks, and Heavy Hitter and Overlord's Bloodmail add damage from health."
+    },
+    {
+      "id": "crit-shield",
+      "name": "Crit shield",
+      "kind": "champion",
+      "champions": ["Yasuo"],
+      "core": ["Tank It Or Leave It"],
+      "support": ["Mighty Shield", "Swift and Safe", "Critical Healing", "Deft"],
+      "full": 3,
+      "play": "Dash through minions to refill Flow; shields and crit defense keep you in the fight.",
+      "items": {
+        "ad": ["Immortal Shieldbow", "Infinity Edge", "Death's Dance", "Blade of The Ruined King"]
+      },
+      "fun": true,
+      "why": "Yasuo's passive raises his crit chance, which Tank It Or Leave It uses to soften hits; his shields power Mighty Shield."
+    },
+    {
+      "id": "ap-sweeping-blade",
+      "name": "AP Sweeping Blade",
+      "kind": "champion",
+      "champions": ["Yasuo"],
+      "core": ["Back To Basics", "Trusty Weapon"],
+      "support": ["Mighty Shield", "Hand of Baron"],
+      "full": 3,
+      "play": "If Trusty Weapon is on Sweeping Blade: dash through each champion as often as it allows.",
+      "overrides": {
+        "Yasuo": { "items": ["Rabadon's Deathcap", "Void Staff", "Shadowflame", "Riftmaker"] }
+      },
+      "fun": true,
+      "why": "Sweeping Blade has an AP ratio and a short cooldown; if Trusty Weapon is on it, each champion hit makes it stronger."
+    },
+    {
+      "id": "bonk-stacks",
+      "name": "Bonk stacks",
+      "kind": "champion",
+      "champions": ["Nasus"],
+      "core": ["BONK!"],
+      "support": ["Stackosaurus Rex", "Bread And Butter", "Upgrade Sheen"],
+      "full": 3,
+      "play": "Q minions in a crowd: BONK! splashes each Siphoning Strike onto the units around it.",
+      "overrides": {
+        "Nasus": { "items": ["Trinity Force", "Iceborn Gauntlet", "Heartsteel", "Spirit Visage"] }
+      },
+      "fun": true,
+      "why": "BONK! adds splash damage to each Siphoning Strike, and Stackosaurus Rex adds to every stack you gain."
+    },
+    {
+      "id": "duality-loop",
+      "name": "Duality loop",
+      "kind": "champion",
+      "champions": ["Varus", "Kog'Maw", "Kai'Sa", "Jax", "Teemo"],
+      "core": ["Master of Duality"],
+      "support": ["ADAPt", "Marksmage", "Witchful Thinking"],
+      "full": 3,
+      "play": "Weave autos and spells: autos give AP, spells give AD that ADAPt turns into AP.",
+      "items": {
+        "ap": ["Nashor's Tooth", "Guinsoo's Rageblade", "Rabadon's Deathcap", "Riftmaker"],
+        "ad": ["Nashor's Tooth", "Guinsoo's Rageblade", "Rabadon's Deathcap", "Riftmaker"]
+      },
+      "fun": true,
+      "why": "Master of Duality grants AP from attacks and AD from spells; ADAPt converts the AD and Marksmage adds AP to hits."
+    },
+    {
+      "id": "shield-mom",
+      "name": "Shield mom",
+      "kind": "champion",
+      "champions": ["Annie"],
+      "core": ["Group Hug"],
+      "support": ["Sound Barrier"],
+      "full": 2,
+      "play": "Cast Molten Shield on the ally about to be hit; it shields more allies too.",
+      "items": {
+        "ap": ["Moonstone Renewer", "Staff of Flowing Water", "Ardent Censer", "Shurelya's Battlesong"]
+      },
+      "fun": true,
+      "why": "Annie's E can target an ally; Group Hug copies it onto more allies, and Sound Barrier adds speed."
+    },
+    {
+      "id": "whimsy-spam",
+      "name": "Whimsy spam",
+      "kind": "champion",
+      "champions": ["Lulu"],
+      "core": ["Overloaded"],
+      "support": ["Archmage", "Ultimate Awakening"],
+      "full": 3,
+      "play": "If Overloaded is on Whimsy: cast any spell, then Whimsy the next target.",
+      "items": {
+        "ap": ["Archangel's Staff", "Malignance", "Blackfire Torch"]
+      },
+      "fun": true,
+      "why": "Overloaded resets one spell whenever you cast another; on Whimsy that is a polymorph after every cast."
+    },
+    {
+      "id": "jaws-loop",
+      "name": "Jaws loop",
+      "kind": "champion",
+      "champions": ["Warwick"],
+      "core": ["Ultimate Awakening"],
+      "support": ["Circle of Death", "Infinite Recursion", "Archmage"],
+      "full": 3,
+      "play": "Infinite Duress onto a target, then spam Q while the haste after your ult lasts.",
+      "items": {
+        "ap": ["Riftmaker", "Rabadon's Deathcap", "Spirit Visage", "Liandry's Torment"]
+      },
+      "fun": true,
+      "why": "Ultimate Awakening refreshes your spells after R, and Circle of Death makes Jaws of the Beast's heal also deal damage.",
+      "overrides": {
+        "Warwick": { "items": ["Riftmaker", "Rabadon's Deathcap", "Spirit Visage", "Liandry's Torment"] }
+      }
+    },
+    {
+      "id": "javelin",
+      "name": "Javelin",
+      "kind": "champion",
+      "champions": ["Kalista"],
+      "core": ["Skilled Sniper"],
+      "support": ["Magic Missile", "Hextech Soul", "Siphon"],
+      "full": 3,
+      "play": "Throw Pierce from as far away as you can; a long hit hands back most of its cooldown.",
+      "items": {
+        "ad": ["Spear of Shojin", "Serylda's Grudge", "Axiom Arc", "Edge of Night"]
+      },
+      "fun": true,
+      "why": "Skilled Sniper refunds cooldown on long-range hits, and Pierce is a long spear, so it is back almost at once."
+    },
+    {
+      "id": "dash-bomb",
+      "name": "Dash bomb",
+      "kind": "champion",
+      "champions": ["Rakan"],
+      "core": ["Earthwake"],
+      "support": ["Echo Cast", "Cruelty", "Prom Queen"],
+      "full": 3,
+      "play": "Dash in with W and E, charm with R; every dash leaves a trail that explodes.",
+      "items": {
+        "ap": ["Stormsurge", "Rabadon's Deathcap", "Shadowflame", "Lich Bane"]
+      },
+      "fun": true,
+      "why": "Rakan dashes all the time, Earthwake leaves an exploding trail after each dash, and Prom Queen adds a free charm."
+    },
+    {
+      "id": "barrage-gun",
+      "name": "Barrage gun",
+      "kind": "champion",
+      "champions": ["Nunu & Willump"],
+      "core": ["Ethereal Weapon"],
+      "support": ["Mystic Punch", "Overloaded", "Erosion"],
+      "full": 3,
+      "play": "Throw Snowball Barrage into a crowd: its hits apply on-hit, which cuts your cooldowns.",
+      "items": {
+        "ap": ["Nashor's Tooth", "Wit's End", "Riftmaker", "Liandry's Torment"]
+      },
+      "fun": true,
+      "why": "Ethereal Weapon puts on-hit on Barrage's hits, with a short wait per foe; Mystic Punch cuts cooldowns on each on-hit."
+    },
+    {
+      "id": "buster-bowling",
+      "name": "Buster bowling",
+      "kind": "champion",
+      "champions": ["Tristana"],
+      "core": ["Chain Reaction", "Tripleshot"],
+      "support": ["RISE", "It's Killing Time"],
+      "full": 3,
+      "play": "Rocket Jump behind them, then Buster Shot them into a wall or their own team.",
+      "overrides": {
+        "Tristana": { "items": ["Void Staff", "Shadowflame", "Stormsurge", "Rabadon's Deathcap"] }
+      },
+      "fun": true,
+      "why": "Chain Reaction knocks up whoever Buster Shot knocks into a wall or champion; if Tripleshot is on it, it hits more foes."
+    },
+    {
+      "id": "impact-loop",
+      "name": "Impact loop",
+      "kind": "champion",
+      "champions": ["Skarner"],
+      "core": ["Overloaded"],
+      "support": ["Cruelty", "Ultimate Awakening", "Blade Waltz"],
+      "full": 3,
+      "play": "If Overloaded is on Ixtal's Impact: charge one into a wall, cast Q or W, go again.",
+      "overrides": {
+        "Skarner": { "items": ["Rylai's Crystal Scepter", "Liandry's Torment", "Riftmaker", "Cosmic Drive"] }
+      },
+      "fun": true,
+      "why": "If Overloaded is on Ixtal's Impact, casting another spell resets it, and its wall stuns drop Cruelty comets."
+    },
+    {
+      "id": "cocoon-turret",
+      "name": "Cocoon turret",
+      "kind": "champion",
+      "champions": ["Elise"],
+      "core": ["Overloaded"],
+      "support": ["Ravenous Bind", "Cruelty"],
+      "full": 3,
+      "play": "If Overloaded is on Cocoon: cast any spell or swap form, then Cocoon again.",
+      "items": {
+        "ap": ["Rylai's Crystal Scepter", "Liandry's Torment", "Malignance", "Riftmaker"]
+      },
+      "fun": true,
+      "why": "If Overloaded is on Cocoon, another spell resets it; its stuns feed Cruelty, and Ravenous Bind if it names Cocoon."
+    },
+    {
+      "id": "spiked-shell",
+      "name": "Spiked shell",
+      "kind": "champion",
+      "champions": ["Rammus"],
+      "core": ["Armored Impact"],
+      "support": ["Ethereal Weapon", "The Boom and the Bass", "Firebrand"],
+      "full": 3,
+      "play": "Ball Curl, then cast and attack nonstop: each spell powers up your next hit.",
+      "items": {
+        "ad": ["Thornmail", "Guinsoo's Rageblade", "Wit's End", "Frozen Heart"]
+      },
+      "fun": true,
+      "why": "Ball Curl piles on armor, which Armored Impact turns into splash damage; Ethereal Weapon puts on-hit on spells."
+    },
+    {
+      "id": "slingshot-shell",
+      "name": "Slingshot shell",
+      "kind": "champion",
+      "champions": ["Zac"],
+      "core": ["Earthwake"],
+      "support": ["Cruelty", "Ravenous Bind"],
+      "full": 3,
+      "play": "Max E, charge Elastic Slingshot from far away and fly over their team.",
+      "overrides": {
+        "Zac": { "items": ["Stormsurge", "Rabadon's Deathcap", "Shadowflame", "Void Staff"] }
+      },
+      "fun": true,
+      "why": "Elastic Slingshot is a long dash with an AP ratio; Earthwake leaves a blast trail and Cruelty adds a comet."
+    },
+    {
+      "id": "whip-medic",
+      "name": "Whip medic",
+      "kind": "champion",
+      "champions": ["Nilah"],
+      "core": ["Critical Healing"],
+      "support": ["Spirit Bomb", "Empowered By The Faithful"],
+      "full": 3,
+      "play": "Fight next to your team and ult into the crowd: its heal on nearby allies can crit.",
+      "items": {
+        "ad": ["Ardent Censer", "Moonstone Renewer", "Echoes of Helia", "Infinity Edge"]
+      },
+      "fun": true,
+      "why": "Nilah's ult heals her and nearby allies from its damage, and Critical Healing lets those heals crit off her crit chance."
+    },
+    {
+      "id": "bravado-punch",
+      "name": "Bravado punch",
+      "kind": "champion",
+      "champions": ["Taric"],
+      "core": ["The Boom and the Bass"],
+      "support": ["Mystic Punch", "Upgrade Sheen", "Firebrand"],
+      "full": 3,
+      "play": "Cast a spell, hit twice, cast again; never let Bravado sit unused.",
+      "items": {
+        "ap": ["Lich Bane", "Nashor's Tooth", "Wit's End", "Riftmaker"]
+      },
+      "fun": true,
+      "why": "Taric's Bravado gives two fast attacks after each spell; Mystic Punch and The Boom and the Bass make them count."
+    },
+    {
+      "id": "spell-blade-irelia",
+      "name": "Spell-blade Irelia",
+      "kind": "champion",
+      "champions": ["Irelia"],
+      "core": ["Ethereal Weapon", "Mystic Punch"],
+      "support": ["Archmage"],
+      "full": 3,
+      "play": "Mark them with E or R, then chain Bladesurge through them; spell hits cut cooldowns.",
+      "overrides": {
+        "Irelia": { "items": ["Nashor's Tooth", "Riftmaker", "Rabadon's Deathcap", "Zhonya's Hourglass"] }
+      },
+      "fun": true,
+      "why": "Ethereal Weapon lets spells apply on-hit, with a short wait per foe, and Mystic Punch cuts cooldowns on each on-hit."
+    },
+    {
+      "id": "vital-waltz",
+      "name": "Vital waltz",
+      "kind": "champion",
+      "champions": ["Fiora"],
+      "core": ["Blade Waltz"],
+      "support": ["Typhoon", "Ethereal Weapon", "Deft"],
+      "full": 3,
+      "play": "Cast Grand Challenge, then Blade Waltz: the blinks can pop all four vitals.",
+      "items": {
+        "ad": ["Ravenous Hydra", "Death's Dance", "Blade of The Ruined King", "Titanic Hydra"]
+      },
+      "fun": true,
+      "why": "Blade Waltz strikes from many sides in a row, and Grand Challenge's vitals pop when struck from their side."
+    },
+    {
+      "id": "hate-spike-spam",
+      "name": "Hate Spike spam",
+      "kind": "champion",
+      "champions": ["Evelynn"],
+      "core": ["Bread And Butter"],
+      "support": ["Infinite Recursion", "Recursion", "Eureka"],
+      "full": 3,
+      "play": "Fire Hate Spike from range over and over; Q haste keeps it nearly always up.",
+      "items": {
+        "ap": ["Lich Bane", "Rabadon's Deathcap", "Shadowflame", "Void Staff"]
+      },
+      "fun": true,
+      "why": "Bread And Butter puts extra haste on Q only, and Hate Spike is Evelynn's ranged poke."
+    },
+    {
+      "id": "always-shielded",
+      "name": "Always shielded",
+      "kind": "champion",
+      "champions": ["Seraphine"],
+      "core": ["Mountain Soul"],
+      "support": ["Blue Barrier", "Big Brain", "Courage of the Colossus"],
+      "full": 3,
+      "play": "Cast Q first so Blue Barrier shields you; then every Surround Sound also heals.",
+      "items": {
+        "ap": ["Moonstone Renewer", "Staff of Flowing Water", "Rylai's Crystal Scepter", "Blackfire Torch"]
+      },
+      "fun": true,
+      "why": "Surround Sound only heals when you are shielded; Mountain Soul, Blue Barrier and Big Brain keep a shield on you."
+    },
+    {
+      "id": "spin-cycle",
+      "name": "Spin cycle",
+      "kind": "champion",
+      "champions": ["Wukong", "Katarina", "Samira", "Jax"],
+      "core": ["Spin To Win"],
+      "support": ["Blade Waltz"],
+      "full": 2,
+      "play": "Start your spin, then Blade Waltz between targets so the spin follows you.",
+      "items": {
+        "ad": ["Stridebreaker", "Black Cleaver", "Sundered Sky", "Sterak's Gage"]
+      },
+      "fun": true,
+      "why": "Spin To Win adds haste and damage to your spin; Blade Waltz blinks the spinning you onto each target."
+    },
+    {
+      "id": "melee-urgot",
+      "name": "Melee Urgot",
+      "kind": "champion",
+      "champions": ["Urgot"],
+      "core": ["Draw Your Sword"],
+      "support": ["Steel Your Heart", "Back To Basics"],
+      "full": 3,
+      "play": "Walk up and brawl: you are melee now, so the leg shotguns fire point-blank.",
+      "items": {
+        "ad": ["Heartsteel", "Black Cleaver", "Sterak's Gage", "Death's Dance"]
+      },
+      "fun": true,
+      "why": "Draw Your Sword trades Urgot's range for AD, health, lifesteal and speed, and Steel Your Heart stacks the health."
+    },
+    {
+      "id": "drain-tank",
+      "name": "Drain tank",
+      "kind": "champion",
+      "champions": ["Fiddlesticks"],
+      "core": ["Don't Change the Channel"],
+      "support": ["Circle of Death", "Mosh Monster", "Goliath"],
+      "full": 3,
+      "play": "Drain from the middle of the fight: you shield while channeling and heals hit back.",
+      "items": {
+        "ap": ["Riftmaker", "Spirit Visage", "Zhonya's Hourglass", "Liandry's Torment"]
+      },
+      "fun": true,
+      "why": "Bountiful Harvest is a channel that heals, so Don't Change the Channel shields you and Circle of Death adds damage."
+    },
+    {
+      "id": "durand-shield",
+      "name": "Durand shield",
+      "kind": "champion",
+      "champions": ["Galio"],
+      "core": ["Don't Change the Channel"],
+      "support": ["Bread And Jam", "Infinite Recursion", "Steel Your Heart"],
+      "full": 3,
+      "play": "Hold W in the middle of fights: it shields you while charging, then taunts.",
+      "items": {
+        "ap": ["Heartsteel", "Riftmaker", "Unending Despair", "Rabadon's Deathcap"]
+      },
+      "fun": true,
+      "why": "Shield of Durand charges like a channel, so Don't Change the Channel adds shields; Bread And Jam brings W back."
+    },
+    {
+      "id": "big-tibbers",
+      "name": "Big Tibbers",
+      "kind": "champion",
+      "champions": ["Annie"],
+      "core": ["Minionmancer"],
+      "support": ["Ultimate Recursion", "Ultimate Revolution", "It's Killing Time"],
+      "full": 3,
+      "play": "Drop Tibbers early in each fight and steer him onto their carry.",
+      "items": {
+        "ap": ["Liandry's Torment", "Rylai's Crystal Scepter", "Malignance", "Rabadon's Deathcap"]
+      },
+      "fun": true,
+      "why": "Minionmancer makes Tibbers bigger, tougher and harder-hitting; Ultimate Recursion and Revolution bring him back sooner."
+    },
+    {
+      "id": "warpath-sprint",
+      "name": "Warpath sprint",
+      "kind": "champion",
+      "champions": ["Hecarim"],
+      "core": ["Don't Blink"],
+      "support": ["Leg Day", "With Haste", "Shadow Runner", "Kill Secured"],
+      "full": 3,
+      "play": "Build speed, then charge in: every bit of speed is AD and extra damage.",
+      "items": {
+        "ad": ["Dead Man's Plate", "Trinity Force", "Force of Nature", "Spear of Shojin"]
+      },
+      "fun": true,
+      "why": "Hecarim's passive turns bonus speed into AD, and Don't Blink adds damage per speed over the target."
+    },
+    {
+      "id": "lethal-juggernaut",
+      "name": "Lethal juggernaut",
+      "kind": "champion",
+      "champions": ["Sion"],
+      "core": ["Gift of the Drowned"],
+      "support": ["Stackosaurus Rex", "Goliath", "Steel Your Heart"],
+      "full": 3,
+      "play": "Farm Soul Furnace kills for health, then charge Q: your bonus health is now lethality.",
+      "items": {
+        "ad": ["Heartsteel", "Warmog's Armor", "Overlord's Bloodmail", "Titanic Hydra"]
+      },
+      "fun": true,
+      "why": "Gift of the Drowned turns bonus health into lethality; Sion's W kills and Stackosaurus Rex keep adding health."
+    },
+    {
+      "id": "pet-army",
+      "name": "Pet army",
+      "kind": "champion",
+      "champions": ["Heimerdinger", "Zyra", "Malzahar", "Yorick", "Illaoi", "Shaco", "Ivern", "Elise"],
+      "core": ["Minionmancer"],
+      "support": ["Infinite Recursion", "Recursion"],
+      "full": 3,
+      "play": "Keep your summons out and fight beside them; they are bigger and hit harder.",
+      "items": {
+        "ap": ["Liandry's Torment", "Rylai's Crystal Scepter", "Malignance", "Rabadon's Deathcap"],
+        "ad": ["Black Cleaver", "Sundered Sky", "Spear of Shojin", "Sterak's Gage"]
+      },
+      "fun": true,
+      "why": "Minionmancer gives your summons more size, health and damage, and haste puts more of them on the field."
+    },
+    {
+      "id": "stack-forever",
+      "name": "Stack forever",
+      "kind": "champion",
+      "champions": ["Veigar", "Aurelion Sol", "Smolder", "Swain", "Kindred"],
+      "core": ["Stackosaurus Rex"],
+      "support": ["Infinite Recursion", "Shrink Engine"],
+      "full": 3,
+      "play": "Farm your kit's stacks at every chance; each one counts for more.",
+      "items": {
+        "ap": ["Rabadon's Deathcap", "Shadowflame", "Void Staff", "Rod of Ages"],
+        "ad": ["The Collector", "Infinity Edge", "Lord Dominik's Regards", "Essence Reaver"]
+      },
+      "fun": true,
+      "why": "Stackosaurus Rex adds a share to every permanent stack your kit earns, and haste lets you farm them faster."
+    },
+    {
+      "id": "armored-medic",
+      "name": "Armored medic",
+      "kind": "champion",
+      "champions": ["Taric", "Alistar", "Janna", "Soraka", "Rakan", "Milio"],
+      "core": ["Protein Shake"],
+      "support": ["Enchanting Butterflies", "Windspeaker's Blessing", "Sonic Boom"],
+      "full": 3,
+      "play": "Build armor and magic resist, then heal and shield: your resists power the heals.",
+      "items": {
+        "ap": ["Jak'Sho, The Protean", "Moonstone Renewer", "Redemption", "Locket of the Iron Solari"]
+      },
+      "fun": true,
+      "why": "Protein Shake gives heal and shield power from bonus armor and magic resist; heals on allies also gather butterflies."
+    },
+    {
+      "id": "bowling",
+      "name": "Bowling",
+      "kind": "champion",
+      "champions": ["Gragas", "Alistar", "Poppy", "Singed", "Gnar", "Janna", "Taliyah", "Syndra"],
+      "core": ["Chain Reaction"],
+      "support": ["Cruelty", "Courage of the Colossus", "Slap Around"],
+      "full": 3,
+      "play": "Knock enemies into each other or a wall: the collision knocks them up.",
+      "items": {
+        "ap": ["Imperial Mandate", "Rylai's Crystal Scepter", "Zhonya's Hourglass", "Heartsteel"],
+        "ad": ["Black Cleaver", "Sterak's Gage", "Dead Man's Plate", "Heartsteel"]
+      },
+      "fun": true,
+      "why": "Chain Reaction turns your knock-back into a knock-up on collision, and the knock-ups feed Cruelty and Courage."
+    },
+    {
+      "id": "kamikaze",
+      "name": "Kamikaze",
+      "kind": "generic",
+      "roles": ["tank", "fighter"],
+      "core": ["Clown College", "Dive Bomber", "Shark Bait"],
+      "support": ["Mad Scientist", "Hellbent"],
+      "full": 3,
+      "play": "Dive their backline: you explode, fear them and send a shark after you die.",
+      "items": {
+        "ap": ["Heartsteel", "Warmog's Armor", "Sunfire Aegis", "Jak'Sho, The Protean"],
+        "ad": ["Heartsteel", "Sterak's Gage", "Overlord's Bloodmail", "Dead Man's Plate"]
+      },
+      "fun": true,
+      "why": "Clown College, Dive Bomber and Shark Bait all fire when you die, so one death becomes a team-wide hit."
+    },
+    {
+      "id": "chaos-roll",
+      "name": "Chaos roll",
+      "kind": "generic",
+      "roles": ["assassin", "fighter", "mage", "marksman", "support", "tank"],
+      "core": ["Pandora's Box", "Transmute: Chaos"],
+      "support": ["Transmute: Prismatic", "Transmute: Gold"],
+      "full": 3,
+      "play": "Roll the dice: your cards turn random, so build around whatever lands.",
+      "fun": true,
+      "why": "Pandora's Box rerolls every card you hold into random prismatics, and the Transmutes add more random cards."
+    },
+    {
+      "id": "snowball-cannon",
+      "name": "Snowball cannon",
+      "kind": "generic",
+      "roles": ["tank", "fighter"],
+      "core": ["Biggest Snowball Ever"],
+      "support": ["Pinball", "Snowday", "Holy Snowball"],
+      "full": 3,
+      "play": "Mark from range, bank it off a wall, then dash in with the giant snowball.",
+      "fun": true,
+      "why": "Each snowball card adds haste to Mark, most add damage too, and Pinball's wall bounces make it bigger and stronger."
+    },
+    {
+      "id": "pocket-slayer",
+      "name": "Pocket slayer",
+      "kind": "generic",
+      "roles": ["marksman", "mage", "assassin", "fighter"],
+      "core": ["Giant Slayer"],
+      "support": ["Shrink Engine", "Escape Plan"],
+      "full": 3,
+      "play": "Stay tiny and hunt the biggest target: every takedown shrinks you further.",
+      "fun": true,
+      "why": "Giant Slayer hits harder the bigger the target is than you, and Shrink Engine keeps shrinking you.",
+      "overrides": {
+        "Pantheon": { "skip": true },
+        "Sion": { "skip": true }
+      }
+    },
+    {
+      "id": "mana-battery",
+      "name": "Mana battery",
+      "kind": "generic",
+      "roles": ["mage"],
+      "core": ["Overflow", "Blue Barrier"],
+      "support": ["Mind to Matter", "Double Time", "Ocean Soul"],
+      "full": 3,
+      "play": "Spend mana freely: costs double, and part of every spend comes back as a shield.",
+      "items": {
+        "ap": ["Rod of Ages", "Archangel's Staff", "Malignance", "Frozen Heart"]
+      },
+      "fun": true,
+      "why": "Overflow doubles mana costs and scales spells with max mana, and Blue Barrier shields you for part of every spend.",
+      "overrides": {
+        "Anivia": { "skip": true },
+        "Seraphine": { "skip": true },
+        "Nunu & Willump": { "skip": true },
+        "Ryze": { "skip": true },
+        "Zilean": { "skip": true }
+      }
+    },
+    {
+      "id": "ult-encore",
+      "name": "Ult encore",
+      "kind": "generic",
+      "roles": ["tank", "mage"],
+      "core": ["Ultimate Revolution"],
+      "support": ["Ultimate Recursion", "Can't Touch This", "Stuck In Here With Me"],
+      "full": 3,
+      "play": "Cast your ult and it comes back at once: cast it again, or save it for the next fight.",
+      "fun": true,
+      "why": "Ultimate Revolution refreshes your ult once, and Can't Touch This makes you invulnerable on each cast.",
+      "overrides": {
+        "Amumu": { "skip": true },
+        "Annie": { "skip": true }
+      }
+    },
+    {
+      "id": "flash-dance",
+      "name": "Flash dance",
+      "kind": "generic",
+      "roles": ["assassin", "fighter", "mage", "marksman", "support", "tank"],
+      "core": ["Flashy", "Flashbang"],
+      "support": ["Flash 2", "Poltergeist"],
+      "full": 3,
+      "play": "Flash into fights on purpose: you get several, and Flashbang makes each one explode.",
+      "fun": true,
+      "why": "Flashy gives Flash extra charges, Flashbang makes every Flash a damaging slow, and another card adds a second Flash."
+    },
+    {
+      "id": "speed-is-damage",
+      "name": "Speed is damage",
+      "kind": "generic",
+      "roles": ["fighter", "assassin"],
+      "champions": ["Janna", "Brand", "Syndra", "Miss Fortune", "Ashe", "Caitlyn", "Cassiopeia", "Kennen", "Lux", "Draven", "Jhin", "Zeri", "Bard"],
+      "core": ["Don't Blink"],
+      "support": ["Tap Dancer", "Leg Day", "Homeguard", "Shadow Runner"],
+      "full": 3,
+      "play": "Keep moving and stay faster than your target: every bit of speed over them adds damage.",
+      "fun": true,
+      "why": "Don't Blink hits harder the more speed you have over the target, and the other cards stack speed.",
+      "overrides": {
+        "Hecarim": { "skip": true }
+      }
+    },
+    {
+      "id": "long-shot",
+      "name": "Long shot",
+      "kind": "generic",
+      "roles": ["mage"],
+      "core": ["Skilled Sniper"],
+      "support": ["From Downtown", "Magic Missile", "Recoil"],
+      "full": 3,
+      "play": "Fight from long range: long hits refund cooldowns and call meteors.",
+      "fun": true,
+      "why": "Skilled Sniper refunds cooldown on long hits, From Downtown adds meteors, and Magic Missile grows with distance."
+    },
+    {
+      "id": "one-big-spell",
+      "name": "One big spell",
+      "kind": "generic",
+      "roles": ["mage", "marksman", "fighter", "assassin"],
+      "core": ["One Hit Wonder"],
+      "support": ["Purist - Caster", "Infinite Recursion", "Recursion"],
+      "full": 3,
+      "play": "Stack haste: the spell One Hit Wonder names turns every point of it into damage.",
+      "fun": true,
+      "why": "One Hit Wonder trades one spell's haste for damage per haste, so every haste card makes that spell hit harder.",
+      "overrides": {
+        "Teemo": { "skip": true },
+        "Zilean": { "skip": true },
+        "Rumble": { "skip": true }
+      }
+    },
+    {
+      "id": "autopilot",
+      "name": "Autopilot",
+      "kind": "generic",
+      "roles": ["tank"],
+      "core": ["Endless Decimation", "FireFox", "Porcupine"],
+      "support": ["Squishy Slappy Grab", "Prom Queen", "Divine Intervention"],
+      "full": 3,
+      "play": "Stand in the fight and peel: your auto-cast cards fire on their own timers.",
+      "items": {
+        "ap": ["Heartsteel", "Sunfire Aegis", "Warmog's Armor", "Jak'Sho, The Protean"],
+        "ad": ["Heartsteel", "Sunfire Aegis", "Warmog's Armor", "Jak'Sho, The Protean"]
+      },
+      "fun": true,
+      "why": "Endless Decimation, FireFox and Porcupine each hit on their own, so stacking them adds damage without a button press."
     }
   ],
   "skip_auto": [
@@ -39,6 +964,30 @@
     "auto-ashe-infinite-recursion-archmage",
     "auto-ashe-purist-caster-archmage",
     "auto-ashe-shrink-engine-infinite-recursion",
-    "auto-zilean-archmage-blue-barrier"
+    "auto-zilean-archmage-blue-barrier",
+    "auto-lucian-jeweled-gauntlet-big-shot",
+    "auto-lucian-jeweled-gauntlet-vulnerability",
+    "auto-lucian-big-shot-jeweled-bracelet",
+    "auto-tahmkench-steel-your-heart-tank-engine",
+    "auto-zoe-biggest-snowball-ever-holy-snowball",
+    "auto-yuumi-circle-of-death-critical-healing",
+    "auto-pantheon-goliath-steel-your-heart",
+    "auto-rammus-armored-impact-the-boom-and-the-bass",
+    "auto-nocturne-dive-bomber-clown-college",
+    "auto-brand-transmute-prismatic-transmute-chaos",
+    "auto-leblanc-mind-to-matter-ocean-soul",
+    "auto-jayce-infinite-recursion-one-hit-wonder",
+    "auto-aatrox-infinite-recursion-one-hit-wonder",
+    "auto-lillia-infinite-recursion-one-hit-wonder",
+    "auto-urgot-back-to-basics-draw-your-sword",
+    "auto-xinzhao-goliath-master-of-duality",
+    "auto-trundle-deft-scopier-weapons",
+    "auto-varus-master-of-duality-marksmage",
+    "auto-yasuo-tank-it-or-leave-it-critical-healing",
+    "auto-trundle-ultimate-awakening-zealot",
+    "auto-katarina-ultimate-unstoppable-spin-to-win",
+    "auto-cassiopeia-overflow-blue-barrier",
+    "auto-taric-protein-shake-enchanting-butterflies",
+    "auto-taliyah-eureka-one-hit-wonder"
   ]
 }

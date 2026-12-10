@@ -1059,6 +1059,13 @@
       "mobility"
     ]
   },
+  "2134": {
+    "name": "Surge Field",
+    "tags": [
+      "haste",
+      "mobility"
+    ]
+  },
   "2135": {
     "name": "Pin Cushion",
     "tags": [
@@ -1341,18 +1348,26 @@
   },
   "3262": {
     "name": "Slime Time",
-    "tags": []
+    "tags": [
+      "heal"
+    ]
   },
   "3263": {
     "name": "Steadfaster Presence",
-    "tags": []
+    "tags": [
+      "tank"
+    ]
   },
   "3264": {
     "name": "Mystic Guard",
-    "tags": []
+    "tags": [
+      "tank"
+    ]
   },
   "3265": {
     "name": "Fortified",
-    "tags": []
+    "tags": [
+      "tank"
+    ]
   }
 }
