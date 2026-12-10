@@ -201,10 +201,11 @@ impl Scene<'_> {
         self.styles
             .styles
             .iter()
+            // The cheap test first: most styles hold none of your picks.
+            .filter(|s| self.picks.iter().any(|p| s.core.contains(p)))
             // A generic hand style starts for anyone who takes its card (the haste loop works for
             // all champions), but a unique one only for a champion it suits.
             .filter(|s| (s.source == Source::Hand && s.kind != Kind::Champion && !s.fun) || self.suits(s))
-            .filter(|s| self.picks.iter().any(|p| s.core.contains(p)))
             .filter_map(|s| {
                 let held = self.picks.iter().filter(|p| Self::is_member(s, **p)).count() as u32;
                 let last = self.picks.iter().rposition(|p| Self::is_member(s, *p))?;
