@@ -4,8 +4,8 @@
 //! system at startup. A face that can't be read, doesn't parse or is cut short falls back to egui's
 //! default (the italic to the semibold, which the tracker then slants).
 
-use egui::{FontData, FontDefinitions, FontFamily, FontId};
-use std::sync::Arc;
+use egui::{FontData, FontDefinitions, FontFamily, FontId, Id};
+use std::sync::{Arc, LazyLock};
 
 static CAVEAT_BRUSH: &[u8] = include_bytes!("../fonts/CaveatBrush-Regular.ttf");
 static CAVEAT: &[u8] = include_bytes!("../fonts/Caveat-SemiBold.ttf");
@@ -18,6 +18,19 @@ pub const UI_STRONG: &str = "ui-strong";
 pub const UI_STRONG_ITALIC: &str = "ui-strong-italic";
 /// egui's own monospace face, the last stop for a glyph no other face has (Caveat has no "→").
 const LAST: &str = "Hack";
+
+/// Each family made once, so a `FontId` costs a reference count, not a new name.
+static HAND_FAMILY: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name(HAND.into()));
+static BRUSH_FAMILY: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name(BRUSH.into()));
+static UI_FAMILY: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name(UI.into()));
+static STRONG_FAMILY: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name(UI_STRONG.into()));
+static ITALIC_FAMILY: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name(UI_STRONG_ITALIC.into()));
+
+/// Where `install` keeps whether the italic face is missing, so `strong_italic` reads it without
+/// the fonts' lock.
+fn slant_id() -> Id {
+    Id::unique("augur-fonts-slant")
+}
 
 /// The UI faces' bytes, when the system has them.
 #[derive(Default)]
@@ -90,36 +103,38 @@ pub fn install(ctx: &egui::Context, faces: UiFaces) {
     hand.extend(fallback.iter().cloned());
     hand.extend(defs.font_data.contains_key(LAST).then(|| LAST.to_string()));
     defs.families.insert(FontFamily::Name(HAND.into()), hand);
+    let slant = !defs.font_data.contains_key(UI_STRONG_ITALIC);
     ctx.set_fonts(defs);
+    ctx.data_mut(|d| d.insert_temp(slant_id(), slant));
 }
 
 /// Caveat SemiBold at `size` points: the overlay's handwriting, the lines under the cards. A glyph
 /// Caveat lacks (an arrow, a dot) comes from Segoe UI Semibold when the system has it, then from
 /// egui's proportional faces, and last from its monospace Hack.
 pub fn hand(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name(HAND.into()))
+    FontId::new(size, HAND_FAMILY.clone())
 }
 
 /// Caveat Brush at `size` points: the wordmark, the status line, the grades and the tracker's title.
 pub fn brush(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name(BRUSH.into()))
+    FontId::new(size, BRUSH_FAMILY.clone())
 }
 
 /// Segoe UI at `size` points.
 pub fn ui(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name(UI.into()))
+    FontId::new(size, UI_FAMILY.clone())
 }
 
 /// Segoe UI Semibold at `size` points.
 pub fn strong(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name(UI_STRONG.into()))
+    FontId::new(size, STRONG_FAMILY.clone())
 }
 
 /// Segoe UI Semibold Italic at `size` points, and whether that face is missing, so the text has to
-/// be slanted by hand (egui's `TextFormat::italics`).
+/// be slanted by hand (egui's `TextFormat::italics`), as `install` found it.
 pub fn strong_italic(ctx: &egui::Context, size: f32) -> (FontId, bool) {
-    let has = ctx.fonts(|f| f.definitions().font_data.contains_key(UI_STRONG_ITALIC));
-    (FontId::new(size, FontFamily::Name(UI_STRONG_ITALIC.into())), !has)
+    let slant = ctx.data(|d| d.get_temp(slant_id())).unwrap_or(true);
+    (FontId::new(size, ITALIC_FAMILY.clone()), slant)
 }
 
 #[cfg(test)]
