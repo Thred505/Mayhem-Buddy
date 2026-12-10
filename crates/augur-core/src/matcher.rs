@@ -165,7 +165,8 @@ impl Matcher {
         let mut best: Option<(i64, f32, usize)> = None;
         let mut tied = false;
         for (name, id) in &self.names {
-            // Titles are whole lines: skip far length differences early (only a skip: the bar decides).
+            // Titles are whole lines: skip far length differences early. That is only a shortcut;
+            // the bar decides.
             let (ln, lt) = (name.chars().count() as f32, t.len() as f32);
             if (ln - lt).abs() / ln.max(lt) > max_gap || skip.contains(id) {
                 continue;
@@ -192,9 +193,9 @@ impl Matcher {
     }
 
     /// With two cards found, the third title sits in the same row, in the free column. OCR often
-    /// garbles a title of 7 letters or more, so a line there gets the lower `THIRD_CARD_BAR`. A line
-    /// another title used up as its second line (`tail`) stands for that title, never for its own
-    /// name: a wrapped title whose first line sits above the row still reads there.
+    /// garbles a title of 7 letters or more, so a line there gets the lower `THIRD_CARD_BAR`. A
+    /// line another title used up as its second line (`tail`) stands for that title, never for its
+    /// own name: a wrapped title whose first line sits above the row still reads there.
     fn third_card(&self, lines: &[Line], tail: &[Option<Hit>], two: &[Card], pitch: f32) -> Option<Card> {
         let (a, b) = (two[0], two[1]);
         lines
@@ -247,10 +248,11 @@ impl Matcher {
     /// next part: the line just right of it on its row, then the nearest line below it in its
     /// column, the first whose join wins. A join wins when it reads at least as well as the line
     /// alone (or matches more of the card while reading nearly as well, `Hit::joins_over`), and the
-    /// line it takes reads as another augment alone, or as the same one but worse. That line is then
-    /// the title's tail and no card of its own: "Infinite" / "Recursion" is never Recursion, while
-    /// "Ok" / "Boomerang" still joins. A speck of art read above a title adds nothing to it, so the
-    /// title keeps its own reading and place.
+    /// line it takes reads alone as no augment (the common case, "Symphony of" / "War"), as another
+    /// augment, or as the same one but worse. That line is then the title's tail and no card of its
+    /// own: "Infinite" / "Recursion" is never Recursion, while "Ok" / "Boomerang" still joins. A
+    /// speck of art read above a title adds nothing to it, so the title keeps its own reading and
+    /// place.
     fn hits(&self, lines: &[Line], pitch: f32) -> (Vec<Hit>, Vec<Option<Hit>>) {
         let at =
             |l: &Line, id, x, score, matched| Hit { card: Card { id, x, y: l.y, h: l.h }, score, matched };
@@ -437,8 +439,9 @@ pub(crate) mod tests {
         batches[3]
     }
 
-    /// Timing, not a check: `find_in` with the built-in names on recorded lines. Run in release:
-    /// `cargo test -p augur-core --release -- --ignored --nocapture timing_`.
+    /// Timing, not a check: `find_in` with the built-in names on recorded lines. Run in release,
+    /// one test at a time:
+    /// `cargo test -p augur-core --release -- --ignored --nocapture --test-threads=1 timing_`.
     #[test]
     #[ignore]
     fn timing_find_in_on_recorded_lines() {
@@ -742,7 +745,8 @@ pub(crate) mod tests {
     #[test]
     fn a_wrapped_titles_last_line_never_takes_its_column() {
         // Each tail is an augment's name of its own, read a little left of its head, one line
-        // under it. Read alone, it took the column: Recursion, Recursion, POWER, Stats!.
+        // under it. Read alone, the tail would take the column: Recursion, Recursion, POWER,
+        // Stats!.
         for (head, tail, id) in [
             ("Infinite", "Recursion", 3),
             ("Infinte", "Recursion", 3), // a letter dropped from the head
@@ -757,8 +761,8 @@ pub(crate) mod tests {
     #[test]
     fn a_wrapped_titles_tail_below_the_row_does_not_drop_its_card() {
         // The tail sits 0.035 under its head: off the title row (one title height is 0.03), still
-        // the title's second line. It took the column and fell off the row; the third-card search
-        // then read the head alone as Stats on Stats!.
+        // the title's second line. Read alone, the tail would fall off the row, and the head alone
+        // would read as Stats on Stats!.
         let lines = with_right(vec![line("Stats on Stats on", 0.74, 0.44), line("Stats!", 0.738, 0.475)]);
         assert_eq!(ids(wraps().find(&lines)), vec![1, 2, 7]);
     }
@@ -787,8 +791,8 @@ pub(crate) mod tests {
     #[test]
     fn a_title_ocr_split_in_two_on_its_row_still_joins() {
         // OCR can read one title line as two parts side by side. The left part joins its right
-        // part, whichever OCR lists first and though one sits a little higher. Listed first, the
-        // right part alone (Stats!, Recursion, POWER) took the card.
+        // part, whichever OCR lists first and though one sits a little higher. Read alone, the
+        // right part would take the card: Stats!, Recursion, POWER.
         for (left, right, id) in
             [("Stats on Stats on", "Stats!", 7), ("Infinite", "Recursion", 3), ("Pursuit of", "Power", 5)]
         {
@@ -807,7 +811,7 @@ pub(crate) mod tests {
     fn a_wrapped_title_that_reads_better_than_its_tail_alone_still_joins() {
         // Wrapped after a short first word, the tail alone reads as the whole name ("Boomerang" is
         // Ok Boomerang at 0.82), but the join reads it better. The tail sits 0.035 under its head,
-        // off the row: read alone there, the card was lost.
+        // off the row: read alone there, it would lose the card.
         for (head, tail, id) in [("Ok", "Boomerang", 17), ("Upgrade", "Sword of Blossoming Dawn", 18)] {
             let lines = with_right(vec![line(head, 0.74, 0.44), line(tail, 0.738, 0.475)]);
             assert_eq!(ids(wraps().find(&lines)), vec![1, 2, id], "{head} / {tail}");
@@ -853,8 +857,8 @@ pub(crate) mod tests {
     #[test]
     fn a_tooltip_title_under_the_row_does_not_take_a_cards_column() {
         // The middle title read with noise (0.82). A hover tooltip shows the same name cleanly,
-        // under the row and in the right card's column: it won the name, then the right column,
-        // and the row fell apart.
+        // under the row and in the right card's column. With the columns chosen before the row,
+        // it would win the name, then the right column, and the row would fall apart.
         let lines = vec![
             line("Mystic Punch", 0.26, 0.44),
             line("Sneakerhaed", 0.50, 0.44),
@@ -911,7 +915,8 @@ pub(crate) mod tests {
         let pack = crate::pack::DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
         let clashes = shape_clashes(pack.augments.iter().map(|a| (a.id, a.name.as_str())));
         assert!(clashes.is_empty(), "{clashes:#?}");
-        // The check finds both kinds: Mystic and Nystic Punch shape alike (m reads as n), "Ox" is short.
+        // The check finds both kinds: Mystic and Nystic Punch shape alike (m reads as n), and "Ox"
+        // is short.
         let bad = shape_clashes([(1, "Mystic Punch"), (2, "Nystic Punch"), (3, "Ox")].into_iter());
         assert_eq!(bad.len(), 2, "{bad:#?}");
     }

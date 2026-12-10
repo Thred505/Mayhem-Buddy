@@ -526,8 +526,9 @@ mod tests {
     }
 
     /// Timing, not a check: `read_cards` with the built-in names on a 1080p capture, the band
-    /// reading every card and the band missing one (the whole capture read too). Run in release:
-    /// `cargo test -p augur-core --release -- --ignored --nocapture timing_`.
+    /// reading every card and the band missing one (the whole capture read too). Run in release,
+    /// one test at a time:
+    /// `cargo test -p augur-core --release -- --ignored --nocapture --test-threads=1 timing_`.
     #[test]
     #[ignore]
     fn timing_read_cards() {
@@ -575,7 +576,7 @@ mod tests {
         let r = read(two(), Some(vec![line("Symphony of War", 0.8, 0.9)]));
         assert_eq!(r.slots, vec![Some(1), Some(2), None]);
         // The band read two names in one slot, so one of them sits on another card: its slots
-        // can't be trusted, and the whole capture's reading stands, as before.
+        // can't be trusted, and the whole capture's reading stands.
         let band = vec![line("Mystic Punch", 0.44, 0.5), line("Sneakerhead", 0.56, 0.5)];
         assert_eq!(read(Some(band.clone()), None).slots, vec![None, Some(1), None]);
         let whole = || {

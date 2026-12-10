@@ -98,8 +98,9 @@ impl Watch {
         seen
     }
 
-    /// Whether the last look ran OCR: a read, an unread band, or a read that found no cards (a full
-    /// read, one with the marks up, an overrule's end). Not a pixel "no", nor a `Same`.
+    /// Whether the last look ran OCR: a `Read`, an `Unread`, or a `NoCards` from a full read, a
+    /// look with the marks up or an overrule's end. Not a `Same`, nor a pixel "no" short of a full
+    /// read.
     pub fn read_text(&self) -> bool {
         self.read_text
     }
