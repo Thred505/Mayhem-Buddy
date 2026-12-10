@@ -29,6 +29,9 @@ case "$1 ${2:-}" in
     release=${CARGO_TARGET_DIR:-target}/x86_64-pc-windows-gnu/release
     mkdir -p "$release"
     printf 'MZ stand-in\n' >"$release/$exe"
+    # A path a real exe holds, given as is, or the target folder's own full path when it leaked.
+    [ -z "${STUB_EXE_PATH:-}" ] || printf '%s\n' "$STUB_EXE_PATH" >>"$release/$exe"
+    [ -z "${STUB_LEAK:-}" ] || printf '%s/build/x.rs\n' "$(cd "$release/../.." && pwd)" >>"$release/$exe"
     ;;
   *) echo "stand-in mise: unexpected exec $*" >&2; exit 2 ;;
 esac
@@ -84,6 +87,28 @@ if [ "$status" -eq 0 ] && [ -f "$tmp/repo/rel-target/x86_64-pc-windows-gnu/relea
 fi
 if grep -qF -- "--remap-path-prefix=$tmp/repo/rel-target=/target" "$log"; then ok; else
   not_ok "a relative CARGO_TARGET_DIR is remapped by its full path" "$(cat "$log")"
+fi
+
+# A target folder with a common name (here "target", as cargo's own): the exe holds its remapped
+# paths, /target/…, and is kept.
+status=0
+out=$(cd "$tmp" && env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS -u RUSTC CARGO_TARGET_DIR=target \
+  STUB_EXE_PATH=/target/x86_64-pc-windows-gnu/release/build/ring-0/out/x.rs PATH="$tmp/bin:$PATH" \
+  STUB_SYSROOT="$tmp/sysroot" STUB_LOG="$log" bash "$tmp/repo/scripts/build-windows.sh" 2>&1) || status=$?
+if [ "$status" -eq 0 ] && [ ! -e "$tmp/repo/target/x86_64-pc-windows-gnu/release/augur-app.exe.paths-left" ]; then
+  ok
+else
+  not_ok "an exe holding only /target/… paths is kept, whatever the folder is called" "$out"
+fi
+
+# An exe that still holds CARGO_TARGET_DIR's own path is refused and kept aside.
+leak=$tmp/leak-target
+status=0
+out=$(env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS -u RUSTC CARGO_TARGET_DIR="$leak" STUB_LEAK=1 \
+  PATH="$tmp/bin:$PATH" STUB_SYSROOT="$tmp/sysroot" STUB_LOG="$log" bash "$tmp/repo/scripts/build-windows.sh" 2>&1) ||
+  status=$?
+if [ "$status" -ne 0 ] && [ -f "$leak/x86_64-pc-windows-gnu/release/augur-app.exe.paths-left" ]; then ok; else
+  not_ok "an exe holding CARGO_TARGET_DIR's path is refused" "$out"
 fi
 
 printf '%s passed, %s failed\n' "$passed" "$failed"

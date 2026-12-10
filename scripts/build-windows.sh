@@ -38,10 +38,11 @@ remap "$(pwd)" /augur
 # Cargo builds under CARGO_TARGET_DIR when it's set (each worktree can have its own). That folder
 # may be outside the repo, so it gets its own remap, after the repo's so that it wins for a folder
 # inside the repo. It's made first so that its first build is remapped too. A relative one is
-# from the repo root, where cargo runs, and remap adds its full path.
+# from the repo root, where cargo runs; it's made absolute first, so only full paths are looked
+# for in the exe (a bare "target/" is in every remapped path).
 if [ -n "${CARGO_TARGET_DIR:-}" ]; then
   mkdir -p "$CARGO_TARGET_DIR"
-  remap "$CARGO_TARGET_DIR" /target
+  remap "$(cd "$CARGO_TARGET_DIR" && pwd)" /target
 fi
 
 # RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS override every other rustflags source in cargo, so when
