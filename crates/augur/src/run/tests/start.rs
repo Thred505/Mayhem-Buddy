@@ -733,3 +733,92 @@ fn dead_with_item_paths_the_game_log_names_both_rows() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_loading_screen_whose_clock_stands_still_keeps_the_start_away_until_10_s_into_the_game() {
+    let dir = logs_dir("start-loading");
+    let ocr = FakeOcr(Some(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    r.swap_styles(start_styles(), "built in", &[]);
+    in_mayhem_game(&mut env);
+    env.window = Some(Window { rect: CLIENT, foreground: true });
+    env.screen = Some(capture_of(&screen_with_cards(false)).0);
+    // The loading screen: answers without your entry, then with it, the clock at 0.03 s for 40 s.
+    let loading =
+        r#"{"activePlayer":{"level":1,"riotId":"Me#1"},"allPlayers":[],"gameData":{"gameTime":0.03}}"#;
+    env.live = Some((200, loading.into()));
+    tick_until(&mut r, &mut env, t0, 0, 10_000);
+    env.clock = 0.03;
+    env.build_facts(3, false, &[(9001, 1, r#","price":0,"displayName":"Mayhem charm""#)]);
+    tick_until(&mut r, &mut env, t0, 10_000, 40_000);
+    assert_eq!(start_left(&r), None, "not on the loading screen");
+    assert!(!read_log(&dir, "game-").contains("Item 9001"), "nothing of free items before it's due");
+    // Landed at 40 s: the clock runs from 0.5 s, and the answer at 50 s says 10.5 s.
+    env.running(ms(t0, 40_000), 0.5);
+    tick_until(&mut r, &mut env, t0, 40_000, 49_999);
+    assert_eq!(start_left(&r), None);
+    tick_until(&mut r, &mut env, t0, 49_999, 50_000);
+    assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Dagger", 2)]));
+    let game = read_log(&dir, "game-");
+    assert!(game.contains("Start: Doran's Ring, Dagger ×2 (at 0:10 of the game)\n"), "{game}");
+    let clock =
+        "Clock: first answer 0.03 at 0.0 s; running from 2.50 at 42.0 s; GameStart 0.00; due at game 10.50\n";
+    assert_eq!(game.matches(clock).count(), 1, "{game}");
+    assert_eq!(game.matches(r#"Item 9001 ("Mayhem charm") is free"#).count(), 1, "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_game_whose_events_never_list_its_start_shows_none_and_says_so_at_its_end() {
+    let dir = logs_dir("start-not-listed");
+    let ocr = FakeOcr(Some(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    r.swap_styles(start_styles(), "built in", &[]);
+    in_mayhem_game(&mut env);
+    env.game = Some(Running { from: t0, clock: 0.0, start: GameStart::NotListed });
+    env.build(3, false);
+    env.window = Some(Window { rect: CLIENT, foreground: true });
+    env.screen = Some(capture_of(&screen_with_cards(false)).0);
+    tick_until(&mut r, &mut env, t0, 0, 30_000);
+    assert_eq!(start_left(&r), None);
+    env.session("EndOfGame", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 30_000, 32_000);
+    let game = read_log(&dir, "game-");
+    assert!(game.contains("Game over"), "{game}");
+    let clock =
+        "Clock: first answer 0.00 at 0.0 s; running from 2.00 at 2.0 s; GameStart not listed; not due\n";
+    assert_eq!(game.matches(clock).count(), 1, "{game}");
+    assert!(!game.contains("Start:") && !game.contains("Start not shown"), "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_game_back_from_a_reconnect_past_a_minute_says_so_and_shows_no_start() {
+    let dir = logs_dir("start-reconnect");
+    let ocr = FakeOcr(Some(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    start_game(&mut r, &mut env, t0, 0.0, &[]);
+    tick_until(&mut r, &mut env, t0, 0, 8_000);
+    // The game reconnects: its clock stands at 9 s for two minutes.
+    env.game = None;
+    env.clock = 9.0;
+    env.build(3, false);
+    tick_until(&mut r, &mut env, t0, 8_000, 128_000);
+    assert_eq!(start_left(&r), None);
+    // Back, its clock running again: 2:10 at 130 s.
+    env.running(ms(t0, 128_000), 128.0);
+    tick_until(&mut r, &mut env, t0, 128_000, 132_000);
+    assert_eq!(start_left(&r), None);
+    let game = read_log(&dir, "game-");
+    assert_eq!(game.matches("Start not shown: the game came back at 2:10 of the game").count(), 1, "{game}");
+    let clock = "Clock: first answer 0.00 at 0.0 s; running from 2.00 at 2.0 s; GameStart 0.00; came back at game 130.00\n";
+    assert_eq!(game.matches(clock).count(), 1, "{game}");
+    assert!(!game.contains("Start:"), "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

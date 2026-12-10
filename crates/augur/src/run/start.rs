@@ -155,6 +155,42 @@ impl<'a> Runner<'a> {
         self.start_said = true;
         let at = game_clock(self.start.shown_into().unwrap_or_default());
         self.say(&format!("Start: {items} (at {at} of the game)"));
+        self.say_clock(None);
+    }
+
+    /// "Clock: first answer 0.03 at 14.2 s; running from 0.52 at 31.0 s; GameStart 0.03; due at
+    /// game 10.52": what the game's clock did, measured, once a game. The times are the game's,
+    /// and this PC's since the game started. `gone` is why the starting items never showed, when
+    /// that's what says it.
+    pub(super) fn say_clock(&mut self, gone: Option<StartGone>) {
+        if std::mem::replace(&mut self.clock_said, true) {
+            return;
+        }
+        let began = self.game_began;
+        let after = |at: Instant| began.map_or(0.0, |g| at.saturating_duration_since(g).as_secs_f64());
+        let seen = self.start.seen();
+        let first = match self.first_clock {
+            Some((at, clock)) => format!("first answer {:.2} at {:.1} s", clock.as_secs_f64(), after(at)),
+            None => "first answer none".to_string(),
+        };
+        let running = match seen.running_from {
+            Some((at, clock)) => format!("running from {:.2} at {:.1} s", clock.as_secs_f64(), after(at)),
+            None => "never running".to_string(),
+        };
+        let start = match (seen.game_start, seen.events) {
+            (Some(at), _) => format!("GameStart {:.2}", at.as_secs_f64()),
+            (None, true) => "GameStart not listed".to_string(),
+            (None, false) => "no events".to_string(),
+        };
+        let end = match (gone, seen.crossed) {
+            (Some(StartGone::Late(_)), Some(clock)) => format!("came in at game {:.2}", clock.as_secs_f64()),
+            (Some(StartGone::Resumed(_)), Some(clock)) => {
+                format!("came back at game {:.2}", clock.as_secs_f64())
+            }
+            (_, Some(clock)) => format!("due at game {:.2}", clock.as_secs_f64()),
+            (_, None) => "not due".to_string(),
+        };
+        self.say(&format!("Clock: {first}; {running}; {start}; {end}"));
     }
 
     /// How the starting items ended: why they went, after their `Start:` line; or, when they never
@@ -186,6 +222,9 @@ impl<'a> Runner<'a> {
             | StartEnd::Gone(StartGone::OnlyPotions | StartGone::Late(_) | StartGone::Resumed(_)) => return,
         };
         self.say(&line);
+        if let StartEnd::NotShown(gone) = end {
+            self.say_clock(Some(gone));
+        }
     }
 
     /// The list's name for the item `id` (a base id), else the game's, else "item 3089".

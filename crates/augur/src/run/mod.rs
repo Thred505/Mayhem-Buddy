@@ -297,6 +297,11 @@ pub struct Runner<'a> {
     stats_said: bool,
     stats_none_said: bool,
     start_said: bool,
+    /// When this game started, the first of its answers with a clock (when, and the game's clock
+    /// then), and whether its `Clock:` line was said: once a game.
+    game_began: Option<Instant>,
+    first_clock: Option<(Instant, Duration)>,
+    clock_said: bool,
     dead_said: bool,
     /// The last gameflow read was a Mayhem champion select. A failed read keeps it; the client
     /// closing ends it.
@@ -427,6 +432,9 @@ impl<'a> Runner<'a> {
             stats_said: false,
             stats_none_said: false,
             start_said: false,
+            game_began: None,
+            first_clock: None,
+            clock_said: false,
             dead_said: false,
             champ_select: false,
             next_lobby: now,
@@ -644,6 +652,11 @@ impl<'a> Runner<'a> {
             if let Some(live) = live
                 && self.watcher.game().is_some()
             {
+                // The game's first clock, from any answer, with your entry or not: a loading screen's
+                // counts here, though the starting items never see it.
+                if self.first_clock.is_none() {
+                    self.first_clock = live.game_time.map(|clock| (now, clock));
+                }
                 self.got_build(live.build, live.game_time, live.game_start, &live.item_facts, now);
                 // The first answer after the game's first known pick: its field names, once a game, to
                 // learn whether the game lists the picks. The answer was read anyway. (An unknown pick

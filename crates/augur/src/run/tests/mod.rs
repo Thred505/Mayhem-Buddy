@@ -54,13 +54,13 @@ pub struct FakeEnv {
     pub now: Option<Instant>,
 }
 
-/// A game clock that runs with this PC's: `clock` s into the game at `from`, its GameStart listed
-/// at `start` s (none: the answers list no events).
+/// A game clock that runs with this PC's: `clock` s into the game at `from`, and what the answers'
+/// events say of the game's start.
 #[derive(Clone, Copy, Debug)]
 pub struct Running {
     pub from: Instant,
     pub clock: f64,
-    pub start: Option<f64>,
+    pub start: GameStart,
 }
 
 impl Running {
@@ -71,14 +71,14 @@ impl Running {
         let key = r#""gameTime":"#;
         let Some(at) = body.find(key).map(|i| i + key.len()) else { return body.to_string() };
         let end = at + body[at..].find([',', '}']).unwrap_or(body.len() - at);
-        let events = self
-            .start
-            .map(|t| {
-                format!(
-                    r#""events":{{"Events":[{{"EventID":0,"EventName":"GameStart","EventTime":{t:?}}}]}},"#
-                )
-            })
-            .unwrap_or_default();
+        let events = match self.start {
+            GameStart::Listed(t) => format!(
+                r#""events":{{"Events":[{{"EventID":0,"EventName":"GameStart","EventTime":{:?}}}]}},"#,
+                t.as_secs_f64()
+            ),
+            GameStart::NotListed => r#""events":{"Events":[]},"#.to_string(),
+            GameStart::NoEvents => String::new(),
+        };
         format!("{{{events}{}{clock:?}{}", &body[1..at], &body[end..])
     }
 }
@@ -160,7 +160,7 @@ impl FakeEnv {
     /// The game's clock runs from `clock` s at `from`, with this PC's, and its GameStart is listed
     /// at 0.
     pub fn running(&mut self, from: Instant, clock: f64) {
-        self.game = Some(Running { from, clock, start: Some(0.0) });
+        self.game = Some(Running { from, clock, start: GameStart::Listed(Duration::ZERO) });
     }
     pub fn session(&mut self, phase: &str, queue: i64, game_id: i64) {
         let body =

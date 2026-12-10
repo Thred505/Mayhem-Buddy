@@ -168,12 +168,12 @@ impl StartWindow {
                 self.ran = true;
                 return None;
             }
-            self.seen.crossed = Some(clock);
             if !listed {
                 // Nothing to show for this champion, and nothing to say.
                 self.phase = StartPhase::Over;
                 return None;
             }
+            self.seen.crossed = Some(clock);
             if clock.saturating_sub(start) >= START_LATE {
                 self.phase = StartPhase::Over;
                 let gone = if self.ran { StartGone::Resumed(clock) } else { StartGone::Late(clock) };

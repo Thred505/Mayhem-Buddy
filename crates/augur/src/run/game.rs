@@ -37,6 +37,7 @@ impl<'a> Runner<'a> {
         self.counted = id;
         (self.build, self.respawned) = (None, None);
         (self.start, self.start_said) = (StartWindow::default(), false);
+        (self.game_began, self.first_clock, self.clock_said) = (Some(now), None, false);
         (self.not_buys_said, self.game_names) = (Vec::new(), BTreeMap::new());
         (self.stats_said, self.stats_none_said, self.dead_said) = (false, false, false);
         (self.tracker, self.counts) = (Tracker::default(), Vec::new());
@@ -121,8 +122,9 @@ impl<'a> Runner<'a> {
         (self.tracker, self.counts) = (Tracker::default(), Vec::new());
         (self.next_scan, self.fast_until, self.fullscreen, self.failing_since) = (None, None, false, None);
         self.game_window = None;
-        // Nothing after a game's end reads the starting items; a window left showing would wake
-        // the loop at its cap and log its end.
+        // The game's clock, if the starting items never said it. Nothing after a game's end reads
+        // them; a window left showing would wake the loop at its cap and log its end.
+        self.say_clock(None);
         self.start = StartWindow::default();
         match id {
             Some(game_id) => {
