@@ -50,8 +50,13 @@ fn main() {
     let mut offline = Startup::new(t);
     offline.finish(Finish::Offline { saved_patch: "16.23".into() }, t);
     checking.progress(Progress::Checking);
-    let startups =
-        [("startup-checking", &checking), ("startup-updating", &updating), ("startup-offline", &offline)];
+    let held_back = Startup::new(t).held_back(Some("v9.9.9".into()));
+    let startups = [
+        ("startup-checking", &checking),
+        ("startup-updating", &updating),
+        ("startup-offline", &offline),
+        ("startup-held-back", &held_back),
+    ];
     for (name, s) in startups {
         let lines = s.lines(t + Duration::from_millis(10));
         let img = raster::render_window(

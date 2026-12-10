@@ -34,6 +34,8 @@ pub struct Startup {
     skipped: bool,
     /// "v0.5.0" when the launcher has just updated the app to it.
     updated_to: Option<String>,
+    /// "v0.6.6" when the launcher holds that version back: it didn't start here.
+    held_back: Option<String>,
 }
 
 /// The window's text for one moment.
@@ -57,6 +59,7 @@ impl Startup {
             finished: None,
             skipped: false,
             updated_to: None,
+            held_back: None,
         }
     }
 
@@ -64,6 +67,13 @@ impl Startup {
     /// window checks, and the window stays up a little longer.
     pub fn updated_to(mut self, version: Option<String>) -> Startup {
         self.updated_to = version;
+        self
+    }
+
+    /// The launcher holds `version` ("v0.6.6") back, as it didn't start here: the sub-line says so
+    /// while the window checks, and the window stays up a little longer.
+    pub fn held_back(mut self, version: Option<String>) -> Startup {
+        self.held_back = version;
         self
     }
 
@@ -85,7 +95,8 @@ impl Startup {
         match &self.finished {
             _ if self.skipped => true,
             Some((Finish::Done, _)) => {
-                now >= self.shown_at + if self.updated_to.is_some() { UPDATED_SHOWN } else { MIN_SHOWN }
+                let said = self.updated_to.is_some() || self.held_back.is_some();
+                now >= self.shown_at + if said { UPDATED_SHOWN } else { MIN_SHOWN }
             }
             Some((Finish::Offline { .. }, at)) => now >= *at + OFFLINE_WAIT,
             None => false,
@@ -107,9 +118,13 @@ impl Startup {
         match &self.progress {
             Progress::Checking => Lines {
                 status: "Checking for updates…".into(),
-                detail: match &self.updated_to {
-                    Some(version) => format!("Updated to {version}."),
-                    None => "Tier stats, augments and play styles.".into(),
+                detail: match (&self.updated_to, &self.held_back) {
+                    (Some(version), _) => format!("Updated to {version}."),
+                    (None, Some(version)) => format!(
+                        "{version} didn't start here last time, so Augur stays on v{}.",
+                        env!("CARGO_PKG_VERSION")
+                    ),
+                    (None, None) => "Tier stats, augments and play styles.".into(),
                 },
                 bar: None,
                 button: "Use saved data",
@@ -204,6 +219,20 @@ mod tests {
         assert!(s.done(t + UPDATED_SHOWN));
         // Without an update, nothing changes.
         assert_eq!(Startup::new(t).updated_to(None), Startup::new(t));
+    }
+
+    #[test]
+    fn a_held_back_update_is_said_while_checking_and_kept_up_to_be_read() {
+        let t = t0();
+        let mut s = Startup::new(t).held_back(Some("v9.9.9".into()));
+        assert_eq!(
+            s.lines(t).detail,
+            format!("v9.9.9 didn't start here last time, so Augur stays on v{}.", env!("CARGO_PKG_VERSION"))
+        );
+        s.finish(Finish::Done, t);
+        assert!(!s.done(t + MIN_SHOWN), "longer than usual");
+        assert!(s.done(t + UPDATED_SHOWN));
+        assert_eq!(Startup::new(t).held_back(None), Startup::new(t));
     }
 
     #[test]

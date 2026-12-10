@@ -94,6 +94,7 @@ impl System for Windows {
             // Not one the launcher itself was started with, either.
             None => command.env_remove(contract::UPDATED_FROM),
         };
+        command.env(contract::LAUNCHER_VERSION, env!("CARGO_PKG_VERSION"));
         // A fresh exe can be held by an antivirus scan, and a scan can take seconds. A watched start
         // that fails is rolled back and its version skipped, so a good release must get this long.
         let mut tries = 1;

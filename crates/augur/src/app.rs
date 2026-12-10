@@ -62,7 +62,9 @@ pub fn run(
         cleared: 0,
     };
     let shared = Arc::new(Mutex::new(Shared {
-        startup: Startup::new(Instant::now()).updated_to(crate::just_updated_to()),
+        startup: Startup::new(Instant::now())
+            .updated_to(crate::just_updated_to())
+            .held_back(crate::held_back()),
         view,
         overlay: Overlay::default(),
         lobby: None,
@@ -103,7 +105,9 @@ pub fn run(
         Box::new(move |cc| {
             let ctx = cc.egui_ctx.clone();
             // The minimum shown time counts from here, not from before the window existed.
-            Shared::lock(&shared).startup = Startup::new(Instant::now()).updated_to(crate::just_updated_to());
+            Shared::lock(&shared).startup = Startup::new(Instant::now())
+                .updated_to(crate::just_updated_to())
+                .held_back(crate::held_back());
             fonts::install(&ctx, UiFaces::segoe(&windows_fonts()));
             ctx.send_viewport_cmd(ViewportCommand::SetTheme(SystemTheme::Dark));
             start_workers(
