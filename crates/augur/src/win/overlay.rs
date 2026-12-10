@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     WINDOW_EX_STYLE, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
-use windows::core::{HSTRING, w};
+use windows::core::HSTRING;
 
 /// Never activated by a click or by showing it, and no taskbar button or Alt+Tab entry. winit's
 /// `WS_EX_TRANSPARENT | WS_EX_LAYERED` (mouse passthrough) stay as they are.
@@ -48,11 +48,12 @@ impl OverlayWindow {
     /// has made it.
     pub fn find(title: &str) -> Option<OverlayWindow> {
         let title = HSTRING::from(title);
+        // winit's default class, which eframe gives every window it makes.
+        let class = HSTRING::from(augur_sign::contract::MAIN_CLASS);
         let pid = unsafe { GetCurrentProcessId() };
         let mut after = None;
         for _ in 0..LOOK_AT {
-            // winit gives every window it makes the class "Window Class".
-            let hwnd = unsafe { FindWindowExW(None, after, w!("Window Class"), &title) }.ok()?;
+            let hwnd = unsafe { FindWindowExW(None, after, &class, &title) }.ok()?;
             let mut owner = 0u32;
             unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut owner)) };
             if owner == pid {

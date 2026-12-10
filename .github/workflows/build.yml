@@ -115,6 +115,8 @@ jobs:
   windows:
     name: Test the launcher and the signing on Windows
     runs-on: windows-2025
+    # on-main needs this job, so a hang would hold a tag's release for GitHub's 6 h default.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -123,7 +125,7 @@ jobs:
         with:
           toolchain: 1.97.1
       # The MSVC host: the same Rust code as the shipped gnu build, run where its Windows calls are real
-      # (the locks, the window lookup, NTFS renames). No cache, so nothing from another run.
+      # (the app's lock, the window lookup, NTFS renames). No cache, so nothing from another run.
       - name: Test
         run: cargo test --locked -p augur-sign -p augur-launcher
 
@@ -131,6 +133,7 @@ jobs:
     name: A planted DLL beside augur.exe isn't loaded
     needs: build
     runs-on: windows-2025
+    timeout-minutes: 10
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

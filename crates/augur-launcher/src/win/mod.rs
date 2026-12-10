@@ -289,6 +289,16 @@ mod tests {
         .unwrap()
     }
 
+    /// The app's lock, as the app takes it (`augur::win::first_instance`): running while it's held,
+    /// not once it's let go.
+    #[test]
+    fn the_app_is_running_while_its_lock_is_held() {
+        let lock = unsafe { CreateMutexW(None, false, &HSTRING::from(contract::APP_LOCK)) }.unwrap();
+        assert!(Windows.app_running());
+        unsafe { CloseHandle(lock) }.unwrap();
+        assert!(!Windows.app_running());
+    }
+
     /// One test, so no other test's window comes and goes meanwhile.
     #[test]
     fn the_main_window_is_found_by_its_class_title_and_process_and_the_error_box_is_not() {
