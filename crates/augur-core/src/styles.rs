@@ -20,6 +20,10 @@ pub const SCHEMA: u32 = 1;
 pub const BASE: &str = "https://raw.githubusercontent.com/Thred505/Mayhem-Buddy/main/data";
 pub const STYLES_FILE: &str = "styles.json";
 pub const ICONS_FILE: &str = "icons.bin";
+/// A newer list or card-reasons file this far above ours is a typo at publish, not news: taken, it
+/// would beat every later file below it. The publish guard (data-guards.sh guard 3) FAILs a jump
+/// over 100; this ceiling is wider so an Augur that missed many updates still takes the next one.
+pub const MAX_VERSION_JUMP: u64 = 1000;
 /// Augur refuses a bigger list and keeps the one it has. Augurs before 0.6.0 refuse a list over
 /// 512 KiB.
 pub const MAX_STYLES_BYTES: usize = 2 * 1024 * 1024;
@@ -663,6 +667,12 @@ pub fn find_newer(fetch: &dyn Fetch, base: &str, current: &StylePack) -> Result<
     if list.version <= current.version {
         return Ok(None);
     }
+    if list.version > current.version.saturating_add(MAX_VERSION_JUMP) {
+        return Err(format!(
+            "the newer list (v{}) is more than {MAX_VERSION_JUMP} versions above ours (v{}); keeping the current list",
+            list.version, current.version
+        ));
+    }
     // A list that parses but carries nothing would take away what the current one gives.
     if list.styles.is_empty() && !current.styles.is_empty() {
         return Err(format!("the newer list (v{}) has no styles; keeping the current list", list.version));
@@ -671,6 +681,17 @@ pub fn find_newer(fetch: &dyn Fetch, base: &str, current: &StylePack) -> Result<
         return Err(format!(
             "the newer list (v{}) has no spell names; keeping the current list",
             list.version
+        ));
+    }
+    // A list cut to a sliver still parses, and once cached it beats the built-in list at every
+    // start. Under a quarter of ours is refused: guard 7 stops any one publish from dropping 30 %
+    // or more than doubling, so only a broken file falls that far.
+    if list.styles.len() * 4 < current.styles.len() {
+        return Err(format!(
+            "the newer list (v{}) keeps {} of {} styles; keeping the current list",
+            list.version,
+            list.styles.len(),
+            current.styles.len()
         ));
     }
     Ok(Some(Newer { json, list, warnings }))
@@ -1277,6 +1298,53 @@ pub(crate) mod tests {
         );
         assert_eq!(r.styles, sample_styles(4));
         assert!(!dir.join(STYLES_FILE).exists() && !dir.join(ICONS_FILE).exists());
+    }
+
+    /// `sample_styles(version)` with each of its two styles under `copies` ids: 2 × `copies` styles.
+    fn with_copies(version: u64, copies: usize) -> StylePack {
+        let base = sample_styles(version);
+        let mut styles = Vec::new();
+        for i in 0..copies {
+            for s in &base.styles {
+                styles.push(Style { id: format!("{}-{i}", s.id), ..s.clone() });
+            }
+        }
+        StylePack { styles, ..base }
+    }
+
+    #[test]
+    fn a_newer_list_with_under_a_quarter_of_the_styles_is_refused() {
+        let dir = temp_dir("styles-refresh-sliver");
+        let current = with_copies(4, 4);
+        let sliver = StylePack { styles: sample_styles(5).styles[..1].to_vec(), ..sample_styles(5) };
+        let r = refresh(&network(&sliver, &sample_icons(5)), "GH", &dir, &current);
+        assert!(
+            matches!(&r.outcome, Outcome::Failed(e)
+                if e == "the newer list (v5) keeps 1 of 8 styles; keeping the current list"),
+            "{:?}",
+            r.outcome
+        );
+        assert_eq!(r.styles, current);
+        assert!(!dir.join(STYLES_FILE).exists() && !dir.join(ICONS_FILE).exists());
+        let quarter = refresh(&network(&sample_styles(5), &sample_icons(5)), "GH", &dir, &current);
+        assert_eq!(quarter.outcome, Outcome::Updated, "two of eight is still taken");
+    }
+
+    #[test]
+    fn a_newer_list_more_than_a_thousand_versions_up_is_refused() {
+        let dir = temp_dir("styles-refresh-ceiling");
+        let far = 4 + MAX_VERSION_JUMP + 1;
+        let r = refresh(&network(&sample_styles(far), &sample_icons(far)), "GH", &dir, &sample_styles(4));
+        assert!(
+            matches!(&r.outcome, Outcome::Failed(e)
+                if e == &format!("the newer list (v{far}) is more than 1000 versions above ours (v4); keeping the current list")),
+            "{:?}",
+            r.outcome
+        );
+        assert!(!dir.join(STYLES_FILE).exists());
+        let top = 4 + MAX_VERSION_JUMP;
+        let taken = refresh(&network(&sample_styles(top), &sample_icons(top)), "GH", &dir, &sample_styles(4));
+        assert_eq!(taken.outcome, Outcome::Updated);
     }
 
     #[test]

@@ -42,6 +42,14 @@ pub struct Reasons {
 }
 
 impl Reasons {
+    /// The card lines it shows: its strong, weak, pair and feed entries (one string can serve
+    /// several).
+    pub fn line_count(&self) -> usize {
+        let marks: usize = self.strong.values().chain(self.weak.values()).map(BTreeMap::len).sum();
+        let pairs: usize = self.pairs.values().flat_map(BTreeMap::values).map(Vec::len).sum();
+        marks + pairs + self.feeds.values().map(Vec::len).sum::<usize>()
+    }
+
     /// Parse a file. A newer schema, a line over 38 characters or with a '%' in it, or a line that
     /// points past the string table, is an error.
     pub fn from_json(json: &str) -> Result<Reasons, String> {
@@ -154,11 +162,28 @@ pub fn find_newer(fetch: &dyn Fetch, base: &str, current: &Reasons) -> Result<Op
     if reasons.version <= current.version {
         return Ok(None);
     }
+    if reasons.version > current.version.saturating_add(crate::styles::MAX_VERSION_JUMP) {
+        return Err(format!(
+            "the newer card reasons (v{}) are more than {} versions above ours (v{}); keeping the current card reasons",
+            reasons.version,
+            crate::styles::MAX_VERSION_JUMP,
+            current.version
+        ));
+    }
     // Reasons that parse but carry no line would take away every line the current ones give.
     if reasons.strings.is_empty() && !current.strings.is_empty() {
         return Err(format!(
             "the newer card reasons (v{}) have no lines; keeping the current card reasons",
             reasons.version
+        ));
+    }
+    // As for the play-style list: under a quarter of our lines is a sliver.
+    if reasons.line_count() * 4 < current.line_count() {
+        return Err(format!(
+            "the newer card reasons (v{}) keep {} of {} lines; keeping the current card reasons",
+            reasons.version,
+            reasons.line_count(),
+            current.line_count()
         ));
     }
     Ok(Some(Newer { json, reasons }))
@@ -213,6 +238,7 @@ pub(crate) fn sample_reasons(version: u64) -> Reasons {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::styles::MAX_VERSION_JUMP;
     use crate::testkit::{FakeFetch, temp_dir};
 
     #[test]
@@ -369,6 +395,44 @@ mod tests {
         );
         assert_eq!(r, sample_reasons(4));
         assert!(!dir.join(REASONS_FILE).exists());
+    }
+
+    #[test]
+    fn newer_reasons_with_under_a_quarter_of_the_lines_or_far_above_ours_are_refused() {
+        let dir = temp_dir("reasons-sliver");
+        let current = sample_reasons(4);
+        assert_eq!(current.line_count(), 10, "3 strong, 1 weak, 3 pair and 3 feed lines");
+        let one = BTreeMap::from([(62, BTreeMap::from([(1002, 6)]))]);
+        let thin = Reasons {
+            strong: one,
+            weak: BTreeMap::new(),
+            pairs: BTreeMap::new(),
+            feeds: BTreeMap::new(),
+            ..sample_reasons(5)
+        };
+        let (r, outcome) =
+            refresh(&FakeFetch::new().with("GH/reasons.json", &thin.to_json()), &dir, &current);
+        assert!(
+            matches!(&outcome, Outcome::Failed(e)
+                if e == "the newer card reasons (v5) keep 1 of 10 lines; keeping the current card reasons"),
+            "{outcome:?}"
+        );
+        assert_eq!(r, current);
+        assert!(!dir.join(REASONS_FILE).exists());
+        let far = 4 + MAX_VERSION_JUMP + 1;
+        let (_, outcome) = refresh(
+            &FakeFetch::new().with("GH/reasons.json", &sample_reasons(far).to_json()),
+            &dir,
+            &current,
+        );
+        assert!(
+            matches!(&outcome, Outcome::Failed(e) if e.contains("more than 1000 versions above ours (v4)")),
+            "{outcome:?}"
+        );
+        let four = Reasons { pairs: BTreeMap::new(), feeds: BTreeMap::new(), ..sample_reasons(5) };
+        let (r, outcome) =
+            refresh(&FakeFetch::new().with("GH/reasons.json", &four.to_json()), &dir, &current);
+        assert_eq!((r.version, outcome), (5, Outcome::Updated), "4 of 10 is taken");
     }
 
     #[test]
