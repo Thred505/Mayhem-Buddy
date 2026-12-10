@@ -105,7 +105,7 @@ pub fn row_states(
         .iter()
         .enumerate()
         .map(|(i, pair)| match set {
-            Some((spells, ok)) if spells == pair.spells => {
+            Some((set_pair, ok)) if set_pair == pair.spells => {
                 if ok {
                     Set
                 } else {

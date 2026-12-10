@@ -63,6 +63,30 @@ pub fn lines(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32, rows
     ui.painter().layout_job(job)
 }
 
+/// A button's look in `ui`: `ground` and `label` at rest; under the pointer, and pressed, a
+/// lighter ground and the bright text colour. No outline and no growth in any state: egui makes
+/// room for those, and a button that changes them moves the buttons beside it in their row. Give a
+/// button this look in a scope of its own, and leave its fill, stroke and text colour unset.
+pub(crate) fn button_look(ui: &mut Ui, ground: Color32, label: Color32) -> &mut Ui {
+    let lighter = |c: Color32, by: u8| {
+        if c.a() == 0 {
+            c
+        } else {
+            Color32::from_rgb(c.r().saturating_add(by), c.g().saturating_add(by), c.b().saturating_add(by))
+        }
+    };
+    let widgets = &mut ui.visuals_mut().widgets;
+    for (state, ground, label) in [
+        (&mut widgets.inactive, ground, label),
+        (&mut widgets.hovered, lighter(ground, 10), TEXT),
+        (&mut widgets.active, lighter(ground, 20), TEXT),
+    ] {
+        (state.bg_stroke, state.expansion) = (egui::Stroke::NONE, 0.0);
+        (state.weak_bg_fill, state.bg_fill, state.fg_stroke.color) = (ground, ground, label);
+    }
+    ui
+}
+
 #[cfg(test)]
 mod contrast_tests {
     use super::*;

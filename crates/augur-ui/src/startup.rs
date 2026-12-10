@@ -174,8 +174,7 @@ pub fn draw(ui: &mut Ui, lines: &Lines) -> bool {
                 if lines.quiet { (egui::Color32::TRANSPARENT, SUB) } else { (BUTTON, BUTTON_TEXT) };
             let text = RichText::new(lines.button).font(fonts::ui(13.0));
             let button = egui::Button::new(text).corner_radius(6.0).min_size(vec2(0.0, 30.0));
-            clicked =
-                ui.scope(|ui| crate::status::button_look(ui, ground, label).add(button)).inner.clicked();
+            clicked = ui.scope(|ui| crate::theme::button_look(ui, ground, label).add(button)).inner.clicked();
         });
     });
     clicked
