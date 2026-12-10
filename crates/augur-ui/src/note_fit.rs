@@ -9,16 +9,21 @@ use crate::place::{self, Scale};
 use augur_core::geometry::{self, Layout, card_frames};
 use augur_core::notes::Note;
 use egui::{Context, Pos2, RawInput, Rect, vec2};
+use std::cell::Cell;
+use std::marker::PhantomData;
 
 /// The game client the fit is measured on: 1080p, where the notes are drawn at their design size.
 const CLIENT: geometry::Rect = geometry::Rect { x: 0, y: 0, w: 1920, h: 1080 };
 
-/// Measures card notes in an egui context of its own (no window).
+/// Measures card notes in an egui context of its own (no window), one call at a time.
 pub struct NoteFit {
     ctx: Context,
     scale: Scale,
     /// A lettered card's note box width at 1080p, in points.
     width: f32,
+    /// Not `Sync`: egui lays a pass out in one root `Ui`, and a second call from another thread
+    /// in the middle of one would panic.
+    one_at_a_time: PhantomData<Cell<()>>,
 }
 
 impl Default for NoteFit {
@@ -33,16 +38,18 @@ impl NoteFit {
         fonts::install(&ctx, UiFaces::default());
         let scale = Scale::new(CLIENT.h, 1.0);
         let width = place::card(card_frames(CLIENT, Layout::Three)[1], scale).note.width();
-        NoteFit { ctx, scale, width }
+        NoteFit { ctx, scale, width, one_at_a_time: PhantomData }
     }
 
-    /// `note` shows whole on a lettered card: on one or two lines, with no "…".
+    /// `note` shows whole on a lettered card: on one or two lines, with no "…", in egui's own sans
+    /// (Windows draws the notes in Segoe UI Semibold, a little wider).
     pub fn fits(&self, note: &str) -> bool {
         self.all_fit(&[note.to_string()])
     }
 
-    /// Every note a style's name gives on a lettered card shows whole: "Unlocks <name>", and
-    /// "Builds <name> (n of full)" for n from 2 to full, and past full. `star` for a unique style's ✦.
+    /// Every note a style's name gives on a lettered card shows whole, in egui's own sans:
+    /// "Unlocks <name>", and "Builds <name> (n of full)" for n from 2 to full, and past full. `star`
+    /// for a unique style's ✦.
     pub fn style_fits(&self, name: &str, full: u32, star: bool) -> bool {
         let unlocks = Note::Unlocks { style: name.to_string(), star };
         let builds = (2..=full + 1).map(|n| Note::Builds { style: name.to_string(), n, full, star });
@@ -59,7 +66,7 @@ impl NoteFit {
             let measure = measure(ui.painter(), &font);
             whole = notes.iter().all(|n| !lettered_note(n, self.width, self.scale, &measure).1.contains('…'));
         });
-        // The font atlas's upload: egui panics on one dropped unhandled.
+        // The font atlas's upload: egui's debug build asserts on one dropped unhandled.
         out.textures_delta.clear();
         whole
     }
