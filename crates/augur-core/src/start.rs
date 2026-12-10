@@ -55,6 +55,8 @@ pub struct ClockSeen {
     pub events: bool,
     /// The game's clock in the answer that made them due, or said why they never show.
     pub crossed: Option<Duration>,
+    /// That answer found no starting items for the champion: nothing to show.
+    pub no_starters: bool,
 }
 
 /// How the starting items ended, once a game.
@@ -171,6 +173,7 @@ impl StartWindow {
             self.seen.crossed = Some(clock);
             if !listed {
                 // Nothing to show for this champion, and nothing to say.
+                self.seen.no_starters = true;
                 self.phase = StartPhase::Over;
                 return None;
             }
@@ -657,6 +660,9 @@ mod tests {
         assert_eq!(running(&mut w, &[1056, 1001], &[], t, (0, 12_000), 1), vec![]);
         assert!(!w.show(at(t, 12_000), false) && !w.showing(at(t, 12_000)));
         assert!(w.ends().is_none() && !w.open());
+        assert_eq!((w.seen().crossed, w.seen().no_starters), (ms(10_001), true));
+        // A champion with them settles without the mark.
+        assert!(!shown(t).seen().no_starters);
     }
 
     #[test]

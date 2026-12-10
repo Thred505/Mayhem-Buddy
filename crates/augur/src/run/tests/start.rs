@@ -834,3 +834,25 @@ fn a_game_back_from_a_reconnect_past_a_minute_says_so_and_shows_no_start() {
     assert!(!game.contains("Start:"), "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_start_due_but_held_by_cards_to_the_game_s_end_says_it_was_due() {
+    let dir = logs_dir("start-held-to-end");
+    let ocr = Script(std::cell::RefCell::new(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    start_game(&mut r, &mut env, t0, 0.0, &[]);
+    tick_until(&mut r, &mut env, t0, 0, 8_000);
+    // Cards up from 8 s to the game's end: due at 10 s, never shown.
+    *ocr.0.borrow_mut() = three_cards().0.unwrap();
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    tick_until(&mut r, &mut env, t0, 8_000, 12_000);
+    assert!(r.start.open() && r.start.shown_into().is_none() && start_left(&r).is_none(), "due, held");
+    env.session("EndOfGame", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 12_000, 14_000);
+    let game = read_log(&dir, "game-");
+    assert!(game.contains("Game over"), "{game}");
+    assert_eq!(game.matches("; GameStart 0.00; due at game 10.00\n").count(), 1, "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -187,7 +187,7 @@ impl<'a> Runner<'a> {
             (Some(StartGone::Late(_)), Some(clock)) => format!("came in at game {clock:.2}"),
             (Some(StartGone::Resumed(_)), Some(clock)) => format!("came back at game {clock:.2}"),
             (Some(StartGone::OnlyPotions), Some(clock)) => format!("only potions at game {clock:.2}"),
-            (_, Some(clock)) if self.starters().is_empty() => format!("no starting items at game {clock:.2}"),
+            (_, Some(clock)) if seen.no_starters => format!("no starting items at game {clock:.2}"),
             (_, Some(clock)) => format!("due at game {clock:.2}"),
         };
         self.say(&format!("Clock: {first}; {running}; {start}; {end}"));
