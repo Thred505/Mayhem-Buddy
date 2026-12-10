@@ -1,0 +1,435 @@
+//! The card reader: each look, its pace, the picks it counts, the clicks on the cards, the why
+//! line, and what it logs.
+
+use super::*;
+
+impl<'a> Runner<'a> {
+    /// One look at the cards, when one is due.
+    pub(super) fn scan(&mut self, env: &mut dyn Env, now: Instant) {
+        let Some(level) = self.watcher.game().map(|g| g.level) else {
+            self.next_scan = None;
+            self.reader.at(None, now);
+            return;
+        };
+        let Some(pace) = self.pace(level, now) else {
+            self.next_scan = None;
+            self.reader.at(None, now);
+            return;
+        };
+        // Every pass of a game, so the time goes to the pace the reader kept, looking or not.
+        self.reader.at(Some(pace), now);
+        let pause = pace.pause();
+        // While the cards are hidden, a click brings the next look sooner (though never within
+        // `click_gap` of the last): if it was on the cards coming back, that look still finds them.
+        if self.listening && self.tracker.hidden() {
+            let clicks = env.clicks();
+            if !clicks.is_empty() {
+                self.clicks_waiting.extend(clicks);
+                let soon = self.looked_at.map_or(now, |at| at + self.click_gap(now));
+                self.next_scan = Some(self.next_scan.map_or(soon, |at| at.min(soon)));
+            }
+        }
+        if self.next_scan.is_some_and(|at| now < at) {
+            return;
+        }
+        self.next_scan = Some(now + pause);
+        self.looked_at = Some(now);
+        if self.fullscreen {
+            // Clicks in Fullscreen can't be placed on the cards: drop them, and stop the hook until
+            // League is in Borderless again.
+            let _ = env.clicks();
+            self.clicks_waiting.clear();
+            if self.listening {
+                self.listen(env, false);
+            }
+            return;
+        }
+        // Clicks first: they came before this look's picture. Clicks made while League isn't in
+        // front belong to other apps: drop them.
+        let mut clicks = std::mem::take(&mut self.clicks_waiting);
+        clicks.extend(env.clicks());
+        let Some(window) = self.read_window(env).filter(|w| w.foreground) else {
+            // The next look in front turns the hook back on; the pace stays, so that comes quickly.
+            if self.listening {
+                self.listen(env, false);
+            }
+            return;
+        };
+        for (x, y) in clicks {
+            let events = self.tracker.click(x, y);
+            self.report(events);
+        }
+        let cap = capture_rect(window.rect);
+        let started = std::time::Instant::now();
+        let Some(mut bgra) = env.capture(cap) else {
+            if !self.capture_failed {
+                self.say("Capture failed");
+                self.capture_failed = true;
+            }
+            self.tracker.no_look();
+            self.failed_capture(now, pause);
+            return;
+        };
+        if self.capture_failed {
+            self.say("Capture working again");
+            self.capture_failed = false;
+        }
+        self.failing_since = None;
+        let (w, h) = (cap.w as u32, cap.h as u32);
+        // What the overlay draws now and drew a moment ago, followed even while it's kept out of
+        // captures, so a change of that is known. While its marks show in captures, they're
+        // blanked first; while card marks are blanked, carried ones too, the band stands in for
+        // the pixel check, whose rows they cover.
+        let on_screen = self.overlay();
+        let ink = self.ink.at(&on_screen, now);
+        let marks_up = self.ink_in_captures && self.ink.cards_blanked();
+        if self.ink_in_captures {
+            ink::blank(&mut bgra, w, &ink::in_capture(&ink, cap));
+        }
+        let seen = self.watch.look(self.ocr, &self.matcher, &bgra, w, h, now, marks_up);
+        self.reader.look(started.elapsed(), matches!(seen, Seen::Read { .. } | Seen::Unread { .. }));
+        self.cards_gone = matches!(seen, Seen::NoCards);
+        // An unread look, or a `Same` that repeats one (a read's `Same` keeps its slots).
+        let unread =
+            matches!(seen, Seen::Unread { .. }) || (matches!(seen, Seen::Same) && self.last_slots.is_none());
+        let slots = match seen {
+            Seen::Read { reading: r, overruled } => {
+                if overruled && !self.pixel_missed {
+                    self.pixel_missed = true;
+                    self.say("Cards read though the pixel check missed them");
+                }
+                Some((r.layout, r.slots))
+            }
+            Seen::Same => self.last_slots.clone(),
+            Seen::Unread { reading, evidence } => {
+                if evidence {
+                    self.unread_band(&bgra, w, h, reading.engine_failed, now);
+                }
+                None
+            }
+            Seen::NoCards => None,
+        };
+        self.last_slots = slots.clone();
+        let mut events = match slots {
+            Some((layout, slots)) => self.tracker.seen(&slots, card_frames(window.rect, layout)),
+            None if unread => self.tracker.unread(),
+            None => self.tracker.missed(),
+        };
+        if events.iter().any(|e| matches!(e, Event::Hidden { .. })) {
+            (self.hidden_at, self.hides) = (Some(now), self.hides + 1);
+        }
+        // The watch is over with no Back: a card clicked as the cards went is the pick.
+        if self.hidden_at.is_some() && !self.watching(now) {
+            events.extend(self.tracker.settle());
+        }
+        if !self.tracker.hidden()
+            && let Some(at) = self.hidden_at.take()
+        {
+            self.hide_ended(now.saturating_duration_since(at));
+        }
+        self.count_picks(level, now);
+        if events
+            .iter()
+            .any(|e| matches!(e, Event::Picked(_) | Event::PickedGoing(_) | Event::UnknownPick { .. }))
+        {
+            // A screen that follows a pick comes while the shop is still open.
+            self.fast_until = Some(now + FAST_WINDOW);
+        }
+        // The hook stays on while the cards are hidden: a click as they come back counts.
+        let want = self.tracker.cards_up() || self.tracker.hidden();
+        if want != self.listening {
+            self.listen(env, want);
+        }
+        // The next look follows what this one found: cards that just came up get the cards-up pace,
+        // a pick the fast window.
+        let pace = self.pace(level, now);
+        if let Some(pace) = pace {
+            self.next_scan = Some(now + pace.pause());
+        }
+        self.reader.at(pace, now);
+        self.report(events);
+    }
+
+    /// The card reader's pace at `level`: dead is the Live Client's, as for the tracker.
+    pub(super) fn pace(&self, level: i64, now: Instant) -> Option<Pace> {
+        let dead = self.build.as_ref().is_some_and(|(b, _)| b.dead);
+        let window = self.fast_until.is_some_and(|end| now < end);
+        let cards = self.tracker.cards_up() || (self.tracker.hidden() && self.watching(now));
+        Pace::of(level, self.regular_picks(), cards, dead, window)
+    }
+
+    /// Follow the tracker's picks at `level`, at `now`. A new one is one of the four pick levels'
+    /// when a pick was due as it was recorded and its screen isn't an event's; else an extra, or an
+    /// event's. So an extra screen (an event's, or a pick level's follow-up) doesn't count, a pick
+    /// level's screen opened late does, and so does an unknown pick on a screen that was due. A pick
+    /// taken back (the same cards back) goes. It goes by count, not by screen: an extra screen held
+    /// open past the next pick level counts, and that level's own screen after it doesn't, so the
+    /// total stays right. A pick level read within `FAST_WINDOW` after an extra's pick makes it that
+    /// level's: its screen was picked before Augur read the level.
+    fn count_picks(&mut self, level: i64, now: Instant) {
+        let picks = self.tracker.picks().len();
+        self.counts.truncate(picks);
+        // An event's screen shows only its cards (`EVENT_CARDS`): one such card among others is a
+        // misread.
+        let screen = self.tracker.closed().unwrap_or_default();
+        let read: Vec<i64> = screen.iter().flatten().copied().collect();
+        let event = read.len() >= 2 && read.iter().all(|id| EVENT_CARDS.contains(id));
+        for _ in self.counts.len()..picks {
+            let due = picks_due(level) > self.regular_picks();
+            self.counts.push(match (due, event) {
+                (_, true) => Counts::Event,
+                (true, false) => Counts::Level,
+                (false, false) => Counts::Extra(now),
+            });
+        }
+        if picks_due(level) > self.regular_picks()
+            && let Some(late) =
+                self.counts.iter_mut().rev().find(
+                    |c| matches!(c, Counts::Extra(at) if now.saturating_duration_since(*at) <= FAST_WINDOW),
+                )
+        {
+            *late = Counts::Level;
+        }
+    }
+
+    /// The picks this game that count for the four pick levels.
+    pub(super) fn regular_picks(&self) -> usize {
+        self.counts.iter().filter(|c| **c == Counts::Level).count()
+    }
+
+    /// A hide that lasted `took`.
+    pub(super) fn hide_ended(&mut self, took: Duration) {
+        self.hidden_for += took;
+        self.longest_hide = self.longest_hide.max(took);
+    }
+
+    /// Hidden cards still in `HIDDEN_WATCH`.
+    fn watching(&self, now: Instant) -> bool {
+        self.hidden_at.is_some_and(|at| now.saturating_duration_since(at) < HIDDEN_WATCH)
+    }
+
+    /// How soon after the last look a click while hidden can bring the next: the cards-up pace in
+    /// the watch, then half a second, so a fight's clicks can't drive the captures up.
+    pub(super) fn click_gap(&self, now: Instant) -> Duration {
+        if self.watching(now) { SCAN_CARDS } else { SCAN_FAST }
+    }
+
+    /// The outside clicks past `OUTSIDE_SAID`, in one line, then the count starts again.
+    pub(super) fn say_outside_more(&mut self) {
+        let n = std::mem::take(&mut self.outside_more);
+        self.outside_said = 0;
+        if n > 0 {
+            self.say(&format!("…and {n} more click{} outside the cards", if n == 1 { "" } else { "s" }));
+        }
+    }
+
+    /// A failed capture with League in front. The hook stays: clicks still count against the cards'
+    /// last frames. After `FAILING_SLOW` of these, the reader looks at the heartbeat's pace.
+    fn failed_capture(&mut self, now: Instant, pause: Duration) {
+        let since = *self.failing_since.get_or_insert(now);
+        if now.saturating_duration_since(since) >= FAILING_SLOW {
+            self.next_scan = Some(now + pause.max(HEARTBEAT));
+        }
+    }
+
+    /// Start or stop recording clicks; say once a game when Windows refuses.
+    fn listen(&mut self, env: &mut dyn Env, on: bool) {
+        self.listening = on;
+        if !env.listen_clicks(on) && on && !self.hook_refused {
+            self.hook_refused = true;
+            self.say("The mouse hook was refused, so picks will be unknown");
+        }
+    }
+
+    /// Say that the cards are up but unread, saving the title band as evidence: `BANDS_PER_GAME` a
+    /// game, then the line alone, at most once every `UNREAD_SAY_EVERY`.
+    fn unread_band(&mut self, bgra: &[u8], w: u32, h: u32, engine_failed: bool, now: Instant) {
+        let what = if engine_failed { "OCR engine failed" } else { "Cards up but unread" };
+        if self.bands_saved < BANDS_PER_GAME {
+            self.bands_saved += 1;
+            match save_band(&self.logs, bgra, w, h, BANDS_KEPT) {
+                Ok(path) => self.say(&format!("{what}. Saved {}", path.display())),
+                Err(e) => self.say(&format!("{what}. Couldn't save the title band: {e}")),
+            }
+        } else if self.unread_said.is_none_or(|at| now.saturating_duration_since(at) >= UNREAD_SAY_EVERY) {
+            self.say(&format!("{what}. Not saved: this game has {BANDS_PER_GAME} card images already"));
+        } else {
+            return;
+        }
+        self.unread_said = Some(now);
+    }
+
+    pub(super) fn report(&mut self, events: Vec<Event>) {
+        for event in events {
+            // A why lasts for its screen. Cards that close or hide set it aside, but the same cards may
+            // come back (that close wasn't a pick, or the hide is over), and its why with them.
+            match &event {
+                Event::Picked(_)
+                | Event::PickedGoing(_)
+                | Event::UnknownPick { .. }
+                | Event::Hidden { .. } => {
+                    // Only a why that's up: a pick settled while hidden finds it set aside already.
+                    if let Some(why) = self.why_now.take() {
+                        self.why_closed = Some(why);
+                    }
+                }
+                Event::Reopened | Event::Back => {
+                    if let Some(why) = self.why_closed.take() {
+                        self.why_now = Some(why);
+                    }
+                }
+                _ => {}
+            }
+            // The outside clicks past the lines, before the pick's line.
+            if matches!(event, Event::Picked(_) | Event::PickedGoing(_) | Event::UnknownPick { .. }) {
+                self.say_outside_more();
+            }
+            let line = match &event {
+                Event::Shown(slots) => format!("Cards: {}", self.views(slots)),
+                Event::Rerolled { slot, from, to } => {
+                    let now = self.tracker.slots().map(|s| self.views(&s)).unwrap_or_default();
+                    format!(
+                        "Reroll, card {}: {} -> {}. Cards: {now}",
+                        slot + 1,
+                        self.name(*from),
+                        self.name(*to)
+                    )
+                }
+                Event::ReadLate { slot, id } => format!("Card {} read: {}", slot + 1, self.name(*id)),
+                Event::Chose(slot) => format!("Clicked card {}", slot + 1),
+                Event::Outside { x, y, held } => {
+                    let Some(r) = self.game_window.map(|w| w.rect).filter(|r| r.w > 0 && r.h > 0) else {
+                        continue;
+                    };
+                    if self.outside_said == OUTSIDE_SAID {
+                        self.outside_more += 1;
+                        continue;
+                    }
+                    self.outside_said += 1;
+                    format!(
+                        "Click outside the cards at x {:.3}, y {:.3} of the game window{}",
+                        (x - r.x) as f32 / r.w as f32,
+                        (y - r.y) as f32 / r.h as f32,
+                        if *held { ", made while they were out of view" } else { "" }
+                    )
+                }
+                Event::ChoiceDropped(slot) => {
+                    format!("The cards stayed after the click on card {}: it wasn't the pick", slot + 1)
+                }
+                Event::ChoiceCleared(slot) => {
+                    format!("Card {} changed after the click: it was a reroll", slot + 1)
+                }
+                Event::Picked(id) => format!("Picked {}", self.name(*id)),
+                Event::PickedGoing(id) => {
+                    format!("Picked {} (clicked as the cards went out of view)", self.name(*id))
+                }
+                Event::UnknownPick { clicked: Some(k), .. } => {
+                    format!(
+                        "Cards closed after a click on card {}, whose name was never read: unknown pick",
+                        k + 1
+                    )
+                }
+                Event::UnknownPick { clicks, clicked: None } => {
+                    let s = if *clicks == 1 { "" } else { "s" };
+                    format!(
+                        "Cards closed without a click on a card ({clicks} click{s} elsewhere): unknown pick"
+                    )
+                }
+                Event::Hidden { went: Some(k), .. } => {
+                    format!(
+                        "Cards hidden right after a click on card {}: that's the pick unless they come back",
+                        k + 1
+                    )
+                }
+                Event::Hidden { clicks, went: None } => {
+                    let s = if *clicks == 1 { "" } else { "s" };
+                    format!("Cards hidden with no card clicked ({clicks} click{s} elsewhere): not a pick")
+                }
+                Event::Back => "The same cards are back".into(),
+                Event::Reopened => "The same cards are back: that close wasn't a pick".into(),
+            };
+            self.say(&line);
+            match &event {
+                Event::Shown(slots) => {
+                    // A new screen, or the cards that came back (whose why is back already).
+                    self.why_closed = None;
+                    if self.why_now.is_none() {
+                        self.show_why(slots);
+                    }
+                    let mut under = self.with_scene(|s| s.under()).unwrap_or_default();
+                    if let Some(why) = &self.why_now {
+                        with_why(&mut under, why);
+                    }
+                    if !under.is_empty() {
+                        self.say(&format!("Under the cards: {}", under.join(" / ")));
+                    }
+                }
+                // A reroll, or a card read late, can bring a why while none shows.
+                Event::Rerolled { .. } | Event::ReadLate { .. } if self.why_now.is_none() => {
+                    if let Some(slots) = self.tracker.slots() {
+                        self.show_why(&slots);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The next style's why line, for the cards in `slots`, when one is left this game and the lines
+    /// under the cards have room for it (fewer than two). Said once a style a game.
+    fn show_why(&mut self, slots: &[Option<i64>]) {
+        let offers: Vec<i64> = slots.iter().flatten().copied().collect();
+        let shown = &self.whys_shown;
+        let Some(Some(why)) = self.with_scene(|s| s.why(&offers, shown).filter(|_| s.under().len() < 2))
+        else {
+            return;
+        };
+        self.say(&format!("Why: {}", why.name));
+        self.whys_shown.insert(why.id.clone());
+        self.why_now = Some(why);
+    }
+
+    /// What the overlay would show: "S 54.2% Mystic Punch, unlocks Punch loop | B 49.8% Sneakerhead,
+    /// Strong with Blade Waltz | few games ...". The notes come from the play styles and the card
+    /// reasons.
+    fn views(&self, slots: &[Option<i64>]) -> String {
+        let champion = self.watcher.game().and_then(|g| g.champion);
+        let picked = self.tracker.known();
+        let cards: Vec<String> = slots
+            .iter()
+            .map(|slot| {
+                let Some(id) = *slot else { return "(unread)".to_string() };
+                let Some(view) = augur_core::score::score(&self.pack, champion, &[id], &picked).pop() else {
+                    return self.name(id);
+                };
+                let tier = view.label();
+                let note = self.with_scene(|s| s.note(id)).flatten();
+                let note = note.map(|n| format!(", {}", after_comma(&n))).unwrap_or_default();
+                format!("{tier} {}{note}", self.name(id))
+            })
+            .collect();
+        cards.join(" | ")
+    }
+}
+
+/// "Unlocks Punch loop" -> "unlocks Punch loop", to sit after a comma.
+fn lower_first(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map(|c| c.to_lowercase().chain(chars).collect()).unwrap_or_default()
+}
+
+/// A note as it reads after a comma. Only a note that starts with a word of ours loses its
+/// capital: a pair, a feed or a reason can start with a name or an acronym ("AP augment, you're
+/// AD"), and a goal starts with "+". A unique style's star stays in front ("✦ unlocks Kamikaze").
+pub(super) fn after_comma(note: &Note) -> String {
+    match note {
+        Note::Builds { .. } | Note::Unlocks { .. } => {
+            let text = note.text();
+            match text.strip_prefix(STAR) {
+                Some(rest) => format!("{STAR}{}", lower_first(rest)),
+                None => lower_first(&text),
+            }
+        }
+        Note::Goal { .. } | Note::Pair { .. } | Note::Feed { .. } | Note::Reason { .. } => note.text(),
+    }
+}
