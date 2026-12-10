@@ -563,6 +563,25 @@ fn build_style(
     let name_of =
         |id: i64| pack.champions.iter().find(|c| c.id == id).map_or("?", |c| c.name.as_str()).to_string();
 
+    // A style that fills one damage list and not the other, while giving a champion of the other
+    // damage its own items, shows that champion nothing in a reader that picks by damage. A style
+    // with no lists at all leaves every champion to its own items, on purpose.
+    let filled = !items.ap.is_empty() || !items.ad.is_empty();
+    for id in champion_items.keys() {
+        let Some(data) = champions.get(id) else { continue };
+        let (list, key) = match data.damage {
+            Damage::Ap => (&items.ap, "ap"),
+            Damage::Ad => (&items.ad, "ad"),
+        };
+        if filled && list.is_empty() {
+            let who = name_of(*id);
+            return Err(format!(
+                "{who} deals {key} damage, but items.{key} is empty while the other list isn't; list the \
+                 items there too (overrides.{who}.items has them), so a reader that picks by damage shows them"
+            ));
+        }
+    }
+
     let mut targets = BTreeMap::new();
     let goal = match &e.goal {
         None => None,
@@ -1834,6 +1853,26 @@ mod tests {
             err.as_deref(),
             Some("style archmage-loop: Wukong: a hold needs a hand-set target and its spells")
         );
+    }
+
+    #[test]
+    fn a_style_that_fills_one_damage_list_fills_the_other_for_a_champions_own_items() {
+        // Miss Fortune has her own items (an override); with an AD main build she reads as AD.
+        let ad = || BTreeMap::from([(21, Family::Ad)]);
+        let ap_only = EDITS.replace(r#", "ad": ["Spear of Shojin"]"#, "");
+        assert_ne!(ap_only, EDITS, "EDITS' items line changed");
+        let err = run_with(&ap_only, None, &Auto::default(), ad()).err().expect("refused");
+        assert!(err.contains("Miss Fortune deals ad damage, but items.ad is empty"), "{err}");
+        assert!(run_with(EDITS, None, &Auto::default(), ad()).is_ok(), "both lists filled");
+        // Her own items with no style-level lists at all: the shape ten hand styles use.
+        let none = EDITS
+            .replace(r#""items": {"ap": ["Cosmic Drive", "Malignance"], "ad": ["Spear of Shojin"]},"#, "");
+        assert_ne!(none, EDITS, "EDITS' items line changed");
+        assert!(run_with(&none, None, &Auto::default(), ad()).is_ok());
+        // No own items: either list may be empty.
+        let no_own = ap_only.replace(r#", "items": ["Ionian Boots of Lucidity"]"#, "");
+        assert_ne!(no_own, ap_only, "EDITS' override line changed");
+        assert!(run_with(&no_own, None, &Auto::default(), ad()).is_ok());
     }
 
     #[test]
