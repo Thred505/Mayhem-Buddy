@@ -8,6 +8,8 @@ use augur_core::pack::{Augment, Champion, Rarity};
 use augur_core::styles::{BuildOption, Family, FourthItem, ItemPath, Refreshed};
 use std::collections::HashMap;
 
+mod client;
+
 #[test]
 fn the_game_loop_publishes_only_changes() {
     let view = |champion: &str| View {
@@ -331,64 +333,6 @@ fn lock() -> Lockfile {
 }
 
 #[test]
-fn follows_the_client_from_closed_to_lobby_and_back() {
-    let dir = logs_dir("stages");
-    let ocr = FakeOcr(None);
-    let t0 = Instant::now();
-    let mut r = Runner::new(&ocr, pack(), &dir, t0);
-    let mut env = FakeEnv::default();
-    assert_eq!(r.tick(&mut env, t0), ms(t0, 5000), "no client: look again in 5 s");
-    assert_eq!(r.status(), Status::WaitingForLeague);
-    assert_eq!(r.tick(&mut env, ms(t0, 1000)), ms(t0, 5000), "nothing is due before then");
-    env.lock = Some(lock());
-    env.lcu.insert(SESSION.into(), (404, r#"{"message":"No gameflow session"}"#.into()));
-    env.lcu.insert(GAME_VERSION.into(), (200, r#""16.23.734.6363""#.into()));
-    assert_eq!(r.tick(&mut env, ms(t0, 5000)), ms(t0, 7000), "the session every 2 s");
-    assert_eq!(r.status(), Status::LeagueOpen);
-    env.session("Lobby", 2400, 0);
-    r.tick(&mut env, ms(t0, 7000));
-    assert_eq!(r.status(), Status::InLobby);
-    env.lock = None;
-    env.lcu.clear();
-    r.tick(&mut env, ms(t0, 9000));
-    assert_eq!(r.status(), Status::WaitingForLeague);
-    let log = read_log(&dir, "augur.log");
-    for line in [
-        "Status: Waiting for League",
-        "League client found (port 52314)",
-        "Data from 16.22; the game is on 16.23.734.6363",
-        "Status: League open",
-        "Status: In lobby",
-        "League client closed",
-    ] {
-        assert!(log.contains(line), "{line:?} in\n{log}");
-    }
-    assert!(!log.contains("pw"), "the password is never logged");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn the_view_names_your_champion_and_the_data() {
-    let dir = logs_dir("view");
-    let ocr = FakeOcr(None);
-    let t0 = Instant::now();
-    let mut r = Runner::new(&ocr, pack(), &dir, t0);
-    let v = r.view();
-    assert_eq!((v.status, v.champion, v.data.as_str()), (Status::WaitingForLeague, None, "Patch 16.22"));
-    r.swap_styles(styles(), "built in", &[]);
-    let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
-    env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));
-    env.session("InProgress", 2400, 77);
-    env.level(3);
-    r.tick(&mut env, t0);
-    let v = r.view();
-    assert_eq!(v.status, Status::InGame);
-    assert_eq!(v.champion.as_deref(), Some("Annie"));
-    assert_eq!(v.data, "Patch 16.22 · 1 play style");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
 fn only_notes_that_start_with_a_word_of_ours_lose_their_capital() {
     let note = |n: Note| after_comma(&n);
     assert_eq!(note(Note::Reason { line: "AP augment, you're AD".into() }), "AP augment, you're AD");
@@ -417,80 +361,6 @@ fn a_why_goes_under_the_cards_as_its_style_s_name_and_why_or_as_the_second_line_
     assert_eq!(with(&[]), ["Punch loop", "Punches refund."]);
     assert_eq!(with(&["Waltz: Dance."]), ["Waltz: Dance.", "Punches refund."]);
     assert_eq!(with(&["Waltz: Dance.", "haste 85 / 135"]), ["Waltz: Dance.", "haste 85 / 135"]);
-}
-
-#[test]
-fn the_update_s_pack_swaps_in_on_its_own() {
-    let dir = logs_dir("update-pack");
-    let ocr = FakeOcr(None);
-    let mut r = Runner::new(&ocr, pack(), &dir, Instant::now());
-    r.swap_styles(styles(), "built in", &[]);
-    let mut newer = pack();
-    (newer.patch, newer.aramhex_seq) = ("16.23".into(), 19);
-    r.take(FromUpdate::Pack(newer, Outcome::Updated));
-    assert_eq!(r.view().data, "Patch 16.23 · 1 play style");
-    let log = read_log(&dir, "augur.log");
-    assert!(log.contains("Data: patch 16.23 (AramHex #19); refresh: Updated"), "{log}");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn augur_log_says_when_the_refresh_kept_the_old_spell_pairs() {
-    let dir = logs_dir("kept-pairs");
-    let ocr = FakeOcr(None);
-    let mut r = Runner::new(&ocr, pack(), &dir, Instant::now());
-    let why = "updated, but AramHex seq 25 has spell pairs for 80 listed champions, down from 170; keeping the old pairs";
-    r.take(FromUpdate::Pack(pack(), Outcome::Failed(why.into())));
-    let log = read_log(&dir, "augur.log");
-    assert!(log.contains("keeping the old pairs"), "{log}");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn the_rest_of_the_update_swaps_the_play_styles_and_the_card_reasons() {
-    let dir = logs_dir("update-rest");
-    let ocr = FakeOcr(None);
-    let mut r = Runner::new(&ocr, pack(), &dir, Instant::now());
-    r.swap_styles(styles(), "built in", &[]);
-    let mut newer = styles();
-    newer.version = 4;
-    // A newer list with one more style: the count follows it.
-    let mut more = newer.styles[0].clone();
-    more.id = "punch-loop-two".into();
-    newer.styles.push(more);
-    let refreshed = Refreshed { styles: newer, icons: None, outcome: Outcome::Updated, warnings: vec![] };
-    let reasons = crate::built_in_reasons();
-    let v = reasons.version;
-    r.take(FromUpdate::Rest(Updated {
-        styles: refreshed,
-        reasons,
-        reasons_outcome: Outcome::Updated,
-        offline: false,
-    }));
-    assert_eq!(r.view().data, "Patch 16.22 · 2 play styles");
-    assert_eq!(r.reasons.version, v);
-    let log = read_log(&dir, "augur.log");
-    assert!(log.contains("Play styles: v4 (2 styles); refresh: Updated"), "{log}");
-    assert!(log.contains(&format!("Card reasons: v{v}; refresh: Updated")), "{log}");
-    assert!(!log.contains("Data: patch"), "the pack came on its own: {log}");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn another_mode_is_not_followed() {
-    let dir = logs_dir("aram");
-    let ocr = FakeOcr(None);
-    let t0 = Instant::now();
-    let mut r = Runner::new(&ocr, pack(), &dir, t0);
-    let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
-    env.session("InProgress", 450, 5);
-    env.level(3);
-    for s in 0..5 {
-        r.tick(&mut env, ms(t0, s * 2000));
-    }
-    assert!(!env.asked.iter().any(|a| a == LIVE_DATA), "{:?}", env.asked);
-    assert_eq!(r.status(), Status::LeagueOpen);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -611,64 +481,8 @@ fn gives_up_on_the_match_history_after_five_tries() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn says_when_league_is_in_fullscreen() {
-    let dir = logs_dir("fullscreen");
-    let ocr = FakeOcr(None);
-    let t0 = Instant::now();
-    let mut r = Runner::new(&ocr, pack(), &dir, t0);
-    let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
-    env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":0}}"#.into()));
-    env.session("InProgress", 2400, 77);
-    r.tick(&mut env, t0);
-    assert_eq!(r.status(), Status::SetBorderless);
-    assert!(read_log(&dir, "augur.log").contains("Status: Set League to Borderless"));
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn fullscreen_chosen_mid_game_hides_the_overlay_and_says_so() {
-    let dir = logs_dir("fullscreen-mid-game");
-    let ocr = three_cards();
-    let t0 = Instant::now();
-    let mut r = Runner::new(&ocr, pack(), &dir, t0);
-    let mut env = FakeEnv::default();
-    overlay_game(&mut r, &mut env, false, true);
-    env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));
-    r.tick(&mut env, t0);
-    assert!(r.overlay().combo.is_some());
-    env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":0}}"#.into()));
-    r.tick(&mut env, ms(t0, 8000));
-    assert!(r.overlay().combo.is_some(), "read again 10 s after the start");
-    r.tick(&mut env, ms(t0, 10_000));
-    assert_eq!(r.status(), Status::SetBorderless);
-    assert_eq!(r.overlay(), Overlay::default());
-    assert_eq!(env.asked.iter().filter(|a| *a == GAME_SETTINGS).count(), 2);
-    let game = read_log(&dir, "game-");
-    let line = "League is in Fullscreen now. Set it to Borderless (Settings > Video > Window Mode) so Augur can read the cards";
-    assert_eq!(game.matches(line).count(), 1, "{game}");
-    r.tick(&mut env, ms(t0, 20_000));
-    assert_eq!(read_log(&dir, "game-").matches(line).count(), 1, "said once");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 fn three_cards() -> FakeOcr {
     FakeOcr(Some(vec![line("Mystic Punch", 0.26), line("Sneakerhead", 0.5), line("Symphony of War", 0.74)]))
-}
-
-#[test]
-fn the_fake_env_gives_the_client_window_it_was_given() {
-    let mut env = FakeEnv::default();
-    assert_eq!(env.client_window(), None);
-    let win = ClientWindow {
-        rect: Rect { x: 100, y: 50, w: 1280, h: 720 },
-        work: Rect { x: 0, y: 0, w: 1920, h: 1040 },
-        scale: 1.5,
-        minimized: false,
-        foreground: true,
-    };
-    env.client = Some(win);
-    assert_eq!(env.client_window(), Some(win));
 }
 
 /// The spells the tests' champions get: Annie (1) and Zed (2) have three pairs, Kayle (5) only
@@ -2348,57 +2162,6 @@ fn says_once_per_game_that_the_mouse_hook_was_refused() {
     let game = read_log(&dir, "game-");
     let line = "The mouse hook was refused, so picks will be unknown";
     assert_eq!(game.matches(line).count(), 1, "{game}");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn lines_from_the_window_thread_go_to_augur_log_once() {
-    let dir = logs_dir("window-lines");
-    let ocr = FakeOcr(None);
-    let mut r = Runner::new(&ocr, pack(), &dir, Instant::now());
-    let (tx, rx) = std::sync::mpsc::channel();
-    tx.send("The overlay window couldn't be created".to_string()).unwrap();
-    tx.send("The overlay couldn't be placed over League".to_string()).unwrap();
-    r.say_sent(&rx);
-    r.say_sent(&rx);
-    // The window closed first: nothing more, and no fuss.
-    drop(tx);
-    r.say_sent(&rx);
-    let log = read_log(&dir, "augur.log");
-    assert_eq!(log.matches("The overlay window couldn't be created").count(), 1, "{log}");
-    assert_eq!(log.matches("The overlay couldn't be placed over League").count(), 1, "{log}");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn where_startup_data_came_from_reads_plainly() {
-    assert_eq!(loaded_from(true, None), "cached");
-    assert_eq!(loaded_from(false, None), "built in");
-    let why = "cached styles.json refused: styles: schema 2".to_string();
-    assert_eq!(loaded_from(false, Some(why)), "built in (cached styles.json refused: styles: schema 2)");
-}
-
-#[test]
-fn augur_log_says_where_each_piece_of_startup_data_came_from() {
-    let dir = logs_dir("loaded");
-    let ocr = FakeOcr(None);
-    let mut r = Runner::new(&ocr, pack(), &dir, Instant::now());
-    let loaded = Loaded {
-        pack: "cached".into(),
-        styles: "built in (cached styles.json refused: styles: schema 2)".into(),
-        reasons: "built in".into(),
-        icons: "built in (cached icons.bin is v7, the list is v6)".into(),
-    };
-    r.say_loaded(&loaded, 6);
-    r.swap_styles(styles(), &loaded.styles, &[]);
-    r.swap_reasons(Reasons::default(), &loaded.reasons);
-    let log = read_log(&dir, "augur.log");
-    let p = pack();
-    assert!(log.contains(&format!("Data: patch {} (AramHex #{}); cached", p.patch, p.aramhex_seq)), "{log}");
-    assert!(log.contains("Item icons: v6; built in (cached icons.bin is v7, the list is v6)"), "{log}");
-    assert!(log.contains("styles); built in (cached styles.json refused: styles: schema 2)"), "{log}");
-    assert!(log.contains("Card reasons: v0; built in"), "{log}");
-    assert!(!log.contains("built in or cached"), "{log}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4747,45 +4510,6 @@ fn clearing_the_logs_keeps_this_games_log_and_leaves_augur_log_one_line() {
     r.say("After the clear");
     assert!(read_log(&dir, &this_game).contains("After the clear"));
     assert_eq!(std::fs::read_to_string(dir.join("augur.log")).unwrap().lines().count(), 2);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn says_once_a_game_that_league_took_too_long_to_answer() {
-    let dir = logs_dir("deadline");
-    let ocr = FakeOcr(None);
-    let t0 = Instant::now();
-    let mut r = Runner::new(&ocr, pack(), &dir, t0);
-    let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
-    env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));
-    let line = "The game's data took over 0.75 s to answer; Augur keeps trying";
-    let said = |dir: &Path| {
-        (read_log(dir, "game-").matches(line).count(), read_log(dir, "augur.log").matches(line).count())
-    };
-    // No game id, so each game's log closes at its end.
-    env.session("InProgress", 2400, 0);
-    r.tick(&mut env, t0);
-    // The Live Client refuses at first: that's no slow answer.
-    assert_eq!(said(&dir), (0, 0));
-    // Then it runs out its deadline at every poll, and so does the window mode read at 10 s.
-    env.timed_out = vec![LIVE_DATA.into(), GAME_SETTINGS.into()];
-    for s in 1..=5 {
-        r.tick(&mut env, ms(t0, s * 2000));
-    }
-    assert_eq!(env.asked.iter().filter(|a| *a == GAME_SETTINGS).count(), 2, "{:?}", env.asked);
-    assert_eq!(said(&dir), (1, 1), "once a game");
-    env.timed_out.clear();
-    env.session("EndOfGame", 2400, 0);
-    r.tick(&mut env, ms(t0, 12_000));
-    // The next game: the client's session read runs out its deadline once.
-    env.session("InProgress", 2400, 0);
-    r.tick(&mut env, ms(t0, 14_000));
-    env.timed_out = vec![SESSION.into()];
-    r.tick(&mut env, ms(t0, 16_000));
-    env.timed_out.clear();
-    r.tick(&mut env, ms(t0, 18_000));
-    assert_eq!(r.status(), Status::InGame);
-    assert_eq!(said(&dir), (1, 2), "said again in the next game");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
