@@ -6,11 +6,11 @@ use super::*;
 fn start_game(r: &mut Runner, env: &mut FakeEnv, t0: Instant, clock: f64, held: &[(i64, u32)]) {
     r.swap_styles(start_styles(), "built in", &[]);
     in_mayhem_game(env);
-    env.clock = clock;
+    env.running(t0, clock);
     env.build_with(3, false, held);
     env.window = Some(Window { rect: CLIENT, foreground: true });
     env.screen = Some(capture_of(&screen_with_cards(false)).0);
-    r.tick(env, t0);
+    tick_at(r, env, t0);
 }
 
 #[test]
@@ -24,45 +24,52 @@ fn a_first_answer_without_your_entry_is_left_out_of_the_start() {
     // The game's first answer has no entry for you yet: no champion, none of your items, no clock.
     in_mayhem_game(&mut env);
     env.live = Some((200, r#"{"activePlayer":{"level":1,"riotId":"Me#1"},"allPlayers":[]}"#.into()));
-    r.tick(&mut env, t0);
+    tick_at(&mut r, &mut env, t0);
     assert_eq!(r.watcher.game().map(|g| g.champion), Some(None));
-    // Your entry at 3 s, 3 s into the game: due 7 s later.
-    env.clock = 3.0;
+    // Your entry at 3 s, 3 s into the game, and the answers every 2 s from then: 9 s at 9 s, short
+    // of 10, and 11 s at 11 s.
+    env.running(t0, 0.0);
     env.build(3, false);
     env.window = Some(Window { rect: CLIENT, foreground: true });
     env.screen = Some(capture_of(&screen_with_cards(false)).0);
-    tick_until(&mut r, &mut env, t0, 3_000, 9_900);
+    tick_until(&mut r, &mut env, t0, 3_000, 10_999);
     assert_eq!(start_left(&r), None);
-    tick_until(&mut r, &mut env, t0, 9_900, 10_000);
+    tick_until(&mut r, &mut env, t0, 10_999, 11_000);
     assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Dagger", 2)]));
     let game = read_log(&dir, "game-");
     assert_eq!(game.matches("Start baseline: holding nothing").count(), 1, "{game}");
-    assert!(game.contains("Start: Doran's Ring, Dagger ×2 (at 0:10 of the game)\n"), "{game}");
+    assert!(game.contains("Start: Doran's Ring, Dagger ×2 (at 0:11 of the game)\n"), "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn the_start_shows_10_s_into_the_game_on_its_clock_on_a_wake_of_its_own() {
+fn the_start_shows_10_s_into_the_game_on_its_clock_on_the_answer_that_says_so() {
     let dir = logs_dir("start-shows");
     let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
     // The first answer comes 2.5 s into the game, with the cards up: Symphony of War is picked.
-    let mut env = FakeEnv { clock: 2.5, ..FakeEnv::default() };
+    let mut env = FakeEnv::default();
+    env.running(t0, 2.5);
     r.swap_styles(start_styles(), "built in", &[]);
     let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
     assert_eq!((picked, r.tracker.known()), (1_200, vec![3]), "Symphony of War is in no style");
-    let asked = tick_until(&mut r, &mut env, t0, picked, 7_499);
+    // The answers every 2 s: 8.5 s at 6 s, short of 10; 10.5 s at 8 s.
+    let asked = tick_until(&mut r, &mut env, t0, picked, 7_999);
     assert_eq!(r.overlay(), Overlay::default(), "no tracker: nothing to track yet");
-    assert!(asked.contains(&7_500), "a wake when it's due, off the polls and the looks: {asked:?}");
-    tick_until(&mut r, &mut env, t0, 7_499, 7_500);
-    let combo = r.overlay().combo.expect("the Start tracker 10 s into the game");
+    assert!(!asked.contains(&7_500), "no wake of its own, 10 s after the first answer: {asked:?}");
+    // Due on the answer at 8 s, and up on that same pass.
+    let polls = |env: &FakeEnv| env.asked.iter().filter(|a| *a == LIVE_DATA).count();
+    let before = polls(&env);
+    tick_at(&mut r, &mut env, ms(t0, 8_000));
+    assert_eq!(polls(&env), before + 1, "the pass at 8 s asks the game");
+    let combo = r.overlay().combo.expect("the Start tracker on the pass whose answer says 10 s");
     assert_eq!((combo.title.as_str(), combo.expanded, combo.track.is_none()), ("Start", true, true));
     assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Dagger", 2)]));
     let game = read_log(&dir, "game-");
     assert_eq!(game.matches("Start baseline: holding nothing").count(), 1, "{game}");
     assert_eq!(game.matches("Start: Doran's Ring, Dagger ×2 (at 0:10 of the game)").count(), 1, "{game}");
-    tick_until(&mut r, &mut env, t0, 7_500, 20_000);
+    tick_until(&mut r, &mut env, t0, 8_000, 20_000);
     assert_eq!(read_log(&dir, "game-").matches("Start:").count(), 1, "said once");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -73,8 +80,10 @@ fn the_first_cards_up_at_10_s_hold_the_start_until_they_go_and_its_90_s_count_fr
     let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
-    // The first answer 9 s into the game, so it's due at 1 s; the first cards are up until 6.2 s.
-    let mut env = FakeEnv { clock: 9.0, ..FakeEnv::default() };
+    // The first answer 9 s into the game and the next 11 s in, so it's due at 2 s; the first cards
+    // are up until 6.2 s.
+    let mut env = FakeEnv::default();
+    env.running(t0, 9.0);
     r.swap_styles(start_styles(), "built in", &[]);
     in_mayhem_game(&mut env);
     env.build(3, false);
@@ -225,7 +234,7 @@ fn a_potion_is_never_named_by_the_start_and_one_bought_ends_nothing() {
 }
 
 #[test]
-fn a_start_of_only_potions_never_shows_and_the_first_answer_says_so() {
+fn a_start_of_only_potions_never_shows_and_the_answer_that_would_make_it_due_says_so() {
     let dir = logs_dir("start-only-potions");
     let ocr = FakeOcr(Some(vec![]));
     let t0 = Instant::now();
@@ -235,6 +244,7 @@ fn a_start_of_only_potions_never_shows_and_the_first_answer_says_so() {
     list.champions.get_mut(&1).unwrap().builds[0].starters = vec![2003, 2003];
     r.swap_styles(list, "built in", &[]);
     in_mayhem_game(&mut env);
+    env.running(t0, 0.0);
     env.build(3, false);
     tick_until(&mut r, &mut env, t0, 0, 20_000);
     assert_eq!(r.overlay(), Overlay::default());
@@ -292,20 +302,21 @@ fn augur_started_mid_game_never_shows_the_start_and_says_when_it_came_in() {
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
     let mut env = FakeEnv::default();
-    // The game's first answer 2:31 into it, holding the whole start and an item given free.
+    // The game's first answer 2:31 into it, holding the whole start and an item given free; the
+    // next, 2 s on, finds its clock running at 2:33.
     r.swap_styles(start_styles(), "built in", &[]);
     in_mayhem_game(&mut env);
-    env.clock = 151.0;
+    env.running(t0, 151.0);
     let free = r#","price":0,"displayName":"Mayhem charm""#;
     env.build_facts(3, false, &[(1056, 1, ""), (1042, 1, ""), (1042, 1, ""), (9001, 1, free)]);
     env.window = Some(Window { rect: CLIENT, foreground: true });
     env.screen = Some(capture_of(&screen_with_cards(false)).0);
-    r.tick(&mut env, t0);
+    tick_at(&mut r, &mut env, t0);
     tick_until(&mut r, &mut env, t0, 0, 20_000);
     assert_eq!(r.overlay(), Overlay::default());
     let game = read_log(&dir, "game-");
     assert!(game.contains("Start baseline: holding Doran's Ring, Dagger ×2"), "{game}");
-    assert_eq!(game.matches("Start not shown: Augur came in at 2:31 of the game").count(), 1, "{game}");
+    assert_eq!(game.matches("Start not shown: Augur came in at 2:33 of the game").count(), 1, "{game}");
     assert!(!game.contains("Start:") && !game.contains("Start gone"), "{game}");
     assert!(!game.contains("Item "), "a start that never shows says nothing of free items: {game}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -379,6 +390,10 @@ fn each_game_has_its_own_start() {
     let mut at = 10_000;
     for (phase, id) in [("EndOfGame", 77), ("Lobby", 0), ("InProgress", 78)] {
         env.session(phase, 2400, id);
+        if id == 78 {
+            // The new game's clock, from its first answer.
+            env.running(ms(t0, 16_000), 0.0);
+        }
         tick_until(&mut r, &mut env, t0, at, at + 2_000);
         at += 2_000;
     }
@@ -466,9 +481,9 @@ fn a_start_the_list_names_none_of_leaves_the_usual_tracker_and_says_nothing() {
     env.build(3, false);
     env.window = Some(Window { rect: CLIENT, foreground: true });
     env.screen = Some(capture_of(&screen_with_cards(true)).0);
-    r.tick(&mut env, t0);
+    tick_at(&mut r, &mut env, t0);
     env.clicks = vec![(CLIENT.x + 500, CLIENT.y + 450)];
-    r.tick(&mut env, ms(t0, 200));
+    tick_at(&mut r, &mut env, ms(t0, 200));
     let picked = close_cards(&mut r, &mut env, t0, 200);
     ocr.0.borrow_mut().clear();
     assert_eq!(r.tracker.known(), vec![1]);
@@ -498,7 +513,7 @@ fn dead_holding_malignance(copies: u32) -> (Overlay, Vec<String>) {
     overlay_game(&mut r, &mut env, false, true);
     r.swap_styles(list, "built in", &[]);
     env.build_with(3, true, &[(3118, copies)]);
-    r.tick(&mut env, t0);
+    tick_at(&mut r, &mut env, t0);
     let overlay = r.overlay();
     let game = read_log(&dir, "game-");
     let lines = game
@@ -552,12 +567,12 @@ fn dead_after_weapon_of_destiny(name: &str, held: &[(i64, u32)]) -> (Overlay, Ve
     in_mayhem_game(&mut env);
     env.build(3, false);
     env.screen = Some(capture_of(&screen_with_cards(true)).0);
-    r.tick(&mut env, t0);
+    tick_at(&mut r, &mut env, t0);
     env.clicks = vec![(500, 450)];
-    r.tick(&mut env, ms(t0, 200));
+    tick_at(&mut r, &mut env, ms(t0, 200));
     let at = close_cards(&mut r, &mut env, t0, 200);
     env.build_with(3, true, held);
-    r.tick(&mut env, ms(t0, at + 2000));
+    tick_at(&mut r, &mut env, ms(t0, at + 2000));
     let copies = held.iter().map(|(_, n)| *n as usize).sum();
     assert_eq!(r.build.as_ref().map(|(b, _)| b.items.len()), Some(copies), "each copy held");
     let overlay = r.overlay();
@@ -704,7 +719,7 @@ fn dead_with_item_paths_the_game_log_names_both_rows() {
     overlay_game(&mut r, &mut env, false, true);
     r.swap_styles(path_styles(), "built in", &[]);
     env.build_with(3, true, &[(3118, 1)]);
-    r.tick(&mut env, t0);
+    tick_at(&mut r, &mut env, t0);
     let combo = r.overlay().combo.expect("the tracker while dead");
     assert_eq!(combo.rows.len(), 2, "{combo:?}");
     let game = read_log(&dir, "game-");

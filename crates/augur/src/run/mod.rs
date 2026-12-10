@@ -700,8 +700,9 @@ impl<'a> Runner<'a> {
         if let Some(end) = self.respawned.map(|at| at + AFTER_RESPAWN).filter(|end| *end > now) {
             next = next.min(end);
         }
-        // The same when the starting items are due, and at their cap: two wakes a game.
-        if let Some(end) = self.start.due().or(self.start.ends()).filter(|end| *end > now) {
+        // The same at the starting items' cap: one wake a game. They're due on the answer that says
+        // so, and show on its pass, so that needs no wake of its own.
+        if let Some(end) = self.start.ends().filter(|end| *end > now) {
             next = next.min(end);
         }
         // While the cards are hidden, check for a click every `CLICK_CHECK`, but only when one could

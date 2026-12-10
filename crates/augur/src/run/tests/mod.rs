@@ -48,6 +48,39 @@ pub struct FakeEnv {
     /// `hook_stats` returns them and starts again.
     pub hook_events: u64,
     pub hook_late: u32,
+    /// A game clock that runs, for the answers `level` and `build` write: set by `running`.
+    pub game: Option<Running>,
+    /// This PC's time of the pass in progress, which a running clock reads: `tick_at` sets it.
+    pub now: Option<Instant>,
+}
+
+/// A game clock that runs with this PC's: `clock` s into the game at `from`, its GameStart listed
+/// at `start` s (none: the answers list no events).
+#[derive(Clone, Copy, Debug)]
+pub struct Running {
+    pub from: Instant,
+    pub clock: f64,
+    pub start: Option<f64>,
+}
+
+impl Running {
+    /// `body`, an answer `level` or `build` wrote, with this clock at `now` for its `gameTime`, and
+    /// an events list with GameStart first in it.
+    fn write(&self, body: &str, now: Instant) -> String {
+        let clock = self.clock.max(JUST_STARTED) + now.saturating_duration_since(self.from).as_secs_f64();
+        let key = r#""gameTime":"#;
+        let Some(at) = body.find(key).map(|i| i + key.len()) else { return body.to_string() };
+        let end = at + body[at..].find([',', '}']).unwrap_or(body.len() - at);
+        let events = self
+            .start
+            .map(|t| {
+                format!(
+                    r#""events":{{"Events":[{{"EventID":0,"EventName":"GameStart","EventTime":{t:?}}}]}},"#
+                )
+            })
+            .unwrap_or_default();
+        format!("{{{events}{}{clock:?}{}", &body[1..at], &body[end..])
+    }
 }
 
 impl FakeEnv {
@@ -78,7 +111,16 @@ impl Env for FakeEnv {
             return Err(e);
         }
         match &self.live {
-            Some((status, body)) => Ok(Response { status: *status, body: body.clone().into_bytes() }),
+            Some((status, body)) => {
+                let body = match (self.game, self.now) {
+                    (Some(game), Some(now)) => game.write(body, now),
+                    (Some(_), None) => {
+                        panic!("a running game clock needs this pass's time: tick with tick_at")
+                    }
+                    (None, _) => body.clone(),
+                };
+                Ok(Response { status: *status, body: body.into_bytes() })
+            }
             None => Err("connection refused".into()),
         }
     }
@@ -115,6 +157,11 @@ impl Env for FakeEnv {
 }
 
 impl FakeEnv {
+    /// The game's clock runs from `clock` s at `from`, with this PC's, and its GameStart is listed
+    /// at 0.
+    pub fn running(&mut self, from: Instant, clock: f64) {
+        self.game = Some(Running { from, clock, start: Some(0.0) });
+    }
     pub fn session(&mut self, phase: &str, queue: i64, game_id: i64) {
         let body =
             format!(r#"{{"phase":"{phase}","gameData":{{"gameId":{game_id},"queue":{{"id":{queue}}}}}}}"#);
@@ -339,7 +386,7 @@ fn close_cards(r: &mut Runner, env: &mut FakeEnv, t0: Instant, from_ms: u64) -> 
     let mut at = from_ms;
     for _ in 0..5 {
         at += 200;
-        r.tick(env, ms(t0, at));
+        tick_at(r, env, ms(t0, at));
     }
     at
 }
@@ -400,9 +447,9 @@ fn pick_symphony(
     env.build_with(level, false, held);
     env.window = Some(Window { rect: CLIENT, foreground: true });
     env.screen = Some(capture_of(&screen_with_cards(true)).0);
-    r.tick(env, t0);
+    tick_at(r, env, t0);
     env.clicks = vec![(CLIENT.x + 1300, CLIENT.y + 450)];
-    r.tick(env, ms(t0, 200));
+    tick_at(r, env, ms(t0, 200));
     let at = close_cards(r, env, t0, 200);
     ocr.0.borrow_mut().clear();
     at
@@ -413,12 +460,18 @@ fn pick_symphony(
 fn tick_until(r: &mut Runner, env: &mut FakeEnv, t0: Instant, from: u64, until: u64) -> Vec<u64> {
     let (mut at, mut asked) = (from, Vec::new());
     while at < until {
-        let next = r.tick(env, ms(t0, at)).saturating_duration_since(t0).as_millis() as u64;
+        let next = tick_at(r, env, ms(t0, at)).saturating_duration_since(t0).as_millis() as u64;
         asked.push(next);
         at = next.clamp(at + 1, until);
     }
-    r.tick(env, ms(t0, until));
+    tick_at(r, env, ms(t0, until));
     asked
+}
+
+/// One pass at `now`, which a running game clock reads.
+fn tick_at(r: &mut Runner, env: &mut FakeEnv, now: Instant) -> Instant {
+    env.now = Some(now);
+    r.tick(env, now)
 }
 
 /// The Start tracker on the overlay now: each item's name with how many are left.

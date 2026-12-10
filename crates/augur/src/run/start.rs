@@ -177,10 +177,13 @@ impl<'a> Runner<'a> {
             StartEnd::NotShown(StartGone::Late(clock)) => {
                 format!("Start not shown: Augur came in at {} of the game", game_clock(clock))
             }
+            StartEnd::NotShown(StartGone::Resumed(clock)) => {
+                format!("Start not shown: the game came back at {} of the game", game_clock(clock))
+            }
             // The cap only ends a window that showed; a start of only potions and a late Augur never
             // show one.
             StartEnd::NotShown(StartGone::Cap)
-            | StartEnd::Gone(StartGone::OnlyPotions | StartGone::Late(_)) => return,
+            | StartEnd::Gone(StartGone::OnlyPotions | StartGone::Late(_) | StartGone::Resumed(_)) => return,
         };
         self.say(&line);
     }

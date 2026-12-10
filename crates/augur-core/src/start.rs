@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 /// doesn't count.
 pub const START_AT: Duration = Duration::from_secs(10);
 
-/// A game whose first answer comes this far into it never shows them: Augur came in mid-game, and
-/// what you hold by then is no start.
+/// A game whose clock is this far past its start when they would be due never shows them: Augur
+/// came in mid-game, or the game came back from a reconnect, and what you hold by then is no start.
 pub const START_LATE: Duration = Duration::from_secs(60);
 
 /// The starting items show for this long at most.
@@ -37,8 +37,24 @@ pub enum StartGone {
     Cap,
     /// Every starting item is a potion: there's nothing to show.
     OnlyPotions,
-    /// The game's first answer came this far into it, `START_LATE` or later.
+    /// The game was this far into it, `START_LATE` or later, when they would be due, and its clock
+    /// hadn't been seen running before: Augur came in late.
     Late(Duration),
+    /// The same, after its clock had been seen running: the game came back from a reconnect.
+    Resumed(Duration),
+}
+
+/// What the starting items saw of the game's clock, for the log.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClockSeen {
+    /// The first answer whose clock ran from the one before: this PC's time of it, and the game's.
+    pub running_from: Option<(Instant, Duration)>,
+    /// GameStart's time, from the last answer that listed it.
+    pub game_start: Option<Duration>,
+    /// Whether any answer had an events list.
+    pub events: bool,
+    /// The game's clock in the answer that made them due, or said why they never show.
+    pub crossed: Option<Duration>,
 }
 
 /// How the starting items ended, once a game.
@@ -47,17 +63,17 @@ pub enum StartEnd {
     /// They showed, then went.
     Gone(StartGone),
     /// They never showed: a buy before they were due or could be drawn, a start of only potions,
-    /// or a game Augur came into late.
+    /// or a game Augur came into late or that came back late.
     NotShown(StartGone),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum StartPhase {
-    /// No answer with the game's clock yet.
+    /// Not due yet: no answer has said `START_AT` past the game's start on a clock seen running.
     #[default]
-    Unarmed,
-    /// They show at `at` (`clock` into the game), or at the first pass after it with no cards
-    /// drawn.
+    Waiting,
+    /// Due since the answer at `at`, `clock` into the game: they show at the first pass with no
+    /// cards drawn.
     Due { at: Instant, clock: Duration },
     /// Showing since `since`.
     Shown { at: Instant, clock: Duration, since: Instant },
@@ -65,13 +81,16 @@ enum StartPhase {
     Over,
 }
 
-/// When the starting items show: `START_AT` into the game on the game's clock, at the first pass
-/// with no cards drawn, until you hold every starting item, buy an item they don't list, or
-/// `START_CAP`, whichever comes first. The items held count from the game's first answer, so a
-/// starter held then isn't listed; an item off the list held then isn't a buy. Potions (`POTIONS`)
-/// are left out: never listed, never a buy, and a start of only potions never shows. A game whose
-/// first answer comes `START_LATE` into it never shows them. Ids are compared by base. One per
-/// game: the caller starts a new one with each game.
+/// When the starting items show: once an answer says `START_AT` past the game's start, on a clock
+/// seen running, at the first pass with no cards drawn; until you hold every starting item, buy an
+/// item they don't list, or `START_CAP`, whichever comes first. The game's start is its `GameStart`
+/// event; in a game whose answers list no events, 0 on its clock. A clock runs when it moved at
+/// least half as far as this PC's since the answer before: a loading screen's, frozen or creeping,
+/// never does. The items held count from the game's first answer, so a starter held then isn't
+/// listed; an item off the list held then isn't a buy. Potions (`POTIONS`) are left out: never
+/// listed, never a buy, and a start of only potions never shows. A game already `START_LATE` past
+/// its start then never shows them. Ids are compared by base. One per game: the caller starts a new
+/// one with each game.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StartWindow {
     /// The base ids held at the game's first answer, once per copy; `None` before it.
@@ -82,6 +101,12 @@ pub struct StartWindow {
     /// The most copies of each id held beyond the baseline's: the buys, for the off-list test.
     bought: Vec<i64>,
     phase: StartPhase,
+    /// The last answer with the game's clock: this PC's time of it, and the game's.
+    last: Option<(Instant, Duration)>,
+    /// An answer short of due came with the clock running: the game had run before the one that
+    /// made them due.
+    ran: bool,
+    seen: ClockSeen,
 }
 
 /// How many times `id` is in `ids`.
@@ -97,7 +122,7 @@ impl StartWindow {
         items: &[i64],
         starters: &[i64],
         clock: Option<Duration>,
-        _game_start: GameStart,
+        game_start: GameStart,
         now: Instant,
     ) -> Option<StartEnd> {
         let listed = !starters.is_empty();
@@ -125,21 +150,36 @@ impl StartWindow {
         if let Some(cap) = self.capped(now) {
             return Some(cap);
         }
-        if self.phase == StartPhase::Unarmed {
-            // The first answer with the game's clock arms them, or says why they never show. A clock
-            // of 0 isn't one yet: the game hasn't started counting.
+        if self.phase == StartPhase::Waiting {
+            // Due only once an answer says `START_AT` past the game's start, on a clock seen running,
+            // or why they never show. A clock of 0, or none, isn't a reading: the game hasn't started
+            // counting, or it didn't answer.
+            let start = self.start_of(game_start);
             let clock = clock.filter(|c| !c.is_zero())?;
+            let runs = self.last.replace((now, clock)).is_some_and(|(then, before)| {
+                let wall = now.saturating_duration_since(then);
+                !wall.is_zero() && clock.saturating_sub(before) >= wall / 2
+            });
+            if runs && self.seen.running_from.is_none() {
+                self.seen.running_from = Some((now, clock));
+            }
+            let start = start.filter(|_| runs)?;
+            if clock < start.saturating_add(START_AT) {
+                self.ran = true;
+                return None;
+            }
+            self.seen.crossed = Some(clock);
             if !listed {
                 // Nothing to show for this champion, and nothing to say.
                 self.phase = StartPhase::Over;
                 return None;
             }
-            if clock >= START_LATE {
+            if clock.saturating_sub(start) >= START_LATE {
                 self.phase = StartPhase::Over;
-                return Some(StartEnd::NotShown(StartGone::Late(clock)));
+                let gone = if self.ran { StartGone::Resumed(clock) } else { StartGone::Late(clock) };
+                return Some(StartEnd::NotShown(gone));
             }
-            self.phase =
-                StartPhase::Due { at: now + START_AT.saturating_sub(clock), clock: clock.max(START_AT) };
+            self.phase = StartPhase::Due { at: now, clock };
         }
         if starters.is_empty() {
             // A start of only potions: said once, when they would have been armed.
@@ -166,7 +206,7 @@ impl StartWindow {
     /// Whether they showed at this pass.
     pub fn show(&mut self, now: Instant, cards_drawn: bool) -> bool {
         let StartPhase::Due { at, clock } = self.phase else { return false };
-        if now < at || cards_drawn {
+        if cards_drawn {
             return false;
         }
         self.phase = StartPhase::Shown { at, clock, since: now };
@@ -176,14 +216,6 @@ impl StartWindow {
     /// They show at `now`.
     pub fn showing(&self, now: Instant) -> bool {
         self.ends().is_some_and(|end| now < end)
-    }
-
-    /// When they're due, until they show: the caller wakes then.
-    pub fn due(&self) -> Option<Instant> {
-        match self.phase {
-            StartPhase::Due { at, .. } => Some(at),
-            _ => None,
-        }
     }
 
     /// When they go at the latest, while they show.
@@ -216,6 +248,27 @@ impl StartWindow {
         })
     }
 
+    /// What they saw of the game's clock.
+    pub fn seen(&self) -> ClockSeen {
+        self.seen
+    }
+
+    /// The game's start on its clock, by this answer's events: `GameStart`'s time; 0 while no
+    /// answer this game has listed events; `None` when they're listed without it.
+    fn start_of(&mut self, game_start: GameStart) -> Option<Duration> {
+        match game_start {
+            GameStart::Listed(at) => {
+                (self.seen.events, self.seen.game_start) = (true, Some(at));
+                Some(at)
+            }
+            GameStart::NotListed => {
+                self.seen.events = true;
+                None
+            }
+            GameStart::NoEvents => (!self.seen.events).then_some(Duration::ZERO),
+        }
+    }
+
     /// The base ids held at the game's first answer, once per copy, without the `NOT_A_BUY` items
     /// and the potions; `None` before it.
     pub fn baseline(&self) -> Option<&[i64]> {
@@ -244,18 +297,38 @@ mod tests {
         t + Duration::from_millis(ms)
     }
 
+    fn ms(n: u64) -> Option<Duration> {
+        Some(Duration::from_millis(n))
+    }
+
     fn secs(s: u64) -> Option<Duration> {
         Some(Duration::from_secs(s))
     }
 
-    /// The clock of a game's first answer once it has just started: a moment past 0, since a clock
-    /// of 0 (the loading screen's) arms nothing.
-    const STARTED: Option<Duration> = Some(Duration::from_nanos(1));
+    /// Answers holding `items`, every 2 s of this PC's clock from `from` ms to `to` (and at `to`),
+    /// the game's clock `lead` ms ahead of it and its start listed at 0: what they said.
+    fn running(
+        w: &mut StartWindow,
+        items: &[i64],
+        starters: &[i64],
+        t: Instant,
+        (from, to): (u64, u64),
+        lead: u64,
+    ) -> Vec<StartEnd> {
+        let mut walls: Vec<u64> = (from..=to).step_by(2_000).collect();
+        if walls.last() != Some(&to) {
+            walls.push(to);
+        }
+        walls
+            .into_iter()
+            .filter_map(|wall| w.answer(items, starters, ms(wall + lead), LISTED, at(t, wall)))
+            .collect()
+    }
 
-    /// The game's first answer at `t`, just started on its clock and holding nothing; shown 10 s later.
+    /// A game from `t`, its clock running 1 ms ahead of this PC's, holding nothing: shown at 10 s.
     fn shown(t: Instant) -> StartWindow {
         let mut w = StartWindow::default();
-        assert_eq!(w.answer(&[], &START, STARTED, LISTED, t), None);
+        assert_eq!(running(&mut w, &[], &START, t, (0, 10_000), 1), vec![]);
         assert!(w.show(at(t, 10_000), false));
         assert!(w.showing(at(t, 10_000)));
         w
@@ -271,20 +344,26 @@ mod tests {
         let mut w = StartWindow::default();
         // An answer without the game's clock arms nothing.
         assert_eq!(w.answer(&[], &START, None, LISTED, t), None);
-        assert_eq!((w.due(), w.open()), (None, false));
-        assert!(!w.show(at(t, 20_000), false));
-        // The first with it, 4 s into the game: due 6 s later on this PC's clock.
-        assert_eq!(w.answer(&[], &START, secs(4), LISTED, at(t, 1_000)), None);
-        assert_eq!(w.due(), Some(at(t, 7_000)));
-        // A later answer's clock doesn't move it.
-        assert_eq!(w.answer(&[], &START, secs(9), LISTED, at(t, 3_000)), None);
-        assert_eq!(w.due(), Some(at(t, 7_000)));
-        assert!(!w.show(at(t, 6_999), false) && !w.showing(at(t, 6_999)));
+        assert!(!w.open() && !w.show(at(t, 20_000), false));
+        // The first with it, 4 s into the game, then 2 s on each: its clock runs, short of 10 s.
+        for (wall, clock) in [(1_000, 4), (3_000, 6), (5_000, 8)] {
+            assert_eq!(w.answer(&[], &START, secs(clock), LISTED, at(t, wall)), None);
+        }
+        // This PC's clock is no game clock: nothing shows before an answer says 10 s.
+        assert!(!w.open() && !w.show(at(t, 6_999), false) && !w.showing(at(t, 6_999)));
+        assert_eq!(w.answer(&[], &START, ms(9_999), LISTED, at(t, 6_999)), None);
+        assert!(!w.show(at(t, 6_999), false), "9.999 s is short of 10");
+        // The answer that says 10 s: due, and it shows at that pass.
+        assert_eq!(w.answer(&[], &START, secs(10), LISTED, at(t, 7_000)), None);
+        assert!(w.open());
         assert!(w.show(at(t, 7_000), false));
         assert!(!w.show(at(t, 7_500), false), "once");
-        assert_eq!((w.due(), w.ends()), (None, Some(at(t, 97_000))));
+        assert_eq!(w.ends(), Some(at(t, 97_000)));
         assert_eq!(w.shown_into(), secs(10));
-        assert!(w.open());
+        assert_eq!(w.seen().crossed, secs(10));
+        // Later answers change nothing.
+        assert_eq!(w.answer(&[], &START, secs(12), LISTED, at(t, 9_000)), None);
+        assert!(w.showing(at(t, 9_000)));
     }
 
     #[test]
@@ -292,10 +371,9 @@ mod tests {
         let t = Instant::now();
         let mut w = StartWindow::default();
         assert_eq!(w.answer(&[], &START, Some(Duration::ZERO), LISTED, t), None);
-        assert_eq!((w.due(), w.open()), (None, false));
-        // The clock running, 3 s in, 2 s later: due 7 s after it.
-        assert_eq!(w.answer(&[], &START, secs(3), LISTED, at(t, 2_000)), None);
-        assert_eq!(w.due(), Some(at(t, 9_000)));
+        assert!(!w.open());
+        // The clock running from 3 s, 2 s later: due at the answer that says 10 s.
+        assert_eq!(running(&mut w, &[], &START, t, (2_000, 9_000), 1_000), vec![]);
         assert!(w.show(at(t, 9_000), false));
         assert_eq!(w.shown_into(), secs(10));
     }
@@ -304,10 +382,10 @@ mod tests {
     fn cards_drawn_at_ten_seconds_hold_the_start_until_a_pass_without_them() {
         let t = Instant::now();
         let mut w = StartWindow::default();
-        // The first answer 0.2 s into the game: due 9.8 s later.
-        w.answer(&[], &START, Some(Duration::from_millis(200)), LISTED, t);
-        for ms in [9_800, 12_000, 25_000] {
-            assert!(!w.show(at(t, ms), true), "the first cards up at {ms} ms");
+        // The game's clock 0.2 s ahead of this PC's: the answer at 10 s says 10.2 s.
+        assert_eq!(running(&mut w, &[], &START, t, (0, 10_000), 200), vec![]);
+        for n in [10_000, 12_000, 25_000] {
+            assert!(!w.show(at(t, n), true), "the first cards up at {n} ms");
         }
         assert_eq!(w.shown_into(), None);
         assert!(w.show(at(t, 25_200), false));
@@ -323,25 +401,34 @@ mod tests {
     fn a_game_augur_comes_into_late_never_shows_the_start_and_says_so_once() {
         let t = Instant::now();
         let mut w = StartWindow::default();
-        let late = StartEnd::NotShown(StartGone::Late(Duration::from_millis(151_500)));
-        assert_eq!(w.answer(&[1042], &START, Some(Duration::from_millis(151_500)), LISTED, t), Some(late));
-        assert!(!w.show(at(t, 1_000), false) && w.due().is_none() && !w.open());
-        assert_eq!(w.answer(&[1042, 1001], &START, secs(153), LISTED, at(t, 2_000)), None, "said once");
+        // Augur's first answer 151.5 s into the game, and the next 2 s on: late, said once.
+        assert_eq!(w.answer(&[1042], &START, ms(151_500), LISTED, t), None);
+        let late = StartEnd::NotShown(StartGone::Late(Duration::from_millis(153_500)));
+        assert_eq!(w.answer(&[1042], &START, ms(153_500), LISTED, at(t, 2_000)), Some(late));
+        assert!(!w.show(at(t, 2_000), false) && !w.open());
+        assert_eq!(w.answer(&[1042, 1001], &START, secs(156), LISTED, at(t, 4_000)), None, "said once");
         // At 60 s exactly: late.
         let mut w = StartWindow::default();
-        assert_eq!(
-            w.answer(&[], &START, secs(60), LISTED, t),
-            Some(StartEnd::NotShown(StartGone::Late(START_LATE)))
-        );
-        // Just under it: due at once, as far into the game as it is.
+        w.answer(&[], &START, secs(58), LISTED, t);
+        let late = Some(StartEnd::NotShown(StartGone::Late(START_LATE)));
+        assert_eq!(w.answer(&[], &START, secs(60), LISTED, at(t, 2_000)), late);
+        // Just under it: due at that answer, as far into the game as it is.
         let mut w = StartWindow::default();
-        assert_eq!(w.answer(&[], &START, Some(Duration::from_millis(59_900)), LISTED, t), None);
-        assert_eq!(w.due(), Some(t));
-        assert!(w.show(t, false));
-        assert_eq!(w.shown_into(), Some(Duration::from_millis(59_900)));
+        w.answer(&[], &START, ms(57_900), LISTED, t);
+        assert_eq!(w.answer(&[], &START, ms(59_900), LISTED, at(t, 2_000)), None);
+        assert!(w.show(at(t, 2_000), false));
+        assert_eq!(w.shown_into(), ms(59_900));
+        // Judged from the game's start: 61 s on a clock whose game started at 2 s is 59 s in.
+        let mut w = StartWindow::default();
+        let at_2 = GameStart::Listed(Duration::from_secs(2));
+        w.answer(&[], &START, secs(59), at_2, t);
+        assert_eq!(w.answer(&[], &START, secs(61), at_2, at(t, 2_000)), None);
+        assert!(w.show(at(t, 2_000), false));
         // A champion without starting items: nothing to say, late or not.
         let mut w = StartWindow::default();
-        assert_eq!(w.answer(&[], &[], secs(300), LISTED, t), None);
+        w.answer(&[], &[], secs(300), LISTED, t);
+        assert_eq!(w.answer(&[], &[], secs(302), LISTED, at(t, 2_000)), None);
+        assert!(!w.open());
     }
 
     #[test]
@@ -370,19 +457,24 @@ mod tests {
             Some(StartEnd::Gone(all))
         );
         assert!(!w.showing(at(t, 12_000)) && w.ends().is_none());
-        // Before it's due: it never shows, and that answer says so.
+        // Before it's due: it never shows, and the answer that would have made it due says so.
         let mut w = StartWindow::default();
-        w.answer(&[], &START, STARTED, LISTED, t);
+        assert_eq!(running(&mut w, &[], &START, t, (0, 2_000), 1), vec![]);
         assert_eq!(
-            w.answer(&[3113, 1042, 1042], &START, secs(4), LISTED, at(t, 4_000)),
-            Some(StartEnd::NotShown(all))
+            w.answer(&[3113, 1042, 1042], &START, ms(4_001), LISTED, at(t, 4_000)),
+            None,
+            "not due yet"
         );
-        assert!(!w.show(at(t, 10_000), false) && w.due().is_none());
+        assert_eq!(
+            running(&mut w, &[3113, 1042, 1042], &START, t, (6_000, 10_000), 1),
+            vec![StartEnd::NotShown(all)]
+        );
+        assert!(!w.show(at(t, 10_000), false) && !w.open());
         assert_eq!(w.answer(&[3113, 1042, 1042], &START, secs(12), LISTED, at(t, 12_000)), None, "said once");
         // A starter bought before it's due only leaves the list.
         let mut w = StartWindow::default();
-        w.answer(&[], &START, STARTED, LISTED, t);
-        w.answer(&[3113], &START, secs(4), LISTED, at(t, 4_000));
+        assert_eq!(running(&mut w, &[], &START, t, (0, 2_000), 1), vec![]);
+        assert_eq!(running(&mut w, &[3113], &START, t, (4_000, 10_000), 1), vec![]);
         assert!(w.show(at(t, 10_000), false));
         assert_eq!(w.held(), vec![3113]);
     }
@@ -405,10 +497,11 @@ mod tests {
             Some(StartEnd::Gone(boots))
         );
         assert!(!w.showing(at(t, 12_000)));
-        // Off the list before it's due: it never shows, and that answer says so.
+        // Off the list before it's due: it never shows, and the answer that would have made it due
+        // says so.
         let mut w = StartWindow::default();
-        w.answer(&[], &START, STARTED, LISTED, t);
-        assert_eq!(w.answer(&[1001], &START, secs(4), LISTED, at(t, 4_000)), Some(StartEnd::NotShown(boots)));
+        assert_eq!(running(&mut w, &[], &START, t, (0, 2_000), 1), vec![]);
+        assert_eq!(running(&mut w, &[1001], &START, t, (4_000, 10_000), 1), vec![StartEnd::NotShown(boots)]);
         assert!(!w.show(at(t, 10_000), false));
     }
 
@@ -428,12 +521,12 @@ mod tests {
         }
         // Item 13 given before the start is due, as in the games that never showed it.
         let mut w = StartWindow::default();
-        w.answer(&[], &START, STARTED, LISTED, t);
-        assert_eq!(w.answer(&[13], &START, secs(4), LISTED, at(t, 4_000)), None);
+        assert_eq!(running(&mut w, &[], &START, t, (0, 2_000), 1), vec![]);
+        assert_eq!(running(&mut w, &[13], &START, t, (4_000, 10_000), 1), vec![]);
         assert!(w.show(at(t, 10_000), false));
         // A trinket swapped for another, and one held from the start.
         let mut w = StartWindow::default();
-        w.answer(&[3340], &START, STARTED, LISTED, t);
+        assert_eq!(running(&mut w, &[3340], &START, t, (0, 10_000), 1), vec![]);
         assert!(w.show(at(t, 10_000), false));
         assert_eq!(w.answer(&[3364], &START, secs(12), LISTED, at(t, 12_000)), None);
         assert!(w.showing(at(t, 12_000)) && w.baseline() == Some(&[][..]));
@@ -467,8 +560,9 @@ mod tests {
         // Anivia's start: Blasting Wand, Refillable Potion and Tear of the Goddess.
         let start = [1026, 2031, 3070];
         let mut w = StartWindow::default();
-        assert_eq!(w.answer(&[2003], &start, STARTED, LISTED, t), None);
+        assert_eq!(w.answer(&[2003], &start, ms(1), LISTED, t), None);
         assert_eq!(w.baseline(), Some(&[][..]), "a potion held at the first answer isn't held");
+        assert_eq!(running(&mut w, &[2003], &start, t, (2_000, 10_000), 1), vec![]);
         assert!(w.show(at(t, 10_000), false));
         // Any potion bought, a mode copy too, ends nothing and isn't held.
         for id in POTIONS {
@@ -486,23 +580,26 @@ mod tests {
     }
 
     #[test]
-    fn a_start_of_only_potions_never_shows_and_the_first_answer_with_a_clock_says_so() {
+    fn a_start_of_only_potions_never_shows_and_the_answer_that_would_make_it_due_says_so() {
         let t = Instant::now();
-        let only = Some(StartEnd::NotShown(StartGone::OnlyPotions));
+        let only = vec![StartEnd::NotShown(StartGone::OnlyPotions)];
         let mut w = StartWindow::default();
         assert_eq!(w.answer(&[], &[2003, 2003], None, LISTED, t), None);
-        assert_eq!(w.answer(&[], &[2003, 2003], secs(1), LISTED, at(t, 1_000)), only);
-        assert!(!w.show(at(t, 10_000), false) && !w.showing(at(t, 10_000)));
-        assert_eq!(w.answer(&[2003], &[2003, 2003], secs(12), LISTED, at(t, 12_000)), None, "said once");
+        // Answers short of 10 s on the game's clock say nothing; the one at 10 s says it, once.
+        assert_eq!(running(&mut w, &[], &[2003, 2003], t, (1_000, 9_000), 0), vec![]);
+        assert_eq!(running(&mut w, &[], &[2003, 2003], t, (10_000, 12_000), 0), only);
+        assert!(!w.show(at(t, 12_000), false) && !w.showing(at(t, 12_000)));
+        assert_eq!(w.answer(&[2003], &[2003, 2003], secs(14), LISTED, at(t, 14_000)), None, "said once");
         // No starting items at all: nothing to say.
         let mut w = StartWindow::default();
-        assert_eq!(w.answer(&[], &[], secs(1), LISTED, t), None);
+        assert_eq!(running(&mut w, &[], &[], t, (0, 12_000), 0), vec![]);
         assert!(!w.open());
         // Augur came in late: that, not the potions.
         let mut w = StartWindow::default();
+        w.answer(&[], &[2031], secs(90), LISTED, t);
         assert_eq!(
-            w.answer(&[], &[2031], secs(90), LISTED, t),
-            Some(StartEnd::NotShown(StartGone::Late(Duration::from_secs(90))))
+            w.answer(&[], &[2031], secs(92), LISTED, at(t, 2_000)),
+            Some(StartEnd::NotShown(StartGone::Late(Duration::from_secs(92))))
         );
     }
 
@@ -514,19 +611,23 @@ mod tests {
         assert_eq!(w.baseline(), None);
         w.answer(&[1042], &START, secs(2), LISTED, t);
         assert_eq!((w.baseline(), w.held()), (Some(&[1042][..]), vec![1042]));
+        assert_eq!(w.answer(&[1042], &START, secs(10), LISTED, at(t, 8_000)), None);
         assert!(w.show(at(t, 8_000), false), "Aether Wisp and a Dagger are left");
         assert_eq!(w.answer(&[1042, 1042], &START, secs(12), LISTED, at(t, 10_000)), None);
         assert_eq!(w.held(), vec![1042, 1042]);
         // An item off the list held at the first answer isn't a buy.
         let mut w = StartWindow::default();
         w.answer(&[3089], &START, secs(2), LISTED, t);
+        w.answer(&[3089], &START, secs(10), LISTED, at(t, 8_000));
         assert!(w.show(at(t, 8_000), false));
         assert_eq!(w.answer(&[3089], &START, secs(12), LISTED, at(t, 10_000)), None);
         assert!(w.showing(at(t, 10_000)));
-        // A whole start held at the first answer never shows, and that answer says so.
+        // A whole start held at the first answer never shows, and the answer that would have made
+        // it due says so.
         let mut w = StartWindow::default();
+        assert_eq!(w.answer(&[3113, 1042, 1042], &START, secs(2), LISTED, t), None);
         let all = Some(StartEnd::NotShown(StartGone::AllBought));
-        assert_eq!(w.answer(&[3113, 1042, 1042], &START, secs(2), LISTED, t), all);
+        assert_eq!(w.answer(&[3113, 1042, 1042], &START, secs(10), LISTED, at(t, 8_000)), all);
         assert!(!w.show(at(t, 8_000), false));
     }
 
@@ -551,8 +652,175 @@ mod tests {
     fn a_champion_without_starting_items_never_shows_them_and_says_nothing() {
         let t = Instant::now();
         let mut w = StartWindow::default();
-        assert_eq!(w.answer(&[], &[], STARTED, LISTED, t), None);
-        assert_eq!(w.answer(&[1056, 1001], &[], secs(1), LISTED, at(t, 500)), None);
-        assert!(!w.show(at(t, 10_000), false) && !w.showing(at(t, 10_000)) && w.ends().is_none());
+        assert_eq!(running(&mut w, &[1056, 1001], &[], t, (0, 12_000), 1), vec![]);
+        assert!(!w.show(at(t, 12_000), false) && !w.showing(at(t, 12_000)));
+        assert!(w.ends().is_none() && !w.open());
+    }
+
+    #[test]
+    fn nothing_shows_before_an_answer_says_ten_seconds_past_the_game_s_start() {
+        let t = Instant::now();
+        let started = GameStart::Listed(Duration::from_millis(30));
+        let mut w = StartWindow::default();
+        for (wall, clock) in [(0, 6_030), (2_000, 8_030), (4_000, 10_020)] {
+            assert_eq!(w.answer(&[], &START, ms(clock), started, at(t, wall)), None);
+            assert!(!w.open() && !w.show(at(t, wall), false), "{clock} ms is short of 10.03 s");
+        }
+        assert_eq!(w.answer(&[], &START, ms(10_040), started, at(t, 4_010)), None);
+        assert!(w.show(at(t, 4_010), false));
+        let seen = w.seen();
+        assert_eq!((seen.crossed, seen.game_start, seen.events), (ms(10_040), ms(30), true));
+        assert_eq!(seen.running_from, Some((at(t, 2_000), Duration::from_millis(8_030))));
+    }
+
+    #[test]
+    fn a_frozen_loading_clock_never_runs_and_the_game_s_clock_decides() {
+        let t = Instant::now();
+        let started = GameStart::Listed(Duration::from_millis(30));
+        let mut w = StartWindow::default();
+        // The loading screen's answers: 0.03 s for 40 s.
+        for wall in (0..=40_000).step_by(2_000) {
+            assert_eq!(w.answer(&[], &START, ms(30), started, at(t, wall)), None);
+        }
+        assert!(!w.open() && w.seen().running_from.is_none());
+        // Landed at 41.5 s: the clock runs from 2.5 s, and 10 s on the game's clock is due.
+        for (wall, clock) in
+            [(41_500, 500), (43_500, 2_500), (45_500, 4_500), (47_500, 6_500), (49_500, 8_500)]
+        {
+            assert_eq!(w.answer(&[], &START, ms(clock), started, at(t, wall)), None);
+            assert!(!w.open(), "{clock}");
+        }
+        assert_eq!(w.answer(&[], &START, ms(10_500), started, at(t, 51_500)), None);
+        assert!(w.show(at(t, 51_500), false));
+        assert_eq!(w.seen().running_from, Some((at(t, 43_500), Duration::from_millis(2_500))));
+        // A loading clock frozen at 70 s isn't Augur coming in late: it never runs.
+        let mut w = StartWindow::default();
+        for wall in (0..=20_000).step_by(2_000) {
+            assert_eq!(w.answer(&[], &START, secs(70), started, at(t, wall)), None);
+        }
+        for (wall, clock) in [(21_000, 500), (23_000, 2_500), (31_000, 10_500)] {
+            assert_eq!(w.answer(&[], &START, ms(clock), started, at(t, wall)), None, "{clock}");
+        }
+        assert!(w.show(at(t, 31_000), false));
+    }
+
+    #[test]
+    fn a_creeping_clock_never_runs() {
+        let t = Instant::now();
+        let mut w = StartWindow::default();
+        // 0.1 s more of the game every 2 s, well past 10 s on it.
+        for k in 0..200 {
+            assert_eq!(w.answer(&[], &START, ms(30 + 100 * k), LISTED, at(t, 2_000 * k)), None);
+        }
+        assert!(!w.open() && w.seen().running_from.is_none());
+    }
+
+    #[test]
+    fn a_game_start_listed_late_is_waited_for() {
+        let t = Instant::now();
+        let started = GameStart::Listed(Duration::from_millis(30));
+        let mut w = StartWindow::default();
+        for wall in [0, 2_000, 4_000, 6_000] {
+            assert_eq!(w.answer(&[], &START, ms(500 + wall), GameStart::NotListed, at(t, wall)), None);
+        }
+        assert!(!w.open() && w.seen().running_from.is_some() && w.seen().events);
+        // Listed from 8 s on: the clock decides from then.
+        assert_eq!(w.answer(&[], &START, ms(8_500), started, at(t, 8_000)), None);
+        assert!(!w.open());
+        assert_eq!(w.answer(&[], &START, ms(10_500), started, at(t, 10_000)), None);
+        assert!(w.show(at(t, 10_000), false));
+        assert_eq!(w.seen().game_start, ms(30));
+        // Events that never name it: never due, however long the clock runs.
+        let mut w = StartWindow::default();
+        for wall in (0..=120_000).step_by(2_000) {
+            assert_eq!(w.answer(&[], &START, ms(500 + wall), GameStart::NotListed, at(t, wall)), None);
+        }
+        assert!(!w.open() && w.seen().game_start.is_none());
+    }
+
+    #[test]
+    fn without_events_the_running_clock_decides_until_an_answer_lists_them() {
+        let t = Instant::now();
+        let none = GameStart::NoEvents;
+        let mut w = StartWindow::default();
+        for (wall, clock) in [(0, 500), (2_000, 2_500), (4_000, 4_500), (6_000, 6_500), (8_000, 8_500)] {
+            assert_eq!(w.answer(&[], &START, ms(clock), none, at(t, wall)), None);
+        }
+        assert!(!w.open());
+        assert_eq!(w.answer(&[], &START, ms(10_000), none, at(t, 9_500)), None);
+        assert!(w.show(at(t, 9_500), false), "10 s on its clock");
+        assert!(!w.seen().events);
+        // Once an answer lists events, one without them isn't the game's start.
+        let mut w = StartWindow::default();
+        w.answer(&[], &START, ms(500), none, t);
+        w.answer(&[], &START, ms(2_500), GameStart::NotListed, at(t, 2_000));
+        for wall in (4_000..=20_000).step_by(2_000) {
+            assert_eq!(w.answer(&[], &START, ms(500 + wall), none, at(t, wall)), None);
+        }
+        assert!(!w.open() && w.seen().events);
+    }
+
+    #[test]
+    fn a_reconnect_past_a_minute_says_the_game_came_back() {
+        let t = Instant::now();
+        let came_back = Some(StartEnd::NotShown(StartGone::Resumed(Duration::from_secs(130))));
+        // The clock runs to 8.5 s, then stays at 9 s for two minutes while the game reconnects.
+        let mut w = StartWindow::default();
+        assert_eq!(running(&mut w, &[], &START, t, (0, 8_000), 500), vec![]);
+        for wall in (9_000..=129_000).step_by(2_000) {
+            assert_eq!(w.answer(&[], &START, secs(9), LISTED, at(t, wall)), None);
+        }
+        assert!(!w.show(at(t, 129_000), false));
+        assert_eq!(w.answer(&[], &START, secs(130), LISTED, at(t, 131_000)), came_back);
+        assert!(!w.open() && !w.show(at(t, 131_000), false));
+        assert_eq!(w.seen().crossed, secs(130));
+        // The game says nothing for two minutes, or a clock of 0.
+        let mut w = StartWindow::default();
+        assert_eq!(running(&mut w, &[], &START, t, (0, 8_000), 500), vec![]);
+        for wall in (9_000..=129_000).step_by(2_000) {
+            let clock = if wall % 4_000 == 1_000 { None } else { Some(Duration::ZERO) };
+            assert_eq!(w.answer(&[], &START, clock, LISTED, at(t, wall)), None);
+        }
+        assert_eq!(w.answer(&[], &START, secs(130), LISTED, at(t, 131_000)), came_back);
+        // Back within the minute: due at the first answer after it, as in any game.
+        let mut w = StartWindow::default();
+        assert_eq!(running(&mut w, &[], &START, t, (0, 8_000), 500), vec![]);
+        assert_eq!(w.answer(&[], &START, secs(40), LISTED, at(t, 40_000)), None);
+        assert!(w.show(at(t, 40_000), false));
+    }
+
+    #[test]
+    fn a_late_answer_only_delays_it_and_cards_held_past_a_minute_never_make_it_late() {
+        let t = Instant::now();
+        let mut w = StartWindow::default();
+        assert_eq!(running(&mut w, &[], &START, t, (0, 8_000), 0), vec![]);
+        // An answer that came late: 2.2 s more of the game in 4.5 s of this PC's. Not running, so not
+        // due yet; the next is.
+        assert_eq!(w.answer(&[], &START, ms(10_200), LISTED, at(t, 12_500)), None);
+        assert!(!w.open());
+        assert_eq!(w.answer(&[], &START, ms(12_200), LISTED, at(t, 14_500)), None);
+        assert!(w.open());
+        assert_eq!(w.seen().crossed, ms(12_200));
+        // Cards up until 80 s, while the game's clock passes a minute: nothing judges it again.
+        for wall in (16_500..=78_500).step_by(2_000) {
+            assert_eq!(w.answer(&[], &START, ms(wall - 2_300), LISTED, at(t, wall)), None);
+            assert!(!w.show(at(t, wall), true));
+        }
+        assert!(w.show(at(t, 80_000), false));
+    }
+
+    #[test]
+    fn answers_without_a_clock_or_at_0_are_left_out() {
+        let t = Instant::now();
+        let mut w = StartWindow::default();
+        w.answer(&[], &START, secs(2), LISTED, at(t, 2_000));
+        w.answer(&[], &START, Some(Duration::ZERO), LISTED, at(t, 4_000));
+        w.answer(&[], &START, None, LISTED, at(t, 6_000));
+        assert!(!w.open() && w.seen().running_from.is_none(), "one reading is no running clock");
+        assert_eq!(w.answer(&[], &START, secs(10), LISTED, at(t, 10_000)), None);
+        assert!(w.open(), "2 s to 10 s in 8 s: running");
+        w.answer(&[], &START, Some(Duration::ZERO), LISTED, at(t, 10_500));
+        w.answer(&[], &START, None, LISTED, at(t, 11_000));
+        assert!(w.show(at(t, 11_000), false));
     }
 }

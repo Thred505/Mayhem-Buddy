@@ -142,6 +142,7 @@ fn no_cards() -> Vec<u8> {
 /// milliseconds after `t0`; the last stop is `until` itself.
 fn run_until(r: &mut Runner, e: &mut Counted, t0: Instant, at: &mut u64, until: u64) {
     while *at < until {
+        e.env.now = Some(ms(t0, *at));
         let next = r.tick(e, ms(t0, *at));
         publish_changed(&mut e.shown, r.overlay(), &mut |o: &Overlay| e.published.push(o.clone()));
         let next = next.saturating_duration_since(t0).as_millis() as u64;
@@ -162,6 +163,7 @@ fn run_like_app(r: &mut Runner, e: &mut Counted, t0: Instant, at: &mut u64, mill
     let mut wakes = 0;
     while *at < until {
         let now = ms(t0, *at);
+        e.env.now = Some(now);
         let next = r.tick(e, now);
         publish_changed(&mut e.view, r.view(), &mut |_: &View| e.views += 1);
         publish_changed(&mut e.shown, r.overlay(), &mut |o: &Overlay| e.published.push(o.clone()));
@@ -1056,6 +1058,7 @@ fn the_start_tracker_wakes_at_the_overlay_s_tick_and_goes_with_the_last_buy() {
     run_like_app(&mut r, &mut e, t0, &mut at, 5_000);
     // In a game at level 3, the cards up, Mystic Punch clicked, the cards close: its style starts.
     in_game(&mut e.env, 77);
+    e.env.running(ms(t0, at), 0.0);
     e.env.window = Some(SMALL);
     e.env.screen = Some(small_no_cards());
     run_like_app(&mut r, &mut e, t0, &mut at, 2_000);
