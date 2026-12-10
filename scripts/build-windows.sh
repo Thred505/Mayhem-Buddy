@@ -2,8 +2,9 @@
 # Cross-compile the app (augur-app.exe) and the launcher (augur.exe) for Windows
 # (x86_64-pc-windows-gnu) with zig as the linker.
 # Paths from this machine (the home folder, the cargo and rustup folders, the standard library's
-# sources, the repo) are rewritten in the exe to ~, /cargo, /rustup, /rustc/<commit> and /augur,
-# so an exe built here names no user. The build fails if one is still there.
+# sources, the repo, and CARGO_TARGET_DIR when it's set) are rewritten in the exe to ~, /cargo,
+# /rustup, /rustc/<commit>, /augur and /target, so an exe built here names no user. The build
+# fails if one is still there.
 # Both build with --locked: cargo stops rather than change Cargo.lock, so a release never takes a
 # crate version the lock doesn't name. (CI's earlier lint and test runs are locked too.)
 set -euo pipefail
@@ -34,6 +35,14 @@ remap "${RUSTUP_HOME:-$home/.rustup}" /rustup
 # Only there when the rust-src component is installed (not in CI).
 remap "$sysroot/lib/rustlib/src/rust" "/rustc/${commit:-unknown}"
 remap "$(pwd)" /augur
+# Cargo builds under CARGO_TARGET_DIR when it's set (each worktree can have its own). That folder
+# may be outside the repo, so it gets its own remap, after the repo's so that it wins for a folder
+# inside the repo. It's made first so that its first build is remapped too. A relative one is
+# from the repo root, where cargo runs, and remap adds its full path.
+if [ -n "${CARGO_TARGET_DIR:-}" ]; then
+  mkdir -p "$CARGO_TARGET_DIR"
+  remap "$CARGO_TARGET_DIR" /target
+fi
 
 # RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS override every other rustflags source in cargo, so when
 # the caller set one, the remaps are added to it. Otherwise they go in as build.rustflags, which
@@ -63,7 +72,7 @@ else
   config=(--config "build.rustflags = [$list]")
 fi
 
-release=target/x86_64-pc-windows-gnu/release
+release=${CARGO_TARGET_DIR:-target}/x86_64-pc-windows-gnu/release
 leaked=0
 # Off CI, the user name must not be there at all, for example in a path outside the home folder.
 # CI's "runner" is too common a word to look for, and short names likewise.
