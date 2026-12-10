@@ -26,8 +26,8 @@ static UI_FAMILY: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name(UI.in
 static STRONG_FAMILY: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name(UI_STRONG.into()));
 static ITALIC_FAMILY: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name(UI_STRONG_ITALIC.into()));
 
-/// Where `install` keeps whether the italic face is missing, so `strong_italic` reads it without
-/// the fonts' lock.
+/// Where `install` keeps whether the italic face is missing, so `strong_italic` reads it from the
+/// context's data under a read lock, not through `ctx.fonts`, which takes the write lock.
 fn slant_id() -> Id {
     Id::unique("augur-fonts-slant")
 }
@@ -54,8 +54,9 @@ impl UiFaces {
 
 /// `bytes` as a face egui can use: one that epaint's font reader (skrifa) reads, with every table
 /// inside the file and a nonzero `units_per_em`. egui panics on a face it can't read, the first
-/// time it lays text out in its family; a face cut short reads but has no outlines, so it draws
-/// nothing; and epaint divides by `units_per_em`. Such a file counts as missing. epaint's shaper
+/// time it lays text out in its family; in a face cut short, every table past the cut counts as
+/// missing, nearly always its outlines among them, so it draws nothing; and epaint divides by
+/// `units_per_em`. Such a file counts as missing. epaint's shaper
 /// (harfrust) reads every face skrifa does: both start from the same table directory, and the
 /// shaper also takes some faces skrifa doesn't.
 fn usable(bytes: Vec<u8>) -> Option<Arc<FontData>> {
@@ -219,21 +220,21 @@ mod tests {
     }
 
     #[test]
-    fn a_face_that_does_not_parse_counts_as_missing() {
+    fn a_face_that_does_not_read_or_is_cut_short_counts_as_missing() {
         // Half a font keeps its table directory, but `glyf` runs past the end: no outlines. 300
-        // bytes lose `head` too. A whole file with a zero `units_per_em` would divide by zero.
-        // Each counts as missing, and nothing panics either way.
+        // bytes lose `head` too. A whole file with a zero `units_per_em` would divide by zero, and
+        // one whose `glyf` record claims 4 GB would overflow a 32-bit sum. Each counts as missing,
+        // and nothing panics either way.
         let half = CAVEAT[..CAVEAT.len() / 2].to_vec();
+        let records = skrifa::FontRef::new(CAVEAT).unwrap().table_directory().table_records().to_vec();
+        let at = |tag: &[u8; 4]| records.iter().position(|r| r.tag() == skrifa::Tag::new(tag)).unwrap();
         let mut no_em = CAVEAT.to_vec();
-        let head = skrifa::FontRef::new(CAVEAT)
-            .unwrap()
-            .table_directory()
-            .table_records()
-            .iter()
-            .find(|r| r.tag() == skrifa::Tag::new(b"head"))
-            .map(|r| r.offset() as usize)
-            .unwrap();
+        let head = records[at(b"head")].offset() as usize;
         no_em[head + 18..head + 20].fill(0);
+        // A table record is 16 bytes after the 12-byte header: tag, checksum, offset, length.
+        let mut huge = CAVEAT.to_vec();
+        let glyf = 12 + 16 * at(b"glyf");
+        huge[glyf + 12..glyf + 16].fill(0xff);
         let cases = [
             (vec![], true),
             (b"not a font".to_vec(), true),
@@ -241,6 +242,7 @@ mod tests {
             (CAVEAT[..300].to_vec(), true),
             (half, true),
             (no_em, true),
+            (huge, true),
             (CAVEAT.to_vec(), false),
         ];
         for (bad, missing) in cases {
@@ -265,11 +267,13 @@ mod tests {
 
     #[test]
     fn a_face_damaged_past_its_table_directory_still_draws_without_a_panic() {
-        // Its table directory and every record are whole, so it's used; the data behind them is
-        // junk. Every printable character, the arrow, the dot, the ✦ and the "…", small and large,
-        // lays out and rasterizes.
+        // Its table directory and every record are whole, so it's used; from the first table on,
+        // every 7th byte is junk (`head`, `cmap`, `loca`, `glyf` and the rest). Every printable
+        // character, the arrow, the dot, the ✦ and the "…", small and large, lays out and
+        // rasterizes.
+        let tables = skrifa::FontRef::new(CAVEAT).unwrap().table_directory().table_records().len();
         let mut damaged = CAVEAT.to_vec();
-        for b in damaged.iter_mut().skip(CAVEAT.len() / 4).step_by(7) {
+        for b in damaged.iter_mut().skip(12 + 16 * tables).step_by(7) {
             *b = 0xff;
         }
         let ctx = egui::Context::default();
