@@ -48,8 +48,8 @@ impl<'a> Runner<'a> {
         // The hook's counts so far belong to no game.
         let _ = env.hook_stats();
         self.watch = Watch::default();
-        (self.hook_refused, self.pixel_missed, self.slow_said, self.failing_since) =
-            (false, false, false, None);
+        (self.hook_refused, self.pixel_missed, self.slow_said, self.failing_since, self.capture_failed) =
+            (false, false, false, None, false);
         (self.bands_saved, self.unread_said) = (0, None);
         (self.last_slots, self.cards_gone, self.next_scan) = (None, false, None);
         (self.fast_until, self.due) = (None, 0);
