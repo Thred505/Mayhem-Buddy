@@ -67,15 +67,20 @@ fn fill_slots(cards: &[Card], w: u32, h: u32) -> (Layout, Vec<Option<i64>>) {
     (layout, best.into_iter().map(|b| b.map(|(_, id)| id)).collect())
 }
 
-/// The band's reading with the slots it left empty filled from the whole capture's (same layout).
-/// A slot the band read stays as it read it, so the whole capture can't turn it into another card;
-/// a card the band read already fills no second slot. Unchanged when the whole capture fills none.
+/// The band's reading with the slots it left empty filled from the whole capture's (same layout),
+/// each from a name on the title row: within one title height of a card the band read. A slot the
+/// band read stays as it read it, so the whole capture can't turn it into another card; a card the
+/// band read already fills no second slot; a name off the row (a tooltip, a line of the chat) fills
+/// none. Unchanged when the whole capture fills none.
 fn fill_from(band: Reading, whole_lines: Vec<Line>, whole: &[Card], whole_slots: &[Option<i64>]) -> Reading {
     let mut slots = band.slots.clone();
     let mut taken = Vec::new();
     for (slot, read) in slots.iter_mut().zip(whole_slots) {
         if let (None, Some(id)) = (*slot, *read)
             && !band.slots.contains(&Some(id))
+            && whole
+                .iter()
+                .any(|c| c.id == id && band.cards.iter().any(|b| (c.y - b.y).abs() <= c.h.max(b.h)))
         {
             *slot = Some(id);
             taken.push(id);
@@ -566,6 +571,9 @@ mod tests {
         let r = read(two(), Some(vec![line("Mystic Punch", 0.8, 0.42)]));
         assert_eq!(r.slots, vec![Some(1), Some(2), None]);
         assert!(r.from_band);
+        // A name far below the cards' title row (a tooltip, a line of the chat) fills no slot.
+        let r = read(two(), Some(vec![line("Symphony of War", 0.8, 0.9)]));
+        assert_eq!(r.slots, vec![Some(1), Some(2), None]);
         // The band read two names in one slot, so one of them sits on another card: its slots
         // can't be trusted, and the whole capture's reading stands, as before.
         let band = vec![line("Mystic Punch", 0.44, 0.5), line("Sneakerhead", 0.56, 0.5)];
