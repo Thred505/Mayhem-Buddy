@@ -136,6 +136,35 @@ class Summary(unittest.TestCase):
         self.assertIn(want, out)
         self.assertIn(", 1 changed\n", out)
 
+    def test_a_changed_pair_line_shows_old_and_new_line(self):
+        reasons = load(os.path.join(DATA, "reasons.json"))
+        cid = sorted(reasons["pairs"], key=int)[0]
+        card = sorted(reasons["pairs"][cid], key=int)[0]
+        partner, old = reasons["pairs"][cid][card][0]
+        new = (old + 1) % len(reasons["strings"])
+        self.edit("reasons.json", lambda r: r["pairs"][cid][card][0].__setitem__(1, new))
+        code, out = self.summary()
+        self.assertEqual(code, 0, out)
+        want = (
+            f"  {self.augment[int(card)]} on {self.champion[cid]} (pair with {self.augment[partner]}): "
+            f"{reasons['strings'][old]!r} -> {reasons['strings'][new]!r}\n"
+        )
+        self.assertIn(want, out)
+        self.assertIn(", 1 changed\n", out)
+
+    def test_an_added_feed_line_is_counted_and_shown(self):
+        reasons = load(os.path.join(DATA, "reasons.json"))
+        feeds = sum(len(rows) for rows in reasons["feeds"].values())
+        card = sorted(reasons["feeds"], key=int)[0]
+        taken = {p for p, _ in reasons["feeds"][card]}
+        partner = next(a for a in sorted(self.augment) if a not in taken and str(a) != card)
+        self.edit("reasons.json", lambda r: r["feeds"][card].append([partner, 0]))
+        code, out = self.summary()
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"feed lines {feeds} -> {feeds + 1}, ", out)
+        want = f"  {self.augment[int(card)]} (feed with {self.augment[partner]}): None -> {reasons['strings'][0]!r}\n"
+        self.assertIn(want, out)
+
     def test_only_the_first_50_changed_reason_lines_are_printed(self):
         reasons = load(os.path.join(DATA, "reasons.json"))
         strong = reasons["strong"]

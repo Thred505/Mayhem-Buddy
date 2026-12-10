@@ -5,8 +5,8 @@ build-option checks the guards don't make.
     python3 -I scripts/data-summary.py <before-dir> <after-dir>
 
 Prints file versions and sizes, the starter pack's counts, the play-style list's counts, the card
-leans per build family, the champions whose damage or core items moved, and the strong and weak
-card reason lines that changed (the pairs and feeds lines aren't compared). Then "Checks: all
+leans per build family, the champions whose damage or core items moved, and the strong, weak,
+pair and feed card reason lines that changed. Then "Checks: all
 pass", or a PROBLEM line for each failed check and exit 1.
 Names come from the two starter.json files, never from a download.
 
@@ -95,12 +95,21 @@ def leans(styles):
 
 
 def reason_lines(reasons):
-    """(strong or weak, champion id, augment id) -> the line."""
+    """(kind, champion id, augment id, partner id) -> the line. Kinds: strong and weak (partner ""),
+    pair (a measured strong pair on one champion) and feed (one card feeds the other on every
+    champion; champion "*")."""
     out = {}
     for kind in ("strong", "weak"):
         for champion, by_card in reasons[kind].items():
             for card, i in by_card.items():
-                out[(kind, champion, card)] = reasons["strings"][i]
+                out[(kind, champion, card, "")] = reasons["strings"][i]
+    for champion, by_card in reasons.get("pairs", {}).items():
+        for card, rows in by_card.items():
+            for partner, i in rows:
+                out[("pair", champion, card, str(partner))] = reasons["strings"][i]
+    for card, rows in reasons.get("feeds", {}).items():
+        for partner, i in rows:
+            out[("feed", "*", card, str(partner))] = reasons["strings"][i]
     return out
 
 
@@ -235,21 +244,29 @@ def main(argv):
     print(f"Core items moved: {moved('core_items')}")
 
     ra, rb = reason_lines(load(before, "reasons.json")), reason_lines(load(after, "reasons.json"))
+
+    def who(c):
+        return "" if c == "*" else champion(c)
+
     changed = sorted(
         (k for k in set(ra) | set(rb) if ra.get(k) != rb.get(k)),
-        key=lambda k: (augment(k[2]), k[0], champion(k[1]), k),
+        key=lambda k: (augment(k[2]), k[0], who(k[1]), k),
     )
 
     def lines(r, kind):
         return sum(1 for k in r if k[0] == kind)
 
-    print(
-        f"Card reasons: strong lines {lines(ra, 'strong')} -> {lines(rb, 'strong')}, "
-        f"weak lines {lines(ra, 'weak')} -> {lines(rb, 'weak')}, {len(changed)} changed"
-    )
+    counts = ", ".join(f"{kind} lines {lines(ra, kind)} -> {lines(rb, kind)}" for kind in ("strong", "weak", "pair", "feed"))
+    print(f"Card reasons: {counts}, {len(changed)} changed")
     for k in changed[:SHOWN_LINES]:
-        kind, c, card = k
-        print(f"  {augment(card)} on {champion(c)} ({kind}): {ra.get(k)!r} -> {rb.get(k)!r}")
+        kind, c, card, partner = k
+        if kind == "feed":
+            where = f"(feed with {augment(partner)})"
+        elif kind == "pair":
+            where = f"on {who(c)} (pair with {augment(partner)})"
+        else:
+            where = f"on {who(c)} ({kind})"
+        print(f"  {augment(card)} {where}: {ra.get(k)!r} -> {rb.get(k)!r}")
     if len(changed) > SHOWN_LINES:
         print(f"  ... and {len(changed) - SHOWN_LINES} more")
 
