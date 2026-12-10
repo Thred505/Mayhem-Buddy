@@ -40,12 +40,15 @@ mod app_loop;
 mod client;
 mod game;
 mod spells;
+mod start;
 #[cfg(windows)]
 pub use app_loop::{AppWindows, run};
 #[cfg(test)]
 use app_loop::{
     LOOP_REST, OVERLAY_TICK, OVERLAY_UNDRAWN, overlay_undrawn, parks, publish_changed, sleep_for,
 };
+#[cfg(test)]
+use start::dead_line;
 
 /// Look for the League client this often while it's closed.
 const CLIENT_EVERY: Duration = Duration::from_secs(5);
@@ -350,11 +353,6 @@ fn with_why(under: &mut Vec<String>, why: &Why) {
     }
 }
 
-/// "Dagger ×2" for more than one copy, the name alone for one.
-fn with_count(name: String, n: usize) -> String {
-    if n > 1 { format!("{name} ×{n}") } else { name }
-}
-
 /// How a pick counts for the pace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Counts {
@@ -365,23 +363,6 @@ enum Counts {
     Extra(Instant),
     /// An event's screen's, whose cards are all `EVENT_CARDS`: never a pick level's.
     Event,
-}
-
-/// A time into the game as its clock shows it: "0:10", "2:31".
-fn game_clock(into: Duration) -> String {
-    let s = into.as_secs();
-    format!("{}:{:02}", s / 60, s % 60)
-}
-
-/// The Start tracker's items, a repeated one with how many are left: "Doran's Ring, Dagger ×2".
-fn start_items(start: &Combo) -> String {
-    let names: Vec<String> = start
-        .items
-        .iter()
-        .enumerate()
-        .map(|(k, i)| with_count(i.name.clone(), start.count(k).into()))
-        .collect();
-    names.join(", ")
 }
 
 /// The body of a 200 answer.
@@ -819,193 +800,6 @@ impl<'a> Runner<'a> {
         }
     }
 
-    /// A fresh build from the game, with the game's clock and what it says of your items: once a
-    /// game, say which stats it sends and what it holds; feed the starting items; once a death, say
-    /// what the play style suggests buying.
-    fn got_build(
-        &mut self,
-        build: Build,
-        clock: Option<Duration>,
-        facts: &BTreeMap<i64, ItemFacts>,
-        now: Instant,
-    ) {
-        if !self.stats_said {
-            if build.stats.is_empty() {
-                // Keep waiting: this line is how the first game shows the field name.
-                if !self.stats_none_said {
-                    self.stats_none_said = true;
-                    self.say("Live stats: none yet");
-                }
-            } else {
-                self.stats_said = true;
-                let names: Vec<&str> = build.stats.keys().map(String::as_str).collect();
-                self.say(&format!("Live stats: {}", names.join(", ")));
-            }
-        }
-        // The starting items count what you hold from the game's first answer that knows your
-        // champion on: an answer without your entry has neither your items nor your starters.
-        for (id, name) in facts.iter().filter_map(|(id, f)| Some((base_item(*id), f.name.clone()?))) {
-            self.game_names.entry(id).or_insert(name);
-        }
-        if self.watcher.game().is_some_and(|g| g.champion.is_some()) {
-            let first = self.start.baseline().is_none();
-            let starters = self.starters();
-            let (items, not_buys) = self.buys_counted(&build.items, &starters, facts);
-            let end = self.start.answer(&items, &starters, clock, now);
-            if first {
-                // The only build log line that writes ×N: it reports what `Build.items` holds, stacks included.
-                let line = format!("Start baseline: holding {}", self.holding(&build.items));
-                self.say(&line);
-            }
-            self.say_not_buys(&not_buys);
-            if let Some(end) = end {
-                self.say_end(end);
-            }
-        }
-        // The tracker stays expanded for a while after you respawn: count from the first alive
-        // answer after a dead one.
-        let was_dead = self.build.as_ref().is_some_and(|(b, _)| b.dead);
-        if build.dead {
-            self.respawned = None;
-        } else if was_dead {
-            self.respawned = Some(now);
-        }
-        let dead = build.dead;
-        self.build = Some((build, now));
-        if !dead {
-            self.dead_said = false;
-            return;
-        }
-        if self.dead_said {
-            return;
-        }
-        if let Some(Some((d, destiny))) = self.with_scene(|s| s.dead().map(|d| (d, s.destiny()))) {
-            self.dead_said = true;
-            let line = dead_line(&d, destiny, |id| self.item_name(id));
-            self.say(&line);
-        }
-    }
-
-    /// The items `held` the starting items count, and the others by base id with why: an item the
-    /// game gives free (its price is 0) isn't a buy, nor one without a price that the list doesn't
-    /// name. A starter, a potion and the `NOT_A_BUY` items are never left out here.
-    fn buys_counted(
-        &self,
-        held: &[i64],
-        starters: &[i64],
-        facts: &BTreeMap<i64, ItemFacts>,
-    ) -> (Vec<i64>, Vec<(i64, &'static str)>) {
-        let (mut kept, mut not_buys) = (Vec::new(), Vec::new());
-        for &id in held {
-            let base = base_item(id);
-            let known = starters.iter().any(|s| base_item(*s) == base)
-                || POTIONS.contains(&base)
-                || NOT_A_BUY.contains(&base);
-            let named = self.styles.as_ref().is_some_and(|s| s.items.contains_key(&base));
-            let why = match facts.get(&id).and_then(|f| f.price) {
-                _ if known => None,
-                Some(0) => Some("is free"),
-                None if !named => Some("has no price and isn't in the item list"),
-                _ => None,
-            };
-            match why {
-                Some(why) => not_buys.push((base, why)),
-                None => kept.push(id),
-            }
-        }
-        (kept, not_buys)
-    }
-
-    /// "Item 9001 ("Mayhem charm") is free, so it isn't a buy": each once a game, while the starting
-    /// items are due or show.
-    fn say_not_buys(&mut self, not_buys: &[(i64, &str)]) {
-        for &(base, why) in not_buys {
-            if self.start.open() && !self.not_buys_said.contains(&base) {
-                self.not_buys_said.push(base);
-                let name = self.game_names.get(&base).map(|n| format!(" (\"{n}\")")).unwrap_or_default();
-                self.say(&format!("Item {base}{name} {why}, so it isn't a buy"));
-            }
-        }
-    }
-
-    /// Your champion's main build's starting items, as the list has them.
-    fn starters(&self) -> Vec<i64> {
-        let champion = self.watcher.game().and_then(|g| g.champion);
-        let data = self.styles.as_ref().zip(champion).and_then(|(s, c)| s.champions.get(&c));
-        data.and_then(|d| d.builds.first()).map(|b| b.starters.clone()).unwrap_or_default()
-    }
-
-    /// "Health Potion ×2, item 2052": item ids held once per copy, named by base id, in the order
-    /// first held; "nothing" for none.
-    fn holding(&self, items: &[i64]) -> String {
-        let mut held: Vec<(i64, usize)> = Vec::new();
-        for id in items.iter().map(|id| base_item(*id)) {
-            match held.iter_mut().find(|(seen, _)| *seen == id) {
-                Some((_, n)) => *n += 1,
-                None => held.push((id, 1)),
-            }
-        }
-        if held.is_empty() {
-            return "nothing".into();
-        }
-        let names: Vec<String> = held.iter().map(|(id, n)| with_count(self.item_name(*id), *n)).collect();
-        names.join(", ")
-    }
-
-    /// "Start: Doran's Ring, Dagger ×2 (at 0:10 of the game)", once a game, when the starting
-    /// items first show; and their end at the cap.
-    fn say_start(&mut self, now: Instant) {
-        if let Some(end) = self.start.capped(now) {
-            self.say_end(end);
-        }
-        let cards = self.cards_drawn();
-        self.start.show(now, cards);
-        if self.start_said || !self.start.showing(now) {
-            return;
-        }
-        let held = self.start.held();
-        let Some(Some(items)) = self.with_scene(|s| combo::start(s, &held).map(|c| start_items(&c))) else {
-            return;
-        };
-        self.start_said = true;
-        let at = game_clock(self.start.shown_into().unwrap_or_default());
-        self.say(&format!("Start: {items} (at {at} of the game)"));
-    }
-
-    /// How the starting items ended: why they went, after their `Start:` line; or, when they never
-    /// showed, what ended them first: a buy, or a start of only potions.
-    fn say_end(&mut self, end: StartEnd) {
-        let line = match end {
-            StartEnd::Gone(_) if !self.start_said => return,
-            StartEnd::Gone(StartGone::AllBought) => "Start gone: all bought".to_string(),
-            StartEnd::Gone(StartGone::OffList(id)) => format!("Start gone: bought {}", self.item_name(id)),
-            StartEnd::Gone(StartGone::Cap) => format!("Start gone: {} s", START_CAP.as_secs()),
-            StartEnd::NotShown(StartGone::OffList(id)) => {
-                format!("Start not shown: bought {} first", self.item_name(id))
-            }
-            StartEnd::NotShown(StartGone::AllBought) => {
-                "Start not shown: all bought before it showed".to_string()
-            }
-            StartEnd::NotShown(StartGone::OnlyPotions) => {
-                "Start not shown: the starting items are only potions".to_string()
-            }
-            StartEnd::NotShown(StartGone::Late(clock)) => {
-                format!("Start not shown: Augur came in at {} of the game", game_clock(clock))
-            }
-            // The cap only ends a window that showed; a start of only potions and a late Augur never
-            // show one.
-            StartEnd::NotShown(StartGone::Cap)
-            | StartEnd::Gone(StartGone::OnlyPotions | StartGone::Late(_)) => return,
-        };
-        self.say(&line);
-    }
-
-    /// The list's name for the item `id` (a base id), else the game's, else "item 3089".
-    fn item_name(&self, id: i64) -> String {
-        let listed = self.styles.as_ref().and_then(|s| s.items.get(&id));
-        listed.or(self.game_names.get(&id)).cloned().unwrap_or_else(|| format!("item {id}"))
-    }
-
     /// One look at the cards, when one is due.
     fn scan(&mut self, env: &mut dyn Env, now: Instant) {
         let Some(level) = self.watcher.game().map(|g| g.level) else {
@@ -1416,32 +1210,6 @@ impl<'a> Runner<'a> {
     fn name(&self, id: i64) -> String {
         self.pack.augment(id).map_or_else(|| format!("augment {id}"), |a| a.name.clone())
     }
-}
-
-/// The `Dead:` line: the title, then what to buy. Without rows, `dead.items`, named by `name`. With
-/// rows, each row's items you don't own (`all owned` when none are left) and a measured row's ±, the
-/// second row after "; or". Weapon of Destiny's item (`destiny`) is marked where the tracker labels
-/// it: in the items, or on the first row.
-fn dead_line(dead: &Dead, destiny: Option<i64>, name: impl Fn(i64) -> String) -> String {
-    let mark = |id, label: String| if destiny == Some(id) { format!("{label} (Destiny)") } else { label };
-    if dead.rows.is_empty() {
-        let items: Vec<String> = dead.items.iter().map(|&id| mark(id, name(id))).collect();
-        let buy = if items.is_empty() { String::new() } else { format!("; buy {}", items.join(", ")) };
-        return format!("Dead: {}{buy}", dead.title);
-    }
-    let rows: Vec<String> = (dead.rows.iter().enumerate())
-        .map(|(k, row)| {
-            let left: Vec<String> = (row.items.iter().filter(|i| !i.owned))
-                .map(|i| if k == 0 { mark(i.item.id, i.item.name.clone()) } else { i.item.name.clone() })
-                .collect();
-            let items = if left.is_empty() { "all owned".to_string() } else { left.join(", ") };
-            match row.lift {
-                Some(lift) => format!("{items} ({}%)", lift_number(lift)),
-                None => items,
-            }
-        })
-        .collect();
-    format!("Dead: {}; buy {}", dead.title, rows.join("; or "))
 }
 
 #[cfg(test)]
