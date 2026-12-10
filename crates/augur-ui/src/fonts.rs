@@ -56,9 +56,9 @@ impl UiFaces {
 /// inside the file and a nonzero `units_per_em`. egui panics on a face it can't read, the first
 /// time it lays text out in its family; in a face cut short, every table past the cut counts as
 /// missing, nearly always its outlines among them, so it draws nothing; and epaint divides by
-/// `units_per_em`. Such a file counts as missing. epaint's shaper
-/// (harfrust) reads every face skrifa does: both start from the same table directory, and the
-/// shaper also takes some faces skrifa doesn't.
+/// `units_per_em`. Such a file counts as missing. epaint's shaper (harfrust) reads every face
+/// skrifa does: both start from the same table directory, and the shaper also takes some faces
+/// skrifa doesn't.
 fn usable(bytes: Vec<u8>) -> Option<Arc<FontData>> {
     use skrifa::raw::TableProvider as _;
     let whole = skrifa::FontRef::from_index(&bytes, 0).is_ok_and(|f| {
@@ -267,29 +267,43 @@ mod tests {
 
     #[test]
     fn a_face_damaged_past_its_table_directory_still_draws_without_a_panic() {
-        // Its table directory and every record are whole, so it's used; from the first table on,
-        // every 7th byte is junk (`head`, `cmap`, `loca`, `glyf` and the rest). Every printable
-        // character, the arrow, the dot, the ✦ and the "…", small and large, lays out and
-        // rasterizes.
-        let tables = skrifa::FontRef::new(CAVEAT).unwrap().table_directory().table_records().len();
-        let mut damaged = CAVEAT.to_vec();
-        for b in damaged.iter_mut().skip(12 + 16 * tables).step_by(7) {
-            *b = 0xff;
-        }
-        let ctx = egui::Context::default();
-        let faces = || Some(damaged.clone());
-        install(&ctx, UiFaces { regular: faces(), semibold: faces(), semibold_italic: faces() });
+        // Its table directory and every record are whole, so it's used. Two kinds of junk, every
+        // 7th byte: from the first table on (`head`, `cmap`, `loca` and the rest), and from the
+        // outlines (`glyf`) on, where the face still maps each character to a glyph of its own.
+        // Every printable character, the arrow, the dot, the ✦ and the "…", small and large, lays
+        // out and rasterizes.
+        let records = skrifa::FontRef::new(CAVEAT).unwrap().table_directory().table_records().to_vec();
+        let glyf = records.iter().find(|r| r.tag() == skrifa::Tag::new(b"glyf")).unwrap().offset() as usize;
         let text: String = (' '..='~').chain(['→', '·', '✦', '…']).collect();
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            for size in [10.0, 40.0] {
-                let italic = strong_italic(ui.ctx(), size).0;
-                for font in [super::ui(size), strong(size), italic] {
-                    let galley = ui.painter().layout_no_wrap(text.clone(), font, egui::Color32::WHITE);
-                    assert!(galley.size().x.is_finite() && galley.size().y.is_finite());
-                }
+        for from in [12 + 16 * records.len(), glyf] {
+            let mut damaged = CAVEAT.to_vec();
+            for b in damaged.iter_mut().skip(from).step_by(7) {
+                *b = 0xff;
             }
-        });
-        out.textures_delta.clear();
-        assert!(ctx.fonts(|f| f.definitions().font_data.contains_key(UI)), "the damaged face is used");
+            let ctx = egui::Context::default();
+            let faces = || Some(damaged.clone());
+            install(&ctx, UiFaces { regular: faces(), semibold: faces(), semibold_italic: faces() });
+            let mut own = false;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                for size in [10.0, 40.0] {
+                    let italic = strong_italic(ui.ctx(), size).0;
+                    for font in [super::ui(size), strong(size), italic] {
+                        let galley = ui.painter().layout_no_wrap(text.clone(), font, egui::Color32::WHITE);
+                        assert!(
+                            galley.size().x.is_finite() && galley.size().y.is_finite(),
+                            "from byte {from}"
+                        );
+                    }
+                }
+                let width =
+                    |font| ui.painter().layout_no_wrap("Augur".into(), font, egui::Color32::WHITE).size().x;
+                own = width(super::ui(16.0)) != width(FontId::proportional(16.0));
+            });
+            out.textures_delta.clear();
+            assert!(ctx.fonts(|f| f.definitions().font_data.contains_key(UI)), "used, from byte {from}");
+            if from == glyf {
+                assert!(own, "with only the outlines damaged, its own glyphs are laid out");
+            }
+        }
     }
 }
