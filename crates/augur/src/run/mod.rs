@@ -2133,7 +2133,6 @@ pub fn run(
 }
 
 #[cfg(test)]
-#[path = "run_soak.rs"]
 mod soak;
 
 #[cfg(test)]
@@ -3099,7 +3098,10 @@ pub(crate) mod tests {
 
     #[test]
     fn the_readme_says_what_a_spells_click_does() {
-        let readme = include_str!("../../../README.md").split_whitespace().collect::<Vec<_>>().join(" ");
+        let readme = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md"))
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         assert!(
             readme.contains(
                 "In champion select it can set your summoner spells when you click a suggestion (the client's \
