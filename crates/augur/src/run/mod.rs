@@ -35,6 +35,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+#[cfg(any(windows, test))]
+mod app_loop;
+#[cfg(windows)]
+pub use app_loop::{AppWindows, run};
+#[cfg(test)]
+use app_loop::{
+    LOOP_REST, OVERLAY_TICK, OVERLAY_UNDRAWN, overlay_undrawn, parks, publish_changed, sleep_for,
+};
+
 /// Look for the League client this often while it's closed.
 const CLIENT_EVERY: Duration = Duration::from_secs(5);
 /// Ask the client's gameflow session, and the game's Live Client API, this often.
@@ -1975,161 +1984,6 @@ fn dead_line(dead: &Dead, destiny: Option<i64>, name: impl Fn(i64) -> String) ->
         })
         .collect();
     format!("Dead: {}; buy {}", dead.title, rows.join("; or "))
-}
-
-/// Publish `value` (the main window's view, or the overlay) unless it's the one already shown.
-/// Whether it was published.
-#[cfg(any(windows, test))]
-fn publish_changed<T: PartialEq>(shown: &mut Option<T>, value: T, publish: &mut impl FnMut(&T)) -> bool {
-    if shown.as_ref() == Some(&value) {
-        return false;
-    }
-    publish(&value);
-    *shown = Some(value);
-    true
-}
-
-/// While the overlay shows something or a lobby is published, the loop wakes at least this often,
-/// so the overlay and the spells window follow League's windows (alt-tab, minimizing, a move)
-/// within this long, and a click on the spells is sent within it.
-#[cfg(any(windows, test))]
-const OVERLAY_TICK: Duration = Duration::from_millis(100);
-/// The loop's shortest sleep between two passes.
-#[cfg(any(windows, test))]
-const LOOP_REST: Duration = Duration::from_millis(50);
-
-/// How long the loop sleeps after a pass at `now`: until the next pass is due at `next`, but at
-/// least `LOOP_REST`, and at most `OVERLAY_TICK` while the overlay shows something or a lobby is
-/// published (`drawn`).
-#[cfg(any(windows, test))]
-fn sleep_for(next: Instant, now: Instant, drawn: bool) -> Duration {
-    let wait = next.saturating_duration_since(now);
-    let wait = if drawn { wait.min(OVERLAY_TICK) } else { wait };
-    wait.max(LOOP_REST)
-}
-
-/// Whether the loop parks for `wait` rather than sleeping: only for a wait longer than
-/// `OVERLAY_TICK`. The main window can cut a park short (a clear, `Shared::game_loop`), but on
-/// Windows a park keeps to the system's timer tick, about 16 ms, while a sleep is exact. So a
-/// game's short waits keep their timing, and they're short enough for a clear to wait them out.
-#[cfg(any(windows, test))]
-fn parks(wait: Duration) -> bool {
-    wait > OVERLAY_TICK
-}
-
-/// Something to draw that the overlay window runs no pass for in this long: it can't draw.
-#[cfg(any(windows, test))]
-const OVERLAY_UNDRAWN: Duration = Duration::from_secs(5);
-
-/// Whether the overlay window couldn't draw: something to draw was published at `published`, at
-/// least `OVERLAY_UNDRAWN` before `now`, and the window's last pass (`last_pass`) came before it.
-/// A window that drew it can then go any time without a pass, while the overlay stays the same.
-#[cfg(any(windows, test))]
-fn overlay_undrawn(published: Option<Instant>, last_pass: Option<Instant>, now: Instant) -> bool {
-    published.is_some_and(|at| {
-        now.saturating_duration_since(at) >= OVERLAY_UNDRAWN && last_pass.is_none_or(|pass| pass < at)
-    })
-}
-
-/// The app's windows, as the game loop sees them.
-#[cfg(windows)]
-pub trait AppWindows {
-    /// Show `view` in the main window.
-    fn view(&mut self, view: &View);
-    /// Draw `overlay` in the overlay window.
-    fn overlay(&mut self, overlay: &Overlay);
-    /// Show `lobby`'s spells in the spells window beside the League client; `None` takes it away.
-    fn lobby(&mut self, lobby: Option<&Lobby>);
-    /// When the overlay window last ran a pass; `None` before its first.
-    fn overlay_pass(&self) -> Option<Instant>;
-    /// The pairs clicked in the spells window since the last call, oldest first.
-    fn spell_clicks(&mut self) -> Vec<[i64; 2]>;
-    /// Whether the overlay's marks show in screen captures: while its window can show them and
-    /// Windows doesn't keep it out.
-    fn overlay_in_captures(&self) -> bool;
-    /// How many Mayhem games have started this run (`Runner::games`): the main window minimizes once
-    /// for each.
-    fn games(&mut self, games: u64);
-    /// Whether the main window asked to clear the logs since the last call.
-    fn clear_logs_asked(&mut self) -> bool;
-}
-
-/// Follow League for as long as the app runs. The startup update's pack, then the rest, arrive on
-/// `updated` and swap in; the lines on `said` go to the logs; every change to the main window's
-/// view, to the overlay and to the lobby goes to `windows`. Returns only when it can't start.
-#[cfg(windows)]
-#[allow(clippy::too_many_arguments)] // the data to start with and where it came from, then the loop's ends
-pub fn run(
-    pack: DataPack,
-    styles: StylePack,
-    reasons: Reasons,
-    loaded: &Loaded,
-    icons_version: u64,
-    logs: &Path,
-    updated: std::sync::mpsc::Receiver<FromUpdate>,
-    said: std::sync::mpsc::Receiver<String>,
-    windows: &mut impl AppWindows,
-) -> Result<(), String> {
-    crate::win::init_winrt();
-    // The engine's own lines: when it's stuck, and when it answers again.
-    let (ocr_log, ocr_said) = std::sync::mpsc::channel();
-    let ocr = crate::win::ocr::WinOcr::english(ocr_log).ok_or(crate::check::NO_ENGLISH_OCR)?;
-    let mut env = crate::win::env::WinEnv::new();
-    let mut runner = Runner::new(&ocr, pack, logs, Instant::now());
-    runner.say(&format!(
-        "Augur {}: following League. Logs go to {}.",
-        env!("CARGO_PKG_VERSION"),
-        logs.display()
-    ));
-    runner.say_loaded(loaded, icons_version);
-    runner.swap_styles(styles, &loaded.styles, &[]);
-    runner.swap_reasons(reasons, &loaded.reasons);
-    let mut shown = None;
-    // The overlay window starts with nothing to show, and no lobby.
-    let mut overlay_shown = Some(Overlay::default());
-    let mut lobby_shown = Some(None);
-    // No game has started yet.
-    let mut games_shown = Some(0);
-    // When something for the overlay window to draw was last published, and whether the window not
-    // drawing it was said. A lobby doesn't count: the spells window draws it.
-    let (mut drawn_at, mut undrawn_said) = (None, false);
-    loop {
-        for msg in updated.try_iter() {
-            runner.take(msg);
-        }
-        runner.say_sent(&said);
-        runner.say_sent(&ocr_said);
-        if windows.clear_logs_asked() {
-            runner.clear_logs();
-        }
-        // Clicks queued meanwhile: the last one is what's wanted, and each costs two requests.
-        if let Some(pair) = windows.spell_clicks().pop() {
-            runner.click_spells(&mut env, pair, Instant::now());
-        }
-        runner.set_ink_in_captures(windows.overlay_in_captures());
-        let next = runner.tick(&mut env, Instant::now());
-        let view = runner.view();
-        publish_changed(&mut shown, view, &mut |v: &View| windows.view(v));
-        // Taken before the publish, so the window's pass for it always comes later.
-        let at = Instant::now();
-        let published =
-            publish_changed(&mut overlay_shown, runner.overlay(), &mut |o: &Overlay| windows.overlay(o));
-        let drawn = overlay_shown.as_ref().is_some_and(|o| !o.is_empty());
-        publish_changed(&mut lobby_shown, runner.lobby(), &mut |l: &Option<Lobby>| windows.lobby(l.as_ref()));
-        publish_changed(&mut games_shown, runner.games(), &mut |n: &u64| windows.games(*n));
-        let lobby = lobby_shown.as_ref().is_some_and(Option::is_some);
-        if published && drawn {
-            drawn_at = Some(at);
-        }
-        if !undrawn_said && overlay_undrawn(drawn_at, windows.overlay_pass(), Instant::now()) {
-            undrawn_said = true;
-            runner.say("The overlay window couldn't be drawn");
-        }
-        // A long wait is parked, so the main window can wake it for a clear (`parks`). Any other
-        // wake only brings the next pass forward.
-        let wait = sleep_for(next, Instant::now(), drawn || lobby);
-        if parks(wait) { std::thread::park_timeout(wait) } else { std::thread::sleep(wait) }
-    }
 }
 
 #[cfg(test)]
