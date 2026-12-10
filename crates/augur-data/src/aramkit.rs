@@ -1053,7 +1053,8 @@ mod tests {
         let asked = net.asked.borrow().len();
         assert_eq!(fetch_digest(&net, "B", Some(&d), Duration::ZERO, &items(), "16.23.1").unwrap(), d);
         assert_eq!(net.asked.borrow().len(), asked + 1, "same version: only versions.json");
-        fetch_digest(&net, "B", Some(&d), Duration::ZERO, &items(), "16.24.1").unwrap();
+        let again = fetch_digest(&net, "B", Some(&d), Duration::ZERO, &items(), "16.24.1").unwrap();
+        assert_eq!(again.ddragon, "16.24.1");
         assert!(net.asked.borrow().len() > asked + 2, "a new Data Dragon version reads every champion again");
     }
 }

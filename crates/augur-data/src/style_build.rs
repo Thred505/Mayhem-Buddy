@@ -816,17 +816,24 @@ mod tests {
         let edits = load_edits(include_str!("../../../data/styles.edits.json")).unwrap();
         let (list, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
         let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
-        let damage = |who: &str| {
-            let c = pack.champions.iter().find(|c| c.name == who || c.alias == who)?;
-            list.champions.get(&c.id).map(|d| d.damage)
+        let damage = |style: &str, who: &str| {
+            let c = pack
+                .champion_by_name(who)
+                .unwrap_or_else(|| panic!("{style}: the override key {who:?} names no shipped champion"));
+            list.champions
+                .get(&c.id)
+                .unwrap_or_else(|| panic!("{style}: {who:?} is missing from the list's champions"))
+                .damage
         };
         for e in &edits.styles {
             let filled = !e.items.ap.is_empty() || !e.items.ad.is_empty();
             for (who, o) in &e.overrides {
-                let empty = match (filled && o.items.is_some(), damage(who)) {
-                    (true, Some(Damage::Ap)) => e.items.ap.is_empty(),
-                    (true, Some(Damage::Ad)) => e.items.ad.is_empty(),
-                    _ => false,
+                if !(filled && o.items.is_some()) {
+                    continue;
+                }
+                let empty = match damage(&e.id, who) {
+                    Damage::Ap => e.items.ap.is_empty(),
+                    Damage::Ad => e.items.ad.is_empty(),
                 };
                 assert!(!empty, "{}: {who} has its own items, but its damage's list is empty", e.id);
             }

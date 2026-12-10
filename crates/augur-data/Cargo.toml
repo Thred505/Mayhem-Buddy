@@ -9,5 +9,7 @@ serde_json.workspace = true
 regex.workspace = true
 serde.workspace = true
 image.workspace = true
+
+[dev-dependencies]
 # gzip comes from augur-core. Named here for retry.rs, whose test pins ureq's error texts.
 ureq.workspace = true
