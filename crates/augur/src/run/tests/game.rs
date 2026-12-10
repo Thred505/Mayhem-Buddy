@@ -632,3 +632,25 @@ fn a_game_log_rolls_over_at_the_cap_like_augur_log() {
     assert!(text.ends_with(" a line in the game, number 39\n"), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_game_s_end_lets_go_of_the_frame_and_the_capture() {
+    let dir = logs_dir("release-capture");
+    let ocr = FakeOcr(Some(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+    overlay_game(&mut r, &mut env, false, false);
+    tick_until(&mut r, &mut env, t0, 0, 6_000);
+    assert!(r.frame.capacity() > 0, "the game's looks keep a frame");
+    // A look whose capture fails gives the frame back too.
+    env.screen = None;
+    tick_until(&mut r, &mut env, t0, 6_000, 7_000);
+    assert!(env.asked.iter().filter(|a| *a == "capture").count() >= 2);
+    assert!(r.frame.capacity() > 0, "a failed look keeps the frame");
+    assert_eq!(env.released, 0);
+    env.session("EndOfGame", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 7_000, 9_000);
+    assert_eq!((r.frame.capacity(), env.released), (0, 1), "let go once, at the end");
+    let _ = std::fs::remove_dir_all(&dir);
+}

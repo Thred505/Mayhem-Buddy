@@ -17,6 +17,9 @@ mod check;
 // Used by the Windows overlay window; on Linux its tests only.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod exclude;
+// Tests only: per-thread allocation counts for the soaks.
+#[cfg(test)]
+mod heap;
 // Used by the game loop's reader; on Linux its tests only.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod ink;

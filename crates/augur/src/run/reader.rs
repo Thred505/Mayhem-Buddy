@@ -66,7 +66,10 @@ impl<'a> Runner<'a> {
         }
         let cap = capture_rect(window.rect);
         let started = std::time::Instant::now();
-        let Some(mut bgra) = env.capture(cap) else {
+        // The frame goes back once this look is done with it, on every path from here.
+        let mut bgra = std::mem::take(&mut self.frame);
+        if !env.capture(cap, &mut bgra) {
+            self.frame = bgra;
             if !self.capture_failed {
                 self.say("Capture failed");
                 self.capture_failed = true;
@@ -74,12 +77,12 @@ impl<'a> Runner<'a> {
             self.tracker.no_look();
             self.failed_capture(now, pause);
             return;
-        };
+        }
+        let captured = std::time::Instant::now();
         if self.capture_failed {
             self.say("Capture working again");
             self.capture_failed = false;
         }
-        let captured = std::time::Instant::now();
         self.failing_since = None;
         let (w, h) = (cap.w as u32, cap.h as u32);
         // What the overlay draws now and drew a moment ago, followed even while it's kept out of
@@ -115,6 +118,7 @@ impl<'a> Runner<'a> {
             }
             Seen::NoCards => None,
         };
+        self.frame = bgra;
         self.last_slots = slots.clone();
         let mut events = match slots {
             Some((layout, slots)) => self.tracker.seen(&slots, card_frames(window.rect, layout)),

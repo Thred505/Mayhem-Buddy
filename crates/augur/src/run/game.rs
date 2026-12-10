@@ -118,6 +118,9 @@ impl<'a> Runner<'a> {
             g.say(&hidden);
             g.say(&hook);
         }
+        // The frame and what the captures kept wait for the next game's first look.
+        self.frame = Vec::new();
+        env.release_capture();
         self.cleared_bands();
         // Said after the frame and the capture's objects are let go (above), so games compare like
         // for like. A game without a line keeps the last one's numbers.

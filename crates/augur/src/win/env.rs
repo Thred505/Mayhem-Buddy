@@ -9,11 +9,12 @@ use augur_core::riot::Lockfile;
 pub struct WinEnv {
     api: LocalApi,
     hook: Option<MouseHook>,
+    capturer: capture::Capturer,
 }
 
 impl WinEnv {
     pub fn new() -> WinEnv {
-        WinEnv { api: LocalApi::new(), hook: None }
+        WinEnv { api: LocalApi::new(), hook: None, capturer: capture::Capturer::default() }
     }
 }
 
@@ -45,8 +46,12 @@ impl Env for WinEnv {
         client_window::client_window()
     }
 
-    fn capture(&mut self, r: Rect) -> Option<Vec<u8>> {
-        capture::capture(r)
+    fn capture(&mut self, r: Rect, into: &mut Vec<u8>) -> bool {
+        self.capturer.capture(r, into)
+    }
+
+    fn release_capture(&mut self) {
+        self.capturer.release();
     }
 
     fn listen_clicks(&mut self, on: bool) -> bool {

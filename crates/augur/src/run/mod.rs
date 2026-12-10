@@ -136,8 +136,11 @@ pub trait Env {
     fn game_window(&mut self) -> Option<Window>;
     /// The League client's window, or `None` while there is none or it isn't visible.
     fn client_window(&mut self) -> Option<ClientWindow>;
-    /// The screen inside `r`, as BGRA rows.
-    fn capture(&mut self, r: Rect) -> Option<Vec<u8>>;
+    /// The screen inside `r`, as BGRA rows, into `into`: its old pixels are written over, and its
+    /// size is set to the capture's. `false` when the copy fails.
+    fn capture(&mut self, r: Rect, into: &mut Vec<u8>) -> bool;
+    /// The game is over: let go of whatever the captures kept for the next one.
+    fn release_capture(&mut self) {}
     /// Start or stop recording left clicks. With `on`, says whether recording is running; with
     /// `off`, `false`.
     fn listen_clicks(&mut self, on: bool) -> bool;
@@ -228,6 +231,9 @@ pub struct Runner<'a> {
     /// capture while they show.
     ink_in_captures: bool,
     ink: Ink,
+    /// The last look's capture, kept for the next look's, so a look doesn't allocate one. Let go at
+    /// the game's end.
+    frame: Vec<u8>,
     /// `None` while the reader is off.
     next_scan: Option<Instant>,
     /// The end of the reader's fast window: `FAST_WINDOW` after a pick level or a pick.
@@ -405,6 +411,7 @@ impl<'a> Runner<'a> {
             cards_gone: false,
             ink_in_captures: false,
             ink: Ink::default(),
+            frame: Vec::new(),
             next_scan: None,
             fast_until: None,
             due: 0,

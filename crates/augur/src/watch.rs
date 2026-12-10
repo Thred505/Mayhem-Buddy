@@ -203,7 +203,7 @@ impl Ocr for Noted<'_> {
 #[cfg(windows)]
 pub fn run(pack: &augur_core::pack::DataPack, logs: &std::path::Path) -> Result<(), String> {
     use crate::report::{Log, describe, save_band};
-    use crate::win::capture::{capture, game_window};
+    use crate::win::capture::{Capturer, game_window};
     use augur_core::geometry::{Rect, capture_rect};
 
     // The engine's own lines: when it's stuck, and when it answers again.
@@ -222,6 +222,7 @@ pub fn run(pack: &augur_core::pack::DataPack, logs: &std::path::Path) -> Result<
     let mut background = false;
     let mut capture_failed = false;
     let mut cards_up = false;
+    let (mut capturer, mut bgra) = (Capturer::default(), Vec::new());
     loop {
         let Some(game) = game_window() else {
             if !waiting {
@@ -251,14 +252,14 @@ pub fn run(pack: &augur_core::pack::DataPack, logs: &std::path::Path) -> Result<
             background = false;
         }
         let cap = capture_rect(game.rect);
-        match capture(cap) {
-            None => {
+        match capturer.capture(cap, &mut bgra) {
+            false => {
                 if !capture_failed {
                     log.say("Capture failed");
                     capture_failed = true;
                 }
             }
-            Some(bgra) => {
+            true => {
                 if capture_failed {
                     log.say("Capture working again");
                     capture_failed = false;

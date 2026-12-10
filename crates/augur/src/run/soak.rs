@@ -73,9 +73,12 @@ impl Env for Counted {
         self.client_reads += 1;
         self.env.client_window()
     }
-    fn capture(&mut self, r: Rect) -> Option<Vec<u8>> {
+    fn capture(&mut self, r: Rect, into: &mut Vec<u8>) -> bool {
         self.captures += 1;
-        self.env.capture(r)
+        self.env.capture(r, into)
+    }
+    fn release_capture(&mut self) {
+        self.env.release_capture()
     }
     fn listen_clicks(&mut self, on: bool) -> bool {
         if on && !self.hooked {
@@ -795,6 +798,105 @@ fn fifty_games_with_restarts_stay_bounded() {
             );
         }
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What a look allocates, besides what the game loop does anyway: SMALL's screen, no cards, alive
+/// at level 11, for 20 s at the reader's pace.
+#[test]
+fn a_look_allocates_no_frame() {
+    let dir = logs_dir("look-bytes");
+    let ocr = Lines(RefCell::new(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, soak_pack(), &dir, t0);
+    r.swap_styles(super::tests::styles(), "built in", &[]);
+    let mut e = Counted::default();
+    let empty = capture_of(&screen_sized(480, 270, false)).0;
+    e.env.lock = Some(lockfile(50_000));
+    e.env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));
+    e.env.session("InProgress", 2400, 1000);
+    e.env.build(11, false);
+    e.env.window = Some(SMALL);
+    e.env.screen = Some(empty.clone());
+    let mut at = 0;
+    run_for(&mut r, &mut e, t0, &mut at, 10_000);
+    let (made, captures) = (crate::heap::made(), e.captures);
+    run_for(&mut r, &mut e, t0, &mut at, 20_000);
+    let (made, captures) = (crate::heap::made() - made, e.captures - captures);
+    assert!(captures >= 30, "{captures} looks");
+    // Today about 3 KB a look besides the frame; a frame a look would be the capture's size.
+    let frame = empty.len();
+    assert!(made / captures < frame / 16, "{} bytes a look, the frame is {frame}", made / captures);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Twelve games of `fifty_games_with_restarts_stay_bounded`'s script, without its client restarts:
+/// the bytes the loop holds at each game's end don't grow.
+#[test]
+fn the_loop_s_heap_is_flat_over_twelve_games() {
+    let dir = logs_dir("heap-games");
+    let ocr = Lines(RefCell::new(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, soak_pack(), &dir, t0);
+    r.swap_styles(super::tests::styles(), "built in", &[]);
+    let mut e = Counted::default();
+    let (cards, w, h) = capture_of(&screen_sized(480, 270, true));
+    let empty = capture_of(&screen_sized(480, 270, false)).0;
+    let rerolled = retitled(&cards, w, h, 255);
+    let mut at = 0;
+    // Made up front: its own growth would count.
+    let mut held = Vec::with_capacity(12);
+    e.env.lock = Some(lockfile(50_000));
+    for g in 0..12u64 {
+        e.env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));
+        let id = 1000 + g as i64;
+        e.env.session("InProgress", 2400, id);
+        e.env.build(3, false);
+        e.env.window = Some(SMALL);
+        e.env.screen = Some(empty.clone());
+        run_for(&mut r, &mut e, t0, &mut at, 4_000);
+        *ocr.0.borrow_mut() = three_names();
+        e.env.screen = Some(cards.clone());
+        run_for(&mut r, &mut e, t0, &mut at, 1_000);
+        e.env.clicks = vec![MIDDLE_CARD];
+        run_for(&mut r, &mut e, t0, &mut at, 1_000);
+        e.env.screen = Some(empty.clone());
+        run_for(&mut r, &mut e, t0, &mut at, 3_000);
+        e.env.build(7, false);
+        *ocr.0.borrow_mut() = vec![line("Blade Waltz", 0.26), line("Goliath", 0.5), line("Firebrand", 0.74)];
+        e.env.screen = Some(cards.clone());
+        run_for(&mut r, &mut e, t0, &mut at, 1_000);
+        *ocr.0.borrow_mut() =
+            vec![line("Blade Waltz", 0.26), line("Mystic Punch", 0.5), line("Firebrand", 0.74)];
+        e.env.screen = Some(rerolled.clone());
+        run_for(&mut r, &mut e, t0, &mut at, 1_000);
+        e.env.clicks = vec![LEFT_CARD, CORNER];
+        run_for(&mut r, &mut e, t0, &mut at, 1_000);
+        e.env.screen = Some(empty.clone());
+        run_for(&mut r, &mut e, t0, &mut at, 3_000);
+        e.env.build(11, true);
+        *ocr.0.borrow_mut() = vec![line("Shop", 0.5)];
+        e.env.screen = Some(cards.clone());
+        run_for(&mut r, &mut e, t0, &mut at, 5_000);
+        e.env.screen = Some(empty.clone());
+        e.env.build(11, false);
+        run_for(&mut r, &mut e, t0, &mut at, 20_000);
+        e.env.session("EndOfGame", 2400, id);
+        run_for(&mut r, &mut e, t0, &mut at, 7_100);
+        history(&mut e.env, id, &[2, 4]);
+        run_for(&mut r, &mut e, t0, &mut at, 15_000);
+        e.env.session("Lobby", 2400, 0);
+        run_for(&mut r, &mut e, t0, &mut at, 4_000);
+        assert!(r.history.is_none() && r.game_log.is_none(), "game {g}: the check finished");
+        // The fake's own records, which grow with every request: not the loop's.
+        e.env.lcu.remove(&format!("/lol-match-history/v1/games/{id}"));
+        (e.env.asked, e.published, e.lobbies) = (Vec::new(), Vec::new(), Vec::new());
+        held.push(crate::heap::live());
+    }
+    // From the 3rd game's end (`held[2]`) on: the first games make what's made once. Measured flat
+    // to 100 B.
+    let grew = held[11] - held[2];
+    assert!(grew <= 1024, "{grew} more bytes held after game 12 than after game 3: {held:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
