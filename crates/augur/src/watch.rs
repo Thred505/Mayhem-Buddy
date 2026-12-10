@@ -6,6 +6,7 @@ use augur_core::band::band_signature;
 use augur_core::matcher::Matcher;
 use augur_core::presence::cards_visible;
 use augur_core::reader::{Ocr, Reading, read_cards};
+use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 /// A band read well is trusted for this long, then read again. The memo is Hexsight's idea
@@ -67,6 +68,8 @@ pub struct Watch {
     unseen_since: Option<Instant>,
     /// A full read found every card the pixel check missed: it is skipped until a read finds none.
     overruled: bool,
+    /// The last look ran OCR, whatever it found: for the timing log.
+    read_text: bool,
 }
 
 impl Watch {
@@ -80,6 +83,29 @@ impl Watch {
     /// the cards count as up until a read finds fewer than two, which means they're gone.
     #[allow(clippy::too_many_arguments)] // `step`'s capture and clock, and whether the marks are up
     pub fn look(
+        &mut self,
+        ocr: &dyn Ocr,
+        m: &Matcher,
+        bgra: &[u8],
+        w: u32,
+        h: u32,
+        now: Instant,
+        marks_up: bool,
+    ) -> Seen {
+        let noted = Noted { ocr, ran: Cell::new(false) };
+        let seen = self.look_at(&noted, m, bgra, w, h, now, marks_up);
+        self.read_text = noted.ran.get();
+        seen
+    }
+
+    /// Whether the last look ran OCR: a read, an unread band, or a read that found no cards (a full
+    /// read, one with the marks up, an overrule's end). Not a pixel "no", nor a `Same`.
+    pub fn read_text(&self) -> bool {
+        self.read_text
+    }
+
+    #[allow(clippy::too_many_arguments)] // as `look`
+    fn look_at(
         &mut self,
         ocr: &dyn Ocr,
         m: &Matcher,
@@ -154,6 +180,22 @@ impl Watch {
     /// Forget the cards, as when they go. The full reads keep their pace.
     fn forget(&mut self) {
         *self = Watch { unseen_since: self.unseen_since, ..Watch::default() };
+    }
+}
+
+/// The engine, noting whether a look called it.
+struct Noted<'a> {
+    ocr: &'a dyn Ocr,
+    ran: Cell<bool>,
+}
+
+impl Ocr for Noted<'_> {
+    fn recognize(&self, bgra: &[u8], w: u32, h: u32) -> Option<Vec<augur_core::matcher::Line>> {
+        self.ran.set(true);
+        self.ocr.recognize(bgra, w, h)
+    }
+    fn max_side(&self) -> u32 {
+        self.ocr.max_side()
     }
 }
 
@@ -668,5 +710,37 @@ pub(crate) mod tests {
         // Not overruled: the next look is the pixel check's alone.
         assert_eq!(watch.step(&ocr, &m, &missed, w, h, secs(t0, 31)), Seen::NoCards);
         assert_eq!(ocr.calls.get(), calls);
+    }
+
+    #[test]
+    fn read_text_says_whether_a_look_ran_ocr_whatever_it_found() {
+        let ocr = Counted::new(shop());
+        let (cards, w, h) = capture_of(&screen_with_cards(true));
+        let (empty, _, _) = capture_of(&screen_with_cards(false));
+        let (m, t0) = (matcher(), Instant::now());
+        // A look at `s` seconds, checked against the engine's own count.
+        let look = |watch: &mut Watch, bgra: &[u8], s: u64, marks_up: bool| {
+            let before = ocr.calls.get();
+            let seen = watch.look(&ocr, &m, bgra, w, h, secs(t0, s), marks_up);
+            assert_eq!(watch.read_text(), ocr.calls.get() > before, "at {s} s: {seen:?}");
+            (seen, watch.read_text())
+        };
+        let mut watch = Watch::default();
+        assert_eq!(look(&mut watch, &empty, 0, false), (Seen::NoCards, false), "a pixel no");
+        assert_eq!(look(&mut watch, &empty, 30, false), (Seen::NoCards, true), "a full read finds nothing");
+        assert_eq!(look(&mut watch, &empty, 31, true), (Seen::NoCards, true), "the marks up, fewer than two");
+        ocr.answer(three());
+        assert!(matches!(look(&mut watch, &cards, 32, false), (Seen::Read { .. }, true)));
+        assert_eq!(look(&mut watch, &cards, 33, false), (Seen::Same, false), "the memo");
+        ocr.answer(shop());
+        assert!(matches!(look(&mut watch, &cards, 44, false), (Seen::Unread { .. }, true)));
+        assert_eq!(look(&mut watch, &cards, 45, false), (Seen::Same, false), "the unread retry waits");
+        // An overrule's end: the cards the pixel check missed are gone.
+        let mut watch = Watch::default();
+        ocr.answer(three());
+        look(&mut watch, &empty, 0, false);
+        assert!(matches!(look(&mut watch, &empty, 30, false), (Seen::Read { overruled: true, .. }, true)));
+        ocr.answer(shop());
+        assert_eq!(look(&mut watch, &empty, 41, false), (Seen::NoCards, true));
     }
 }
