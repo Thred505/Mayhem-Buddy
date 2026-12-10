@@ -5,7 +5,7 @@
 //! copies of the text, no blur. `paint` draws an `Overlay` on the overlay window's painter.
 
 use crate::combo::{StarOutline, star};
-use crate::place::{self, GRADE_TYPE, NOTE_ROW, NOTE_TYPE, RATE_SIZE, RATE_TYPE, Scale};
+use crate::place::{self, GRADE_TYPE, NOTE_ROW, NOTE_TYPE, RATE_SIZE, RATE_TYPE, Scale, UNDER_TYPE};
 use crate::theme::{FADED, FAR, INK, LOW_TIER, NEAR, OUTLINE, QUIET, REACHED, SCRIM};
 use crate::{brand, fonts};
 use augur_core::geometry;
@@ -16,8 +16,8 @@ use augur_core::pack::percent;
 use egui::epaint::{Mesh, RectShape, TextShape};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
-    Align2, Color32, ColorImage, Context, Galley, Painter, Pos2, Rect, Shape, TextureHandle, TextureId,
-    TextureOptions, Vec2, pos2, vec2,
+    Align2, Color32, ColorImage, Context, FontId, Galley, Painter, Pos2, Rect, Shape, TextureHandle,
+    TextureId, TextureOptions, Vec2, pos2, vec2,
 };
 use std::collections::BTreeMap;
 use std::f32::consts::FRAC_PI_2;
@@ -175,10 +175,23 @@ fn hand(painter: &Painter, text: &str, size: f32, row: f32, color: Color32) -> A
     painter.layout_job(LayoutJob::single_section(text.to_string(), format))
 }
 
-/// How wide `text` is in Caveat at `size` points.
-fn measure(painter: &Painter, size: f32) -> impl Fn(&str) -> f32 + '_ {
-    let font = fonts::hand(size);
+/// How wide a text is in `font`, for `cut` and `balance`.
+pub(crate) fn measure<'a>(painter: &'a Painter, font: &'a FontId) -> impl Fn(&str) -> f32 + 'a {
     move |text| painter.layout_no_wrap(text.to_string(), font.clone(), INK).size().x
+}
+
+/// A note without its ✦, and whether it had one. A unique style's note draws the ✦ at its first
+/// line's start and lays the rest out after it.
+fn split_star(note: &str) -> (&str, bool) {
+    match note.strip_prefix(notes::STAR) {
+        Some(rest) => (rest, true),
+        None => (note, false),
+    }
+}
+
+/// How far a note's text starts after its ✦; 0 without one.
+fn star_indent(star: bool, s: Scale) -> f32 {
+    if star { s.len(NOTE_STAR + NOTE_STAR_GAP) } else { 0.0 }
 }
 
 /// `text` on one line of `max`: whole if it fits, else cut after the last whole word that fits,
@@ -235,7 +248,7 @@ fn paint_card(painter: &Painter, card: &Card, s: Scale) {
     let at = m.grade - grade.size() / 2.0;
     outlined(painter, &grade, at, color, GRADE_OUTLINE, TILT.to_radians(), s);
     let (font, row, width) = (fonts::strong(s.len(NOTE_TYPE)), s.len(NOTE_ROW), m.note.width());
-    let measure = |text: &str| painter.layout_no_wrap(text.to_string(), font.clone(), QUIET).size().x;
+    let measure = measure(painter, &font);
     let sans = |text: String, color: Color32| {
         let format =
             TextFormat { font_id: font.clone(), color, line_height: Some(row), ..Default::default() };
@@ -244,11 +257,6 @@ fn paint_card(painter: &Painter, card: &Card, s: Scale) {
     let at = |pos: Pos2, galley: &Arc<Galley>, color: Color32| {
         outlined_at(painter, galley, pos, Some(color), SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
     };
-    // A unique style's note: the ✦ drawn at its first line's start, the rest laid out after it.
-    let note = card.note.as_deref().map(|n| match n.strip_prefix(notes::STAR) {
-        Some(rest) => (rest, s.len(NOTE_STAR + NOTE_STAR_GAP)),
-        None => (n, 0.0),
-    });
     let mark = |top: f32| {
         let center = pos2(m.note.left() + s.len(NOTE_STAR / 2.0), top + row / 2.0 + s.len(NOTE_STAR_DY));
         star(painter, center, NOTE_STAR, QUIET, NOTE_STAR_OUTLINE, s);
@@ -256,16 +264,19 @@ fn paint_card(painter: &Painter, card: &Card, s: Scale) {
     match card.grade {
         // "few games" on line 1 and the note on line 2, each on one line.
         Grade::FewGames => {
-            at(m.note.min, &sans(cut("few games", width, measure), FADED), FADED);
-            if let Some((text, indent)) = note {
-                if indent > 0.0 {
+            at(m.note.min, &sans(cut("few games", width, &measure), FADED), FADED);
+            if let Some((text, star)) = card.note.as_deref().map(split_star) {
+                if star {
                     mark(m.note.top() + row);
                 }
                 // A ✦ note whose count won't fit drops it: "✦ Walking statue".
-                let room = width - indent;
-                let uncounted = (indent > 0.0 && measure(text) > room).then(|| notes::without_count(text));
-                let text = uncounted.flatten().unwrap_or(text);
-                at(m.note.min + vec2(indent, row), &sans(cut(text, room, measure), QUIET), QUIET);
+                let (indent, room) = (star_indent(star, s), width - star_indent(star, s));
+                let text = if star && measure(text) > room {
+                    notes::without_count(text).unwrap_or(text)
+                } else {
+                    text
+                };
+                at(m.note.min + vec2(indent, row), &sans(cut(text, room, &measure), QUIET), QUIET);
             }
         }
         Grade::Letter(letter) => {
@@ -273,13 +284,14 @@ fn paint_card(painter: &Painter, card: &Card, s: Scale) {
                 let line = rate_line(painter, letter, rate, s);
                 outlined_at(painter, &line, m.rate, None, SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
             }
-            if let Some((text, indent)) = note {
-                if indent > 0.0 {
+            if let Some((text, star)) = card.note.as_deref().map(split_star) {
+                if star {
                     mark(m.note.top());
                 }
+                let indent = star_indent(star, s);
                 at(
                     m.note.min + vec2(indent, 0.0),
-                    &sans(balance(text, width - indent, measure), QUIET),
+                    &sans(balance(text, width - indent, &measure), QUIET),
                     QUIET,
                 );
             }
@@ -322,14 +334,13 @@ fn tier_color(letter: char) -> Color32 {
     }
 }
 
-/// The lines under the cards in Caveat: row 1 at 26 px, row 2 at 24.
-const UNDER_TYPE: [f32; 2] = [26.0, 24.0];
-
+/// The lines under the cards in Caveat, at `UNDER_TYPE`'s sizes.
 fn paint_under(painter: &Painter, row: geometry::Rect, lines: &[String], s: Scale) {
     let place = place::under(row, lines.len(), s);
     painter.add(Shape::mesh(shade(place.shade)));
     for ((text, (top, height)), size) in lines.iter().zip(&place.rows).zip(UNDER_TYPE) {
-        let text = cut(text, place.width, measure(painter, s.len(size)));
+        let font = fonts::hand(s.len(size));
+        let text = cut(text, place.width, measure(painter, &font));
         let line = hand(painter, &text, s.len(size), *height, INK);
         let at = pos2(place.center - line.size().x / 2.0, *top);
         outlined(painter, &line, at, INK, HAND_OUTLINE, 0.0, s);
@@ -1040,7 +1051,8 @@ mod tests {
         for frame in 0..2 {
             let mut out = ctx.run_ui(RawInput::default(), |ui| {
                 if frame == 1 {
-                    let row_two = measure(ui.painter(), UNDER_TYPE[1]);
+                    let font = fonts::hand(UNDER_TYPE[1]);
+                    let row_two = measure(ui.painter(), &font);
                     cut_whys = whys.iter().filter(|w| cut(w, width, &row_two) != **w).copied().collect();
                 }
             });

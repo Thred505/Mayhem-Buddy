@@ -6,7 +6,9 @@
 //! dimmed with a ✓, and the path's ± after them). On an edgeless elliptical shade; every effect is
 //! plain egui, with no blur.
 
-use crate::overlay::{HAND_OUTLINE, ItemIcons, SANS_OUTLINE, balance, cut, icon, outlined_at, scrim_color};
+use crate::overlay::{
+    HAND_OUTLINE, ItemIcons, SANS_OUTLINE, balance, cut, icon, measure, outlined_at, scrim_color,
+};
 use crate::place::{self, ComboPlace, Scale};
 use crate::theme::{CONDITION, FAR, INK, NEAR, OUTLINE, QUIET, REACHED, TEXT};
 use crate::{brand, fonts};
@@ -167,11 +169,6 @@ fn done(painter: &Painter, rect: Rect, s: Scale) {
 /// A sans section: `font` in `color`, on rows `row` high.
 fn sans(font: FontId, color: Color32, row: f32) -> TextFormat {
     TextFormat { font_id: font, color, line_height: Some(row), ..Default::default() }
-}
-
-/// How wide `text` is in `font`.
-fn measure<'a>(painter: &'a Painter, font: &'a FontId) -> impl Fn(&str) -> f32 + 'a {
-    move |text| painter.layout_no_wrap(text.to_string(), font.clone(), TEXT).size().x
 }
 
 fn progress_color(p: Progress) -> Color32 {

@@ -15,8 +15,10 @@ use egui::{Pos2, Rect, Vec2, pos2, vec2};
 pub const REROLL_BOTTOM: f32 = 741.0;
 /// The first line under the cards starts this far below the reroll buttons.
 pub const UNDER_GAP: f32 = 29.0;
-/// The line boxes of the two lines under the cards: 26 and 24 px type at line height 1.15.
-pub const UNDER_ROWS: [f32; 2] = [26.0 * 1.15, 24.0 * 1.15];
+/// The type sizes of the two lines under the cards, at 1080p (Caveat).
+pub const UNDER_TYPE: [f32; 2] = [26.0, 24.0];
+/// Their line boxes: `UNDER_TYPE` at line height 1.15.
+pub const UNDER_ROWS: [f32; 2] = [UNDER_TYPE[0] * 1.15, UNDER_TYPE[1] * 1.15];
 /// A note's line box at 1080p: `NOTE_TYPE` px sans on 21 px rows, two rows.
 pub const NOTE_ROW: f32 = 21.0;
 /// A note's type size at 1080p: Segoe UI Semibold, the tracker's sans.
