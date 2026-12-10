@@ -195,8 +195,8 @@ fn split_star(note: &str) -> (&str, bool) {
 }
 
 /// How far a note's text starts after its ✦; 0 without one.
-fn star_indent(star: bool, s: Scale) -> f32 {
-    if star { s.len(NOTE_STAR + NOTE_STAR_GAP) } else { 0.0 }
+fn star_indent(starred: bool, s: Scale) -> f32 {
+    if starred { s.len(NOTE_STAR + NOTE_STAR_GAP) } else { 0.0 }
 }
 
 /// A lettered card's note as it's drawn in a note box `width` wide: whether it has a ✦, and the
@@ -207,8 +207,8 @@ pub(crate) fn lettered_note(
     s: Scale,
     measure: impl Fn(&str) -> f32,
 ) -> (bool, String) {
-    let (text, star) = split_star(note);
-    (star, balance(text, width - star_indent(star, s), measure))
+    let (text, starred) = split_star(note);
+    (starred, balance(text, width - star_indent(starred, s), measure))
 }
 
 /// `text` on one line of `max`: whole if it fits, else cut after the last whole word that fits,
@@ -220,11 +220,12 @@ pub(crate) fn cut(text: &str, max: f32, width: impl Fn(&str) -> f32) -> String {
     let fits = |head: &str| width(&format!("{head}…")) <= max;
     let mut words = text.match_indices(' ').map(|(i, _)| text[..i].trim_end()).rev();
     let head = words.find(|h| !h.is_empty() && fits(h)).or_else(|| {
-        // The longest start that fits, found by halving. A longer start is never narrower in
-        // practice, and if one were, the start found would still fit.
+        // The longest start that fits, found by halving, then measured once more: halving takes a
+        // longer start to be never narrower, true in practice, and the last check keeps the cut
+        // inside `max` even where it isn't.
         let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
         let fitting = ends.partition_point(|i| fits(&text[..*i]));
-        fitting.checked_sub(1).map(|k| &text[..ends[k]])
+        fitting.checked_sub(1).map(|k| &text[..ends[k]]).filter(|h| fits(h))
     });
     format!("{}…", head.unwrap_or(""))
 }
@@ -282,13 +283,14 @@ fn paint_card(painter: &Painter, card: &Card, s: Scale) {
         // "few games" on line 1 and the note on line 2, each on one line.
         Grade::FewGames => {
             at(m.note.min, &sans(cut("few games", width, &measure), FADED), FADED);
-            if let Some((text, star)) = card.note.as_deref().map(split_star) {
-                if star {
+            if let Some((text, starred)) = card.note.as_deref().map(split_star) {
+                if starred {
                     mark(m.note.top() + row);
                 }
                 // A ✦ note whose count won't fit drops it: "✦ Walking statue".
-                let (indent, room) = (star_indent(star, s), width - star_indent(star, s));
-                let text = if star && measure(text) > room {
+                let indent = star_indent(starred, s);
+                let room = width - indent;
+                let text = if starred && measure(text) > room {
                     notes::without_count(text).unwrap_or(text)
                 } else {
                     text
@@ -302,11 +304,11 @@ fn paint_card(painter: &Painter, card: &Card, s: Scale) {
                 outlined_at(painter, &line, m.rate, None, SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
             }
             if let Some(note) = card.note.as_deref() {
-                let (star, text) = lettered_note(note, width, s, &measure);
-                if star {
+                let (starred, text) = lettered_note(note, width, s, &measure);
+                if starred {
                     mark(m.note.top());
                 }
-                at(m.note.min + vec2(star_indent(star, s), 0.0), &sans(text, QUIET), QUIET);
+                at(m.note.min + vec2(star_indent(starred, s), 0.0), &sans(text, QUIET), QUIET);
             }
         }
     }
