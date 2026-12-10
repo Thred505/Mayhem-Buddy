@@ -1,0 +1,590 @@
+use super::*;
+
+#[test]
+fn a_mayhem_game_gets_its_own_log_and_a_pick_check_afterwards() {
+    let dir = logs_dir("game");
+    let ocr = FakeOcr(None);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+    env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));
+    env.session("InProgress", 2400, 77);
+    env.level(3);
+    // A last look in an earlier game found no cards; this one starts without that.
+    r.cards_gone = true;
+    r.tick(&mut env, t0);
+    assert_eq!(r.status(), Status::InGame);
+    assert!(!r.cards_gone);
+    env.session("EndOfGame", 2400, 77);
+    r.tick(&mut env, ms(t0, 2000));
+    assert_eq!(r.status(), Status::LeagueOpen);
+    // The first try is 4 s after the end; the history isn't there yet.
+    env.lcu.insert(CURRENT_SUMMONER.into(), (200, r#"{"puuid":"p-me"}"#.into()));
+    assert_eq!(r.tick(&mut env, ms(t0, 3000)), ms(t0, 4000));
+    r.tick(&mut env, ms(t0, 6000));
+    assert!(env.asked.iter().any(|a| a == "/lol-match-history/v1/games/77"));
+    env.lcu.insert(
+        "/lol-match-history/v1/games/77".into(),
+        (
+            200,
+            r#"{"participantIdentities":[{"participantId":3,"player":{"puuid":"p-me"}}],
+                    "participants":[{"participantId":3,"stats":{"playerAugment1":2,"playerAugment2":3}}]}"#
+                .into(),
+        ),
+    );
+    r.tick(&mut env, ms(t0, 15_999));
+    assert!(read_log(&dir, "game-").contains("Game over"), "the check waits for its 10 s");
+    r.tick(&mut env, ms(t0, 16_000));
+    let game = read_log(&dir, "game-");
+    for line in [
+        "Mayhem game started",
+        "Champion: Annie",
+        "Level 3",
+        "Game over. Picks recorded: none",
+        "Pick check, game 77: 0 of 0 picks match",
+        "  Also in the history, not recorded: Sneakerhead, Symphony of War",
+    ] {
+        assert!(game.contains(line), "{line:?} in\n{game}");
+    }
+    assert!(read_log(&dir, "augur.log").contains("Pick check, game 77"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_pick_check_lines_up_around_the_history_s_extras_and_names_its_six_slots() {
+    let dir = logs_dir("pick-check-extras");
+    let ocr = FakeOcr(None);
+    let mut r = Runner::new(&ocr, pack(), &dir, Instant::now());
+    // As in the Pentakill games: the event's holder first, an event pick before the pick it
+    // followed, and a full history without the last pick. 3170 and up aren't in the pack.
+    let recorded = [Pick::Known(1), Pick::Known(2), Pick::Known(3), Pick::Known(3170)];
+    r.report_check(5, &recorded, &[3176, 2, 1, 3, 3177, 3178]);
+    let log = read_log(&dir, "augur.log");
+    let lines: Vec<&str> = log.lines().map(|l| &l[20..]).collect();
+    assert_eq!(
+        lines[lines.len() - 6..],
+        [
+            "Pick check, game 5: 3 of 4 picks match",
+            "  1. Mystic Punch: match",
+            "  2. Sneakerhead: match",
+            "  3. Symphony of War: match",
+            "  4. recorded augment 3170, not in the history, which keeps 6",
+            "  Also in the history, not recorded: augment 3176, augment 3177, augment 3178",
+        ],
+        "{log}"
+    );
+    // Seven picks recorded, five in the history: the history keeps six.
+    let seven = [1, 2, 3, 1, 2, 3, 4].map(Pick::Known);
+    r.report_check(7, &seven, &[1, 2, 3, 1, 2]);
+    let log = read_log(&dir, "augur.log");
+    assert!(log.contains("  6. recorded Symphony of War, not in the history, which keeps 6\n"), "{log}");
+    assert!(log.contains("  7. recorded Blade Waltz, not in the history, which keeps 6\n"), "{log}");
+    // A full history says nothing of its slots for a pick before the last one it has.
+    r.report_check(
+        8,
+        &[Pick::Known(1), Pick::Unknown, Pick::Known(2), Pick::Known(3)],
+        &[3176, 1, 2, 3, 3177, 3178],
+    );
+    let log = read_log(&dir, "augur.log");
+    assert!(log.contains("Pick check, game 8: 3 of 4 picks match\n"), "{log}");
+    assert!(log.contains("  2. recorded unknown, not in the history\n"), "{log}");
+    // A history with room left says nothing of its slots.
+    r.report_check(6, &[Pick::Known(1), Pick::Unknown], &[1]);
+    let log = read_log(&dir, "augur.log");
+    assert!(log.contains("Pick check, game 6: 1 of 2 picks match\n"), "{log}");
+    assert!(log.contains("  2. recorded unknown, not in the history\n"), "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gives_up_on_the_match_history_after_five_tries() {
+    let dir = logs_dir("giveup");
+    let ocr = FakeOcr(None);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+    env.lcu.insert(CURRENT_SUMMONER.into(), (200, r#"{"puuid":"p-me"}"#.into()));
+    env.session("InProgress", 2400, 77);
+    r.tick(&mut env, t0);
+    env.session("EndOfGame", 2400, 77);
+    // Tries at 4, 14, 34, 64 and 124 s after the end.
+    let mut now = ms(t0, 2000);
+    while now < ms(t0, 130_000) {
+        now = r.tick(&mut env, now);
+    }
+    let tries = env.asked.iter().filter(|a| a.as_str() == "/lol-match-history/v1/games/77").count();
+    assert_eq!(tries, 5);
+    assert!(read_log(&dir, "game-").contains("The match history didn't have game 77; no pick check"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn each_mayhem_game_counts_once_from_its_loading_screen() {
+    let dir = logs_dir("games-counted");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    assert_eq!(r.games(), 0);
+    env.lock = Some(lock());
+    env.session("InProgress", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 0, 2_000);
+    assert_eq!(r.games(), 1, "the session's InProgress, before the game answers");
+    // The session lost for three reads during the loading screen, then back with the same id:
+    // the watcher starts the game again, but it's one game.
+    let session = env.lcu.remove(SESSION).unwrap();
+    tick_until(&mut r, &mut env, t0, 2_000, 9_000);
+    env.lcu.insert(SESSION.into(), session);
+    tick_until(&mut r, &mut env, t0, 9_000, 11_000);
+    assert_eq!(read_log(&dir, "augur.log").matches("Mayhem game started").count(), 2, "started again");
+    assert_eq!(r.games(), 1, "game 77 again");
+    let mut at = 11_000;
+    for (phase, id, games) in [("EndOfGame", 77, 1), ("Lobby", 0, 1), ("InProgress", 78, 2)] {
+        env.session(phase, 2400, id);
+        tick_until(&mut r, &mut env, t0, at, at + 2_000);
+        at += 2_000;
+        assert_eq!(r.games(), games, "{phase} {id}");
+    }
+    // A game in another queue isn't a Mayhem game.
+    for (phase, queue, id) in [("EndOfGame", 2400, 78), ("Lobby", 2400, 0), ("InProgress", 450, 79)] {
+        env.session(phase, queue, id);
+        tick_until(&mut r, &mut env, t0, at, at + 2_000);
+        at += 2_000;
+    }
+    assert_eq!(r.games(), 2, "an ARAM game");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_game_counted_before_its_id_came_counts_once_when_it_starts_again_with_it() {
+    let dir = logs_dir("games-id-later");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+    // The loading screen's first reads have no game id yet; then it comes.
+    env.session("InProgress", 2400, 0);
+    tick_until(&mut r, &mut env, t0, 0, 2_000);
+    assert_eq!(r.games(), 1);
+    env.session("InProgress", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 2_000, 4_000);
+    // The session lost for three reads, then back with that id: the watcher starts the game
+    // again, but it's one game.
+    let session = env.lcu.remove(SESSION).unwrap();
+    tick_until(&mut r, &mut env, t0, 4_000, 11_000);
+    env.lcu.insert(SESSION.into(), session);
+    tick_until(&mut r, &mut env, t0, 11_000, 13_000);
+    assert_eq!(read_log(&dir, "augur.log").matches("Mayhem game started").count(), 2, "started again");
+    assert_eq!(r.games(), 1, "game 77, counted before its id came");
+    // The next game counts.
+    let mut at = 13_000;
+    for (phase, id) in [("EndOfGame", 77), ("Lobby", 0), ("InProgress", 78)] {
+        env.session(phase, 2400, id);
+        tick_until(&mut r, &mut env, t0, at, at + 2_000);
+        at += 2_000;
+    }
+    assert_eq!(r.games(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A pick of card 2 from `at`, in a game already started: the cards come, the click, they close.
+/// Returns when the cards have closed.
+fn pick_card_2(r: &mut Runner, env: &mut FakeEnv, ocr: &Script, t0: Instant, at: u64) -> u64 {
+    *ocr.0.borrow_mut() = three_cards().0.unwrap();
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    tick_until(r, env, t0, at, at + 1_000);
+    assert!(r.tracker.cards_up());
+    env.clicks = vec![(CLIENT.x + 1300, CLIENT.y + 450)];
+    tick_until(r, env, t0, at + 1_000, at + 1_200);
+    env.screen = Some(capture_of(&screen_with_cards(false)).0);
+    ocr.0.borrow_mut().clear();
+    tick_until(r, env, t0, at + 1_200, at + 2_400);
+    assert_eq!(r.tracker.known(), vec![3]);
+    at + 2_400
+}
+
+/// The Live Client field-name files in `dir`, oldest first.
+fn field_files(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| n.starts_with("live-fields-") && n.ends_with(".txt"))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn the_first_answer_after_a_game_s_first_pick_saves_its_field_names_once() {
+    let dir = logs_dir("live-fields");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    // The cards came and went with answers before the pick: none saved yet.
+    assert!(field_files(&dir).is_empty(), "{:?}", field_files(&dir));
+    // The next answer after the pick (one `POLL_EVERY` on) is saved, and only that one.
+    tick_until(&mut r, &mut env, t0, picked, picked + 2_000);
+    let files = field_files(&dir);
+    assert_eq!(files.len(), 1, "{files:?}");
+    tick_until(&mut r, &mut env, t0, picked + 2_000, picked + 10_000);
+    assert_eq!(field_files(&dir), files);
+    let text = std::fs::read_to_string(dir.join(&files[0])).unwrap();
+    assert!(text.starts_with("# Live Client field names, no values: 15\n"), "{text}");
+    assert!(text.contains("\nactivePlayer.level\n") && text.contains("\nallPlayers[].items[]\n"), "{text}");
+    for value in ["Me#1", "Annie", "KIWI"] {
+        assert!(!text.contains(value), "{value} in\n{text}");
+    }
+    let log = read_log(&dir, "augur.log");
+    let line =
+        format!("Live Client fields: 15 names saved to {}; with \"augment\" in the name: none", files[0]);
+    assert_eq!(log.matches("Live Client fields:").count(), 1, "{log}");
+    assert!(log.contains(&line), "{line:?} in\n{log}");
+    // The client and the game lost a moment (a reconnect): the game starts again with its id, and a
+    // pick in it saves no more.
+    let (session, live) = (env.lcu.remove(SESSION).unwrap(), env.live.take());
+    tick_until(&mut r, &mut env, t0, picked + 10_000, picked + 24_000);
+    assert!(r.watcher.game().is_none(), "the game ended");
+    env.live = live;
+    env.lcu.insert(SESSION.into(), session);
+    tick_until(&mut r, &mut env, t0, picked + 24_000, picked + 26_000);
+    assert_eq!(read_log(&dir, "augur.log").matches("Mayhem game started").count(), 2, "started again");
+    let done = pick_card_2(&mut r, &mut env, &ocr, t0, picked + 26_000);
+    tick_until(&mut r, &mut env, t0, done, done + 10_000);
+    assert_eq!(field_files(&dir), files, "the same game saves once");
+    // The next game has no pick: no file for it.
+    let mut at = done + 10_000;
+    for (phase, id) in [("EndOfGame", 77), ("Lobby", 0), ("InProgress", 78)] {
+        env.session(phase, 2400, id);
+        tick_until(&mut r, &mut env, t0, at, at + 2_000);
+        at += 2_000;
+    }
+    tick_until(&mut r, &mut env, t0, at, at + 10_000);
+    env.session("EndOfGame", 2400, 78);
+    tick_until(&mut r, &mut env, t0, at + 10_000, at + 12_000);
+    assert_eq!(field_files(&dir), files, "a game without a pick saves none");
+    // The game after that has a pick: its own file.
+    let mut at = at + 12_000;
+    for (phase, id) in [("Lobby", 0), ("InProgress", 79)] {
+        env.session(phase, 2400, id);
+        tick_until(&mut r, &mut env, t0, at, at + 2_000);
+        at += 2_000;
+    }
+    let done = pick_card_2(&mut r, &mut env, &ocr, t0, at);
+    tick_until(&mut r, &mut env, t0, done, done + 10_000);
+    let later = field_files(&dir);
+    assert_eq!(later.len(), 2, "{later:?}");
+    assert_eq!(later[0], files[0]);
+    assert_eq!(read_log(&dir, "augur.log").matches("Live Client fields:").count(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_unknown_pick_saves_no_field_names_and_the_known_one_after_it_does() {
+    let dir = logs_dir("live-fields-unknown");
+    let two = vec![line("Mystic Punch", 0.26), line("Sneakerhead", 0.5)];
+    let ocr = Script(std::cell::RefCell::new(two));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    in_mayhem_game(&mut env);
+    env.build_with(3, false, &[]);
+    env.window = Some(Window { rect: CLIENT, foreground: true });
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    r.tick(&mut env, t0);
+    // A click on the card whose name was never read, then the cards go: an unknown pick, and
+    // answers after it.
+    env.clicks = vec![(CLIENT.x + 1300, CLIENT.y + 450)];
+    r.tick(&mut env, ms(t0, 200));
+    let at = close_cards(&mut r, &mut env, t0, 200);
+    ocr.0.borrow_mut().clear();
+    assert_eq!(r.tracker.picks(), &[Pick::Unknown]);
+    tick_until(&mut r, &mut env, t0, at, at + 6_000);
+    assert!(field_files(&dir).is_empty(), "{:?}", field_files(&dir));
+    // The same cards are back (that close wasn't a pick: the next look sees them), and a click
+    // picks one.
+    *ocr.0.borrow_mut() = three_cards().0.unwrap();
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    tick_until(&mut r, &mut env, t0, at + 6_000, at + 8_000);
+    let done = pick_card_2(&mut r, &mut env, &ocr, t0, at + 8_000);
+    assert!(read_log(&dir, "augur.log").contains("that close wasn't a pick"));
+    tick_until(&mut r, &mut env, t0, done, done + 2_000);
+    assert_eq!(field_files(&dir).len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn field_names_that_can_t_be_written_are_said_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = logs_dir("live-fields-unwritable");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    // The game's logs are open by the pick; the folder then takes no new file.
+    let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    let mode = |m| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    if std::fs::write(dir.join("probe"), "").is_ok() {
+        // Root writes anyway: nothing to check.
+        mode(0o755);
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    tick_until(&mut r, &mut env, t0, picked, picked + 10_000);
+    mode(0o755);
+    let log = read_log(&dir, "augur.log");
+    assert_eq!(log.matches("Live Client fields: couldn't save them: ").count(), 1, "{log}");
+    assert!(field_files(&dir).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_match_history_check_waits_out_a_client_that_is_restarting() {
+    let dir = logs_dir("restart");
+    let ocr = FakeOcr(None);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+    env.session("InProgress", 2400, 77);
+    r.tick(&mut env, t0);
+    env.session("EndOfGame", 2400, 77);
+    r.tick(&mut env, ms(t0, 2000));
+    // The client goes away for the first try (at 6 s) and is back for the second (at 16 s).
+    env.lock = None;
+    env.lcu.clear();
+    let mut now = ms(t0, 3000);
+    while now < ms(t0, 12_000) {
+        now = r.tick(&mut env, now);
+    }
+    env.lock = Some(lock());
+    env.lcu.insert(CURRENT_SUMMONER.into(), (200, r#"{"puuid":"p-me"}"#.into()));
+    env.lcu.insert(
+        "/lol-match-history/v1/games/77".into(),
+        (
+            200,
+            r#"{"participantIdentities":[{"participantId":3,"player":{"puuid":"p-me"}}],
+                    "participants":[{"participantId":3,"stats":{"playerAugment1":2}}]}"#
+                .into(),
+        ),
+    );
+    env.session("EndOfGame", 2400, 77);
+    while now < ms(t0, 30_000) {
+        now = r.tick(&mut env, now);
+    }
+    let game = read_log(&dir, "game-");
+    assert!(game.contains("Pick check, game 77"), "{game}");
+    assert!(!game.contains("didn't have game"), "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn each_game_s_pick_check_looks_for_the_account_that_played_it() {
+    let dir = logs_dir("two-accounts");
+    let ocr = FakeOcr(None);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+    // Game 77 on one account, then game 78 on another, signed in to the same client.
+    for (g, (id, puuid)) in [(77, "p-one"), (78, "p-two")].into_iter().enumerate() {
+        let at = g as u64 * 60_000;
+        env.lcu.insert(CURRENT_SUMMONER.into(), (200, format!(r#"{{"puuid":"{puuid}"}}"#)));
+        let history = format!(
+            r#"{{"participantIdentities":[{{"participantId":3,"player":{{"puuid":"{puuid}"}}}}],
+                    "participants":[{{"participantId":3,"stats":{{"playerAugment1":2}}}}]}}"#
+        );
+        env.lcu.insert(format!("/lol-match-history/v1/games/{id}"), (200, history));
+        env.session("InProgress", 2400, id);
+        r.tick(&mut env, ms(t0, at));
+        env.session("EndOfGame", 2400, id);
+        // The first try at the match history, 4 s after the end.
+        let mut now = ms(t0, at + 2000);
+        while now < ms(t0, at + 8000) {
+            now = r.tick(&mut env, now);
+        }
+        let game = read_log(&dir, "game-");
+        assert!(game.contains(&format!("Pick check, game {id}: 0 of 0 picks match")), "game {id}:\n{game}");
+    }
+    let reads = env.asked.iter().filter(|a| *a == CURRENT_SUMMONER).count();
+    assert_eq!(reads, 2, "the account is read once a game");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn clearing_the_logs_keeps_this_games_log_and_leaves_augur_log_one_line() {
+    let dir = logs_dir("clear");
+    let ocr = FakeOcr(None);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    // Earlier runs' and games' files, and one Augur doesn't make.
+    for (name, bytes) in [
+        ("game-000000000000001.log", 1000),
+        ("augur.old.log", 500),
+        ("band-000000000000002.png", 300),
+        ("notes.txt", 10),
+    ] {
+        std::fs::write(dir.join(name), vec![b'x'; bytes]).unwrap();
+    }
+    let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+    env.session("InProgress", 2400, 0);
+    r.tick(&mut env, t0);
+    let games = || -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.starts_with("game-"))
+            .collect();
+        v.sort();
+        v
+    };
+    let this_game = games().pop().expect("this game's log");
+    assert_ne!(this_game, "game-000000000000001.log");
+    assert_eq!(r.view().cleared, 0);
+    r.clear_logs();
+    assert_eq!(games(), std::slice::from_ref(&this_game), "only this game's log is left");
+    assert!(dir.join("notes.txt").exists() && !dir.join("augur.old.log").exists());
+    assert!(!dir.join("band-000000000000002.png").exists());
+    let augur = std::fs::read_to_string(dir.join("augur.log")).unwrap();
+    assert_eq!(augur.lines().count(), 1, "{augur}");
+    // Three deleted, and augur.log emptied.
+    assert!(augur.trim_end().ends_with("Logs cleared: 4 files, 0.0 MB"), "{augur}");
+    assert_eq!(r.view().cleared, 1, "the main window sees it");
+    // This game's log goes on, and so does augur.log.
+    r.say("After the clear");
+    assert!(read_log(&dir, &this_game).contains("After the clear"));
+    assert_eq!(std::fs::read_to_string(dir.join("augur.log")).unwrap().lines().count(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn keeps_twenty_game_logs() {
+    let dir = logs_dir("keep");
+    let ocr = FakeOcr(None);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+    for g in 0..22u64 {
+        env.session("InProgress", 2400, 0);
+        r.tick(&mut env, ms(t0, g * 10_000));
+        env.session("EndOfGame", 2400, 0);
+        r.tick(&mut env, ms(t0, g * 10_000 + 2000));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let games = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("game-"))
+        .count();
+    assert_eq!(games, 20);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_logs_folder_that_cant_be_made_leaves_the_logs_off_and_the_game_followed() {
+    let root = logs_dir("logs-off");
+    std::fs::create_dir_all(&root).unwrap();
+    // A regular file in the logs folder's path: the folder can't be made.
+    std::fs::write(root.join("file"), "not a folder").unwrap();
+    let dir = root.join("file").join("logs");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    assert_eq!(r.view().data, "Patch 16.22 · logs off");
+    r.swap_styles(styles(), "built in", &[]);
+    assert_eq!(r.view().data, "Patch 16.22 · 1 play style · logs off");
+    let mut env = FakeEnv::default();
+    in_mayhem_game(&mut env);
+    env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    r.tick(&mut env, t0);
+    assert_eq!(r.status(), Status::ReadingCards);
+    assert!(r.game_log.is_none(), "no game log either");
+    env.clicks = vec![(960, 450)];
+    r.tick(&mut env, ms(t0, 200));
+    close_cards(&mut r, &mut env, t0, 200);
+    assert_eq!(r.tracker.picks(), &[Pick::Known(2)]);
+    assert!(!dir.exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_last_run_s_augur_log_is_kept_as_augur_old_log() {
+    let dir = logs_dir("last-run");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (log, old) = (dir.join("augur.log"), dir.join("augur.old.log"));
+    // Each line past its date and time.
+    let lines = |p: &Path| -> Vec<String> {
+        std::fs::read_to_string(p).unwrap().lines().map(|l| l[20..].to_string()).collect()
+    };
+    std::fs::write(&log, "2026-12-05 21:04:09 the last run stopped here\n").unwrap();
+    let ocr = FakeOcr(None);
+    let mut r = Runner::new(&ocr, pack(), &dir, Instant::now());
+    r.say("this run");
+    assert_eq!(lines(&old), ["the last run stopped here"]);
+    assert_eq!(lines(&log), ["this run"]);
+    // The next start keeps this run's lines in its place.
+    drop(r);
+    Runner::new(&ocr, pack(), &dir, Instant::now()).say("the next run");
+    assert_eq!(lines(&old), ["this run"]);
+    assert_eq!(lines(&log), ["the next run"]);
+    // A last log that can't be moved aside (a folder in the way) is started over.
+    std::fs::remove_file(&old).unwrap();
+    std::fs::create_dir(&old).unwrap();
+    Runner::new(&ocr, pack(), &dir, Instant::now()).say("a run after that");
+    assert_eq!(lines(&log), ["a run after that"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_clock_set_back_keeps_the_new_games_logs() {
+    let dir = logs_dir("clock-back");
+    std::fs::create_dir_all(&dir).unwrap();
+    // Twenty game logs from later than now: the clock was set back since.
+    let later: Vec<String> = (0..20).map(|i| format!("game-9{i:014}.log")).collect();
+    for name in &later {
+        std::fs::write(dir.join(name), "later\n").unwrap();
+    }
+    let ocr = FakeOcr(None);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+    // Two games, each with no game id, so its log closes at its end.
+    for g in 0..2 {
+        env.session("InProgress", 2400, 0);
+        r.tick(&mut env, ms(t0, g * 10_000));
+        env.session("EndOfGame", 2400, 0);
+        r.tick(&mut env, ms(t0, g * 10_000 + 2000));
+    }
+    let games: Vec<String> = names(&dir).into_iter().filter(|n| n.starts_with("game-")).collect();
+    assert_eq!(games.len(), 20, "{games:?}");
+    assert_eq!(games[..18], later[2..], "the two oldest went");
+    // The two games' logs sort last, in the order they were made, each from its first line.
+    for name in &games[18..] {
+        let game = std::fs::read_to_string(dir.join(name)).unwrap();
+        assert_eq!(game.lines().next().map(|l| &l[20..]), Some("Mayhem game started"), "{name}: {game}");
+        assert!(game.contains("Game over"), "{name}: {game}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_game_log_rolls_over_at_the_cap_like_augur_log() {
+    let dir = logs_dir("game-cap");
+    let ocr = FakeOcr(None);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0).with_log_cap(300);
+    let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+    env.session("InProgress", 2400, 77);
+    r.tick(&mut env, t0);
+    for i in 0..40 {
+        r.say(&format!("a line in the game, number {i:02}"));
+    }
+    let games: Vec<String> = names(&dir).into_iter().filter(|n| n.starts_with("game-")).collect();
+    assert_eq!(games.len(), 2, "{games:?}");
+    assert!(games[1].ends_with(".old.log") && games[1].starts_with(games[0].trim_end_matches(".log")));
+    let text = std::fs::read_to_string(dir.join(&games[0])).unwrap();
+    assert!(text.len() < 300 + 60, "{} bytes", text.len());
+    assert!(text.ends_with(" a line in the game, number 39\n"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
