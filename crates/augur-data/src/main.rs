@@ -128,6 +128,8 @@ fn build(dir: &Path, patch_mix: bool) -> Result<(), String> {
     let latest = aramhex::fetch_latest(&net, aramhex::BASE)?;
     let total = aramhex::download(&net, aramhex::BASE, &latest, aramhex::TOTAL_FILE)?;
     let casual = aramhex::download(&net, aramhex::BASE, &latest, aramhex::CASUAL_FILE)?;
+    aramhex::check_rates(&total, aramhex::TOTAL_FILE)?;
+    aramhex::check_rates(&casual, aramhex::CASUAL_FILE)?;
     let spell_stats = aramhex::download_spells(&net, aramhex::BASE, &latest)?;
     let tiers::Table { tiers, rates } = tiers::compute(&augments, &total, &casual);
     let spells = spell_pairs::rank(&spell_stats);

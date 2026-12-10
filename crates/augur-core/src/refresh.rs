@@ -14,6 +14,14 @@ use std::path::Path;
 pub const CACHE_FILE: &str = "pack.json";
 /// The most a cached pack may be. A real one is far smaller; anything bigger is not ours.
 pub const MAX_PACK_BYTES: usize = 4 * 1024 * 1024;
+/// Kept in the cache folder: an AramHex seq refused for its own files, and why. Those files come
+/// from the seq's tag, so the answer can't change, and the next start skips that seq instead of
+/// downloading the same 5–7 MB again. The next seq is tried as usual. A refusal that rests on
+/// CommunityDragon's lists, when this update fetched them, isn't kept: those can recover.
+pub const REFUSED_FILE: &str = "aramhex-refused.txt";
+/// A seq this far above ours is a typo at the source, not news. Taken, it would beat every later
+/// built-in pack and every real update below it.
+pub const MAX_SEQ_JUMP: u64 = 100;
 
 pub struct Sources {
     pub aramhex: String,
@@ -92,10 +100,53 @@ impl Newer {
     }
 }
 
-/// Ask AramHex once whether it has data newer than `current`.
-pub fn find_newer(fetch: &dyn Fetch, sources: &Sources, current: &DataPack) -> Result<Option<Newer>, String> {
+/// Why `newer_pack` stopped. `Refused` is about the data itself, and is remembered.
+enum Stop {
+    Failed(String),
+    Refused(String),
+}
+
+impl From<String> for Stop {
+    fn from(e: String) -> Stop {
+        Stop::Failed(e)
+    }
+}
+
+/// The seq in `REFUSED_FILE` and its reason, if the file is there and reads.
+fn refused(cache_dir: &Path) -> Option<(u64, String)> {
+    let bytes = cache::read_capped(&cache_dir.join(REFUSED_FILE), 4096).ok()?;
+    let text = String::from_utf8(bytes).ok()?;
+    let (seq, why) = text.split_once('\n')?;
+    Some((seq.parse().ok()?, why.trim().to_string()))
+}
+
+/// Ask AramHex once whether it has data newer than `current`. A seq more than `MAX_SEQ_JUMP` above
+/// ours, or the seq an earlier start refused (`REFUSED_FILE` in `cache_dir`), is an error: the
+/// current pack stays, and nothing is downloaded.
+pub fn find_newer(
+    fetch: &dyn Fetch,
+    sources: &Sources,
+    current: &DataPack,
+    cache_dir: &Path,
+) -> Result<Option<Newer>, String> {
     let latest = aramhex::fetch_latest(fetch, &sources.aramhex)?;
-    Ok((latest.seq > current.aramhex_seq).then_some(Newer { latest }))
+    if latest.seq <= current.aramhex_seq {
+        return Ok(None);
+    }
+    if latest.seq > current.aramhex_seq.saturating_add(MAX_SEQ_JUMP) {
+        return Err(format!(
+            "AramHex's seq {} is more than {MAX_SEQ_JUMP} above ours ({}); not taking it",
+            latest.seq, current.aramhex_seq
+        ));
+    }
+    if let Some((seq, why)) = refused(cache_dir)
+        && seq == latest.seq
+    {
+        return Err(format!(
+            "AramHex seq {seq} was refused at an earlier start ({why}); waiting for a newer one"
+        ));
+    }
+    Ok(Some(Newer { latest }))
 }
 
 /// Fetch what `find_newer` found, build the new pack and save it to `cache_dir`. `step` hears each
@@ -110,8 +161,11 @@ pub fn apply(
     newer: Newer,
     step: &mut dyn FnMut(Step),
 ) -> (DataPack, Outcome) {
+    let seq = newer.latest.seq;
     match newer_pack(fetch, sources, &current, newer.latest, step) {
         Ok((next, warning)) => {
+            // An earlier refusal is over once a newer seq is in.
+            let _ = std::fs::remove_file(cache_dir.join(REFUSED_FILE));
             let json = next.to_json();
             // A cache the next start would refuse to read is not worth writing.
             match cache_size_ok(json.len())
@@ -124,7 +178,12 @@ pub fn apply(
                 Err(e) => (next, Outcome::Failed(format!("updated, but saving the cache failed: {e}"))),
             }
         }
-        Err(e) => (current, Outcome::Failed(e)),
+        Err(Stop::Refused(e)) => {
+            // Best effort: without the note, the next start only downloads this seq again.
+            let _ = cache::save_file(cache_dir, REFUSED_FILE, format!("{seq}\n{e}\n").as_bytes());
+            (current, Outcome::Failed(e))
+        }
+        Err(Stop::Failed(e)) => (current, Outcome::Failed(e)),
     }
 }
 
@@ -143,15 +202,21 @@ fn newer_pack(
     current: &DataPack,
     latest: aramhex::Latest,
     step: &mut dyn FnMut(Step),
-) -> Result<(DataPack, Option<String>), String> {
+) -> Result<(DataPack, Option<String>), Stop> {
     step(Step::Tiers { patch: latest.patch.clone() });
     let total = aramhex::download(fetch, &s.aramhex, &latest, aramhex::TOTAL_FILE)?;
     let casual = aramhex::download(fetch, &s.aramhex, &latest, aramhex::CASUAL_FILE)?;
+    aramhex::check_rates(&total, aramhex::TOTAL_FILE).map_err(Stop::Refused)?;
+    aramhex::check_rates(&casual, aramhex::CASUAL_FILE).map_err(Stop::Refused)?;
     // The spell pairs are a side dish: if they can't be had, the tiers still update.
     let spell_stats = aramhex::download_spells(fetch, &s.aramhex, &latest);
     // A new patch, or an augment the current pack has never heard of, means the lists are out of date.
     let unknown_augment = total.values().flat_map(|m| m.keys()).any(|id| current.augment(*id).is_none());
-    let (augments, champions) = if latest.patch == current.patch && !unknown_augment {
+    let fetched_lists = !(latest.patch == current.patch && !unknown_augment);
+    // The guards below depend on CommunityDragon's lists whenever this update fetched them, and
+    // those can recover without a new seq: remembered only when the lists weren't fetched.
+    let refuse = |e: String| if fetched_lists { Stop::Failed(e) } else { Stop::Refused(e) };
+    let (augments, champions) = if !fetched_lists {
         (current.augments.clone(), current.champions.clone())
     } else {
         step(Step::Lists);
@@ -179,30 +244,31 @@ fn newer_pack(
     // A source that suddenly covers far fewer champions is broken, not news. Counted after the
     // drop, so a cut-short champion list counts as fewer champions too.
     if pack.tiers.len() * 10 < current.tiers.len() * 9 {
-        return Err(format!(
+        return Err(refuse(format!(
             "AramHex seq {seq} has stats for {} listed champions, down from {}; keeping the old data",
             pack.tiers.len(),
             current.tiers.len()
-        ));
+        )));
     }
     // The same idea for the augment list and the letters, with looser bars. These guards compare
-    // with the current data, so a refusal lasts until the next release: a cut-short list (under
+    // with the current data, so a refusal lasts until the next release (and, with the lists not
+    // fetched, the seq is remembered as refused): a cut-short list (under
     // half the augments) or letterless stats (under a tenth of the letters) are caught, while a
     // real pool rework of up to half the augments, or a thin first seq of a patch, passes. The
     // augment guard applies only when the current pack has tiers (a pack whose tiers were cleared
     // is rebuilt on purpose, and may change size).
     if !current.tiers.is_empty() && pack.augments.len() * 2 < current.augments.len() {
-        return Err(format!(
+        return Err(refuse(format!(
             "CommunityDragon's lists have {} augments, down from {}; keeping the old data",
             pack.augments.len(),
             current.augments.len()
-        ));
+        )));
     }
     let (new_cells, old_cells) = (lettered_cells(&pack), lettered_cells(current));
     if new_cells * 10 < old_cells {
-        return Err(format!(
+        return Err(refuse(format!(
             "AramHex's stats give {new_cells} lettered cells, down from {old_cells}; keeping the old data"
-        ));
+        )));
     }
     // Spell pairs are best-effort. When they failed, or cover far fewer champions, the current ones
     // stay (trimmed to the new champion list) and the tiers still update. Never an empty map: a
@@ -221,7 +287,7 @@ fn newer_pack(
         pack.drop_unknown_tiers();
     }
     // What gets cached must load again at the next start.
-    pack.validate()?;
+    pack.validate().map_err(refuse)?;
     Ok((pack, spells_warning))
 }
 
@@ -266,7 +332,7 @@ pub(crate) mod tests {
         current: DataPack,
     ) -> ((DataPack, Outcome), Vec<Step>) {
         let mut steps = Vec::new();
-        let out = match find_newer(fetch, s, &current) {
+        let out = match find_newer(fetch, s, &current, dir) {
             Ok(None) => (current, Outcome::Unchanged),
             Err(e) => (current, Outcome::Failed(e)),
             Ok(Some(newer)) => apply(fetch, s, dir, current, newer, &mut |step| steps.push(step)),
@@ -305,6 +371,82 @@ pub(crate) mod tests {
             .with("CD/champion-summary.json", CHAMPIONS_SAMPLE)
     }
 
+    /// AramHex at `seq` whose stats give no letters: the letter guard refuses them.
+    fn letterless(seq: u64) -> FakeFetch {
+        network_with_total(seq, "16.22", r#"{"1": {}, "62": {}}"#)
+    }
+
+    #[test]
+    fn a_refused_seq_is_remembered_and_not_downloaded_again() {
+        let dir = temp_dir("refresh-refused");
+        let (_, first) = refresh(&letterless(19), &sources(), &dir, sample_pack());
+        assert!(matches!(&first, Outcome::Failed(e) if e.contains("lettered cells")), "{first:?}");
+        let kept = std::fs::read_to_string(dir.join(REFUSED_FILE)).unwrap();
+        assert!(kept.starts_with("19\n") && kept.contains("lettered cells"), "{kept}");
+        let net = letterless(19);
+        let (pack, again) = refresh(&net, &sources(), &dir, sample_pack());
+        assert!(
+            matches!(&again, Outcome::Failed(e) if e.contains("AramHex seq 19 was refused at an earlier start")
+                && e.contains("lettered cells") && e.contains("waiting for a newer one")),
+            "{again:?}"
+        );
+        assert_eq!(net.asked.lock().unwrap().len(), 1, "only latest.json");
+        assert_eq!(pack, sample_pack());
+    }
+
+    #[test]
+    fn the_next_seq_after_a_refusal_is_tried_and_clears_it() {
+        let dir = temp_dir("refresh-refused-next");
+        refresh(&letterless(19), &sources(), &dir, sample_pack());
+        let (_, outcome) = refresh(&network(20, "16.22"), &sources(), &dir, sample_pack());
+        assert_eq!(outcome, Outcome::Updated);
+        assert!(!dir.join(REFUSED_FILE).exists());
+    }
+
+    #[test]
+    fn a_download_that_fails_is_not_remembered() {
+        let dir = temp_dir("refresh-not-refused");
+        let net = network(19, "16.22").without("HX/data-v19/p/hero_augments.json");
+        let (_, outcome) = refresh(&net, &sources(), &dir, sample_pack());
+        assert!(matches!(outcome, Outcome::Failed(_)), "{outcome:?}");
+        assert!(!dir.join(REFUSED_FILE).exists());
+    }
+
+    #[test]
+    fn a_refusal_on_a_new_patch_is_not_remembered() {
+        let dir = temp_dir("refresh-new-patch-refused");
+        let net = network_with_total(19, "16.23", r#"{"1": {}, "62": {}}"#);
+        let (_, outcome) = refresh(&net, &sources(), &dir, sample_pack());
+        assert!(matches!(outcome, Outcome::Failed(_)), "{outcome:?}");
+        assert!(!dir.join(REFUSED_FILE).exists());
+    }
+
+    #[test]
+    fn a_seq_more_than_a_hundred_above_ours_is_not_taken() {
+        let dir = temp_dir("refresh-seq-ceiling");
+        let ours = sample_pack().aramhex_seq;
+        let net = network(ours + MAX_SEQ_JUMP + 1, "16.22");
+        let (_, outcome) = refresh(&net, &sources(), &dir, sample_pack());
+        assert!(
+            matches!(&outcome, Outcome::Failed(e) if e.contains(&format!("more than {MAX_SEQ_JUMP} above ours ({ours})"))),
+            "{outcome:?}"
+        );
+        assert_eq!(net.asked.lock().unwrap().len(), 1);
+        let (_, taken) = refresh(&network(ours + MAX_SEQ_JUMP, "16.22"), &sources(), &dir, sample_pack());
+        assert_eq!(taken, Outcome::Updated);
+    }
+
+    #[test]
+    fn win_rates_in_percent_are_refused_and_remembered() {
+        let dir = temp_dir("refresh-percent");
+        let total = TOTAL.replace("0.56", "56.0");
+        let (pack, outcome) =
+            refresh(&network_with_total(19, "16.22", &total), &sources(), &dir, sample_pack());
+        assert!(matches!(&outcome, Outcome::Failed(e) if e.contains("not taking it")), "{outcome:?}");
+        assert_eq!(pack, sample_pack());
+        assert!(dir.join(REFUSED_FILE).exists());
+    }
+
     #[test]
     fn does_nothing_when_aramhex_has_no_news() {
         let dir = temp_dir("refresh-unchanged");
@@ -320,7 +462,7 @@ pub(crate) mod tests {
     fn same_patch_recomputes_tiers_without_cdragon() {
         let dir = temp_dir("refresh-same-patch");
         let net = network(19, "16.22");
-        let newer = find_newer(&net, &sources(), &sample_pack()).unwrap().unwrap();
+        let newer = find_newer(&net, &sources(), &sample_pack(), &dir).unwrap().unwrap();
         assert_eq!(newer.steps(&sample_pack()), vec![Step::Tiers { patch: "16.22".into() }]);
         let ((pack, outcome), steps) = refresh_steps(&net, &sources(), &dir, sample_pack());
         assert_eq!(steps, newer.steps(&sample_pack()));
@@ -340,7 +482,7 @@ pub(crate) mod tests {
         let mut current = sample_pack();
         current.tiers.clear(); // no champion-count guard to trip
         let net = network(19, "16.23");
-        let planned = find_newer(&net, &sources(), &current).unwrap().unwrap().steps(&current);
+        let planned = find_newer(&net, &sources(), &current, &dir).unwrap().unwrap().steps(&current);
         assert_eq!(planned, vec![Step::Tiers { patch: "16.23".into() }, Step::Lists]);
         let ((pack, outcome), steps) = refresh_steps(&net, &sources(), &dir, current);
         assert_eq!(steps, planned);
@@ -676,7 +818,7 @@ pub(crate) mod tests {
             .with("CD/champion-summary.json", CHAMPIONS_SAMPLE);
         let mut current = sample_pack();
         current.tiers.clear();
-        let planned = find_newer(&net, &sources(), &current).unwrap().unwrap().steps(&current);
+        let planned = find_newer(&net, &sources(), &current, &dir).unwrap().unwrap().steps(&current);
         assert_eq!(planned, vec![Step::Tiers { patch: "16.22".into() }]);
         let ((pack, outcome), steps) = refresh_steps(&net, &sources(), &dir, current);
         assert_eq!(steps, vec![Step::Tiers { patch: "16.22".into() }, Step::Lists], "found on the way");

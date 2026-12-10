@@ -63,6 +63,29 @@ pub type HeroAugments = HashMap<i64, HashMap<i64, Stat>>;
 /// joined by "+" ("4+32" is Flash and Mark).
 pub type HeroSpells = HashMap<i64, HashMap<String, Stat>>;
 
+/// The letters use AramHex's own `win_rate`. One outside 0–1, or more wins than games, means the
+/// file's format changed (a percentage, say), which would make every letter S or D. Only the rows
+/// the letters use count (`tiers::compute`: not `low_sample`, `tiers::MIN_GAMES` or more), so one
+/// odd thin row doesn't refuse a whole seq; a change of units shows in every row. The first bad row
+/// by champion, then augment, is named.
+pub fn check_rates(stats: &HeroAugments, file: &str) -> Result<(), String> {
+    let mut bad: Vec<(i64, i64, &Stat)> = stats
+        .iter()
+        .flat_map(|(c, row)| row.iter().map(move |(a, s)| (*c, *a, s)))
+        .filter(|(_, _, s)| !s.low_sample && s.games >= crate::tiers::MIN_GAMES)
+        .filter(|(_, _, s)| !(0.0..=1.0).contains(&s.win_rate) || s.wins > s.games)
+        .collect();
+    bad.sort_by_key(|(c, a, _)| (*c, *a));
+    match bad.first() {
+        None => Ok(()),
+        Some((c, a, s)) => Err(format!(
+            "AramHex {file}: champion {c}, augment {a} has a win rate of {} ({} wins in {} games); not \
+             taking it",
+            s.win_rate, s.wins, s.games
+        )),
+    }
+}
+
 pub fn latest_url(base: &str) -> String {
     format!("{base}/main/latest.json")
 }
@@ -252,5 +275,40 @@ mod tests {
     fn rejects_a_file_latest_does_not_list() {
         let latest = parse_latest(&latest_for(TOTAL)).unwrap();
         assert!(verify(&latest, CASUAL_FILE, b"x").unwrap_err().contains("does not list"));
+    }
+
+    #[test]
+    fn a_win_rate_outside_zero_to_one_or_more_wins_than_games_is_refused() {
+        let ok: HeroAugments = serde_json::from_str(TOTAL).unwrap();
+        assert_eq!(check_rates(&ok, TOTAL_FILE), Ok(()));
+        for bad in [
+            r#"{"1": {"1001": {"games": 500, "wins": 250, "win_rate": 54.2}}}"#,
+            r#"{"1": {"1001": {"games": 500, "wins": 501, "win_rate": 0.5}}}"#,
+            r#"{"1": {"1001": {"games": 500, "wins": 250, "win_rate": -0.1}}}"#,
+        ] {
+            let stats: HeroAugments = serde_json::from_str(bad).unwrap();
+            let err = check_rates(&stats, TOTAL_FILE).unwrap_err();
+            assert!(
+                err.contains(TOTAL_FILE)
+                    && err.contains("champion 1, augment 1001")
+                    && err.contains("not taking it"),
+                "{err}"
+            );
+        }
+        // Rows the letters don't use are left alone: low_sample, or under tiers::MIN_GAMES.
+        let thin: HeroAugments = serde_json::from_str(
+            r#"{"1": {"1001": {"games": 500, "wins": 250, "win_rate": 54.2, "low_sample": true},
+                      "1002": {"games": 99, "wins": 120, "win_rate": 1.2}}}"#,
+        )
+        .unwrap();
+        assert_eq!(check_rates(&thin, TOTAL_FILE), Ok(()));
+        // The first bad row by champion, then augment, is the one named.
+        let two: HeroAugments = serde_json::from_str(
+            r#"{"62": {"1001": {"games": 500, "wins": 250, "win_rate": 9.0}},
+                "1": {"1003": {"games": 500, "wins": 250, "win_rate": 9.0},
+                      "1002": {"games": 500, "wins": 250, "win_rate": 9.0}}}"#,
+        )
+        .unwrap();
+        assert!(check_rates(&two, TOTAL_FILE).unwrap_err().contains("champion 1, augment 1002"));
     }
 }

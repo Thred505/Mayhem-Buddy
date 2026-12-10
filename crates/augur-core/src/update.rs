@@ -59,7 +59,9 @@ pub struct Updated {
 
 /// Check AramHex, the play-style list and the card reasons at once (so being offline costs one timeout,
 /// not two), then fetch what they have that's newer. `report` hears `Checking` first, then each download
-/// as it starts.
+/// as it starts. A seq AramHex has that is more than `refresh::MAX_SEQ_JUMP` above ours, or that an
+/// earlier start refused (`refresh::REFUSED_FILE` in `cache_dir`), is not downloaded: the data step
+/// reports `Failed` and the current pack stays.
 /// `pack_ready` gets the data pack, new or kept, once, on this thread, as soon as the AramHex
 /// step is done and before the play-style and card-reason steps.
 #[allow(clippy::too_many_arguments)] // the startup's inputs, then its two listeners
@@ -78,7 +80,7 @@ pub fn run(
         // Our repo's two files, each on its own thread, beside AramHex's check.
         let styles_check = s.spawn(|| styles::find_newer(fetch, &sources.styles, list));
         let reasons_check = s.spawn(|| reasons::find_newer(fetch, &sources.styles, reasons));
-        let data = refresh::find_newer(fetch, sources, &pack);
+        let data = refresh::find_newer(fetch, sources, &pack, cache_dir);
         let found = styles_check.join().unwrap_or_else(|_| Err("the play-style check stopped".into()));
         let found_reasons =
             reasons_check.join().unwrap_or_else(|_| Err("the card reasons check stopped".into()));
