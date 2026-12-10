@@ -78,9 +78,6 @@ impl WinOcr {
     /// The engine's reading of `bmp`, or `None` when it fails, is cancelled, or isn't done within
     /// `OCR_TIMEOUT` (then it is asked to cancel).
     fn read(&self, bmp: &SoftwareBitmap) -> Option<OcrResult> {
-        if self.still_stuck() {
-            return None;
-        }
         let op = self.engine.RecognizeAsync(bmp).ok()?;
         let start = Instant::now();
         loop {
@@ -109,6 +106,10 @@ impl Ocr for WinOcr {
     }
 
     fn recognize(&self, bgra: &[u8], w: u32, h: u32) -> Option<Vec<Line>> {
+        // A stuck engine gets no new work, so none of the copies below are made.
+        if self.still_stuck() {
+            return None;
+        }
         let small = shrink_to_fit(bgra, w, h, self.max_side);
         let (bgra, w, h) = match &small {
             Some((px, sw, sh)) => (px.as_slice(), *sw, *sh),
