@@ -64,15 +64,15 @@ pub type HeroAugments = HashMap<i64, HashMap<i64, Stat>>;
 pub type HeroSpells = HashMap<i64, HashMap<String, Stat>>;
 
 /// The letters use AramHex's own `win_rate`. One outside 0–1, or more wins than games, means the
-/// file's format changed (a percentage, say), which would make every letter S or D. Only the rows
-/// the letters use count (`tiers::compute`: not `low_sample`, `tiers::MIN_GAMES` or more), so one
-/// odd thin row doesn't refuse a whole seq; a change of units shows in every row. The first bad row
-/// by champion, then augment, is named.
+/// file's format changed (a percentage, say), which would make every letter S or D. Every row with
+/// `tiers::MIN_GAMES` or more counts: `tiers::compute` takes such a casual row whatever its
+/// `low_sample`, so one rule covers both files; a thinner row is never used, so one odd thin row
+/// doesn't refuse a whole seq. The first bad row by champion, then augment, is named.
 pub fn check_rates(stats: &HeroAugments, file: &str) -> Result<(), String> {
     let mut bad: Vec<(i64, i64, &Stat)> = stats
         .iter()
         .flat_map(|(c, row)| row.iter().map(move |(a, s)| (*c, *a, s)))
-        .filter(|(_, _, s)| !s.low_sample && s.games >= crate::tiers::MIN_GAMES)
+        .filter(|(_, _, s)| s.games >= crate::tiers::MIN_GAMES)
         .filter(|(_, _, s)| !(0.0..=1.0).contains(&s.win_rate) || s.wins > s.games)
         .collect();
     bad.sort_by_key(|(c, a, _)| (*c, *a));
@@ -295,12 +295,16 @@ mod tests {
                 "{err}"
             );
         }
-        // Rows the letters don't use are left alone: low_sample, or under tiers::MIN_GAMES.
-        let thin: HeroAugments = serde_json::from_str(
-            r#"{"1": {"1001": {"games": 500, "wins": 250, "win_rate": 54.2, "low_sample": true},
-                      "1002": {"games": 99, "wins": 120, "win_rate": 1.2}}}"#,
+        // A row marked low_sample still counts when it has MIN_GAMES (a casual row is used whatever its mark).
+        let marked: HeroAugments = serde_json::from_str(
+            r#"{"1": {"1001": {"games": 500, "wins": 250, "win_rate": 54.2, "low_sample": true}}}"#,
         )
         .unwrap();
+        let err = check_rates(&marked, CASUAL_FILE).unwrap_err();
+        assert!(err.contains(CASUAL_FILE) && err.contains("champion 1, augment 1001"), "{err}");
+        // Only rows under tiers::MIN_GAMES are left alone: the letters never use them.
+        let thin: HeroAugments =
+            serde_json::from_str(r#"{"1": {"1002": {"games": 99, "wins": 120, "win_rate": 1.2}}}"#).unwrap();
         assert_eq!(check_rates(&thin, TOTAL_FILE), Ok(()));
         // The first bad row by champion, then augment, is the one named.
         let two: HeroAugments = serde_json::from_str(
