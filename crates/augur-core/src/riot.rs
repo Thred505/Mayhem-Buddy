@@ -12,10 +12,17 @@ use std::time::Duration;
 pub const MAYHEM_QUEUE: i64 = 2400;
 pub const MAYHEM_MODE: &str = "KIWI";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Lockfile {
     pub port: u16,
     pub password: String,
+}
+
+/// The password stays out of every `{:?}`: a log line that printed a lockfile would hold it.
+impl std::fmt::Debug for Lockfile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Lockfile").field("port", &self.port).field("password", &"…").finish()
+    }
 }
 
 /// `LeagueClient:<pid>:<port>:<password>:https`.
@@ -574,5 +581,11 @@ mod tests {
         assert!(!data_is_behind(r#""16.21.9.9""#, "16.22"));
         assert!(!data_is_behind("garbage", "16.22"));
         assert!(!data_is_behind(r#""16.23.1""#, "patch"));
+    }
+
+    #[test]
+    fn a_lockfile_s_debug_hides_its_password() {
+        let lock = Lockfile { port: 51234, password: "s3cret-pw".into() };
+        assert_eq!(format!("{lock:?}"), r#"Lockfile { port: 51234, password: "…" }"#);
     }
 }
