@@ -180,6 +180,11 @@ pub(crate) fn measure<'a>(painter: &'a Painter, font: &'a FontId) -> impl Fn(&st
     move |text| painter.layout_no_wrap(text.to_string(), font.clone(), INK).size().x
 }
 
+/// The sans a card's note is drawn in.
+pub(crate) fn note_font(s: Scale) -> FontId {
+    fonts::strong(s.len(NOTE_TYPE))
+}
+
 /// A note without its ✦, and whether it had one. A unique style's note draws the ✦ at its first
 /// line's start and lays the rest out after it.
 fn split_star(note: &str) -> (&str, bool) {
@@ -192,6 +197,18 @@ fn split_star(note: &str) -> (&str, bool) {
 /// How far a note's text starts after its ✦; 0 without one.
 fn star_indent(star: bool, s: Scale) -> f32 {
     if star { s.len(NOTE_STAR + NOTE_STAR_GAP) } else { 0.0 }
+}
+
+/// A lettered card's note as it's drawn in a note box `width` wide: whether it has a ✦, and the
+/// rest on one or two lines beside it (`balance`), with "…" only where no split fits.
+pub(crate) fn lettered_note(
+    note: &str,
+    width: f32,
+    s: Scale,
+    measure: impl Fn(&str) -> f32,
+) -> (bool, String) {
+    let (text, star) = split_star(note);
+    (star, balance(text, width - star_indent(star, s), measure))
 }
 
 /// `text` on one line of `max`: whole if it fits, else cut after the last whole word that fits,
@@ -247,7 +264,7 @@ fn paint_card(painter: &Painter, card: &Card, s: Scale) {
     let grade = painter.layout_no_wrap(letter.to_string(), fonts::brush(s.len(GRADE_TYPE)), color);
     let at = m.grade - grade.size() / 2.0;
     outlined(painter, &grade, at, color, GRADE_OUTLINE, TILT.to_radians(), s);
-    let (font, row, width) = (fonts::strong(s.len(NOTE_TYPE)), s.len(NOTE_ROW), m.note.width());
+    let (font, row, width) = (note_font(s), s.len(NOTE_ROW), m.note.width());
     let measure = measure(painter, &font);
     let sans = |text: String, color: Color32| {
         let format =
@@ -284,16 +301,12 @@ fn paint_card(painter: &Painter, card: &Card, s: Scale) {
                 let line = rate_line(painter, letter, rate, s);
                 outlined_at(painter, &line, m.rate, None, SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
             }
-            if let Some((text, star)) = card.note.as_deref().map(split_star) {
+            if let Some(note) = card.note.as_deref() {
+                let (star, text) = lettered_note(note, width, s, &measure);
                 if star {
                     mark(m.note.top());
                 }
-                let indent = star_indent(star, s);
-                at(
-                    m.note.min + vec2(indent, 0.0),
-                    &sans(balance(text, width - indent, &measure), QUIET),
-                    QUIET,
-                );
+                at(m.note.min + vec2(star_indent(star, s), 0.0), &sans(text, QUIET), QUIET);
             }
         }
     }
@@ -1134,10 +1147,15 @@ mod tests {
         let width = place::card(frame, Scale::new(1080, 1.0)).note.width();
         let mut at = 0;
         let mut cut = Vec::new();
+        // The styles with a lettered card the paint cut.
+        let mut cut_lettered = std::collections::BTreeSet::new();
         for (c, label) in &cards {
             at += shown(c);
             if !texts[at - 1].ink.galley.text().contains('…') {
                 continue;
+            }
+            if c.grade != Grade::FewGames {
+                cut_lettered.insert(label.clone());
             }
             let note = c.note.as_deref().unwrap_or_default();
             let room = width - if note.starts_with(notes::STAR) { NOTE_STAR + NOTE_STAR_GAP } else { 0.0 };
@@ -1152,6 +1170,16 @@ mod tests {
             format!("the few-games control: \"{few_control}\": doesn't fit one line of {room} px"),
         ];
         assert_eq!(cut, want, "only the two controls may be cut");
+        // The data tool names chains with NoteFit, so it must say what the paint did, style by style.
+        let fit = crate::note_fit::NoteFit::new();
+        for (id, whom, style, full, star) in &styles {
+            let label = format!("{id} ({whom})");
+            assert_eq!(fit.style_fits(style, *full, *star), !cut_lettered.contains(&label), "{label}");
+        }
+        assert!(!fit.fits(&control), "the control");
+        for name in ["Ultimate Awakening chain", "Ultimate Unstoppable chain"] {
+            assert!(!fit.style_fits(name, 3, false), "{name}: no split of its notes fits");
+        }
     }
 
     #[test]

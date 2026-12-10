@@ -6,6 +6,7 @@ pub mod brand;
 pub mod combo;
 pub mod fonts;
 pub mod lobby;
+pub mod note_fit;
 pub mod overlay;
 pub mod place;
 pub mod shell;
