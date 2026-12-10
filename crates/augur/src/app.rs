@@ -76,7 +76,7 @@ pub fn run(
         game_loop: None,
     }));
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Augur")
+        .with_title(augur_sign::contract::MAIN_TITLE)
         .with_inner_size([theme::STARTUP_WIDTH, 250.0])
         .with_decorations(false)
         .with_resizable(false)

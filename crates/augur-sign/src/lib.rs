@@ -3,6 +3,7 @@
 //! checks that signature before it installs anything. Ed25519 through ring; keys and signatures are
 //! lowercase hex text.
 
+pub mod contract;
 pub mod hex;
 pub mod key;
 pub mod manifest;

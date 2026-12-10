@@ -6,7 +6,7 @@ use augur_launcher::layout::Layout;
 use augur_launcher::log::Log;
 use augur_launcher::net::Http;
 use augur_launcher::status::Status;
-use augur_sign::Version;
+use augur_sign::{Version, contract};
 use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
@@ -62,7 +62,8 @@ struct Windows;
 impl System for Windows {
     fn app_running(&self) -> bool {
         // The app's own single-instance lock. Access denied means an elevated app holds it.
-        match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, w!("Local\\Augur-MayhemBuddy")) } {
+        let name = HSTRING::from(contract::APP_LOCK);
+        match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &name) } {
             Ok(lock) => {
                 let _ = unsafe { CloseHandle(lock) };
                 true
@@ -81,9 +82,9 @@ impl System for Windows {
             command.current_dir(dir);
         }
         match updated_from {
-            Some(old) => command.env("AUGUR_UPDATED_FROM", old.to_string()),
+            Some(old) => command.env(contract::UPDATED_FROM, old.to_string()),
             // Not one the launcher itself was started with, either.
-            None => command.env_remove("AUGUR_UPDATED_FROM"),
+            None => command.env_remove(contract::UPDATED_FROM),
         };
         // A fresh exe can be held by an antivirus scan, and a scan can take seconds. A watched start
         // that fails is rolled back and its version skipped, so a good release must get this long.
@@ -157,12 +158,15 @@ impl Child for AppProcess {
 /// At most this many windows with the app's class and title are looked through.
 const LOOK_AT: usize = 16;
 
-/// The app's main window (class "Window Class", as winit names it, and title "Augur") is up and
-/// belongs to process `pid`.
+/// The app's main window (`contract::MAIN_CLASS` and `MAIN_TITLE`) is up and belongs to process `pid`.
+/// The class matters: the app's error box has the same title, and a failed start must not count as a
+/// start.
 fn shows_main_window(pid: u32) -> bool {
+    let class = HSTRING::from(contract::MAIN_CLASS);
+    let title = HSTRING::from(contract::MAIN_TITLE);
     let mut after = None;
     for _ in 0..LOOK_AT {
-        let Ok(hwnd) = (unsafe { FindWindowExW(None, after, w!("Window Class"), w!("Augur")) }) else {
+        let Ok(hwnd) = (unsafe { FindWindowExW(None, after, &class, &title) }) else {
             return false;
         };
         if hwnd.is_invalid() {

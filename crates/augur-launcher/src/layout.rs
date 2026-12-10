@@ -32,7 +32,7 @@ impl Layout {
 
     /// The app.
     pub fn app(&self) -> PathBuf {
-        self.app_dir().join("augur-app.exe")
+        self.app_dir().join(augur_sign::contract::APP_EXE)
     }
 
     /// The verified manifest the app came with: its version.
@@ -62,7 +62,7 @@ impl Layout {
 
     /// A version that failed to start here, never installed again.
     pub fn skip(&self) -> PathBuf {
-        self.app_dir().join("augur-app.skip")
+        self.app_dir().join(augur_sign::contract::SKIP_FILE)
     }
 
     /// The launcher's log file.

@@ -82,6 +82,7 @@ name = "augur"
 version = "0.6.4"
 dependencies = [
  "augur-core",
+ "augur-sign",
  "augur-ui",
  "eframe",
  "egui",

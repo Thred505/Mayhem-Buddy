@@ -16,10 +16,12 @@ pub mod overlay;
 pub fn first_instance() -> bool {
     use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError};
     use windows::Win32::System::Threading::CreateMutexW;
-    use windows::core::w;
+    use windows::core::HSTRING;
+    // Made before the call, so nothing runs between the call and `GetLastError`.
+    let name = HSTRING::from(augur_sign::contract::APP_LOCK);
     unsafe {
         // The handle is never closed: it is the lock, and Windows frees it when the process ends.
-        if let Err(e) = CreateMutexW(None, false, w!("Local\\Augur-MayhemBuddy")) {
+        if let Err(e) = CreateMutexW(None, false, &name) {
             // An Augur running elevated owns the lock, and a normal one is refused it.
             return e.code() != ERROR_ACCESS_DENIED.to_hresult();
         }
@@ -30,10 +32,11 @@ pub fn first_instance() -> bool {
 /// The running Augur's main window, once it's shown: eframe makes it hidden and shows it after its
 /// first frame. `None` before then.
 pub fn running_window() -> Option<windows::Win32::Foundation::HWND> {
+    use augur_sign::contract::{MAIN_CLASS, MAIN_TITLE};
     use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindowVisible};
-    use windows::core::w;
-    // The class is the window library's default ("Window Class"); the title is the app's.
-    let hwnd = unsafe { FindWindowW(w!("Window Class"), w!("Augur")) }.ok()?;
+    use windows::core::HSTRING;
+    // The class is the window library's default; the title is the app's.
+    let hwnd = unsafe { FindWindowW(&HSTRING::from(MAIN_CLASS), &HSTRING::from(MAIN_TITLE)) }.ok()?;
     unsafe { IsWindowVisible(hwnd) }.as_bool().then_some(hwnd)
 }
 
