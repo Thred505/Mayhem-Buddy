@@ -1115,7 +1115,8 @@ mod tests {
             WIDEST_STYLE.1,
             true,
         ));
-        // Two names no card holds whole: the paint must cut them, and NoteFit must say so too.
+        // Two names whose counted notes no card holds whole: the paint must cut those, and NoteFit
+        // must say so too.
         for name in ["Ultimate Awakening chain", "Ultimate Unstoppable chain"] {
             styles.push((name.into(), "a name too long".into(), name.into(), 3, false));
         }
@@ -1203,7 +1204,8 @@ mod tests {
         };
         let long = "x".repeat(1000);
         assert_eq!(cut(&long, 10.0, width), format!("{}…", "x".repeat(9)));
-        // 1 for the whole text, then about 11 halvings; the old scan from the end took 992.
+        // 1 for the whole text, about 11 halvings and one last check; the old scan from the end
+        // took 992.
         assert!(tries.get() <= 20, "{} tries", tries.get());
         assert_eq!(cut("Supercalifragilistic word", 8.0, width), "Superca…");
         assert_eq!(cut("ab", 0.5, width), "…", "not even the dots fit");
@@ -1263,6 +1265,10 @@ mod tests {
             for scene in [&overlay, &tracker] {
                 let shapes = painted(scene, ppp);
                 assert!(shapes.len() > 20, "{ppp}: {} shapes", shapes.len());
+                if scene.cards.is_empty() {
+                    let title = texts(&shapes).iter().any(|t| t.galley.text().contains("Archmage loop"));
+                    assert!(title, "{ppp}: the tracker is painted");
+                }
                 for shape in &shapes {
                     match shape {
                         Shape::Mesh(m) => assert!(m.vertices.iter().all(|v| v.pos.is_finite()), "{ppp}"),
@@ -1271,9 +1277,6 @@ mod tests {
                     }
                 }
             }
-            let shapes = painted(&tracker, ppp);
-            let title = texts(&shapes).iter().any(|t| t.galley.text().contains("Archmage loop"));
-            assert!(title, "{ppp}: the tracker is painted");
         }
     }
 
