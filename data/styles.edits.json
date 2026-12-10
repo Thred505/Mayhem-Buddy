@@ -405,7 +405,8 @@
       "full": 3,
       "play": "Infinite Duress onto a target, then spam Q while the haste after your ult lasts.",
       "items": {
-        "ap": ["Riftmaker", "Rabadon's Deathcap", "Spirit Visage", "Liandry's Torment"]
+        "ap": ["Riftmaker", "Rabadon's Deathcap", "Spirit Visage", "Liandry's Torment"],
+        "ad": ["Riftmaker", "Rabadon's Deathcap", "Spirit Visage", "Liandry's Torment"]
       },
       "fun": true,
       "why": "Ultimate Awakening refreshes your spells after R, and Circle of Death makes Jaws of the Beast's heal also deal damage.",
