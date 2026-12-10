@@ -111,6 +111,10 @@ pub fn run(
         env!("CARGO_PKG_VERSION"),
         logs.display()
     ));
+    runner.say(&crate::launcher_line(std::env::var_os(augur_sign::contract::LAUNCHER_VERSION)));
+    if let Some(v) = crate::held_back() {
+        runner.say(&format!("Update held back: {v} didn't start here last time"));
+    }
     runner.say_loaded(loaded, icons_version);
     runner.swap_styles(styles, &loaded.styles, &[]);
     runner.swap_reasons(reasons, &loaded.reasons);
