@@ -661,6 +661,40 @@ mod tests {
         assert!(response(&over).is_err());
     }
 
+    /// `raw` read 16 KB at a time.
+    fn read_16k(raw: Vec<u8>) -> Result<Response, String> {
+        read_response(&mut Trickle { data: raw, at: 0, step: 16 * 1024 })
+    }
+
+    #[test]
+    fn a_head_over_its_cap_is_refused() {
+        let mut raw = b"HTTP/1.1 200 OK\r\nX-Long: ".to_vec();
+        raw.resize(raw.len() + MAX_HEAD + 1024, b'a');
+        assert_eq!(read_16k(raw).unwrap_err(), "response head too long");
+    }
+
+    #[test]
+    fn a_body_over_its_cap_is_refused_by_its_length_or_read_to_its_end() {
+        let body = vec![b'x'; MAX_BODY + 32 * 1024];
+        let by_length =
+            [format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).into_bytes(), body.clone()]
+                .concat();
+        assert_eq!(read_16k(by_length).unwrap_err(), "response too large");
+        let to_the_end = [b"HTTP/1.1 200 OK\r\n\r\n".to_vec(), body].concat();
+        assert_eq!(read_16k(to_the_end).unwrap_err(), "response too large");
+    }
+
+    #[test]
+    fn a_chunked_body_over_its_cap_in_small_chunks_is_refused() {
+        // Chunks of 1 MiB, each under the cap, 17 in all, and no last chunk.
+        let chunk = [b"100000\r\n".to_vec(), vec![b'x'; 1 << 20], b"\r\n".to_vec()].concat();
+        let mut raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+        for _ in 0..17 {
+            raw.extend_from_slice(&chunk);
+        }
+        assert_eq!(read_16k(raw).unwrap_err(), "response too large");
+    }
+
     #[test]
     fn takes_certificates_signed_by_the_root_key_only() {
         let v = RootKeyVerifier::from_pem(&fixture("root.pem")).unwrap();
