@@ -1308,7 +1308,11 @@ impl<'a> Runner<'a> {
             self.games += 1;
         }
         self.fields_saved &= again;
-        (self.whys_shown, self.why_now, self.why_closed) = (BTreeSet::new(), None, None);
+        // A style's why shows once a real game: the same game started again keeps the ones shown.
+        if !again {
+            self.whys_shown = BTreeSet::new();
+        }
+        (self.why_now, self.why_closed) = (None, None);
         self.counted = id;
         (self.build, self.respawned) = (None, None);
         (self.start, self.start_said) = (StartWindow::default(), false);
@@ -6008,6 +6012,50 @@ pub(crate) mod tests {
         let game = read_log(&dir, "game-");
         assert!(game.contains("that close wasn't a pick"), "{game}");
         assert_eq!(game.matches("Why: ").count(), 1, "{game}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_why_shows_once_a_real_game_through_a_restart_of_the_same_game() {
+        let dir = logs_dir("why-again");
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        r.swap_styles(why_styles(true, false), "built in", &[]);
+        let mut env = FakeEnv::default();
+        in_mayhem_game(&mut env);
+        env.build(3, false);
+        env.window = Some(Window { rect: CLIENT, foreground: true });
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        r.tick(&mut env, t0);
+        assert!(r.whys_shown.contains("punch-loop"));
+        // The cards go; the client and the game are lost for three reads, then back with the same
+        // game: one game still.
+        let mut at = hide(&mut r, &mut env, &ocr, t0, 0);
+        let (session, live) = (env.lcu.remove(SESSION).unwrap(), env.live.take());
+        tick_until(&mut r, &mut env, t0, at, at + 7_000);
+        (env.live, at) = (live, at + 7_000);
+        env.lcu.insert(SESSION.into(), session);
+        tick_until(&mut r, &mut env, t0, at, at + 2_000);
+        let log = read_log(&dir, "augur.log");
+        assert_eq!((log.matches("Mayhem game started").count(), r.games()), (2, 1), "{log}");
+        // Its cards again: Punch loop's why has shown this game.
+        unhide(&mut env, &ocr);
+        tick_until(&mut r, &mut env, t0, at + 2_000, at + 4_000);
+        assert!(r.tracker.cards_up());
+        assert!(r.why_now.is_none(), "{:?}", r.why_now);
+        assert_eq!(read_log(&dir, "augur.log").matches("Why: Punch loop").count(), 1);
+        // A new game: its own whys.
+        let mut at = hide(&mut r, &mut env, &ocr, t0, at + 4_000);
+        for (phase, id) in [("EndOfGame", 77), ("Lobby", 0), ("InProgress", 78)] {
+            env.session(phase, 2400, id);
+            tick_until(&mut r, &mut env, t0, at, at + 2_000);
+            at += 2_000;
+        }
+        unhide(&mut env, &ocr);
+        tick_until(&mut r, &mut env, t0, at, at + 3_000);
+        assert!(r.tracker.cards_up());
+        assert_eq!(read_log(&dir, "augur.log").matches("Why: Punch loop").count(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
