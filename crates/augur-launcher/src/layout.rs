@@ -60,7 +60,7 @@ impl Layout {
         self.app_dir().join("augur-app.download")
     }
 
-    /// A version that failed to start here, never installed again.
+    /// A version that failed to start here, skipped for a day.
     pub fn skip(&self) -> PathBuf {
         self.app_dir().join(augur_sign::contract::SKIP_FILE)
     }

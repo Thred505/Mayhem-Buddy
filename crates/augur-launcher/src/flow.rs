@@ -3,7 +3,7 @@
 //! here on Linux.
 
 use crate::check::{self, Check};
-use crate::install;
+use crate::install::{self, Skipped};
 use crate::layout::Layout;
 use crate::log::Log;
 use crate::net::{Net, STOPPED};
@@ -46,6 +46,8 @@ pub trait System: Sync {
     fn tell(&self, text: &str);
     /// Run `work` while the splash shows `status`; return once both are done.
     fn with_splash(&self, status: &Status, work: &mut (dyn FnMut() + Send));
+    /// The time, in seconds since 1970 (UTC).
+    fn now(&self) -> u64;
 }
 
 /// What `--check` and the like say when there is no app to run.
@@ -86,15 +88,30 @@ impl Launcher<'_> {
                 return self.run_installed(None);
             }
         }
-        let skip = installed.and(install::skip_version(self.layout));
+        let skipped = installed.and(install::skipped(self.layout, self.system.now()));
+        let skip = match skipped {
+            Some(Skipped::Holds(v)) => Some(v),
+            _ => None,
+        };
         match check::check(self.net, installed, skip, self.keys) {
-            Check::Newer { manifest, bytes } => self.update(installed, &manifest, &bytes),
+            Check::Newer { manifest, bytes } => {
+                // A skip of this version that still held would have given `Skipped`.
+                if skipped == Some(Skipped::Over(manifest.version)) {
+                    self.log.line(&format!(
+                        "v{} didn't start here a day or more ago, so it's tried again",
+                        manifest.version
+                    ));
+                }
+                self.update(installed, &manifest, &bytes)
+            }
             Check::UpToDate(latest) => {
                 self.log.line(&format!("up to date (the latest release is v{latest})"));
                 self.run_installed(None)
             }
             Check::Skipped(latest) => {
-                self.log.line(&format!("v{latest} didn't start here before, so it isn't installed again"));
+                self.log.line(&format!(
+                    "v{latest} didn't start here in the last day, so it isn't tried again yet"
+                ));
                 self.run_installed(None)
             }
             Check::Failed(e) => {
@@ -277,13 +294,14 @@ impl Drop for Over<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::install::{SKIP_FOR, Skipped};
     use crate::status::Phase;
-    use crate::testkit::{FakeNet, signed, temp_dir, v};
+    use crate::testkit::{FakeNet, now_secs, signed, temp_dir, v, written_at};
     use augur_sign::key::{KeyPair, generate};
     use std::collections::VecDeque;
     use std::fs;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
     /// Windows as the tests see it: what started, what was said, what the splash showed.
     #[derive(Default)]
@@ -304,6 +322,8 @@ mod tests {
         block_on_start: Option<std::path::PathBuf>,
         /// (version, first install, the phase when the work ended)
         splashes: Mutex<Vec<(Version, bool, Phase)>>,
+        /// The clock, in Unix seconds; 0 is the real one, which the skip file's time is written by.
+        now: AtomicU64,
     }
 
     struct FakeChild(Watch);
@@ -353,6 +373,13 @@ mod tests {
             }
             work();
             self.splashes.lock().unwrap().push((status.version, status.first_install, status.phase()));
+        }
+
+        fn now(&self) -> u64 {
+            match self.now.load(Ordering::Relaxed) {
+                0 => now_secs(),
+                t => t,
+            }
         }
     }
 
@@ -481,7 +508,7 @@ mod tests {
             [(b"MZ broken 0.5.0".to_vec(), Some(v("0.4.1"))), (b"MZ app 0.4.1".to_vec(), None)]
         );
         assert_eq!(w.app(), b"MZ app 0.4.1");
-        assert_eq!(install::skip_version(&w.layout), Some(v("0.5.0")));
+        assert_eq!(install::skipped(&w.layout, now_secs()).map(Skipped::version), Some(v("0.5.0")));
         assert!(w.log_text().contains("exit code 101"));
 
         // The next start doesn't offer it again.
@@ -489,6 +516,45 @@ mod tests {
         assert!(w.start(&net, &again));
         assert!(again.splashes().is_empty());
         assert_eq!(again.started(), [(b"MZ app 0.4.1".to_vec(), None)]);
+    }
+
+    #[test]
+    fn a_version_that_failed_to_start_is_left_alone_for_a_day_then_tried_again() {
+        let w = World::new("flow-skip-day");
+        w.install("0.5.0", b"MZ app 0.5.0");
+        let net = w.github("0.5.1", b"MZ app 0.5.1");
+        let system = FakeSystem::default().fates(&[Watch::Exited(101)]);
+        assert!(w.start(&net, &system));
+        assert_eq!(w.app(), b"MZ app 0.5.0");
+        assert_eq!(
+            fs::read_to_string(w.layout.skip()).unwrap(),
+            "0.5.1\n",
+            "the format older launchers read"
+        );
+        let t = 1_000_000;
+        written_at(&w.layout.skip(), t);
+
+        // An hour later: not tried, and no download.
+        system.now.store(t + 3_600, Ordering::Relaxed);
+        let asked = net.asked().len();
+        assert!(w.start(&net, &system));
+        assert_eq!(net.asked().len(), asked + 1, "only the manifest");
+        assert!(
+            w.log_text().contains("v0.5.1 didn't start here in the last day, so it isn't tried again yet"),
+            "{}",
+            w.log_text()
+        );
+
+        // A day later: tried again; it starts this time, and the skip goes.
+        system.now.store(t + SKIP_FOR, Ordering::Relaxed);
+        assert!(w.start(&net, &system));
+        assert_eq!(w.app(), b"MZ app 0.5.1");
+        assert!(!w.layout.skip().exists());
+        assert!(
+            w.log_text().contains("v0.5.1 didn't start here a day or more ago, so it's tried again"),
+            "{}",
+            w.log_text()
+        );
     }
 
     #[test]
@@ -511,7 +577,7 @@ mod tests {
         // The reason ends in a full stop before the advice: "… (os error 21). Start Augur again."
         assert!(system.told()[0].ends_with(". Start Augur again."), "{:?}", system.told());
         assert!(!system.told()[0].contains(") Start"), "{:?}", system.told());
-        assert_eq!(install::skip_version(&w.layout), Some(v("0.5.0")));
+        assert_eq!(install::skipped(&w.layout, now_secs()).map(Skipped::version), Some(v("0.5.0")));
 
         // With the block gone, the next start puts the old app back and doesn't try 0.5.0 again.
         fs::remove_dir_all(w.layout.manifest()).unwrap();
@@ -552,7 +618,7 @@ mod tests {
             let net = w.github("0.5.0", b"MZ app 0.5.0");
             assert!(w.start(&net, &FakeSystem::default().fates(&[fate])));
             assert!(w.layout.old_app().exists(), "{fate:?}");
-            assert_eq!(install::skip_version(&w.layout), None);
+            assert_eq!(install::skipped(&w.layout, now_secs()).map(Skipped::version), None);
 
             // Up to date now; still watched, and this time its window shows.
             let next = FakeSystem::default();
@@ -700,7 +766,7 @@ mod tests {
         assert!(w.start(&net, &system));
         assert_eq!(system.started(), [(b"MZ app 0.4.1".to_vec(), None)]);
         assert_eq!(w.app(), b"MZ app 0.4.1");
-        assert_eq!(install::skip_version(&w.layout), Some(v("0.5.0")));
+        assert_eq!(install::skipped(&w.layout, now_secs()).map(Skipped::version), Some(v("0.5.0")));
         assert!(system.told().is_empty());
     }
 
@@ -734,6 +800,10 @@ mod tests {
 
         fn with_splash(&self, _: &Status, work: &mut (dyn FnMut() + Send)) {
             work();
+        }
+
+        fn now(&self) -> u64 {
+            now_secs()
         }
     }
 
