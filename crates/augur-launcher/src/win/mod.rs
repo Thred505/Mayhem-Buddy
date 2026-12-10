@@ -111,7 +111,11 @@ impl System for Windows {
     }
 
     fn run_with_args(&self, app: &Path, args: &[OsString]) -> Result<i32, String> {
-        let status = Command::new(app).args(args).status().map_err(|e| e.to_string())?;
+        let status = Command::new(app)
+            .args(args)
+            .env(contract::LAUNCHER_VERSION, env!("CARGO_PKG_VERSION"))
+            .status()
+            .map_err(|e| e.to_string())?;
         Ok(status.code().unwrap_or(1))
     }
 
