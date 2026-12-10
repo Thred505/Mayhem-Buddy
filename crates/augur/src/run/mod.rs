@@ -10,8 +10,7 @@ use crate::watch::{Seen, Watch};
 use augur_core::builds::lift_number;
 use augur_core::combo::{self, AFTER_RESPAWN, Combo};
 use augur_core::game::{
-    Change, EVENT_CARDS, FAST_WINDOW, HEARTBEAT, NOT_A_BUY, POTIONS, Pace, SCAN_CARDS, SCAN_FAST, START_CAP,
-    StartEnd, StartGone, StartWindow, Status, Watcher, picks_due,
+    Change, EVENT_CARDS, FAST_WINDOW, HEARTBEAT, Pace, SCAN_CARDS, SCAN_FAST, Status, Watcher, picks_due,
 };
 use augur_core::geometry::{Layout, Rect, capture_rect, card_frames};
 use augur_core::live_fields;
@@ -26,6 +25,7 @@ use augur_core::reader::Ocr;
 use augur_core::reasons::Reasons;
 use augur_core::refresh::Outcome;
 use augur_core::riot::{self, Build, ItemFacts, Lockfile, Phase, Session, WindowMode};
+use augur_core::start::{NOT_A_BUY, POTIONS, START_CAP, StartEnd, StartGone, StartWindow};
 use augur_core::styles::StylePack;
 use augur_core::update::Updated;
 use augur_ui::lobby;

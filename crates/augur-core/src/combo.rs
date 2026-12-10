@@ -6,9 +6,9 @@
 //! Pure: the overlay paints what this returns.
 
 use crate::builds::PathRow;
-use crate::game::POTIONS;
 use crate::notes::{Scene, amount, base_item, label, shown};
 use crate::overlay::Item;
+use crate::start::POTIONS;
 use crate::styles::{Kind, Source};
 use std::time::Duration;
 
@@ -129,7 +129,7 @@ impl Combo {
 
 /// The "Start" tracker: your champion's main build's starting items (`BuildOption::starters`) you
 /// don't hold yet, in buying order, a repeated one once with how many copies are left, never a
-/// potion (`game::POTIONS`); expanded, with nothing to track. `held` is, per id, the most copies
+/// potion (`start::POTIONS`); expanded, with nothing to track. `held` is, per id, the most copies
 /// held at once since the game's start, one entry per copy; ids match by `notes::base_item`. `None`
 /// without a fresh answer from the game, or with no starting item left that the list has a name for.
 pub fn start(scene: &Scene, held: &[i64]) -> Option<Combo> {

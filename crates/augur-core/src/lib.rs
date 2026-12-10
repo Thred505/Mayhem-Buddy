@@ -28,6 +28,7 @@ pub mod refresh;
 pub mod riot;
 pub mod score;
 pub mod spell_pairs;
+pub mod start;
 pub mod styles;
 #[cfg(test)]
 pub(crate) mod testkit;
