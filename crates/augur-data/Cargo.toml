@@ -9,7 +9,5 @@ serde_json.workspace = true
 regex.workspace = true
 serde.workspace = true
 image.workspace = true
-# Not used directly: turns on gzip in augur-core's downloads for this tool only, so ARAMKit's
-# champion files arrive compressed (about 66 KB instead of 550 KB each). retry.rs's test also pins
-# ureq's error texts.
-ureq = { workspace = true, features = ["gzip"] }
+# gzip comes from augur-core. Named here for retry.rs, whose test pins ureq's error texts.
+ureq.workspace = true

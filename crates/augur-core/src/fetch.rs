@@ -1,4 +1,5 @@
 //! Downloads sit behind a trait, so tests can stand in for the network.
+//! Every download asks for gzip; a cap counts the unpacked bytes.
 
 use std::time::Duration;
 
@@ -150,6 +151,47 @@ mod tests {
         assert!(err.starts_with(&url), "{err}");
         assert_eq!(http.get_capped(&url, 2000).unwrap().len(), 2000);
         server.join().unwrap();
+    }
+
+    /// 2000 'x' bytes, gzip-encoded (Python's `gzip.compress(b"x" * 2000, mtime=0)`).
+    const GZIP_2000_X: [u8; 35] = [
+        31, 139, 8, 0, 0, 0, 0, 0, 2, 3, 171, 168, 24, 5, 163, 96, 20, 140, 130, 81, 48, 10, 70, 193, 80, 7,
+        0, 122, 101, 8, 41, 208, 7, 0, 0,
+    ];
+
+    /// A loopback server that answers two requests with `body` marked gzip-encoded, and returns
+    /// each request's head, lowercased.
+    fn serve_gzip(body: Vec<u8>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/f", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let mut heads = Vec::new();
+            for _ in 0..2 {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 2048];
+                let n = s.read(&mut buf).unwrap_or(0);
+                heads.push(String::from_utf8_lossy(&buf[..n]).to_lowercase());
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(head.as_bytes());
+                let _ = s.write_all(&body);
+            }
+            heads
+        });
+        (url, handle)
+    }
+
+    #[test]
+    fn a_body_is_asked_for_gzipped_and_capped_on_its_unpacked_size() {
+        let (url, server) = serve_gzip(GZIP_2000_X.to_vec());
+        let http = Http::unencrypted_for_tests(Timeouts::default());
+        assert_eq!(http.get_capped(&url, 2000).unwrap(), vec![b'x'; 2000]);
+        let err = http.get_capped(&url, 1000).unwrap_err();
+        assert!(err.starts_with(&url) && err.contains("larger than request limit"), "{err}");
+        let heads = server.join().unwrap();
+        assert!(heads.iter().all(|h| h.contains("accept-encoding: gzip")), "{heads:?}");
     }
 
     #[test]

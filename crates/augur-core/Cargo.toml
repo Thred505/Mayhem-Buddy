@@ -7,7 +7,9 @@ edition.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-ureq.workspace = true
+# gzip: every download asks for it, and GitHub sends the play-style list and card reasons in about a
+# seventh of their size. Each cap still holds on the unpacked bytes (fetch.rs's test).
+ureq = { workspace = true, features = ["gzip"] }
 rustls.workspace = true
 ring.workspace = true
 image.workspace = true
