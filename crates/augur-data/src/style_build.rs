@@ -811,6 +811,29 @@ mod tests {
     }
 
     #[test]
+    fn the_hand_styles_fill_both_damage_lists_where_a_champion_has_its_own_items() {
+        // The hand file against the shipped champions' damage: what the next build checks.
+        let edits = load_edits(include_str!("../../../data/styles.edits.json")).unwrap();
+        let (list, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
+        let damage = |who: &str| {
+            let c = pack.champions.iter().find(|c| c.name == who || c.alias == who)?;
+            list.champions.get(&c.id).map(|d| d.damage)
+        };
+        for e in &edits.styles {
+            let filled = !e.items.ap.is_empty() || !e.items.ad.is_empty();
+            for (who, o) in &e.overrides {
+                let empty = match (filled && o.items.is_some(), damage(who)) {
+                    (true, Some(Damage::Ap)) => e.items.ap.is_empty(),
+                    (true, Some(Damage::Ad)) => e.items.ad.is_empty(),
+                    _ => false,
+                };
+                assert!(!empty, "{}: {who} has its own items, but its damage's list is empty", e.id);
+            }
+        }
+    }
+
+    #[test]
     fn the_shipped_list_takes_these_champions_damage_from_their_main_build() {
         let (list, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
         let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
