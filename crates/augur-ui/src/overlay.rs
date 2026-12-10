@@ -1115,6 +1115,10 @@ mod tests {
             WIDEST_STYLE.1,
             true,
         ));
+        // Two names no card holds whole: the paint must cut them, and NoteFit must say so too.
+        for name in ["Ultimate Awakening chain", "Ultimate Unstoppable chain"] {
+            styles.push((name.into(), "a name too long".into(), name.into(), 3, false));
+        }
         let frame = frames(Layout::Three)[1];
         let card = |grade, note: String| Card { frame, grade, win_rate: None, note: Some(note) };
         // Each card, and the style it's for: its id and whom.
@@ -1152,6 +1156,7 @@ mod tests {
         // The styles with a lettered card the paint cut.
         let mut cut_lettered = std::collections::BTreeSet::new();
         for (c, label) in &cards {
+            // The note is each card's last text.
             at += shown(c);
             if !texts[at - 1].ink.galley.text().contains('…') {
                 continue;
@@ -1166,12 +1171,20 @@ mod tests {
                 Grade::Letter(_) => format!("{label}: \"{note}\": no split at one space fits {room} px"),
             });
         }
+        let long = |name: &str, n: u32| {
+            let note = format!("Builds {name} ({n} of 3)");
+            format!("{name} (a name too long): \"{note}\": no split at one space fits {width} px")
+        };
         let room = width - NOTE_STAR - NOTE_STAR_GAP;
         let want = [
+            long("Ultimate Awakening chain", 2),
+            long("Ultimate Awakening chain", 3),
+            long("Ultimate Unstoppable chain", 2),
+            long("Ultimate Unstoppable chain", 3),
             format!("the control: \"{control}\": no split at one space fits {width} px"),
             format!("the few-games control: \"{few_control}\": doesn't fit one line of {room} px"),
         ];
-        assert_eq!(cut, want, "only the two controls may be cut");
+        assert_eq!(cut, want, "only the two names too long and the two controls may be cut");
         // The data tool names chains with NoteFit, so it must say what the paint did, style by style.
         let fit = crate::note_fit::NoteFit::new();
         for (id, whom, style, full, star) in &styles {
@@ -1179,9 +1192,6 @@ mod tests {
             assert_eq!(fit.style_fits(style, *full, *star), !cut_lettered.contains(&label), "{label}");
         }
         assert!(!fit.fits(&control), "the control");
-        for name in ["Ultimate Awakening chain", "Ultimate Unstoppable chain"] {
-            assert!(!fit.style_fits(name, 3, false), "{name}: no split of its notes fits");
-        }
     }
 
     #[test]
@@ -1246,17 +1256,24 @@ mod tests {
                 counts: vec![],
             }),
         };
+        // The tracker waits while cards are up, so it's painted on its own as well.
+        let tracker = Overlay { cards: vec![], ..overlay.clone() };
         // From half a pixel a point to four: nothing divides by zero or goes off to infinity.
         for ppp in [0.5, 1.0, 2.0, 4.0] {
-            let shapes = painted(&overlay, ppp);
-            assert!(shapes.len() > 20, "{ppp}: {} shapes", shapes.len());
-            for shape in &shapes {
-                match shape {
-                    Shape::Mesh(m) => assert!(m.vertices.iter().all(|v| v.pos.is_finite()), "{ppp}"),
-                    Shape::Text(t) => assert!(t.pos.is_finite() && t.galley.size().is_finite(), "{ppp}"),
-                    other => assert!(!other.visual_bounding_rect().any_nan(), "{ppp}: {other:?}"),
+            for scene in [&overlay, &tracker] {
+                let shapes = painted(scene, ppp);
+                assert!(shapes.len() > 20, "{ppp}: {} shapes", shapes.len());
+                for shape in &shapes {
+                    match shape {
+                        Shape::Mesh(m) => assert!(m.vertices.iter().all(|v| v.pos.is_finite()), "{ppp}"),
+                        Shape::Text(t) => assert!(t.pos.is_finite() && t.galley.size().is_finite(), "{ppp}"),
+                        other => assert!(!other.visual_bounding_rect().any_nan(), "{ppp}: {other:?}"),
+                    }
                 }
             }
+            let shapes = painted(&tracker, ppp);
+            let title = texts(&shapes).iter().any(|t| t.galley.text().contains("Archmage loop"));
+            assert!(title, "{ppp}: the tracker is painted");
         }
     }
 
