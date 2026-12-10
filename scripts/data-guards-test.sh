@@ -232,6 +232,9 @@ fresh
 jqa starter.json '.aramhex_seq += 101'
 expect_fail "an AramHex seq 101 up (a typo)" 8 files
 fresh
+jqa starter.json '.aramhex_seq += 100'
+expect_pass "an AramHex seq exactly 100 up" files
+fresh
 jqa starter.json '.patch = "16.9"'
 expect_fail "the patch going back (16.23 -> 16.9)" 8 files
 fresh

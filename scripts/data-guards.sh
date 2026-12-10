@@ -19,6 +19,8 @@
 #      "ARAMKit …: … Its format may have changed" stops the build: compare a champion file of
 #      ARAMKit's by hand. If ARAMKit really has this little, delete data/sources/aramkit.json and
 #      build again.
+#      AramHex "… has a win rate of …; not taking it": the seq's own file is bad. Wait for
+#      AramHex's next seq.
 #      "Data Dragon is on X and CommunityDragon on Y" stops it too: wait a day, or pass
 #      --patch-mix and say so in the hand-over.
 #      A "Card text changed: <style id> (…)" line means that style ships its card names in place
@@ -28,6 +30,9 @@
 #      in a reviewed commit of its own on main (the record is a hand file: guard 5 FAILs a
 #      refresh that changes it). Once that commit is on origin/main, remove this worktree and its
 #      branch, then start again from step 1.
+#      "… deals ad damage, but items.ad is empty …" (or ap) stops the build: the hand file needs
+#      both lists. Fix data/styles.edits.json in a reviewed commit of its own on main first (guard
+#      5 FAILs a hand-file change inside a refresh), then start again from step 1 as below.
 #      A "no champion it names is offered any of its core cards" error stops the build: skip that
 #      champion (overrides.<Champion>.skip in data/styles.edits.json) in a reviewed commit of its
 #      own on main, then start again from step 1 in the same way.
@@ -71,8 +76,10 @@
 #      git rm it. Except sources/card-text.json: a <good-commit> from before the record has none,
 #      so keep main's (the build and the tests need it) and cp it into "$good/data" before step 4.
 #      Augur refuses a play-style list or card reasons that keep under a quarter of the styles or
-#      lines it holds. Guard 7 FAILs a publish that more than doubles them, so a rollback stays
-#      inside that. A deliberate rebuild that cuts more than three quarters reaches players only
+#      lines it holds. Guard 7 FAILs a publish that more than doubles them, so a rollback over one
+#      or two publishes stays inside that (each publish at most doubles, so two give exactly a
+#      quarter). A change that would more than double the styles or card lines goes out in two
+#      publishes. A deliberate rebuild that cuts more than three quarters reaches players only
 #      with a new app (its built-in list).
 #   3. Raise the versions above what main published, once (a second run raises them again):
 #        cargo run --release -p augur-data -- bump
@@ -198,7 +205,8 @@ drop() {
 
 # grow <what> <old> <new>: FAIL when <new> is more than twice <old>. Augur refuses a newer list or
 # card reasons that keep under a quarter of its own, so a publish must never more than double:
-# the rollback of a bad one would fall under that.
+# a rollback over one or two publishes (each at most doubles; two give exactly a quarter) stays
+# inside what Augur takes. A change that would more than double goes out in two publishes.
 grow() {
   if (($2 > 0 && $3 > 2 * $2)); then
     fail "7 counts: $1 rose from $2 to $3 (more than double; its rollback would fall under what Augur takes)"
