@@ -477,7 +477,7 @@ fn a_popup_over_the_cards_then_a_pick_as_they_come_back_is_a_known_pick() {
     *ocr.0.borrow_mut() = three_names();
     e.env.clicks = vec![(960, 450)];
     // The next look (the cards pace, in the watch) still finds them: the pick's animation. A click
-    // in the watch brings no look sooner: the click check's tests are in run.rs.
+    // in the watch brings no look sooner: the click check's tests are in run/tests/reader.rs.
     run_until(&mut r, &mut e, t0, &mut at, 3_300);
     assert!(read_log(&dir, "game-").contains("Clicked card 2"));
     e.env.screen = Some(no_cards());

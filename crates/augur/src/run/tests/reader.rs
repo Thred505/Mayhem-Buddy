@@ -1,0 +1,726 @@
+use super::*;
+
+#[test]
+fn only_notes_that_start_with_a_word_of_ours_lose_their_capital() {
+    let note = |n: Note| after_comma(&n);
+    assert_eq!(note(Note::Reason { line: "AP augment, you're AD".into() }), "AP augment, you're AD");
+    assert_eq!(note(Note::Feed { line: "Bees!!! feeds it: on-hit".into() }), "Bees!!! feeds it: on-hit");
+    assert_eq!(note(Note::Unlocks { style: "Punch loop".into(), star: false }), "unlocks Punch loop");
+    assert_eq!(
+        note(Note::Builds { style: "Punch loop".into(), n: 2, full: 2, star: false }),
+        "builds Punch loop (2 of 2)"
+    );
+    // A unique style's note keeps its star; the word after it loses its capital.
+    assert_eq!(note(Note::Unlocks { style: "Kamikaze".into(), star: true }), "✦ unlocks Kamikaze");
+    assert_eq!(
+        note(Note::Builds { style: "Bloodlust medic".into(), n: 2, full: 3, star: true }),
+        "✦ builds Bloodlust medic (2 of 3)"
+    );
+}
+
+/// A Mayhem game with the three cards up and read at `t0`.
+fn cards_up_at_t0<'a>(ocr: &'a Script, dir: &Path, t0: Instant) -> (Runner<'a>, FakeEnv) {
+    let mut r = Runner::new(ocr, pack(), dir, t0);
+    let mut env = FakeEnv::default();
+    in_mayhem_game(&mut env);
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    r.tick(&mut env, t0);
+    assert!(r.tracker.cards_up());
+    (r, env)
+}
+
+#[test]
+fn hidden_cards_say_so_and_keep_the_hook() {
+    let dir = logs_dir("run-hidden");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
+    let at = hide(&mut r, &mut env, &ocr, t0, 0);
+    assert!(r.tracker.hidden() && env.listening, "hidden keeps the hook");
+    assert_eq!(r.tracker.picks(), &[]);
+    let game = read_log(&dir, "game-");
+    assert!(game.contains("Cards hidden with no card clicked (0 clicks elsewhere): not a pick"), "{game}");
+    assert!(!game.contains("unknown pick"), "{game}");
+    unhide(&mut env, &ocr);
+    tick_until(&mut r, &mut env, t0, at, at + 300);
+    let game = read_log(&dir, "game-");
+    assert!(game.contains("The same cards are back") && !game.contains("that close wasn't a pick"), "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn hidden_cards_keep_the_cards_pace_for_twenty_seconds_and_the_hook_all_along() {
+    let dir = logs_dir("run-hidden-watch");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
+    let hidden = hide(&mut r, &mut env, &ocr, t0, 0);
+    let before = looks(&env);
+    tick_until(&mut r, &mut env, t0, hidden, hidden + 10_000);
+    let n = looks(&env) - before;
+    assert!((48..=51).contains(&n), "the cards pace: {n} looks in 10 s");
+    tick_until(&mut r, &mut env, t0, hidden + 10_000, hidden + 20_400);
+    let before = looks(&env);
+    tick_until(&mut r, &mut env, t0, hidden + 20_400, hidden + 30_400);
+    let n = looks(&env) - before;
+    assert!((19..=21).contains(&n), "a pick owed: {n} looks in 10 s");
+    assert!(env.listening, "the hook stays on through the hide");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_click_long_into_a_hide_counts_at_the_next_look() {
+    // Picked late, when dead: the cards back after a long hide, clicked at once.
+    // A pick is owed, so the looks come every 0.5 s and a click can't bring one sooner.
+    let dir = logs_dir("run-hidden-click");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
+    let hidden = hide(&mut r, &mut env, &ocr, t0, 0);
+    // The last look at +30.0 s, the next due at +30.5 s; a click at +30.25 s.
+    tick_until(&mut r, &mut env, t0, hidden, hidden + 30_250);
+    unhide(&mut env, &ocr);
+    env.clicks = vec![(960, 450)];
+    let before = looks(&env);
+    tick_until(&mut r, &mut env, t0, hidden + 30_250, hidden + 30_450);
+    assert_eq!(looks(&env), before, "no look before the pace's");
+    tick_until(&mut r, &mut env, t0, hidden + 30_450, hidden + 30_550);
+    assert_eq!(looks(&env) - before, 1);
+    assert!(read_log(&dir, "game-").contains("Clicked card 2"));
+    ocr.0.borrow_mut().clear();
+    close_cards(&mut r, &mut env, t0, hidden + 30_550);
+    assert_eq!(r.tracker.picks(), &[Pick::Known(2)]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_click_as_the_cards_go_is_the_pick_after_twenty_seconds_and_their_return_undoes_it() {
+    let dir = logs_dir("run-went");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
+    // A popup under the cursor: one look without the cards, then a click on card 2.
+    ocr.0.borrow_mut().clear();
+    env.screen = Some(capture_of(&screen_with_cards(false)).0);
+    r.tick(&mut env, ms(t0, 200));
+    env.clicks = vec![(960, 450)];
+    let gone = close_cards(&mut r, &mut env, t0, 200);
+    let game = read_log(&dir, "game-");
+    assert!(
+        game.contains("Cards hidden right after a click on card 2: that's the pick unless they come back"),
+        "{game}"
+    );
+    assert_eq!(r.tracker.picks(), &[]);
+    // The watch ends with no Back: that click was the pick, for the notes; the hook stays on.
+    tick_until(&mut r, &mut env, t0, gone, 21_500);
+    assert!(read_log(&dir, "game-").contains("Picked Sneakerhead (clicked as the cards went out of view)"));
+    assert_eq!(r.tracker.picks(), &[Pick::Known(2)]);
+    assert!(r.tracker.hidden() && env.listening, "still hidden, the hook on");
+    // Past the fast window, at the heartbeat: find a look, then click 100 ms after it, with the
+    // cards back. The look comes half a second after the last (the floor), not at once.
+    tick_until(&mut r, &mut env, t0, 21_500, 28_000);
+    let (before, mut at) = (looks(&env), 28_000);
+    while looks(&env) == before {
+        at += 50;
+        r.tick(&mut env, ms(t0, at));
+    }
+    unhide(&mut env, &ocr);
+    env.clicks = vec![(592, 450)];
+    let before = looks(&env);
+    tick_until(&mut r, &mut env, t0, at + 100, at + 450);
+    assert_eq!(looks(&env), before, "no look within half a second of the last");
+    tick_until(&mut r, &mut env, t0, at + 450, at + 550);
+    assert_eq!(looks(&env) - before, 1, "the click's look, at the floor");
+    let game = read_log(&dir, "game-");
+    assert!(
+        game.contains("The same cards are back: that close wasn't a pick") && game.contains("Clicked card 1"),
+        "{game}"
+    );
+    assert_eq!(r.tracker.picks(), &[]);
+    ocr.0.borrow_mut().clear();
+    close_cards(&mut r, &mut env, t0, at + 550);
+    assert_eq!(r.tracker.picks(), &[Pick::Known(1)]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_pentakill_screen_clicked_as_it_went_stays_the_event_s_at_the_settle_and_at_the_next_screen() {
+    // The runner's pick count asks `closed()` which screen a pick came from as it lands.
+    // Clicked as the cards went, the pick lands at the settle or at the next screen: each time
+    // from the hidden screen, so the event's pick stays the event's and level 3's stays owed.
+    let dir = logs_dir("run-went-event");
+    let t0 = Instant::now();
+    let mut event = pack();
+    for (a, id) in event.augments.iter_mut().zip([EVENT_CARDS[1], EVENT_CARDS[2], EVENT_CARDS[0]]) {
+        a.id = id;
+    }
+    for next_screen in [false, true] {
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let mut r = Runner::new(&ocr, event.clone(), &dir, t0);
+        let mut env = FakeEnv::default();
+        in_mayhem_game(&mut env);
+        env.build(3, false);
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        r.tick(&mut env, t0);
+        // A look without the cards, a click on card 2 (THRASH's id) as they go, then the hide.
+        ocr.0.borrow_mut().clear();
+        env.screen = Some(capture_of(&screen_with_cards(false)).0);
+        r.tick(&mut env, ms(t0, 200));
+        env.clicks = vec![(960, 450)];
+        let gone = close_cards(&mut r, &mut env, t0, 200);
+        assert_eq!(r.tracker.picks(), &[], "next screen {next_screen}");
+        if next_screen {
+            // Within the watch: two cards changed, another screen.
+            *ocr.0.borrow_mut() = vec![line("Blade Waltz", 0.26), line("Mystic Punch", 0.5)];
+            env.screen = Some(capture_of(&screen_with_cards(true)).0);
+            tick_until(&mut r, &mut env, t0, gone, gone + 500);
+            assert!(r.tracker.cards_up());
+        } else {
+            tick_until(&mut r, &mut env, t0, gone, 21_500);
+            assert!(r.tracker.hidden(), "settled, still hidden");
+        }
+        assert_eq!(r.tracker.picks(), &[Pick::Known(EVENT_CARDS[2])], "next screen {next_screen}");
+        let events: Vec<bool> = r.counts.iter().map(|c| matches!(c, Counts::Event)).collect();
+        assert_eq!((events, r.regular_picks()), (vec![true], 0), "next screen {next_screen}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_failed_capture_while_hidden_drops_the_click_held_for_the_next_look() {
+    let dir = logs_dir("run-hidden-no-look");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
+    let at = hide(&mut r, &mut env, &ocr, t0, 0);
+    env.clicks = vec![(960, 450)];
+    env.screen = None; // the capture fails
+    tick_until(&mut r, &mut env, t0, at, at + 250);
+    unhide(&mut env, &ocr);
+    tick_until(&mut r, &mut env, t0, at + 250, at + 700);
+    let game = read_log(&dir, "game-");
+    assert!(game.contains("The same cards are back") && !game.contains("Clicked card 2"), "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn hidden_cards_that_never_come_back_are_an_unknown_pick_at_the_game_s_end() {
+    let dir = logs_dir("run-hidden-gone");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
+    let at = hide(&mut r, &mut env, &ocr, t0, 0);
+    assert_eq!(r.tracker.picks(), &[], "no pick until the game's end");
+    env.hook_events = 1234;
+    env.hook_late = 16;
+    env.session("EndOfGame", 2400, 77);
+    tick_until(&mut r, &mut env, t0, at, at + 2_000);
+    let game = read_log(&dir, "game-");
+    let unknown =
+        game.find("Cards closed without a click on a card (0 clicks elsewhere): unknown pick").expect(&game);
+    assert!(unknown < game.find("Game over").expect(&game), "{game}");
+    assert!(game.contains("Picks recorded: unknown"), "{game}");
+    assert!(game.contains("Cards hidden: 1 time, "), "{game}");
+    assert!(
+        game.contains("Mouse hook: 1234 mouse events, the slowest reached Augur 16 ms after it happened"),
+        "{game}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_new_reader_lines_read_as_planned() {
+    let dir = logs_dir("run-reader-lines");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
+    // A pixel "no", then a click outside every frame as the cards come back: the next look
+    // reads them and applies the held click.
+    ocr.0.borrow_mut().clear();
+    env.screen = Some(capture_of(&screen_with_cards(false)).0);
+    tick_until(&mut r, &mut env, t0, 0, 400);
+    env.clicks = vec![(10, 10)];
+    unhide(&mut env, &ocr);
+    tick_until(&mut r, &mut env, t0, 400, 1_000);
+    let game = read_log(&dir, "game-");
+    assert!(
+        game.contains(
+            "Click outside the cards at x 0.005, y 0.009 of the game window, made while they were out of view"
+        ),
+        "{game}"
+    );
+    // The same, with a click on card 2: the cards stay, so it wasn't the pick.
+    ocr.0.borrow_mut().clear();
+    env.screen = Some(capture_of(&screen_with_cards(false)).0);
+    tick_until(&mut r, &mut env, t0, 1_000, 1_600);
+    env.clicks = vec![(960, 450)];
+    unhide(&mut env, &ocr);
+    tick_until(&mut r, &mut env, t0, 1_600, 5_000);
+    let game = read_log(&dir, "game-");
+    assert!(game.contains("Clicked card 2"), "{game}");
+    assert!(game.contains("The cards stayed after the click on card 2: it wasn't the pick"), "{game}");
+    // The game ends with the hook having seen nothing.
+    env.session("EndOfGame", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 5_000, 7_000);
+    let game = read_log(&dir, "game-");
+    assert!(game.contains("Mouse hook: no mouse events this game"), "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_game_without_a_hide_says_so() {
+    let dir = logs_dir("run-hidden-never");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
+    env.session("EndOfGame", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 0, 2_000);
+    assert!(read_log(&dir, "game-").contains("Cards hidden: never"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn hidden_cards_followed_by_other_cards_are_an_unknown_pick_before_the_new_cards() {
+    let dir = logs_dir("run-hidden-next");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
+    let at = hide(&mut r, &mut env, &ocr, t0, 0);
+    // `pack()` holds only names 1–4: another screen is those names in other slots.
+    *ocr.0.borrow_mut() =
+        vec![line("Blade Waltz", 0.26), line("Mystic Punch", 0.5), line("Sneakerhead", 0.74)];
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    tick_until(&mut r, &mut env, t0, at, at + 400);
+    let game = read_log(&dir, "game-");
+    assert!(game.find("unknown pick").expect(&game) < game.rfind("Cards: ").unwrap(), "{game}");
+    assert_eq!(r.tracker.picks(), &[Pick::Unknown]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn clicks_outside_the_cards_say_where_they_landed_five_times_a_screen() {
+    let dir = logs_dir("run-outside");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
+    // Under the right card's frame (y 227–691 at 1080p): 1301/1920, 712/1080; then five more.
+    env.clicks = vec![(1301, 712), (10, 10), (20, 10), (30, 10), (40, 10), (50, 10), (60, 10)];
+    tick_until(&mut r, &mut env, t0, 0, 300);
+    let game = read_log(&dir, "game-");
+    assert!(game.contains("Click outside the cards at x 0.678, y 0.659 of the game window"), "{game}");
+    assert_eq!(game.matches("Click outside the cards").count(), 5, "{game}");
+    env.clicks = vec![(960, 450)];
+    tick_until(&mut r, &mut env, t0, 300, 500);
+    ocr.0.borrow_mut().clear();
+    close_cards(&mut r, &mut env, t0, 500);
+    let game = read_log(&dir, "game-");
+    let more = game.find("…and 2 more clicks outside the cards").expect(&game);
+    assert!(more < game.find("Picked Sneakerhead").expect(&game), "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_card_read_late_is_logged_once() {
+    // Smolder's 23:10:35 screen: one card unread at first.
+    let dir = logs_dir("run-read-late");
+    let ocr = Script(std::cell::RefCell::new(vec![line("Mystic Punch", 0.26), line("Sneakerhead", 0.5)]));
+    let t0 = Instant::now();
+    let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
+    assert!(read_log(&dir, "game-").contains("| (unread)"));
+    *ocr.0.borrow_mut() = three_cards().0.unwrap();
+    tick_until(&mut r, &mut env, t0, 0, 12_000);
+    assert_eq!(read_log(&dir, "game-").matches("Card 3 read: Symphony of War").count(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reads_the_cards_tracks_a_click_and_records_the_pick() {
+    let dir = logs_dir("pick");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut rated = pack();
+    rated.rates = [(1, vec![5420, 4980, 0, 5130])].into_iter().collect();
+    let mut r = Runner::new(&ocr, rated, &dir, t0);
+    let mut env = FakeEnv::default();
+    in_mayhem_game(&mut env);
+    let (cards, _, _) = capture_of(&screen_with_cards(true));
+    let (empty, _, _) = capture_of(&screen_with_cards(false));
+    env.screen = Some(cards);
+    // Level 3: a pick is due, so the reader looks right away; the cards are up, so it looks
+    // again in a fifth of a second.
+    assert_eq!(r.tick(&mut env, t0), ms(t0, 200));
+    assert_eq!(r.status(), Status::ReadingCards);
+    assert!(env.listening);
+    env.clicks = vec![(960, 450), (960, 760)];
+    r.tick(&mut env, ms(t0, 200));
+    env.screen = Some(empty);
+    for at in [400, 600, 800, 1000] {
+        r.tick(&mut env, ms(t0, at));
+        assert!(env.listening, "under a second without cards can be a flicker or a reroll's flip");
+    }
+    r.tick(&mut env, ms(t0, 1200));
+    assert!(!env.listening);
+    assert_eq!(r.status(), Status::InGame);
+    let game = read_log(&dir, "game-");
+    for line in [
+        "Cards: S 54.2% Mystic Punch | B 49.8% Sneakerhead | few games Symphony of War",
+        "Clicked card 2",
+        "Picked Sneakerhead",
+    ] {
+        assert!(game.contains(line), "{line:?} in\n{game}");
+    }
+    assert_eq!(game.matches("Clicked card").count(), 1, "the reroll button is outside the frames");
+    // Picked: the fast window, a look every half second; after it, the heartbeat.
+    assert_eq!(r.tick(&mut env, ms(t0, 2000)), ms(t0, 2500));
+    env.session("EndOfGame", 2400, 77);
+    r.tick(&mut env, ms(t0, 4000));
+    let game = read_log(&dir, "game-");
+    assert!(game.contains("Card reader: 8 looks ("), "{game}");
+    assert!(game.contains("), 1 of them read text ("), "{game}");
+    assert!(
+        game.contains(
+            "Card reader in 0.1 min of game: a pick owed alive 1 look in 0.0 min; dead 0 in 0.0 min; \
+             fast window 1 in 0.0 min (21 a minute); nothing owed 0 in 0.0 min; after the 4th pick 0 in \
+             0.0 min; cards up 6 in 0.0 min (300 a minute)"
+        ),
+        "{game}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_reroll_clears_the_click_and_a_close_without_a_choice_is_unknown() {
+    let dir = logs_dir("reroll");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    in_mayhem_game(&mut env);
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    r.tick(&mut env, t0);
+    env.clicks = vec![(960, 450)];
+    r.tick(&mut env, ms(t0, 500));
+    // The middle card rerolls. The band memo trusts a read for 10 s, then reads again.
+    *ocr.0.borrow_mut() =
+        vec![line("Mystic Punch", 0.26), line("Blade Waltz", 0.5), line("Symphony of War", 0.74)];
+    r.tick(&mut env, ms(t0, 11_000));
+    // Hidden with no card chosen, then another screen: the hidden one was an unknown pick.
+    let at = hide(&mut r, &mut env, &ocr, t0, 11_000);
+    *ocr.0.borrow_mut() = vec![line("Blade Waltz", 0.26), line("Mystic Punch", 0.5)];
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    tick_until(&mut r, &mut env, t0, at, at + 500);
+    let game = read_log(&dir, "game-");
+    for line in [
+        "Clicked card 2",
+        "Reroll, card 2: Sneakerhead -> Blade Waltz. Cards: S Mystic Punch | A Blade Waltz | few games Symphony of War",
+        "Card 2 changed after the click: it was a reroll",
+        "Cards closed without a click on a card (1 click elsewhere): unknown pick",
+    ] {
+        assert!(game.contains(line), "{line:?} in\n{game}");
+    }
+    assert_eq!(r.tracker.picks(), &[Pick::Unknown]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn play_styles_add_notes_the_lines_under_the_cards_and_what_to_buy_while_dead() {
+    let dir = logs_dir("styles");
+    let ocr = Script(std::cell::RefCell::new(vec![
+        line("Mystic Punch", 0.26),
+        line("Sneakerhead", 0.5),
+        line("Symphony of War", 0.74),
+    ]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    r.swap_styles(styles(), "built in", &[]);
+    let mut env = FakeEnv::default();
+    in_mayhem_game(&mut env);
+    env.build(3, false);
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    r.tick(&mut env, t0);
+    env.clicks = vec![(500, 450)];
+    r.tick(&mut env, ms(t0, 200));
+    let at = close_cards(&mut r, &mut env, t0, 200);
+    // Level 7: new cards (only Sneakerhead was on the last screen, so it's a new one), and
+    // Mystic Punch has started the loop.
+    *ocr.0.borrow_mut() = vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5)];
+    env.build(7, false);
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    let level7 = 2000.max(at + 200);
+    for step in 0..3 {
+        r.tick(&mut env, ms(t0, level7 + step * 200));
+    }
+    env.build(7, true);
+    r.tick(&mut env, ms(t0, level7 + 2000));
+    r.tick(&mut env, ms(t0, level7 + 4000)); // still dead: said once
+    let game = read_log(&dir, "game-");
+    for line in [
+        "Live stats: abilityHaste, critChance",
+        "Cards: S Mystic Punch, unlocks Punch loop | B Sneakerhead | few games Symphony of War",
+        "Picked Mystic Punch",
+        "Cards: B Sneakerhead, +60 haste → 145 / 135 | A Blade Waltz | (unread)",
+        "Under the cards: Punch loop: Weave autos between spells. / haste 85 / 135 · Q 2.2 s, W 7.6 s",
+        "Dead: Punch loop · haste 85 / 135; buy Malignance",
+    ] {
+        assert!(game.contains(line), "{line:?} in\n{game}");
+    }
+    assert_eq!(game.matches("Live stats:").count(), 1);
+    assert_eq!(game.matches("Dead:").count(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_card_reasons_add_why_a_card_stands_out_on_your_champion() {
+    let dir = logs_dir("reasons");
+    let ocr =
+        FakeOcr(Some(vec![line("Eureka", 0.26), line("Sneakerhead", 0.5), line("Symphony of War", 0.74)]));
+    let t0 = Instant::now();
+    // Eureka, at S for Annie, has a line in the built-in reasons.
+    let mut eureka = pack();
+    eureka.augments.push(Augment { id: 1030, name: "Eureka".into(), rarity: Rarity::Gold, tags: vec![] });
+    eureka.tiers.insert(1, "SB?AS".into());
+    let reasons = crate::built_in_reasons();
+    let why = reasons.strong(1, 1030).expect("a line for Eureka on Annie").to_string();
+    let mut r = Runner::new(&ocr, eureka, &dir, t0);
+    r.swap_styles(styles(), "built in", &[]);
+    r.swap_reasons(reasons, "built in");
+    let mut env = FakeEnv::default();
+    in_mayhem_game(&mut env);
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    r.tick(&mut env, t0);
+    let game = read_log(&dir, "game-");
+    let line = format!("Cards: S Eureka, {why} | B Sneakerhead | few games Symphony of War");
+    assert!(game.contains(&line), "{line:?} in\n{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn live_stats_wait_for_an_answer_that_has_them() {
+    let dir = logs_dir("stats-wait");
+    let ocr = FakeOcr(None);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    in_mayhem_game(&mut env);
+    r.tick(&mut env, t0);
+    r.tick(&mut env, ms(t0, 2000));
+    env.build(3, false);
+    r.tick(&mut env, ms(t0, 4000));
+    r.tick(&mut env, ms(t0, 6000));
+    let game = read_log(&dir, "game-");
+    assert_eq!(game.matches("Live stats: none yet").count(), 1, "{game}");
+    assert_eq!(game.matches("Live stats: abilityHaste, critChance").count(), 1, "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_build_older_than_ten_seconds_shows_no_numbers() {
+    let dir = logs_dir("stale");
+    let ocr = Script(std::cell::RefCell::new(vec![
+        line("Mystic Punch", 0.26),
+        line("Sneakerhead", 0.5),
+        line("Symphony of War", 0.74),
+    ]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    r.swap_styles(styles(), "built in", &[]);
+    let mut env = FakeEnv::default();
+    in_mayhem_game(&mut env);
+    env.build(3, false);
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    r.tick(&mut env, t0);
+    env.clicks = vec![(500, 450)];
+    r.tick(&mut env, ms(t0, 200));
+    let at = close_cards(&mut r, &mut env, t0, 200);
+    // The game stops answering; new cards come up well over ten seconds after the last answer.
+    env.live = Some((500, String::new()));
+    *ocr.0.borrow_mut() = vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5)];
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    let later = at + 20_000;
+    for step in 0..3 {
+        r.tick(&mut env, ms(t0, later + step * 200));
+    }
+    let game = read_log(&dir, "game-");
+    assert!(game.contains("Cards: B Sneakerhead, builds Punch loop (2 of 2) | A Blade Waltz"), "{game}");
+    assert!(!game.contains("+60 haste → 145"), "{game}");
+    for l in game.lines().filter(|l| l.contains("Under the cards:")) {
+        assert!(!l.contains("haste"), "{l}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn saved_card_images_are_removed_at_startup_and_when_a_game_ends() {
+    let dir = logs_dir("clear-bands");
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["band-001.png", "band-002.png"] {
+        std::fs::write(dir.join(name), "x").unwrap();
+    }
+    let ocr = FakeOcr(None);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    assert!(!dir.join("band-001.png").exists(), "leftovers from an earlier run go at startup");
+    assert!(read_log(&dir, "augur.log").contains("Removed 2 saved card images"));
+    let mut env = FakeEnv::default();
+    in_mayhem_game(&mut env);
+    r.tick(&mut env, t0);
+    std::fs::write(dir.join("band-003.png"), "x").unwrap();
+    env.session("EndOfGame", 2400, 77);
+    r.tick(&mut env, ms(t0, 2000));
+    assert!(!dir.join("band-003.png").exists(), "this game's images go when it ends");
+    let game = read_log(&dir, "game-");
+    assert!(game.contains("Removed 1 saved card image"), "{game}");
+    assert!(!game.contains("Removed 1 saved card images"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn four_cards_are_shown_and_their_fourth_frame_takes_a_click() {
+    let dir = logs_dir("four");
+    let ocr = FakeOcr(Some(vec![
+        line("Mystic Punch", 0.141),
+        line("Sneakerhead", 0.38),
+        line("Symphony of War", 0.62),
+        line("Blade Waltz", 0.859),
+    ]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    in_mayhem_game(&mut env);
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    r.tick(&mut env, t0);
+    env.clicks = vec![(1512, 450)];
+    r.tick(&mut env, ms(t0, 500));
+    close_cards(&mut r, &mut env, t0, 500);
+    let game = read_log(&dir, "game-");
+    for line in [
+        "Cards: S Mystic Punch | B Sneakerhead | few games Symphony of War | A Blade Waltz",
+        "Clicked card 4",
+        "Picked Blade Waltz",
+    ] {
+        assert!(game.contains(line), "{line:?} in\n{game}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn clicks_made_while_league_is_behind_are_dropped() {
+    let dir = logs_dir("background");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    in_mayhem_game(&mut env);
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    r.tick(&mut env, t0);
+    let front = env.window;
+    env.window = front.map(|w| Window { foreground: false, ..w });
+    env.clicks = vec![(960, 450)];
+    r.tick(&mut env, ms(t0, 500));
+    env.window = front;
+    close_cards(&mut r, &mut env, t0, 500);
+    let game = read_log(&dir, "game-");
+    assert!(game.contains("Cards hidden with no card clicked (0 clicks elsewhere): not a pick"), "{game}");
+    assert!(!game.contains("Clicked card"), "{game}");
+    assert_eq!(r.tracker.picks(), &[]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn says_once_per_game_that_the_mouse_hook_was_refused() {
+    let dir = logs_dir("hook");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv { refuse_hook: true, ..FakeEnv::default() };
+    in_mayhem_game(&mut env);
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    r.tick(&mut env, t0);
+    let at = close_cards(&mut r, &mut env, t0, 0);
+    assert!(!r.tracker.cards_up(), "the cards hidden");
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    // Hidden cards keep the cards-up pace for a while.
+    r.tick(&mut env, ms(t0, at + 500));
+    assert!(r.tracker.cards_up(), "the same cards back");
+    let game = read_log(&dir, "game-");
+    let line = "The mouse hook was refused, so picks will be unknown";
+    assert_eq!(game.matches(line).count(), 1, "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn says_once_per_game_that_a_full_read_found_cards_the_pixel_check_missed() {
+    let dir = logs_dir("pixel-missed");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    in_mayhem_game(&mut env);
+    // Cards up that the pixel check doesn't see.
+    env.screen = Some(capture_of(&screen_with_cards(false)).0);
+    let mut now = t0;
+    while now < ms(t0, 29_000) {
+        now = r.tick(&mut env, now);
+    }
+    assert!(!r.tracker.cards_up());
+    while now < ms(t0, 31_000) {
+        now = r.tick(&mut env, now);
+    }
+    assert!(r.tracker.cards_up(), "the full read at 30 s found them");
+    // They close; then another screen the pixel check misses.
+    ocr.0.borrow_mut().clear();
+    while now < ms(t0, 50_000) {
+        now = r.tick(&mut env, now);
+    }
+    assert!(!r.tracker.cards_up());
+    *ocr.0.borrow_mut() = three_cards().0.unwrap();
+    while now < ms(t0, 85_000) {
+        now = r.tick(&mut env, now);
+    }
+    assert!(r.tracker.cards_up(), "the next full read found them too");
+    let said = "Cards read though the pixel check missed them";
+    let game = read_log(&dir, "game-");
+    assert_eq!(game.matches(said).count(), 1, "{game}");
+    // The game ends and another starts, on the same screen: said again, once.
+    env.session("EndOfGame", 2400, 77);
+    while now < ms(t0, 90_000) {
+        now = r.tick(&mut env, now);
+    }
+    env.session("InProgress", 2400, 78);
+    while now < ms(t0, 130_000) {
+        now = r.tick(&mut env, now);
+    }
+    assert!(r.tracker.cards_up(), "the second game's full read found them");
+    let games = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("game-"))
+        .count();
+    assert_eq!(games, 2);
+    let second = read_log(&dir, "game-");
+    assert_eq!(second.matches(said).count(), 1, "{second}");
+}
+
+#[test]
+fn the_unknown_pick_line_counts_the_clicks_outside_the_cards() {
+    let dir = logs_dir("clicks");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    in_mayhem_game(&mut env);
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    r.tick(&mut env, t0);
+    env.clicks = vec![(960, 760), (100, 100)];
+    r.tick(&mut env, ms(t0, 500));
+    // Hidden with no card clicked, then another screen.
+    let at = hide(&mut r, &mut env, &ocr, t0, 500);
+    *ocr.0.borrow_mut() = vec![line("Blade Waltz", 0.26), line("Mystic Punch", 0.5)];
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    tick_until(&mut r, &mut env, t0, at, at + 500);
+    let game = read_log(&dir, "game-");
+    assert!(
+        game.contains("Cards closed without a click on a card (2 clicks elsewhere): unknown pick"),
+        "{game}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
