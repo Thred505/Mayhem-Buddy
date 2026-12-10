@@ -143,12 +143,21 @@ mod spell_rows {
         BTreeMap::<i64, String>::deserialize(d)?
             .into_iter()
             .map(|(id, row)| {
-                let pairs = row.split_whitespace().map(pair).collect::<Option<Vec<PairRate>>>();
-                pairs
-                    .map(|p| (id, p))
-                    .ok_or_else(|| D::Error::custom(format!("spells for champion {id}: {row:?}")))
+                let pairs =
+                    row.split_whitespace().map(|t| pair(t).ok_or(t)).collect::<Result<Vec<PairRate>, &str>>();
+                pairs.map(|p| (id, p)).map_err(|bad| {
+                    D::Error::custom(format!("spells for champion {id}: bad pair {:?}", first_40(bad)))
+                })
             })
             .collect()
+    }
+
+    /// `token`'s first 40 characters, and "…" when it had more: a hand-made row can be megabytes.
+    fn first_40(token: &str) -> String {
+        match token.char_indices().nth(40) {
+            Some((at, _)) => format!("{}…", &token[..at]),
+            None => token.to_string(),
+        }
     }
 
     /// "4+32:4995".
@@ -210,8 +219,10 @@ impl DataPack {
                 return Err(format!("data pack: spells for champion {id}, which isn't in the champion list"));
             }
             let pair_ok = |p: &PairRate| 0 < p.spells[0] && p.spells[0] < p.spells[1] && p.rate <= 10_000;
-            let distinct = row.iter().enumerate().all(|(i, p)| row[..i].iter().all(|q| q.spells != p.spells));
-            if row.is_empty() || row.len() > MAX_SPELL_PAIRS || !row.iter().all(pair_ok) || !distinct {
+            // Last: it compares every pair with every other, so a row too long is refused first.
+            let distinct =
+                || row.iter().enumerate().all(|(i, p)| row[..i].iter().all(|q| q.spells != p.spells));
+            if row.is_empty() || row.len() > MAX_SPELL_PAIRS || !row.iter().all(pair_ok) || !distinct() {
                 return Err(format!("data pack: champion {id} has a bad spell row"));
             }
         }
@@ -495,5 +506,35 @@ mod tests {
         assert_eq!(percent(50.0), "50.0%");
         assert_eq!(percent(54.25), "54.3%");
         assert_eq!(percent(f32::from(4996u16) / 100.0), "50.0%");
+    }
+
+    #[test]
+    fn a_spell_row_at_the_cap_is_refused_before_its_pairs_are_compared() {
+        use crate::refresh::MAX_PACK_BYTES;
+        // One champion's row as long as the pack's size cap allows: "1+100000:0 " is 11 bytes a
+        // pair, distinct and each valid. Comparing them all takes minutes.
+        let mut p = sample_pack();
+        let id = p.champions[0].id;
+        let n = (MAX_PACK_BYTES - p.to_json().len() - 64) / 11;
+        p.spells.insert(id, (0..n as i64).map(|i| PairRate { spells: [1, 100_000 + i], rate: 0 }).collect());
+        let json = p.to_json();
+        assert!(json.len() <= MAX_PACK_BYTES, "{} bytes", json.len());
+        // Parsed untimed; the check is what's timed.
+        let p: DataPack = serde_json::from_str(&json).unwrap();
+        let checked = crate::testkit::within(std::time::Duration::from_secs(1), move || p.validate());
+        assert_eq!(checked, Some(Err(format!("data pack: champion {id} has a bad spell row"))));
+    }
+
+    #[test]
+    fn a_bad_spell_pair_is_named_alone_in_the_error() {
+        let json = sample_pack().to_json().replace("4+32:4995", "4+32:4995 4+x:5000");
+        let e = DataPack::from_json(&json).unwrap_err();
+        assert!(e.contains(r#"spells for champion 1: bad pair "4+x:5000""#), "{e}");
+        // A long one is cut to 40 characters.
+        let long = format!("4+32:{}", "9".repeat(4000));
+        let json = sample_pack().to_json().replace("4+32:4995", &format!("4+32:4995 {long}"));
+        let e = DataPack::from_json(&json).unwrap_err();
+        assert!(e.contains(&format!("bad pair \"{}…\"", &long[..40])), "{e}");
+        assert!(e.len() < 200, "{} bytes: {e}", e.len());
     }
 }

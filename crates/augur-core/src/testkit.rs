@@ -78,6 +78,20 @@ pub fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
+/// `f`'s result when it returns within `limit`. It runs on a thread of its own, so a test can time a
+/// check without waiting out a slow one: past `limit` this gives `None`, and the thread runs on
+/// until the test binary ends. A panic in `f` gives `None` too, after the panic's own report.
+pub fn within<T: Send + 'static>(
+    limit: std::time::Duration,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(limit).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

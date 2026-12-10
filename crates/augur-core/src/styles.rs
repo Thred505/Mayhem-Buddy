@@ -559,8 +559,9 @@ fn check(s: &Style, pack: &StylePack) -> Result<(), String> {
             } else {
                 t.spells.is_empty()
             };
-        let held_ok = t.hold.as_ref().is_none_or(|h| hold_ok(t, h));
-        if !(t.value.is_finite() && t.value >= 0.0) || !spells_ok || !held_ok {
+        // After the spells: a hold is checked against them, one by one.
+        let held_ok = || t.hold.as_ref().is_none_or(|h| hold_ok(t, h));
+        if !(t.value.is_finite() && t.value >= 0.0) || !spells_ok || !held_ok() {
             return Err(format!("bad target for champion {champ}"));
         }
     }
@@ -1696,5 +1697,26 @@ pub(crate) mod tests {
         let mut skipped = missile.clone();
         skipped.skip = vec![1];
         assert!(!skipped.suits(1, &mage));
+    }
+
+    #[test]
+    fn a_target_at_the_cap_whose_spells_fail_is_dropped_before_its_hold_is_checked() {
+        // One target with as many spell names as the list's size cap allows, none a slot, and a
+        // hold naming each: checking the hold against the spells takes seconds.
+        let mut s = sample_styles(1);
+        let names: Vec<String> = (0..43_000).map(|i| format!("S{i}")).collect();
+        let ranks = names.iter().map(|n| (n.clone(), 1)).collect();
+        let style = &mut s.styles[0];
+        let champion = *style.targets.keys().next().unwrap();
+        style.targets.insert(
+            champion,
+            Target { spells: names, value: 135.0, hold: Some(Hold { ranks, value: 10.0 }) },
+        );
+        let json = s.to_json();
+        assert!(json.len() <= MAX_STYLES_BYTES, "{} bytes", json.len());
+        // The check alone is timed: parsing a list this size takes a few hundred ms in a debug build.
+        let style = s.styles[0].clone();
+        let checked = crate::testkit::within(std::time::Duration::from_secs(1), move || check(&style, &s));
+        assert_eq!(checked, Some(Err(format!("bad target for champion {champion}"))));
     }
 }
