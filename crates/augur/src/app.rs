@@ -110,6 +110,7 @@ pub fn run(
                 .updated_to(crate::just_updated_to())
                 .held_back(crate::held_back());
             fonts::install(&ctx, UiFaces::segoe(&windows_fonts()));
+            augur_ui::shell::no_keyboard_zoom(&ctx);
             ctx.send_viewport_cmd(ViewportCommand::SetTheme(SystemTheme::Dark));
             start_workers(
                 &ctx,

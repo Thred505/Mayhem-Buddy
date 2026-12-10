@@ -27,6 +27,13 @@ pub const CLEARED_FOR: Duration = Duration::from_secs(2);
 /// double click on No or Yes would land on Quit or Open logs. Longer than a double click's gap.
 const SETTLE_FOR: Duration = Duration::from_millis(500);
 
+/// Turn egui's Ctrl and + / − / 0 zoom off. Augur's windows share one context, so the zoom would
+/// apply to all of them while one has the keyboard: the spells window is sized from the monitor's
+/// scale alone, so its content would be cut off, or a see-through part of it would take clicks.
+pub fn no_keyboard_zoom(ctx: &egui::Context) {
+    ctx.options_mut(|o| o.zoom_with_keyboard = false);
+}
+
 /// The overlay window's title. Not "Augur": the one-Augur guard raises the window it finds by
 /// that title, and that has to be the main one.
 pub const OVERLAY_TITLE: &str = "Augur overlay";
@@ -1245,6 +1252,46 @@ mod tests {
         Shared::lock(&sh).view.logs_on = false;
         let off = shown(&ctx, &mut shell, t);
         assert!(!has(&off, "Delete all logs?") && !has(&off, "Clear logs"), "{off:?}");
+    }
+
+    #[test]
+    fn ctrl_minus_doesn_t_zoom_the_windows() {
+        let zoom_after_ctrl_minus = |ctx: &Context| {
+            let key = egui::Event::Key {
+                key: egui::Key::Minus,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            };
+            ctx.run_ui(RawInput { events: vec![key], ..RawInput::default() }, |_| {}).textures_delta.clear();
+            ctx.run_ui(RawInput::default(), |_| {}).textures_delta.clear();
+            ctx.zoom_factor()
+        };
+        assert!(zoom_after_ctrl_minus(&Context::default()) < 1.0, "egui's own default zooms out");
+        let ctx = Context::default();
+        no_keyboard_zoom(&ctx);
+        assert_eq!(zoom_after_ctrl_minus(&ctx), 1.0);
+    }
+
+    #[test]
+    fn with_the_zoom_off_no_run_of_keys_moves_it() {
+        let ctx = Context::default();
+        no_keyboard_zoom(&ctx);
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        use egui::Key::{Equals, Minus, Num0, Plus};
+        for keys in [vec![Plus; 50], vec![Equals; 50], vec![Minus; 50], vec![Num0]] {
+            let events = keys.into_iter().map(key).collect();
+            ctx.run_ui(RawInput { events, ..RawInput::default() }, |_| {}).textures_delta.clear();
+            ctx.run_ui(RawInput::default(), |_| {}).textures_delta.clear();
+            assert_eq!(ctx.zoom_factor(), 1.0);
+        }
     }
 }
 
