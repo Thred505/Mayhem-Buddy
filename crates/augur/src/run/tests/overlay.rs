@@ -1,0 +1,676 @@
+use super::*;
+
+#[test]
+fn the_game_loop_publishes_only_changes() {
+    let view = |champion: &str| View {
+        status: Status::WaitingForLeague,
+        champion: Some(champion.to_string()),
+        data: String::new(),
+        logs_on: true,
+        cleared: 0,
+    };
+    let mut shown = None;
+    let published = std::cell::RefCell::new(Vec::new());
+    let mut publish = |v: &View| published.borrow_mut().push(v.clone());
+    assert!(publish_changed(&mut shown, view("Ahri"), &mut publish));
+    assert!(!publish_changed(&mut shown, view("Ahri"), &mut publish));
+    assert_eq!(published.borrow().len(), 1);
+    assert!(publish_changed(&mut shown, view("Zed"), &mut publish));
+    assert_eq!(published.borrow().len(), 2);
+    assert_eq!(published.borrow()[1].champion.as_deref(), Some("Zed"));
+}
+
+#[test]
+fn the_overlay_window_is_undrawn_when_no_pass_follows_a_publish_for_five_seconds() {
+    let t = Instant::now();
+    assert!(!overlay_undrawn(None, None, ms(t, 60_000)), "nothing to draw was published");
+    assert!(!overlay_undrawn(Some(t), None, ms(t, 4_999)));
+    assert!(overlay_undrawn(Some(t), None, ms(t, 5_000)), "no pass at all");
+    assert_eq!(OVERLAY_UNDRAWN, Duration::from_secs(5));
+    // A pass after the publish: drawn, however long the overlay then stays the same.
+    assert!(!overlay_undrawn(Some(t), Some(t), ms(t, 60_000)));
+    assert!(!overlay_undrawn(Some(t), Some(ms(t, 20)), ms(t, 60_000)));
+    // Passes only before the publish.
+    assert!(!overlay_undrawn(Some(ms(t, 1_000)), Some(ms(t, 900)), ms(t, 5_999)));
+    assert!(overlay_undrawn(Some(ms(t, 1_000)), Some(ms(t, 900)), ms(t, 6_000)));
+}
+
+#[test]
+fn the_overlay_marks_each_card_on_its_client_area_frame_with_the_logged_note() {
+    let dir = logs_dir("overlay-cards");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, true, false);
+    r.tick(&mut env, t0);
+    let game = read_log(&dir, "game-");
+    let logged = "Cards: S Mystic Punch, unlocks Punch loop | B Sneakerhead | few games Symphony of War";
+    assert!(game.contains(logged), "{game}");
+    let o = r.overlay();
+    assert_eq!(o.client, CLIENT);
+    let frames: Vec<i32> = o.cards.iter().map(|c| c.frame.x).collect();
+    assert_eq!(frames, vec![443, 811, 1179], "from the client area's corner, not the screen's");
+    let grades: Vec<Grade> = o.cards.iter().map(|c| c.grade).collect();
+    assert_eq!(grades, vec![Grade::Letter('S'), Grade::Letter('B'), Grade::FewGames]);
+    let notes: Vec<Option<&str>> = o.cards.iter().map(|c| c.note.as_deref()).collect();
+    assert_eq!(notes, vec![Some("Unlocks Punch loop"), None, None]);
+    assert!(o.combo.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_overlay_is_empty_with_league_behind_in_fullscreen_or_without_a_window() {
+    let dir = logs_dir("overlay-empty");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, true, false);
+    r.tick(&mut env, t0);
+    assert_eq!(r.overlay().cards.len(), 3);
+    env.window = Some(Window { rect: CLIENT, foreground: false });
+    r.tick(&mut env, ms(t0, 200));
+    assert!(r.tracker.cards_up(), "the cards are still up behind");
+    assert_eq!(r.overlay(), Overlay::default(), "League behind");
+    env.window = None;
+    r.tick(&mut env, ms(t0, 400));
+    assert_eq!(r.overlay(), Overlay::default(), "no game window");
+    env.window = Some(Window { rect: CLIENT, foreground: true });
+    r.tick(&mut env, ms(t0, 600));
+    assert_eq!(r.overlay().cards.len(), 3, "back in front");
+    r.fullscreen = true;
+    assert_eq!(r.overlay(), Overlay::default(), "Fullscreen");
+    // Alive with no cards: nothing to draw, and no rect either, so a moving League publishes nothing.
+    let mut calm = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut calm, &mut env, false, false);
+    calm.tick(&mut env, t0);
+    assert_eq!(calm.overlay(), Overlay::default());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_marks_go_with_the_first_look_without_cards_and_stay_through_an_unread_one() {
+    let dir = logs_dir("overlay-marks-go");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, true, false);
+    r.tick(&mut env, t0);
+    assert_eq!(r.overlay().cards.len(), 3);
+    r.tick(&mut env, ms(t0, 200));
+    assert_eq!(r.overlay().cards.len(), 3, "a look the band memo answers keeps them");
+    // A hover over the titles: the cards are up but unread. The memo trusts a read for 10 s.
+    // Two unread reads of the same band, 2 s apart: the second says so.
+    ocr.0.borrow_mut().clear();
+    r.tick(&mut env, ms(t0, 11_000));
+    assert_eq!(r.overlay().cards.len(), 3, "an unread look keeps them");
+    r.tick(&mut env, ms(t0, 13_000));
+    assert!(read_log(&dir, "game-").contains("Cards up but unread"));
+    assert_eq!(r.overlay().cards.len(), 3, "a second unread look keeps them too");
+    env.screen = Some(capture_of(&screen_with_cards(false)).0);
+    r.tick(&mut env, ms(t0, 13_200));
+    assert!(r.tracker.cards_up(), "the pick waits out a flicker");
+    assert!(r.overlay().cards.is_empty(), "the marks go with the cards");
+    // The cards were only flickering: back at the next look.
+    *ocr.0.borrow_mut() = three_cards().0.unwrap();
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    r.tick(&mut env, ms(t0, 13_400));
+    assert_eq!(r.overlay().cards.len(), 3);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Reads the names painted on a capture: each colour of its list is that name wherever it
+/// shows, as one line around all of it. Real ink for the reader, unlike `FakeOcr`.
+struct PixelOcr(Vec<([u8; 3], &'static str)>);
+
+impl Ocr for PixelOcr {
+    fn recognize(&self, bgra: &[u8], w: u32, h: u32) -> Option<Vec<augur_core::matcher::Line>> {
+        let near = |a: u8, b: u8| a.abs_diff(b) <= 2;
+        let lines = self.0.iter().filter_map(|(rgb, name)| {
+            let (mut x0, mut y0, mut x1, mut y1, mut n) = (u32::MAX, u32::MAX, 0, 0, 0u32);
+            for (i, px) in bgra.chunks_exact(4).enumerate() {
+                if near(px[2], rgb[0]) && near(px[1], rgb[1]) && near(px[0], rgb[2]) {
+                    let (x, y) = (i as u32 % w, i as u32 / w);
+                    (x0, y0, x1, y1, n) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y), n + 1);
+                }
+            }
+            (n >= 20).then(|| augur_core::matcher::Line {
+                text: name.to_string(),
+                x: (x0 + x1) as f32 / 2.0 / w as f32,
+                y: (y0 + y1) as f32 / 2.0 / h as f32,
+                h: (y1 + 1 - y0) as f32 / h as f32,
+            })
+        });
+        Some(lines.collect())
+    }
+    fn max_side(&self) -> u32 {
+        2600
+    }
+}
+
+const MP: [u8; 3] = [250, 0, 250];
+
+const SH: [u8; 3] = [0, 250, 250];
+
+const SW: [u8; 3] = [250, 250, 0];
+
+const BW: [u8; 3] = [250, 0, 0];
+
+/// The overlay's own notes, naming augments: other colours, the same names.
+const NOTE_BW: [u8; 3] = [0, 0, 250];
+
+const NOTE_MP: [u8; 3] = [0, 250, 0];
+
+/// The capture of the 1920x1080 client: 1536x712, from (192, 129).
+const CAPTURE_AT: (i32, i32) = (192, 129);
+
+fn paint_at(bgra: &mut [u8], w: u32, r: Rect, rgb: [u8; 3]) {
+    for y in r.y..r.y + r.h {
+        for x in r.x..r.x + r.w {
+            let i = ((y as u32 * w + x as u32) * 4) as usize;
+            bgra[i..i + 4].copy_from_slice(&[rgb[2], rgb[1], rgb[0], 255]);
+        }
+    }
+}
+
+/// A title in a capture of the 1920x1080 client: a block mid-band at `x` (client pixels).
+fn title_at(x: i32) -> Rect {
+    let (top, rows) = augur_core::geometry::band_rows(712);
+    Rect { x: x - CAPTURE_AT.0 - 20, y: (top + rows / 2) as i32 - 7, w: 40, h: 14 }
+}
+
+/// Card `slot`'s title, at its center.
+fn title_block(layout: Layout, slot: usize) -> Rect {
+    let f = card_frames(Rect { x: 0, y: 0, w: 1920, h: 1080 }, layout)[slot];
+    title_at(f.x + f.w / 2)
+}
+
+/// A block inside card `slot`'s note, where the overlay writes it.
+fn note_block(layout: Layout, slot: usize) -> Rect {
+    let frame = card_frames(Rect { x: 0, y: 0, w: 1920, h: 1080 }, layout)[slot];
+    let note = augur_ui::place::card(frame, augur_ui::place::Scale::new(1080, 1.0)).note;
+    Rect { x: note.min.x as i32 + 10 - CAPTURE_AT.0, y: note.min.y as i32 + 10 - CAPTURE_AT.1, w: 40, h: 14 }
+}
+
+/// The capture of a 1920x1080 screen with cards at `offsets` (card pitches from the middle),
+/// drawn as `screen_with_cards` draws its three.
+fn cards_at(offsets: &[f32]) -> Vec<u8> {
+    cards_drawn(offsets, true)
+}
+
+/// The same, with a light rim round each card's body or without one: then only the body
+/// tells the pixel check the cards are up.
+fn cards_drawn(offsets: &[f32], rim: bool) -> Vec<u8> {
+    let img = image::RgbaImage::from_fn(1920, 1080, |x, y| {
+        let n = ((x * 7 + y * 13) % 40) as u8;
+        let mut px = [60 + n, 100 + n, 90 + n, 255];
+        for k in offsets {
+            let dx = (x as f32 - (960.0 + k * 368.0)).abs();
+            if dx <= 160.0 && (193.0..=718.0).contains(&(y as f32)) {
+                px = if rim && dx >= 138.0 { [190, 190, 190, 255] } else { [1, 15, 16, 255] };
+            }
+        }
+        image::Rgba(px)
+    });
+    capture_of(&img).0
+}
+
+/// A reroll's flip under the overlay's marks, with the overlay in captures (`in_captures`) or
+/// kept out: the game log, and the marks left after it.
+fn notes_under_a_flip(in_captures: bool) -> (String, usize) {
+    let dir = logs_dir(&format!("ink-notes-{in_captures}"));
+    let ocr = PixelOcr(vec![
+        (MP, "Mystic Punch"),
+        (SH, "Sneakerhead"),
+        (SW, "Symphony of War"),
+        (NOTE_BW, "Blade Waltz"),
+        (NOTE_MP, "Mystic Punch"),
+    ]);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    r.set_ink_in_captures(in_captures);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, true, false);
+    let mut cards = cards_at(&[-1.0, 0.0, 1.0]);
+    for (slot, rgb) in [MP, SH, SW].into_iter().enumerate() {
+        paint_at(&mut cards, 1536, title_block(Layout::Three, slot), rgb);
+    }
+    env.screen = Some(cards);
+    r.tick(&mut env, t0);
+    assert_eq!(r.overlay().cards.len(), 3);
+    // Two cards mid-flip, their titles not readable, and the overlay's notes on screen.
+    let mut flip = cards_at(&[-1.0, 0.0, 1.0]);
+    paint_at(&mut flip, 1536, title_block(Layout::Three, 1), SH);
+    paint_at(&mut flip, 1536, note_block(Layout::Three, 0), NOTE_BW);
+    paint_at(&mut flip, 1536, note_block(Layout::Three, 2), NOTE_MP);
+    env.screen = Some(flip);
+    r.tick(&mut env, ms(t0, 200));
+    let (log, marks) = (read_log(&dir, "game-"), r.overlay().cards.len());
+    let _ = std::fs::remove_dir_all(&dir);
+    (log, marks)
+}
+
+#[test]
+fn a_note_naming_augments_never_reads_as_a_card_while_the_overlay_shows_in_captures() {
+    let (log, marks) = notes_under_a_flip(true);
+    assert!(log.contains("Cards: S Mystic Punch"), "{log}");
+    assert!(!log.contains("Blade Waltz"), "the notes are blanked: {log}");
+    assert_eq!(marks, 0, "one card read with the marks up: the cards are gone, and the marks go");
+    // Kept out of captures, the reader is as before: this screen's notes would read.
+    let (log, _) = notes_under_a_flip(false);
+    assert!(log.contains("Blade Waltz"), "{log}");
+}
+
+#[test]
+fn marks_drawn_while_kept_out_are_blanked_once_the_overlay_falls_into_captures() {
+    // The marks go up and follow League to p1 while Windows keeps the overlay out of captures,
+    // so nothing is blanked. Windows then drops the exclusion; League is back at p2 with a
+    // flip, and the p1 marks still on screen: they're blanked at once, from the ink followed
+    // while kept out.
+    let dir = logs_dir("ink-kept-out-then-in");
+    let ocr = PixelOcr(vec![
+        (MP, "Mystic Punch"),
+        (SH, "Sneakerhead"),
+        (SW, "Symphony of War"),
+        (NOTE_BW, "Blade Waltz"),
+        (NOTE_MP, "Mystic Punch"),
+    ]);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    r.set_ink_in_captures(false);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, true, false);
+    let p2 = Rect { x: 0, y: 0, w: 1920, h: 1080 };
+    let p1 = Rect { y: 90, ..p2 };
+    env.window = Some(Window { rect: p2, foreground: true });
+    let mut cards = cards_at(&[-1.0, 0.0, 1.0]);
+    for (slot, rgb) in [MP, SH, SW].into_iter().enumerate() {
+        paint_at(&mut cards, 1536, title_block(Layout::Three, slot), rgb);
+    }
+    env.screen = Some(cards);
+    r.tick(&mut env, t0);
+    assert_eq!(r.overlay().cards.len(), 3);
+    env.window = Some(Window { rect: p1, foreground: true });
+    r.tick(&mut env, ms(t0, 100));
+    assert_eq!(r.overlay().client, p1, "a pass without a look follows League");
+    r.set_ink_in_captures(true);
+    env.window = Some(Window { rect: p2, foreground: true });
+    let mut flip = cards_at(&[-1.0, 0.0, 1.0]);
+    paint_at(&mut flip, 1536, title_block(Layout::Three, 1), SH);
+    for (slot, rgb) in [(0, NOTE_BW), (2, NOTE_MP)] {
+        let b = note_block(Layout::Three, slot);
+        paint_at(&mut flip, 1536, Rect { y: b.y + 90, ..b }, rgb);
+    }
+    env.screen = Some(flip);
+    r.tick(&mut env, ms(t0, 200));
+    let game = read_log(&dir, "game-");
+    assert!(!game.contains("Blade Waltz"), "the p1 notes are blanked: {game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn marks_published_between_two_looks_are_blanked_at_the_next_one() {
+    // The marks go up with League at p2. A pass without a look follows League to p1, and the
+    // window draws them there; League is back at p2 for the next look, with the p1 marks still
+    // on screen.
+    let dir = logs_dir("ink-between");
+    let ocr = PixelOcr(vec![
+        (MP, "Mystic Punch"),
+        (SH, "Sneakerhead"),
+        (SW, "Symphony of War"),
+        (NOTE_BW, "Blade Waltz"),
+        (NOTE_MP, "Mystic Punch"),
+    ]);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    r.set_ink_in_captures(true);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, true, false);
+    let p2 = Rect { x: 0, y: 0, w: 1920, h: 1080 };
+    let p1 = Rect { y: 90, ..p2 };
+    env.window = Some(Window { rect: p2, foreground: true });
+    let mut cards = cards_at(&[-1.0, 0.0, 1.0]);
+    for (slot, rgb) in [MP, SH, SW].into_iter().enumerate() {
+        paint_at(&mut cards, 1536, title_block(Layout::Three, slot), rgb);
+    }
+    env.screen = Some(cards);
+    r.tick(&mut env, t0);
+    assert_eq!(r.overlay().cards.len(), 3);
+    env.window = Some(Window { rect: p1, foreground: true });
+    r.tick(&mut env, ms(t0, 100));
+    assert_eq!(r.overlay().client, p1, "a pass without a look follows League");
+    env.window = Some(Window { rect: p2, foreground: true });
+    // One title readable (a flip), and the notes the window still draws at p1.
+    let mut flip = cards_at(&[-1.0, 0.0, 1.0]);
+    paint_at(&mut flip, 1536, title_block(Layout::Three, 1), SH);
+    for (slot, rgb) in [(0, NOTE_BW), (2, NOTE_MP)] {
+        let b = note_block(Layout::Three, slot);
+        paint_at(&mut flip, 1536, Rect { y: b.y + 90, ..b }, rgb);
+    }
+    env.screen = Some(flip);
+    r.tick(&mut env, ms(t0, 200));
+    let game = read_log(&dir, "game-");
+    assert!(!game.contains("Blade Waltz"), "the p1 notes are blanked: {game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn one_unread_look_with_the_marks_up_doesn_t_close_the_cards() {
+    // The marks go with a look that reads fewer than two cards, but their ink stays blanked
+    // for a second: meanwhile the pixel check would read blanked card bodies, so the band
+    // decides, as while the marks were up.
+    let dir = logs_dir("ink-unread");
+    let ocr = PixelOcr(vec![(MP, "Mystic Punch"), (SH, "Sneakerhead"), (SW, "Symphony of War")]);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    r.set_ink_in_captures(true);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, true, false);
+    let mut cards = cards_drawn(&[-1.0, 0.0, 1.0], false);
+    for (slot, rgb) in [MP, SH, SW].into_iter().enumerate() {
+        paint_at(&mut cards, 1536, title_block(Layout::Three, slot), rgb);
+    }
+    env.screen = Some(cards.clone());
+    r.tick(&mut env, t0);
+    let mut hovered = cards_drawn(&[-1.0, 0.0, 1.0], false);
+    paint_at(&mut hovered, 1536, title_block(Layout::Three, 1), SH);
+    env.screen = Some(hovered);
+    r.tick(&mut env, ms(t0, 200));
+    assert!(r.overlay().cards.is_empty(), "fewer than two read: the marks go");
+    env.screen = Some(cards);
+    r.tick(&mut env, ms(t0, 400));
+    assert_eq!(r.overlay().cards.len(), 3, "read again at the next look");
+    for at in (600..=3000).step_by(200) {
+        r.tick(&mut env, ms(t0, at));
+        assert!(r.tracker.cards_up(), "still up at {at} ms");
+    }
+    let game = read_log(&dir, "game-");
+    assert!(!game.contains("Cards closed"), "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_panel_while_dead_is_blanked_over_the_maestro_left_card_until_the_cards_come() {
+    let dir = logs_dir("ink-maestro");
+    let ocr = PixelOcr(vec![
+        (MP, "Mystic Punch"),
+        (SH, "Sneakerhead"),
+        (SW, "Symphony of War"),
+        (BW, "Blade Waltz"),
+    ]);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    r.set_ink_in_captures(true);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, false, true);
+    r.tick(&mut env, t0);
+    assert!(r.overlay().combo.as_ref().is_some_and(|c| c.expanded), "the tracker while dead");
+    // A Maestro screen comes up while dead. Its left title sits where the tracker is drawn
+    // (x 260 to 300; the tracker's shade reaches 293 at 70 %, 404 before), so it can't be read
+    // through it.
+    let mut four = cards_at(&[-1.5, -0.5, 0.5, 1.5]);
+    paint_at(&mut four, 1536, title_at(280), MP);
+    for (slot, rgb) in [(1, SH), (2, SW), (3, BW)] {
+        paint_at(&mut four, 1536, title_block(Layout::Four, slot), rgb);
+    }
+    env.screen = Some(four);
+    r.tick(&mut env, ms(t0, 500));
+    assert_eq!(r.tracker.slots(), Some(vec![None, Some(2), Some(3), Some(4)]), "blanked with the panel");
+    // The cards win, so the panel goes, and its ink isn't carried: the left title reads at the
+    // next look.
+    r.tick(&mut env, ms(t0, 700));
+    assert_eq!(r.tracker.slots(), Some(vec![Some(1), Some(2), Some(3), Some(4)]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_overlay_shows_the_style_s_panel_while_dead_after_a_pick() {
+    let dir = logs_dir("overlay-dead");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, true, false);
+    r.tick(&mut env, t0);
+    env.clicks = vec![(600, 500)];
+    r.tick(&mut env, ms(t0, 200));
+    let at = close_cards(&mut r, &mut env, t0, 200);
+    assert!(read_log(&dir, "game-").contains("Picked Mystic Punch"));
+    env.build(3, true);
+    r.tick(&mut env, ms(t0, at + 2000));
+    let o = r.overlay();
+    assert_eq!((o.cards.len(), o.client), (0, CLIENT));
+    let combo = o.combo.expect("the tracker while dead");
+    assert_eq!((combo.title.as_str(), combo.expanded), ("Punch loop", true));
+    assert_eq!(combo.items, vec![Item { id: 3118, name: "Malignance".into() }]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_tracker_stays_expanded_for_fifteen_seconds_after_respawning() {
+    let dir = logs_dir("overlay-respawn");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, false, true);
+    r.tick(&mut env, t0);
+    assert!(r.overlay().combo.is_some_and(|c| c.expanded), "expanded while dead");
+    // Respawned just after that answer: seen at the next dead poll, half a second later.
+    env.build(3, false);
+    r.tick(&mut env, ms(t0, 400));
+    r.tick(&mut env, ms(t0, 500));
+    assert!(r.expanded(), "respawned at 500 ms");
+    // Alive: the Live Client every 2 s again.
+    let asked = |env: &FakeEnv| env.asked.iter().filter(|a| *a == LIVE_DATA).count();
+    let before = asked(&env);
+    for at in (600..2500).step_by(100) {
+        r.tick(&mut env, ms(t0, at));
+    }
+    assert_eq!(asked(&env), before);
+    r.tick(&mut env, ms(t0, 2500));
+    assert_eq!(asked(&env), before + 1);
+    r.tick(&mut env, ms(t0, 500 + 14_900));
+    assert!(r.overlay().combo.is_some_and(|c| c.expanded), "still expanded at 14.9 s");
+    r.tick(&mut env, ms(t0, 500 + 15_000));
+    assert!(!r.expanded(), "15 s after the respawn");
+    // No style is started here, so there is no goal to show compact: nothing at all.
+    assert_eq!(r.overlay(), Overlay::default());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_pass_after_the_fifteen_seconds_is_due_on_time() {
+    let dir = logs_dir("overlay-respawn-due");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, false, true);
+    r.tick(&mut env, t0);
+    env.build(3, false);
+    r.tick(&mut env, ms(t0, 500));
+    assert!(r.expanded());
+    // A pass where nothing else is due before the end asks to be woken exactly at the end.
+    let next = r.tick(&mut env, ms(t0, 500 + 14_600));
+    assert_eq!(next, ms(t0, 500 + 15_000));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dying_again_ends_the_fifteen_seconds_and_a_respawn_starts_a_new_count() {
+    let dir = logs_dir("overlay-respawn-reset");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, false, true);
+    r.tick(&mut env, t0);
+    env.build(3, false);
+    r.tick(&mut env, ms(t0, 500));
+    assert!(r.expanded());
+    // Dead again within the 15 s: expanded because dead; respawned again: a fresh 15 s.
+    env.build(3, true);
+    r.tick(&mut env, ms(t0, 2_600));
+    assert!(r.expanded());
+    env.build(3, false);
+    r.tick(&mut env, ms(t0, 3_100));
+    r.tick(&mut env, ms(t0, 3_100 + 14_000));
+    assert!(r.expanded(), "the 15 s count from the last respawn");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_new_game_within_the_fifteen_seconds_starts_compact() {
+    let dir = logs_dir("overlay-respawn-new-game");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, false, true);
+    r.tick(&mut env, t0);
+    env.build(3, false);
+    r.tick(&mut env, ms(t0, 500));
+    assert!(r.expanded());
+    // The game ends and another starts, all inside the 15 s.
+    let mut at = 600;
+    for (phase, id) in [("EndOfGame", 77), ("Lobby", 0), ("InProgress", 78)] {
+        env.session(phase, 2400, id);
+        let until = at + 3_000;
+        while at < until {
+            r.tick(&mut env, ms(t0, at));
+            at += 100;
+        }
+    }
+    assert!(at < 500 + 15_000, "still inside the 15 s");
+    let log = read_log(&dir, "augur.log");
+    assert_eq!(log.matches("Mayhem game started").count(), 2, "{log}");
+    assert!(!r.expanded(), "a new game starts compact");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_overlay_shows_the_core_build_while_dead_with_no_style_started() {
+    let dir = logs_dir("overlay-core");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, false, true);
+    r.tick(&mut env, t0);
+    let o = r.overlay();
+    let combo = o.combo.expect("the tracker while dead");
+    assert_eq!((combo.title.as_str(), combo.track, o.cards.len()), ("Core build", None, 0));
+    assert_eq!(combo.items, vec![Item { id: 3118, name: "Malignance".into() }]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_cards_win_over_the_panel_while_dead() {
+    let dir = logs_dir("overlay-dead-cards");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, true, true);
+    r.tick(&mut env, t0);
+    let o = r.overlay();
+    assert_eq!((o.cards.len(), o.combo), (3, None));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn two_equal_ticks_publish_the_overlay_once() {
+    let dir = logs_dir("overlay-once");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, true, false);
+    // The window starts with nothing to show.
+    let mut shown = Some(Overlay::default());
+    let published = std::cell::RefCell::new(Vec::new());
+    let mut publish = |o: &Overlay| published.borrow_mut().push(o.clone());
+    for at in [0, 200, 400] {
+        r.tick(&mut env, ms(t0, at));
+        publish_changed(&mut shown, r.overlay(), &mut publish);
+    }
+    assert_eq!(published.borrow().len(), 1);
+    assert_eq!(published.borrow()[0].cards.len(), 3);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_loop_wakes_every_tenth_of_a_second_while_the_overlay_shows_something() {
+    let now = Instant::now();
+    let later = ms(now, 2000);
+    assert_eq!(sleep_for(later, now, false), Duration::from_secs(2), "nothing drawn: when due");
+    assert_eq!(sleep_for(later, now, true), OVERLAY_TICK);
+    assert_eq!(OVERLAY_TICK, Duration::from_millis(100));
+    assert_eq!(sleep_for(ms(now, 80), now, true), Duration::from_millis(80), "due sooner");
+    for drawn in [false, true] {
+        assert_eq!(sleep_for(now, now, drawn), LOOP_REST, "a pass that's due at once still rests");
+    }
+}
+
+#[test]
+fn only_the_long_waits_park_so_a_games_short_ones_keep_their_timing() {
+    for short in [LOOP_REST, Duration::from_millis(80), OVERLAY_TICK] {
+        assert!(!parks(short), "{short:?} sleeps");
+    }
+    for long in [OVERLAY_TICK + Duration::from_millis(1), DEAD_POLL_EVERY, POLL_EVERY, CLIENT_EVERY] {
+        assert!(parks(long), "{long:?} parks");
+    }
+}
+
+#[test]
+fn the_overlay_follows_league_s_window_at_every_tick_while_it_shows_something() {
+    let dir = logs_dir("overlay-follows");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, false, true);
+    let next = r.tick(&mut env, t0);
+    assert!(r.overlay().combo.is_some());
+    assert!(next > ms(t0, 200), "no look and no poll due for the next two ticks");
+    env.window = Some(Window { rect: CLIENT, foreground: false });
+    r.tick(&mut env, ms(t0, 100));
+    assert_eq!(r.overlay(), Overlay::default(), "alt-tab");
+    let moved = Rect { x: 300, y: 0, ..CLIENT };
+    env.window = Some(Window { rect: moved, foreground: true });
+    r.tick(&mut env, ms(t0, 200));
+    assert_eq!(r.overlay().client, moved);
+    assert!(r.overlay().combo.is_some());
+    assert_eq!(env.asked.iter().filter(|a| *a == "capture").count(), 1, "one look, at the start");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_game_s_end_clears_the_overlay() {
+    let dir = logs_dir("overlay-game-end");
+    let ocr = three_cards();
+    for (cards, dead) in [(true, false), (false, true)] {
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        overlay_game(&mut r, &mut env, cards, dead);
+        let mut shown = Some(Overlay::default());
+        let published = std::cell::RefCell::new(Vec::new());
+        let mut publish = |o: &Overlay| published.borrow_mut().push(o.clone());
+        r.tick(&mut env, t0);
+        publish_changed(&mut shown, r.overlay(), &mut publish);
+        // League's window stays open on the end-of-game screen.
+        env.session("EndOfGame", 2400, 77);
+        r.tick(&mut env, ms(t0, 2000));
+        publish_changed(&mut shown, r.overlay(), &mut publish);
+        let published = published.into_inner();
+        assert_eq!(published.len(), 2, "cards {cards}, dead {dead}");
+        assert_eq!((published[0].cards.len(), published[0].combo.is_some()), (3 * cards as usize, dead));
+        assert_eq!(published[1], Overlay::default(), "cards {cards}, dead {dead}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
