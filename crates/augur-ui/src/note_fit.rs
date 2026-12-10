@@ -41,6 +41,18 @@ impl NoteFit {
         NoteFit { ctx, scale, width, one_at_a_time: PhantomData }
     }
 
+    /// The same check with `fraction` of the note box's width kept free: a note must fit in what's
+    /// left, on each of its lines. The overlay draws the notes in Segoe UI Semibold on Windows, a
+    /// little wider than the sans measured here, so a name that fits only just could still show
+    /// "…" there. A ✦ note's star takes its room from what's left, so a starred note keeps a
+    /// little more than `fraction` of its text room free (the safe side). Each call narrows the box
+    /// it's given, so two calls compound.
+    pub fn with_spare(mut self, fraction: f32) -> NoteFit {
+        assert!((0.0..0.5).contains(&fraction), "a spare of {fraction} of the line");
+        self.width *= 1.0 - fraction;
+        self
+    }
+
     /// `note` shows whole on a lettered card: on one or two lines, with no "…", in egui's own sans
     /// (Windows draws the notes in Segoe UI Semibold, a little wider).
     pub fn fits(&self, note: &str) -> bool {
@@ -88,5 +100,18 @@ mod tests {
         assert!(!fit.fits(&"é".repeat(200)), "not ASCII");
         assert!(fit.style_fits("Zealot chain", 3, false));
         assert!(!fit.style_fits(&"x".repeat(60), 1, false));
+    }
+
+    #[test]
+    fn a_note_that_fits_by_under_a_letter_does_not_fit_with_room_to_spare() {
+        let fit = NoteFit::new();
+        // The longest run of x's that shows whole at the full width: one more is cut.
+        let n = (1..200).take_while(|&n| fit.fits(&"x".repeat(n))).last().expect("one x fits");
+        let close = "x".repeat(n);
+        assert!(!fit.fits(&"x".repeat(n + 1)));
+        assert!(fit.fits(&close));
+        let spare = NoteFit::new().with_spare(0.08);
+        assert!(!spare.fits(&close), "{n} x's leave under 8 % of the line");
+        assert!(spare.fits(&"x".repeat(n * 9 / 10)), "nine tenths of it leave 10 %");
     }
 }
