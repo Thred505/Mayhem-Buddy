@@ -223,15 +223,15 @@ impl Log {
         Ok(Log::at(&dir.join("watch.log"), true, true)?.capped(LOG_CAP))
     }
 
-    /// The log at `path`: appended to or started fresh, echoed or not. No size limit.
+    /// The log at `path`: appended to or started fresh, echoed or not. No size limit. Either way the
+    /// file is written in append mode, so a line another handle adds (the panic hook's) is never
+    /// written over.
     pub fn at(path: &Path, append: bool, echo: bool) -> Result<Log, String> {
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .append(append)
-            .truncate(!append)
-            .open(path)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+        if !append {
+            std::fs::File::create(path).map_err(failed)?;
+        }
+        let file = std::fs::OpenOptions::new().create(true).append(true).open(path).map_err(failed)?;
         let size = file.metadata().map_or(0, |m| m.len());
         Ok(Log {
             path: path.to_path_buf(),
@@ -247,8 +247,10 @@ impl Log {
     /// The log at `path`, started fresh, its last lines moved to `<name>.old.log` (replacing an
     /// older one). Lines that can't be moved are cleared. Echoed or not; no size limit.
     pub fn fresh(path: &Path, echo: bool) -> Result<Log, String> {
-        let _ = std::fs::rename(path, old_path(path));
-        Log::at(path, false, echo)
+        // Once moved, the file is gone, so it's appended to: a line the panic hook adds in between
+        // is kept. Only a file that stayed is cleared.
+        let moved = std::fs::rename(path, old_path(path)).is_ok();
+        Log::at(path, moved, echo)
     }
 
     /// Once the file passes `cap` bytes, the next line moves it to `<name>.old.log` (replacing an
@@ -459,6 +461,24 @@ mod tests {
         Log::at(&path, false, false).unwrap().say("three");
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(!text.contains("one") && text.ends_with(" three\n"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_line_another_handle_adds_is_never_written_over() {
+        let dir = std::env::temp_dir().join(format!("augur-test-shared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.log");
+        std::fs::write(&path, "the last run\n").unwrap();
+        let mut log = Log::at(&path, false, false).unwrap();
+        log.say("one");
+        // As the panic hook does: its own handle, appending.
+        Log::at(&path, true, false).unwrap().say("two");
+        log.say("three");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().map(|l| &l[20..]).collect();
+        assert_eq!(lines, ["one", "two", "three"], "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -754,7 +774,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("augur.log");
-        // Started fresh, as the game loop starts augur.log: a handle that doesn't append.
+        // Started fresh, as the game loop starts augur.log.
         let mut log = Log::fresh(&path, false).unwrap().capped(LOG_CAP);
         log.say("one");
         log.say("two");
