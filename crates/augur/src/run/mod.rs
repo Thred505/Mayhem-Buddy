@@ -38,6 +38,7 @@ use std::time::{Duration, Instant};
 #[cfg(any(windows, test))]
 mod app_loop;
 mod client;
+mod spells;
 #[cfg(windows)]
 pub use app_loop::{AppWindows, run};
 #[cfg(test)]
@@ -646,82 +647,6 @@ impl<'a> Runner<'a> {
         self.tracker.slots().is_some() && !self.cards_gone
     }
 
-    /// What a Mayhem champion select shows now: `None` outside one, before you hold a champion, and
-    /// without spell data for it.
-    pub fn lobby(&self) -> Option<Lobby> {
-        let spells = self.spells.clone()?;
-        let set = self.set.filter(|(pair, ..)| spells.pairs.iter().any(|p| p.spells == *pair));
-        Some(Lobby {
-            spells,
-            client: self.client,
-            set: set.map(|(pair, ok, _)| (pair, ok)),
-            answered: self.answered,
-        })
-    }
-
-    /// A click on the pair `pair` in the spells window, at `now`: set your summoner spells to it,
-    /// keeping a spell you hold on its key. Only one of the pairs shown, in your own Mayhem champion
-    /// select: the session is read again first, and without it (or without your cell) nothing is
-    /// sent. The pair held already sends nothing. The client's answer goes to augur.log.
-    pub fn click_spells(&mut self, env: &mut dyn Env, pair: [i64; 2], now: Instant) {
-        self.handle_spells_click(env, pair, now);
-        // Whatever it did, the window can tell this click is no longer waiting.
-        self.answered = self.answered.wrapping_add(1);
-    }
-
-    fn handle_spells_click(&mut self, env: &mut dyn Env, pair: [i64; 2], now: Instant) {
-        let (true, Some(lock)) = (self.champ_select, self.lock.clone()) else {
-            self.say("Spell click ignored: not in champion select");
-            return;
-        };
-        let Some(shown) =
-            self.spells.as_ref().and_then(|s| s.pairs.iter().find(|p| p.spells == pair)).cloned()
-        else {
-            self.say("Spell click ignored: not one of the pairs shown");
-            return;
-        };
-        let name = |id: i64| shown.names[usize::from(shown.spells[1] == id)].clone();
-        let read =
-            self.lcu(env, &lock, riot::CHAMP_SELECT).ok().filter(|r| r.status == 200).map(|r| r.text());
-        // The pairs shown were for the champion last read: after a swap since, they aren't yours.
-        if let Some(text) = &read
-            && riot::champ_select_champion(text).is_some_and(|id| Some(id) != self.spells_champion)
-        {
-            self.say("Spell click ignored: your champion changed");
-            return;
-        }
-        let held = read.and_then(|text| riot::champ_select_spells(&text));
-        self.set_answered = true;
-        let Some(held) = held else {
-            self.set = Some((pair, false, now));
-            self.say("Couldn't set the spells: champion select didn't answer");
-            return;
-        };
-        let Some(keys) = riot::keys_kept(held, pair) else {
-            self.set = Some((pair, true, now));
-            self.say(&format!("Spells already set: {} + {}", shown.names[0], shown.names[1]));
-            return;
-        };
-        let ok = match env.lcu_patch(&lock, riot::MY_SELECTION, &riot::selection_body(keys)) {
-            Ok(r) if (200..300).contains(&r.status) => {
-                self.say(&format!("Spells set: {} (D) + {} (F)", name(keys[0]), name(keys[1])));
-                true
-            }
-            Ok(r) => {
-                // One line of augur.log, however the client lays its answer out.
-                let answer: String =
-                    r.text().chars().map(|c| if c.is_control() { ' ' } else { c }).take(200).collect();
-                self.say(&format!("Couldn't set the spells: {} {answer}", r.status));
-                false
-            }
-            Err(e) => {
-                self.say(&format!("Couldn't set the spells: {e}"));
-                false
-            }
-        };
-        self.set = Some((pair, ok, now));
-    }
-
     /// What Augur is doing now.
     pub fn status(&self) -> Status {
         match self.watcher.status() {
@@ -867,97 +792,6 @@ impl<'a> Runner<'a> {
         }
         self.cleared += 1;
         self.say(&cleared.line());
-    }
-
-    /// In a Mayhem champion select: read the champion you hold every `LOBBY_EVERY`, and the client
-    /// window on every pass while there are spells for it, so the panel follows a moved client.
-    /// Only an answer changes the spells: a read that fails, runs out its deadline or gets another
-    /// status keeps them, so a slow client doesn't make the panel blink.
-    fn poll_lobby(&mut self, env: &mut dyn Env, now: Instant) {
-        if !self.champ_select {
-            return;
-        }
-        if now >= self.next_lobby {
-            self.next_lobby = now + LOBBY_EVERY;
-            let read = self.lock.clone().map(|lock| self.lcu(env, &lock, riot::CHAMP_SELECT));
-            match read {
-                // Your champion, or none yet (the client sends 0).
-                Some(Ok(r)) if r.status == 200 => {
-                    let text = r.text();
-                    self.spells_champion = riot::champ_select_champion(&text);
-                    let mut spells = self
-                        .spells_champion
-                        .zip(self.styles.as_ref())
-                        .and_then(|(id, styles)| (self.spells_for)(&self.pack, styles, id));
-                    if let Some(spells) = spells.as_mut() {
-                        spells.current = riot::champ_select_spells(&text);
-                    }
-                    // A mark was for the champion it was set on.
-                    if spells.as_ref().map(|s| &s.champion) != self.spells.as_ref().map(|s| &s.champion) {
-                        self.set = None;
-                    }
-                    self.spells = spells;
-                }
-                // No champion-select session.
-                Some(Ok(r)) if r.status == 404 => self.spells = None,
-                _ => {}
-            }
-        }
-        self.client = if self.spells.is_some() { env.client_window() } else { None };
-        self.say_lobby();
-    }
-
-    /// Say a champion's spells once per champion select ("Spells: Annie — Flash + Mark 52.1% /
-    /// ...", or "few games" for a pair without a win rate), the client window once (where it is, its
-    /// monitor's work area and scale), and where the spells window goes whenever that changes, or
-    /// why it's hidden. Behind another window it keeps its place, only hidden.
-    fn say_lobby(&mut self) {
-        let Some(lobby) = self.lobby() else { return };
-        // The pair you hold changes without a new line: only the champion's pairs are said.
-        let said = LobbySpells { current: None, ..lobby.spells.clone() };
-        if self.spells_said.as_ref() != Some(&said) {
-            let pairs: Vec<String> = lobby
-                .spells
-                .pairs
-                .iter()
-                .map(|p| {
-                    // As on the panel: a win rate of 0 is a pair with too few games for a number.
-                    let rate =
-                        if p.win_rate > 0.0 { format!("{:.1}%", p.win_rate) } else { "few games".into() };
-                    format!("{} + {} {rate}", p.names[0], p.names[1])
-                })
-                .collect();
-            self.say(&format!("Spells: {} — {}", lobby.spells.champion, pairs.join(" / ")));
-            self.spells_said = Some(said);
-        }
-        // A minimized client's rect is where Windows parks it: not worth saying.
-        if !self.client_said
-            && let Some(c) = lobby.client.filter(|c| !c.minimized)
-        {
-            self.client_said = true;
-            let (r, w) = (c.rect, c.work);
-            self.say(&format!(
-                "Client window {}x{} at {},{}, work area {}x{} at {},{}, scale {:.0}%",
-                r.w,
-                r.h,
-                r.x,
-                r.y,
-                w.w,
-                w.h,
-                w.x,
-                w.y,
-                c.scale * 100.0
-            ));
-        }
-        let place = match lobby.client {
-            None => "hidden (no client window)",
-            Some(c) if c.minimized => "hidden (client minimized)",
-            Some(c) => spells_where(&c, lobby::panel_size(&lobby.spells), lobby::STRIP_HEIGHT).text(),
-        };
-        if self.panel_said != Some(place) {
-            self.panel_said = Some(place);
-            self.say(&format!("Spells panel: {place}"));
-        }
     }
 
     fn apply(&mut self, env: &mut dyn Env, changes: Vec<Change>, now: Instant) {
