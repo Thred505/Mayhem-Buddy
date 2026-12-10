@@ -519,10 +519,13 @@ mod tests {
         p.spells.insert(id, (0..n as i64).map(|i| PairRate { spells: [1, 100_000 + i], rate: 0 }).collect());
         let json = p.to_json();
         assert!(json.len() <= MAX_PACK_BYTES, "{} bytes", json.len());
-        // Parsed untimed; the check is what's timed.
+        // Parsed untimed; the check is what's timed, and the pack comes back to be freed untimed.
         let p: DataPack = serde_json::from_str(&json).unwrap();
-        let checked = crate::testkit::within(std::time::Duration::from_secs(1), move || p.validate());
-        assert_eq!(checked, Some(Err(format!("data pack: champion {id} has a bad spell row"))));
+        let checked = crate::testkit::within(std::time::Duration::from_secs(1), move || (p.validate(), p));
+        assert_eq!(
+            checked.map(|(r, _)| r),
+            Some(Err(format!("data pack: champion {id} has a bad spell row")))
+        );
     }
 
     #[test]
@@ -536,5 +539,10 @@ mod tests {
         let e = DataPack::from_json(&json).unwrap_err();
         assert!(e.contains(&format!("bad pair \"{}…\"", &long[..40])), "{e}");
         assert!(e.len() < 200, "{} bytes: {e}", e.len());
+        // Cut by characters, not bytes: 40 "€" are 120 bytes.
+        let euros = "€".repeat(50);
+        let json = sample_pack().to_json().replace("4+32:4995", &format!("4+32:4995 {euros}"));
+        let e = DataPack::from_json(&json).unwrap_err();
+        assert!(e.contains(&format!("bad pair \"{}…\"", "€".repeat(40))), "{e}");
     }
 }

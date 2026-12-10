@@ -1714,9 +1714,12 @@ pub(crate) mod tests {
         );
         let json = s.to_json();
         assert!(json.len() <= MAX_STYLES_BYTES, "{} bytes", json.len());
-        // The check alone is timed: parsing a list this size takes a few hundred ms in a debug build.
-        let style = s.styles[0].clone();
-        let checked = crate::testkit::within(std::time::Duration::from_secs(1), move || check(&style, &s));
-        assert_eq!(checked, Some(Err(format!("bad target for champion {champion}"))));
+        // The check alone is timed: parsing a list this size takes a few hundred ms in a debug build,
+        // and the list comes back so that freeing it isn't timed either.
+        let checked = crate::testkit::within(std::time::Duration::from_secs(1), move || {
+            let r = check(&s.styles[0], &s);
+            (r, s)
+        });
+        assert_eq!(checked.map(|(r, _)| r), Some(Err(format!("bad target for champion {champion}"))));
     }
 }
