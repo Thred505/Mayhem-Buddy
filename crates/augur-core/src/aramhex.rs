@@ -148,9 +148,14 @@ pub fn download_bytes(
     Ok(bytes)
 }
 
+/// Read the bytes of a stats file that `download_bytes` has verified.
+pub fn parse_stats(bytes: Vec<u8>) -> Result<HeroAugments, String> {
+    parse_hero_augments(&text(bytes)?)
+}
+
 /// Download one stats file of `latest`, verify it, and parse it.
 pub fn download(fetch: &dyn Fetch, base: &str, latest: &Latest, file: &str) -> Result<HeroAugments, String> {
-    parse_hero_augments(&text(download_bytes(fetch, base, latest, file, STATS_MAX_BYTES)?)?)
+    parse_stats(download_bytes(fetch, base, latest, file, STATS_MAX_BYTES)?)
 }
 
 /// Download the spell-pair stats of `latest`, verify them, and parse them.

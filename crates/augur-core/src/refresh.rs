@@ -14,13 +14,17 @@ use std::path::Path;
 pub const CACHE_FILE: &str = "pack.json";
 /// The most a cached pack may be. A real one is far smaller; anything bigger is not ours.
 pub const MAX_PACK_BYTES: usize = 4 * 1024 * 1024;
-/// Kept in the cache folder: an AramHex seq refused for its own files, and why. Those files come
-/// from the seq's tag, so the answer can't change, and the next start skips that seq instead of
-/// downloading the same 5–7 MB again. The next seq is tried as usual. A refusal that rests on
-/// CommunityDragon's lists, when this update fetched them, isn't kept: those can recover.
+/// Kept in the cache folder: an AramHex seq refused for its own files, and why, in three lines
+/// (seq, this Augur's version, reason). Those files come from the seq's tag, so the answer can't
+/// change for this Augur, and the next start skips that seq instead of downloading the same 5–7 MB
+/// again. A note from another version is not kept to: an update may read what this one couldn't.
+/// The next seq is tried as usual. A refusal that rests on CommunityDragon's lists, when this
+/// update fetched them, isn't kept: those can recover.
 pub const REFUSED_FILE: &str = "aramhex-refused.txt";
 /// A seq this far above ours is a typo at the source, not news. Taken, it would beat every later
-/// built-in pack and every real update below it.
+/// built-in pack and every real update below it. AramHex posts about one seq every 3 days, so 100
+/// is about ten months: an install idle longer refuses every seq until an app update brings a newer
+/// built-in pack. Re-check the number if AramHex's cadence rises.
 pub const MAX_SEQ_JUMP: u64 = 100;
 
 pub struct Sources {
@@ -112,12 +116,16 @@ impl From<String> for Stop {
     }
 }
 
-/// The seq in `REFUSED_FILE` and its reason, if the file is there and reads.
+/// The seq in `REFUSED_FILE` and its reason, if the file is there, reads and is this Augur's.
 fn refused(cache_dir: &Path) -> Option<(u64, String)> {
     let bytes = cache::read_capped(&cache_dir.join(REFUSED_FILE), 4096).ok()?;
     let text = String::from_utf8(bytes).ok()?;
-    let (seq, why) = text.split_once('\n')?;
-    Some((seq.parse().ok()?, why.trim().to_string()))
+    let mut lines = text.splitn(3, '\n');
+    let seq = lines.next()?.parse().ok()?;
+    if lines.next()? != env!("CARGO_PKG_VERSION") {
+        return None;
+    }
+    Some((seq, lines.next()?.trim().to_string()))
 }
 
 /// Ask AramHex once whether it has data newer than `current`. A seq more than `MAX_SEQ_JUMP` above
@@ -180,7 +188,11 @@ pub fn apply(
         }
         Err(Stop::Refused(e)) => {
             // Best effort: without the note, the next start only downloads this seq again.
-            let _ = cache::save_file(cache_dir, REFUSED_FILE, format!("{seq}\n{e}\n").as_bytes());
+            let _ = cache::save_file(
+                cache_dir,
+                REFUSED_FILE,
+                format!("{seq}\n{}\n{e}\n", env!("CARGO_PKG_VERSION")).as_bytes(),
+            );
             (current, Outcome::Failed(e))
         }
         Err(Stop::Failed(e)) => (current, Outcome::Failed(e)),
@@ -204,8 +216,14 @@ fn newer_pack(
     step: &mut dyn FnMut(Step),
 ) -> Result<(DataPack, Option<String>), Stop> {
     step(Step::Tiers { patch: latest.patch.clone() });
-    let total = aramhex::download(fetch, &s.aramhex, &latest, aramhex::TOTAL_FILE)?;
-    let casual = aramhex::download(fetch, &s.aramhex, &latest, aramhex::CASUAL_FILE)?;
+    // A transport error or a hash mismatch is `Failed`; bytes that match the hash but don't read are
+    // the seq's own files, so `Refused`.
+    let stats = |file: &str| -> Result<aramhex::HeroAugments, Stop> {
+        let bytes = aramhex::download_bytes(fetch, &s.aramhex, &latest, file, aramhex::STATS_MAX_BYTES)?;
+        aramhex::parse_stats(bytes).map_err(Stop::Refused)
+    };
+    let total = stats(aramhex::TOTAL_FILE)?;
+    let casual = stats(aramhex::CASUAL_FILE)?;
     aramhex::check_rates(&total, aramhex::TOTAL_FILE).map_err(Stop::Refused)?;
     aramhex::check_rates(&casual, aramhex::CASUAL_FILE).map_err(Stop::Refused)?;
     // The spell pairs are a side dish: if they can't be had, the tiers still update.
@@ -417,8 +435,36 @@ pub(crate) mod tests {
         let dir = temp_dir("refresh-new-patch-refused");
         let net = network_with_total(19, "16.23", r#"{"1": {}, "62": {}}"#);
         let (_, outcome) = refresh(&net, &sources(), &dir, sample_pack());
-        assert!(matches!(outcome, Outcome::Failed(_)), "{outcome:?}");
+        assert!(matches!(&outcome, Outcome::Failed(e) if e.contains("lettered cells")), "{outcome:?}");
         assert!(!dir.join(REFUSED_FILE).exists());
+    }
+
+    #[test]
+    fn a_stats_file_that_matches_its_hash_but_does_not_read_is_remembered() {
+        let dir = temp_dir("refresh-unreadable");
+        let total = TOTAL.replace("win_rate", "winrate");
+        let (_, first) = refresh(&network_with_total(19, "16.22", &total), &sources(), &dir, sample_pack());
+        assert!(matches!(&first, Outcome::Failed(_)), "{first:?}");
+        let kept = std::fs::read_to_string(dir.join(REFUSED_FILE)).unwrap();
+        assert!(kept.starts_with(&format!("19\n{}\n", env!("CARGO_PKG_VERSION"))), "{kept}");
+        let net = network_with_total(19, "16.22", &total);
+        let (pack, again) = refresh(&net, &sources(), &dir, sample_pack());
+        assert!(
+            matches!(&again, Outcome::Failed(e) if e.contains("refused at an earlier start")),
+            "{again:?}"
+        );
+        assert_eq!(net.asked.lock().unwrap().len(), 1, "only latest.json");
+        assert_eq!(pack, sample_pack());
+    }
+
+    #[test]
+    fn a_note_left_by_another_version_is_not_kept_to() {
+        let dir = temp_dir("refresh-other-version");
+        std::fs::write(dir.join(REFUSED_FILE), "19\n0.0.0-other\nwhy\n").unwrap();
+        let net = network(19, "16.22");
+        let (_, outcome) = refresh(&net, &sources(), &dir, sample_pack());
+        assert_eq!(outcome, Outcome::Updated);
+        assert!(net.asked.lock().unwrap().len() > 1, "the seq was downloaded again");
     }
 
     #[test]
