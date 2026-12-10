@@ -67,10 +67,35 @@ fn fill_slots(cards: &[Card], w: u32, h: u32) -> (Layout, Vec<Option<i64>>) {
     (layout, best.into_iter().map(|b| b.map(|(_, id)| id)).collect())
 }
 
+/// The band's reading with the slots it left empty filled from the whole capture's (same layout).
+/// A slot the band read stays as it read it, so the whole capture can't turn it into another card;
+/// a card the band read already fills no second slot. Unchanged when the whole capture fills none.
+fn fill_from(band: Reading, whole_lines: Vec<Line>, whole: &[Card], whole_slots: &[Option<i64>]) -> Reading {
+    let mut slots = band.slots.clone();
+    let mut taken = Vec::new();
+    for (slot, read) in slots.iter_mut().zip(whole_slots) {
+        if let (None, Some(id)) = (*slot, *read)
+            && !band.slots.contains(&Some(id))
+        {
+            *slot = Some(id);
+            taken.push(id);
+        }
+    }
+    if taken.is_empty() {
+        return band;
+    }
+    let mut cards = band.cards;
+    cards.extend(whole.iter().filter(|c| taken.contains(&c.id)).copied());
+    cards.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let mut lines = band.lines;
+    lines.extend(whole_lines);
+    Reading { lines, cards, layout: band.layout, slots, engine_failed: false, from_band: false }
+}
+
 /// Read the offered augments in a capture (BGRA, made by `geometry::capture_rect`). Windows OCR
 /// sometimes finds no lines on a whole capture with clear cards; the band alone reads well and is
 /// faster, so it goes first. The whole capture is read too when the band finds fewer than two cards
-/// or leaves a slot empty.
+/// or leaves a slot empty; then it fills only the slots the band left empty.
 pub fn read_cards(ocr: &dyn Ocr, matcher: &Matcher, bgra: &[u8], w: u32, h: u32) -> Reading {
     let band_lines = title_band(bgra, w, h, ocr.max_side()).and_then(|b| {
         ocr.recognize(&b.bgra, b.w, b.h)
@@ -92,6 +117,18 @@ pub fn read_cards(ocr: &dyn Ocr, matcher: &Matcher, bgra: &[u8], w: u32, h: u32)
         let whole = matcher.find_in(&in_span(&whole_lines, w, h), pitch);
         let (whole_layout, whole_slots) = fill_slots(&whole, w, h);
         let filled = |s: &[Option<i64>]| s.iter().flatten().count();
+        // The band's slots stand, and the whole capture fills the empty ones, when each band card
+        // holds its own slot and the whole capture reads none of them in another slot. Else (a band
+        // card on another card's slot, or another layout) the reading that fills more slots.
+        let agree = whole_slots.iter().zip(&band_reading.slots).all(|(whole, band)| {
+            whole.is_none_or(|id| *band == Some(id) || !band_reading.slots.contains(&Some(id)))
+        });
+        if whole_layout == band_reading.layout
+            && filled(&band_reading.slots) == band_reading.cards.len()
+            && agree
+        {
+            return fill_from(band_reading, whole_lines, &whole, &whole_slots);
+        }
         if filled(&whole_slots) <= filled(&band_reading.slots) {
             return band_reading;
         }
@@ -504,5 +541,50 @@ mod tests {
             });
             eprintln!("read_cards, {name}: {:.1} us", t.as_secs_f64() * 1e6);
         }
+    }
+
+    #[test]
+    fn the_whole_capture_fills_only_the_slots_the_band_left_empty() {
+        let two = || Some(vec![line("Mystic Punch", 0.2, 0.5), line("Sneakerhead", 0.5, 0.5)]);
+        // The whole capture reads another name in the middle slot (a tooltip, a misread): the
+        // band's reading of that slot stands, so the cards don't look rerolled.
+        let r = read(
+            two(),
+            Some(vec![
+                line("Mystic Punch", 0.2, 0.42),
+                line("Titan's Resolve", 0.5, 0.42),
+                line("Symphony of War", 0.8, 0.42),
+            ]),
+        );
+        assert_eq!(r.slots, vec![Some(1), Some(2), Some(3)]);
+        assert_eq!(r.cards.iter().map(|c| c.id).collect::<Vec<_>>(), vec![1, 2, 3]);
+        assert!(!r.from_band);
+        // The whole capture reads only the card the band missed.
+        let r = read(two(), Some(vec![line("Symphony of War", 0.8, 0.42)]));
+        assert_eq!(r.slots, vec![Some(1), Some(2), Some(3)]);
+        // A card the band read already doesn't fill a second slot.
+        let r = read(two(), Some(vec![line("Mystic Punch", 0.8, 0.42)]));
+        assert_eq!(r.slots, vec![Some(1), Some(2), None]);
+        assert!(r.from_band);
+        // The band read two names in one slot, so one of them sits on another card: its slots
+        // can't be trusted, and the whole capture's reading stands, as before.
+        let band = vec![line("Mystic Punch", 0.44, 0.5), line("Sneakerhead", 0.56, 0.5)];
+        assert_eq!(read(Some(band.clone()), None).slots, vec![None, Some(1), None]);
+        let whole = || {
+            Some(vec![
+                line("Mystic Punch", 0.26, 0.42),
+                line("Sneakerhead", 0.5, 0.42),
+                line("Symphony of War", 0.74, 0.42),
+            ])
+        };
+        assert_eq!(read(Some(band.clone()), whole()).slots, vec![Some(1), Some(2), Some(3)]);
+        // Nor does a whole capture that reads only the third card make them look up.
+        let third = Some(vec![line("Symphony of War", 0.74, 0.42)]);
+        assert_eq!(read(Some(band), third).slots, vec![None, Some(1), None]);
+        // A band card alone on another card's slot (a tooltip over the middle title, say), which
+        // the whole capture reads in its own: the whole capture's reading stands.
+        let band = vec![line("Mystic Punch", 0.44, 0.5), line("Symphony of War", 0.8, 0.5)];
+        assert_eq!(read(Some(band.clone()), None).slots, vec![None, Some(1), Some(3)]);
+        assert_eq!(read(Some(band), whole()).slots, vec![Some(1), Some(2), Some(3)]);
     }
 }
