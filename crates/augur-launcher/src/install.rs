@@ -158,6 +158,10 @@ fn move_in(layout: &Layout, manifest: &[u8]) -> Result<(), String> {
         remove(&layout.app())?;
         remove(&layout.manifest())?;
     } else if layout.app().exists() {
+        // An old manifest without an old app is left from an earlier update. It goes first, so an old
+        // manifest is only ever the one moved aside with the old app, and only that one is put back.
+        // (With no app, nothing reads it: putting back needs an old app.)
+        remove(&layout.old_manifest())?;
         rename(&layout.app(), &layout.old_app())?;
         if layout.manifest().exists() {
             rename(&layout.manifest(), &layout.old_manifest())?;
@@ -414,17 +418,45 @@ mod tests {
     }
 
     #[test]
-    fn a_swap_whose_manifest_move_fails_puts_the_old_app_back() {
+    fn a_swap_that_can_t_clear_the_old_manifest_s_place_leaves_the_app_as_it_was() {
         let l = layout("swap-manifest-move");
         let pair = generate().unwrap();
         put(&l, "0.4.1", b"MZ old");
-        // The old manifest's path is taken by a folder, so moving the manifest onto it fails.
+        // The old manifest's path is taken by a folder, which can't be removed as a leftover.
         fs::create_dir_all(l.old_manifest().join("taken")).unwrap();
         fs::write(l.download(), b"MZ new").unwrap();
         let (manifest, _) = signed(&pair, "0.5.0", b"MZ new");
-        assert!(swap(&l, &manifest).is_err());
+        assert!(swap(&l, &manifest).unwrap_err().starts_with("can't remove augur-app.old.json"));
         assert_eq!(read(&l.app()), b"MZ old");
         assert_eq!(installed(&l), Some(v("0.4.1")));
+        assert!(!l.old_app().exists(), "nothing moved");
+    }
+
+    #[test]
+    fn a_leftover_old_manifest_is_never_put_back_with_the_app() {
+        let l = layout("swap-leftover-old-manifest");
+        let pair = generate().unwrap();
+        // An app with no manifest of its own, and an old manifest left from an earlier update.
+        fs::write(l.app(), b"MZ old").unwrap();
+        fs::write(l.old_manifest(), Manifest::for_app(b"MZ older", v("0.3.0")).to_json()).unwrap();
+        // No download in place, so the swap fails after the app has moved aside.
+        let (manifest, _) = signed(&pair, "0.5.0", b"MZ new");
+        assert!(swap(&l, &manifest).is_err());
+        assert_eq!(read(&l.app()), b"MZ old");
+        assert_eq!(installed(&l), Some(Version::ZERO), "the leftover isn't this app's manifest");
+        assert!(!l.old_manifest().exists());
+    }
+
+    #[test]
+    fn a_first_install_doesn_t_mind_a_leftover_old_manifest() {
+        let l = layout("first-install-leftover");
+        // Left from an earlier install whose app has since gone, and not removable: a folder.
+        fs::create_dir_all(l.old_manifest().join("taken")).unwrap();
+        fs::write(l.download(), b"MZ new").unwrap();
+        let (manifest, _) = signed(&generate().unwrap(), "0.5.0", b"MZ new");
+        swap(&l, &manifest).unwrap();
+        assert_eq!(read(&l.app()), b"MZ new");
+        assert_eq!(installed(&l), Some(v("0.5.0")));
     }
 
     #[test]
