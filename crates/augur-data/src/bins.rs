@@ -63,8 +63,10 @@ pub fn slot_tags(bin_json: &str) -> Result<SlotTags, String> {
     Ok(out)
 }
 
-/// Every champion's tags, `pause` apart. A champion whose file fails is left out with a warning;
-/// fewer than nine in ten read means CommunityDragon is down, and the build stops.
+/// Every champion's tags, `pause` apart. A champion CommunityDragon has no file for (a 404), or
+/// whose file doesn't read, is left out with a warning; any other failure stops the build, because
+/// that champion would ship without its computed card lines. Fewer than nine in ten read means
+/// CommunityDragon is down, and the build stops.
 pub fn fetch_all(
     fetch: &dyn Fetch,
     champions: &[Champion],
@@ -76,7 +78,20 @@ pub fn fetch_all(
         if i > 0 {
             std::thread::sleep(pause);
         }
-        match read(fetch, &c.alias) {
+        let bytes = match fetch.get_capped(&url(&c.alias), MAX_BYTES as u64) {
+            Ok(b) => b,
+            Err(e) if crate::retry::is_not_found(&e) => {
+                warnings.push(format!("{}: no spell tags ({e}); only hand lines for it", c.name));
+                continue;
+            }
+            Err(e) => {
+                return Err(format!(
+                    "CommunityDragon champion file for {}: {e}; stopping (only a missing file is skipped)",
+                    c.name
+                ));
+            }
+        };
+        match text(bytes).and_then(|t| slot_tags(&t)) {
             Ok(tags) => {
                 found.insert(c.id, tags);
             }
@@ -91,11 +106,6 @@ pub fn fetch_all(
         ));
     }
     Ok((found, warnings))
-}
-
-fn read(fetch: &dyn Fetch, alias: &str) -> Result<SlotTags, String> {
-    let bytes = fetch.get_capped(&url(alias), MAX_BYTES as u64)?;
-    slot_tags(&text(bytes)?)
 }
 
 #[cfg(test)]
@@ -140,7 +150,7 @@ mod tests {
 
     impl Fetch for Fake {
         fn get(&self, url: &str) -> Result<Vec<u8>, String> {
-            self.0.get(url).map(|b| b.as_bytes().to_vec()).ok_or_else(|| format!("{url}: 404"))
+            self.0.get(url).map(|b| b.as_bytes().to_vec()).ok_or_else(|| format!("{url}: http status: 404"))
         }
     }
 
@@ -165,9 +175,39 @@ mod tests {
     #[test]
     fn a_champion_file_is_asked_with_its_cap() {
         let fetch = Capped(std::cell::Cell::new(None));
-        read(&fetch, "Graves").unwrap();
+        fetch_all(&fetch, &[champion(1)], Duration::ZERO).unwrap();
         assert_eq!(fetch.0.get(), Some(MAX_BYTES as u64));
         assert_eq!(MAX_BYTES, 2 << 20);
+    }
+
+    #[test]
+    fn a_champion_file_that_fails_for_any_reason_but_a_404_stops_the_build() {
+        struct Down;
+        impl Fetch for Down {
+            fn get(&self, url: &str) -> Result<Vec<u8>, String> {
+                Err(format!("{url}: http status: 503"))
+            }
+        }
+        let err = fetch_all(&Down, &[champion(3)], Duration::ZERO).unwrap_err();
+        assert!(err.contains("C3") && err.contains("http status: 503") && err.contains("stopping"), "{err}");
+    }
+
+    #[test]
+    fn a_champion_file_that_does_not_parse_is_skipped_with_a_warning() {
+        let all = vec![champion(1)];
+        let bodies = HashMap::from([(url(&all[0].alias), "{}".to_string())]);
+        // One in one unread is under nine in ten, so this stops; the warning still names the cause.
+        let err = fetch_all(&Fake(bodies.clone()), &all, Duration::ZERO).unwrap_err();
+        assert!(err.contains("only 0 of 1"), "{err}");
+        let mut many: HashMap<String, String> =
+            (2..11).map(|i| (url(&format!("C{i}")), GRAVES.to_string())).collect();
+        many.extend(bodies);
+        let ten: Vec<Champion> = (1..11).map(champion).collect();
+        let (_, warnings) = fetch_all(&Fake(many), &ten, Duration::ZERO).unwrap();
+        assert!(
+            warnings[0].contains("C1: no spell tags (champion file has no root CharacterRecord)"),
+            "{warnings:?}"
+        );
     }
 
     #[test]

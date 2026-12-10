@@ -21,6 +21,7 @@ mod kiwi;
 mod layout;
 mod leans;
 mod paths;
+mod retry;
 mod style_build;
 mod summoner;
 mod tags;
@@ -81,8 +82,9 @@ fn main() -> ExitCode {
 }
 
 fn build(dir: &Path) -> Result<(), String> {
-    let http = Http::new();
-    let get = |url: &str, max: u64| -> Result<String, String> { text(http.get_capped(url, max)?) };
+    let http = Http::with_timeouts(retry::timeouts());
+    let net = retry::Retry::new(&http);
+    let get = |url: &str, max: u64| -> Result<String, String> { text(net.get_capped(url, max)?) };
 
     println!("CommunityDragon augment and champion lists…");
     let cd = |file| cdragon::url(cdragon::BASE, file);
@@ -100,10 +102,10 @@ fn build(dir: &Path) -> Result<(), String> {
     let warnings = tags::apply(&mut augments, &auto, &tags::load_edits(&edits_json)?);
 
     println!("AramHex stats…");
-    let latest = aramhex::fetch_latest(&http, aramhex::BASE)?;
-    let total = aramhex::download(&http, aramhex::BASE, &latest, aramhex::TOTAL_FILE)?;
-    let casual = aramhex::download(&http, aramhex::BASE, &latest, aramhex::CASUAL_FILE)?;
-    let spell_stats = aramhex::download_spells(&http, aramhex::BASE, &latest)?;
+    let latest = aramhex::fetch_latest(&net, aramhex::BASE)?;
+    let total = aramhex::download(&net, aramhex::BASE, &latest, aramhex::TOTAL_FILE)?;
+    let casual = aramhex::download(&net, aramhex::BASE, &latest, aramhex::CASUAL_FILE)?;
+    let spell_stats = aramhex::download_spells(&net, aramhex::BASE, &latest)?;
     let tiers::Table { tiers, rates } = tiers::compute(&augments, &total, &casual);
     let spells = spell_pairs::rank(&spell_stats);
 
@@ -124,7 +126,7 @@ fn build(dir: &Path) -> Result<(), String> {
     DataPack::from_json(&json)?; // what Augur will load must load
     // The play-style stage downloads the most and fails the most; it goes first so all five files
     // are written together once every stage has worked.
-    let styled = build_styles(dir, &http, &pack, &latest, &kiwi_bin, &texts)?;
+    let styled = build_styles(dir, &net, &pack, &latest, &kiwi_bin, &texts)?;
     let starter = json + "\n";
     let mut files: Vec<(&str, &[u8])> =
         vec![("tags.auto.json", auto_json.as_bytes()), ("starter.json", starter.as_bytes())];
@@ -152,7 +154,7 @@ struct Styled {
 /// game data.
 fn build_styles(
     dir: &Path,
-    http: &Http,
+    http: &dyn Fetch,
     pack: &DataPack,
     latest: &aramhex::Latest,
     kiwi_bin: &str,
@@ -498,8 +500,9 @@ fn texts_cmd(dir: &Path, args: &[String]) -> Result<(), String> {
                 .ok_or_else(|| format!("data/styles.edits.json has no style {id}"))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let http = Http::new();
-    let get = |url: &str, max: u64| -> Result<String, String> { text(http.get_capped(url, max)?) };
+    let http = Http::with_timeouts(retry::timeouts());
+    let net = retry::Retry::new(&http);
+    let get = |url: &str, max: u64| -> Result<String, String> { text(net.get_capped(url, max)?) };
     // The build's own augment list, so a card new this patch can be confirmed before any rebuild.
     println!("CommunityDragon augment list…");
     let list = |file| get(&cdragon::url(cdragon::BASE, file), cdragon::MAX_BYTES);
