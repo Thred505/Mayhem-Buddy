@@ -684,6 +684,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_join_that_reads_at_least_as_well_wins_whatever_it_matches() {
+        // The join rule on readings made by hand (score, characters matched), against its first
+        // line read alone at 0.85 with 12 matched.
+        let hit = |score, matched| Hit { card: Card { id: 1, x: 0.5, y: 0.5, h: 0.03 }, score, matched };
+        let one = hit(0.85, 12);
+        assert!(hit(0.9, 10).joins_over(&one), "reads better, matches fewer");
+        assert!(hit(0.85, 12).joins_over(&one), "reads and matches the same");
+        assert!(hit(0.8, 13).joins_over(&one), "matches more, reads within the slack");
+        assert!(!hit(0.7, 13).joins_over(&one), "matches more, reads worse than the slack");
+        assert!(!hit(0.8, 12).joins_over(&one), "reads worse, matches no more");
+    }
+
+    #[test]
     fn a_title_keeps_its_own_reading_over_a_join_with_the_line_under_it() {
         // The line under a title can join it into a longer name that matches more characters but
         // reads far worse: "Stats on Stats! Tank" is Stats on Stats on Stats! at 0.74.
@@ -702,6 +715,14 @@ pub(crate) mod tests {
             let lines = with_right(vec![line(third, 0.74, 0.44)]);
             assert_eq!(ids(wraps().find(&lines)), vec![1, 2], "{third}");
         }
+    }
+
+    #[test]
+    fn a_name_that_reads_better_than_a_tie_before_it_is_the_answer() {
+        // "Barstown" is one letter from Barstowa and from Barstowb (0.875 each, a tie), and is
+        // Barstown itself (1.0), listed after them: the better name answers, the tie is gone.
+        let m = Matcher::new([(1, "Barstowa"), (2, "Barstowb"), (3, "Barstown")].into_iter());
+        assert_eq!(m.best("Barstown"), Some((3, 1.0, 8)));
     }
 
     #[test]
@@ -801,6 +822,18 @@ pub(crate) mod tests {
         for (head, tail, id) in [("Infinite", "Recursion", 3), ("Ok", "Boomerang", 17)] {
             let lines = with_right(vec![line(head, 0.74, 0.405), line(tail, 0.738, 0.44)]);
             assert_eq!(ids(wraps().find(&lines)), vec![1, 2, id], "{head} / {tail}");
+        }
+    }
+
+    #[test]
+    fn a_tail_whose_join_names_a_card_found_already_is_no_third_card() {
+        // Two lines in the free column join into a found card's name, read worse than that card
+        // itself: "Mystic" / "Pnch" reads Mystic Punch, "Sneaker" / "hed" Sneakerhead, each at
+        // 0.91. The tail stands for that join, a card found already, so it is no third card, and
+        // no card is read twice.
+        for (head, tail) in [("Mystic", "Pnch"), ("Sneaker", "hed")] {
+            let lines = with_right(vec![line(head, 0.74, 0.44), line(tail, 0.742, 0.465)]);
+            assert_eq!(ids(wraps().find(&lines)), vec![1, 2], "{head} / {tail}");
         }
     }
 
