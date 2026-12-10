@@ -9,6 +9,7 @@ use crate::log::Log;
 use crate::net::{Net, STOPPED};
 use crate::status::Status;
 use augur_sign::{Manifest, Version};
+use std::ffi::OsString;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -41,7 +42,7 @@ pub trait System: Sync {
     /// Start the app. After an update, `updated_from` is the version it replaced.
     fn start(&self, app: &Path, updated_from: Option<Version>) -> Result<Box<dyn Child>, String>;
     /// Run the app with `args` in this console and wait: its exit code.
-    fn run_with_args(&self, app: &Path, args: &[String]) -> Result<i32, String>;
+    fn run_with_args(&self, app: &Path, args: &[OsString]) -> Result<i32, String>;
     /// A message box.
     fn tell(&self, text: &str);
     /// Run `work` while the splash shows `status`; return once both are done.
@@ -123,7 +124,7 @@ impl Launcher<'_> {
 
     /// `augur.exe --check` and the like: the app runs with the same arguments, and its exit code
     /// is ours. Never an update.
-    pub fn pass_through(&self, args: &[String]) -> Result<i32, String> {
+    pub fn pass_through(&self, args: &[OsString]) -> Result<i32, String> {
         self.log.line(&format!(
             "launcher {} started with arguments, so no update check",
             env!("CARGO_PKG_VERSION")
@@ -184,7 +185,7 @@ impl Launcher<'_> {
         if let Err(e) = install::swap(self.layout, bytes) {
             status.finish();
             self.log.line(&format!("couldn't install v{version}: {e}"));
-            return self.run_installed(Some(couldnt_download(&e)));
+            return self.run_installed(Some(couldnt_install(&e)));
         }
         self.log.line(&format!("installed v{version}"));
         status.starting();
@@ -282,6 +283,10 @@ fn couldnt_download(problem: &str) -> String {
     )
 }
 
+fn couldnt_install(problem: &str) -> String {
+    format!("Augur couldn't install the update. Start Augur again.\n\n{problem}")
+}
+
 /// Tells the splash the update is over when dropped.
 struct Over<'a>(&'a Status);
 
@@ -299,6 +304,7 @@ mod tests {
     use crate::testkit::{FakeNet, now_secs, signed, temp_dir, v, written_at};
     use augur_sign::key::{KeyPair, generate};
     use std::collections::VecDeque;
+    use std::ffi::OsString;
     use std::fs;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -316,7 +322,7 @@ mod tests {
         fail_starts: AtomicUsize,
         /// (the app's bytes when it started, updated_from)
         started: Mutex<Vec<(Vec<u8>, Option<Version>)>>,
-        with_args: Mutex<Vec<Vec<String>>>,
+        with_args: Mutex<Vec<Vec<OsString>>>,
         told: Mutex<Vec<String>>,
         /// A folder is put on this path when an app starts, so a later rename onto it fails.
         block_on_start: Option<std::path::PathBuf>,
@@ -358,7 +364,7 @@ mod tests {
             Ok(Box::new(FakeChild(fate)))
         }
 
-        fn run_with_args(&self, _: &Path, args: &[String]) -> Result<i32, String> {
+        fn run_with_args(&self, _: &Path, args: &[OsString]) -> Result<i32, String> {
             self.with_args.lock().unwrap().push(args.to_vec());
             Ok(3)
         }
@@ -558,6 +564,21 @@ mod tests {
     }
 
     #[test]
+    fn an_install_that_fails_says_so_not_that_the_download_failed() {
+        let w = World::new("flow-install-fails");
+        // The app's and the old app's places are both taken by folders, so the download can't move in.
+        fs::create_dir_all(w.layout.app().join("taken")).unwrap();
+        fs::create_dir_all(w.layout.old_app().join("taken")).unwrap();
+        let net = w.github("0.5.0", b"MZ app 0.5.0");
+        let system = FakeSystem::default();
+        assert!(!w.start(&net, &system));
+        let told = system.told();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].starts_with("Augur couldn't install the update. Start Augur again.\n\n"), "{told:?}");
+        assert!(w.log_text().contains("couldn't install v0.5.0: "), "{}", w.log_text());
+    }
+
+    #[test]
     fn a_reason_gets_a_full_stop_unless_it_has_one() {
         assert_eq!(full_stop("Permission denied (os error 13)"), "Permission denied (os error 13).");
         assert_eq!(full_stop("Access is denied."), "Access is denied.");
@@ -721,12 +742,34 @@ mod tests {
     }
 
     #[test]
+    fn arguments_that_aren_t_unicode_go_to_the_app_as_they_are() {
+        #[cfg(unix)]
+        let odd = {
+            use std::os::unix::ffi::OsStringExt;
+            OsString::from_vec(vec![b'f', 0xff])
+        };
+        #[cfg(windows)]
+        let odd = {
+            use std::os::windows::ffi::OsStringExt;
+            OsString::from_wide(&[u16::from(b'f'), 0xD800])
+        };
+        assert!(odd.to_str().is_none());
+        let w = World::new("flow-args-odd");
+        w.install("0.5.0", b"MZ app 0.5.0");
+        let net = FakeNet::new();
+        let system = FakeSystem::default();
+        let args = vec![OsString::from("--check"), odd];
+        assert_eq!(w.launcher(&net, &system).pass_through(&args), Ok(3));
+        assert_eq!(*system.with_args.lock().unwrap(), [args]);
+    }
+
+    #[test]
     fn arguments_go_to_the_app_and_its_exit_code_comes_back() {
         let w = World::new("flow-args");
         let net = FakeNet::new();
         let system = FakeSystem::default();
         let launcher = w.launcher(&net, &system);
-        let args = vec!["--check".to_string()];
+        let args = vec![OsString::from("--check")];
         assert_eq!(launcher.pass_through(&args), Err(NOT_INSTALLED.into()));
         w.install("0.5.0", b"MZ app 0.5.0");
         assert_eq!(launcher.pass_through(&args), Ok(3));
@@ -790,7 +833,7 @@ mod tests {
             Ok(Box::new(FakeChild(Watch::StillStarting)))
         }
 
-        fn run_with_args(&self, _: &Path, _: &[String]) -> Result<i32, String> {
+        fn run_with_args(&self, _: &Path, _: &[OsString]) -> Result<i32, String> {
             Ok(0)
         }
 
@@ -868,7 +911,7 @@ mod tests {
         assert!(lines[0].ends_with(" started"), "{log}");
         assert_eq!(lines[1], "T removed a leftover download", "this start's tidying follows its first line");
         assert!(log.contains("downloaded 12 bytes in "), "{log}");
-        w.launcher(&net, &FakeSystem::default()).pass_through(&["--check".to_string()]).unwrap();
+        w.launcher(&net, &FakeSystem::default()).pass_through(&[OsString::from("--check")]).unwrap();
         assert!(w.log_text().contains("started with arguments, so no update check"));
     }
 }
