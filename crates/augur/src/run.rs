@@ -2008,6 +2008,15 @@ fn sleep_for(next: Instant, now: Instant, drawn: bool) -> Duration {
     wait.max(LOOP_REST)
 }
 
+/// Whether the loop parks for `wait` rather than sleeping: only for a wait longer than
+/// `OVERLAY_TICK`. The main window can cut a park short (a clear, `Shared::game_loop`), but on
+/// Windows a park keeps to the system's timer tick, about 16 ms, while a sleep is exact. So a
+/// game's short waits keep their timing, and they're short enough for a clear to wait them out.
+#[cfg(any(windows, test))]
+fn parks(wait: Duration) -> bool {
+    wait > OVERLAY_TICK
+}
+
 /// Something to draw that the overlay window runs no pass for in this long: it can't draw.
 #[cfg(any(windows, test))]
 const OVERLAY_UNDRAWN: Duration = Duration::from_secs(5);
@@ -2116,9 +2125,10 @@ pub fn run(
             undrawn_said = true;
             runner.say("The overlay window couldn't be drawn");
         }
-        // Parked rather than slept: the main window wakes it for a clear (`Shared::game_loop`). Any
-        // other wake only brings the next pass forward.
-        std::thread::park_timeout(sleep_for(next, Instant::now(), drawn || lobby));
+        // A long wait is parked, so the main window can wake it for a clear (`parks`). Any other
+        // wake only brings the next pass forward.
+        let wait = sleep_for(next, Instant::now(), drawn || lobby);
+        if parks(wait) { std::thread::park_timeout(wait) } else { std::thread::sleep(wait) }
     }
 }
 
@@ -6722,6 +6732,16 @@ pub(crate) mod tests {
         assert_eq!(sleep_for(ms(now, 80), now, true), Duration::from_millis(80), "due sooner");
         for drawn in [false, true] {
             assert_eq!(sleep_for(now, now, drawn), LOOP_REST, "a pass that's due at once still rests");
+        }
+    }
+
+    #[test]
+    fn only_the_long_waits_park_so_a_games_short_ones_keep_their_timing() {
+        for short in [LOOP_REST, Duration::from_millis(80), OVERLAY_TICK] {
+            assert!(!parks(short), "{short:?} sleeps");
+        }
+        for long in [OVERLAY_TICK + Duration::from_millis(1), DEAD_POLL_EVERY, POLL_EVERY, CLIENT_EVERY] {
+            assert!(parks(long), "{long:?} parks");
         }
     }
 
