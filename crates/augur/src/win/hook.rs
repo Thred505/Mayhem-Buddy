@@ -82,22 +82,26 @@ impl MouseHook {
         let (ready_tx, ready) = channel();
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = stop.clone();
-        let join = std::thread::spawn(move || unsafe {
-            // A low-level hook that answers late stalls the mouse for the whole desktop (and
-            // Windows drops a hook that takes too long), so this thread is first in line.
-            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
-            CLICKS.with(|c| *c.borrow_mut() = Some(tx));
-            STOP.with(|s| *s.borrow_mut() = Some(thread_stop));
-            let mut msg = MSG::default();
-            // Make the thread's message queue before anyone posts to it.
-            let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
-            let module = GetModuleHandleW(None).ok().map(|m| m.into());
-            let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(on_mouse), module, 0);
-            let _ = ready_tx.send(hook.is_ok().then(|| GetCurrentThreadId()));
-            let Ok(hook) = hook else { return };
-            while GetMessageW(&mut msg, None, 0, 0).0 > 0 {}
-            let _ = UnhookWindowsHookEx(hook);
-        });
+        // No thread for the hook is a refused hook.
+        let join = std::thread::Builder::new()
+            .name("mouse hook".into())
+            .spawn(move || unsafe {
+                // A low-level hook that answers late stalls the mouse for the whole desktop (and
+                // Windows drops a hook that takes too long), so this thread is first in line.
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+                CLICKS.with(|c| *c.borrow_mut() = Some(tx));
+                STOP.with(|s| *s.borrow_mut() = Some(thread_stop));
+                let mut msg = MSG::default();
+                // Make the thread's message queue before anyone posts to it.
+                let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+                let module = GetModuleHandleW(None).ok().map(|m| m.into());
+                let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(on_mouse), module, 0);
+                let _ = ready_tx.send(hook.is_ok().then(|| GetCurrentThreadId()));
+                let Ok(hook) = hook else { return };
+                while GetMessageW(&mut msg, None, 0, 0).0 > 0 {}
+                let _ = UnhookWindowsHookEx(hook);
+            })
+            .ok()?;
         match ready.recv() {
             Ok(Some(thread)) => Some(MouseHook { thread, join: Some(join), clicks, stop }),
             _ => {

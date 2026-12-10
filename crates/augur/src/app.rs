@@ -464,78 +464,94 @@ fn start_workers(
     {
         let (ctx, shared, pack) = (ctx.clone(), shared.clone(), pack.clone());
         let (styles, reasons) = (styles.clone(), reasons.clone());
-        std::thread::spawn(move || {
-            let saved_patch = pack.patch.clone();
-            let ran = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                let mut report = |progress| {
-                    Shared::lock(&shared).startup.progress(progress);
-                    ctx.request_repaint_of(ViewportId::ROOT);
-                };
-                // The pack goes ahead: the play-style list's icons can take a while.
-                update::run(
-                    &Http::new(),
-                    &Sources::default(),
-                    &paths::data_dir(),
-                    pack,
-                    &styles,
-                    &reasons,
-                    &mut report,
-                    &mut |pack, outcome| {
-                        let _ = tx.send(FromUpdate::Pack(pack, outcome));
-                    },
-                )
-            }));
-            match ran {
-                Ok(mut u) => {
-                    let finish = if u.offline { Finish::Offline { saved_patch } } else { Finish::Done };
-                    Shared::lock(&shared).startup.finish(finish, Instant::now());
-                    ctx.request_repaint_of(ViewportId::ROOT);
-                    // New icons go to the overlay window and the spells window; the game loop has
-                    // no use for them.
-                    if let Some(icons) = u.styles.icons.take() {
-                        Shared::lock(&shared).icons = Some(icons);
-                        ctx.request_repaint_of(overlay_id());
-                        ctx.request_repaint_of(spells_id());
+        std::thread::Builder::new()
+            .name("update".into())
+            .spawn(move || {
+                let saved_patch = pack.patch.clone();
+                let ran = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                    let mut report = |progress| {
+                        Shared::lock(&shared).startup.progress(progress);
+                        ctx.request_repaint_of(ViewportId::ROOT);
+                    };
+                    // The pack goes ahead: the play-style list's icons can take a while.
+                    update::run(
+                        &Http::new(),
+                        &Sources::default(),
+                        &paths::data_dir(),
+                        pack,
+                        &styles,
+                        &reasons,
+                        &mut report,
+                        &mut |pack, outcome| {
+                            let _ = tx.send(FromUpdate::Pack(pack, outcome));
+                        },
+                    )
+                }));
+                match ran {
+                    Ok(mut u) => {
+                        let finish = if u.offline { Finish::Offline { saved_patch } } else { Finish::Done };
+                        Shared::lock(&shared).startup.finish(finish, Instant::now());
+                        ctx.request_repaint_of(ViewportId::ROOT);
+                        // New icons go to the overlay window and the spells window; the game loop has
+                        // no use for them.
+                        if let Some(icons) = u.styles.icons.take() {
+                            Shared::lock(&shared).icons = Some(icons);
+                            ctx.request_repaint_of(overlay_id());
+                            ctx.request_repaint_of(spells_id());
+                        }
+                        let _ = tx.send(FromUpdate::Rest(u));
                     }
-                    let _ = tx.send(FromUpdate::Rest(u));
+                    // The window moves on as if offline; the game loop keeps the data it has.
+                    Err(_) => {
+                        Shared::lock(&shared).startup.finish(Finish::Offline { saved_patch }, Instant::now());
+                        ctx.request_repaint_of(ViewportId::ROOT);
+                    }
                 }
-                // The window moves on as if offline; the game loop keeps the data it has.
-                Err(_) => {
-                    Shared::lock(&shared).startup.finish(Finish::Offline { saved_patch }, Instant::now());
-                    ctx.request_repaint_of(ViewportId::ROOT);
-                }
-            }
-        });
+            })
+            .expect("a thread for the update");
     }
     let (ctx, logs) = (ctx.clone(), logs.to_path_buf());
     let mut windows = Windows { ctx: ctx.clone(), shared: shared.clone(), games };
-    let game_loop = std::thread::spawn(move || {
-        let ran = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            crate::run::run(pack, styles, reasons, &loaded, icons_version, &logs, updated, said, &mut windows)
-        }));
-        let failure = match ran {
-            Ok(Ok(())) => None,
-            Ok(Err(e)) => Some(e),
-            Err(payload) => {
-                let message = payload
-                    .downcast_ref::<&str>()
-                    .map(|m| m.to_string())
-                    .or_else(|| payload.downcast_ref::<String>().cloned())
-                    .unwrap_or_else(|| "unknown error".to_string());
-                Some(format!("Augur stopped following League: {message}"))
+    let game_loop = std::thread::Builder::new()
+        .name("game loop".into())
+        .spawn(move || {
+            let ran = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                crate::run::run(
+                    pack,
+                    styles,
+                    reasons,
+                    &loaded,
+                    icons_version,
+                    &logs,
+                    updated,
+                    said,
+                    &mut windows,
+                )
+            }));
+            let failure = match ran {
+                Ok(Ok(())) => None,
+                Ok(Err(e)) => Some(e),
+                Err(payload) => {
+                    let message = payload
+                        .downcast_ref::<&str>()
+                        .map(|m| m.to_string())
+                        .or_else(|| payload.downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "unknown error".to_string());
+                    Some(format!("Augur stopped following League: {message}"))
+                }
+            };
+            if let Some(e) = failure {
+                // Set before the box, which waits for a click: the window can be closed meanwhile.
+                loop_failed.store(true, Ordering::SeqCst);
+                // The error box waits for a click: no marks or panel stay up meanwhile.
+                windows.overlay(&Overlay::default());
+                windows.lobby(None);
+                crate::win::error_box(&e);
+                ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
+                ctx.request_repaint_of(ViewportId::ROOT);
             }
-        };
-        if let Some(e) = failure {
-            // Set before the box, which waits for a click: the window can be closed meanwhile.
-            loop_failed.store(true, Ordering::SeqCst);
-            // The error box waits for a click: no marks or panel stay up meanwhile.
-            windows.overlay(&Overlay::default());
-            windows.lobby(None);
-            crate::win::error_box(&e);
-            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
-            ctx.request_repaint_of(ViewportId::ROOT);
-        }
-    });
+        })
+        .expect("a thread for the game loop");
     // The main window wakes the game loop with this when it asks for a clear.
     Shared::lock(shared).game_loop = Some(game_loop.thread().clone());
 }

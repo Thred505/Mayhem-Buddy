@@ -50,6 +50,38 @@ pub fn keep_newest(dir: &Path, prefix: &str, suffix: &str, keep: usize) -> Resul
     Ok(())
 }
 
+/// The augur.log line for a panic: its thread, where it happened, and its message on one line.
+pub fn panic_line(thread: Option<&str>, at: Option<(&str, u32)>, message: Option<&str>) -> String {
+    let who = thread.map_or_else(|| "A thread".to_string(), |name| format!("The {name} thread"));
+    let place = at.map_or_else(String::new, |(file, line)| format!(" at {file}:{line}"));
+    let message = match message {
+        Some(m) => m.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("; "),
+        None => "(no message)".to_string(),
+    };
+    format!("{who} panicked{place}: {message}")
+}
+
+/// From now on, a panic on any thread adds its `panic_line` to the log at `path`, then gives Rust's
+/// own report. The log is opened by its path, so a panic on the game loop, whose `Runner` holds
+/// augur.log, still reaches it. The folder is made if it's missing.
+pub fn log_panics(path: PathBuf) {
+    let rust_report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let line = panic_line(
+            std::thread::current().name(),
+            info.location().map(|at| (at.file(), at.line())),
+            info.payload_as_str(),
+        );
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(mut log) = Log::at(&path, true, false) {
+            log.say(&line);
+        }
+        rust_report(info);
+    }));
+}
+
 /// Delete every saved title band (`band-*.png`) in `dir`. Returns how many went. A missing folder
 /// has none.
 pub fn clear_bands(dir: &Path) -> usize {
@@ -479,6 +511,59 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         let lines: Vec<&str> = text.lines().map(|l| &l[20..]).collect();
         assert_eq!(lines, ["one", "two", "three"], "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_panic_line_names_the_thread_and_the_place_on_one_line() {
+        assert_eq!(
+            panic_line(
+                Some("game loop"),
+                Some(("crates/augur/src/run/reader.rs", 120)),
+                Some("index out of bounds")
+            ),
+            "The game loop thread panicked at crates/augur/src/run/reader.rs:120: index out of bounds"
+        );
+        assert_eq!(
+            panic_line(None, Some(("x.rs", 3)), Some("assertion failed\n  left: 1\n right: 2")),
+            "A thread panicked at x.rs:3: assertion failed; left: 1; right: 2"
+        );
+        assert_eq!(panic_line(Some("update"), None, None), "The update thread panicked: (no message)");
+    }
+
+    #[test]
+    fn a_panic_on_any_thread_goes_to_the_log_by_its_path() {
+        let dir = std::env::temp_dir().join(format!("augur-test-panic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // The logs folder isn't there yet: the hook makes it.
+        let path = dir.join("logs").join("augur.log");
+        // The test harness's own hook, to be put back after: `log_panics` takes it and calls it.
+        let harness: std::sync::Arc<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync> =
+            std::panic::take_hook().into();
+        // Counts the calls that reach it: Rust's own report, as `log_panics` sees it.
+        let reports = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (again, counted) = (harness.clone(), reports.clone());
+        std::panic::set_hook(Box::new(move |info| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            again(info)
+        }));
+        log_panics(path.clone());
+        let panic_with = |message: &'static str| {
+            std::thread::Builder::new().name("test".into()).spawn(move || panic!("{message}")).unwrap().join()
+        };
+        // The first makes the folder; the second adds its line after the first's.
+        let (first, second) = (panic_with("on purpose"), panic_with("again"));
+        // Ours goes, and the harness's comes back. A test panicking meanwhile adds its line to this
+        // file too, hence the search.
+        let _ = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| harness(info)));
+        assert!(first.is_err() && second.is_err());
+        // Rust's own report still ran, after each line.
+        assert!(reports.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let line = format!(" The test thread panicked at {}:", file!());
+        let at = |end: &str| text.lines().position(|l| l.contains(&line) && l.ends_with(end));
+        assert!(matches!((at(": on purpose"), at(": again")), (Some(a), Some(b)) if a < b), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

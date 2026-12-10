@@ -86,6 +86,12 @@ fn main() -> ExitCode {
         win::attach_console();
         win::init_winrt();
     }
+    // The app run: a panic on any thread goes to augur.log with its thread and place, before Rust's
+    // own report. `--watch` and `--check` keep Rust's report on their terminal.
+    #[cfg(windows)]
+    if args.is_empty() {
+        report::log_panics(paths::logs_dir().join("augur.log"));
+    }
     #[cfg_attr(not(windows), allow(unused_variables))]
     let ((pack, list, reasons, icons), loaded) = load_data(&paths::data_dir());
     // Set by the app's game loop when it stops on an error or a panic, which it shows in its own
