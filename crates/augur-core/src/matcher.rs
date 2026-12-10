@@ -79,11 +79,18 @@ fn levenshtein(a: &[char], b: &[char]) -> usize {
 pub fn similarity(a: &str, b: &str) -> f32 {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
+    score(&a, &b).0
+}
+
+/// `similarity` of two shaped strings as characters, and how many matched: the longer length less
+/// the edit distance.
+fn score(a: &[char], b: &[char]) -> (f32, usize) {
     let n = a.len().max(b.len());
     if n == 0 {
-        return 0.0;
+        return (0.0, 0);
     }
-    1.0 - levenshtein(&a, &b) as f32 / n as f32
+    let d = levenshtein(a, b);
+    (1.0 - d as f32 / n as f32, n - d)
 }
 
 /// The similarity a line in the free column of the title row needs to be the third card.
@@ -100,11 +107,26 @@ const COLUMN_PITCHES: f32 = 0.1 / PITCH_16_9;
 /// The third card sits at least this many pitches from each of the other two: 0.12 of a 16:9 capture.
 const THIRD_CARD_PITCHES: f32 = 0.12 / PITCH_16_9;
 
-/// A name read off one line, or two (a wrapped title): where it sits and how well it reads.
+/// A wrapped title read with some noise may score this much under its first line read alone and
+/// still win, when it matches more characters: "Heavy Is The Crwn" over a clean "HEAVY", but not
+/// "Stats on Stats! Tank" (the line under a title) over a clean "Stats on Stats!".
+const JOIN_SLACK: f32 = 0.1;
+
+/// A name read off one line, or two (a wrapped title): where it sits, how well it reads, and how
+/// many of the name's characters matched.
 #[derive(Clone, Copy, Debug)]
 struct Hit {
     card: Card,
     score: f32,
+    matched: usize,
+}
+
+impl Hit {
+    /// This join wins over its first line read alone (`one`): it reads at least as well, or it
+    /// matches more characters and reads within `JOIN_SLACK`.
+    fn joins_over(&self, one: &Hit) -> bool {
+        self.score >= one.score || (self.matched > one.matched && self.score >= one.score - JOIN_SLACK)
+    }
 }
 
 pub struct Matcher {
@@ -116,8 +138,9 @@ impl Matcher {
     pub fn new<'a>(names: impl Iterator<Item = (i64, &'a str)>) -> Matcher {
         let mut v: Vec<(String, i64)> =
             names.map(|(id, n)| (shape(n), id)).filter(|(n, _)| n.len() >= 3).collect();
+        // One id per name: the lowest, when a pack lists one name twice.
         v.sort();
-        v.dedup();
+        v.dedup_by(|a, b| a.0 == b.0);
         Matcher { names: v }
     }
 
@@ -125,38 +148,48 @@ impl Matcher {
         Matcher::new(pack.augments.iter().map(|a| (a.id, a.name.as_str())))
     }
 
-    fn best(&self, text: &str) -> Option<(i64, f32)> {
+    fn best(&self, text: &str) -> Option<(i64, f32, usize)> {
         self.best_with(text, None, &[])
     }
 
-    /// The best name for `text`, leaving out the ids in `skip`. `floor` lowers the bar for names
-    /// of 7 letters or more.
-    fn best_with(&self, text: &str, floor: Option<f32>, skip: &[i64]) -> Option<(i64, f32)> {
+    /// The best name for `text`, leaving out the ids in `skip`: its id, its score and how many of
+    /// its characters matched. `floor` lowers the bar for names of 7 letters or more. Two names
+    /// that score the same are no answer: the text can't tell them apart ("Pursuit of" is as much
+    /// Pursuit of Haste as Pursuit of Power), and the first in the list would be a guess.
+    fn best_with(&self, text: &str, floor: Option<f32>, skip: &[i64]) -> Option<(i64, f32, usize)> {
         let t = shape(text);
         if t.len() < 3 {
             return None;
         }
+        let t: Vec<char> = t.chars().collect();
         let max_gap = if floor.is_some() { 0.5 } else { 0.35 };
-        let mut best: Option<(i64, f32)> = None;
+        let mut best: Option<(i64, f32, usize)> = None;
+        let mut tied = false;
         for (name, id) in &self.names {
             // Titles are whole lines: skip far length differences early.
-            let (ln, lt) = (name.chars().count() as f32, t.chars().count() as f32);
+            let (ln, lt) = (name.chars().count() as f32, t.len() as f32);
             if (ln - lt).abs() / ln.max(lt) > max_gap || skip.contains(id) {
                 continue;
             }
-            let s = similarity(&t, name);
+            let name: Vec<char> = name.chars().collect();
+            let (s, matched) = score(&t, &name);
             // Short names must be near exact, even in the free column: a fragment of a longer title
             // ("Down") is often a near miss of one ("DOOM"). Long names allow more OCR noise.
-            let need = match ln as usize {
+            let need = match name.len() {
                 0..7 => 0.9,
                 7..15 => floor.unwrap_or(0.78),
                 _ => floor.unwrap_or(0.72),
             };
-            if s >= need && best.is_none_or(|b| s > b.1) {
-                best = Some((*id, s));
+            if s < need {
+                continue;
+            }
+            match best {
+                Some((_, b, _)) if s == b => tied = true,
+                Some((_, b, _)) if s < b => {}
+                _ => (best, tied) = (Some((*id, s, matched)), false),
             }
         }
-        best
+        best.filter(|_| !tied)
     }
 
     /// With two cards found, the third title sits in the same row, in the free column. OCR often
@@ -181,7 +214,7 @@ impl Matcher {
                 }
                 None => self
                     .best_with(&l.text, Some(THIRD_CARD_BAR), &[a.id, b.id])
-                    .map(|(id, s)| (Card { id, ..c }, s)),
+                    .map(|(id, s, _)| (Card { id, ..c }, s)),
             })
             .max_by(|x, y| x.1.total_cmp(&y.1))
             .map(|h| h.0)
@@ -212,14 +245,16 @@ impl Matcher {
     /// and a long title can wrap to two lines on its card, so a line is also read joined with its
     /// next part: the line just right of it on its row, then the nearest line below it in its
     /// column, the first that joins. The join wins when it reads at least as well as the line
-    /// alone, and the line it takes reads as another augment alone, or as the same one but worse.
-    /// That line is then the title's tail and no card of its own: "Infinite" / "Recursion" is
-    /// never Recursion, while "Ok" / "Boomerang" still joins. A speck of art read above a title
-    /// adds nothing to it, so the title keeps its own reading and place.
+    /// alone (or matches more of the card while reading nearly as well, `Hit::joins_over`), and the
+    /// line it takes reads as another augment alone, or as the same one but worse. That line is then
+    /// the title's tail and no card of its own: "Infinite" / "Recursion" is never Recursion, while
+    /// "Ok" / "Boomerang" still joins. A speck of art read above a title adds nothing to it, so the
+    /// title keeps its own reading and place.
     fn hits(&self, lines: &[Line], pitch: f32) -> (Vec<Hit>, Vec<Option<Hit>>) {
-        let at = |l: &Line, id, x, score| Hit { card: Card { id, x, y: l.y, h: l.h }, score };
+        let at =
+            |l: &Line, id, x, score, matched| Hit { card: Card { id, x, y: l.y, h: l.h }, score, matched };
         let ones: Vec<Option<Hit>> =
-            lines.iter().map(|l| self.best(&l.text).map(|(id, s)| at(l, id, l.x, s))).collect();
+            lines.iter().map(|l| self.best(&l.text).map(|(id, s, m)| at(l, id, l.x, s, m))).collect();
         // Read already, as a title or as another's tail; and each tail's join.
         let mut used = vec![false; lines.len()];
         let mut tail: Vec<Option<Hit>> = vec![None; lines.len()];
@@ -232,13 +267,13 @@ impl Matcher {
             let l = &lines[i];
             let two = tail_of(lines, i, &used, pitch).into_iter().flatten().find_map(|j| {
                 let n = &lines[j];
-                let (id, s) = self.best(&format!("{} {}", l.text, n.text))?;
+                let (id, s, m) = self.best(&format!("{} {}", l.text, n.text))?;
                 ones[j]
                     .is_none_or(|own| own.card.id != id || s > own.score)
-                    .then(|| (j, at(l, id, (l.x + n.x) / 2.0, s)))
+                    .then(|| (j, at(l, id, (l.x + n.x) / 2.0, s, m)))
             });
             match (ones[i], two) {
-                (one, Some((j, t))) if one.is_none_or(|o| t.score >= o.score) => {
+                (one, Some((j, t))) if one.is_none_or(|o| t.joins_over(&o)) => {
                     (used[j], tail[j]) = (true, Some(t));
                     hits.push(t);
                 }
@@ -625,6 +660,49 @@ pub(crate) mod tests {
         let mut lines = vec![line("Mystic Punch", 0.26, 0.44), line("Sneakerhead", 0.50, 0.44)];
         lines.extend(right);
         lines
+    }
+
+    #[test]
+    fn a_wrapped_title_read_with_noise_beats_its_first_word_alone() {
+        // "Heavy" alone is HEAVY at 1.0. Joined, "Heavy Is The Crwn" is Heavy Is The Crown at 0.93,
+        // matching 14 characters, not 5.
+        let lines = with_right(vec![line("Heavy", 0.74, 0.44), line("Is The Crwn", 0.742, 0.465)]);
+        assert_eq!(ids(wraps().find(&lines)), vec![1, 2, 10]);
+    }
+
+    #[test]
+    fn a_title_keeps_its_own_reading_over_a_join_with_the_line_under_it() {
+        // The line under a title can join it into a longer name that matches more characters but
+        // reads far worse: "Stats on Stats! Tank" is Stats on Stats on Stats! at 0.74.
+        for (title, under, id) in [("Stats on Stats!", "Tank", 9), ("Stats!", "Gain stats", 8)] {
+            let lines = with_right(vec![line(title, 0.74, 0.44), line(under, 0.74, 0.49)]);
+            assert_eq!(ids(wraps().find(&lines)), vec![1, 2, id], "{title} / {under}");
+        }
+    }
+
+    #[test]
+    fn a_line_that_reads_as_two_names_equally_names_neither() {
+        // "Pursuit of", its last word unread, is 0.64 from Pursuit of Haste and Pursuit of Power
+        // alike; "Scopied Weapons" is one letter from Scoped and Scopier Weapons. Neither goes to
+        // the first name alphabetically: the card stays unread.
+        for third in ["Pursuit of", "Scopied Weapons"] {
+            let lines = with_right(vec![line(third, 0.74, 0.44)]);
+            assert_eq!(ids(wraps().find(&lines)), vec![1, 2], "{third}");
+        }
+    }
+
+    #[test]
+    fn two_ids_under_one_name_read_as_the_lower() {
+        // A refreshed pack can list one name under two ids. They are one name, not a tie.
+        let m = Matcher::new(
+            [(1, "Mystic Punch"), (2, "Sneakerhead"), (21, "Typhoon"), (20, "Typhoon")].into_iter(),
+        );
+        assert_eq!(ids(m.find(&with_right(vec![line("Typhoon", 0.74, 0.44)]))), vec![1, 2, 20]);
+        assert_eq!(
+            ids(m.find(&with_right(vec![line("Tyhon", 0.74, 0.44)]))),
+            vec![1, 2, 20],
+            "the third card"
+        );
     }
 
     #[test]
