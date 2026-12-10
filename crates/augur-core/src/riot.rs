@@ -129,6 +129,21 @@ pub struct Live {
     pub game_time: Option<Duration>,
     /// What the game says of each item you hold, by `itemID`.
     pub item_facts: BTreeMap<i64, ItemFacts>,
+    /// Whether the answer's events list the game's start, and when.
+    pub game_start: GameStart,
+}
+
+/// The game's `GameStart` event, from `events.Events` in the same answer: the sign that the game
+/// has started, beside a running clock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GameStart {
+    /// Its `EventTime`, on the game's clock.
+    Listed(Duration),
+    /// The answer lists events, but not this one (or not with a time).
+    NotListed,
+    /// The answer has no events list.
+    #[default]
+    NoEvents,
 }
 
 /// What the game says of one item: `displayName`, as `shown_name` keeps it, and `price`, its gold
@@ -222,7 +237,20 @@ pub fn parse_live(json: &str) -> Option<Live> {
             .and_then(Value::as_f64)
             .and_then(|t| Duration::try_from_secs_f64(t).ok()),
         item_facts,
+        game_start: game_start(&v),
     })
+}
+
+/// The first `GameStart` in `events.Events` with a time, in an `allgamedata` answer.
+fn game_start(v: &Value) -> GameStart {
+    let Some(events) = v.pointer("/events/Events").and_then(Value::as_array) else {
+        return GameStart::NoEvents;
+    };
+    events
+        .iter()
+        .filter(|e| e["EventName"].as_str() == Some("GameStart"))
+        .find_map(|e| e["EventTime"].as_f64().and_then(|t| Duration::try_from_secs_f64(t).ok()))
+        .map_or(GameStart::NotListed, GameStart::Listed)
 }
 
 /// Your champion's id: by the alias at the end of `rawChampionName`, else by display name.
@@ -392,6 +420,32 @@ mod tests {
         for odd in ["", r#", "count": 0"#, r#", "count": -1"#, r#", "count": "2""#, r#", "count": 1.5"#] {
             assert_eq!(items(&format!(r#"{{"itemID": 2003{odd}}}"#)), vec![2003], "{odd:?}");
         }
+    }
+
+    #[test]
+    fn reads_when_the_game_started_from_its_events() {
+        let start = |events: &str| {
+            let json = format!(r#"{{"activePlayer": {{"level": 1, "riotId": "Me#1"}}{events}}}"#);
+            parse_live(&json).unwrap().game_start
+        };
+        // Riot's sample: the game's first event.
+        let sample = r#", "events": {"Events": [{"EventID": 0, "EventName": "GameStart", "EventTime": 0.0325561985373497}]}"#;
+        assert_eq!(start(sample), GameStart::Listed(Duration::from_secs_f64(0.0325561985373497)));
+        let second = r#", "events": {"Events": [{"EventID": 0, "EventName": "MinionsSpawning", "EventTime": 65.0},
+            {"EventID": 1, "EventName": "GameStart", "EventTime": 0.05}]}"#;
+        assert_eq!(start(second), GameStart::Listed(Duration::from_secs_f64(0.05)));
+        assert_eq!(start(r#", "events": {"Events": []}"#), GameStart::NotListed);
+        for odd in ["-1.0", r#""12""#, "1e300", "null"] {
+            let events =
+                format!(r#", "events": {{"Events": [{{"EventName": "GameStart", "EventTime": {odd}}}]}}"#);
+            assert_eq!(start(&events), GameStart::NotListed, "{odd}");
+        }
+        for none in
+            ["", r#", "events": {}"#, r#", "events": {"Events": null}"#, r#", "events": {"Events": "x"}"#]
+        {
+            assert_eq!(start(none), GameStart::NoEvents, "{none:?}");
+        }
+        assert_eq!(GameStart::default(), GameStart::NoEvents);
     }
 
     #[test]
