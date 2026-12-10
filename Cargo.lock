@@ -152,6 +152,7 @@ dependencies = [
  "augur-core",
  "egui",
  "image",
+ "skrifa",
 ]
 
 [[package]]

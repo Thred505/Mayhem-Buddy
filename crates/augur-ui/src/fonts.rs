@@ -1,8 +1,8 @@
 //! Fonts: Caveat Brush for the wordmark and the grades, and Caveat SemiBold for the overlay's
 //! handwriting (both bundled, SIL Open Font License; see THIRD-PARTY-NOTICES.md), and the Windows
 //! UI faces Segoe UI, Segoe UI Semibold and Segoe UI Semibold Italic for the text, read from the
-//! system at startup. A face that can't be read falls back to egui's default (the italic to the
-//! semibold, which the tracker then slants).
+//! system at startup. A face that can't be read, doesn't parse or is cut short falls back to egui's
+//! default (the italic to the semibold, which the tracker then slants).
 
 use egui::{FontData, FontDefinitions, FontFamily, FontId};
 use std::sync::Arc;
@@ -39,6 +39,23 @@ impl UiFaces {
     }
 }
 
+/// `bytes` as a face egui can use: one that epaint's font reader (skrifa) reads, with every table
+/// inside the file and a nonzero `units_per_em`. egui panics on a face it can't read, the first
+/// time it lays text out in its family; a face cut short reads but has no outlines, so it draws
+/// nothing; and epaint divides by `units_per_em`. Such a file counts as missing. epaint's shaper
+/// (harfrust) reads every face skrifa does: both start from the same table directory, and the
+/// shaper also takes some faces skrifa doesn't.
+fn usable(bytes: Vec<u8>) -> Option<Arc<FontData>> {
+    use skrifa::raw::TableProvider as _;
+    let whole = skrifa::FontRef::from_index(&bytes, 0).is_ok_and(|f| {
+        let len = bytes.len() as u64;
+        let inside =
+            f.table_directory().table_records().iter().all(|r| r.offset() as u64 + r.length() as u64 <= len);
+        inside && f.head().is_ok_and(|h| h.units_per_em() > 0)
+    });
+    whole.then(|| Arc::new(FontData::from_owned(bytes)))
+}
+
 /// Install Augur's font families on `ctx`.
 pub fn install(ctx: &egui::Context, faces: UiFaces) {
     let mut defs = FontDefinitions::default();
@@ -49,8 +66,8 @@ pub fn install(ctx: &egui::Context, faces: UiFaces) {
     defs.families.insert(FontFamily::Name(BRUSH.into()), brush);
     for (name, bytes) in [(UI, faces.regular), (UI_STRONG, faces.semibold)] {
         let mut family = fallback.clone();
-        if let Some(bytes) = bytes {
-            defs.font_data.insert(name.into(), Arc::new(FontData::from_owned(bytes)));
+        if let Some(data) = bytes.and_then(usable) {
+            defs.font_data.insert(name.into(), data);
             family.insert(0, name.to_string());
         }
         // The semibold also ends in the last stop, so a note's arrow draws without Segoe UI.
@@ -61,8 +78,8 @@ pub fn install(ctx: &egui::Context, faces: UiFaces) {
     }
     // The italic, else the semibold (slanted where it's used), else egui's own.
     let mut italic = defs.families[&FontFamily::Name(UI_STRONG.into())].clone();
-    if let Some(bytes) = faces.semibold_italic {
-        defs.font_data.insert(UI_STRONG_ITALIC.into(), Arc::new(FontData::from_owned(bytes)));
+    if let Some(data) = faces.semibold_italic.and_then(usable) {
+        defs.font_data.insert(UI_STRONG_ITALIC.into(), data);
         italic.insert(0, UI_STRONG_ITALIC.to_string());
     }
     defs.families.insert(FontFamily::Name(UI_STRONG_ITALIC.into()), italic);
@@ -184,5 +201,76 @@ mod tests {
         assert_eq!((family[0].as_str(), slant), (UI_STRONG, true), "no italic: the semibold, slanted");
         let (_, slant) = installed(UiFaces::default());
         assert!(slant);
+    }
+
+    #[test]
+    fn a_face_that_does_not_parse_counts_as_missing() {
+        // Half a font keeps its table directory, but `glyf` runs past the end: no outlines. 300
+        // bytes lose `head` too. A whole file with a zero `units_per_em` would divide by zero.
+        // Each counts as missing, and nothing panics either way.
+        let half = CAVEAT[..CAVEAT.len() / 2].to_vec();
+        let mut no_em = CAVEAT.to_vec();
+        let head = skrifa::FontRef::new(CAVEAT)
+            .unwrap()
+            .table_directory()
+            .table_records()
+            .iter()
+            .find(|r| r.tag() == skrifa::Tag::new(b"head"))
+            .map(|r| r.offset() as usize)
+            .unwrap();
+        no_em[head + 18..head + 20].fill(0);
+        let cases = [
+            (vec![], true),
+            (b"not a font".to_vec(), true),
+            (CAVEAT[..20].to_vec(), true),
+            (CAVEAT[..300].to_vec(), true),
+            (half, true),
+            (no_em, true),
+            (CAVEAT.to_vec(), false),
+        ];
+        for (bad, missing) in cases {
+            let ctx = egui::Context::default();
+            let faces = || Some(bad.clone());
+            install(&ctx, UiFaces { regular: faces(), semibold: faces(), semibold_italic: faces() });
+            // egui builds each family the first time it lays text out in it.
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let italic = strong_italic(ui.ctx(), 16.0).0;
+                for font in [super::ui(16.0), strong(16.0), italic, hand(16.0), brush(16.0)] {
+                    let _ = ui.painter().layout_no_wrap("Augur → 25%".into(), font, egui::Color32::WHITE);
+                }
+            });
+            out.textures_delta.clear();
+            let installed = ctx.fonts(|f| f.definitions().font_data.keys().cloned().collect::<Vec<_>>());
+            for name in [UI, UI_STRONG, UI_STRONG_ITALIC] {
+                assert_eq!(!installed.iter().any(|k| k == name), missing, "{name} from {} bytes", bad.len());
+            }
+            assert_eq!(strong_italic(&ctx, 16.0).1, missing, "slanted when the italic is missing");
+        }
+    }
+
+    #[test]
+    fn a_face_damaged_past_its_table_directory_still_draws_without_a_panic() {
+        // Its table directory and every record are whole, so it's used; the data behind them is
+        // junk. Every printable character, the arrow, the dot, the ✦ and the "…", small and large,
+        // lays out and rasterizes.
+        let mut damaged = CAVEAT.to_vec();
+        for b in damaged.iter_mut().skip(CAVEAT.len() / 4).step_by(7) {
+            *b = 0xff;
+        }
+        let ctx = egui::Context::default();
+        let faces = || Some(damaged.clone());
+        install(&ctx, UiFaces { regular: faces(), semibold: faces(), semibold_italic: faces() });
+        let text: String = (' '..='~').chain(['→', '·', '✦', '…']).collect();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for size in [10.0, 40.0] {
+                let italic = strong_italic(ui.ctx(), size).0;
+                for font in [super::ui(size), strong(size), italic] {
+                    let galley = ui.painter().layout_no_wrap(text.clone(), font, egui::Color32::WHITE);
+                    assert!(galley.size().x.is_finite() && galley.size().y.is_finite());
+                }
+            }
+        });
+        out.textures_delta.clear();
+        assert!(ctx.fonts(|f| f.definitions().font_data.contains_key(UI)), "the damaged face is used");
     }
 }
