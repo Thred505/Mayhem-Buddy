@@ -1,6 +1,6 @@
 //! Riot's spell trait tags (`mSpellTags`) from CommunityDragon's champion files: what each of a
 //! champion's spells does (dash, root, heal, shield, …), as the game's own ability augments read
-//! it. Fetched by `augur-data build` only, one file a second. Only yes/no facts derived from the
+//! it. Fetched by `augur-data build` only, one file a second from the build's patch folder. Only yes/no facts derived from the
 //! tags ship.
 
 use augur_core::fetch::{Fetch, text};
@@ -12,9 +12,9 @@ use std::time::Duration;
 /// Files are 50 to 120 KB; anything far bigger isn't a champion file.
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
-pub fn url(alias: &str) -> String {
+pub fn url(folder: &str, alias: &str) -> String {
     let a = alias.to_lowercase();
-    format!("https://raw.communitydragon.org/latest/game/data/characters/{a}/{a}.bin.json")
+    format!("https://raw.communitydragon.org/{folder}/game/data/characters/{a}/{a}.bin.json")
 }
 
 /// Riot's trait tags on a champion's spells.
@@ -69,6 +69,7 @@ pub fn slot_tags(bin_json: &str) -> Result<SlotTags, String> {
 /// CommunityDragon is down, and the build stops.
 pub fn fetch_all(
     fetch: &dyn Fetch,
+    folder: &str,
     champions: &[Champion],
     pause: Duration,
 ) -> Result<(BTreeMap<i64, SlotTags>, Vec<String>), String> {
@@ -78,7 +79,7 @@ pub fn fetch_all(
         if i > 0 {
             std::thread::sleep(pause);
         }
-        let bytes = match fetch.get_capped(&url(&c.alias), MAX_BYTES as u64) {
+        let bytes = match fetch.get_capped(&url(folder, &c.alias), MAX_BYTES as u64) {
             Ok(b) => b,
             Err(e) if crate::retry::is_not_found(&e) => {
                 warnings.push(format!("{}: no spell tags ({e}); only hand lines for it", c.name));
@@ -175,7 +176,7 @@ mod tests {
     #[test]
     fn a_champion_file_is_asked_with_its_cap() {
         let fetch = Capped(std::cell::Cell::new(None));
-        fetch_all(&fetch, &[champion(1)], Duration::ZERO).unwrap();
+        fetch_all(&fetch, "16.24", &[champion(1)], Duration::ZERO).unwrap();
         assert_eq!(fetch.0.get(), Some(MAX_BYTES as u64));
         assert_eq!(MAX_BYTES, 2 << 20);
     }
@@ -188,22 +189,22 @@ mod tests {
                 Err(format!("{url}: http status: 503"))
             }
         }
-        let err = fetch_all(&Down, &[champion(3)], Duration::ZERO).unwrap_err();
+        let err = fetch_all(&Down, "16.24", &[champion(3)], Duration::ZERO).unwrap_err();
         assert!(err.contains("C3") && err.contains("http status: 503") && err.contains("stopping"), "{err}");
     }
 
     #[test]
     fn a_champion_file_that_does_not_parse_is_skipped_with_a_warning() {
         let all = vec![champion(1)];
-        let bodies = HashMap::from([(url(&all[0].alias), "{}".to_string())]);
+        let bodies = HashMap::from([(url("16.24", &all[0].alias), "{}".to_string())]);
         // One in one unread is under nine in ten, so this stops; the warning still names the cause.
-        let err = fetch_all(&Fake(bodies.clone()), &all, Duration::ZERO).unwrap_err();
+        let err = fetch_all(&Fake(bodies.clone()), "16.24", &all, Duration::ZERO).unwrap_err();
         assert!(err.contains("only 0 of 1"), "{err}");
         let mut many: HashMap<String, String> =
-            (2..11).map(|i| (url(&format!("C{i}")), GRAVES.to_string())).collect();
+            (2..11).map(|i| (url("16.24", &format!("C{i}")), GRAVES.to_string())).collect();
         many.extend(bodies);
         let ten: Vec<Champion> = (1..11).map(champion).collect();
-        let (_, warnings) = fetch_all(&Fake(many), &ten, Duration::ZERO).unwrap();
+        let (_, warnings) = fetch_all(&Fake(many), "16.24", &ten, Duration::ZERO).unwrap();
         assert!(
             warnings[0].contains("C1: no spell tags (champion file has no root CharacterRecord)"),
             "{warnings:?}"
@@ -213,8 +214,8 @@ mod tests {
     #[test]
     fn the_url_is_the_lowercased_alias() {
         assert_eq!(
-            url("MonkeyKing"),
-            "https://raw.communitydragon.org/latest/game/data/characters/monkeyking/monkeyking.bin.json"
+            url("16.24", "MonkeyKing"),
+            "https://raw.communitydragon.org/16.24/game/data/characters/monkeyking/monkeyking.bin.json"
         );
     }
 
@@ -222,13 +223,13 @@ mod tests {
     fn a_champion_without_a_file_is_skipped_but_many_stop_the_build() {
         let all: Vec<Champion> = (0..10).map(champion).collect();
         let mut bodies: HashMap<String, String> =
-            all[..9].iter().map(|c| (url(&c.alias), GRAVES.to_string())).collect();
-        let (found, warnings) = fetch_all(&Fake(bodies.clone()), &all, Duration::ZERO).unwrap();
+            all[..9].iter().map(|c| (url("16.24", &c.alias), GRAVES.to_string())).collect();
+        let (found, warnings) = fetch_all(&Fake(bodies.clone()), "16.24", &all, Duration::ZERO).unwrap();
         assert_eq!(found.len(), 9);
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].starts_with("C9: no spell tags"), "{warnings:?}");
-        bodies.remove(&url("C8"));
-        let err = fetch_all(&Fake(bodies), &all, Duration::ZERO).unwrap_err();
+        bodies.remove(&url("16.24", "C8"));
+        let err = fetch_all(&Fake(bodies), "16.24", &all, Duration::ZERO).unwrap_err();
         assert!(err.contains("only 8 of 10"), "{err}");
     }
 }

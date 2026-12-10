@@ -6,6 +6,10 @@ use std::collections::HashMap;
 
 pub const BASE: &str =
     "https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1";
+/// The same files from one patch's folder ("16.24"), or "latest".
+pub fn base_for(folder: &str) -> String {
+    format!("https://raw.communitydragon.org/{folder}/plugins/rcp-be-lol-game-data/global/default/v1")
+}
 pub const CHERRY: &str = "cherry-augments.json";
 pub const LISTS: &str = "augment-lists.json";
 pub const CHAMPIONS: &str = "champion-summary.json";
@@ -152,6 +156,15 @@ mod tests {
         let ids: Vec<i64> = champs.iter().map(|c| c.id).collect();
         assert_eq!(ids, vec![1, 62]);
         assert_eq!(champs[1].alias, "MonkeyKing");
+    }
+
+    #[test]
+    fn a_patch_folder_has_the_same_files_as_latest() {
+        assert_eq!(base_for("latest"), BASE);
+        assert_eq!(
+            url(&base_for("16.24"), LISTS),
+            "https://raw.communitydragon.org/16.24/plugins/rcp-be-lol-game-data/global/default/v1/augment-lists.json"
+        );
     }
 
     #[test]

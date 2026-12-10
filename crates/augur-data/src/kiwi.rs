@@ -3,10 +3,15 @@
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
-pub const KIWI_BIN_URL: &str =
-    "https://raw.communitydragon.org/latest/game/maps/modespecificdata/kiwi.bin.json";
-pub const STRINGTABLE_URL: &str =
-    "https://raw.communitydragon.org/latest/game/en_us/data/menu/en_us/lol.stringtable.json";
+/// Both come from the build's patch folder ("16.24").
+pub fn kiwi_bin_url(folder: &str) -> String {
+    format!("https://raw.communitydragon.org/{folder}/game/maps/modespecificdata/kiwi.bin.json")
+}
+
+pub fn stringtable_url(folder: &str) -> String {
+    format!("https://raw.communitydragon.org/{folder}/game/en_us/data/menu/en_us/lol.stringtable.json")
+}
+
 /// Download caps. `kiwi.bin.json` is about 10 MiB and the string table about 32 MiB.
 pub const KIWI_BIN_MAX_BYTES: u64 = 64 * 1024 * 1024;
 pub const STRINGTABLE_MAX_BYTES: u64 = 128 * 1024 * 1024;
@@ -89,6 +94,18 @@ pub fn augment_values(kiwi_bin: &str) -> Result<HashMap<i64, BTreeMap<String, f6
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mode_data_and_string_table_come_from_one_patch_folder() {
+        assert_eq!(
+            kiwi_bin_url("16.24"),
+            "https://raw.communitydragon.org/16.24/game/maps/modespecificdata/kiwi.bin.json"
+        );
+        assert_eq!(
+            stringtable_url("16.24"),
+            "https://raw.communitydragon.org/16.24/game/en_us/data/menu/en_us/lol.stringtable.json"
+        );
+    }
 
     const BIN: &str = r#"{"Maps/ModeSpecificData/Augments/ARAM_LegDay": {
         "AugmentNameId": "ARAM_LegDay", "DescriptionTra": "Cherry_LegDay_Tooltip",

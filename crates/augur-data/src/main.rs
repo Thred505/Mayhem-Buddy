@@ -1,6 +1,7 @@
 //! Augur's build-time data tool. Runs on the dev machine, not on players' PCs.
 //!
-//!   augur-data build                      download every source, rewrite data/
+//!   augur-data build [--patch-mix]        download every source, rewrite data/; stops when Data Dragon
+//!                                         and CommunityDragon are on different patches, unless --patch-mix
 //!   augur-data bump [<rev>]               for a rollback: versions above what <rev> (HEAD) published
 //!   augur-data score <champion> <augment>... [--picked <augment>...]
 //!   augur-data texts [--confirm] <style id>...  a hand style's cards beside its tip; --confirm
@@ -20,6 +21,7 @@ mod items;
 mod kiwi;
 mod layout;
 mod leans;
+mod patch;
 mod paths;
 mod retry;
 mod style_build;
@@ -63,11 +65,11 @@ fn review_file(name: &str) -> PathBuf {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
-        Some("build") => build(&data_dir()),
+        Some("build") if args.len() <= 2 => build_args(&args[1..]).and_then(|mix| build(&data_dir(), mix)),
         Some("bump") if args.len() <= 2 => bump_cmd(&data_dir(), args.get(1).map_or("HEAD", String::as_str)),
         Some("score") => score_cmd(&data_dir(), &args[1..]),
         Some("texts") => texts_cmd(&data_dir(), &args[1..]),
-        _ => Err("usage: augur-data build | augur-data bump [<rev>] | \
+        _ => Err("usage: augur-data build [--patch-mix] | augur-data bump [<rev>] | \
                   augur-data score <champion> <augment>... [--picked <augment>...] | \
                   augur-data texts [--confirm] <style id>..."
             .into()),
@@ -81,20 +83,40 @@ fn main() -> ExitCode {
     }
 }
 
-fn build(dir: &Path) -> Result<(), String> {
+/// `--patch-mix` or nothing: build across Data Dragon and CommunityDragon being on different patches.
+fn build_args(args: &[String]) -> Result<bool, String> {
+    match args {
+        [] => Ok(false),
+        [a] if a == "--patch-mix" => Ok(true),
+        _ => Err("usage: augur-data build [--patch-mix]".into()),
+    }
+}
+
+fn build(dir: &Path, patch_mix: bool) -> Result<(), String> {
     let http = Http::with_timeouts(retry::timeouts());
     let net = retry::Retry::new(&http);
     let get = |url: &str, max: u64| -> Result<String, String> { text(net.get_capped(url, max)?) };
 
+    println!("Data Dragon and CommunityDragon versions…");
+    let version = items::latest_version(&get(items::VERSIONS_URL, items::VERSIONS_MAX_BYTES)?)?;
+    let folder = patch::cdragon_patch(&get(patch::METADATA_URL, patch::METADATA_MAX_BYTES)?)?;
+    match patch::same_patch(&version, &folder) {
+        Ok(()) => println!("Patch {folder}: Data Dragon {version}, CommunityDragon's {folder} folder."),
+        // Data Dragon can reach a patch days before CommunityDragon (v0.6.3 was built so).
+        Err(e) if patch_mix => println!("PATCH MIX (--patch-mix): {e}. Building anyway."),
+        Err(e) => return Err(format!("{e}, or pass --patch-mix to build across the two")),
+    }
     println!("CommunityDragon augment and champion lists…");
-    let cd = |file| cdragon::url(cdragon::BASE, file);
+    let cd_base = cdragon::base_for(&folder);
+    let cd = |file| cdragon::url(&cd_base, file);
     let list = |file| get(&cd(file), cdragon::MAX_BYTES);
     let mut augments = cdragon::mayhem_augments(&list(cdragon::CHERRY)?, &list(cdragon::LISTS)?)?;
     let champions = cdragon::champions(&list(cdragon::CHAMPIONS)?)?;
 
     println!("Augment text (about 45 MB)…");
-    let kiwi_bin = get(kiwi::KIWI_BIN_URL, kiwi::KIWI_BIN_MAX_BYTES)?;
-    let texts = kiwi::augment_texts(&kiwi_bin, &get(kiwi::STRINGTABLE_URL, kiwi::STRINGTABLE_MAX_BYTES)?)?;
+    let kiwi_bin = get(&kiwi::kiwi_bin_url(&folder), kiwi::KIWI_BIN_MAX_BYTES)?;
+    let texts =
+        kiwi::augment_texts(&kiwi_bin, &get(&kiwi::stringtable_url(&folder), kiwi::STRINGTABLE_MAX_BYTES)?)?;
     let auto = tags::draft_all(&augments, &texts);
     // Written with starter.json once every download has worked, so a failed build changes nothing but the
     // ARAMKit digest, which a stopped download keeps so the next one resumes.
@@ -127,7 +149,7 @@ fn build(dir: &Path) -> Result<(), String> {
     DataPack::from_json(&json)?; // what Augur will load must load
     // The play-style stage downloads the most and fails the most; it goes first so all five files
     // are written together once every stage has worked.
-    let styled = build_styles(dir, &net, &pack, &latest, &kiwi_bin, &texts)?;
+    let styled = build_styles(dir, &net, &pack, &latest, &kiwi_bin, &texts, &version, &folder)?;
     let starter = json + "\n";
     let mut files: Vec<(&str, &[u8])> =
         vec![("tags.auto.json", auto_json.as_bytes()), ("starter.json", starter.as_bytes())];
@@ -153,6 +175,7 @@ struct Styled {
 
 /// `data/styles.json`, `data/icons.bin` and `data/reasons.json` from `data/styles.edits.json` and
 /// game data.
+#[allow(clippy::too_many_arguments)] // the build's inputs, then the two versions
 fn build_styles(
     dir: &Path,
     http: &dyn Fetch,
@@ -160,6 +183,8 @@ fn build_styles(
     latest: &aramhex::Latest,
     kiwi_bin: &str,
     texts: &HashMap<i64, String>,
+    version: &str,
+    folder: &str,
 ) -> Result<Styled, String> {
     let get = |url: &str, max: u64| -> Result<String, String> { text(http.get_capped(url, max)?) };
     let edits = style_build::load_edits(&read_or_empty(&dir.join("styles.edits.json"))?)?;
@@ -170,10 +195,9 @@ fn build_styles(
         "\nPlay styles: Data Dragon items and champions, AramHex core builds, averages and Weapon of Destiny \
          items…"
     );
-    let version = items::latest_version(&get(items::VERSIONS_URL, items::VERSIONS_MAX_BYTES)?)?;
-    let items = items::Items::parse(&get(&items::item_url(&version), items::ITEM_MAX_BYTES)?)?;
+    let items = items::Items::parse(&get(&items::item_url(version), items::ITEM_MAX_BYTES)?)?;
     let summoner =
-        summoner::Spells::parse(&get(&summoner::summoner_url(&version), summoner::SUMMONER_MAX_BYTES)?)?;
+        summoner::Spells::parse(&get(&summoner::summoner_url(version), summoner::SUMMONER_MAX_BYTES)?)?;
     let spell_names = summoner.names(pack.spells.values().flatten().flat_map(|p| p.spells))?;
     let core_bytes = aramhex::download_bytes(
         http,
@@ -203,7 +227,7 @@ fn build_styles(
     )?;
     let wod = wod::read(&text(wod_bytes)?)?;
     let values = kiwi::augment_values(kiwi_bin)?;
-    let facts = champdata::champions(&get(&champdata::full_url(&version), champdata::FULL_MAX_BYTES)?)?;
+    let facts = champdata::champions(&get(&champdata::full_url(version), champdata::FULL_MAX_BYTES)?)?;
     let roles = facts.iter().map(|(id, f)| (*id, f.roles.clone())).collect();
     let cooldowns = facts.iter().map(|(id, f)| (*id, f.cooldowns.clone())).collect();
     let unread: Vec<&str> =
@@ -233,7 +257,7 @@ fn build_styles(
         previous_digest.as_ref(),
         Duration::from_secs(1),
         &items,
-        &version,
+        version,
     ) {
         Ok(d) => d,
         Err(stopped) => {
@@ -331,7 +355,7 @@ fn build_styles(
     let ranked: Vec<Champion> =
         pack.champions.iter().filter(|c| pack.tiers.contains_key(&c.id)).cloned().collect();
     println!("CommunityDragon champion files for {} champions (one a second)…", ranked.len());
-    let (bins, bin_warnings) = bins::fetch_all(http, &ranked, Duration::from_secs(1))?;
+    let (bins, bin_warnings) = bins::fetch_all(http, folder, &ranked, Duration::from_secs(1))?;
     let previous_reasons = read_optional(&dir.join(REASONS_FILE))?;
     let reasons = card_reasons::build(
         &card_reasons::Inputs {
@@ -357,10 +381,10 @@ fn build_styles(
     );
     let mut icons = Icons { version: built.styles.version, png: BTreeMap::new() };
     for id in built.styles.items.keys() {
-        let png = http.get_capped(&items::icon_url(&version, *id), items::ICON_MAX_BYTES)?;
+        let png = http.get_capped(&items::icon_url(version, *id), items::ICON_MAX_BYTES)?;
         icons.png.insert(*id, items::small_icon(&png).map_err(|e| format!("item {id}'s icon: {e}"))?);
     }
-    summoner::add_icons(&mut icons, &summoner, &built.styles.spells, http, &version)?;
+    summoner::add_icons(&mut icons, &summoner, &built.styles.spells, http, version)?;
     let icon_bytes = loadable_icons(&icons)?;
 
     let all_targets = || built.styles.styles.iter().flat_map(|s| s.targets.values());
@@ -512,8 +536,11 @@ fn texts_cmd(dir: &Path, args: &[String]) -> Result<(), String> {
     let net = retry::Retry::new(&http);
     let get = |url: &str, max: u64| -> Result<String, String> { text(net.get_capped(url, max)?) };
     // The build's own augment list, so a card new this patch can be confirmed before any rebuild.
+    println!("CommunityDragon version…");
+    let folder = patch::cdragon_patch(&get(patch::METADATA_URL, patch::METADATA_MAX_BYTES)?)?;
     println!("CommunityDragon augment list…");
-    let list = |file| get(&cdragon::url(cdragon::BASE, file), cdragon::MAX_BYTES);
+    let cd_base = cdragon::base_for(&folder);
+    let list = |file| get(&cdragon::url(&cd_base, file), cdragon::MAX_BYTES);
     let pack = DataPack {
         patch: String::new(),
         aramhex_seq: 0,
@@ -531,8 +558,8 @@ fn texts_cmd(dir: &Path, args: &[String]) -> Result<(), String> {
     }
     println!("Augment text (about 45 MB)…");
     let texts = kiwi::augment_texts(
-        &get(kiwi::KIWI_BIN_URL, kiwi::KIWI_BIN_MAX_BYTES)?,
-        &get(kiwi::STRINGTABLE_URL, kiwi::STRINGTABLE_MAX_BYTES)?,
+        &get(&kiwi::kiwi_bin_url(&folder), kiwi::KIWI_BIN_MAX_BYTES)?,
+        &get(&kiwi::stringtable_url(&folder), kiwi::STRINGTABLE_MAX_BYTES)?,
     )?;
     for (e, core, support) in &styles {
         println!("\n{}", card_text::show(e, core, support, &record, &texts, &pack));
@@ -743,6 +770,16 @@ mod write_all_tests {
 #[cfg(test)]
 mod texts_args_tests {
     use super::texts_args;
+
+    #[test]
+    fn build_takes_nothing_or_patch_mix() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(super::build_args(&args(&[])), Ok(false));
+        assert_eq!(super::build_args(&args(&["--patch-mix"])), Ok(true));
+        for bad in [&["--x"][..], &["--patch-mix", "--patch-mix"]] {
+            assert!(super::build_args(&args(bad)).is_err(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn texts_takes_one_or_more_style_ids_and_an_optional_confirm_first() {
