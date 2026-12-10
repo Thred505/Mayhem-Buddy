@@ -12,7 +12,7 @@ pub const CONTEXT: &str = "augur-app manifest";
 /// The manifest layout this code reads and writes. A launcher refuses any other.
 pub const FORMAT: u32 = 1;
 /// The one file a manifest may name.
-pub const APP_NAME: &str = "augur-app.exe";
+pub const APP_NAME: &str = crate::contract::APP_EXE;
 /// Apps above this size are refused (the app is about 11 MB).
 pub const MAX_SIZE: u64 = 64 * 1024 * 1024;
 
