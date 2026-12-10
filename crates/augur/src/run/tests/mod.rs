@@ -48,6 +48,8 @@ pub struct FakeEnv {
     /// `hook_stats` returns them and starts again.
     pub hook_events: u64,
     pub hook_late: u32,
+    /// What `resources` returns.
+    pub resources: Option<Resources>,
     /// A game clock that runs, for the answers `level` and `build` write: set by `running`.
     pub game: Option<Running>,
     /// This PC's time of the pass in progress, which a running clock reads: `tick_at` sets it.
@@ -155,6 +157,9 @@ impl Env for FakeEnv {
     }
     fn hook_stats(&mut self) -> (u64, u32) {
         (std::mem::take(&mut self.hook_events), std::mem::take(&mut self.hook_late))
+    }
+    fn resources(&mut self) -> Option<Resources> {
+        self.resources
     }
 }
 

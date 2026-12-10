@@ -65,4 +65,7 @@ impl Env for WinEnv {
     fn hook_stats(&mut self) -> (u64, u32) {
         crate::win::hook::take_stats()
     }
+    fn resources(&mut self) -> Option<crate::resources::Resources> {
+        super::resources()
+    }
 }

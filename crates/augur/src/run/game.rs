@@ -119,6 +119,12 @@ impl<'a> Runner<'a> {
             g.say(&hook);
         }
         self.cleared_bands();
+        // Said after the frame and the capture's objects are let go (above), so games compare like
+        // for like. A game without a line keeps the last one's numbers.
+        if let Some(held) = env.resources() {
+            self.say(&held.line(self.resources_said.as_ref()));
+            self.resources_said = Some(held);
+        }
         (self.tracker, self.counts) = (Tracker::default(), Vec::new());
         (self.next_scan, self.fast_until, self.fullscreen, self.failing_since) = (None, None, false, None);
         self.game_window = None;

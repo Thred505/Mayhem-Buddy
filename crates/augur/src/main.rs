@@ -36,6 +36,9 @@ mod reader_log;
 // `--watch` runs on Windows only, so on Linux its parts are used by tests alone.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod report;
+// Read by the Windows app; on Linux its tests only.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod resources;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod run;
 #[cfg(windows)]

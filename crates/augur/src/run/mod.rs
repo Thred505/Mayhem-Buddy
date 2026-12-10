@@ -6,6 +6,7 @@
 use crate::ink::{self, Ink};
 use crate::reader_log::ReaderLog;
 use crate::report::{LOG_CAP, Log, clear_bands, clear_logs, keep_newest, old_path, save_band, stamp_after};
+use crate::resources::Resources;
 use crate::watch::{Seen, Watch};
 use augur_core::builds::lift_number;
 use augur_core::combo::{self, AFTER_RESPAWN, Combo};
@@ -146,6 +147,11 @@ pub trait Env {
     /// happened, in ms. The Windows hook counts them; elsewhere there are none.
     fn hook_stats(&mut self) -> (u64, u32) {
         (0, 0)
+    }
+    /// What this process holds of the system's resources now, and the most so far; `None` when the
+    /// system doesn't say (and off Windows).
+    fn resources(&mut self) -> Option<Resources> {
+        None
     }
 }
 
@@ -292,6 +298,8 @@ pub struct Runner<'a> {
     why_closed: Option<Why>,
     /// The Mayhem games started this run: the main window minimizes once for each.
     games: u64,
+    /// The last `Resources` line's numbers this run, for the next line's changes.
+    resources_said: Option<Resources>,
     /// The client's id for the game counted last: a game started again with the same id (its session
     /// lost for a moment during the loading screen, or the client restarted) still counts once. A game
     /// counted before its id came takes the id when it comes.
@@ -430,6 +438,7 @@ impl<'a> Runner<'a> {
             not_buys_said: Vec::new(),
             game_names: BTreeMap::new(),
             games: 0,
+            resources_said: None,
             counted: None,
             fields_saved: false,
             whys_shown: BTreeSet::new(),

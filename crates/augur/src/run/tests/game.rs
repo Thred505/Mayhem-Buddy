@@ -537,6 +537,50 @@ fn the_last_run_s_augur_log_is_kept_as_augur_old_log() {
 }
 
 #[test]
+fn a_game_s_end_says_its_resources_and_their_change_since_the_last_game() {
+    let dir = logs_dir("resources");
+    let ocr = FakeOcr(Some(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let first = Resources {
+        gdi: 52,
+        gdi_most: 61,
+        user: 38,
+        user_most: 40,
+        private: 97 << 20,
+        private_most: 131 << 20,
+    };
+    let mut env = FakeEnv { lock: Some(lock()), resources: Some(first), ..FakeEnv::default() };
+    overlay_game(&mut r, &mut env, false, false);
+    tick_until(&mut r, &mut env, t0, 0, 4_000);
+    env.session("EndOfGame", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 4_000, 6_000);
+    let line = first.line(None);
+    let (game, augur) = (read_log(&dir, "game-"), read_log(&dir, "augur.log"));
+    assert_eq!((game.matches(&line).count(), augur.matches(&line).count()), (1, 1), "{game}");
+    // After the reader's lines.
+    assert!(game.find("Card reader: ").unwrap() < game.find(&line).unwrap(), "{game}");
+    // A game the system doesn't say for: no line.
+    env.resources = None;
+    env.session("InProgress", 2400, 78);
+    tick_until(&mut r, &mut env, t0, 6_000, 10_000);
+    env.session("EndOfGame", 2400, 78);
+    tick_until(&mut r, &mut env, t0, 10_000, 12_000);
+    assert_eq!(read_log(&dir, "augur.log").matches("Resources at the game's end").count(), 1);
+    // The next game that has one: its change is from the first game's.
+    let third = Resources { gdi: 55, private: 99 << 20, ..first };
+    env.resources = Some(third);
+    env.session("InProgress", 2400, 79);
+    tick_until(&mut r, &mut env, t0, 12_000, 16_000);
+    env.session("EndOfGame", 2400, 79);
+    tick_until(&mut r, &mut env, t0, 16_000, 18_000);
+    let augur = read_log(&dir, "augur.log");
+    assert_eq!(augur.matches("Resources at the game's end").count(), 2, "{augur}");
+    assert!(augur.contains(&third.line(Some(&first))), "{augur}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_clock_set_back_keeps_the_new_games_logs() {
     let dir = logs_dir("clock-back");
     std::fs::create_dir_all(&dir).unwrap();

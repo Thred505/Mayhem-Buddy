@@ -101,3 +101,36 @@ pub fn error_box(text: &str) {
         );
     }
 }
+
+/// This process's GDI and user objects and its private memory, now and the most so far. `None`
+/// when the system doesn't say. Both calls are in user32 and kernel32, so no new DLL is loaded.
+pub fn resources() -> Option<crate::resources::Resources> {
+    use windows::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    };
+    use windows::Win32::System::Threading::{
+        GR_GDIOBJECTS, GR_GDIOBJECTS_PEAK, GR_USEROBJECTS, GR_USEROBJECTS_PEAK, GetCurrentProcess,
+        GetGuiResources,
+    };
+    unsafe {
+        let me = GetCurrentProcess();
+        let (gdi, user) = (GetGuiResources(me, GR_GDIOBJECTS), GetGuiResources(me, GR_USEROBJECTS));
+        // A process with windows always holds some of each: 0 is the call failing.
+        if gdi == 0 || user == 0 {
+            return None;
+        }
+        let mut m = PROCESS_MEMORY_COUNTERS_EX {
+            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+            ..Default::default()
+        };
+        let read = K32GetProcessMemoryInfo(me, (&raw mut m).cast::<PROCESS_MEMORY_COUNTERS>(), m.cb);
+        read.as_bool().then(|| crate::resources::Resources {
+            gdi,
+            gdi_most: GetGuiResources(me, GR_GDIOBJECTS_PEAK),
+            user,
+            user_most: GetGuiResources(me, GR_USEROBJECTS_PEAK),
+            private: m.PrivateUsage as u64,
+            private_most: m.PeakPagefileUsage as u64,
+        })
+    }
+}
