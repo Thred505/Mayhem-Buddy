@@ -60,6 +60,7 @@ pub fn run(
         // No Clear logs until the game loop says the logs are on.
         logs_on: false,
         cleared: 0,
+        reading_off: false,
     };
     let shared = Arc::new(Mutex::new(Shared {
         startup: Startup::new(Instant::now())

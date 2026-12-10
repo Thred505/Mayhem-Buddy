@@ -724,3 +724,25 @@ fn the_unknown_pick_line_counts_the_clicks_outside_the_cards() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn with_card_reading_off_augur_follows_the_game_without_capturing() {
+    // Windows has no English OCR: the game, the overlay and the logs go on; no card is read.
+    let dir = logs_dir("run-reading-off");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    assert!(!r.view().reading_off, "on only when asked");
+    r.reading_off();
+    let mut env = FakeEnv::default();
+    in_mayhem_game(&mut env);
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    tick_until(&mut r, &mut env, t0, 0, 5_000);
+    assert_eq!(looks(&env), 0, "no capture");
+    assert!(!env.listening && !r.tracker.cards_up());
+    assert_eq!(r.status(), Status::InGame);
+    assert!(r.view().reading_off);
+    let augur = read_log(&dir, "augur.log");
+    assert_eq!(augur.matches("Card reading is off: Windows has no English OCR").count(), 1, "{augur}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

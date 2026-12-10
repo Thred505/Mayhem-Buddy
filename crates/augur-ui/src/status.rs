@@ -33,6 +33,8 @@ pub struct View {
     /// How many times the game loop has cleared the logs this run: the row says "Logs cleared"
     /// when it goes up.
     pub cleared: u32,
+    /// Windows has no English OCR, so Augur doesn't read the cards this run.
+    pub reading_off: bool,
 }
 
 /// What the bottom row shows.
@@ -319,6 +321,7 @@ mod tests {
             data: "Patch 16.23".into(),
             logs_on: true,
             cleared: 0,
+            reading_off: false,
         };
         let mut input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(MAIN_WIDTH, 400.0))),
@@ -394,6 +397,7 @@ mod tests {
                 data: "Patch 16.23".into(),
                 logs_on: true,
                 cleared: 0,
+                reading_off: false,
             };
             let mut out = ctx.run_ui(input, |ui| {
                 draw(ui, &view, Row::Buttons);
@@ -500,6 +504,7 @@ mod tests {
             data: data.into(),
             logs_on: false,
             cleared: 0,
+            reading_off: false,
         };
         let mut input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(MAIN_WIDTH, 400.0))),
@@ -608,7 +613,14 @@ mod tests {
     }
 
     fn view_with(logs_on: bool, data: &str) -> View {
-        View { status: Status::InLobby, champion: None, data: data.into(), logs_on, cleared: 0 }
+        View {
+            status: Status::InLobby,
+            champion: None,
+            data: data.into(),
+            logs_on,
+            cleared: 0,
+            reading_off: false,
+        }
     }
 
     fn names(p: &Painted) -> Vec<&str> {

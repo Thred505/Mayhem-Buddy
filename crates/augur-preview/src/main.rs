@@ -86,6 +86,7 @@ fn main() {
             data: data.clone(),
             logs_on: true,
             cleared: 0,
+            reading_off: false,
         };
         let img =
             raster::render_window(theme::MAIN_WIDTH, scale, theme::BG, faces(fonts_dir.as_deref()), |ui| {
@@ -102,6 +103,7 @@ fn main() {
             data: data.clone(),
             logs_on: true,
             cleared: 0,
+            reading_off: false,
         };
         let img =
             raster::render_window(theme::MAIN_WIDTH, scale, theme::BG, faces(fonts_dir.as_deref()), |ui| {

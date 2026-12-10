@@ -84,9 +84,25 @@ pub trait AppWindows {
     fn clear_logs_asked(&mut self) -> bool;
 }
 
+/// The engine when Windows has none for English: it reads nothing, and the reader never asks it.
+/// Its size is `WinOcr`'s fallback, so a path that did ask would still build a whole band image.
+#[cfg(windows)]
+struct NoOcr;
+
+#[cfg(windows)]
+impl Ocr for NoOcr {
+    fn recognize(&self, _bgra: &[u8], _w: u32, _h: u32) -> Option<Vec<augur_core::matcher::Line>> {
+        None
+    }
+    fn max_side(&self) -> u32 {
+        2600 // WinOcr's FALLBACK_MAX_DIMENSION
+    }
+}
+
 /// Follow League for as long as the app runs. The startup update's pack, then the rest, arrive on
 /// `updated` and swap in; the lines on `said` go to the logs; every change to the main window's
-/// view, to the overlay and to the lobby goes to `windows`. Returns only when it can't start.
+/// view, to the overlay and to the lobby goes to `windows`. Runs until the app ends; without English
+/// OCR, with card reading off (`Runner::reading_off`).
 #[cfg(windows)]
 #[allow(clippy::too_many_arguments)] // the data to start with and where it came from, then the loop's ends
 pub fn run(
@@ -103,9 +119,13 @@ pub fn run(
     crate::win::init_winrt();
     // The engine's own lines: when it's stuck, and when it answers again.
     let (ocr_log, ocr_said) = std::sync::mpsc::channel();
-    let ocr = crate::win::ocr::WinOcr::english(ocr_log).ok_or(crate::check::NO_ENGLISH_OCR)?;
+    let ocr = crate::win::ocr::WinOcr::english(ocr_log);
     let mut env = crate::win::env::WinEnv::new();
-    let mut runner = Runner::new(&ocr, pack, logs, Instant::now());
+    let engine: &dyn Ocr = match &ocr {
+        Some(o) => o,
+        None => &NoOcr,
+    };
+    let mut runner = Runner::new(engine, pack, logs, Instant::now());
     runner.say(&format!(
         "Augur {}: following League. Logs go to {}.",
         env!("CARGO_PKG_VERSION"),
@@ -114,6 +134,9 @@ pub fn run(
     runner.say(&crate::launcher_line(std::env::var_os(augur_sign::contract::LAUNCHER_VERSION)));
     if let Some(v) = crate::held_back() {
         runner.say(&format!("Update held back: {v} didn't start here last time"));
+    }
+    if ocr.is_none() {
+        runner.reading_off();
     }
     runner.say_loaded(loaded, icons_version);
     runner.swap_styles(styles, &loaded.styles, &[]);

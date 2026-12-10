@@ -618,6 +618,7 @@ mod tests {
             data: status::data_line("16.23", Some(1)),
             logs_on: true,
             cleared: 0,
+            reading_off: false,
         };
         Arc::new(Mutex::new(Shared {
             startup: Startup::new(now),

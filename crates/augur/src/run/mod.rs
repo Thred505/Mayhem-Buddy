@@ -94,6 +94,9 @@ const SETTINGS_EVERY: Duration = Duration::from_secs(10);
 /// What Augur asks for while League is in Fullscreen.
 const SET_BORDERLESS: &str =
     "Set it to Borderless (Settings > Video > Window Mode) so Augur can read the cards";
+/// Said once at startup when Windows has no English OCR: everything but the card reader runs.
+const READING_OFF: &str = "Card reading is off: Windows has no English OCR. Add English (United States) in \
+     Windows Settings > Time & language > Language & region, then restart Augur.";
 /// Captures failing for this long slow the reader to the heartbeat until one works.
 const FAILING_SLOW: Duration = Duration::from_secs(5);
 /// In a Mayhem champion select, read the champion you hold this often: a reroll or a swap shows
@@ -227,6 +230,8 @@ pub struct Runner<'a> {
     /// How each pick the tracker holds this game counts, in order (see `count_picks`).
     counts: Vec<Counts>,
     capture_failed: bool,
+    /// Windows has no English OCR: the reader never captures this run.
+    reading_off: bool,
     /// Since when the captures have been failing.
     failing_since: Option<Instant>,
     /// The League window as last read, while in a game: where the overlay goes.
@@ -395,6 +400,7 @@ impl<'a> Runner<'a> {
             fast_until: None,
             due: 0,
             capture_failed: false,
+            reading_off: false,
             failing_since: None,
             game_window: None,
             window_read: false,
@@ -576,7 +582,15 @@ impl<'a> Runner<'a> {
             data,
             logs_on: self.log.is_some(),
             cleared: self.cleared,
+            reading_off: self.reading_off,
         }
+    }
+
+    /// Card reading is off for this run (Windows has no English OCR): said once in augur.log, and
+    /// the view carries it for the main window.
+    pub fn reading_off(&mut self) {
+        self.reading_off = true;
+        self.say(READING_OFF);
     }
 
     /// Whether the overlay's marks show in screen captures: Windows doesn't keep its window out of

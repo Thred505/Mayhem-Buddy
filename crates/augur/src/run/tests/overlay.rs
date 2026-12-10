@@ -8,6 +8,7 @@ fn the_game_loop_publishes_only_changes() {
         data: String::new(),
         logs_on: true,
         cleared: 0,
+        reading_off: false,
     };
     let mut shown = None;
     let published = std::cell::RefCell::new(Vec::new());

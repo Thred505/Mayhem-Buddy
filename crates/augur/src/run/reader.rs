@@ -6,6 +6,11 @@ use super::*;
 impl<'a> Runner<'a> {
     /// One look at the cards, when one is due.
     pub(super) fn scan(&mut self, env: &mut dyn Env, now: Instant) {
+        if self.reading_off {
+            self.next_scan = None;
+            self.reader.at(None, now);
+            return;
+        }
         let Some(level) = self.watcher.game().map(|g| g.level) else {
             self.next_scan = None;
             self.reader.at(None, now);
