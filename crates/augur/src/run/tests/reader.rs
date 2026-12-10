@@ -746,3 +746,21 @@ fn with_card_reading_off_augur_follows_the_game_without_capturing() {
     assert_eq!(augur.matches("Card reading is off: Windows has no English OCR").count(), 1, "{augur}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_full_read_that_finds_nothing_counts_as_reading_text() {
+    // No cards for 30 s: the full read runs OCR and finds nothing.
+    let dir = logs_dir("run-full-read-count");
+    let ocr = FakeOcr(Some(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    in_mayhem_game(&mut env);
+    env.screen = Some(capture_of(&screen_with_cards(false)).0);
+    tick_until(&mut r, &mut env, t0, 0, 31_000);
+    env.session("EndOfGame", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 31_000, 32_000);
+    let game = read_log(&dir, "game-");
+    assert!(game.contains("), 1 of them read text ("), "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

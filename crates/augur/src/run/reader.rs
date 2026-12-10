@@ -92,7 +92,7 @@ impl<'a> Runner<'a> {
             ink::blank(&mut bgra, w, &ink::in_capture(&ink, cap));
         }
         let seen = self.watch.look(self.ocr, &self.matcher, &bgra, w, h, now, marks_up);
-        self.reader.look(started.elapsed(), matches!(seen, Seen::Read { .. } | Seen::Unread { .. }));
+        self.reader.look(started.elapsed(), self.watch.read_text());
         self.cards_gone = matches!(seen, Seen::NoCards);
         // An unread look, or a `Same` that repeats one (a read's `Same` keeps its slots).
         let unread =
