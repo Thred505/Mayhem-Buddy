@@ -226,3 +226,76 @@ fn stamp() -> String {
     let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
     format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, WINDOW_EX_STYLE, WNDCLASSW,
+        WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    };
+    use windows::core::PCWSTR;
+
+    unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        unsafe { DefWindowProcW(h, m, w, l) }
+    }
+
+    /// A top-level window of this process, of class `class`, titled `title`. A class is registered
+    /// here unless it's a system one, such as the dialog class "#32770".
+    fn window(class: &str, title: &str, visible: bool) -> HWND {
+        let instance: HINSTANCE = unsafe { GetModuleHandleW(None) }.unwrap().into();
+        let name = HSTRING::from(class);
+        if !class.starts_with('#') {
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(proc),
+                hInstance: instance,
+                lpszClassName: PCWSTR(name.as_ptr()),
+                ..Default::default()
+            };
+            // 0 when it's registered already, which is fine.
+            unsafe { RegisterClassW(&wc) };
+        }
+        let style = if visible { WS_OVERLAPPEDWINDOW | WS_VISIBLE } else { WS_OVERLAPPEDWINDOW };
+        unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                &name,
+                &HSTRING::from(title),
+                style,
+                0,
+                0,
+                100,
+                100,
+                None,
+                None,
+                Some(instance),
+                None,
+            )
+        }
+        .unwrap()
+    }
+
+    /// One test, so no other test's window comes and goes meanwhile.
+    #[test]
+    fn the_main_window_is_found_by_its_class_title_and_process_and_the_error_box_is_not() {
+        let pid = std::process::id();
+        let made = [
+            window(contract::MAIN_CLASS, "Not Augur", true),
+            window(contract::MAIN_CLASS, contract::MAIN_TITLE, false),
+            // The app's error box: a dialog titled "Augur", in the app's process.
+            window("#32770", contract::MAIN_TITLE, true),
+        ];
+        assert!(
+            !shows_main_window(pid),
+            "another title, a hidden window or the error box isn't the main window"
+        );
+        let main = window(contract::MAIN_CLASS, contract::MAIN_TITLE, true);
+        assert!(shows_main_window(pid));
+        assert!(!shows_main_window(0), "another process");
+        for w in made.into_iter().chain([main]) {
+            let _ = unsafe { DestroyWindow(w) };
+        }
+    }
+}

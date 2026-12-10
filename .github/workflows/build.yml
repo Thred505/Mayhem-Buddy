@@ -60,7 +60,7 @@ jobs:
       - name: Rust crate notices are up to date
         run: python3 -I scripts/crate-notices.py --check
       - name: Lint for Windows
-        run: mise exec -- cargo-zigbuild clippy --locked --target x86_64-pc-windows-gnu -p augur -p augur-core -p augur-sign -p augur-launcher -- -D warnings
+        run: mise exec -- cargo-zigbuild clippy --locked --target x86_64-pc-windows-gnu -p augur -p augur-core -p augur-sign -p augur-launcher --all-targets -- -D warnings
       - name: Build augur.exe and augur-app.exe
         run: bash scripts/build-windows.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -84,6 +84,8 @@ jobs:
   on-main:
     name: The tagged commit is on main
     if: startsWith(github.ref, 'refs/tags/v')
+    # The release needs this job, so a red Windows job publishes nothing.
+    needs: [windows]
     runs-on: ubuntu-24.04
     steps:
       # Every branch and tag, so the check can see main's history.
@@ -96,6 +98,21 @@ jobs:
       # reviewer, the v* tag ruleset and 2FA do that.
       - name: Fail unless the tagged commit is on main
         run: bash scripts/tag-on-main.sh "$GITHUB_SHA"
+
+  windows:
+    name: Test the launcher and the signing on Windows
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: 1.97.1
+      # The MSVC host: the same Rust code as the shipped gnu build, run where its Windows calls are real
+      # (the locks, the window lookup, NTFS renames). No cache, so nothing from another run.
+      - name: Test
+        run: cargo test --locked -p augur-sign -p augur-launcher
 
   release:
     name: Publish the release
