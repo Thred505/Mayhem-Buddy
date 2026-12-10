@@ -190,9 +190,7 @@ fn held_back_in(dir: &Path) -> Option<String> {
 }
 
 /// augur.log's line on the launcher that started the app. Launchers before this one don't say.
-// Unused until the game loop says it; the Windows lint then flags this to become
-// `cfg_attr(not(windows), allow(dead_code))`.
-#[cfg_attr(not(test), expect(dead_code, reason = "the game loop doesn't say it yet"))]
+#[cfg_attr(not(windows), allow(dead_code))]
 fn launcher_line(var: Option<OsString>) -> String {
     match var.and_then(|v| v.into_string().ok()).and_then(|v| augur_sign::Version::parse(&v).ok()) {
         Some(v) => format!("Launcher: v{v}"),
