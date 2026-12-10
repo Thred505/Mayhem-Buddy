@@ -1,0 +1,148 @@
+//! Following the League client: its session, its window mode, the account, and the requests
+//! to its two local APIs.
+
+use super::*;
+
+impl<'a> Runner<'a> {
+    pub(super) fn poll_client(&mut self, env: &mut dyn Env, now: Instant) {
+        if self.lock.is_none() {
+            if now < self.next_client {
+                return;
+            }
+            self.next_client = now + CLIENT_EVERY;
+            let Some(lock) = env.lockfile() else {
+                let changes = self.watcher.no_client();
+                self.apply(env, changes, now);
+                return;
+            };
+            self.say(&format!("League client found (port {})", lock.port));
+            self.note_version(env, &lock);
+            self.lock = Some(lock);
+            self.next_session = now;
+        }
+        if now < self.next_session {
+            return;
+        }
+        self.next_session = now + POLL_EVERY;
+        let Some(lock) = self.lock.clone() else { return };
+        let read = match self.lcu(env, &lock, SESSION) {
+            Ok(r) if r.status == 200 => riot::parse_session(&r.text()),
+            // No gameflow session: the client is open and idle.
+            Ok(r) if r.status == 404 => Some(Session::default()),
+            _ => None,
+        };
+        if read.is_none() {
+            // The client may have closed, or restarted on a new port.
+            match env.lockfile() {
+                Some(l) if l == lock => {}
+                Some(l) => {
+                    self.say(&format!("League client restarted (port {})", l.port));
+                    self.lock = Some(l);
+                }
+                None => {
+                    self.say("League client closed");
+                    self.champ_select_is(false, now);
+                    self.lock = None;
+                    self.next_client = now + CLIENT_EVERY;
+                    let changes = self.watcher.no_client();
+                    self.apply(env, changes, now);
+                    return;
+                }
+            }
+        }
+        if let Some(s) = &read {
+            self.champ_select_is(s.phase == Phase::ChampSelect && s.queue == Some(riot::MAYHEM_QUEUE), now);
+        }
+        let changes = self.watcher.session(read);
+        self.apply(env, changes, now);
+        // A game counted before the client gave its id takes the id once it comes: started again
+        // with it, it's still one game.
+        if self.counted.is_none() {
+            self.counted = self.watcher.game().and_then(|g| g.id);
+        }
+        self.recheck_window_mode(env, now);
+    }
+
+    /// Whether the client is in a Mayhem champion select, from a gameflow read at `now`. Going in,
+    /// the champion is read at once; going out (the game loads, a dodge, the lobby) the spells go.
+    fn champ_select_is(&mut self, on: bool, now: Instant) {
+        if on == self.champ_select {
+            return;
+        }
+        self.champ_select = on;
+        self.next_lobby = now;
+        if !on {
+            (self.spells, self.client, self.spells_said, self.panel_said) = (None, None, None, None);
+            self.set = None;
+            self.client_said = false;
+        }
+    }
+
+    /// League's window mode from the client's game settings.
+    pub(super) fn window_mode(&mut self, env: &mut dyn Env) -> Option<WindowMode> {
+        let lock = self.lock.clone()?;
+        ok_text(self.lcu(env, &lock, GAME_SETTINGS)).and_then(|m| riot::parse_window_mode(&m))
+    }
+
+    /// In a game, read League's window mode again every `SETTINGS_EVERY`. Once it is Windowed or
+    /// Borderless the cards can be read; once it is Fullscreen the overlay hides.
+    fn recheck_window_mode(&mut self, env: &mut dyn Env, now: Instant) {
+        if self.watcher.game().is_none() || now < self.next_settings {
+            return;
+        }
+        self.next_settings = now + SETTINGS_EVERY;
+        let mode = match self.window_mode(env) {
+            Some(WindowMode::Fullscreen) if !self.fullscreen => {
+                self.fullscreen = true;
+                self.say(&format!("League is in Fullscreen now. {SET_BORDERLESS}"));
+                return;
+            }
+            Some(WindowMode::Windowed) if self.fullscreen => "Windowed",
+            Some(WindowMode::Borderless) if self.fullscreen => "Borderless",
+            _ => return,
+        };
+        self.fullscreen = false;
+        self.say(&format!("League is in {mode} now, so Augur can read the cards"));
+    }
+
+    /// The puuid of the account signed in to the client.
+    pub(super) fn read_puuid(&mut self, env: &mut dyn Env) -> Option<String> {
+        let lock = self.lock.clone()?;
+        ok_text(self.lcu(env, &lock, CURRENT_SUMMONER)).and_then(|t| riot::parse_puuid(&t))
+    }
+
+    /// GET on the League Client API, saying so when it runs out its deadline.
+    pub(super) fn lcu(&mut self, env: &mut dyn Env, lock: &Lockfile, path: &str) -> Result<Response, String> {
+        let answer = env.lcu(lock, path);
+        self.note_slow(&answer);
+        answer
+    }
+
+    /// GET on the Live Client Data API, saying so when it runs out its deadline.
+    pub(super) fn live(&mut self, env: &mut dyn Env, path: &str) -> Result<Response, String> {
+        let answer = env.live(path);
+        self.note_slow(&answer);
+        answer
+    }
+
+    /// Say once a game that a request ran out the game loop's deadline: League is slow to answer,
+    /// and the loop waited that long for it.
+    fn note_slow(&mut self, answer: &Result<Response, String>) {
+        let timed_out = format!("timed out after {} ms", QUICK.as_millis());
+        if !self.slow_said && answer.as_ref().is_err_and(|e| e.contains(&timed_out)) {
+            self.slow_said = true;
+            let secs = QUICK.as_secs_f64();
+            self.say(&format!("The game's data took over {secs} s to answer; Augur keeps trying"));
+        }
+    }
+
+    /// Say so once when the game's patch is newer than the data's.
+    fn note_version(&mut self, env: &mut dyn Env, lock: &Lockfile) {
+        if let Some(version) = ok_text(self.lcu(env, lock, GAME_VERSION))
+            && riot::data_is_behind(&version, &self.pack.patch)
+        {
+            let game = version.trim().trim_matches('"').to_string();
+            self.say(&format!("Data from {}; the game is on {game}", self.pack.patch));
+        }
+    }
+}
