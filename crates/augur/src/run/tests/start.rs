@@ -250,6 +250,7 @@ fn a_start_of_only_potions_never_shows_and_the_answer_that_would_make_it_due_say
     assert_eq!(r.overlay(), Overlay::default());
     let game = read_log(&dir, "game-");
     assert_eq!(game.matches("Start not shown: the starting items are only potions").count(), 1, "{game}");
+    assert_eq!(game.matches("; GameStart 0.00; only potions at game 10.00\n").count(), 1, "{game}");
     assert!(!game.contains("Start:") && !game.contains("Start gone"), "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -317,6 +318,8 @@ fn augur_started_mid_game_never_shows_the_start_and_says_when_it_came_in() {
     let game = read_log(&dir, "game-");
     assert!(game.contains("Start baseline: holding Doran's Ring, Dagger ×2"), "{game}");
     assert_eq!(game.matches("Start not shown: Augur came in at 2:33 of the game").count(), 1, "{game}");
+    let clock = "Clock: first answer 151.00 at 0.0 s; running from 153.00 at 2.0 s; GameStart 0.00; came in at game 153.00\n";
+    assert_eq!(game.matches(clock).count(), 1, "{game}");
     assert!(!game.contains("Start:") && !game.contains("Start gone"), "{game}");
     assert!(!game.contains("Item "), "a start that never shows says nothing of free items: {game}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -367,6 +370,8 @@ fn a_game_left_with_the_start_showing_logs_nothing_more_of_it() {
     let asked = tick_until(&mut r, &mut env, t0, at, 110_000);
     assert_eq!(start_left(&r), None);
     assert!(!asked.contains(&100_000), "no wake for the cap of a game that is over: {asked:?}");
+    let game = read_log(&dir, "game-");
+    assert_eq!(game.matches("Clock:").count(), 1, "said when it showed, not again at the end: {game}");
     let log = read_log(&dir, "augur.log");
     assert!(!log.contains("Start gone"), "{log}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -453,12 +458,17 @@ fn the_start_wins_over_the_dead_tracker_the_cards_over_the_start_and_no_starters
     let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
     let mut env = FakeEnv::default();
+    env.running(t0, 0.0);
     r.swap_styles(styles(), "built in", &[]);
     let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
     tick_until(&mut r, &mut env, t0, picked, 20_000);
     assert_eq!(r.overlay(), Overlay::default());
+    assert!(!r.start.open() && r.start.seen().crossed.is_some(), "settled at 10 s: nothing to show");
+    env.session("EndOfGame", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 20_000, 22_000);
     let game = read_log(&dir, "game-");
     assert!(game.contains("Start baseline: holding nothing"), "{game}");
+    assert!(game.contains("; GameStart 0.00; no starting items at game 10.00\n"), "{game}");
     assert!(
         !game.contains("Start:") && !game.contains("Start gone") && !game.contains("Start not"),
         "{game}"
@@ -478,6 +488,7 @@ fn a_start_the_list_names_none_of_leaves_the_usual_tracker_and_says_nothing() {
     r.swap_styles(list, "built in", &[]);
     // Mystic Punch, the left card, starts the Punch loop.
     in_mayhem_game(&mut env);
+    env.running(t0, 0.0);
     env.build(3, false);
     env.window = Some(Window { rect: CLIENT, foreground: true });
     env.screen = Some(capture_of(&screen_with_cards(true)).0);
@@ -490,6 +501,7 @@ fn a_start_the_list_names_none_of_leaves_the_usual_tracker_and_says_nothing() {
     // It's due at 10 s, but there's nothing to list: the usual tracker stays.
     let punch_loop = |r: &Runner| r.overlay().combo.map(|c| (c.title, c.expanded));
     tick_until(&mut r, &mut env, t0, picked, 20_000);
+    assert!(r.start.showing(ms(t0, 20_000)), "shown since 10 s, with nothing named");
     assert_eq!(punch_loop(&r), Some(("Punch loop".to_string(), false)), "while it shows");
     tick_until(&mut r, &mut env, t0, 20_000, 98_000);
     assert_eq!(punch_loop(&r), Some(("Punch loop".to_string(), false)), "after its 90 s");

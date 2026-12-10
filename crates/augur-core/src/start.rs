@@ -168,12 +168,12 @@ impl StartWindow {
                 self.ran = true;
                 return None;
             }
+            self.seen.crossed = Some(clock);
             if !listed {
                 // Nothing to show for this champion, and nothing to say.
                 self.phase = StartPhase::Over;
                 return None;
             }
-            self.seen.crossed = Some(clock);
             if clock.saturating_sub(start) >= START_LATE {
                 self.phase = StartPhase::Over;
                 let gone = if self.ran { StartGone::Resumed(clock) } else { StartGone::Late(clock) };
@@ -229,7 +229,9 @@ impl StartWindow {
     /// How far into the game they showed, on the game's clock; `None` until they show.
     pub fn shown_into(&self) -> Option<Duration> {
         match self.phase {
-            StartPhase::Shown { at, clock, since } => Some(clock + since.saturating_duration_since(at)),
+            StartPhase::Shown { at, clock, since } => {
+                Some(clock.saturating_add(since.saturating_duration_since(at)))
+            }
             _ => None,
         }
     }
@@ -822,5 +824,29 @@ mod tests {
         w.answer(&[], &START, Some(Duration::ZERO), LISTED, at(t, 10_500));
         w.answer(&[], &START, None, LISTED, at(t, 11_000));
         assert!(w.show(at(t, 11_000), false));
+        // Left out, not kept as the reading before: 2 s at 2 s, then 3 s at 4.5 s doesn't run,
+        // though from the 0 at 4 s it would.
+        for clock in [Some(Duration::ZERO), None] {
+            let mut w = StartWindow::default();
+            w.answer(&[], &START, secs(2), LISTED, at(t, 2_000));
+            w.answer(&[], &START, clock, LISTED, at(t, 4_000));
+            w.answer(&[], &START, secs(3), LISTED, at(t, 4_500));
+            assert_eq!(w.seen().running_from, None, "{clock:?}");
+        }
+    }
+
+    #[test]
+    fn a_game_clock_near_its_end_never_overflows() {
+        let t = Instant::now();
+        let start = GameStart::Listed(Duration::MAX - Duration::from_secs(20));
+        let mut w = StartWindow::default();
+        w.answer(&[], &START, Some(Duration::MAX - Duration::from_secs(7)), start, t);
+        assert_eq!(
+            w.answer(&[], &START, Some(Duration::MAX - Duration::from_secs(5)), start, at(t, 2_000)),
+            None
+        );
+        // Cards up for half an hour before it shows.
+        assert!(w.show(at(t, 1_800_000), false));
+        assert_eq!(w.shown_into(), Some(Duration::MAX));
     }
 }

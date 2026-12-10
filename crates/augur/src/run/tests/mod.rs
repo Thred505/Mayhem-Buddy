@@ -69,7 +69,9 @@ impl Running {
     fn write(&self, body: &str, now: Instant) -> String {
         let clock = self.clock.max(JUST_STARTED) + now.saturating_duration_since(self.from).as_secs_f64();
         let key = r#""gameTime":"#;
-        let Some(at) = body.find(key).map(|i| i + key.len()) else { return body.to_string() };
+        assert!(!body.contains(r#""events""#), "an answer with its own events: {body}");
+        let at =
+            body.find(key).map(|i| i + key.len()).expect("a running clock needs an answer with a gameTime");
         let end = at + body[at..].find([',', '}']).unwrap_or(body.len() - at);
         let events = match self.start {
             GameStart::Listed(t) => format!(

@@ -182,13 +182,13 @@ impl<'a> Runner<'a> {
             (None, true) => "GameStart not listed".to_string(),
             (None, false) => "no events".to_string(),
         };
-        let end = match (gone, seen.crossed) {
-            (Some(StartGone::Late(_)), Some(clock)) => format!("came in at game {:.2}", clock.as_secs_f64()),
-            (Some(StartGone::Resumed(_)), Some(clock)) => {
-                format!("came back at game {:.2}", clock.as_secs_f64())
-            }
-            (_, Some(clock)) => format!("due at game {:.2}", clock.as_secs_f64()),
+        let end = match (gone, seen.crossed.map(|c| c.as_secs_f64())) {
             (_, None) => "not due".to_string(),
+            (Some(StartGone::Late(_)), Some(clock)) => format!("came in at game {clock:.2}"),
+            (Some(StartGone::Resumed(_)), Some(clock)) => format!("came back at game {clock:.2}"),
+            (Some(StartGone::OnlyPotions), Some(clock)) => format!("only potions at game {clock:.2}"),
+            (_, Some(clock)) if self.starters().is_empty() => format!("no starting items at game {clock:.2}"),
+            (_, Some(clock)) => format!("due at game {clock:.2}"),
         };
         self.say(&format!("Clock: {first}; {running}; {start}; {end}"));
     }
