@@ -31,6 +31,8 @@ pub struct FakeEnv {
     pub window: Option<Window>,
     pub client: Option<ClientWindow>,
     pub screen: Option<Vec<u8>>,
+    /// How long each capture takes; none by default.
+    pub capture_takes: Duration,
     pub clicks: Vec<(i32, i32)>,
     pub listening: bool,
     /// The mouse hook is refused.
@@ -146,6 +148,9 @@ impl Env for FakeEnv {
     }
     fn capture(&mut self, _r: Rect) -> Option<Vec<u8>> {
         self.asked.push("capture".into());
+        if !self.capture_takes.is_zero() {
+            std::thread::sleep(self.capture_takes);
+        }
         self.screen.clone()
     }
     fn listen_clicks(&mut self, on: bool) -> bool {

@@ -23,7 +23,7 @@ fn the_game_s_end_logs_the_reader_s_looks_by_its_pace() {
     tick_until(&mut r, &mut env, t0, 64_000, 66_000);
     let game = read_log(&dir, "game-");
     let lines: Vec<&str> = game.lines().filter_map(|l| l.find("Card reader").map(|at| &l[at..])).collect();
-    assert_eq!(lines.len(), 2, "{game}");
+    assert_eq!(lines.len(), 3, "{game}");
     assert!(lines[0].starts_with("Card reader: "), "{}", lines[0]);
     assert!(lines[0].contains(" ms on average), the slowest "), "{}", lines[0]);
     // Dead counts from the first answer that says so (they come every 2 s alive) to the first
@@ -35,6 +35,11 @@ fn the_game_s_end_logs_the_reader_s_looks_by_its_pace() {
          57 in 0.5 min (120 a minute); fast window 0 in 0.0 min; nothing owed 0 in 0.0 min; after the \
          4th pick 0 in 0.0 min; cards up 0 in 0.0 min",
         "{game}"
+    );
+    assert!(
+        lines[2].starts_with("Card reader time: capture ") && lines[2].ends_with(" ms on average"),
+        "{}",
+        lines[2]
     );
     // The next game's lines hold only its own time: 8 s owed alive, from its start.
     let mut at = 66_000;

@@ -782,13 +782,15 @@ fn fifty_games_with_restarts_stay_bounded() {
     // augur.log's growth for games 1 to 49, each within 10 % of its kind's mean: the games that
     // start with a client restart log a few more lines.
     let growth: Vec<(u64, u64)> = sizes.windows(2).zip(1..).map(|(w, g)| (g, w[1] - w[0])).collect();
+    // At most this many bytes of augur.log a game: 2304, plus 80 for `Card reader time: ...`.
+    let most = 2304 + 80;
     for restart in [false, true] {
         let kind: Vec<(u64, u64)> =
             growth.iter().copied().filter(|(g, _)| (g % 10 == 0) == restart).collect();
         let mean = kind.iter().map(|(_, bytes)| bytes).sum::<u64>() / kind.len() as u64;
         for (g, bytes) in kind {
             assert!(
-                bytes < 2304 && bytes.abs_diff(mean) * 10 <= mean,
+                bytes < most && bytes.abs_diff(mean) * 10 <= mean,
                 "game {g}: {bytes} bytes of augur.log, mean {mean} (restart: {restart})"
             );
         }

@@ -764,3 +764,29 @@ fn a_full_read_that_finds_nothing_counts_as_reading_text() {
     assert!(game.contains("), 1 of them read text ("), "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_game_s_end_puts_a_slow_capture_under_capture() {
+    let dir = logs_dir("capture-time");
+    let ocr = FakeOcr(Some(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    // Each capture takes 20 ms; the rest of a look, with nothing on screen, far less.
+    let mut env =
+        FakeEnv { lock: Some(lock()), capture_takes: Duration::from_millis(20), ..FakeEnv::default() };
+    env.session("InProgress", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 0, 4_000);
+    overlay_game(&mut r, &mut env, false, false);
+    tick_until(&mut r, &mut env, t0, 4_000, 10_000);
+    env.session("EndOfGame", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 10_000, 12_000);
+    let game = read_log(&dir, "game-");
+    let line = game.lines().find_map(|l| l.find("Card reader time: ").map(|at| &l[at..])).expect(&game);
+    let average = |what: &str| -> f64 {
+        let after = line.split(&format!("{what} ")).nth(1).expect(line);
+        after.split(' ').next().and_then(|n| n.parse().ok()).expect(line)
+    };
+    assert!(average("capture") >= 20.0, "{line}");
+    assert!(average("check") < 20.0, "{line}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
