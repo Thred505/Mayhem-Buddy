@@ -482,4 +482,27 @@ mod tests {
         let r = read_cards(&ocr, &matcher(), &capture(), 1536, 712);
         assert!(!r.engine_failed && !r.cards_up());
     }
+
+    /// Timing, not a check: `read_cards` with the built-in names on a 1080p capture, the band
+    /// reading every card and the band missing one (the whole capture read too). Run in release:
+    /// `cargo test -p augur-core --release -- --ignored --nocapture timing_`.
+    #[test]
+    #[ignore]
+    fn timing_read_cards() {
+        let pack = crate::pack::DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
+        let m = Matcher::from_pack(&pack);
+        let three = vec![
+            line("Mystic Punch", 0.2, 0.5),
+            line("Sneakerhead", 0.5, 0.5),
+            line("Symphony of War", 0.8, 0.5),
+        ];
+        let bgra = capture();
+        for (name, band) in [("band reads all", three.clone()), ("band misses one", three[..2].to_vec())] {
+            let ocr = FakeOcr { band: Some(band), whole: Some(three.clone()), sizes: RefCell::new(vec![]) };
+            let t = crate::matcher::tests::per_call(50, || {
+                std::hint::black_box(read_cards(&ocr, &m, &bgra, 1536, 712));
+            });
+            eprintln!("read_cards, {name}: {:.1} us", t.as_secs_f64() * 1e6);
+        }
+    }
 }

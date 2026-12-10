@@ -250,7 +250,7 @@ fn same_row(cols: Vec<(Card, f32)>) -> Vec<(Card, f32)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn line(text: &str, x: f32, y: f32) -> Line {
@@ -276,9 +276,8 @@ mod tests {
 
     /// Real Windows OCR lines from an English ARAM: Mayhem pick screen at 1080p, as recorded in
     /// Hexsight's tests.
-    #[test]
-    fn reads_a_real_pick_screen() {
-        let lines = vec![
+    pub(crate) fn real_pick_screen() -> Vec<Line> {
+        vec![
             line("Symphony of War", 0.19, 0.51),
             line("Damage Speed", 0.19, 0.56),
             line("Cain the Lethal Tempo and Conqueror", 0.19, 0.64),
@@ -295,8 +294,46 @@ mod tests {
             line("Requirement: Complete its quest to swap", 0.81, 0.74),
             line("for another.", 0.81, 0.76),
             line("Reward: Jarvan I's Boot", 0.81, 0.83),
-        ];
-        assert_eq!(ids(names().find(&lines)), vec![1079, 1058, 1343]);
+        ]
+    }
+
+    #[test]
+    fn reads_a_real_pick_screen() {
+        assert_eq!(ids(names().find(&real_pick_screen())), vec![1079, 1058, 1343]);
+    }
+
+    /// The median time of one call to `f`, over 7 batches of `n` calls.
+    pub(crate) fn per_call(n: u32, mut f: impl FnMut()) -> std::time::Duration {
+        let mut batches: Vec<std::time::Duration> = (0..7)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                (0..n).for_each(|_| f());
+                t.elapsed() / n
+            })
+            .collect();
+        batches.sort();
+        batches[3]
+    }
+
+    /// Timing, not a check: `find_in` with the built-in names on recorded lines. Run in release:
+    /// `cargo test -p augur-core --release -- --ignored --nocapture timing_`.
+    #[test]
+    #[ignore]
+    fn timing_find_in_on_recorded_lines() {
+        let pack = crate::pack::DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
+        let m = Matcher::from_pack(&pack);
+        let screen = real_pick_screen();
+        // The left title wrapped in two, and the description lines alone (a full read, no cards).
+        let mut wrapped = screen.clone();
+        wrapped[0] = line("Symphony of", 0.19, 0.51);
+        wrapped.insert(1, line("War", 0.188, 0.535));
+        let text: Vec<Line> = screen.iter().filter(|l| l.y > 0.6).cloned().collect();
+        for (name, lines) in [("pick screen", &screen), ("wrapped title", &wrapped), ("text only", &text)] {
+            let t = per_call(200, || {
+                std::hint::black_box(m.find_in(std::hint::black_box(lines), PITCH_16_9));
+            });
+            eprintln!("find_in, {name} ({} lines): {:.1} us", lines.len(), t.as_secs_f64() * 1e6);
+        }
     }
 
     #[test]
