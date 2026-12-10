@@ -219,15 +219,18 @@ pub fn draw(ui: &mut Ui, view: &View, row: Row) -> Action {
                     }
                 }
                 // Right-aligned: No where Quit was, Yes where Open logs was, and the question, no
-                // button, where Clear logs was.
+                // button, where Clear logs was. Under ids of their own, so a press, or the keyboard's
+                // focus, never carries from No to Quit or from Yes to Open logs.
                 Row::Asking => {
-                    if quiet(ui, "No") {
-                        action = Action::ClearNo;
-                    }
-                    if filled(ui, "Yes") {
-                        action = Action::ClearYes;
-                    }
-                    words(ui, "Delete all logs?", TEXT);
+                    ui.push_id("asking", |ui| {
+                        if quiet(ui, "No") {
+                            action = Action::ClearNo;
+                        }
+                        if filled(ui, "Yes") {
+                            action = Action::ClearYes;
+                        }
+                        words(ui, "Delete all logs?", TEXT);
+                    });
                 }
                 Row::Cleared => {
                     ui.add_space(BUTTON_PAD.x);

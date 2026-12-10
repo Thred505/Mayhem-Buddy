@@ -23,6 +23,9 @@ pub const STARTUP_TICK: Duration = Duration::from_millis(250);
 pub const ASK_FOR: Duration = Duration::from_secs(5);
 /// How long the row says "Logs cleared" once the game loop has cleared them.
 pub const CLEARED_FOR: Duration = Duration::from_secs(2);
+/// How long the buttons that come back after "Delete all logs?" ignore clicks: the second click of a
+/// double click on No or Yes would land on Quit or Open logs. Longer than a double click's gap.
+const SETTLE_FOR: Duration = Duration::from_millis(500);
 
 /// The overlay window's title. Not "Augur": the one-Augur guard raises the window it finds by
 /// that title, and that has to be the main one.
@@ -462,6 +465,8 @@ pub struct Shell {
     icons: Arc<Mutex<ItemIcons>>,
     /// Since when the main window asks before clearing the logs.
     asking: Option<Instant>,
+    /// When the asking last ended (a Yes, a No or its time up): the buttons settle from then.
+    settled: Option<Instant>,
     /// The game loop's clear count at the last frame (`View::cleared`), and when it last went up.
     cleared: (u32, Option<Instant>),
 }
@@ -475,6 +480,7 @@ impl Shell {
             recenter: None,
             icons: Arc::default(),
             asking: None,
+            settled: None,
             cleared: (0, None),
         }
     }
@@ -524,11 +530,15 @@ impl Shell {
             Content::Main(view) => {
                 let row = self.row(&view, now);
                 action = status::draw(ui, &view, row);
+                let settling = self.settled.is_some_and(|at| now.saturating_duration_since(at) < SETTLE_FOR);
+                if row == status::Row::Buttons && settling {
+                    action = Action::None;
+                }
                 match action {
                     Action::ClearLogs => self.asking = Some(now),
-                    Action::ClearNo => self.asking = None,
+                    Action::ClearNo => (self.asking, self.settled) = (None, Some(now)),
                     Action::ClearYes => {
-                        self.asking = None;
+                        (self.asking, self.settled) = (None, Some(now));
                         let mut shared = Shared::lock(&self.shared);
                         shared.clear_logs = true;
                         if let Some(game_loop) = &shared.game_loop {
@@ -569,8 +579,9 @@ impl Shell {
         if view.cleared != self.cleared.0 {
             self.cleared = (view.cleared, Some(now));
         }
-        if !view.logs_on || self.asking.is_some_and(|at| now.saturating_duration_since(at) >= ASK_FOR) {
-            self.asking = None;
+        let over = self.asking.is_some_and(|at| now.saturating_duration_since(at) >= ASK_FOR);
+        if self.asking.is_some() && (over || !view.logs_on) {
+            (self.asking, self.settled) = (None, Some(now));
         }
         if self.asking.is_some() {
             status::Row::Asking
@@ -1118,13 +1129,18 @@ mod tests {
 
     /// A click on the text `label` at `now`; the frame of the release.
     fn click_label(ctx: &Context, shell: &mut Shell, now: Instant, label: &str) -> Frame {
+        let at = center_of(ctx, shell, now, label);
+        click_at(ctx, shell, now, at)
+    }
+
+    /// Where a frame at `now` paints the text `label`: its centre.
+    fn center_of(ctx: &Context, shell: &mut Shell, now: Instant, label: &str) -> Pos2 {
         let (_, full, _) = run(ctx, shell, now, None, 0.0, None);
-        let at = texts(&full)
-            .into_iter()
-            .find(|(t, _)| t == label)
-            .unwrap_or_else(|| panic!("{label}"))
-            .1
-            .center();
+        texts(&full).into_iter().find(|(t, _)| t == label).unwrap_or_else(|| panic!("{label}")).1.center()
+    }
+
+    /// A click at `at`, at `now`: moved there and pressed, then let go; the frame of the release.
+    fn click_at(ctx: &Context, shell: &mut Shell, now: Instant, at: Pos2) -> Frame {
         let button = |pressed| egui::Event::PointerButton {
             pos: at,
             button: egui::PointerButton::Primary,
@@ -1201,6 +1217,23 @@ mod tests {
         let f = frame(&ctx, &mut shell, later + Duration::from_secs(1), None, 0.0);
         assert_eq!(f.repaint_after, Some(Duration::from_secs(1)), "drawn again when it ends");
         assert!(has(&shown(&ctx, &mut shell, later + CLEARED_FOR), "Clear logs"));
+    }
+
+    #[test]
+    fn a_double_click_on_no_or_yes_never_quits_or_opens_the_logs() {
+        for (answer, under) in [("No", Action::Quit), ("Yes", Action::OpenLogs)] {
+            let t = Instant::now();
+            let (ctx, mut shell, _sh) = main_shell(t);
+            click_label(&ctx, &mut shell, t, "Clear logs");
+            let at = center_of(&ctx, &mut shell, t, answer);
+            click_at(&ctx, &mut shell, t, at);
+            // The double click's second click, on the button that came back under it.
+            let second = t + Duration::from_millis(200);
+            assert_eq!(click_at(&ctx, &mut shell, second, at).action, Action::None, "{answer}");
+            // Later, the same click is that button's.
+            let later = t + Duration::from_secs(1);
+            assert_eq!(click_at(&ctx, &mut shell, later, at).action, under, "{answer}: under it");
+        }
     }
 
     #[test]
