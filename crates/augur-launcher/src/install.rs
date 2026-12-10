@@ -23,9 +23,42 @@ pub fn installed(layout: &Layout) -> Option<Version> {
     Some(manifest.map_or(Version::ZERO, |m| m.version))
 }
 
-/// The version that failed to start here, if any.
-pub fn skip_version(layout: &Layout) -> Option<Version> {
-    fs::read_to_string(layout.skip()).ok().and_then(|text| Version::parse(text.trim()).ok())
+/// How long a version that failed to start is left alone before it's tried again.
+pub const SKIP_FOR: u64 = 24 * 60 * 60;
+
+/// The skip file's version, and whether it's still left alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Skipped {
+    /// Less than `SKIP_FOR` since the skip file was written (either way, for a clock set back).
+    Holds(Version),
+    /// Longer: the version is tried again.
+    Over(Version),
+}
+
+impl Skipped {
+    /// The version, either way.
+    pub fn version(self) -> Version {
+        match self {
+            Skipped::Holds(v) | Skipped::Over(v) => v,
+        }
+    }
+}
+
+/// The version that failed to start here, if any, at `now` (Unix seconds). The skip file holds the
+/// version on one line, as older launchers write and read it, and its modified time says when. A file
+/// whose time can't be read holds, as a skip always did.
+pub fn skipped(layout: &Layout, now: u64) -> Option<Skipped> {
+    let path = layout.skip();
+    let version = Version::parse(fs::read_to_string(&path).ok()?.trim()).ok()?;
+    let written = fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs());
+    Some(match written {
+        Some(at) if now.abs_diff(at) >= SKIP_FOR => Skipped::Over(version),
+        _ => Skipped::Holds(version),
+    })
 }
 
 /// Clear up after a launcher that was cut off: a leftover download and a half-written manifest go,
@@ -137,9 +170,9 @@ pub fn confirm(layout: &Layout) -> Result<(), String> {
     remove(&layout.skip())
 }
 
-/// The new app, `failed`, didn't start: the old one takes its place again, and `failed` is never
-/// installed again. The skip is written first: if moving the files fails, the next start still
-/// converges, because it skips `failed`.
+/// The new app, `failed`, didn't start: the old one takes its place again, and `failed` is skipped
+/// for a day (`SKIP_FOR`, from the skip file's modified time). The skip is written first: if moving
+/// the files fails, the next start still converges, because it skips `failed`.
 pub fn roll_back(layout: &Layout, failed: Version) -> Result<(), String> {
     if !layout.old_app().exists() {
         return Err("there's no old app to go back to".into());
@@ -204,7 +237,7 @@ fn name(path: &Path) -> String {
 mod tests {
     use super::*;
     use crate::net::STOPPED;
-    use crate::testkit::{FakeNet, signed, temp_dir, v};
+    use crate::testkit::{FakeNet, now_secs, signed, temp_dir, v, written_at};
     use augur_sign::key::generate;
 
     fn layout(name: &str) -> Layout {
@@ -236,13 +269,20 @@ mod tests {
     }
 
     #[test]
-    fn the_skip_file_holds_one_version() {
+    fn a_skip_holds_for_a_day_from_when_its_file_was_written() {
         let l = layout("skip");
-        assert_eq!(skip_version(&l), None);
+        let t = 1_000_000;
+        assert_eq!(skipped(&l, t), None);
         fs::write(l.skip(), "0.5.0\n").unwrap();
-        assert_eq!(skip_version(&l), Some(v("0.5.0")));
+        written_at(&l.skip(), t);
+        assert_eq!(skipped(&l, t), Some(Skipped::Holds(v("0.5.0"))));
+        assert_eq!(skipped(&l, t + SKIP_FOR - 1), Some(Skipped::Holds(v("0.5.0"))));
+        assert_eq!(skipped(&l, t + SKIP_FOR), Some(Skipped::Over(v("0.5.0"))));
+        // The clock was set back: it holds until the two are a day apart.
+        assert_eq!(skipped(&l, t - SKIP_FOR + 1), Some(Skipped::Holds(v("0.5.0"))));
+        assert_eq!(skipped(&l, t - SKIP_FOR), Some(Skipped::Over(v("0.5.0"))));
         fs::write(l.skip(), "nonsense").unwrap();
-        assert_eq!(skip_version(&l), None);
+        assert_eq!(skipped(&l, t), None);
     }
 
     #[test]
@@ -426,7 +466,7 @@ mod tests {
         roll_back(&l, v("0.5.0")).unwrap();
         assert_eq!(read(&l.app()), b"MZ old");
         assert_eq!(installed(&l), Some(v("0.4.1")));
-        assert_eq!(skip_version(&l), Some(v("0.5.0")));
+        assert_eq!(skipped(&l, now_secs()), Some(Skipped::Holds(v("0.5.0"))));
         assert!(!l.old_app().exists() && !l.old_manifest().exists());
         assert!(roll_back(&l, v("0.4.1")).unwrap_err().contains("no old app"));
     }
@@ -440,6 +480,6 @@ mod tests {
         fs::remove_file(l.manifest()).unwrap();
         fs::create_dir_all(l.manifest().join("taken")).unwrap();
         assert!(roll_back(&l, v("0.5.0")).is_err());
-        assert_eq!(skip_version(&l), Some(v("0.5.0")));
+        assert_eq!(skipped(&l, now_secs()), Some(Skipped::Holds(v("0.5.0"))));
     }
 }

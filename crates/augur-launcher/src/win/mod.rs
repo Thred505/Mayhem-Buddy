@@ -112,6 +112,10 @@ impl System for Windows {
         }
     }
 
+    fn now(&self) -> u64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    }
+
     /// The work runs on its own thread; this one shows the splash until the work says it's over.
     /// Without a thread for it, the work runs here, with no splash.
     fn with_splash(&self, status: &Status, work: &mut (dyn FnMut() + Send)) {
