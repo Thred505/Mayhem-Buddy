@@ -208,6 +208,14 @@ fn lines_from_the_window_thread_go_to_augur_log_once() {
 }
 
 #[test]
+fn the_first_line_names_the_logs_folder_without_the_account_s_folder() {
+    let line = following_line(&crate::paths::logs_dir());
+    let account = std::env::var("LOCALAPPDATA").or_else(|_| std::env::var("HOME")).unwrap();
+    assert!(line.starts_with(&format!("Augur {}: following League. Logs go to ", env!("CARGO_PKG_VERSION"))));
+    assert!(line.ends_with("logs.") && !line.contains(&account), "{line}");
+}
+
+#[test]
 fn where_startup_data_came_from_reads_plainly() {
     assert_eq!(loaded_from(true, None), "cached");
     assert_eq!(loaded_from(false, None), "built in");

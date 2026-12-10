@@ -253,7 +253,7 @@ impl<'a> Runner<'a> {
         if self.bands_saved < BANDS_PER_GAME {
             self.bands_saved += 1;
             match save_band(&self.logs, bgra, w, h, BANDS_KEPT) {
-                Ok(path) => self.say(&format!("{what}. Saved {}", path.display())),
+                Ok(path) => self.say(&format!("{what}. Saved {}", augur_core::cache::file_name(&path))),
                 Err(e) => self.say(&format!("{what}. Couldn't save the title band: {e}")),
             }
         } else if self.unread_said.is_none_or(|at| now.saturating_duration_since(at) >= UNREAD_SAY_EVERY) {

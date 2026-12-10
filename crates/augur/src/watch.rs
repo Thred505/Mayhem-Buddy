@@ -211,7 +211,10 @@ pub fn run(pack: &augur_core::pack::DataPack, logs: &std::path::Path) -> Result<
     let ocr = crate::win::ocr::WinOcr::english(ocr_log).ok_or(crate::check::NO_ENGLISH_OCR)?;
     let m = Matcher::from_pack(pack);
     let mut log = Log::open(logs)?;
-    log.say(&format!("Watching. Logs and unread title bands go to {}. Ctrl+C stops.", logs.display()));
+    log.say(&format!(
+        "Watching. Logs and unread title bands go to {}. Ctrl+C stops.",
+        crate::paths::shown(logs)
+    ));
     let mut watch = Watch::default();
     // What was last logged, so each change is logged once.
     let mut waiting = false;
@@ -288,7 +291,9 @@ pub fn run(pack: &augur_core::pack::DataPack, logs: &std::path::Path) -> Result<
                         };
                         if evidence {
                             match save_band(logs, &bgra, w, h, 20) {
-                                Ok(path) => log.say(&format!("{what}. Saved {}", path.display())),
+                                Ok(path) => {
+                                    log.say(&format!("{what}. Saved {}", augur_core::cache::file_name(&path)))
+                                }
                                 Err(e) => {
                                     log.say(&format!("{what}."));
                                     log.say(&format!("Couldn't save the title band: {e}"));

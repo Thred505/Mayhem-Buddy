@@ -99,6 +99,16 @@ impl Ocr for NoOcr {
     }
 }
 
+/// The run's first line: the version, and the logs folder as `paths::shown` writes it.
+#[cfg(any(windows, test))]
+pub(super) fn following_line(logs: &Path) -> String {
+    format!(
+        "Augur {}: following League. Logs go to {}.",
+        env!("CARGO_PKG_VERSION"),
+        crate::paths::shown(logs)
+    )
+}
+
 /// Follow League for as long as the app runs. The startup update's pack, then the rest, arrive on
 /// `updated` and swap in; the lines on `said` go to the logs; every change to the main window's
 /// view, to the overlay and to the lobby goes to `windows`. Runs until the app ends; without English
@@ -126,11 +136,7 @@ pub fn run(
         None => &NoOcr,
     };
     let mut runner = Runner::new(engine, pack, logs, Instant::now());
-    runner.say(&format!(
-        "Augur {}: following League. Logs go to {}.",
-        env!("CARGO_PKG_VERSION"),
-        logs.display()
-    ));
+    runner.say(&following_line(logs));
     runner.say(&crate::launcher_line(std::env::var_os(augur_sign::contract::LAUNCHER_VERSION)));
     if let Some(v) = crate::held_back() {
         runner.say(&format!("Update held back: {v} didn't start here last time"));

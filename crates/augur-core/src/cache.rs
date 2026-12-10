@@ -5,12 +5,17 @@
 use std::io::Read;
 use std::path::Path;
 
+/// A file as a log or an error names it: its name alone, since its folder can carry the account
+/// name. A path with no name is written as it is.
+pub fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
 /// Read `path` if it is at most `max` bytes. The size is checked first so an oversized file is
 /// never pulled into memory, and the read itself stops at `max + 1` so a file that grows in
 /// between can't pass. A missing file is an error whose text says "missing".
 pub fn read_capped(path: &Path, max: usize) -> Result<Vec<u8>, String> {
-    let name =
-        path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+    let name = file_name(path);
     let over = || format!("cached {name} is over the {max}-byte cap");
     let file = std::fs::File::open(path).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => format!("cached {name} is missing"),
@@ -67,6 +72,13 @@ fn sweep(dir: &Path, name: &str) {
 mod tests {
     use super::*;
     use crate::testkit::temp_dir;
+
+    #[test]
+    fn a_file_is_named_without_its_folder() {
+        assert_eq!(file_name(&std::env::temp_dir().join("logs").join("band-1.png")), "band-1.png");
+        // A path with no name is written as it is.
+        assert_eq!(file_name(Path::new("..")), "..");
+    }
 
     #[test]
     fn the_temporary_name_has_the_process_id_and_ends_tmp() {

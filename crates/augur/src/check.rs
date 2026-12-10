@@ -234,10 +234,7 @@ fn check_folder(folder: &Path, ocr: Option<&dyn Ocr>, pack: &DataPack) -> Result
             Err(e) => (Verdict::Unreadable, e),
         };
         tally.add(verdict);
-        println!(
-            "{}: {line}",
-            f.file_name().map_or_else(|| f.display().to_string(), |n| n.to_string_lossy().into_owned())
-        );
+        println!("{}: {line}", augur_core::cache::file_name(&f));
     }
     println!("{}", tally.line());
     tally.result()

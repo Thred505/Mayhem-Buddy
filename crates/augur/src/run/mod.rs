@@ -46,7 +46,8 @@ mod start;
 pub use app_loop::{AppWindows, run};
 #[cfg(test)]
 use app_loop::{
-    LOOP_REST, OVERLAY_TICK, OVERLAY_UNDRAWN, overlay_undrawn, parks, publish_changed, sleep_for,
+    LOOP_REST, OVERLAY_TICK, OVERLAY_UNDRAWN, following_line, overlay_undrawn, parks, publish_changed,
+    sleep_for,
 };
 #[cfg(test)]
 use reader::after_comma;

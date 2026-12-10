@@ -25,7 +25,7 @@ pub fn save_band(dir: &Path, bgra: &[u8], w: u32, h: u32, keep: usize) -> Result
     let img = image::RgbaImage::from_raw(w, rows, rgba).ok_or("bad band size")?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let path = dir.join(format!("band-{}.png", stamp()));
-    img.save(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    img.save(&path).map_err(|e| format!("{}: {e}", augur_core::cache::file_name(&path)))?;
     keep_newest(dir, "band-", ".png", keep)?;
     Ok(path)
 }
@@ -259,7 +259,7 @@ impl Log {
     /// file is written in append mode, so a line another handle adds (the panic hook's) is never
     /// written over.
     pub fn at(path: &Path, append: bool, echo: bool) -> Result<Log, String> {
-        let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+        let failed = |e: std::io::Error| format!("{}: {e}", augur_core::cache::file_name(path));
         if !append {
             std::fs::File::create(path).map_err(failed)?;
         }
@@ -512,6 +512,16 @@ mod tests {
         let lines: Vec<&str> = text.lines().map(|l| &l[20..]).collect();
         assert_eq!(lines, ["one", "two", "three"], "{text}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_log_that_cant_be_opened_is_named_without_its_folder() {
+        let dir = std::env::temp_dir().join(format!("augur-test-unopened-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let Err(e) = Log::at(&dir.join("a.log"), true, false) else {
+            panic!("a log opened in a missing folder")
+        };
+        assert!(e.starts_with("a.log: ") && !e.contains(&dir.display().to_string()), "{e}");
     }
 
     #[test]

@@ -532,6 +532,12 @@ fn a_game_saves_five_unread_bands_then_says_so_once_a_minute() {
     assert_eq!(lines.len(), 6, "five saved, then one a minute:\n{augur}");
     assert_eq!(lines.iter().filter(|l| l.contains(". Saved ")).count(), 5);
     assert!(lines[5].contains("Not saved"), "{}", lines[5]);
+    // Each saved image is named by its file alone, which is in the logs folder.
+    for l in lines.iter().filter(|l| l.contains(". Saved ")) {
+        let name = &l[l.find(". Saved ").unwrap() + ". Saved ".len()..];
+        assert!(name.starts_with("band-") && name.ends_with(".png") && !name.contains(['/', '\\']), "{l}");
+        assert!(dir.join(name).exists(), "{l}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
