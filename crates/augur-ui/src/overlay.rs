@@ -190,8 +190,11 @@ pub(crate) fn cut(text: &str, max: f32, width: impl Fn(&str) -> f32) -> String {
     let fits = |head: &str| width(&format!("{head}…")) <= max;
     let mut words = text.match_indices(' ').map(|(i, _)| text[..i].trim_end()).rev();
     let head = words.find(|h| !h.is_empty() && fits(h)).or_else(|| {
-        let mut chars = text.char_indices().map(|(i, _)| &text[..i]).rev();
-        chars.find(|h| fits(h))
+        // The longest start that fits, found by halving. A longer start is never narrower in
+        // practice, and if one were, the start found would still fit.
+        let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+        let fitting = ends.partition_point(|i| fits(&text[..*i]));
+        fitting.checked_sub(1).map(|k| &text[..ends[k]])
     });
     format!("{}…", head.unwrap_or(""))
 }
@@ -352,6 +355,10 @@ pub(crate) fn scrim_color(alpha: f32) -> Color32 {
 /// The scrim in `rect`: 5 rows of vertex colors down `SCRIM_RAMP`, clear at the top, with its two
 /// lower corners rounded by `corner` (a short fan of extra vertices at the bottom).
 fn scrim(rect: Rect, corner: f32) -> Mesh {
+    // A rect with no height (upside down, flat or NaN; no real client gives one) draws nothing.
+    if rect.height().is_nan() || rect.height() <= 0.0 {
+        return Mesh::default();
+    }
     let alpha = |y: f32| {
         let f = ((y - rect.top()) / rect.height()).clamp(0.0, 1.0);
         let k = SCRIM_RAMP.windows(2).position(|w| f <= w[1].0).unwrap_or(3);
@@ -1088,5 +1095,90 @@ mod tests {
         assert_eq!(texts.len(), 2 * lettered + 3 * few);
         let cut: Vec<&str> = texts.iter().map(|o| o.ink.galley.text()).filter(|t| t.contains('…')).collect();
         assert!(cut.len() == 1 && cut[0].starts_with("Unlocks Mystic Punch"), "cut: {cut:?}");
+    }
+
+    #[test]
+    fn a_word_too_wide_for_its_line_is_cut_inside_in_a_few_tries() {
+        let tries = std::cell::Cell::new(0);
+        let width = |t: &str| {
+            tries.set(tries.get() + 1);
+            t.chars().count() as f32
+        };
+        let long = "x".repeat(1000);
+        assert_eq!(cut(&long, 10.0, width), format!("{}…", "x".repeat(9)));
+        // 1 for the whole text, then about 11 halvings; the old scan from the end took 992.
+        assert!(tries.get() <= 20, "{} tries", tries.get());
+        assert_eq!(cut("Supercalifragilistic word", 8.0, width), "Superca…");
+        assert_eq!(cut("ab", 0.5, width), "…", "not even the dots fit");
+        // Cut between characters, never inside one.
+        assert_eq!(cut(&"é".repeat(20), 10.0, width), format!("{}…", "é".repeat(9)));
+    }
+
+    #[test]
+    fn the_cards_the_under_lines_and_the_tracker_paint_at_any_scale_without_a_panic() {
+        use augur_core::combo::{Progress, Track};
+        let f = frames(Layout::Three);
+        let card = |i: usize, grade, win_rate, note: &str| Card {
+            frame: f[i],
+            grade,
+            win_rate,
+            note: Some(note.into()),
+        };
+        let overlay = Overlay {
+            client: CLIENT,
+            cards: vec![
+                card(0, Grade::Letter('S'), Some(54.2), "✦ Builds Bloodlust medic (2 of 3)"),
+                card(1, Grade::FewGames, None, "✦ Durand shield (2 of 3)"),
+                card(
+                    2,
+                    Grade::Letter('D'),
+                    Some(46.1),
+                    "Wants autos; you cast spells, and this note runs long",
+                ),
+            ],
+            row: Some(geometry::Rect { x: f[0].x, w: f[2].x + f[2].w - f[0].x, ..f[0] }),
+            under: vec![
+                "Archmage loop: alternate Q and E".into(),
+                "Keep Q at rank 1 · haste 85 / 220".into(),
+            ],
+            combo: Some(Combo {
+                title: "Archmage loop".into(),
+                star: true,
+                track: Some(Track::Stat {
+                    label: "haste".into(),
+                    now: "85".into(),
+                    target: "220".into(),
+                    progress: Progress::of(85.0, 220.0),
+                }),
+                condition: Some("Keep Q at rank 1".into()),
+                tip: None,
+                items: vec![Item { id: 3118, name: "Malignance".into() }],
+                rows: vec![],
+                expanded: true,
+                destiny: false,
+                counts: vec![],
+            }),
+        };
+        // From half a pixel a point to four: nothing divides by zero or goes off to infinity.
+        for ppp in [0.5, 1.0, 2.0, 4.0] {
+            let shapes = painted(&overlay, ppp);
+            assert!(shapes.len() > 20, "{ppp}: {} shapes", shapes.len());
+            for shape in &shapes {
+                match shape {
+                    Shape::Mesh(m) => assert!(m.vertices.iter().all(|v| v.pos.is_finite()), "{ppp}"),
+                    Shape::Text(t) => assert!(t.pos.is_finite() && t.galley.size().is_finite(), "{ppp}"),
+                    other => assert!(!other.visual_bounding_rect().any_nan(), "{ppp}: {other:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_scrim_with_no_height_draws_nothing() {
+        // No real client gives one; upside down, flat or NaN, it's an empty mesh, not a panic.
+        for (top, bottom) in [(100.0, 0.0), (50.0, 50.0), (0.0, f32::NAN)] {
+            let mesh = scrim(Rect::from_min_max(pos2(0.0, top), pos2(50.0, bottom)), 8.0);
+            assert!(mesh.is_empty(), "{top} to {bottom}");
+        }
     }
 }
