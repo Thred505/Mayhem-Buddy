@@ -96,7 +96,7 @@ check() {
 bad=0
 load_config() {
   local exe=$1 line rva size
-  line=$(objdump -p "$exe" 2>/dev/null | grep 'Load Configuration Directory' || true)
+  line=$(LC_ALL=C objdump -p "$exe" 2>/dev/null | grep 'Load Configuration Directory' || true)
   read -r _ _ rva size _ <<<"$line"
   if [ -z "$line" ] || [ "$((16#${rva:-0}))" -eq 0 ] || [ "${size:-}" != 00000070 ]; then
     echo "error: $exe has no load config (objdump: ${line:-nothing}), so Windows would look for its DLLs in its own folder first" >&2

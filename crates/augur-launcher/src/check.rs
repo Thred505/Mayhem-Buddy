@@ -28,7 +28,7 @@ pub fn app_url(version: Version) -> String {
 pub enum Check {
     /// Nothing newer than the installed app; the latest release's version.
     UpToDate(Version),
-    /// The latest release failed to start here before, so it isn't installed again.
+    /// The latest release failed to start here within the last day, so it isn't tried again yet.
     Skipped(Version),
     /// A newer release with a good signature; `bytes` is its manifest file as signed.
     Newer {
