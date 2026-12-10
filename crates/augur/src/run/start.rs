@@ -10,6 +10,7 @@ impl<'a> Runner<'a> {
         &mut self,
         build: Build,
         clock: Option<Duration>,
+        game_start: GameStart,
         facts: &BTreeMap<i64, ItemFacts>,
         now: Instant,
     ) {
@@ -35,7 +36,7 @@ impl<'a> Runner<'a> {
             let first = self.start.baseline().is_none();
             let starters = self.starters();
             let (items, not_buys) = self.buys_counted(&build.items, &starters, facts);
-            let end = self.start.answer(&items, &starters, clock, now);
+            let end = self.start.answer(&items, &starters, clock, game_start, now);
             if first {
                 // The only build log line that writes ×N: it reports what `Build.items` holds, stacks included.
                 let line = format!("Start baseline: holding {}", self.holding(&build.items));

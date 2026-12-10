@@ -24,7 +24,7 @@ use augur_core::picks::{Check, Event, Pick, Tracker, check};
 use augur_core::reader::Ocr;
 use augur_core::reasons::Reasons;
 use augur_core::refresh::Outcome;
-use augur_core::riot::{self, Build, ItemFacts, Lockfile, Phase, Session, WindowMode};
+use augur_core::riot::{self, Build, GameStart, ItemFacts, Lockfile, Phase, Session, WindowMode};
 use augur_core::start::{NOT_A_BUY, POTIONS, START_CAP, StartEnd, StartGone, StartWindow};
 use augur_core::styles::StylePack;
 use augur_core::update::Updated;
@@ -644,7 +644,7 @@ impl<'a> Runner<'a> {
             if let Some(live) = live
                 && self.watcher.game().is_some()
             {
-                self.got_build(live.build, live.game_time, &live.item_facts, now);
+                self.got_build(live.build, live.game_time, live.game_start, &live.item_facts, now);
                 // The first answer after the game's first known pick: its field names, once a game, to
                 // learn whether the game lists the picks. The answer was read anyway. (An unknown pick
                 // may be cards that weren't read for a moment, and come back.)
