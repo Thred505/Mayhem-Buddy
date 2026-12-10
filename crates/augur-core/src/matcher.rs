@@ -851,4 +851,33 @@ pub(crate) mod tests {
             }
         }
     }
+
+    /// Names that shape to fewer than three letters, or to another id's shape.
+    fn shape_clashes<'a>(names: impl Iterator<Item = (i64, &'a str)>) -> Vec<String> {
+        let mut seen: HashMap<String, (i64, &str)> = HashMap::new();
+        let mut out = Vec::new();
+        for (id, name) in names {
+            let s = shape(name);
+            if s.chars().count() < 3 {
+                out.push(format!("{name} ({id}) shapes to {s:?}: too short to read"));
+            }
+            if let Some((other, was)) = seen.insert(s.clone(), (id, name))
+                && other != id
+            {
+                out.push(format!("{was} ({other}) and {name} ({id}) both shape to {s:?}"));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_built_in_names_shape_to_distinct_readable_strings() {
+        // The matcher can't tell apart two names that shape alike, and leaves out one under three.
+        let pack = crate::pack::DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
+        let clashes = shape_clashes(pack.augments.iter().map(|a| (a.id, a.name.as_str())));
+        assert!(clashes.is_empty(), "{clashes:#?}");
+        // The check finds both kinds: Mystic and Nystic Punch shape alike (m reads as n), "Ox" is short.
+        let bad = shape_clashes([(1, "Mystic Punch"), (2, "Nystic Punch"), (3, "Ox")].into_iter());
+        assert_eq!(bad.len(), 2, "{bad:#?}");
+    }
 }
