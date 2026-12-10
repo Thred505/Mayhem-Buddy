@@ -144,7 +144,7 @@ fn look_for<T>(mut find: impl FnMut() -> Option<T>, mut sleep: impl FnMut(Durati
 /// `AUGUR_UPDATED_FROM`.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn just_updated_to() -> Option<String> {
-    updated_to(std::env::var_os("AUGUR_UPDATED_FROM"))
+    updated_to(std::env::var_os(augur_sign::contract::UPDATED_FROM))
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
