@@ -562,7 +562,7 @@ impl Shell {
             // Minimized, the window has no size to fit and the OS ignores the ask, so every frame
             // would ask again and redraw forever.
             _ if minimized => {}
-            (Some(inner), _) if (inner.size() - want).length() <= 0.5 => {
+            (Some(inner), _) if fits(inner.size(), want, ui.ctx().pixels_per_point()) => {
                 if let (Some(center), Some(outer)) = (self.recenter, viewport.1) {
                     commands.push(ViewportCommand::OuterPosition(center - outer.size() / 2.0));
                     self.recenter = None;
@@ -608,6 +608,12 @@ impl Shell {
             .min()
             .map(|end| end - now)
     }
+}
+
+/// Whether a window's inner size `inner` is the `want` it asked for, in points: within half a pixel
+/// on each axis, since the size asked for is rounded to whole pixels (`ppp` pixels a point).
+fn fits(inner: Vec2, want: Vec2, ppp: f32) -> bool {
+    ((inner - want) * ppp).abs().max_elem() <= 0.5 + 1e-3
 }
 
 #[cfg(test)]
@@ -1292,6 +1298,48 @@ mod tests {
             ctx.run_ui(RawInput::default(), |_| {}).textures_delta.clear();
             assert_eq!(ctx.zoom_factor(), 1.0);
         }
+    }
+
+    #[test]
+    fn a_window_rounded_to_whole_pixels_fits_at_any_scale() {
+        // From half a pixel a point to five: the size the OS gives back, rounded to whole pixels,
+        // always fits, so the window never asks again; two pixels off never does.
+        for ppp in [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0] {
+            for k in 0..200 {
+                let want = vec2(400.0 + k as f32 * 1.13, 100.0 + k as f32 * 5.37);
+                let given = (want * ppp).round() / ppp;
+                assert!(fits(given, want, ppp), "{ppp}: {want:?} given {given:?}");
+                assert!(!fits(given + vec2(0.0, 2.0 / ppp), want, ppp), "{ppp}: {want:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_main_window_counts_its_fit_in_its_own_pixels() {
+        // At 200 %, half a point is a whole pixel: a window that far off asks again, and a window
+        // half a pixel off doesn't. A call that passed 1.0, not the context's scale, would let the
+        // whole pixel through.
+        let t = Instant::now();
+        let (ctx, mut shell) = (ctx(), Shell::new(shared(t)));
+        let at_200 = |inner: Option<Rect>| {
+            let mut input = input(inner, 0.0, None);
+            input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(2.0);
+            input
+        };
+        let want = size_asked(&run_with(&ctx, &mut shell, t, at_200(None)).0).expect("asks for its size");
+        let off = |dy: f32| Some(Rect::from_min_size(Pos2::ZERO, want + vec2(0.0, dy)));
+        assert_eq!(size_asked(&run_with(&ctx, &mut shell, t, at_200(off(0.25))).0), None, "half a pixel");
+        assert_eq!(size_asked(&run_with(&ctx, &mut shell, t, at_200(off(0.5))).0), Some(want), "a pixel");
+    }
+
+    #[test]
+    fn a_window_fits_within_half_a_pixel_on_each_axis() {
+        // 225 points at 0.9 pixels a point: 202.5 px asked, 203 px given, 225.56 points read back.
+        let want = vec2(400.0, 225.0);
+        assert!(fits(vec2(400.0, 203.0 / 0.9), want, 0.9), "rounded to whole pixels");
+        assert!(fits(want, want, 1.0) && fits(vec2(400.4, 225.4), want, 1.0));
+        assert!(!fits(vec2(400.0, 226.0), want, 1.0), "a pixel off");
+        assert!(!fits(vec2(400.0, 225.0 + 1.0 / 1.5), want, 1.5), "a pixel off at 150 %");
     }
 }
 
