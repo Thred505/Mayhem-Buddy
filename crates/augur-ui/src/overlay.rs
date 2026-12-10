@@ -1079,34 +1079,79 @@ mod tests {
         // today, cut when long, and a ✦ note past full keeps its "Builds").
         let (list, _) = augur_core::styles::StylePack::from_json(include_str!("../../../data/styles.json"))
             .expect("the shipped list loads");
-        let mut styles: Vec<(String, u32, bool)> =
-            list.styles.iter().map(|s| (s.name.clone(), s.full, s.fun)).collect();
-        styles.push((WIDEST_STYLE.0.into(), WIDEST_STYLE.1, true));
+        let pack = augur_core::pack::DataPack::from_json(include_str!("../../../data/starter.json"))
+            .expect("the shipped pack loads");
+        // Who a style is for, to name it in a failure: its champions, else "generic" and its roles.
+        let whom = |s: &augur_core::styles::Style| {
+            let name = |c: &i64| {
+                pack.champions.iter().find(|p| p.id == *c).map_or(c.to_string(), |p| p.name.clone())
+            };
+            match s.champions.as_slice() {
+                [] => format!("generic: {}", s.roles.join(", ")),
+                ids => ids.iter().map(name).collect::<Vec<_>>().join(", "),
+            }
+        };
+        let mut styles: Vec<(String, String, String, u32, bool)> =
+            list.styles.iter().map(|s| (s.id.clone(), whom(s), s.name.clone(), s.full, s.fun)).collect();
+        styles.push((
+            "the widest draft".into(),
+            "Pantheon".into(),
+            WIDEST_STYLE.0.into(),
+            WIDEST_STYLE.1,
+            true,
+        ));
         let frame = frames(Layout::Three)[1];
         let card = |grade, note: String| Card { frame, grade, win_rate: None, note: Some(note) };
-        let mut cards = Vec::new();
-        for (style, full, star) in &styles {
+        // Each card, and the style it's for: its id and whom.
+        let mut cards: Vec<(Card, String)> = Vec::new();
+        for (id, whom, style, full, star) in &styles {
+            let label = format!("{id} ({whom})");
             let unlocks = notes::Note::Unlocks { style: style.clone(), star: *star };
             let builds = |n| notes::Note::Builds { style: style.clone(), n, full: *full, star: *star };
             for note in std::iter::once(unlocks.clone()).chain((2..=full + 1).map(builds)) {
-                cards.push(card(Grade::Letter('B'), note.text()));
+                cards.push((card(Grade::Letter('B'), note.text()), label.clone()));
             }
             if *star {
                 for note in std::iter::once(unlocks).chain((2..=*full).map(builds)) {
-                    cards.push(card(Grade::FewGames, note.narrow_text()));
+                    cards.push((card(Grade::FewGames, note.narrow_text()), label.clone()));
                 }
             }
         }
-        let too_long = card(Grade::Letter('B'), format!("Unlocks {TOO_LONG}"));
-        cards.push(too_long);
-        let lettered = cards.iter().filter(|c| c.grade != Grade::FewGames).count();
-        let few = cards.len() - lettered;
-        let shapes = painted(&Overlay { client: CLIENT, cards, ..Overlay::default() }, 1.0);
+        let control = format!("Unlocks {TOO_LONG}");
+        cards.push((card(Grade::Letter('B'), control.clone()), "the control".into()));
+        let few_control = format!("{}Unlocks {TOO_LONG}", notes::STAR);
+        cards.push((card(Grade::FewGames, few_control.clone()), "the few-games control".into()));
+        let overlay = Overlay {
+            client: CLIENT,
+            cards: cards.iter().map(|(c, _)| c.clone()).collect(),
+            ..Overlay::default()
+        };
+        let shapes = painted(&overlay, 1.0);
         let texts = outlined(&shapes);
         // A lettered card: its letter and its note; a few-games card: "?", "few games" and its note.
-        assert_eq!(texts.len(), 2 * lettered + 3 * few);
-        let cut: Vec<&str> = texts.iter().map(|o| o.ink.galley.text()).filter(|t| t.contains('…')).collect();
-        assert!(cut.len() == 1 && cut[0].starts_with("Unlocks Mystic Punch"), "cut: {cut:?}");
+        let shown = |c: &Card| if c.grade == Grade::FewGames { 3 } else { 2 };
+        assert_eq!(texts.len(), cards.iter().map(|(c, _)| shown(c)).sum::<usize>());
+        let width = place::card(frame, Scale::new(1080, 1.0)).note.width();
+        let mut at = 0;
+        let mut cut = Vec::new();
+        for (c, label) in &cards {
+            at += shown(c);
+            if !texts[at - 1].ink.galley.text().contains('…') {
+                continue;
+            }
+            let note = c.note.as_deref().unwrap_or_default();
+            let room = width - if note.starts_with(notes::STAR) { NOTE_STAR + NOTE_STAR_GAP } else { 0.0 };
+            cut.push(match c.grade {
+                Grade::FewGames => format!("{label}: \"{note}\": doesn't fit one line of {room} px"),
+                Grade::Letter(_) => format!("{label}: \"{note}\": no split at one space fits {room} px"),
+            });
+        }
+        let room = width - NOTE_STAR - NOTE_STAR_GAP;
+        let want = [
+            format!("the control: \"{control}\": no split at one space fits {width} px"),
+            format!("the few-games control: \"{few_control}\": doesn't fit one line of {room} px"),
+        ];
+        assert_eq!(cut, want, "only the two controls may be cut");
     }
 
     #[test]
