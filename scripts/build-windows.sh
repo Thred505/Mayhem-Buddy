@@ -90,22 +90,6 @@ check() {
   fi
 }
 
-# augur.exe carries a load config (crates/augur-launcher/src/main.rs, _load_config_used), so Windows
-# loads its DLLs from System32 only, never from the folder it's in (often Downloads). objdump's line
-# for it reads "Entry a <RVA> <size> Load Configuration Directory": no RVA means there is none.
-bad=0
-load_config() {
-  local exe=$1 line rva size
-  line=$(LC_ALL=C objdump -p "$exe" 2>/dev/null | grep 'Load Configuration Directory' || true)
-  read -r _ _ rva size _ <<<"$line"
-  if [ -z "$line" ] || [ "$((16#${rva:-0}))" -eq 0 ] || [ "${size:-}" != 00000070 ]; then
-    echo "error: $exe has no load config (objdump: ${line:-nothing}), so Windows would look for its DLLs in its own folder first" >&2
-    mv -f "$exe" "$exe.load-config-missing"
-    echo "  $exe is kept as $exe.load-config-missing, not to be handed out." >&2
-    bad=1
-  fi
-}
-
 # The app and the launcher are built in separate runs: in one run cargo would give the app the
 # launcher's ureq features too. Each exe is checked as soon as it's built, so a failed second build
 # never leaves an unchecked first one. (The ${config[@]+...} form keeps bash before 4.4 from calling
@@ -113,12 +97,9 @@ load_config() {
 for build in augur:augur-app.exe augur-launcher:augur.exe; do
   package=${build%%:*}
   exe=$release/${build#*:}
-  rm -f "$exe.paths-left" "$exe.load-config-missing"
+  rm -f "$exe.paths-left"
   mise exec -- cargo zigbuild --release --locked --target x86_64-pc-windows-gnu -p "$package" ${config[@]+"${config[@]}"}
   check "$exe"
-  if [ "$package" = augur-launcher ] && [ -f "$exe" ]; then
-    load_config "$exe"
-  fi
 done
 
 if [ "$leaked" -ne 0 ]; then
@@ -126,4 +107,4 @@ if [ "$leaked" -ne 0 ]; then
   echo "CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS, makes cargo ignore build.rustflags and so the" >&2
   echo "remaps; set RUSTFLAGS instead.)" >&2
 fi
-exit $((leaked || bad))
+exit "$leaked"

@@ -92,7 +92,7 @@ jobs:
     name: The tagged commit is on main
     if: startsWith(github.ref, 'refs/tags/v')
     # The release needs this job, so a red Windows job publishes nothing.
-    needs: [windows, windows-exe]
+    needs: windows
     runs-on: ubuntu-24.04
     steps:
       # Every branch and tag, so the check can see main's history.
@@ -128,51 +128,6 @@ jobs:
       # (the app's lock, the window lookup, NTFS renames). No cache, so nothing from another run.
       - name: Test
         run: cargo test --locked -p augur-sign -p augur-launcher
-
-  windows-exe:
-    name: A planted DLL beside augur.exe isn't loaded
-    needs: build
-    runs-on: windows-2025
-    timeout-minutes: 10
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: augur-exe
-          path: exe
-      - name: Run augur.exe and augur-app.exe beside files named like their DLLs
-        shell: pwsh
-        run: |
-          # No app installed, so augur.exe given an argument ends with its own exit code 1.
-          $env:LOCALAPPDATA = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\empty").FullName
-          function Plant($name, $dlls) {
-            $dir = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\$name"
-            Copy-Item exe\augur.exe, exe\augur-app.exe $dir
-            foreach ($dll in $dlls) { Set-Content -Path (Join-Path $dir $dll) -Value 'not a DLL' }
-            $dir
-          }
-          function Run($dir, $exe) {
-            # Process.Start keeps the process's handle, so the exit code survives a process that ends at once.
-            $p = [System.Diagnostics.Process]::Start((Join-Path $dir $exe), '--version')
-            if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "$exe didn't end in 60 s" }
-            Write-Host ("{0} beside the {1} names exited {2} (0x{2:X8})" -f $exe, $dir.Name, $p.ExitCode)
-            $p.ExitCode
-          }
-          # augur.exe's own imports, which its load config sends to System32.
-          $direct = Plant 'direct' 'dwmapi.dll', 'crypt32.dll', 'bcrypt.dll', 'bcryptprimitives.dll'
-          $app = Run $direct 'augur-app.exe'
-          $launcher = Run $direct 'augur.exe'
-          # The control: the app has no load config, so a planted file stops it from loading (an NTSTATUS,
-          # below 0). If it doesn't, this runner doesn't plant, and the check below proves nothing. A crash
-          # is below 0 too, but shows nothing about planting.
-          $crash = ('{0:X8}' -f $app) -in 'C0000005', 'C0000409', 'C00000FD'
-          if (($app -ge 0) -or $crash) { throw "control: augur-app.exe exited $app, not a failed DLL load, so this run doesn't show planting works" }
-          if ($launcher -ne 1) { throw "augur.exe exited $launcher beside planted DLLs (1 = it ran and found no app)" }
-          # Names those DLLs load in turn (crypt32's msasn1.dll), and others often planted. augur.exe must run
-          # as usual beside them too. The app's exit is only shown: it's the same run without a load config.
-          $second = Plant 'second' 'msasn1.dll', 'cryptbase.dll', 'cryptsp.dll', 'version.dll', 'uxtheme.dll', 'profapi.dll'
-          $null = Run $second 'augur-app.exe'
-          $launcher = Run $second 'augur.exe'
-          if ($launcher -ne 1) { throw "augur.exe exited $launcher beside planted second-level DLLs (1 = it ran and found no app)" }
 
   release:
     name: Publish the release

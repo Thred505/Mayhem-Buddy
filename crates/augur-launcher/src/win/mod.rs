@@ -26,8 +26,8 @@ use windows::core::{HSTRING, w};
 mod splash;
 
 pub fn main() -> ExitCode {
-    // DLLs loaded by name from here on come from System32 only, too: augur.exe's own imports already
-    // do, by its load config (main.rs).
+    // DLLs loaded by name from here on come from System32 only. This doesn't cover augur.exe's own
+    // imports: Windows loads those before this runs, looking in augur.exe's folder first.
     unsafe {
         let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
     }
