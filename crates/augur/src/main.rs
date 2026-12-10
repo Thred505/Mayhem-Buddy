@@ -52,6 +52,7 @@ use augur_core::reasons::{self, Reasons};
 use augur_core::refresh::{self, Sources};
 use augur_core::styles::{self, StylePack};
 use augur_core::update::{self, Progress};
+use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -69,7 +70,8 @@ const REASONS: &str = include_str!("../../../data/reasons.json");
 fn main() -> ExitCode {
     #[cfg(windows)]
     win::init();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // As given: `env::args` would stop the app on an argument that isn't Unicode.
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     // The app runs once: a second start brings the first one's window forward and ends. Started
     // while the first one is still starting, it waits a little for that window.
     #[cfg(windows)]
@@ -89,21 +91,21 @@ fn main() -> ExitCode {
     // Set by the app's game loop when it stops on an error or a panic, which it shows in its own
     // box before it closes the window.
     let loop_failed = Arc::new(AtomicBool::new(false));
-    let result = match args.first().map(String::as_str) {
+    let result = match ask(&args) {
         #[cfg(windows)]
-        None => app::run(pack, list, reasons, icons, loaded, &paths::logs_dir(), loop_failed.clone()),
+        Ask::Window => app::run(pack, list, reasons, icons, loaded, &paths::logs_dir(), loop_failed.clone()),
         #[cfg(not(windows))]
-        None => {
+        Ask::Window => {
             summary(pack, list);
             Ok(())
         }
-        Some("--data") => {
+        Ask::Data => {
             summary(pack, list);
             Ok(())
         }
-        Some("--check") => check::run(args.get(1).map(Path::new), &pack),
-        Some("--watch") => watch::run(&pack, &paths::logs_dir()),
-        Some(_) => Err("usage: augur [--data | --check [folder] | --watch]".into()),
+        Ask::Check(folder) => check::run(folder, &pack),
+        Ask::Watch => watch::run(&pack, &paths::logs_dir()),
+        Ask::Unknown => Err("usage: augur [--data | --check [folder] | --watch]".into()),
     };
     match result {
         Ok(()) if loop_failed.load(Ordering::SeqCst) => ExitCode::FAILURE,
@@ -117,6 +119,31 @@ fn main() -> ExitCode {
             }
             ExitCode::FAILURE
         }
+    }
+}
+
+/// What the arguments ask for.
+#[derive(Debug, PartialEq)]
+enum Ask<'a> {
+    /// No arguments: the window (elsewhere than Windows, the data summary).
+    Window,
+    /// `--data`: the data summary.
+    Data,
+    /// `--check [folder]`.
+    Check(Option<&'a Path>),
+    /// `--watch`.
+    Watch,
+    /// Anything else, an argument that isn't Unicode included: the usage line.
+    Unknown,
+}
+
+fn ask(args: &[OsString]) -> Ask<'_> {
+    match args.first().map(|a| a.to_str()) {
+        None => Ask::Window,
+        Some(Some("--data")) => Ask::Data,
+        Some(Some("--check")) => Ask::Check(args.get(1).map(Path::new)),
+        Some(Some("--watch")) => Ask::Watch,
+        Some(_) => Ask::Unknown,
     }
 }
 
@@ -147,8 +174,34 @@ fn just_updated_to() -> Option<String> {
     updated_to(std::env::var_os(augur_sign::contract::UPDATED_FROM))
 }
 
+/// "v0.6.6" when the launcher holds that version, newer than this one, back because it didn't start
+/// here. The launcher's skip file sits beside the app, the version on its first line.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn updated_to(from: Option<std::ffi::OsString>) -> Option<String> {
+fn held_back() -> Option<String> {
+    held_back_in(std::env::current_exe().ok()?.parent()?)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn held_back_in(dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(dir.join(augur_sign::contract::SKIP_FILE)).ok()?;
+    let skipped = augur_sign::Version::parse(text.lines().next()?.trim()).ok()?;
+    let this = augur_sign::Version::parse(env!("CARGO_PKG_VERSION")).ok()?;
+    (skipped > this).then(|| format!("v{skipped}"))
+}
+
+/// augur.log's line on the launcher that started the app. Launchers before this one don't say.
+// Unused until the game loop says it; the Windows lint then flags this to become
+// `cfg_attr(not(windows), allow(dead_code))`.
+#[cfg_attr(not(test), expect(dead_code, reason = "the game loop doesn't say it yet"))]
+fn launcher_line(var: Option<OsString>) -> String {
+    match var.and_then(|v| v.into_string().ok()).and_then(|v| augur_sign::Version::parse(&v).ok()) {
+        Some(v) => format!("Launcher: v{v}"),
+        None => "Launcher: an older augur.exe, or none".into(),
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn updated_to(from: Option<OsString>) -> Option<String> {
     from.filter(|old| !old.is_empty()).map(|_| format!("v{}", env!("CARGO_PKG_VERSION")))
 }
 
@@ -281,6 +334,58 @@ mod tests {
         assert_eq!(updated_to(Some("0.4.1".into())), Some(this));
         assert_eq!(updated_to(Some("".into())), None);
         assert_eq!(updated_to(None), None);
+    }
+
+    #[test]
+    fn a_newer_skipped_version_beside_the_app_is_held_back_and_others_are_not() {
+        let dir = std::env::temp_dir().join(format!("augur-held-back-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(augur_sign::contract::SKIP_FILE);
+        assert_eq!(held_back_in(&dir), None);
+        std::fs::write(&file, "99.0.0\n").unwrap();
+        assert_eq!(held_back_in(&dir).as_deref(), Some("v99.0.0"));
+        std::fs::write(&file, format!("{}\n", env!("CARGO_PKG_VERSION"))).unwrap();
+        assert_eq!(held_back_in(&dir), None, "this version itself isn't held back");
+        std::fs::write(&file, "0.0.1\n").unwrap();
+        assert_eq!(held_back_in(&dir), None);
+        std::fs::write(&file, "nonsense").unwrap();
+        assert_eq!(held_back_in(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_log_names_the_launcher_or_says_it_is_an_older_one() {
+        assert_eq!(launcher_line(Some("0.6.5".into())), "Launcher: v0.6.5");
+        assert_eq!(launcher_line(Some("".into())), "Launcher: an older augur.exe, or none");
+        assert_eq!(launcher_line(None), "Launcher: an older augur.exe, or none");
+        // Only a version: anything else would be someone's own text in the log, or a line of its own.
+        assert_eq!(launcher_line(Some("x".into())), "Launcher: an older augur.exe, or none");
+        assert_eq!(launcher_line(Some("0.6.5\nfake".into())), "Launcher: an older augur.exe, or none");
+    }
+
+    #[test]
+    fn the_arguments_ask_for_a_mode_and_one_that_isn_t_unicode_gets_the_usage_line() {
+        #[cfg(unix)]
+        let odd = {
+            use std::os::unix::ffi::OsStringExt;
+            OsString::from_vec(vec![b'f', 0xff])
+        };
+        #[cfg(windows)]
+        let odd = {
+            use std::os::windows::ffi::OsStringExt;
+            OsString::from_wide(&[u16::from(b'f'), 0xD800])
+        };
+        let os = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
+        assert_eq!(ask(&[]), Ask::Window);
+        assert_eq!(ask(&os(&["--data"])), Ask::Data);
+        assert_eq!(ask(&os(&["--check"])), Ask::Check(None));
+        assert_eq!(ask(&os(&["--check", "cards"])), Ask::Check(Some(Path::new("cards"))));
+        assert_eq!(ask(&os(&["--watch"])), Ask::Watch);
+        assert_eq!(ask(&os(&["--nope"])), Ask::Unknown);
+        assert_eq!(ask(std::slice::from_ref(&odd)), Ask::Unknown);
+        // A folder name needn't be Unicode.
+        let check_odd = [OsString::from("--check"), odd.clone()];
+        assert_eq!(ask(&check_odd), Ask::Check(Some(Path::new(&odd))));
     }
 
     #[test]
