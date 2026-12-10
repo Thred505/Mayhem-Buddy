@@ -1,0 +1,241 @@
+//! A game's start and end, its field names, and the pick check against the match history after it.
+
+use super::*;
+
+impl<'a> Runner<'a> {
+    pub(super) fn game_started(&mut self, env: &mut dyn Env, now: Instant) {
+        if let Some(h) = self.history.take() {
+            self.say(&format!("A new game started before the match history had game {}", h.game_id));
+        }
+        // The folder may have been deleted while Augur ran; a failure shows as the log's.
+        let _ = std::fs::create_dir_all(&self.logs);
+        let path = self.logs.join(format!("game-{}.log", stamp_after(&self.logs, "game-")));
+        match Log::at(&path, false, false) {
+            Ok(log) => {
+                self.game_log = Some(log.capped(self.log_cap));
+                let _ = keep_newest(&self.logs, "game-", ".log", GAME_LOGS);
+            }
+            Err(e) => {
+                self.game_log = None;
+                self.say(&format!("Couldn't start a game log: {e}"));
+            }
+        }
+        self.say("Mayhem game started");
+        let id = self.watcher.game().and_then(|g| g.id);
+        // The same game started again (the client and the game lost a moment) isn't a new game, and
+        // has its field names already.
+        let again = id.is_some() && id == self.counted;
+        if !again {
+            self.games += 1;
+        }
+        self.fields_saved &= again;
+        // A style's why shows once a real game: the same game started again keeps the ones shown.
+        if !again {
+            self.whys_shown = BTreeSet::new();
+        }
+        (self.why_now, self.why_closed) = (None, None);
+        self.counted = id;
+        (self.build, self.respawned) = (None, None);
+        (self.start, self.start_said) = (StartWindow::default(), false);
+        (self.not_buys_said, self.game_names) = (Vec::new(), BTreeMap::new());
+        (self.stats_said, self.stats_none_said, self.dead_said) = (false, false, false);
+        (self.tracker, self.counts) = (Tracker::default(), Vec::new());
+        (self.hidden_at, self.hides, self.hidden_for, self.longest_hide) =
+            (None, 0, Duration::ZERO, Duration::ZERO);
+        (self.clicks_waiting, self.looked_at, self.outside_said, self.outside_more) =
+            (Vec::new(), None, 0, 0);
+        // The hook's counts so far belong to no game.
+        let _ = env.hook_stats();
+        self.watch = Watch::default();
+        (self.hook_refused, self.pixel_missed, self.slow_said, self.failing_since) =
+            (false, false, false, None);
+        (self.bands_saved, self.unread_said) = (0, None);
+        (self.last_slots, self.cards_gone, self.next_scan) = (None, false, None);
+        (self.fast_until, self.due) = (None, 0);
+        self.reader = ReaderLog::default();
+        // Read for each game: the client can switch accounts between games.
+        self.puuid = self.read_puuid(env);
+        self.fullscreen = self.window_mode(env) == Some(WindowMode::Fullscreen);
+        self.next_settings = now + SETTINGS_EVERY;
+        if self.fullscreen {
+            self.say(&format!("League is in Fullscreen. {SET_BORDERLESS}"));
+        }
+    }
+
+    /// Save the field names (never the values) of the Live Client answer `text` to a file in the logs
+    /// folder, and say so. Once a game, even when the file can't be written.
+    pub(super) fn save_fields(&mut self, text: &str) {
+        let Some(fields) = live_fields::fields(text) else { return };
+        self.fields_saved = true;
+        // The folder may have been deleted while Augur ran.
+        let _ = std::fs::create_dir_all(&self.logs);
+        let name = format!("live-fields-{}.txt", stamp_after(&self.logs, "live-fields-"));
+        let line = match std::fs::write(self.logs.join(&name), fields.text()) {
+            Ok(()) => {
+                let _ = keep_newest(&self.logs, "live-fields-", ".txt", LIVE_FIELDS_KEPT);
+                fields.line(&name)
+            }
+            Err(e) => format!("Live Client fields: couldn't save them: {e}"),
+        };
+        self.say(&line);
+    }
+
+    pub(super) fn game_ended(&mut self, env: &mut dyn Env, id: Option<i64>, now: Instant) {
+        self.listening = false;
+        env.listen_clicks(false);
+        // Cards still hidden at the end were that pick: unknown, or the card clicked as they went.
+        if let Some(at) = self.hidden_at.take() {
+            self.hide_ended(now.saturating_duration_since(at));
+        }
+        let events = self.tracker.finish();
+        // No `count_picks` here: `counts` is reset below and nothing reads it after this.
+        self.report(events);
+        self.say_outside_more(); // the cards in view at the end
+        let picks = self.tracker.picks().to_vec();
+        let line = format!("Game over. Picks recorded: {}", self.pick_names(&picks));
+        self.say(&line);
+        self.reader.at(None, now);
+        for line in self.reader.lines() {
+            self.say(&line);
+        }
+        let hidden = match self.hides {
+            0 => "Cards hidden: never".to_string(),
+            n => format!(
+                "Cards hidden: {n} time{}, {} s in all, the longest {} s",
+                if n == 1 { "" } else { "s" },
+                self.hidden_for.as_secs_f64().round(),
+                self.longest_hide.as_secs_f64().round()
+            ),
+        };
+        let hook = match env.hook_stats() {
+            (0, _) => "Mouse hook: no mouse events this game".to_string(),
+            (events, late) => format!(
+                "Mouse hook: {events} mouse events, the slowest reached Augur {late} ms after it happened"
+            ),
+        };
+        if let Some(g) = self.game_log.as_mut() {
+            g.say(&hidden);
+            g.say(&hook);
+        }
+        self.cleared_bands();
+        (self.tracker, self.counts) = (Tracker::default(), Vec::new());
+        (self.next_scan, self.fast_until, self.fullscreen, self.failing_since) = (None, None, false, None);
+        self.game_window = None;
+        // Nothing after a game's end reads the starting items; a window left showing would wake
+        // the loop at its cap and log its end.
+        self.start = StartWindow::default();
+        match id {
+            Some(game_id) => {
+                self.history = Some(HistoryCheck { game_id, picks, tries: 0, at: now + HISTORY_TRIES[0] })
+            }
+            None => {
+                self.say("The client gave no game id, so there is no match history check");
+                self.game_log = None;
+            }
+        }
+    }
+
+    pub(super) fn check_history(&mut self, env: &mut dyn Env, now: Instant) {
+        let Some(h) = self.history.as_mut() else { return };
+        if now < h.at {
+            return;
+        }
+        let Some(lock) = self.lock.clone() else {
+            // The client is restarting after the game: that try failed, so wait for the next.
+            self.history_try_failed(now);
+            return;
+        };
+        if self.puuid.is_none() {
+            self.puuid = self.read_puuid(env);
+        }
+        let Some(h) = self.history.as_mut() else { return };
+        let path = format!("/lol-match-history/v1/games/{}", h.game_id);
+        // Not through `lcu`: the match history has the long deadline, not the game loop's.
+        let found = self
+            .puuid
+            .as_deref()
+            .and_then(|puuid| ok_text(env.lcu(&lock, &path)).and_then(|t| riot::history_picks(&t, puuid)));
+        match found {
+            Some(history) => {
+                let (game_id, picks) = (h.game_id, h.picks.clone());
+                self.report_check(game_id, &picks, &history);
+                self.finish_history("");
+            }
+            None => self.history_try_failed(now),
+        }
+    }
+
+    /// Count a failed try; reschedule it, or give up after the last.
+    fn history_try_failed(&mut self, now: Instant) {
+        let Some(h) = self.history.as_mut() else { return };
+        h.tries += 1;
+        match HISTORY_TRIES.get(h.tries) {
+            Some(wait) => h.at = now + *wait,
+            None => {
+                let id = h.game_id;
+                self.finish_history(&format!("The match history didn't have game {id}; no pick check"));
+            }
+        }
+    }
+
+    fn finish_history(&mut self, line: &str) {
+        if !line.is_empty() {
+            self.say(line);
+        }
+        self.history = None;
+        self.game_log = None;
+    }
+
+    /// The pick check's lines: how many match, one per recorded pick, and the history's picks left
+    /// over. A pick after the last one the history has, when the history is full or more than
+    /// `HISTORY_SLOTS` were recorded, says the history keeps no more.
+    pub(super) fn report_check(&mut self, game_id: i64, picks: &[Pick], history: &[i64]) {
+        let checked = check(picks, history, |id| self.pack.augment(id).is_some());
+        let lines = checked.lines;
+        let matches = lines.iter().filter(|c| matches!(c, Check::Match(_))).count();
+        self.say(&format!("Pick check, game {game_id}: {matches} of {} picks match", lines.len()));
+        let full = if history.len() >= riot::HISTORY_SLOTS || picks.len() > riot::HISTORY_SLOTS {
+            format!(", which keeps {}", riot::HISTORY_SLOTS)
+        } else {
+            String::new()
+        };
+        // Only a pick after the last one the history has can be past its slots.
+        let tail = lines.iter().rposition(|c| !matches!(c, Check::Extra(_))).map_or(0, |last| last + 1);
+        for (i, c) in lines.iter().enumerate() {
+            let line = match *c {
+                Check::Match(id) => format!("{}: match", self.name(id)),
+                Check::Mismatch { recorded, history } => {
+                    format!(
+                        "recorded {}, the history says {}: MISMATCH",
+                        self.name(recorded),
+                        self.name(history)
+                    )
+                }
+                Check::Unknown { history } => format!("unknown, the history says {}", self.name(history)),
+                Check::Extra(p) => {
+                    let full = if i >= tail { full.as_str() } else { "" };
+                    format!("recorded {}, not in the history{full}", self.pick_names(&[p]))
+                }
+            };
+            self.say(&format!("  {}. {line}", i + 1));
+        }
+        if !checked.extras.is_empty() {
+            let names: Vec<String> = checked.extras.iter().map(|id| self.name(*id)).collect();
+            self.say(&format!("  Also in the history, not recorded: {}", names.join(", ")));
+        }
+    }
+
+    fn pick_names(&self, picks: &[Pick]) -> String {
+        if picks.is_empty() {
+            return "none".into();
+        }
+        let names: Vec<String> = picks
+            .iter()
+            .map(|p| match p {
+                Pick::Known(id) => self.name(*id),
+                Pick::Unknown => "unknown".into(),
+            })
+            .collect();
+        names.join(", ")
+    }
+}
