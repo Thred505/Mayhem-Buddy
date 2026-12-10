@@ -139,12 +139,16 @@ impl Write for Hashing {
 /// Put the checked download in the app's place. The app it replaces becomes the old app, unless an
 /// old app is already there: then the current one never started, and the old one, the last known
 /// to start, is kept. `manifest` is the manifest file as signed. On any failure, the old app, if
-/// there is one, is put back in the app's place.
+/// there is one, is put back in the app's place; if that fails too, the error says so.
 pub fn swap(layout: &Layout, manifest: &[u8]) -> Result<(), String> {
     let result = move_in(layout, manifest);
-    if result.is_err() && layout.old_app().exists() {
+    if let Err(e) = &result
+        && layout.old_app().exists()
+    {
         let _ = remove(&layout.app());
-        let _ = put_back(layout);
+        if let Err(back) = put_back(layout) {
+            return Err(format!("{e}; putting the old app back failed too: {back}"));
+        }
     }
     result
 }
@@ -192,10 +196,16 @@ fn put_back(layout: &Layout) -> Result<(), String> {
     Ok(())
 }
 
-/// Written beside it first, then renamed, so a cut-off write never leaves half a manifest.
+/// Written beside it first, and on the disk before it's renamed, so neither a cut-off write nor a
+/// power cut leaves half a manifest.
 fn write_manifest(layout: &Layout, manifest: &[u8]) -> Result<(), String> {
     let temp = layout.new_manifest();
-    fs::write(&temp, manifest).map_err(|e| format!("augur-app.json.new: {e}"))?;
+    File::create(&temp)
+        .and_then(|mut file| {
+            file.write_all(manifest)?;
+            file.sync_all()
+        })
+        .map_err(|e| format!("augur-app.json.new: {e}"))?;
     rename(&temp, &layout.manifest())
 }
 
@@ -415,6 +425,19 @@ mod tests {
         assert!(swap(&l, &manifest).is_err());
         assert_eq!(read(&l.app()), b"MZ old");
         assert_eq!(installed(&l), Some(v("0.4.1")));
+    }
+
+    #[test]
+    fn a_swap_that_can_t_put_the_old_app_back_says_so_too() {
+        let l = layout("swap-no-way-back");
+        // The app's and the old app's places are both taken by folders: nothing can move.
+        fs::create_dir_all(l.app().join("taken")).unwrap();
+        fs::create_dir_all(l.old_app().join("taken")).unwrap();
+        fs::write(l.download(), b"MZ new").unwrap();
+        let (manifest, _) = signed(&generate().unwrap(), "0.5.0", b"MZ new");
+        let e = swap(&l, &manifest).unwrap_err();
+        assert!(e.starts_with("can't remove augur-app.exe"), "{e}");
+        assert!(e.contains("; putting the old app back failed too: can't move augur-app.old.exe"), "{e}");
     }
 
     #[test]

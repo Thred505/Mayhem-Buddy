@@ -7,6 +7,7 @@ use augur_launcher::log::Log;
 use augur_launcher::net::Http;
 use augur_launcher::status::Status;
 use augur_sign::{Version, contract};
+use std::ffi::OsString;
 use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
@@ -35,7 +36,8 @@ pub fn main() -> ExitCode {
             windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
         );
     }
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // As given: `env::args` would stop the launcher on an argument that isn't Unicode.
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let layout = Layout::from_env();
     let log = Log::new(layout.log(), stamp);
     // A panic would end the launcher without a word (it has no console), so it goes to the log.
@@ -107,7 +109,7 @@ impl System for Windows {
         }
     }
 
-    fn run_with_args(&self, app: &Path, args: &[String]) -> Result<i32, String> {
+    fn run_with_args(&self, app: &Path, args: &[OsString]) -> Result<i32, String> {
         let status = Command::new(app).args(args).status().map_err(|e| e.to_string())?;
         Ok(status.code().unwrap_or(1))
     }
