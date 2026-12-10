@@ -1100,7 +1100,7 @@ fn the_start_tracker_wakes_at_the_overlay_s_tick_and_goes_with_the_last_buy() {
 
 #[test]
 fn half_an_hour_without_a_client_then_in_the_lobby_publishes_nothing() {
-    let dir = logs_dir("idle");
+    let dir = logs_dir("soak-idle");
     let ocr = Lines(RefCell::new(vec![]));
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
