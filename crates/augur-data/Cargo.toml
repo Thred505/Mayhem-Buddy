@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 augur-core.workspace = true
+augur-ui = { path = "../augur-ui" }
 serde_json.workspace = true
 regex.workspace = true
 serde.workspace = true

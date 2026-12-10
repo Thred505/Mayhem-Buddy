@@ -29,6 +29,13 @@ pub struct Inputs<'a> {
     /// Auto ids that won't ship: `styles.edits.json`'s `skip_auto`, and the auto ids its hand entries
     /// replace. They take no part in naming, so a chain whose only twin is left out keeps its name.
     pub left_out: &'a BTreeSet<String>,
+    /// Whether a style's name, with its `full`, shows whole in every note a card gives it: the
+    /// overlay's own check, so that no chain ships a name its card would cut. A chain keeps its
+    /// name while it fits.
+    pub fits: &'a dyn Fn(&str, u32) -> bool,
+    /// The same check with room to spare, for a name the naming rule gives a chain whose own name
+    /// didn't fit, so that such a name never fits only just.
+    pub fits_new: &'a dyn Fn(&str, u32) -> bool,
 }
 
 #[derive(Debug, Default)]
@@ -285,6 +292,8 @@ pub fn build(input: &Inputs) -> Auto {
     }
 
     let mut ids = BTreeSet::new();
+    // The build lines for chains renamed or left out because a name didn't fit, after the counts.
+    let mut renamed: Vec<String> = Vec::new();
     for (champion, list) in groups {
         let alias = pack
             .champions
@@ -332,32 +341,56 @@ pub fn build(input: &Inputs) -> Auto {
                 .cmp(&(ra.sources.len(), a.core.len()))
                 .then_with(|| a.core.cmp(&b.core))
         });
-        // Two of one champion's shipped chains can share a name (the same first card). Each of those
-        // takes the first name still free on the champion: the card that tells it apart, first. A
-        // chain that won't ship takes no part.
+        // A shipped chain keeps its name when no other shipped chain of the champion has it and its
+        // notes fit a card (`fits`, the overlay's own check). Any other takes the first name still
+        // free that fits: the card that tells it apart, then its first card, then both; with none,
+        // it's left out rather than shipped cut. A name given because the chain's own didn't fit
+        // also leaves room to spare (`fits_new`); a plain collision's needs only to fit, as the
+        // names that ship today were given. A chain that won't ship takes no part, but a twin this
+        // pass leaves out still counted as a collision.
         let ships = |s: &Style| !input.left_out.contains(&s.id);
         let mut seen: BTreeMap<String, usize> = BTreeMap::new();
         for (s, _) in entries.iter().filter(|(s, _)| ships(s)) {
             *seen.entry(s.name.clone()).or_default() += 1;
         }
-        let mut taken: BTreeSet<String> = entries
+        // Each name is measured once: a note's fit takes a layout pass.
+        let kept: BTreeSet<String> = entries
             .iter()
-            .filter(|(s, _)| ships(s) && seen[&s.name] == 1)
-            .map(|(s, _)| s.name.clone())
+            .filter(|(s, _)| ships(s) && seen[&s.name] == 1 && (input.fits)(&s.name, s.full))
+            .map(|(s, _)| s.id.clone())
             .collect();
+        let mut taken: BTreeSet<String> =
+            entries.iter().filter(|(s, _)| kept.contains(&s.id)).map(|(s, _)| s.name.clone()).collect();
+        let mut unnamed = BTreeSet::new();
         for (s, _) in &mut entries {
-            if !ships(s) || seen[&s.name] == 1 {
+            if !ships(s) || kept.contains(&s.id) {
                 continue;
             }
+            // Not kept and alone: its name didn't fit. A twin's is measured here.
+            let own_fits = seen[&s.name] > 1 && (input.fits)(&s.name, s.full);
+            let fit = if own_fits { input.fits } else { input.fits_new };
             let (a, b) = (name(s.core[0]), name(s.core[1]));
-            // The card that tells it apart, else its first card (once), else both (always free).
-            let pick = [format!("{b} chain"), format!("{a} chain")]
+            let pick = [format!("{b} chain"), format!("{a} chain"), format!("{a} + {b} chain")]
                 .into_iter()
-                .find(|n| !taken.contains(n))
-                .unwrap_or_else(|| format!("{a} + {b} chain"));
-            taken.insert(pick.clone());
-            s.name = pick;
+                .find(|n| !taken.contains(n) && fit(n, s.full));
+            match pick {
+                Some(n) => {
+                    if !own_fits {
+                        renamed.push(format!(
+                            "  {}: \"{}\" doesn't fit a card's note; named \"{n}\"",
+                            s.id, s.name
+                        ));
+                    }
+                    taken.insert(n.clone());
+                    s.name = n;
+                }
+                None => {
+                    renamed.push(format!("  {}: no name fits a card's note; left out", s.id));
+                    unnamed.insert(s.id.clone());
+                }
+            }
         }
+        entries.retain(|(s, _)| !unnamed.contains(&s.id));
         for (mut e, mut r) in entries {
             let base = e.id.clone();
             let mut n = 2;
@@ -389,6 +422,7 @@ pub fn build(input: &Inputs) -> Auto {
              rescued {rescued} chains by dropping {never_offered} never-offered augments."
         ),
     ];
+    auto.log.extend(renamed);
     auto
 }
 
@@ -476,6 +510,8 @@ mod tests {
             aramkit: &aramkit,
             aramkit_ref: &refs,
             left_out: &BTreeSet::new(),
+            fits: &|_, _| true,
+            fits_new: &|_, _| true,
         })
     }
 
@@ -698,6 +734,8 @@ mod tests {
             aramkit: &aramkit,
             aramkit_ref: &|_| String::new(),
             left_out: &BTreeSet::new(),
+            fits: &|_, _| true,
+            fits_new: &|_, _| true,
         };
         let c = candidates(&input, &found);
         assert_eq!(c.len(), 1);
@@ -746,6 +784,17 @@ mod tests {
     }
 
     fn named_run_leaving_out(cards: &[&str], chains: &[&[&str]], left_out: &[&str]) -> Auto {
+        named_run_fitting(cards, chains, left_out, &|_, _| true, &|_, _| true)
+    }
+
+    /// `fits` for a name a chain keeps, `fits_new` for a name the rule gives it.
+    fn named_run_fitting(
+        cards: &[&str],
+        chains: &[&[&str]],
+        left_out: &[&str],
+        fits: &dyn Fn(&str, u32) -> bool,
+        fits_new: &dyn Fn(&str, u32) -> bool,
+    ) -> Auto {
         let left_out: BTreeSet<String> = left_out.iter().map(|s| s.to_string()).collect();
         let augments: Vec<String> = cards
             .iter()
@@ -772,6 +821,8 @@ mod tests {
             aramkit: &aramkit,
             aramkit_ref: &refs,
             left_out: &left_out,
+            fits,
+            fits_new,
         })
     }
 
@@ -814,6 +865,107 @@ mod tests {
         assert_eq!(name_of(&a, "auto-pantheon-jeweled-gauntlet-vulnerability"), "Vulnerability chain");
         // "Big Shot chain" is taken, so this one keeps its first card.
         assert_eq!(name_of(&a, "auto-pantheon-jeweled-gauntlet-big-shot"), "Jeweled Gauntlet chain");
+    }
+
+    /// A stand-in for the overlay's fit: a name fits when it has at most `max` characters.
+    fn short(max: usize) -> impl Fn(&str, u32) -> bool {
+        move |name, _| name.chars().count() <= max
+    }
+
+    #[test]
+    fn a_chain_whose_name_does_not_fit_takes_the_card_that_tells_it_apart() {
+        // "Ultimate Awakening chain" (24) is too long at 20; "Zealot chain" (12) fits.
+        // Cards by id: Ultimate Awakening 1, Big Shot 2, Zealot 3, so each chain's first card leads.
+        let a = named_run_fitting(
+            &["Ultimate Awakening", "Big Shot", "Zealot"],
+            &[&["Ultimate Awakening", "Zealot"], &["Big Shot", "Zealot"]],
+            &[],
+            &short(20),
+            &short(20),
+        );
+        assert_eq!(name_of(&a, "auto-pantheon-ultimate-awakening-zealot"), "Zealot chain");
+        // Big Shot's chain fits as it is and keeps its name.
+        assert_eq!(name_of(&a, "auto-pantheon-big-shot-zealot"), "Big Shot chain");
+        // The counts come first, then the rename.
+        assert!(a.log[0].starts_with("Auto chains: 2 "), "{:?}", a.log);
+        assert_eq!(
+            a.log[2..],
+            [
+                r#"  auto-pantheon-ultimate-awakening-zealot: "Ultimate Awakening chain" doesn't fit a card's note; named "Zealot chain""#
+            ]
+        );
+    }
+
+    #[test]
+    fn a_chain_with_no_fitting_free_name_is_left_out_and_said_so() {
+        let a = named_run_fitting(
+            &["Ultimate Awakening", "Ultimate Unstoppable"],
+            &[&["Ultimate Awakening", "Ultimate Unstoppable"]],
+            &[],
+            &short(20),
+            &short(20),
+        );
+        assert!(a.styles.is_empty(), "{:?}", names(&a));
+        assert!(a.log[0].starts_with("Auto chains: 0 "), "{:?}", a.log);
+        assert!(
+            a.log.iter().any(|l| l.contains("auto-pantheon-ultimate-awakening-ultimate-unstoppable")
+                && l.contains("no name fits a card's note")),
+            "{:?}",
+            a.log
+        );
+    }
+
+    #[test]
+    fn a_colliding_chain_skips_a_free_name_that_does_not_fit() {
+        // Both start with Eureka; the second's distinct card makes too long a name, so it takes
+        // its first card, which is free once the first chain has taken its own distinct card.
+        let a = named_run_fitting(
+            &["Eureka", "Mad Scientist", "The Boom and the Bass"],
+            &[&["Eureka", "Mad Scientist"], &["Eureka", "The Boom and the Bass"]],
+            &[],
+            &short(20),
+            &short(20),
+        );
+        assert_eq!(name_of(&a, "auto-pantheon-eureka-mad-scientist"), "Mad Scientist chain");
+        assert_eq!(name_of(&a, "auto-pantheon-eureka-the-boom-and-the-bass"), "Eureka chain");
+        assert_eq!(a.log.len(), 2, "a collision is renamed without a line: {:?}", a.log);
+    }
+
+    #[test]
+    fn only_a_name_given_because_a_chain_s_own_did_not_fit_needs_room_to_spare() {
+        // Names fit at 22 characters, and leave room to spare at 20. "Jeweled Gauntlet chain" (22)
+        // stays. The Eureka chains collide, and a collision's name needs only to fit: "Scopier
+        // Weapons chain" (21). "Ultimate Awakening chain" (24) doesn't fit, so its new name must
+        // leave room, and "Phenomenal Evil chain" (21) doesn't: with no other, it's left out.
+        let a = named_run_fitting(
+            &[
+                "Jeweled Gauntlet",
+                "Vulnerability",
+                "Eureka",
+                "Mad Scientist",
+                "Scopier Weapons",
+                "Ultimate Awakening",
+                "Phenomenal Evil",
+            ],
+            &[
+                &["Jeweled Gauntlet", "Vulnerability"],
+                &["Eureka", "Mad Scientist"],
+                &["Eureka", "Scopier Weapons"],
+                &["Ultimate Awakening", "Phenomenal Evil"],
+            ],
+            &[],
+            &short(22),
+            &short(20),
+        );
+        assert_eq!(name_of(&a, "auto-pantheon-jeweled-gauntlet-vulnerability"), "Jeweled Gauntlet chain");
+        assert_eq!(name_of(&a, "auto-pantheon-eureka-mad-scientist"), "Mad Scientist chain");
+        assert_eq!(name_of(&a, "auto-pantheon-eureka-scopier-weapons"), "Scopier Weapons chain");
+        assert!(a.log[0].starts_with("Auto chains: 3 "), "{:?}", a.log);
+        // The collisions are renamed without a line; the misfit is said.
+        assert_eq!(
+            a.log[2..],
+            ["  auto-pantheon-ultimate-awakening-phenomenal-evil: no name fits a card's note; left out"]
+        );
     }
 
     #[test]

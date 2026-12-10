@@ -43,6 +43,13 @@ use std::time::Duration;
 /// before 0.6.0 take 512 KiB at most and keep their old list when it's bigger.
 const MAX_LIST_BYTES: usize = 1536 * 1024;
 const _: () = assert!(MAX_LIST_BYTES < styles::MAX_STYLES_BYTES, "the build stays under Augur's cap");
+/// The share of a card note's line left free by a name the naming rule gives an auto chain whose
+/// own name didn't fit: the spare is for names that didn't fit. The notes are measured in egui's
+/// own sans; Windows draws them in Segoe UI Semibold, a little wider, so a name that fits only just
+/// could still show "…" on a player's PC. No ratio between the two has been measured, so this is a
+/// guess. A name that fits keeps it, and a collision's new name needs only to fit, as the names
+/// that ship today were given: a guess shouldn't rename or drop chains that ship today.
+const NOTE_SPARE: f32 = 0.08;
 
 /// Refuses a list over `MAX_LIST_BYTES`.
 fn check_list_size(len: usize) -> Result<(), String> {
@@ -282,6 +289,12 @@ fn build_styles(
         .cloned()
         .chain(edits.styles.iter().filter(|e| e.id.starts_with("auto-")).map(|e| e.id.clone()))
         .collect();
+    // The overlay's own note check, so no auto chain ships a name its card would cut; a name given
+    // because a chain's own didn't fit also leaves room to spare.
+    let note_fit = augur_ui::note_fit::NoteFit::new();
+    let fits = |name: &str, full: u32| note_fit.style_fits(name, full, false);
+    let spare_fit = augur_ui::note_fit::NoteFit::new().with_spare(NOTE_SPARE);
+    let fits_new = |name: &str, full: u32| spare_fit.style_fits(name, full, false);
     let auto = chains::build(&chains::Inputs {
         pack,
         roles: &roles,
@@ -289,6 +302,8 @@ fn build_styles(
         aramkit: &digest.pairs,
         aramkit_ref: &aramkit_ref,
         left_out: &left_out,
+        fits: &fits,
+        fits_new: &fits_new,
     });
     for line in &auto.log {
         println!("{line}");

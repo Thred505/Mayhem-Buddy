@@ -109,6 +109,7 @@ name = "augur-data"
 version = "0.6.4"
 dependencies = [
  "augur-core",
+ "augur-ui",
  "image",
  "regex",
  "serde",
