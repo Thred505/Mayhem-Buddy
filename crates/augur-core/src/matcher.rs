@@ -100,6 +100,13 @@ const COLUMN_PITCHES: f32 = 0.1 / PITCH_16_9;
 /// The third card sits at least this many pitches from each of the other two: 0.12 of a 16:9 capture.
 const THIRD_CARD_PITCHES: f32 = 0.12 / PITCH_16_9;
 
+/// A name read off one line, or two (a wrapped title): where it sits and how well it reads.
+#[derive(Clone, Copy, Debug)]
+struct Hit {
+    card: Card,
+    score: f32,
+}
+
 pub struct Matcher {
     /// (shaped name, augment id).
     names: Vec<(String, i64)>,
@@ -153,21 +160,28 @@ impl Matcher {
     }
 
     /// With two cards found, the third title sits in the same row, in the free column. OCR often
-    /// garbles a title of 7 letters or more, so a line there gets the lower `THIRD_CARD_BAR`.
-    fn third_card(&self, lines: &[Line], two: &[Card], pitch: f32) -> Option<Card> {
+    /// garbles a title of 7 letters or more, so a line there gets the lower `THIRD_CARD_BAR`. A line
+    /// another title used up as its second line (`tail`) stands for that title, never for its own
+    /// name: a wrapped title whose first line sits above the row still reads there.
+    fn third_card(&self, lines: &[Line], tail: &[Option<Hit>], two: &[Card], pitch: f32) -> Option<Card> {
         let (a, b) = (two[0], two[1]);
         lines
             .iter()
-            .map(|l| (Card { id: 0, x: l.x, y: l.y, h: l.h }, l))
-            .filter(|(c, _)| {
+            .zip(tail)
+            .map(|(l, joined)| (Card { id: 0, x: l.x, y: l.y, h: l.h }, l, joined))
+            .filter(|(c, _, _)| {
                 on_one_row(c, &a)
                     && on_one_row(c, &b)
                     && (c.x - a.x).abs() >= THIRD_CARD_PITCHES * pitch
                     && (c.x - b.x).abs() >= THIRD_CARD_PITCHES * pitch
             })
-            .filter_map(|(c, l)| {
-                self.best_with(&l.text, Some(THIRD_CARD_BAR), &[a.id, b.id])
-                    .map(|(id, s)| (Card { id, ..c }, s))
+            .filter_map(|(c, l, joined)| match joined {
+                Some(t) => {
+                    (t.card.id != a.id && t.card.id != b.id).then_some((Card { id: t.card.id, ..c }, t.score))
+                }
+                None => self
+                    .best_with(&l.text, Some(THIRD_CARD_BAR), &[a.id, b.id])
+                    .map(|(id, s)| (Card { id, ..c }, s)),
             })
             .max_by(|x, y| x.1.total_cmp(&y.1))
             .map(|h| h.0)
@@ -182,50 +196,57 @@ impl Matcher {
 
     /// `find` for a capture whose card pitch is `pitch` of its width (`geometry::pitch`).
     pub fn find_in(&self, lines: &[Line], pitch: f32) -> Vec<Card> {
-        let mut hits: Vec<(Card, f32)> = Vec::new();
-        for (i, l) in lines.iter().enumerate() {
-            let one = self.best(&l.text).map(|(id, s)| (Card { id, x: l.x, y: l.y, h: l.h }, s));
-            // A long title can wrap to two lines on its card: keep the better reading.
-            let two = lines
-                .get(i + 1)
-                .filter(|n| (n.x - l.x).abs() < WRAP_PITCHES * pitch && (n.y - l.y).abs() < l.h * 2.5)
-                .and_then(|n| {
-                    self.best(&format!("{} {}", l.text, n.text))
-                        .map(|(id, s)| (Card { id, x: (l.x + n.x) / 2.0, y: l.y, h: l.h }, s))
-                });
-            if let Some(h) = [one, two].into_iter().flatten().max_by(|a, b| a.1.total_cmp(&b.1)) {
-                hits.push(h);
-            }
-        }
-        // One augment per card column: the best score per id, then per column.
-        let mut by_id: HashMap<i64, (Card, f32)> = HashMap::new();
-        for (card, s) in hits {
-            let e = by_id.entry(card.id).or_insert((card, s));
-            if s > e.1 {
-                *e = (card, s);
-            }
-        }
-        let mut v: Vec<(Card, f32)> = by_id.into_values().collect();
-        v.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
-        let mut cols: Vec<(Card, f32)> = Vec::new();
-        for h in v {
-            match cols.last_mut() {
-                Some(last) if (h.0.x - last.0.x).abs() < COLUMN_PITCHES * pitch => {
-                    if h.1 > last.1 {
-                        *last = h;
-                    }
-                }
-                _ => cols.push(h),
-            }
-        }
-        let mut row: Vec<Card> = same_row(cols).into_iter().take(4).map(|h| h.0).collect();
+        let (hits, tail) = self.hits(lines, pitch);
+        let mut row: Vec<Card> = best_row(&hits, pitch).into_iter().take(4).map(|h| h.card).collect();
         if row.len() == 2
-            && let Some(third) = self.third_card(lines, &row, pitch)
+            && let Some(third) = self.third_card(lines, &tail, &row, pitch)
         {
             row.push(third);
             row.sort_by(|a, b| a.x.total_cmp(&b.x));
         }
         row
+    }
+
+    /// The best reading of each line, in reading order (`reading_order`), and the join each line
+    /// used up as another title's second line made. OCR can split a title line in two on its row,
+    /// and a long title can wrap to two lines on its card, so a line is also read joined with its
+    /// next part: the line just right of it on its row, then the nearest line below it in its
+    /// column, the first that joins. The join wins when it reads at least as well as the line
+    /// alone, and the line it takes reads as another augment alone, or as the same one but worse.
+    /// That line is then the title's tail and no card of its own: "Infinite" / "Recursion" is
+    /// never Recursion, while "Ok" / "Boomerang" still joins. A speck of art read above a title
+    /// adds nothing to it, so the title keeps its own reading and place.
+    fn hits(&self, lines: &[Line], pitch: f32) -> (Vec<Hit>, Vec<Option<Hit>>) {
+        let at = |l: &Line, id, x, score| Hit { card: Card { id, x, y: l.y, h: l.h }, score };
+        let ones: Vec<Option<Hit>> =
+            lines.iter().map(|l| self.best(&l.text).map(|(id, s)| at(l, id, l.x, s))).collect();
+        // Read already, as a title or as another's tail; and each tail's join.
+        let mut used = vec![false; lines.len()];
+        let mut tail: Vec<Option<Hit>> = vec![None; lines.len()];
+        let mut hits = Vec::new();
+        for i in reading_order(lines) {
+            if used[i] {
+                continue;
+            }
+            used[i] = true;
+            let l = &lines[i];
+            let two = tail_of(lines, i, &used, pitch).into_iter().flatten().find_map(|j| {
+                let n = &lines[j];
+                let (id, s) = self.best(&format!("{} {}", l.text, n.text))?;
+                ones[j]
+                    .is_none_or(|own| own.card.id != id || s > own.score)
+                    .then(|| (j, at(l, id, (l.x + n.x) / 2.0, s)))
+            });
+            match (ones[i], two) {
+                (one, Some((j, t))) if one.is_none_or(|o| t.score >= o.score) => {
+                    (used[j], tail[j]) = (true, Some(t));
+                    hits.push(t);
+                }
+                (Some(one), _) => hits.push(one),
+                (None, _) => {}
+            }
+        }
+        (hits, tail)
     }
 }
 
@@ -234,19 +255,83 @@ fn on_one_row(a: &Card, b: &Card) -> bool {
     (a.y - b.y).abs() <= a.h.max(b.h)
 }
 
-/// Keep the cards that share one row. The row with the most cards wins, then the better scores.
-fn same_row(cols: Vec<(Card, f32)>) -> Vec<(Card, f32)> {
-    let mut best: Vec<usize> = Vec::new();
-    let mut best_score = f32::MIN;
-    for anchor in &cols {
-        let row: Vec<usize> = (0..cols.len()).filter(|&i| on_one_row(&anchor.0, &cols[i].0)).collect();
-        let score: f32 = row.iter().map(|&i| cols[i].1).sum();
-        if row.len() > best.len() || (row.len() == best.len() && score > best_score) {
-            best = row;
-            best_score = score;
+/// The lines' indices top to bottom, a row at a time, and left to right within a row: the topmost
+/// line left and the lines within half its height below it. Each round takes at least that line, so
+/// a line with no place (NaN, sorted first or last by its sign) can't stall it.
+fn reading_order(lines: &[Line]) -> Vec<usize> {
+    let mut by_y: Vec<usize> = (0..lines.len()).collect();
+    by_y.sort_by(|&a, &b| lines[a].y.total_cmp(&lines[b].y));
+    let mut order = Vec::with_capacity(lines.len());
+    let mut rest = by_y.as_slice();
+    while let Some(&top) = rest.first() {
+        let t = &lines[top];
+        let n = 1 + rest[1..].iter().take_while(|&&j| lines[j].y - t.y <= t.h / 2.0).count();
+        let mut row = rest[..n].to_vec();
+        row.sort_by(|&a, &b| lines[a].x.total_cmp(&lines[b].x));
+        order.extend(row);
+        rest = &rest[n..];
+    }
+    order
+}
+
+/// Line `i`'s next part, among the lines not `used` yet, in the order to try them: the nearest line
+/// just right of it on its row (within half its height), then the nearest line below its row in its
+/// column, close enough to be its title's second line.
+fn tail_of(lines: &[Line], i: usize, used: &[bool], pitch: f32) -> [Option<usize>; 2] {
+    let l = &lines[i];
+    let free = |j: &usize| !used[*j] && (lines[*j].x - l.x).abs() < WRAP_PITCHES * pitch;
+    let right = (0..lines.len())
+        .filter(free)
+        .filter(|&j| (lines[j].y - l.y).abs() <= l.h / 2.0 && lines[j].x > l.x)
+        .min_by(|&a, &b| lines[a].x.total_cmp(&lines[b].x));
+    let below = (0..lines.len())
+        .filter(free)
+        .filter(|&j| lines[j].y - l.y > l.h / 2.0 && lines[j].y - l.y < l.h * 2.5)
+        .min_by(|&a, &b| lines[a].y.total_cmp(&lines[b].y));
+    [right, below]
+}
+
+/// One augment per card column among `hits`, left to right: the best reading of each id, then of
+/// each column (on a tie, the first reading, and the left one).
+fn columns(hits: &[Hit], pitch: f32) -> Vec<Hit> {
+    let mut by_id: HashMap<i64, Hit> = HashMap::new();
+    for h in hits {
+        let e = by_id.entry(h.card.id).or_insert(*h);
+        if h.score > e.score {
+            *e = *h;
         }
     }
-    cols.into_iter().enumerate().filter(|(i, _)| best.contains(i)).map(|(_, c)| c).collect()
+    let mut v: Vec<Hit> = by_id.into_values().collect();
+    v.sort_by(|a, b| a.card.x.total_cmp(&b.card.x));
+    let mut cols: Vec<Hit> = Vec::new();
+    for h in v {
+        match cols.last_mut() {
+            Some(last) if (h.card.x - last.card.x).abs() < COLUMN_PITCHES * pitch => {
+                if h.score > last.score {
+                    *last = h;
+                }
+            }
+            _ => cols.push(h),
+        }
+    }
+    cols
+}
+
+/// The cards of the title row. For each hit, the hits on its row, one per column; the row with the
+/// most columns wins, then the better scores. The row comes first, so a line off it (a tooltip's
+/// title under the cards, a wrapped title's tail) never takes a card's column.
+fn best_row(hits: &[Hit], pitch: f32) -> Vec<Hit> {
+    let mut best: Vec<Hit> = Vec::new();
+    let mut best_score = f32::MIN;
+    for anchor in hits {
+        let on_row: Vec<Hit> = hits.iter().filter(|h| on_one_row(&anchor.card, &h.card)).copied().collect();
+        let row = columns(&on_row, pitch);
+        let score: f32 = row.iter().map(|h| h.score).sum();
+        if row.len() > best.len() || (row.len() == best.len() && score > best_score) {
+            (best, best_score) = (row, score);
+        }
+    }
+    best
 }
 
 #[cfg(test)]
@@ -507,5 +592,173 @@ pub(crate) mod tests {
             line("Upgrade lmmolate", 0.8, 0.5),
         ];
         assert_eq!(ids(m.find(&lines)), vec![1001, 1002, 1003]);
+    }
+
+    /// Names whose last words are another augment's name, as in the built-in pack, and two pairs
+    /// that differ in their last word or one letter.
+    fn wraps() -> Matcher {
+        Matcher::new(
+            [
+                (1, "Mystic Punch"),
+                (2, "Sneakerhead"),
+                (3, "Infinite Recursion"),
+                (4, "Recursion"),
+                (5, "Pursuit of Power"),
+                (6, "POWER"),
+                (7, "Stats on Stats on Stats!"),
+                (8, "Stats!"),
+                (9, "Stats on Stats!"),
+                (10, "Heavy Is The Crown"),
+                (11, "HEAVY"),
+                (14, "Pursuit of Haste"),
+                (15, "Scoped Weapons"),
+                (16, "Scopier Weapons"),
+                (17, "Ok Boomerang"),
+                (18, "Upgrade Sword of Blossoming Dawn"),
+            ]
+            .into_iter(),
+        )
+    }
+
+    /// Mystic Punch and Sneakerhead read cleanly in the left and middle columns, then `right`.
+    fn with_right(right: Vec<Line>) -> Vec<Line> {
+        let mut lines = vec![line("Mystic Punch", 0.26, 0.44), line("Sneakerhead", 0.50, 0.44)];
+        lines.extend(right);
+        lines
+    }
+
+    #[test]
+    fn a_wrapped_titles_last_line_never_takes_its_column() {
+        // Each tail is an augment's name of its own, read a little left of its head, one line
+        // under it. Read alone, it took the column: Recursion, Recursion, POWER, Stats!.
+        for (head, tail, id) in [
+            ("Infinite", "Recursion", 3),
+            ("Infinte", "Recursion", 3), // a letter dropped from the head
+            ("Pursuit of", "Power", 5),
+            ("Stats on Stats on", "Stats!", 7),
+        ] {
+            let lines = with_right(vec![line(head, 0.74, 0.44), line(tail, 0.738, 0.465)]);
+            assert_eq!(ids(wraps().find(&lines)), vec![1, 2, id], "{head} / {tail}");
+        }
+    }
+
+    #[test]
+    fn a_wrapped_titles_tail_below_the_row_does_not_drop_its_card() {
+        // The tail sits 0.035 under its head: off the title row (one title height is 0.03), still
+        // the title's second line. It took the column and fell off the row; the third-card search
+        // then read the head alone as Stats on Stats!.
+        let lines = with_right(vec![line("Stats on Stats on", 0.74, 0.44), line("Stats!", 0.738, 0.475)]);
+        assert_eq!(ids(wraps().find(&lines)), vec![1, 2, 7]);
+    }
+
+    #[test]
+    fn a_wrapped_title_joins_the_line_below_it_wherever_ocr_lists_that_line() {
+        // A line of the left card between the head and its tail.
+        let between = vec![
+            line("Mystic Punch", 0.26, 0.44),
+            line("Sneakerhead", 0.50, 0.44),
+            line("Infinite", 0.74, 0.44),
+            line("Speed", 0.26, 0.49),
+            line("Recursion", 0.738, 0.465),
+        ];
+        assert_eq!(ids(wraps().find(&between)), vec![1, 2, 3]);
+        // The tail listed before its head.
+        let tail_first = vec![
+            line("Mystic Punch", 0.26, 0.44),
+            line("Sneakerhead", 0.50, 0.44),
+            line("Recursion", 0.738, 0.465),
+            line("Infinite", 0.74, 0.44),
+        ];
+        assert_eq!(ids(wraps().find(&tail_first)), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn a_title_ocr_split_in_two_on_its_row_still_joins() {
+        // OCR can read one title line as two parts side by side. The left part joins its right
+        // part, whichever OCR lists first and though one sits a little higher. Listed first, the
+        // right part alone (Stats!, Recursion, POWER) took the card.
+        for (left, right, id) in
+            [("Stats on Stats on", "Stats!", 7), ("Infinite", "Recursion", 3), ("Pursuit of", "Power", 5)]
+        {
+            for dy in [0.0, -0.002, 0.002] {
+                let (l, r) = (line(left, 0.715, 0.44), line(right, 0.785, 0.44 + dy));
+                for parts in [vec![l.clone(), r.clone()], vec![r, l]] {
+                    let first = parts[0].text.clone();
+                    let lines = with_right(parts);
+                    assert_eq!(ids(wraps().find(&lines)), vec![1, 2, id], "{first} first, {dy}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_wrapped_title_that_reads_better_than_its_tail_alone_still_joins() {
+        // Wrapped after a short first word, the tail alone reads as the whole name ("Boomerang" is
+        // Ok Boomerang at 0.82), but the join reads it better. The tail sits 0.035 under its head,
+        // off the row: read alone there, the card was lost.
+        for (head, tail, id) in [("Ok", "Boomerang", 17), ("Upgrade", "Sword of Blossoming Dawn", 18)] {
+            let lines = with_right(vec![line(head, 0.74, 0.44), line(tail, 0.738, 0.475)]);
+            assert_eq!(ids(wraps().find(&lines)), vec![1, 2, id], "{head} / {tail}");
+        }
+    }
+
+    #[test]
+    fn a_wrapped_title_that_starts_above_the_row_reads_as_its_title_not_its_tail() {
+        // A two-line title whose first line sits above the one-line titles: the join falls off the
+        // row, and its tail on the row stands for it as the third card, never for its own name
+        // (Recursion).
+        for (head, tail, id) in [("Infinite", "Recursion", 3), ("Ok", "Boomerang", 17)] {
+            let lines = with_right(vec![line(head, 0.74, 0.405), line(tail, 0.738, 0.44)]);
+            assert_eq!(ids(wraps().find(&lines)), vec![1, 2, id], "{head} / {tail}");
+        }
+    }
+
+    #[test]
+    fn a_stray_line_beside_a_wrapped_titles_first_line_does_not_stop_its_join() {
+        // A speck read just right of a wrapped title's first line, on its row: the join with it
+        // reads nothing, so the line below is tried next.
+        let lines = with_right(vec![
+            line("Infinite", 0.74, 0.44),
+            line("e", 0.79, 0.44),
+            line("Recursion", 0.742, 0.465),
+        ]);
+        assert_eq!(ids(wraps().find(&lines)), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn a_tooltip_title_under_the_row_does_not_take_a_cards_column() {
+        // The middle title read with noise (0.82). A hover tooltip shows the same name cleanly,
+        // under the row and in the right card's column: it won the name, then the right column,
+        // and the row fell apart.
+        let lines = vec![
+            line("Mystic Punch", 0.26, 0.44),
+            line("Sneakerhaed", 0.50, 0.44),
+            line("Pursuit of Power", 0.74, 0.44),
+            line("Sneakerhead", 0.70, 0.56),
+        ];
+        assert_eq!(ids(wraps().find(&lines)), vec![1, 2, 5]);
+    }
+
+    #[test]
+    fn a_short_line_above_a_title_does_not_take_its_place() {
+        // A speck of card art read 0.04 above the left title. Joined with it, it still reads as
+        // Mystic Punch, but worse: the title keeps its own reading, on the row.
+        let lines =
+            vec![line("e", 0.27, 0.40), line("Mystic Punch", 0.26, 0.44), line("Sneakerhead", 0.50, 0.44)];
+        let found = wraps().find(&lines);
+        assert_eq!(found.iter().map(|c| (c.id, c.y)).collect::<Vec<_>>(), [(1, 0.44), (2, 0.44)]);
+    }
+
+    #[test]
+    fn a_line_with_no_place_or_no_lines_neither_hangs_nor_panics() {
+        assert!(wraps().find(&[]).is_empty());
+        // A line with no place (NaN, of either sign) still lets the cards around it read. (The
+        // reader drops a line with no x before the matcher sees it.)
+        for nan in [f32::NAN, -f32::NAN] {
+            for odd in [line("Recursion", nan, 0.44), line("Recursion", 0.738, nan)] {
+                let found = ids(wraps().find(&with_right(vec![line("Infinite", 0.74, 0.44), odd.clone()])));
+                assert!(found.contains(&1) && found.contains(&2), "{odd:?}: {found:?}");
+            }
+        }
     }
 }
