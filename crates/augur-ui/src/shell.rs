@@ -27,9 +27,10 @@ pub const CLEARED_FOR: Duration = Duration::from_secs(2);
 /// double click on No or Yes would land on Quit or Open logs. Longer than a double click's gap.
 const SETTLE_FOR: Duration = Duration::from_millis(500);
 
-/// Turn egui's Ctrl and + / − / 0 zoom off. Augur's windows share one context, so the zoom would
-/// apply to all of them while one has the keyboard: the spells window is sized from the monitor's
-/// scale alone, so its content would be cut off, or a see-through part of it would take clicks.
+/// Turn egui's Ctrl and + / = / − / 0 zoom off. Augur's windows share one context, so a zoom keyed
+/// in the main window (the others never take the keyboard) would apply to all of them: the spells
+/// window is sized from the monitor's scale alone, so its content would be cut off, or a
+/// see-through part of it would take clicks.
 pub fn no_keyboard_zoom(ctx: &egui::Context) {
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
 }
@@ -611,7 +612,8 @@ impl Shell {
 }
 
 /// Whether a window's inner size `inner` is the `want` it asked for, in points: within half a pixel
-/// on each axis, since the size asked for is rounded to whole pixels (`ppp` pixels a point).
+/// on each axis, since the size asked for is rounded to whole pixels (`ppp` pixels a point), and a
+/// thousandth of a pixel more for the f32 sums that read the size back from the window's corners.
 fn fits(inner: Vec2, want: Vec2, ppp: f32) -> bool {
     ((inner - want) * ppp).abs().max_elem() <= 0.5 + 1e-3
 }
@@ -1291,13 +1293,19 @@ mod tests {
             repeat: false,
             modifiers: egui::Modifiers::COMMAND,
         };
-        use egui::Key::{Equals, Minus, Num0, Plus};
-        for keys in [vec![Plus; 50], vec![Equals; 50], vec![Minus; 50], vec![Num0]] {
+        let press = |keys: Vec<egui::Key>| {
             let events = keys.into_iter().map(key).collect();
             ctx.run_ui(RawInput { events, ..RawInput::default() }, |_| {}).textures_delta.clear();
             ctx.run_ui(RawInput::default(), |_| {}).textures_delta.clear();
-            assert_eq!(ctx.zoom_factor(), 1.0);
+            ctx.zoom_factor()
+        };
+        use egui::Key::{Equals, Minus, Num0, Plus};
+        for keys in [vec![Plus; 50], vec![Equals; 50], vec![Minus; 50]] {
+            assert_eq!(press(keys), 1.0);
         }
+        // Ctrl+0 would put any zoom back to 1.0, so it starts from another.
+        ctx.set_zoom_factor(1.5);
+        assert_eq!(press(vec![Num0]), 1.5);
     }
 
     #[test]
@@ -1307,7 +1315,9 @@ mod tests {
         for ppp in [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0] {
             for k in 0..200 {
                 let want = vec2(400.0 + k as f32 * 1.13, 100.0 + k as f32 * 5.37);
-                let given = (want * ppp).round() / ppp;
+                // Read back as egui-winit does, from the window's corners, here far from the origin.
+                let at = egui::pos2(7680.0, 2160.0);
+                let given = (Rect::from_min_size(at, (want * ppp).round()) / ppp).size();
                 assert!(fits(given, want, ppp), "{ppp}: {want:?} given {given:?}");
                 assert!(!fits(given + vec2(0.0, 2.0 / ppp), want, ppp), "{ppp}: {want:?}");
             }
