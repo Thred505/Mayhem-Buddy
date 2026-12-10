@@ -16,6 +16,11 @@
 #   3. Rebuild from every source:  cargo run --release -p augur-data -- build
 #      A failed build leaves data/ as it was, except sources/aramkit.json, which it keeps so the
 #      next build resumes. Run it again.
+#      "ARAMKit …: … Its format may have changed" stops the build: compare a champion file of
+#      ARAMKit's by hand. If ARAMKit really has this little, delete data/sources/aramkit.json and
+#      build again.
+#      "Data Dragon is on X and CommunityDragon on Y" stops it too: wait a day, or pass
+#      --patch-mix and say so in the hand-over.
 #      A "Card text changed: <style id> (…)" line means that style ships its card names in place
 #      of its tip (guard 14 WARNs). Re-read those cards (target/card-text.md) against the style's
 #      play and why in data/styles.edits.json, fix the play or why there if needed, and run
@@ -65,12 +70,18 @@
 #      refresh's build; leave out one that caused the bad data). A file the bad push added stays:
 #      git rm it. Except sources/card-text.json: a <good-commit> from before the record has none,
 #      so keep main's (the build and the tests need it) and cp it into "$good/data" before step 4.
+#      Augur refuses a play-style list or card reasons that keep under a quarter of the styles or
+#      lines it holds. Guard 7 FAILs a publish that more than doubles them, so a rollback stays
+#      inside that. A deliberate rebuild that cuts more than three quarters reaches players only
+#      with a new app (its built-in list).
 #   3. Raise the versions above what main published, once (a second run raises them again):
 #        cargo run --release -p augur-data -- bump
 #   4. Guards against the good copy, so only the versions differ (the bad copy's patch and AramHex
 #      seq may be newer):
 #        scripts/data-guards.sh files "$good/data" data && scripts/data-guards.sh paths "$base"
 #      A file removed with git rm in step 2 makes paths FAIL 4, naming only that file: expected.
+#      Guard 3 WARNs "more than one up" for each rewritten file (bump goes one above what was
+#      published); expected.
 #      Then the versions against main's copy, the one installed apps hold:
 #        scripts/data-guards.sh files "$bad/data" data | grep ' 3 version'
 #      It must print three lines, all PASS (its other checks may FAIL: the patch or seq going back).
@@ -121,6 +132,10 @@ STYLES_DROP_PCT=30   # styles in the list
 REASONS_DROP_PCT=30  # card lines
 STYLES_CHANGE_PCT=40 # share of the list's entries (styles and champions) that changes without a WARN
 STYLES_FAIL_PCT=50   # share of the old styles removed or changed before a FAIL (refreshes: under 3%)
+VERSION_FAIL_JUMP=100 # a version this far above the old one is a typo: FAIL (more than one up WARNs)
+SEQ_FAIL_JUMP=100      # the same for the AramHex seq
+# Every card line Augur shows, as augur-core's Reasons::line_count counts them.
+REASON_LINES='[(.strong[], .weak[] | length), (.pairs[][] | length), (.feeds[] | length)] | add // 0'
 HAND_FILES=(styles.edits.json tags.edits.json sources/card-text.json)
 
 failed=0
@@ -158,6 +173,10 @@ version_up() {
     fail "3 version: $1 has no whole-number version (v$old -> v$new)"
   elif cmp -s "$before/$1" "$after/$1"; then
     pass "3 version: $1 unchanged at v$new"
+  elif ((new > old + VERSION_FAIL_JUMP)); then
+    fail "3 version: $1 v$old -> v$new is more than $VERSION_FAIL_JUMP up (a typo?); every installed Augur would then wait for a higher one"
+  elif ((new > old + 1)); then
+    warn "3 version: $1 v$old -> v$new is more than one up"
   elif ((new > old)); then
     pass "3 version: $1 v$old -> v$new"
   else
@@ -174,6 +193,15 @@ drop() {
     fail "7 counts: $1 fell from $2 to $3 (more than $4%)"
   else
     pass "7 counts: $1 $2 -> $3"
+  fi
+}
+
+# grow <what> <old> <new>: FAIL when <new> is more than twice <old>. Augur refuses a newer list or
+# card reasons that keep under a quarter of its own, so a publish must never more than double:
+# the rollback of a bad one would fall under that.
+grow() {
+  if (($2 > 0 && $3 > 2 * $2)); then
+    fail "7 counts: $1 rose from $2 to $3 (more than double; its rollback would fall under what Augur takes)"
   fi
 }
 
@@ -265,8 +293,10 @@ files_mode() {
   done
   read -r old new <<<"$(count styles.json '.styles | length')"
   drop "styles.json .styles | length" "$old" "$new" "$STYLES_DROP_PCT"
-  read -r old new <<<"$(count reasons.json '[.strong[], .weak[] | length] | add // 0')"
+  grow "styles.json .styles | length" "$old" "$new"
+  read -r old new <<<"$(count reasons.json "$REASON_LINES")"
   drop "reasons.json card lines" "$old" "$new" "$REASONS_DROP_PCT"
+  grow "reasons.json card lines" "$old" "$new"
   local lost
   lost=$(jq -rn --slurpfile e "$after/styles.edits.json" --slurpfile s "$after/styles.json" \
     '([$e[0].styles[]?.id] - [$s[0].styles[].id]) | join(" ")')
@@ -283,6 +313,8 @@ files_mode() {
   p_a=$(jq -r .patch "$after/starter.json")
   if ! is_number "$seq_b" || ! is_number "$seq_a" || ((seq_a < seq_b)); then
     fail "8 no going back: AramHex seq $seq_b -> $seq_a"
+  elif ((seq_a > seq_b + SEQ_FAIL_JUMP)); then
+    fail "8 no going back: AramHex seq $seq_b -> $seq_a is more than $SEQ_FAIL_JUMP up (a typo?)"
   else
     pass "8 no going back: AramHex seq $seq_b -> $seq_a"
   fi
@@ -316,10 +348,24 @@ files_mode() {
     pass "12 change share: $changed of $total list entries changed"
   fi
 
-  local leaks
+  local leaks word
   # The ERE's \\Users\\ is a literal backslash path (C:\Users\...), not a quote escape.
   # shellcheck disable=SC1003
-  leaks=$(grep -rlaE '/home/|/Users/|\\Users\\' "$after" || true)
+  leaks=$(grep -rlaE '/home/|/Users/|\\Users\\|/tmp/' "$after" || true)
+  # Also this machine's user and short host name as whole words, 5+ characters (as build-windows.sh
+  # does), read at run time and never written here: the repo is public. GUARD_USER and GUARD_HOST
+  # stand in for them in the tests. On CI with neither set, none ("runner" is too common a word).
+  local names=()
+  if [[ -n ${GUARD_USER:-}${GUARD_HOST:-} ]]; then
+    names=("${GUARD_USER:-}" "${GUARD_HOST:-}")
+  elif [[ -z ${GITHUB_ACTIONS:-} ]]; then
+    names=("$(id -un 2>/dev/null || true)" "$(hostname -s 2>/dev/null || true)")
+  fi
+  for word in ${names[@]+"${names[@]}"}; do
+    ((${#word} >= 5)) || continue
+    leaks+=$'\n'$(grep -rlaFw -- "$word" "$after" || true)
+  done
+  leaks=$(grep -v '^$' <<<"$leaks" | sort -u || true)
   if [[ -n $leaks ]]; then
     fail "13 no local paths: in $(listed "${leaks//"$after"\//}")"
   else

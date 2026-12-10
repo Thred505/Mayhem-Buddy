@@ -77,6 +77,11 @@ jqa() {
   jq -c "$2" "$tmp/after/$1" >"$tmp/x.json"
   mv "$tmp/x.json" "$tmp/after/$1"
 }
+# jqb <file> <filter>: the same for before/<file>.
+jqb() {
+  jq -c "$2" "$tmp/before/$1" >"$tmp/x.json"
+  mv "$tmp/x.json" "$tmp/before/$1"
+}
 # icons_v <n>: set after/icons.bin's version (bytes 4..11, little endian; n < 256).
 icons_v() {
   printf '%b' "\\x$(printf %02x "$1")\\0\\0\\0\\0\\0\\0\\0" |
@@ -151,6 +156,16 @@ jqa styles.json '.styles[0].play = "changed" | .version += 1'
 expect_fail "icons.bin left at the old version" 3 files
 
 fresh
+jqa reasons.json '.version += 2'
+expect_warn "reasons two versions up" 3 files
+fresh
+jqa reasons.json '.version += 101'
+expect_fail "reasons 101 versions up (a typo)" 3 files
+fresh
+jqa reasons.json '.version += 100'
+expect_warn "reasons 100 versions up" 3 files
+
+fresh
 rm "$tmp/after/reasons.json"
 expect_fail "a deleted file" 4 files
 fresh
@@ -204,8 +219,18 @@ jqa reasons.json '.strong = {} | .version += 1'
 expect_fail "most card lines gone" 7 files
 
 fresh
+jqb styles.json '.styles |= .[:100]'
+expect_fail "the play styles more than doubling" 7 files
+fresh
+jqb reasons.json '.strong = {} | .weak = {}'
+expect_fail "the card lines more than doubling" 7 files
+
+fresh
 jqa starter.json '.aramhex_seq -= 1'
 expect_fail "the AramHex seq going back" 8 files
+fresh
+jqa starter.json '.aramhex_seq += 101'
+expect_fail "an AramHex seq 101 up (a typo)" 8 files
 fresh
 jqa starter.json '.patch = "16.9"'
 expect_fail "the patch going back (16.23 -> 16.9)" 8 files
@@ -236,9 +261,10 @@ done
 # New styles don't count against the old ones; a renamed style counts once, as removed. The
 # renames skip the hand styles, which come first (guard 7 would FAIL on a renamed one).
 fresh
-jqa styles.json ".styles += (.styles | map(.id += \"-new\")) + [.styles[$hand] | .id += \"-more\"] | .version += 1"
+# Guard 7 FAILs a list that more than doubles, so the new ones stop at exactly as many as there were.
+jqa styles.json '.styles += (.styles | map(.id += "-new")) | .version += 1'
 icons_v "$(jq .version "$tmp/after/styles.json")"
-expect_pass "one more new style than there were" files
+expect_pass "as many new styles as there were" files
 for k in $((styles / 2)) $((styles / 2 + 1)); do
   fresh
   jqa styles.json ".styles |= .[:$hand] + (.[$hand:$((hand + k))] | map(.id += \"-new\")) + .[$((hand + k)):] | .version += 1"
@@ -261,6 +287,20 @@ expect_fail "a Windows home path in the data" 13 files
 fresh
 jqa tags.auto.json '.["1001"] = ["/Users/runner"]'
 expect_fail "a macOS home path in the data" 13 files
+
+fresh
+jqa tags.auto.json '.["1001"] = ["/tmp/augur-build"]'
+expect_fail "a /tmp/ path in the data" 13 files
+
+# The machine's user and host name: stand-ins through GUARD_USER and GUARD_HOST (the guard reads
+# the real ones at run time when these are unset). Never the real names here: the repo is public.
+for word in augurstandin standinhost; do
+  fresh
+  jqa tags.auto.json ".[\"1001\"] = [\"x $word y\"]"
+  GUARD_USER=augurstandin GUARD_HOST=standinhost expect_fail "a machine name in the data ($word)" 13 files
+done
+fresh
+GUARD_USER=augurstandin GUARD_HOST=standinhost expect_pass "no machine name in unchanged data" files
 
 # --- message mode ---
 fresh
