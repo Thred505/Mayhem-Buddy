@@ -1,6 +1,7 @@
 //! The main window: the brush wordmark, what Augur is doing (brush-lettered, with your champion in
-//! red ink), the data it uses, and its buttons. Status only: picks and cards belong to the overlay,
-//! and the spells to their own window beside the League client.
+//! red ink), how to turn card reading on when it's off, the data it uses, and its buttons. Status
+//! only: picks and cards belong to the overlay, and the spells to their own window beside the
+//! League client.
 
 use crate::theme::{self, BUTTON, BUTTON_TEXT, DATA, INK, MAIN_WIDTH, SUB, TEXT};
 use crate::{brand, fonts};
@@ -19,6 +20,14 @@ const DATA_GAP: f32 = 12.0;
 const BUTTON_PAD: Vec2 = vec2(12.0, 4.0);
 /// The data line's row height: two rows fit the buttons' 30-point row in any 12-point face.
 const DATA_ROW: f32 = 14.0;
+/// Under the status lines while Windows has no English OCR (`View::reading_off`): how to turn card
+/// reading on.
+pub const READING_OFF: &str = "Card reading needs Windows' English language pack: Settings → Time & language → \
+    Language → add English (United States), then restart Augur.";
+/// The most rows the notice takes: three in egui's own sans, and one more for a wider face.
+const NOTICE_ROWS: usize = 4;
+/// The least space between the notice and the bottom row.
+const NOTICE_GAP: f32 = 10.0;
 
 /// Everything the main window shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,7 +42,8 @@ pub struct View {
     /// How many times the game loop has cleared the logs this run: the row says "Logs cleared"
     /// when it goes up.
     pub cleared: u32,
-    /// Windows has no English OCR, so Augur doesn't read the cards this run.
+    /// Windows has no English OCR, so Augur doesn't read the cards this run: the window says how
+    /// to turn it on.
     pub reading_off: bool,
 }
 
@@ -73,7 +83,7 @@ pub struct Lines {
 }
 
 /// The status line and the line under it.
-pub fn lines(status: Status, champion: Option<&str>) -> Lines {
+pub fn lines(status: Status, champion: Option<&str>, reading_off: bool) -> Lines {
     let plain = |sub: &str| Lines { title: status.text(), name: None, sub: sub.into(), warn: false };
     let you = |doing: &str| match champion {
         Some(name) => {
@@ -87,6 +97,11 @@ pub fn lines(status: Status, champion: Option<&str>) -> Lines {
         Status::InLobby => plain("Waiting for the game to start."),
         Status::InGame => you("watching for picks"),
         Status::ReadingCards => you("cards are up"),
+        // With card reading off, Borderless is still needed, for the overlay.
+        Status::SetBorderless if reading_off => Lines {
+            warn: true,
+            ..plain("Augur's overlay can't show over Fullscreen. Change it in League's Video settings.")
+        },
         Status::SetBorderless => Lines {
             warn: true,
             ..plain("Augur can't see the cards in Fullscreen. Change it in League's Video settings.")
@@ -162,7 +177,7 @@ fn reserve(ui: &Ui, clear: bool) -> f32 {
 pub fn draw(ui: &mut Ui, view: &View, row: Row) -> Action {
     let (pad_x, pad_top, pad_bottom) = (28.0, 10.0, 22.0);
     let width = MAIN_WIDTH - 2.0 * pad_x;
-    let text = lines(view.status, view.champion.as_deref());
+    let text = lines(view.status, view.champion.as_deref(), view.reading_off);
     let mut action = Action::None;
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let margin =
@@ -185,6 +200,16 @@ pub fn draw(ui: &mut Ui, view: &View, row: Row) -> Action {
             brushed(ui, name, area.min, INK, 2.0);
         }
         ui.painter().galley(area.min + sub.rest_at, sub.rest, SUB);
+        // How to turn card reading on, for the whole run: the window keeps one height.
+        if view.reading_off {
+            // A step apart from the sub-line, so it reads as a line of its own.
+            ui.add_space(4.0);
+            let notice =
+                theme::lines(ui, READING_OFF, fonts::ui(13.0), INK, width.min(SUB_WIDTH), NOTICE_ROWS);
+            let (rect, _) = ui.allocate_exact_size(vec2(width, notice.size().y), Sense::hover());
+            ui.painter().galley(rect.min, notice, INK);
+            ui.add_space(NOTICE_GAP);
+        }
         ui.allocate_ui_with_layout(vec2(width, 30.0), Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
             ui.spacing_mut().button_padding = BUTTON_PAD;
@@ -395,9 +420,11 @@ mod tests {
         with_ui(|ui| {
             for name in names.clone() {
                 for status in STATUSES {
-                    let sub = sub_line(ui, &lines(status, name), SUB_WIDTH - spare);
-                    let cut = sub.name.as_ref().is_some_and(|n| n.elided) || sub.rest.elided;
-                    assert!(!cut, "{name:?}, {status:?}");
+                    for reading_off in [false, true] {
+                        let sub = sub_line(ui, &lines(status, name, reading_off), SUB_WIDTH - spare);
+                        let cut = sub.name.as_ref().is_some_and(|n| n.elided) || sub.rest.elided;
+                        assert!(!cut, "{name:?}, {status:?}, reading off {reading_off}");
+                    }
                 }
             }
         });
@@ -408,7 +435,7 @@ mod tests {
         let long = "Heimerdinger".repeat(3);
         with_ui(|ui| {
             for status in [Status::InGame, Status::ReadingCards] {
-                let text = lines(status, Some(&long));
+                let text = lines(status, Some(&long), false);
                 let rest = ui.painter().layout_no_wrap(text.sub.clone(), fonts::ui(14.0), SUB).size().x;
                 // From a row with a little room for the name to one wider than the sub-line's.
                 for width in (0..9).map(|i| rest + 40.0 + 25.0 * i as f32) {
@@ -422,7 +449,7 @@ mod tests {
 
     #[test]
     fn every_status_has_its_line_and_only_borderless_needs_you() {
-        let lines_for = |s| lines(s, Some("Senna"));
+        let lines_for = |s| lines(s, Some("Senna"), false);
         let waiting = lines_for(Status::WaitingForLeague);
         assert_eq!(
             (waiting.title, waiting.name, waiting.sub.as_str()),
@@ -445,7 +472,7 @@ mod tests {
 
     #[test]
     fn a_game_before_its_champion_is_known() {
-        let l = lines(Status::InGame, None);
+        let l = lines(Status::InGame, None, false);
         assert_eq!((l.name, l.sub.as_str()), (None, "Your champion · watching for picks"));
     }
 
@@ -456,9 +483,10 @@ mod tests {
         let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
         let longest = pack.champions.iter().map(|c| c.name.as_str()).max_by_key(|n| n.chars().count());
         with_ui(|ui| {
-            for status in STATUSES {
-                let sub = sub_line(ui, &lines(status, longest), SUB_WIDTH - spare);
-                assert!(!sub.name.as_ref().is_some_and(|n| n.elided) && !sub.rest.elided, "{status:?}");
+            for (status, reading_off) in STATUSES.into_iter().flat_map(|s| [(s, false), (s, true)]) {
+                let sub = sub_line(ui, &lines(status, longest, reading_off), SUB_WIDTH - spare);
+                let cut = sub.name.as_ref().is_some_and(|n| n.elided) || sub.rest.elided;
+                assert!(!cut, "{status:?}, reading off {reading_off}");
             }
         });
     }
@@ -547,6 +575,11 @@ mod tests {
         grounds: Vec<egui::Rect>,
         /// The data line: where it is, the text of each of its rows, and whether it was cut.
         data: (egui::Rect, Vec<String>, bool),
+        /// Every text painted, where its glyphs are.
+        all: Vec<(String, egui::Rect)>,
+        /// The reading-off notice: where it is, its colour, whether it was cut, and the width it
+        /// wraps at.
+        notice: Option<(egui::Rect, Color32, bool, f32)>,
     }
 
     /// `draw` for `view` in `row` at `ppp` pixels per point: a frame to settle, then one frame for
@@ -566,12 +599,18 @@ mod tests {
             let mut out = ctx.run_ui(frame, |ui| action = draw(ui, view, row));
             out.textures_delta.clear();
             let (mut texts, mut grounds, mut data) = (Vec::new(), Vec::new(), None);
+            let (mut all, mut notice) = (Vec::new(), None);
             for c in &out.shapes {
                 match &c.shape {
                     Shape::Text(t) => {
                         // Where the glyphs are: a label in a right-to-left row is placed by its right edge.
                         let rect = t.galley.rect.translate(t.pos.to_vec2());
                         let text = t.galley.text();
+                        all.push((text.to_string(), rect));
+                        if text == READING_OFF {
+                            let color = t.galley.job.sections[0].format.color;
+                            notice = Some((rect, color, t.galley.elided, t.galley.job.wrap.max_width));
+                        }
                         if text.starts_with("Patch") {
                             let rows = t.galley.rows.iter().map(|r| r.text()).collect();
                             data = Some((rect, rows, t.galley.elided));
@@ -583,7 +622,7 @@ mod tests {
                     _ => {}
                 }
             }
-            last = Some(Painted { action, texts, grounds, data: data.expect("the data line") });
+            last = Some(Painted { action, texts, grounds, data: data.expect("the data line"), all, notice });
         }
         last.expect("a frame ran")
     }
@@ -707,5 +746,67 @@ mod tests {
                 assert!(text.right() + DATA_GAP <= first, "{row:?} at {ppp}: {text:?} reaches {first}");
             }
         }
+    }
+
+    #[test]
+    fn with_card_reading_off_fullscreen_is_blamed_on_the_overlay() {
+        for name in [None, Some("Senna")] {
+            let (on, off) =
+                (lines(Status::SetBorderless, name, false), lines(Status::SetBorderless, name, true));
+            assert_eq!(
+                on.sub,
+                "Augur can't see the cards in Fullscreen. Change it in League's Video settings."
+            );
+            assert_eq!(
+                off.sub,
+                "Augur's overlay can't show over Fullscreen. Change it in League's Video settings."
+            );
+            assert_eq!(
+                (off.title, off.name, off.warn),
+                (on.title, on.name, on.warn),
+                "only the reason changes"
+            );
+            for status in STATUSES.into_iter().filter(|s| *s != Status::SetBorderless) {
+                assert_eq!(lines(status, name, true), lines(status, name, false), "{status:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn with_card_reading_off_the_window_says_how_to_turn_it_on() {
+        for status in STATUSES {
+            for ppp in [1.0, 1.5] {
+                let at = format!("{status:?} at {ppp}");
+                let on = View {
+                    status,
+                    champion: Some("Nunu & Willump".into()),
+                    ..view_with(true, "Patch 16.23")
+                };
+                assert!(painted(&on, Row::Buttons, ppp, Vec::new()).notice.is_none(), "{at}: reading on");
+                let view = View { reading_off: true, ..on };
+                let p = painted(&view, Row::Buttons, ppp, Vec::new());
+                let (notice, color, cut, wrap) = p.notice.unwrap_or_else(|| panic!("{at}: the notice"));
+                assert_eq!(
+                    (color, cut, wrap),
+                    (INK, false, SUB_WIDTH),
+                    "{at}: whole, in the red ink, wrapped as the sub-line"
+                );
+                assert_eq!(notice.left(), 28.0, "{at}: at the text column's left");
+                assert!(notice.width() <= SUB_WIDTH, "{at}: {notice:?}");
+                // Under the status lines, and clear of the bottom row (the Open logs ground and the
+                // data line).
+                let sub = lines(status, view.champion.as_deref(), true).sub;
+                let sub =
+                    p.all.iter().find(|(t, _)| *t == sub).unwrap_or_else(|| panic!("{at}: the sub-line")).1;
+                assert!(sub.bottom() <= notice.top(), "{at}: {sub:?} over {notice:?}");
+                let row = p.grounds[0].top().min(p.data.0.top());
+                assert!(notice.bottom() + NOTICE_GAP <= row + 0.5, "{at}: {notice:?} reaches {row}");
+            }
+        }
+        // Segoe UI is wider or narrower than egui's font, so the notice has to fit 40 points short.
+        with_ui(|ui| {
+            let notice = theme::lines(ui, READING_OFF, fonts::ui(13.0), INK, SUB_WIDTH - 40.0, NOTICE_ROWS);
+            assert!(!notice.elided, "{} rows", notice.rows.len());
+        });
     }
 }

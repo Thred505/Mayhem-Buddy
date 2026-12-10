@@ -72,21 +72,23 @@ fn main() {
     }
 
     let data = status::data_line("16.23", Some(248));
+    // The last with card reading off: the notice and the Borderless reason that goes with it.
     let mains = [
-        ("main-waiting", Status::WaitingForLeague),
-        ("main-league-open", Status::LeagueOpen),
-        ("main-in-game", Status::InGame),
-        ("main-borderless", Status::SetBorderless),
+        ("main-waiting", Status::WaitingForLeague, false),
+        ("main-league-open", Status::LeagueOpen, false),
+        ("main-in-game", Status::InGame, false),
+        ("main-borderless", Status::SetBorderless, false),
+        ("main-reading-off", Status::SetBorderless, true),
     ];
     let windows = startups.len() + mains.len() + 2;
-    for (name, st) in mains {
+    for (name, st, reading_off) in mains {
         let view = status::View {
             status: st,
             champion: Some("Senna".into()),
             data: data.clone(),
             logs_on: true,
             cleared: 0,
-            reading_off: false,
+            reading_off,
         };
         let img =
             raster::render_window(theme::MAIN_WIDTH, scale, theme::BG, faces(fonts_dir.as_deref()), |ui| {

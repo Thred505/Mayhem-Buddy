@@ -893,6 +893,31 @@ mod tests {
     }
 
     #[test]
+    fn with_card_reading_off_the_main_window_is_taller_and_still_settles() {
+        let t = Instant::now();
+        let data = shared(t);
+        Shared::lock(&data).startup.skip();
+        let (ctx, mut shell) = (ctx(), Shell::new(data.clone()));
+        let mut heights = [Vec::new(), Vec::new()];
+        for reading_off in [false, true] {
+            for status in [Status::WaitingForLeague, Status::InGame, Status::SetBorderless] {
+                let mut shared = Shared::lock(&data);
+                (shared.view.status, shared.view.reading_off) = (status, reading_off);
+                drop(shared);
+                let size = size_asked(&frame(&ctx, &mut shell, t, None, 0.0)).unwrap();
+                heights[usize::from(reading_off)].push(size.y);
+                // Once the size lands, nothing more is asked.
+                let fitted = Rect::from_min_size(Pos2::new(800.0, 400.0), size);
+                let f = frame(&ctx, &mut shell, t, Some(fitted), 32.0);
+                assert!(f.commands.is_empty(), "{status:?}, reading off {reading_off}: {:?}", f.commands);
+            }
+        }
+        let [on, off] = heights;
+        assert!(off.windows(2).all(|w| w[0] == w[1]), "one height a run: {off:?}");
+        assert!(off[0] > on[0], "the notice adds to the window: {off:?} over {on:?}");
+    }
+
+    #[test]
     fn minimized_main_window_asks_nothing() {
         let t = Instant::now();
         let data = shared(t);

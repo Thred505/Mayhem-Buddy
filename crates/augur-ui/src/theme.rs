@@ -107,7 +107,9 @@ mod contrast_tests {
 
     #[test]
     fn the_window_texts_are_readable_on_the_window_ground() {
-        for (name, color) in [("TEXT", TEXT), ("SUB", SUB), ("DATA", DATA)] {
+        for (name, color) in
+            [("TEXT", TEXT), ("SUB", SUB), ("DATA", DATA), ("INK (the reading-off notice)", INK)]
+        {
             let ratio = contrast(color, BG);
             assert!(ratio >= 4.5, "{name} is {ratio:.2}:1 on the window ground");
         }
