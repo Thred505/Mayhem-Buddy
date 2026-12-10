@@ -47,6 +47,10 @@ pub struct Digest {
     /// The pair, build or path rule that made it (`RULE`).
     #[serde(default)]
     pub rule: u32,
+    /// The Data Dragon version its items were judged with (AP/AD weights, finished and sold items).
+    /// A digest from another version is read again, never reused or resumed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ddragon: String,
     /// ARAMKit's data set, e.g. "data/16.23-20261202-0210df8b018f".
     pub data_path: String,
     /// Every champion file was read. A digest that isn't complete is resumed, not reused.
@@ -333,7 +337,52 @@ fn main_family(archetypes: Vec<(Family, u64)>) -> Option<Family> {
     totals.into_iter().rev().max_by_key(|t| t.1).map(|t| t.0)
 }
 
-/// The digest for ARAMKit's current data set. A complete `previous` for the same set and rule is
+/// A renamed field at ARAMKit reads as "none" for every champion (every part but `augments`
+/// defaults to empty), and the empty digest would then be saved and reused. So a part that falls
+/// under half of `before`'s champions, or to none where it had some, stops the build unsaved.
+pub fn check_against(before: &Digest, next: &Digest) -> Result<(), String> {
+    let parts = [
+        ("strong pairs", before.strong.len(), next.strong.len()),
+        ("builds", before.builds.len(), next.builds.len()),
+        ("item paths", before.paths.len(), next.paths.len()),
+        ("4th items", before.fourth.len(), next.fourth.len()),
+    ];
+    let low: Vec<String> = parts
+        .iter()
+        .filter(|(_, was, now)| now * 2 < *was)
+        .map(|(what, was, now)| format!("{what} for {now} champions, down from {was}"))
+        .collect();
+    if low.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "ARAMKit {}: {}. Its format may have changed, so the digest isn't saved. If ARAMKit really has \
+         this little, delete data/{DIGEST_FILE} and build again to take it",
+        next.data_path,
+        low.join(", ")
+    ))
+}
+
+/// What a new digest is compared with:
+/// - the saved one, when it's complete;
+/// - the committed one, when the saved one is partial (a stopped download saves what it read over
+///   the complete one);
+/// - nothing, when there's no saved digest. Deleting it is how a maintainer takes what ARAMKit has.
+pub fn baseline(
+    saved: Option<&Digest>,
+    committed: impl FnOnce() -> Result<Option<String>, String>,
+) -> Result<Option<Digest>, String> {
+    match saved {
+        None => Ok(None),
+        Some(d) if d.complete => Ok(Some(d.clone())),
+        Some(_) => {
+            let committed = committed().map_err(|e| format!("the committed ARAMKit digest: {e}"))?;
+            Ok(committed.map(|s| Digest::from_json(&s)).transpose()?.filter(|d| d.complete))
+        }
+    }
+}
+
+/// The digest for ARAMKit's current data set. A complete `previous` for the same set, rule and Data Dragon version is
 /// reused, so only `versions.json` is downloaded; an incomplete one is resumed. Otherwise every
 /// champion file is read, `pause` apart. When a champion file fails, what was read so far comes
 /// back in `Stopped::partial` so the caller can save it.
@@ -343,6 +392,7 @@ pub fn fetch_digest(
     previous: Option<&Digest>,
     pause: Duration,
     items: &Items,
+    ddragon: &str,
 ) -> Result<Digest, Stopped> {
     let stop = |error: String| Stopped { partial: None, error };
     let versions = fetch
@@ -350,12 +400,13 @@ pub fn fetch_digest(
         .and_then(text)
         .map_err(stop)?;
     let data_path = data_path(&versions).map_err(stop)?;
-    let same = previous.filter(|p| p.data_path == data_path && p.rule == RULE);
+    let same = previous.filter(|p| p.data_path == data_path && p.rule == RULE && p.ddragon == ddragon);
     if let Some(p) = same.filter(|p| p.complete) {
         return Ok(p.clone());
     }
     let mut digest = same.cloned().unwrap_or(Digest {
         rule: RULE,
+        ddragon: ddragon.to_string(),
         data_path: data_path.clone(),
         complete: false,
         done: Vec::new(),
@@ -620,7 +671,7 @@ mod tests {
     #[test]
     fn downloads_a_new_data_set_and_reuses_a_known_one() {
         let f = fake();
-        let d = fetch_digest(&f, "B", None, Duration::ZERO, &items()).unwrap();
+        let d = fetch_digest(&f, "B", None, Duration::ZERO, &items(), "16.23.1").unwrap();
         assert_eq!(d.data_path, "data/16.23-20261202-0210df8b018f");
         assert_eq!(d.pairs, BTreeMap::from([(22, vec![[1388, 2087]])]), "Annie has no pair");
         assert_eq!(
@@ -639,16 +690,22 @@ mod tests {
         assert_eq!(*f.caps.borrow(), want, "each file is asked with its own cap");
         assert_eq!((VERSIONS_MAX_BYTES, RANKINGS_MAX_BYTES, MAX_FILE), (64 * 1024, 4 << 20, 2 << 20));
         let again = fake();
-        assert_eq!(fetch_digest(&again, "B", Some(&d), Duration::ZERO, &items()).unwrap(), d);
+        assert_eq!(fetch_digest(&again, "B", Some(&d), Duration::ZERO, &items(), "16.23.1").unwrap(), d);
         assert_eq!(*again.asked.borrow(), vec!["B/data/versions.json"], "same data set: one small file");
         assert_eq!(Digest::from_json(&d.to_json()).unwrap(), d);
         let old_rule = Digest { rule: RULE - 1, ..d.clone() };
         let third = fake();
-        assert_eq!(fetch_digest(&third, "B", Some(&old_rule), Duration::ZERO, &items()).unwrap(), d);
+        assert_eq!(
+            fetch_digest(&third, "B", Some(&old_rule), Duration::ZERO, &items(), "16.23.1").unwrap(),
+            d
+        );
         assert_eq!(third.asked.borrow().len(), 4, "an older rule reads everything again");
         let old_set = Digest { data_path: "data/16.22-20261115-1574a0cb06d7".into(), ..d.clone() };
         let fourth = fake();
-        assert_eq!(fetch_digest(&fourth, "B", Some(&old_set), Duration::ZERO, &items()).unwrap(), d);
+        assert_eq!(
+            fetch_digest(&fourth, "B", Some(&old_set), Duration::ZERO, &items(), "16.23.1").unwrap(),
+            d
+        );
         assert_eq!(fourth.asked.borrow().len(), 4, "a new data set reads everything again");
     }
 
@@ -693,19 +750,24 @@ mod tests {
     fn a_stopped_download_hands_back_what_it_read_and_resumes_from_it() {
         let mut f = fake();
         f.bodies.retain(|u, _| !u.ends_with("/1.json"));
-        let stopped = fetch_digest(&f, "B", None, Duration::ZERO, &items()).unwrap_err();
+        let stopped = fetch_digest(&f, "B", None, Duration::ZERO, &items(), "16.23.1").unwrap_err();
         assert!(stopped.error.contains("ARAMKit champion 1") && stopped.error.contains("1.json: 404"));
         let partial = stopped.partial.unwrap();
         assert_eq!((partial.complete, partial.done.clone()), (false, vec![22]));
         let partial = Digest::from_json(&partial.to_json()).unwrap(); // saved and read back
         let resume = fake();
-        let d = fetch_digest(&resume, "B", Some(&partial), Duration::ZERO, &items()).unwrap();
+        let d = fetch_digest(&resume, "B", Some(&partial), Duration::ZERO, &items(), "16.23.1").unwrap();
         assert!(resume.asked.borrow().last().unwrap().ends_with("/1.json"));
         assert_eq!(resume.asked.borrow().len(), 3, "versions, rankings and the one missing champion");
         assert_eq!((d.complete, d.done.len()), (true, 0));
         assert_eq!(d.pairs, BTreeMap::from([(22, vec![[1388, 2087]])]));
         let none = Fake { bodies: HashMap::new(), asked: RefCell::new(vec![]), caps: RefCell::new(vec![]) };
-        assert!(fetch_digest(&none, "B", None, Duration::ZERO, &items()).unwrap_err().partial.is_none());
+        assert!(
+            fetch_digest(&none, "B", None, Duration::ZERO, &items(), "16.23.1")
+                .unwrap_err()
+                .partial
+                .is_none()
+        );
     }
 
     #[test]
@@ -781,7 +843,8 @@ mod tests {
         let p = "B/data/16.23-20261202-0210df8b018f/stats/all";
         let kayle = include_str!("../testdata/aramkit-kayle.json");
         f.bodies.insert(format!("{p}/champion-details/1.json"), kayle.to_string());
-        let d = fetch_digest(&f, "B", None, Duration::ZERO, &crate::builds::tests::items()).unwrap();
+        let d =
+            fetch_digest(&f, "B", None, Duration::ZERO, &crate::builds::tests::items(), "16.23.1").unwrap();
         assert_eq!(d.builds[&1].builds[0].items, vec![3115, 2510, 3124]);
         assert_eq!(d.main_build[&1], Family::Mix, "the main build word still reads a mix as a mix");
         assert!(!d.builds.contains_key(&22), "a file without builds has none");
@@ -803,7 +866,8 @@ mod tests {
               {"rank": 1, "sampleCount": 4000, "pickRate": 0.44, "winRate": 0.51,
                "items": [{"id": 2003}, {"id": 2003}, {"id": 1055}]}]}]}]}]}}}"#;
         f.bodies.insert(format!("{p}/champion-details/1.json"), file.to_string());
-        let d = fetch_digest(&f, "B", None, Duration::ZERO, &crate::builds::tests::items()).unwrap();
+        let d =
+            fetch_digest(&f, "B", None, Duration::ZERO, &crate::builds::tests::items(), "16.23.1").unwrap();
         assert_eq!(d.builds[&1].builds[0].starters, vec![2003, 2003, 1055]);
         let json = d.to_json();
         assert!(json.contains(r#""starters": [2003, 2003, 1055]"#), "{json}");
@@ -817,7 +881,8 @@ mod tests {
         let mut f = fake();
         let p = "B/data/16.23-20261202-0210df8b018f/stats/all";
         f.bodies.insert(format!("{p}/champion-details/1.json"), file.to_string());
-        let d = fetch_digest(&f, "B", None, Duration::ZERO, &crate::paths::tests::items()).unwrap();
+        let d =
+            fetch_digest(&f, "B", None, Duration::ZERO, &crate::paths::tests::items(), "16.23.1").unwrap();
         let path = |items, lift| ItemPath { items, lift };
         assert_eq!(
             d.paths[&1],
@@ -881,7 +946,7 @@ mod tests {
         let mut f = fake();
         let p = "B/data/16.23-20261202-0210df8b018f/stats/all";
         f.bodies.insert(format!("{p}/champion-details/1.json"), builds(&[("ap", 10, &[3089])]));
-        let d = fetch_digest(&f, "B", None, Duration::ZERO, &items()).unwrap();
+        let d = fetch_digest(&f, "B", None, Duration::ZERO, &items(), "16.23.1").unwrap();
         assert_eq!(d.main_build, BTreeMap::from([(1, Family::Ap)]));
         assert!(d.to_json().contains(r#""main_build": {"#) && d.to_json().contains(r#""1": "ap""#));
         assert_eq!(Digest::from_json(&d.to_json()).unwrap(), d);
@@ -891,6 +956,104 @@ mod tests {
         assert!(!loaded.to_json().contains("main_build"), "an empty map is left out");
         // A digest from the rule before this one is read again, and gains the field.
         let stale = Digest { rule: RULE - 1, main_build: BTreeMap::new(), ..d.clone() };
-        assert_eq!(fetch_digest(&f, "B", Some(&stale), Duration::ZERO, &items()).unwrap(), d);
+        assert_eq!(fetch_digest(&f, "B", Some(&stale), Duration::ZERO, &items(), "16.23.1").unwrap(), d);
+    }
+
+    /// A complete digest with `n` champions in each part.
+    fn sized(n: i64) -> Digest {
+        let ids = 1..=n;
+        Digest {
+            rule: RULE,
+            data_path: "data/x".into(),
+            complete: true,
+            strong: ids.clone().map(|i| (i, vec![[1, 2]])).collect(),
+            builds: ids.clone().map(|i| (i, ChampionBuilds::default())).collect(),
+            paths: ids.clone().map(|i| (i, Vec::new())).collect(),
+            fourth: ids.map(|i| (i, Vec::new())).collect(),
+            ..Digest::default()
+        }
+    }
+
+    #[test]
+    fn a_digest_with_under_half_of_any_part_is_refused_and_says_which() {
+        let before = sized(10);
+        assert_eq!(check_against(&before, &sized(5)), Ok(()), "half is still taken");
+        let mut thin = sized(10);
+        thin.strong = sized(4).strong;
+        thin.fourth.clear();
+        let err = check_against(&before, &thin).unwrap_err();
+        assert!(err.contains("strong pairs for 4 champions, down from 10"), "{err}");
+        assert!(err.contains("4th items for 0 champions, down from 10"), "{err}");
+        assert!(!err.contains("builds") && !err.contains("item paths"), "{err}");
+        assert!(err.contains("isn't saved") && err.contains("delete data/sources/aramkit.json"), "{err}");
+        assert_eq!(check_against(&sized(1), &sized(0)).map_err(|e| e.contains("down from 1")), Err(true));
+        assert_eq!(check_against(&Digest::default(), &sized(0)), Ok(()), "nothing to compare with");
+    }
+
+    #[test]
+    fn the_baseline_is_the_saved_digest_when_complete_the_committed_one_after_a_stop_and_none_when_deleted() {
+        let never = || -> Result<Option<String>, String> { panic!("git isn't asked") };
+        let saved = sized(3);
+        assert_eq!(baseline(Some(&saved), never).unwrap(), Some(saved.clone()));
+        // Deleting the saved digest is the way to take what ARAMKit has (check_against's error says so).
+        assert_eq!(baseline(None, never).unwrap(), None);
+        let partial = Digest { complete: false, ..saved };
+        let committed = sized(7).to_json();
+        assert_eq!(baseline(Some(&partial), || Ok(Some(committed.clone()))).unwrap(), Some(sized(7)));
+        assert_eq!(baseline(Some(&partial), || Ok(None)).unwrap(), None);
+        let half = Digest { complete: false, ..sized(2) }.to_json();
+        assert_eq!(
+            baseline(Some(&partial), || Ok(Some(half))).unwrap(),
+            None,
+            "a committed partial isn't one"
+        );
+        let err = baseline(Some(&partial), || Err("git: no repo".into())).unwrap_err();
+        assert!(err.contains("git: no repo"), "{err}");
+    }
+
+    #[test]
+    fn the_rule_number_goes_with_the_rule_constants() {
+        // Raise RULE when any of these changes, so saved digests are read again; then update both.
+        assert_eq!(RULE, 7);
+        assert_eq!(
+            (MIN_GAMES, MIN_LIFT_OVER_MEDIAN, STRONG_LIFT_OVER_MEDIAN, MIN_PAIRS_TO_JUDGE, MAX_PAIRS),
+            (2000, 0.03, 0.015, 5, 3)
+        );
+        assert_eq!(
+            (
+                builds::MIN_SHARE,
+                builds::MIN_GAMES,
+                builds::CHOICE_SHARE,
+                builds::MIN_LIFT,
+                builds::MIN_LINK_GAMES
+            ),
+            (0.15, 20_000, 0.05, 2.0, 1000)
+        );
+        assert_eq!(
+            (builds::LINK_LEAD, builds::MAX_NEXT, builds::MAX_SETS, builds::MIN_START_GAMES),
+            (1.5, 3, 5, 1_000)
+        );
+        assert_eq!(
+            (
+                paths::MIN_PATH_GAMES,
+                paths::MIN_FOURTH_GAMES,
+                paths::MIN_FOURTH_SHARE,
+                paths::MAX_PATHS,
+                paths::MAX_FOURTH
+            ),
+            (1_000, 1_000, 0.02, 10, 8)
+        );
+    }
+
+    #[test]
+    fn a_digest_judged_on_another_data_dragon_version_is_read_again() {
+        let net = fake();
+        let d = fetch_digest(&net, "B", None, Duration::ZERO, &items(), "16.23.1").unwrap();
+        assert_eq!(d.ddragon, "16.23.1");
+        let asked = net.asked.borrow().len();
+        assert_eq!(fetch_digest(&net, "B", Some(&d), Duration::ZERO, &items(), "16.23.1").unwrap(), d);
+        assert_eq!(net.asked.borrow().len(), asked + 1, "same version: only versions.json");
+        fetch_digest(&net, "B", Some(&d), Duration::ZERO, &items(), "16.24.1").unwrap();
+        assert!(net.asked.borrow().len() > asked + 2, "a new Data Dragon version reads every champion again");
     }
 }

@@ -96,7 +96,8 @@ fn build(dir: &Path) -> Result<(), String> {
     let kiwi_bin = get(kiwi::KIWI_BIN_URL, kiwi::KIWI_BIN_MAX_BYTES)?;
     let texts = kiwi::augment_texts(&kiwi_bin, &get(kiwi::STRINGTABLE_URL, kiwi::STRINGTABLE_MAX_BYTES)?)?;
     let auto = tags::draft_all(&augments, &texts);
-    // Written with starter.json once every download has worked, so a failed build changes nothing.
+    // Written with starter.json once every download has worked, so a failed build changes nothing but the
+    // ARAMKit digest, which a stopped download keeps so the next one resumes.
     let auto_json = tags::auto_json(&augments, &auto);
     let edits_json = read_or_empty(&dir.join("tags.edits.json"))?;
     let warnings = tags::apply(&mut augments, &auto, &tags::load_edits(&edits_json)?);
@@ -217,11 +218,14 @@ fn build_styles(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("{}: {e}", digest_path.display())),
     };
-    // Saved at once, and also when the download stops part way: it only reflects ARAMKit's data,
-    // so a later failure needn't download it again, and a stopped one resumes.
+    // Compared before saving: a format change at ARAMKit must not become the saved digest.
+    let compare_with =
+        aramkit::baseline(previous_digest.as_ref(), || bump::git_show(dir, "HEAD", aramkit::DIGEST_FILE))?;
+    // Saved once it passes `check_against`, and also when the download stops part way: it only reflects
+    // ARAMKit's data, so a later failure needn't download it again, and a stopped one resumes.
     let save_digest = |d: &aramkit::Digest| -> Result<(), String> {
         std::fs::create_dir_all(dir.join("sources")).map_err(|e| format!("data/sources: {e}"))?;
-        write(&digest_path, &d.to_json())
+        write_all(dir, &[(aramkit::DIGEST_FILE, d.to_json().as_bytes())])
     };
     let digest = match aramkit::fetch_digest(
         http,
@@ -229,6 +233,7 @@ fn build_styles(
         previous_digest.as_ref(),
         Duration::from_secs(1),
         &items,
+        &version,
     ) {
         Ok(d) => d,
         Err(stopped) => {
@@ -239,6 +244,9 @@ fn build_styles(
             return Err(stopped.error);
         }
     };
+    if let Some(before) = &compare_with {
+        aramkit::check_against(before, &digest)?;
+    }
     save_digest(&digest)?;
     let aramkit_ref = |id| aramkit::champion_url(aramkit::BASE, &digest.data_path, id);
     // Autos that won't ship take no part in naming.
@@ -560,11 +568,12 @@ fn read_optional(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
-/// Writes every file as `<name>.tmp`, then renames them all, so a failure part way leaves each target as
-/// it was. A rename failing after the first one can still leave a mix of old and new files; the
+/// Writes every file as `<name>.<pid>.tmp`, then renames them all, so a failure part way leaves each
+/// target as it was. The process id keeps two builds in one checkout from renaming each other's
+/// half-written file. A rename failing after the first one can still leave a mix of old and new files; the
 /// window is tiny, because a rename needs no disk space.
 fn write_all(dir: &Path, files: &[(&str, &[u8])]) -> Result<(), String> {
-    let temp = |name: &str| dir.join(format!("{name}.tmp"));
+    let temp = |name: &str| dir.join(format!("{name}.{}.tmp", std::process::id()));
     let mut made: Vec<PathBuf> = Vec::new();
     let undo = |made: &[PathBuf]| made.iter().for_each(|p| drop(std::fs::remove_file(p)));
     for (name, bytes) in files {
@@ -682,7 +691,7 @@ fn loadable_icons(icons: &Icons) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod write_all_tests {
     use super::write_all;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("augur-data-{tag}-{}", std::process::id()));
@@ -691,13 +700,28 @@ mod write_all_tests {
         dir
     }
 
+    /// Every `*.tmp` under `dir`, files or folders, as paths below it.
+    fn leftovers(dir: &Path) -> Vec<String> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".tmp") {
+                out.push(name);
+            } else if e.path().is_dir() {
+                out.extend(leftovers(&e.path()).into_iter().map(|n| format!("{name}/{n}")));
+            }
+        }
+        out
+    }
+
     #[test]
     fn writes_every_file_and_leaves_no_temporary_file() {
         let dir = temp_dir("all");
-        write_all(&dir, &[("a.json", b"one"), ("b.bin", b"two")]).unwrap();
+        std::fs::create_dir(dir.join("sources")).unwrap();
+        write_all(&dir, &[("a.json", b"one"), ("sources/b.json", b"two")]).unwrap();
         assert_eq!(std::fs::read(dir.join("a.json")).unwrap(), b"one");
-        assert_eq!(std::fs::read(dir.join("b.bin")).unwrap(), b"two");
-        assert!(!dir.join("a.json.tmp").exists() && !dir.join("b.bin.tmp").exists());
+        assert_eq!(std::fs::read(dir.join("sources/b.json")).unwrap(), b"two");
+        assert_eq!(leftovers(&dir), Vec::<String>::new());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -705,12 +729,12 @@ mod write_all_tests {
     fn a_failure_on_the_second_file_changes_nothing() {
         let dir = temp_dir("fail");
         std::fs::write(dir.join("a.json"), b"old").unwrap();
-        // A folder where the second file's temporary file must go.
-        std::fs::create_dir(dir.join("b.bin.tmp")).unwrap();
+        // A folder where the second file's temporary file must go; the name carries the process id.
+        std::fs::create_dir(dir.join(format!("b.bin.{}.tmp", std::process::id()))).unwrap();
         let result = write_all(&dir, &[("a.json", b"new"), ("b.bin", b"two")]);
         assert!(result.is_err());
         assert_eq!(std::fs::read(dir.join("a.json")).unwrap(), b"old");
-        assert!(!dir.join("a.json.tmp").exists());
+        assert_eq!(leftovers(&dir), vec![format!("b.bin.{}.tmp", std::process::id())], "only the folder");
         assert!(!dir.join("b.bin").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
