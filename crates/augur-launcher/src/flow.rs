@@ -284,7 +284,7 @@ fn couldnt_download(problem: &str) -> String {
 }
 
 fn couldnt_install(problem: &str) -> String {
-    format!("Augur couldn't install the update. Start Augur again.\n\n{problem}")
+    format!("Augur couldn't finish installing. Start Augur again.\n\n{problem}")
 }
 
 /// Tells the splash the update is over when dropped.
@@ -574,7 +574,7 @@ mod tests {
         assert!(!w.start(&net, &system));
         let told = system.told();
         assert_eq!(told.len(), 1, "{told:?}");
-        assert!(told[0].starts_with("Augur couldn't install the update. Start Augur again.\n\n"), "{told:?}");
+        assert!(told[0].starts_with("Augur couldn't finish installing. Start Augur again.\n\n"), "{told:?}");
         assert!(w.log_text().contains("couldn't install v0.5.0: "), "{}", w.log_text());
     }
 
