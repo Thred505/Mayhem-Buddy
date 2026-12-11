@@ -292,6 +292,29 @@ fn fit_warnings_are_said_once_until_they_change() {
 }
 
 #[test]
+fn a_cached_list_s_many_warnings_are_said_as_twenty_lines_and_a_count() {
+    // `styles()` as a newer cache, with 25 entries that don't parse ahead of its one style.
+    let data = logs_dir("many-warnings-data");
+    std::fs::create_dir_all(&data).unwrap();
+    let head = styles().to_json().replace("\"version\": 3", "\"version\": 4");
+    let at = head.find("\"styles\": [").unwrap() + "\"styles\": [".len();
+    let json = format!("{}{}{}", &head[..at], "{},".repeat(25), &head[at..]);
+    std::fs::write(data.join(augur_core::styles::STYLES_FILE), json).unwrap();
+    let (list, note, warnings) = augur_core::styles::load_noted(&data, &styles());
+    assert_eq!((list.version, note), (4, None));
+    let dir = logs_dir("many-warnings");
+    let ocr = FakeOcr(None);
+    let mut r = Runner::new(&ocr, pack(), &dir, Instant::now());
+    r.swap_styles(list, "cached", &warnings);
+    let log = read_log(&dir, "augur.log");
+    assert_eq!(log.matches("Play styles: style #").count(), 20, "{log}");
+    assert!(log.contains("Play styles: style #20: missing field `id`, dropped\n"), "{log}");
+    assert!(log.contains("Play styles: 5 more warnings\n"), "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+#[test]
 fn says_once_a_game_that_league_took_too_long_to_answer() {
     let dir = logs_dir("deadline");
     let ocr = FakeOcr(None);

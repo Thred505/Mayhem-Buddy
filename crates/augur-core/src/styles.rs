@@ -388,7 +388,8 @@ struct Loose {
 
 impl StylePack {
     /// Parse a list. A style that doesn't parse or doesn't check out is dropped and named in the
-    /// warnings; the rest load. A broken top level or a newer schema is an error.
+    /// warnings (the first 20, each cut to one line of 200 characters, then a count: see `Warnings`);
+    /// the rest load. A broken top level or a newer schema is an error.
     pub fn from_json(json: &str) -> Result<(StylePack, Vec<String>), String> {
         let loose: Loose = serde_json::from_str(json).map_err(|e| format!("styles: {e}"))?;
         if loose.schema == 0 || loose.schema > SCHEMA {
@@ -407,7 +408,7 @@ impl StylePack {
             item_gold: loose.item_gold,
             parts: loose.parts,
         };
-        let mut warnings = Vec::new();
+        let mut warnings = Warnings::default();
         let unnamed = |list: &mut Vec<i64>| {
             let before = list.len();
             list.retain(|item| pack.items.contains_key(item));
@@ -430,7 +431,9 @@ impl StylePack {
         for (i, value) in loose.styles.into_iter().enumerate() {
             match parse_style(value, &pack) {
                 Ok((style, w)) if seen.insert(style.id.clone()) => {
-                    warnings.extend(w);
+                    for warning in w {
+                        warnings.push(warning);
+                    }
                     pack.styles.push(style);
                 }
                 Ok((style, _)) => {
@@ -439,7 +442,7 @@ impl StylePack {
                 Err(e) => warnings.push(format!("style #{}: {e}, dropped", i + 1)),
             }
         }
-        Ok((pack, warnings))
+        Ok((pack, warnings.into_lines()))
     }
 
     pub fn to_json(&self) -> String {
@@ -452,9 +455,10 @@ impl StylePack {
 
     /// Fit the list to the augments this patch has. Unknown augment ids are taken out of
     /// `core` and `support`; a style left with no core is dropped, and so is an auto chain left
-    /// with fewer than two members (its `full` shrinks with it). Returns what changed.
+    /// with fewer than two members (its `full` shrinks with it). Returns what changed, kept as
+    /// `from_json`'s warnings are.
     pub fn retain_known(&mut self, data: &DataPack) -> Vec<String> {
-        let mut warnings = Vec::new();
+        let mut warnings = Warnings::default();
         for s in &mut self.styles {
             for (list, what) in [(&mut s.core, "core"), (&mut s.support, "support")] {
                 let before = list.len();
@@ -482,8 +486,54 @@ impl StylePack {
             traps.retain(|id| data.augment(*id).is_some());
         }
         self.traps.retain(|_, t| !t.is_empty());
-        warnings
+        warnings.into_lines()
     }
+}
+
+/// How many of a list's warnings are kept, and how many characters each keeps. A hand-edited cache
+/// can hold hundreds of thousands of bad entries in its 2 MiB, or one entry quoting megabytes, and
+/// a cached list's warnings are said in augur.log at every start.
+const KEPT_WARNINGS: usize = 20;
+const WARNING_CHARS: usize = 200;
+
+/// A list's warnings as they're kept: the first `KEPT_WARNINGS`, each on one line and cut to
+/// `WARNING_CHARS` characters. The rest are only counted, in one last line.
+#[derive(Default)]
+struct Warnings {
+    kept: Vec<String>,
+    more: usize,
+}
+
+impl Warnings {
+    fn push(&mut self, warning: String) {
+        if self.kept.len() < KEPT_WARNINGS {
+            self.kept.push(one_line(&warning));
+        } else {
+            self.more += 1;
+        }
+    }
+
+    fn into_lines(mut self) -> Vec<String> {
+        match self.more {
+            0 => {}
+            1 => self.kept.push("1 more warning".into()),
+            n => self.kept.push(format!("{n} more warnings")),
+        }
+        self.kept
+    }
+}
+
+/// `text` on one line of at most `WARNING_CHARS` characters, with "…" when it was cut. A style's id
+/// is quoted as it's written, so a line break in it would start a line of its own in augur.log:
+/// control characters, and the line and paragraph separators, become spaces.
+fn one_line(text: &str) -> String {
+    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    let mut line: String =
+        text.chars().take(WARNING_CHARS).map(|c| if breaks(c) { ' ' } else { c }).collect();
+    if text.chars().nth(WARNING_CHARS).is_some() {
+        line.push('…');
+    }
+    line
 }
 
 fn parse_style(mut value: Value, pack: &StylePack) -> Result<(Style, Vec<String>), String> {
@@ -588,8 +638,8 @@ pub fn load(cache_dir: &Path, starter: &StylePack) -> StylePack {
 }
 
 /// `load`, and when a cache file was there but refused, a note saying why, and the cached list's
-/// own warnings (empty when the built-in list is used). No cache file, and a cache that is simply
-/// not newer, give no note.
+/// own warnings, kept as `from_json`'s are (empty when the built-in list is used). No cache file,
+/// and a cache that is simply not newer, give no note.
 pub fn load_noted(cache_dir: &Path, starter: &StylePack) -> (StylePack, Option<String>, Vec<String>) {
     let path = cache_dir.join(STYLES_FILE);
     if !path.exists() {
@@ -642,7 +692,7 @@ pub struct Refreshed {
     /// New icons, when the list changed and its icons arrived. `None` keeps the current ones.
     pub icons: Option<Icons>,
     pub outcome: Outcome,
-    /// Styles dropped or trimmed while loading the new list.
+    /// Styles dropped or trimmed while loading the new list, kept as `from_json`'s are.
     pub warnings: Vec<String>,
 }
 
@@ -651,6 +701,7 @@ pub struct Refreshed {
 pub struct Newer {
     json: String,
     list: StylePack,
+    /// The list's own warnings, kept as `from_json`'s are.
     warnings: Vec<String>,
 }
 
@@ -1247,6 +1298,87 @@ pub(crate) mod tests {
         cached["version"] = 3.into();
         std::fs::write(dir.join(STYLES_FILE), cached.to_string()).unwrap();
         assert_eq!(load_noted(&dir, &starter), (starter.clone(), None, vec![]));
+    }
+
+    /// `sample_styles(4)`'s JSON with `n` copies of `entry` ahead of its two styles.
+    fn with_entries(entry: &str, n: usize) -> String {
+        let head = sample_styles(4).to_json();
+        let at = head.find("\"styles\": [").unwrap() + "\"styles\": [".len();
+        let entries = format!("{entry},").repeat(n);
+        format!("{}{entries}{}", &head[..at], &head[at..])
+    }
+
+    #[test]
+    fn a_list_keeps_its_first_twenty_warnings_and_counts_the_rest() {
+        for (bad, more) in [(20, None), (21, Some("1 more warning")), (25, Some("5 more warnings"))] {
+            let (pack, warnings) = StylePack::from_json(&with_entries("{}", bad)).unwrap();
+            assert_eq!(pack.styles.len(), 2, "{bad}: the good styles still load");
+            assert_eq!(warnings.get(20).map(String::as_str), more, "{bad}");
+            assert_eq!(warnings.len(), 20 + usize::from(more.is_some()), "{bad}: {warnings:?}");
+            assert_eq!(warnings[0], "style #1: missing field `id`, dropped");
+            assert_eq!(warnings[19], "style #20: missing field `id`, dropped");
+        }
+    }
+
+    #[test]
+    fn each_kept_warning_is_one_line_of_at_most_200_characters() {
+        // serde quotes the value it refused, whole: a hand edit can make that megabytes.
+        let long = format!(r#"{{"full": "{}"}}"#, "é".repeat(1 << 20));
+        let (_, warnings) = StylePack::from_json(&with_entries(&long, 1)).unwrap();
+        let w = &warnings[0];
+        let start: String = w.chars().take(60).collect();
+        assert_eq!(w.chars().count(), 201, "{start}");
+        assert!(w.starts_with("style #1: invalid type: string \"é") && w.ends_with("é…"), "{start}");
+        // Exactly 200 characters, multi-byte ones too, stay whole.
+        assert_eq!(one_line(&"€".repeat(200)), "€".repeat(200));
+        assert_eq!(one_line(&"€".repeat(201)), format!("{}…", "€".repeat(200)));
+    }
+
+    #[test]
+    fn a_style_id_s_line_break_stays_on_its_line() {
+        // A style's id is quoted as it's written: a line break in it must not start a line in
+        // augur.log (a lone \r does in Notepad, U+2028 and U+2029 do in a browser).
+        let mut v: Value = serde_json::from_str(&sample_styles(4).to_json()).unwrap();
+        v["styles"][0]["id"] = "missile\r\n\tloop\u{2028}\u{2029}x".into();
+        let first = v["styles"][0].clone();
+        v["styles"].as_array_mut().unwrap().push(first);
+        let (_, warnings) = StylePack::from_json(&v.to_string()).unwrap();
+        assert_eq!(warnings, vec!["style missile   loop  x: a second entry with this id, dropped"]);
+    }
+
+    #[test]
+    fn retain_known_keeps_its_first_twenty_warnings_and_counts_the_rest() {
+        let mut styles = sample_styles(1);
+        let loop_style = styles.styles[0].clone();
+        for i in 0..30 {
+            styles.styles.push(Style { id: format!("loop-{i}"), ..loop_style.clone() });
+        }
+        let mut data = sample_pack();
+        data.augments.retain(|a| a.id != 1003); // each of the 31 loops loses its support augment
+        let warnings = styles.retain_known(&data);
+        assert_eq!(warnings.len(), 21, "{warnings:?}");
+        assert_eq!(
+            warnings[0],
+            "style missile-loop: 1 support augment(s) aren't in this patch's Mayhem list"
+        );
+        assert_eq!(warnings[20], "11 more warnings");
+        assert_eq!(styles.styles.len(), 32, "the styles themselves are all kept");
+    }
+
+    #[test]
+    fn a_cache_at_the_size_cap_full_of_bad_entries_keeps_21_short_warnings() {
+        let dir = temp_dir("styles-load-many-warnings");
+        let n = (MAX_STYLES_BYTES - sample_styles(4).to_json().len()) / 3;
+        let json = with_entries("{}", n);
+        assert!(json.len() <= MAX_STYLES_BYTES, "{} B", json.len());
+        std::fs::write(dir.join(STYLES_FILE), &json).unwrap();
+        let (pack, note, warnings) = load_noted(&dir, &sample_styles(3));
+        assert_eq!((pack.version, pack.styles.len(), note), (4, 2, None));
+        assert_eq!(warnings.len(), 21);
+        assert_eq!(warnings[20], format!("{} more warnings", n - 20));
+        let bytes: usize = warnings.iter().map(String::len).sum();
+        assert!(bytes < 2048, "{bytes} B kept");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
