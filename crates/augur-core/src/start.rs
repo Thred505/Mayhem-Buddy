@@ -30,7 +30,7 @@ pub const POTIONS: [i64; 3] = [2003, 2031, 2033];
 /// Why the starting items ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartGone {
-    /// You hold every starting item.
+    /// You hold a starting set whole.
     AllBought,
     /// You bought this item, and the starting items don't list it (a base id).
     OffList(i64),
@@ -85,8 +85,8 @@ enum StartPhase {
 }
 
 /// When the starting items show: once an answer says `START_AT` past the game's start, on a clock
-/// seen running, at the first pass with no cards drawn; until you hold every starting item, buy an
-/// item they don't list, or `START_CAP`, whichever comes first. The game's start is its `GameStart`
+/// seen running, at the first pass with no cards drawn; until you hold either set whole, buy an
+/// item neither lists, or `START_CAP`, whichever comes first. The game's start is its `GameStart`
 /// event; in a game whose answers list no events, 0 on its clock. A clock runs when it moved at
 /// least half as far as this PC's since the answer before: a loading screen's, frozen or creeping,
 /// never does. The items held count from the game's first answer, so a starter held then isn't
@@ -118,26 +118,35 @@ fn copies(ids: &[i64], id: i64) -> usize {
 }
 
 impl StartWindow {
-    /// One answer from the game: the item ids you hold, once per copy, your champion's starting
-    /// items, and the game's clock (`gameTime`). How they ended, when this answer ends them.
+    /// One answer from the game: the item ids you hold, once per copy, your champion's starting sets
+    /// (`starts`: one, or the most played and a better-winning one), and the game's clock (`gameTime`).
+    /// How they ended, when this answer ends them: either set held whole ends them, and so does a buy
+    /// that neither set lists.
     pub fn answer(
         &mut self,
         items: &[i64],
-        starters: &[i64],
+        starts: &[Vec<i64>],
         clock: Option<Duration>,
         game_start: GameStart,
         now: Instant,
     ) -> Option<StartEnd> {
-        let listed = !starters.is_empty();
-        // Potions are left out on both sides: never listed, and never a buy.
-        let starters: Vec<i64> =
-            starters.iter().map(|id| base_item(*id)).filter(|id| !POTIONS.contains(id)).collect();
-        // Poro-Snax and the trinkets come and go without a buy, unless the start lists them.
+        let listed = starts.iter().any(|s| !s.is_empty());
+        // Potions are left out on both sides: never listed, and never a buy. A set of only potions is
+        // no set.
+        let sets: Vec<Vec<i64>> = starts
+            .iter()
+            .map(|s| {
+                s.iter().map(|id| base_item(*id)).filter(|id| !POTIONS.contains(id)).collect::<Vec<i64>>()
+            })
+            .filter(|s| !s.is_empty())
+            .collect();
+        let lists = |id: &i64| sets.iter().any(|s| s.contains(id));
+        // Poro-Snax and the trinkets come and go without a buy, unless a set lists them.
         let now_held: Vec<i64> = items
             .iter()
             .map(|id| base_item(*id))
             .filter(|id| !POTIONS.contains(id))
-            .filter(|id| !NOT_A_BUY.contains(id) || starters.contains(id))
+            .filter(|id| !NOT_A_BUY.contains(id) || lists(id))
             .collect();
         let baseline = self.baseline.get_or_insert_with(|| now_held.clone());
         // The most copies ever held, and beyond the baseline's: neither goes down.
@@ -185,17 +194,18 @@ impl StartWindow {
             }
             self.phase = StartPhase::Due { at: now, clock };
         }
-        if starters.is_empty() {
+        if sets.is_empty() {
             // A start of only potions: said once, when they would have been armed.
             let end = matches!(self.phase, StartPhase::Due { .. })
                 .then_some(StartEnd::NotShown(StartGone::OnlyPotions));
             self.phase = StartPhase::Over;
             return end;
         }
-        let why = if starters.iter().all(|id| copies(&self.held, *id) >= copies(&starters, *id)) {
+        let held_whole = |s: &Vec<i64>| s.iter().all(|id| copies(&self.held, *id) >= copies(s, *id));
+        let why = if sets.iter().any(held_whole) {
             StartGone::AllBought
         } else {
-            StartGone::OffList(*self.bought.iter().find(|id| !starters.contains(id))?)
+            StartGone::OffList(*self.bought.iter().find(|id| !lists(id))?)
         };
         let (phase, end) = match self.phase {
             StartPhase::Due { .. } => (StartPhase::Over, Some(StartEnd::NotShown(why))),
@@ -322,6 +332,102 @@ mod tests {
         Some(Duration::from_secs(s))
     }
 
+    /// Most tests judge one starting set.
+    trait OneSet {
+        fn one(
+            &mut self,
+            items: &[i64],
+            starters: &[i64],
+            clock: Option<Duration>,
+            start: GameStart,
+            now: Instant,
+        ) -> Option<StartEnd>;
+    }
+
+    impl OneSet for StartWindow {
+        fn one(
+            &mut self,
+            items: &[i64],
+            starters: &[i64],
+            clock: Option<Duration>,
+            start: GameStart,
+            now: Instant,
+        ) -> Option<StartEnd> {
+            self.answer(items, &[starters.to_vec()], clock, start, now)
+        }
+    }
+
+    /// Long Sword and Guardian's Blade; Long Sword and Pickaxe.
+    fn two() -> Vec<Vec<i64>> {
+        vec![vec![1036, 3177], vec![1036, 1037]]
+    }
+
+    /// A game from `t` with `starts`, its clock 1 ms ahead of this PC's, holding nothing: shown at 10 s.
+    fn shown_with(t: Instant, starts: &[Vec<i64>]) -> StartWindow {
+        let mut w = StartWindow::default();
+        for wall in (0..=10_000).step_by(2_000) {
+            assert_eq!(w.answer(&[], starts, ms(wall + 1), LISTED, at(t, wall)), None);
+        }
+        assert!(w.show(at(t, 10_000), false));
+        w
+    }
+
+    #[test]
+    fn with_two_sets_either_one_held_ends_it_and_only_a_buy_neither_lists_is_off_the_list() {
+        let t = Instant::now();
+        let sets = two();
+        let gone = |why| Some(StartEnd::Gone(why));
+        let answer = |w: &mut StartWindow, items: &[i64], wall: u64| {
+            w.answer(items, &sets, ms(wall + 1), LISTED, at(t, wall))
+        };
+        let mut w = shown_with(t, &sets);
+        assert_eq!(answer(&mut w, &[1036], 12_000), None, "Long Sword is in both");
+        assert_eq!(answer(&mut w, &[1036, 3177], 14_000), gone(StartGone::AllBought), "the first set");
+        let mut w = shown_with(t, &sets);
+        assert_eq!(
+            answer(&mut w, &[1037], 12_000),
+            None,
+            "Pickaxe: in the second set only, not off the list"
+        );
+        assert_eq!(answer(&mut w, &[1037, 1036], 14_000), gone(StartGone::AllBought), "the second set");
+        let mut w = shown_with(t, &sets);
+        assert_eq!(answer(&mut w, &[1037, 3070], 12_000), gone(StartGone::OffList(3070)), "Tear: in neither");
+    }
+
+    #[test]
+    fn a_set_of_only_potions_is_no_set_beside_a_real_one_and_two_of_them_never_show() {
+        let t = Instant::now();
+        let sets = vec![vec![2003, 2003], vec![1056]];
+        let mut w = shown_with(t, &sets);
+        assert_eq!(
+            w.answer(&[], &sets, ms(12_001), LISTED, at(t, 12_000)),
+            None,
+            "nothing held isn't all bought"
+        );
+        let all = Some(StartEnd::Gone(StartGone::AllBought));
+        assert_eq!(w.answer(&[1056], &sets, ms(14_001), LISTED, at(t, 14_000)), all);
+        let only = vec![vec![2003], vec![2031, 2003]];
+        let mut w = StartWindow::default();
+        let ends: Vec<StartEnd> = (0..=10_000)
+            .step_by(2_000)
+            .filter_map(|wall| w.answer(&[], &only, ms(wall + 1), LISTED, at(t, wall)))
+            .collect();
+        assert_eq!(ends, vec![StartEnd::NotShown(StartGone::OnlyPotions)]);
+    }
+
+    #[test]
+    fn an_item_that_comes_without_a_buy_counts_when_either_set_lists_it() {
+        let t = Instant::now();
+        let sets = vec![vec![1056], vec![2052, 1036]];
+        let mut w = shown_with(t, &sets);
+        let all = Some(StartEnd::Gone(StartGone::AllBought));
+        assert_eq!(
+            w.answer(&[2052, 1036], &sets, ms(12_001), LISTED, at(t, 12_000)),
+            all,
+            "Poro-Snax listed by the second"
+        );
+    }
+
     /// Answers holding `items`, every 2 s of this PC's clock from `from` ms to `to` (and at `to`),
     /// the game's clock `lead` ms ahead of it and its start listed at 0: what they said.
     fn running(
@@ -338,7 +444,7 @@ mod tests {
         }
         walls
             .into_iter()
-            .filter_map(|wall| w.answer(items, starters, ms(wall + lead), LISTED, at(t, wall)))
+            .filter_map(|wall| w.one(items, starters, ms(wall + lead), LISTED, at(t, wall)))
             .collect()
     }
 
@@ -360,18 +466,18 @@ mod tests {
         );
         let mut w = StartWindow::default();
         // An answer without the game's clock arms nothing.
-        assert_eq!(w.answer(&[], &START, None, LISTED, t), None);
+        assert_eq!(w.one(&[], &START, None, LISTED, t), None);
         assert!(!w.open() && !w.show(at(t, 20_000), false));
         // The first with it, 4 s into the game, then 2 s on each: its clock runs, short of 10 s.
         for (wall, clock) in [(1_000, 4), (3_000, 6), (5_000, 8)] {
-            assert_eq!(w.answer(&[], &START, secs(clock), LISTED, at(t, wall)), None);
+            assert_eq!(w.one(&[], &START, secs(clock), LISTED, at(t, wall)), None);
         }
         // This PC's clock is no game clock: nothing shows before an answer says 10 s.
         assert!(!w.open() && !w.show(at(t, 6_999), false) && !w.showing(at(t, 6_999)));
-        assert_eq!(w.answer(&[], &START, ms(9_999), LISTED, at(t, 6_999)), None);
+        assert_eq!(w.one(&[], &START, ms(9_999), LISTED, at(t, 6_999)), None);
         assert!(!w.show(at(t, 6_999), false), "9.999 s is short of 10");
         // The answer that says 10 s: due, and it shows at that pass.
-        assert_eq!(w.answer(&[], &START, secs(10), LISTED, at(t, 7_000)), None);
+        assert_eq!(w.one(&[], &START, secs(10), LISTED, at(t, 7_000)), None);
         assert!(w.open());
         assert!(w.show(at(t, 7_000), false));
         assert!(!w.show(at(t, 7_500), false), "once");
@@ -379,7 +485,7 @@ mod tests {
         assert_eq!(w.shown_into(), secs(10));
         assert_eq!(w.seen().crossed, secs(10));
         // Later answers change nothing.
-        assert_eq!(w.answer(&[], &START, secs(12), LISTED, at(t, 9_000)), None);
+        assert_eq!(w.one(&[], &START, secs(12), LISTED, at(t, 9_000)), None);
         assert!(w.showing(at(t, 9_000)));
     }
 
@@ -387,7 +493,7 @@ mod tests {
     fn a_clock_of_0_is_the_loading_screen_s_and_arms_nothing() {
         let t = Instant::now();
         let mut w = StartWindow::default();
-        assert_eq!(w.answer(&[], &START, Some(Duration::ZERO), LISTED, t), None);
+        assert_eq!(w.one(&[], &START, Some(Duration::ZERO), LISTED, t), None);
         assert!(!w.open());
         // The clock running from 3 s, 2 s later: due at the answer that says 10 s.
         assert_eq!(running(&mut w, &[], &START, t, (2_000, 9_000), 1_000), vec![]);
@@ -419,32 +525,32 @@ mod tests {
         let t = Instant::now();
         let mut w = StartWindow::default();
         // Augur's first answer 151.5 s into the game, and the next 2 s on: late, said once.
-        assert_eq!(w.answer(&[1042], &START, ms(151_500), LISTED, t), None);
+        assert_eq!(w.one(&[1042], &START, ms(151_500), LISTED, t), None);
         let late = StartEnd::NotShown(StartGone::Late(Duration::from_millis(153_500)));
-        assert_eq!(w.answer(&[1042], &START, ms(153_500), LISTED, at(t, 2_000)), Some(late));
+        assert_eq!(w.one(&[1042], &START, ms(153_500), LISTED, at(t, 2_000)), Some(late));
         assert!(!w.show(at(t, 2_000), false) && !w.open());
-        assert_eq!(w.answer(&[1042, 1001], &START, secs(156), LISTED, at(t, 4_000)), None, "said once");
+        assert_eq!(w.one(&[1042, 1001], &START, secs(156), LISTED, at(t, 4_000)), None, "said once");
         // At 60 s exactly: late.
         let mut w = StartWindow::default();
-        w.answer(&[], &START, secs(58), LISTED, t);
+        w.one(&[], &START, secs(58), LISTED, t);
         let late = Some(StartEnd::NotShown(StartGone::Late(START_LATE)));
-        assert_eq!(w.answer(&[], &START, secs(60), LISTED, at(t, 2_000)), late);
+        assert_eq!(w.one(&[], &START, secs(60), LISTED, at(t, 2_000)), late);
         // Just under it: due at that answer, as far into the game as it is.
         let mut w = StartWindow::default();
-        w.answer(&[], &START, ms(57_900), LISTED, t);
-        assert_eq!(w.answer(&[], &START, ms(59_900), LISTED, at(t, 2_000)), None);
+        w.one(&[], &START, ms(57_900), LISTED, t);
+        assert_eq!(w.one(&[], &START, ms(59_900), LISTED, at(t, 2_000)), None);
         assert!(w.show(at(t, 2_000), false));
         assert_eq!(w.shown_into(), ms(59_900));
         // Judged from the game's start: 61 s on a clock whose game started at 2 s is 59 s in.
         let mut w = StartWindow::default();
         let at_2 = GameStart::Listed(Duration::from_secs(2));
-        w.answer(&[], &START, secs(59), at_2, t);
-        assert_eq!(w.answer(&[], &START, secs(61), at_2, at(t, 2_000)), None);
+        w.one(&[], &START, secs(59), at_2, t);
+        assert_eq!(w.one(&[], &START, secs(61), at_2, at(t, 2_000)), None);
         assert!(w.show(at(t, 2_000), false));
         // A champion without starting items: nothing to say, late or not.
         let mut w = StartWindow::default();
-        w.answer(&[], &[], secs(300), LISTED, t);
-        assert_eq!(w.answer(&[], &[], secs(302), LISTED, at(t, 2_000)), None);
+        w.one(&[], &[], secs(300), LISTED, t);
+        assert_eq!(w.one(&[], &[], secs(302), LISTED, at(t, 2_000)), None);
         assert!(!w.open());
     }
 
@@ -452,16 +558,16 @@ mod tests {
     fn a_two_item_start_bought_one_item_at_a_time_goes_with_the_last() {
         let t = Instant::now();
         let mut w = shown(t);
-        assert_eq!(w.answer(&[1042], &START, secs(12), LISTED, at(t, 12_000)), None);
+        assert_eq!(w.one(&[1042], &START, secs(12), LISTED, at(t, 12_000)), None);
         assert_eq!(w.held(), vec![1042]);
         // Two Daggers: the id twice.
-        assert_eq!(w.answer(&[1042, 1042], &START, secs(14), LISTED, at(t, 14_000)), None);
+        assert_eq!(w.one(&[1042, 1042], &START, secs(14), LISTED, at(t, 14_000)), None);
         assert_eq!(w.held(), vec![1042, 1042]);
         assert!(w.showing(at(t, 14_000)), "Aether Wisp is still to buy");
         let all = Some(StartEnd::Gone(StartGone::AllBought));
-        assert_eq!(w.answer(&[1042, 1042, 3113], &START, secs(16), LISTED, at(t, 16_000)), all);
+        assert_eq!(w.one(&[1042, 1042, 3113], &START, secs(16), LISTED, at(t, 16_000)), all);
         assert!(!w.showing(at(t, 16_000)) && !w.open());
-        assert_eq!(w.answer(&[1042, 1042, 3113], &START, secs(18), LISTED, at(t, 18_000)), None, "said once");
+        assert_eq!(w.one(&[1042, 1042, 3113], &START, secs(18), LISTED, at(t, 18_000)), None, "said once");
     }
 
     #[test]
@@ -470,24 +576,20 @@ mod tests {
         let all = StartGone::AllBought;
         let mut w = shown(t);
         assert_eq!(
-            w.answer(&[3113, 1042, 1042], &START, secs(12), LISTED, at(t, 12_000)),
+            w.one(&[3113, 1042, 1042], &START, secs(12), LISTED, at(t, 12_000)),
             Some(StartEnd::Gone(all))
         );
         assert!(!w.showing(at(t, 12_000)) && w.ends().is_none());
         // Before it's due: it never shows, and the answer that would have made it due says so.
         let mut w = StartWindow::default();
         assert_eq!(running(&mut w, &[], &START, t, (0, 2_000), 1), vec![]);
-        assert_eq!(
-            w.answer(&[3113, 1042, 1042], &START, ms(4_001), LISTED, at(t, 4_000)),
-            None,
-            "not due yet"
-        );
+        assert_eq!(w.one(&[3113, 1042, 1042], &START, ms(4_001), LISTED, at(t, 4_000)), None, "not due yet");
         assert_eq!(
             running(&mut w, &[3113, 1042, 1042], &START, t, (6_000, 10_000), 1),
             vec![StartEnd::NotShown(all)]
         );
         assert!(!w.show(at(t, 10_000), false) && !w.open());
-        assert_eq!(w.answer(&[3113, 1042, 1042], &START, secs(12), LISTED, at(t, 12_000)), None, "said once");
+        assert_eq!(w.one(&[3113, 1042, 1042], &START, secs(12), LISTED, at(t, 12_000)), None, "said once");
         // A starter bought before it's due only leaves the list.
         let mut w = StartWindow::default();
         assert_eq!(running(&mut w, &[], &START, t, (0, 2_000), 1), vec![]);
@@ -501,16 +603,16 @@ mod tests {
         let t = Instant::now();
         let mut w = shown(t);
         // A mode copy of Aether Wisp is Aether Wisp.
-        assert_eq!(w.answer(&[223113], &START, secs(12), LISTED, at(t, 12_000)), None);
+        assert_eq!(w.one(&[223113], &START, secs(12), LISTED, at(t, 12_000)), None);
         assert_eq!(w.held(), vec![3113]);
         let mut w = shown(t);
         // A third Dagger is more than the start lists, and not off the list.
-        assert_eq!(w.answer(&[1042, 1042, 1042], &START, secs(12), LISTED, at(t, 12_000)), None);
+        assert_eq!(w.one(&[1042, 1042, 1042], &START, secs(12), LISTED, at(t, 12_000)), None);
         assert!(w.showing(at(t, 12_000)));
         let mut w = shown(t);
         let boots = StartGone::OffList(1001);
         assert_eq!(
-            w.answer(&[1042, 1001], &START, secs(12), LISTED, at(t, 12_000)),
+            w.one(&[1042, 1001], &START, secs(12), LISTED, at(t, 12_000)),
             Some(StartEnd::Gone(boots))
         );
         assert!(!w.showing(at(t, 12_000)));
@@ -528,9 +630,9 @@ mod tests {
         assert_eq!(NOT_A_BUY, [13, 2052, 3340, 3363, 3364]);
         for id in NOT_A_BUY {
             let mut w = shown(t);
-            assert_eq!(w.answer(&[id], &START, secs(12), LISTED, at(t, 12_000)), None, "{id}");
+            assert_eq!(w.one(&[id], &START, secs(12), LISTED, at(t, 12_000)), None, "{id}");
             assert_eq!(
-                w.answer(&[id, id, 220000 + id], &START, secs(14), LISTED, at(t, 14_000)),
+                w.one(&[id, id, 220000 + id], &START, secs(14), LISTED, at(t, 14_000)),
                 None,
                 "{id}, more of it"
             );
@@ -545,29 +647,29 @@ mod tests {
         let mut w = StartWindow::default();
         assert_eq!(running(&mut w, &[3340], &START, t, (0, 10_000), 1), vec![]);
         assert!(w.show(at(t, 10_000), false));
-        assert_eq!(w.answer(&[3364], &START, secs(12), LISTED, at(t, 12_000)), None);
+        assert_eq!(w.one(&[3364], &START, secs(12), LISTED, at(t, 12_000)), None);
         assert!(w.showing(at(t, 12_000)) && w.baseline() == Some(&[][..]));
         // One the start lists counts like any starter.
         let mut w = shown(t);
-        assert_eq!(w.answer(&[3340], &[3113, 3340], secs(12), LISTED, at(t, 12_000)), None);
+        assert_eq!(w.one(&[3340], &[3113, 3340], secs(12), LISTED, at(t, 12_000)), None);
         assert_eq!(w.held(), vec![3340]);
         let all = Some(StartEnd::Gone(StartGone::AllBought));
-        assert_eq!(w.answer(&[3340, 3113], &[3113, 3340], secs(14), LISTED, at(t, 14_000)), all);
+        assert_eq!(w.one(&[3340, 3113], &[3113, 3340], secs(14), LISTED, at(t, 14_000)), all);
     }
 
     #[test]
     fn a_dagger_built_into_an_item_after_it_is_bought_stays_held() {
         let t = Instant::now();
         let mut w = shown(t);
-        w.answer(&[1042, 1042], &START, secs(12), LISTED, at(t, 12_000));
-        w.answer(&[1042], &START, secs(14), LISTED, at(t, 14_000));
-        w.answer(&[], &START, secs(16), LISTED, at(t, 16_000));
+        w.one(&[1042, 1042], &START, secs(12), LISTED, at(t, 12_000));
+        w.one(&[1042], &START, secs(14), LISTED, at(t, 14_000));
+        w.one(&[], &START, secs(16), LISTED, at(t, 16_000));
         assert_eq!(w.held(), vec![1042, 1042], "built into an item, not sold");
         // Bought again after one is built into an item: still the most held at once, so not counted.
-        w.answer(&[1042, 1042], &START, secs(18), LISTED, at(t, 18_000));
+        w.one(&[1042, 1042], &START, secs(18), LISTED, at(t, 18_000));
         assert_eq!(w.held(), vec![1042, 1042]);
         let all = Some(StartEnd::Gone(StartGone::AllBought));
-        assert_eq!(w.answer(&[3113], &START, secs(20), LISTED, at(t, 20_000)), all);
+        assert_eq!(w.one(&[3113], &START, secs(20), LISTED, at(t, 20_000)), all);
     }
 
     #[test]
@@ -577,23 +679,23 @@ mod tests {
         // Anivia's start: Blasting Wand, Refillable Potion and Tear of the Goddess.
         let start = [1026, 2031, 3070];
         let mut w = StartWindow::default();
-        assert_eq!(w.answer(&[2003], &start, ms(1), LISTED, t), None);
+        assert_eq!(w.one(&[2003], &start, ms(1), LISTED, t), None);
         assert_eq!(w.baseline(), Some(&[][..]), "a potion held at the first answer isn't held");
         assert_eq!(running(&mut w, &[2003], &start, t, (2_000, 10_000), 1), vec![]);
         assert!(w.show(at(t, 10_000), false));
         // Any potion bought, a mode copy too, ends nothing and isn't held.
         for id in POTIONS {
-            assert_eq!(w.answer(&[id, 220000 + id], &start, secs(12), LISTED, at(t, 12_000)), None, "{id}");
+            assert_eq!(w.one(&[id, 220000 + id], &start, secs(12), LISTED, at(t, 12_000)), None, "{id}");
         }
         assert!(w.showing(at(t, 12_000)) && w.held().is_empty());
         // The two that aren't potions: all bought, the potion never needed.
         let all = Some(StartEnd::Gone(StartGone::AllBought));
-        assert_eq!(w.answer(&[1026, 3070], &start, secs(14), LISTED, at(t, 14_000)), all);
+        assert_eq!(w.one(&[1026, 3070], &start, secs(14), LISTED, at(t, 14_000)), all);
         // Two Daggers with a potion listed: the Daggers alone end it.
         let mut w = shown(t);
         let start = [1042, 1042, 2003];
-        assert_eq!(w.answer(&[1042, 2003], &start, secs(12), LISTED, at(t, 12_000)), None);
-        assert_eq!(w.answer(&[1042, 1042], &start, secs(14), LISTED, at(t, 14_000)), all);
+        assert_eq!(w.one(&[1042, 2003], &start, secs(12), LISTED, at(t, 12_000)), None);
+        assert_eq!(w.one(&[1042, 1042], &start, secs(14), LISTED, at(t, 14_000)), all);
     }
 
     #[test]
@@ -601,21 +703,21 @@ mod tests {
         let t = Instant::now();
         let only = vec![StartEnd::NotShown(StartGone::OnlyPotions)];
         let mut w = StartWindow::default();
-        assert_eq!(w.answer(&[], &[2003, 2003], None, LISTED, t), None);
+        assert_eq!(w.one(&[], &[2003, 2003], None, LISTED, t), None);
         // Answers short of 10 s on the game's clock say nothing; the one at 10 s says it, once.
         assert_eq!(running(&mut w, &[], &[2003, 2003], t, (1_000, 9_000), 0), vec![]);
         assert_eq!(running(&mut w, &[], &[2003, 2003], t, (10_000, 12_000), 0), only);
         assert!(!w.show(at(t, 12_000), false) && !w.showing(at(t, 12_000)));
-        assert_eq!(w.answer(&[2003], &[2003, 2003], secs(14), LISTED, at(t, 14_000)), None, "said once");
+        assert_eq!(w.one(&[2003], &[2003, 2003], secs(14), LISTED, at(t, 14_000)), None, "said once");
         // No starting items at all: nothing to say.
         let mut w = StartWindow::default();
         assert_eq!(running(&mut w, &[], &[], t, (0, 12_000), 0), vec![]);
         assert!(!w.open());
         // Augur came in late: that, not the potions.
         let mut w = StartWindow::default();
-        w.answer(&[], &[2031], secs(90), LISTED, t);
+        w.one(&[], &[2031], secs(90), LISTED, t);
         assert_eq!(
-            w.answer(&[], &[2031], secs(92), LISTED, at(t, 2_000)),
+            w.one(&[], &[2031], secs(92), LISTED, at(t, 2_000)),
             Some(StartEnd::NotShown(StartGone::Late(Duration::from_secs(92))))
         );
     }
@@ -626,25 +728,25 @@ mod tests {
         // A Dagger bought before the game's first answer is held, so it isn't listed.
         let mut w = StartWindow::default();
         assert_eq!(w.baseline(), None);
-        w.answer(&[1042], &START, secs(2), LISTED, t);
+        w.one(&[1042], &START, secs(2), LISTED, t);
         assert_eq!((w.baseline(), w.held()), (Some(&[1042][..]), vec![1042]));
-        assert_eq!(w.answer(&[1042], &START, secs(10), LISTED, at(t, 8_000)), None);
+        assert_eq!(w.one(&[1042], &START, secs(10), LISTED, at(t, 8_000)), None);
         assert!(w.show(at(t, 8_000), false), "Aether Wisp and a Dagger are left");
-        assert_eq!(w.answer(&[1042, 1042], &START, secs(12), LISTED, at(t, 10_000)), None);
+        assert_eq!(w.one(&[1042, 1042], &START, secs(12), LISTED, at(t, 10_000)), None);
         assert_eq!(w.held(), vec![1042, 1042]);
         // An item off the list held at the first answer isn't a buy.
         let mut w = StartWindow::default();
-        w.answer(&[3089], &START, secs(2), LISTED, t);
-        w.answer(&[3089], &START, secs(10), LISTED, at(t, 8_000));
+        w.one(&[3089], &START, secs(2), LISTED, t);
+        w.one(&[3089], &START, secs(10), LISTED, at(t, 8_000));
         assert!(w.show(at(t, 8_000), false));
-        assert_eq!(w.answer(&[3089], &START, secs(12), LISTED, at(t, 10_000)), None);
+        assert_eq!(w.one(&[3089], &START, secs(12), LISTED, at(t, 10_000)), None);
         assert!(w.showing(at(t, 10_000)));
         // A whole start held at the first answer never shows, and the answer that would have made
         // it due says so.
         let mut w = StartWindow::default();
-        assert_eq!(w.answer(&[3113, 1042, 1042], &START, secs(2), LISTED, t), None);
+        assert_eq!(w.one(&[3113, 1042, 1042], &START, secs(2), LISTED, t), None);
         let all = Some(StartEnd::NotShown(StartGone::AllBought));
-        assert_eq!(w.answer(&[3113, 1042, 1042], &START, secs(10), LISTED, at(t, 8_000)), all);
+        assert_eq!(w.one(&[3113, 1042, 1042], &START, secs(10), LISTED, at(t, 8_000)), all);
         assert!(!w.show(at(t, 8_000), false));
     }
 
@@ -661,8 +763,8 @@ mod tests {
         assert_eq!((w.capped(end), w.ends(), w.open()), (None, None, false), "once");
         // An answer after the end says so, once.
         let mut w = shown(t);
-        assert_eq!(w.answer(&[], &START, secs(100), LISTED, end), cap);
-        assert_eq!(w.answer(&[1056, 2003, 2003], &START, secs(102), LISTED, end), None);
+        assert_eq!(w.one(&[], &START, secs(100), LISTED, end), cap);
+        assert_eq!(w.one(&[1056, 2003, 2003], &START, secs(102), LISTED, end), None);
     }
 
     #[test]
@@ -683,10 +785,10 @@ mod tests {
         let started = GameStart::Listed(Duration::from_millis(30));
         let mut w = StartWindow::default();
         for (wall, clock) in [(0, 6_030), (2_000, 8_030), (4_000, 10_020)] {
-            assert_eq!(w.answer(&[], &START, ms(clock), started, at(t, wall)), None);
+            assert_eq!(w.one(&[], &START, ms(clock), started, at(t, wall)), None);
             assert!(!w.open() && !w.show(at(t, wall), false), "{clock} ms is short of 10.03 s");
         }
-        assert_eq!(w.answer(&[], &START, ms(10_040), started, at(t, 4_010)), None);
+        assert_eq!(w.one(&[], &START, ms(10_040), started, at(t, 4_010)), None);
         assert!(w.show(at(t, 4_010), false));
         let seen = w.seen();
         assert_eq!((seen.crossed, seen.game_start, seen.events), (ms(10_040), ms(30), true));
@@ -700,26 +802,26 @@ mod tests {
         let mut w = StartWindow::default();
         // The loading screen's answers: 0.03 s for 40 s.
         for wall in (0..=40_000).step_by(2_000) {
-            assert_eq!(w.answer(&[], &START, ms(30), started, at(t, wall)), None);
+            assert_eq!(w.one(&[], &START, ms(30), started, at(t, wall)), None);
         }
         assert!(!w.open() && w.seen().running_from.is_none());
         // Landed at 41.5 s: the clock runs from 2.5 s, and 10 s on the game's clock is due.
         for (wall, clock) in
             [(41_500, 500), (43_500, 2_500), (45_500, 4_500), (47_500, 6_500), (49_500, 8_500)]
         {
-            assert_eq!(w.answer(&[], &START, ms(clock), started, at(t, wall)), None);
+            assert_eq!(w.one(&[], &START, ms(clock), started, at(t, wall)), None);
             assert!(!w.open(), "{clock}");
         }
-        assert_eq!(w.answer(&[], &START, ms(10_500), started, at(t, 51_500)), None);
+        assert_eq!(w.one(&[], &START, ms(10_500), started, at(t, 51_500)), None);
         assert!(w.show(at(t, 51_500), false));
         assert_eq!(w.seen().running_from, Some((at(t, 43_500), Duration::from_millis(2_500))));
         // A loading clock frozen at 70 s isn't Augur coming in late: it never runs.
         let mut w = StartWindow::default();
         for wall in (0..=20_000).step_by(2_000) {
-            assert_eq!(w.answer(&[], &START, secs(70), started, at(t, wall)), None);
+            assert_eq!(w.one(&[], &START, secs(70), started, at(t, wall)), None);
         }
         for (wall, clock) in [(21_000, 500), (23_000, 2_500), (31_000, 10_500)] {
-            assert_eq!(w.answer(&[], &START, ms(clock), started, at(t, wall)), None, "{clock}");
+            assert_eq!(w.one(&[], &START, ms(clock), started, at(t, wall)), None, "{clock}");
         }
         assert!(w.show(at(t, 31_000), false));
     }
@@ -730,7 +832,7 @@ mod tests {
         let mut w = StartWindow::default();
         // 0.1 s more of the game every 2 s, well past 10 s on it.
         for k in 0..200 {
-            assert_eq!(w.answer(&[], &START, ms(30 + 100 * k), LISTED, at(t, 2_000 * k)), None);
+            assert_eq!(w.one(&[], &START, ms(30 + 100 * k), LISTED, at(t, 2_000 * k)), None);
         }
         assert!(!w.open() && w.seen().running_from.is_none());
     }
@@ -741,19 +843,19 @@ mod tests {
         let started = GameStart::Listed(Duration::from_millis(30));
         let mut w = StartWindow::default();
         for wall in [0, 2_000, 4_000, 6_000] {
-            assert_eq!(w.answer(&[], &START, ms(500 + wall), GameStart::NotListed, at(t, wall)), None);
+            assert_eq!(w.one(&[], &START, ms(500 + wall), GameStart::NotListed, at(t, wall)), None);
         }
         assert!(!w.open() && w.seen().running_from.is_some() && w.seen().events);
         // Listed from 8 s on: the clock decides from then.
-        assert_eq!(w.answer(&[], &START, ms(8_500), started, at(t, 8_000)), None);
+        assert_eq!(w.one(&[], &START, ms(8_500), started, at(t, 8_000)), None);
         assert!(!w.open());
-        assert_eq!(w.answer(&[], &START, ms(10_500), started, at(t, 10_000)), None);
+        assert_eq!(w.one(&[], &START, ms(10_500), started, at(t, 10_000)), None);
         assert!(w.show(at(t, 10_000), false));
         assert_eq!(w.seen().game_start, ms(30));
         // Events that never name it: never due, however long the clock runs.
         let mut w = StartWindow::default();
         for wall in (0..=120_000).step_by(2_000) {
-            assert_eq!(w.answer(&[], &START, ms(500 + wall), GameStart::NotListed, at(t, wall)), None);
+            assert_eq!(w.one(&[], &START, ms(500 + wall), GameStart::NotListed, at(t, wall)), None);
         }
         assert!(!w.open() && w.seen().game_start.is_none());
     }
@@ -764,18 +866,18 @@ mod tests {
         let none = GameStart::NoEvents;
         let mut w = StartWindow::default();
         for (wall, clock) in [(0, 500), (2_000, 2_500), (4_000, 4_500), (6_000, 6_500), (8_000, 8_500)] {
-            assert_eq!(w.answer(&[], &START, ms(clock), none, at(t, wall)), None);
+            assert_eq!(w.one(&[], &START, ms(clock), none, at(t, wall)), None);
         }
         assert!(!w.open());
-        assert_eq!(w.answer(&[], &START, ms(10_000), none, at(t, 9_500)), None);
+        assert_eq!(w.one(&[], &START, ms(10_000), none, at(t, 9_500)), None);
         assert!(w.show(at(t, 9_500), false), "10 s on its clock");
         assert!(!w.seen().events);
         // Once an answer lists events, one without them isn't the game's start.
         let mut w = StartWindow::default();
-        w.answer(&[], &START, ms(500), none, t);
-        w.answer(&[], &START, ms(2_500), GameStart::NotListed, at(t, 2_000));
+        w.one(&[], &START, ms(500), none, t);
+        w.one(&[], &START, ms(2_500), GameStart::NotListed, at(t, 2_000));
         for wall in (4_000..=20_000).step_by(2_000) {
-            assert_eq!(w.answer(&[], &START, ms(500 + wall), none, at(t, wall)), None);
+            assert_eq!(w.one(&[], &START, ms(500 + wall), none, at(t, wall)), None);
         }
         assert!(!w.open() && w.seen().events);
     }
@@ -788,10 +890,10 @@ mod tests {
         let mut w = StartWindow::default();
         assert_eq!(running(&mut w, &[], &START, t, (0, 8_000), 500), vec![]);
         for wall in (9_000..=129_000).step_by(2_000) {
-            assert_eq!(w.answer(&[], &START, secs(9), LISTED, at(t, wall)), None);
+            assert_eq!(w.one(&[], &START, secs(9), LISTED, at(t, wall)), None);
         }
         assert!(!w.show(at(t, 129_000), false));
-        assert_eq!(w.answer(&[], &START, secs(130), LISTED, at(t, 131_000)), came_back);
+        assert_eq!(w.one(&[], &START, secs(130), LISTED, at(t, 131_000)), came_back);
         assert!(!w.open() && !w.show(at(t, 131_000), false));
         assert_eq!(w.seen().crossed, secs(130));
         // The game says nothing for two minutes, or a clock of 0.
@@ -799,13 +901,13 @@ mod tests {
         assert_eq!(running(&mut w, &[], &START, t, (0, 8_000), 500), vec![]);
         for wall in (9_000..=129_000).step_by(2_000) {
             let clock = if wall % 4_000 == 1_000 { None } else { Some(Duration::ZERO) };
-            assert_eq!(w.answer(&[], &START, clock, LISTED, at(t, wall)), None);
+            assert_eq!(w.one(&[], &START, clock, LISTED, at(t, wall)), None);
         }
-        assert_eq!(w.answer(&[], &START, secs(130), LISTED, at(t, 131_000)), came_back);
+        assert_eq!(w.one(&[], &START, secs(130), LISTED, at(t, 131_000)), came_back);
         // Back within the minute: due at the first answer after it, as in any game.
         let mut w = StartWindow::default();
         assert_eq!(running(&mut w, &[], &START, t, (0, 8_000), 500), vec![]);
-        assert_eq!(w.answer(&[], &START, secs(40), LISTED, at(t, 40_000)), None);
+        assert_eq!(w.one(&[], &START, secs(40), LISTED, at(t, 40_000)), None);
         assert!(w.show(at(t, 40_000), false));
     }
 
@@ -816,14 +918,14 @@ mod tests {
         assert_eq!(running(&mut w, &[], &START, t, (0, 8_000), 0), vec![]);
         // An answer that came late: 2.2 s more of the game in 4.5 s of this PC's. Not running, so not
         // due yet; the next is.
-        assert_eq!(w.answer(&[], &START, ms(10_200), LISTED, at(t, 12_500)), None);
+        assert_eq!(w.one(&[], &START, ms(10_200), LISTED, at(t, 12_500)), None);
         assert!(!w.open());
-        assert_eq!(w.answer(&[], &START, ms(12_200), LISTED, at(t, 14_500)), None);
+        assert_eq!(w.one(&[], &START, ms(12_200), LISTED, at(t, 14_500)), None);
         assert!(w.open());
         assert_eq!(w.seen().crossed, ms(12_200));
         // Cards up until 80 s, while the game's clock passes a minute: nothing judges it again.
         for wall in (16_500..=78_500).step_by(2_000) {
-            assert_eq!(w.answer(&[], &START, ms(wall - 2_300), LISTED, at(t, wall)), None);
+            assert_eq!(w.one(&[], &START, ms(wall - 2_300), LISTED, at(t, wall)), None);
             assert!(!w.show(at(t, wall), true));
         }
         assert!(w.show(at(t, 80_000), false));
@@ -833,22 +935,22 @@ mod tests {
     fn answers_without_a_clock_or_at_0_are_left_out() {
         let t = Instant::now();
         let mut w = StartWindow::default();
-        w.answer(&[], &START, secs(2), LISTED, at(t, 2_000));
-        w.answer(&[], &START, Some(Duration::ZERO), LISTED, at(t, 4_000));
-        w.answer(&[], &START, None, LISTED, at(t, 6_000));
+        w.one(&[], &START, secs(2), LISTED, at(t, 2_000));
+        w.one(&[], &START, Some(Duration::ZERO), LISTED, at(t, 4_000));
+        w.one(&[], &START, None, LISTED, at(t, 6_000));
         assert!(!w.open() && w.seen().running_from.is_none(), "one reading is no running clock");
-        assert_eq!(w.answer(&[], &START, secs(10), LISTED, at(t, 10_000)), None);
+        assert_eq!(w.one(&[], &START, secs(10), LISTED, at(t, 10_000)), None);
         assert!(w.open(), "2 s to 10 s in 8 s: running");
-        w.answer(&[], &START, Some(Duration::ZERO), LISTED, at(t, 10_500));
-        w.answer(&[], &START, None, LISTED, at(t, 11_000));
+        w.one(&[], &START, Some(Duration::ZERO), LISTED, at(t, 10_500));
+        w.one(&[], &START, None, LISTED, at(t, 11_000));
         assert!(w.show(at(t, 11_000), false));
         // Left out, not kept as the reading before: 2 s at 2 s, then 3 s at 4.5 s doesn't run,
         // though from the 0 at 4 s it would.
         for clock in [Some(Duration::ZERO), None] {
             let mut w = StartWindow::default();
-            w.answer(&[], &START, secs(2), LISTED, at(t, 2_000));
-            w.answer(&[], &START, clock, LISTED, at(t, 4_000));
-            w.answer(&[], &START, secs(3), LISTED, at(t, 4_500));
+            w.one(&[], &START, secs(2), LISTED, at(t, 2_000));
+            w.one(&[], &START, clock, LISTED, at(t, 4_000));
+            w.one(&[], &START, secs(3), LISTED, at(t, 4_500));
             assert_eq!(w.seen().running_from, None, "{clock:?}");
         }
     }
@@ -858,9 +960,9 @@ mod tests {
         let t = Instant::now();
         let start = GameStart::Listed(Duration::MAX - Duration::from_secs(20));
         let mut w = StartWindow::default();
-        w.answer(&[], &START, Some(Duration::MAX - Duration::from_secs(7)), start, t);
+        w.one(&[], &START, Some(Duration::MAX - Duration::from_secs(7)), start, t);
         assert_eq!(
-            w.answer(&[], &START, Some(Duration::MAX - Duration::from_secs(5)), start, at(t, 2_000)),
+            w.one(&[], &START, Some(Duration::MAX - Duration::from_secs(5)), start, at(t, 2_000)),
             None
         );
         // Cards up for half an hour before it shows.
