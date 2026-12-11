@@ -642,3 +642,111 @@ fn a_spell_rate_rounds_as_the_panel_does() {
     assert_eq!(rate_text(52.14), "52.1%");
     assert_eq!(rate_text(0.0), "few games");
 }
+
+#[test]
+fn augur_log_says_the_bench_in_the_client_s_order_once_per_change() {
+    let dir = logs_dir("bench-log");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let (mut r, mut env) = in_champ_select(&ocr, &dir, t0, 2400, 1);
+    r.swap_pack(bench_pack(), "test");
+    let log = || read_log(&dir, "augur.log");
+    let count = |line: &str| log().matches(line).count();
+    env.benched(1, &[10, 238, 4242]);
+    for at in [0, 1000, 2000] {
+        r.tick(&mut env, ms(t0, at));
+    }
+    assert_eq!(count("Bench: Kayle (10), Zed (238), ? (4242)\n"), 1, "{}", log());
+    // The same answer as before: no new request, once a second.
+    let asked = &env.asked;
+    assert_eq!(asked.iter().filter(|a| *a == riot::CHAMP_SELECT).count(), 3, "{asked:?}");
+    let known = [SESSION, GAME_VERSION, riot::CHAMP_SELECT];
+    assert!(asked.iter().all(|a| known.contains(&a.as_str())), "{asked:?}");
+    // You swap Annie for Kayle: the new order is said once.
+    env.benched(10, &[1, 238, 4242]);
+    r.tick(&mut env, ms(t0, 3000));
+    r.tick(&mut env, ms(t0, 4000));
+    assert_eq!(count("Bench: Annie (1), Zed (238), ? (4242)\n"), 1, "{}", log());
+    // A read that fails keeps the bench said: no line.
+    env.timed_out.push(riot::CHAMP_SELECT.into());
+    r.tick(&mut env, ms(t0, 5000));
+    env.timed_out.clear();
+    r.tick(&mut env, ms(t0, 6000));
+    // A shape that doesn't read is said once, with what was found.
+    let plain = r#"{"localPlayerCellId":2,"myTeam":[],"benchChampions":[22]}"#;
+    env.lcu.insert(riot::CHAMP_SELECT.into(), (200, plain.into()));
+    r.tick(&mut env, ms(t0, 7000));
+    r.tick(&mut env, ms(t0, 8000));
+    assert_eq!(count("Bench: couldn't read it (bench entry 1 is a number, not an object)\n"), 1, "{}", log());
+    assert_eq!(count("Bench: "), 3, "{}", log());
+    // Back to the first bench: said again, as it isn't the one said last.
+    env.benched(1, &[10, 238, 4242]);
+    r.tick(&mut env, ms(t0, 9000));
+    assert_eq!(count("Bench: Kayle (10), Zed (238), ? (4242)\n"), 2, "{}", log());
+    // The next champion select says its bench again, the same one: leaving reset what was said.
+    env.session("Lobby", 2400, 0);
+    r.tick(&mut env, ms(t0, 10_000));
+    env.session("ChampSelect", 2400, 0);
+    r.tick(&mut env, ms(t0, 12_000));
+    assert_eq!(count("Bench: Kayle (10), Zed (238), ? (4242)\n"), 3, "{}", log());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_bench_that_keeps_changing_says_forty_lines_then_that_it_stopped() {
+    let dir = logs_dir("bench-cap");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let (mut r, mut env) = in_champ_select(&ocr, &dir, t0, 2400, 1);
+    r.swap_pack(bench_pack(), "test");
+    for k in 0..50u64 {
+        env.benched(1, if k % 2 == 0 { &[10, 238] } else { &[238, 10] });
+        r.tick(&mut env, ms(t0, k * 1000));
+    }
+    let log = read_log(&dir, "augur.log");
+    assert_eq!(log.matches("Bench: Kayle (10), Zed (238)\n").count(), 20, "{log}");
+    assert_eq!(log.matches("Bench: Zed (238), Kayle (10)\n").count(), 20, "{log}");
+    assert_eq!(
+        log.matches("Bench: changing too often; no more bench lines this champion select\n").count(),
+        1
+    );
+    assert_eq!(log.matches("Bench: ").count(), 41, "{log}");
+    // The next champion select has its own forty: leaving reset the count.
+    env.session("Lobby", 2400, 0);
+    r.tick(&mut env, ms(t0, 50_000));
+    env.session("ChampSelect", 2400, 0);
+    r.tick(&mut env, ms(t0, 52_000));
+    assert_eq!(read_log(&dir, "augur.log").matches("Bench: ").count(), 42);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn no_champion_select_session_writes_no_bench_line_and_keeps_the_one_said() {
+    let dir = logs_dir("bench-404");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let (mut r, mut env) = in_champ_select(&ocr, &dir, t0, 2400, 1);
+    r.swap_pack(bench_pack(), "test");
+    env.benched(1, &[10, 238]);
+    r.tick(&mut env, t0);
+    env.lcu.insert(riot::CHAMP_SELECT.into(), (404, String::new()));
+    r.tick(&mut env, ms(t0, 1000));
+    env.benched(1, &[10, 238]);
+    r.tick(&mut env, ms(t0, 2000));
+    let log = read_log(&dir, "augur.log");
+    assert_eq!(log.matches("Bench: ").count(), 1, "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_bench_line_names_each_entry_in_the_client_s_order() {
+    let p = bench_pack();
+    let full: Vec<i64> = (0..10).map(|k| if k % 2 == 0 { 10 } else { i64::MAX }).collect();
+    let line = bench_line(&p, &riot::Bench::Champions(full));
+    assert!(line.starts_with("Bench: Kayle (10), ? (9223372036854775807), "), "{line}");
+    assert!(line.len() < 300, "{} bytes", line.len());
+    assert_eq!(bench_line(&p, &riot::Bench::Champions(vec![])), "Bench: empty");
+    assert_eq!(bench_line(&p, &riot::Bench::Off), "Bench: off");
+    assert_eq!(bench_line(&p, &riot::Bench::Champions(vec![0, 1])), "Bench: ? (0), Annie (1)");
+    assert_eq!(bench_line(&p, &riot::Bench::Unread("x".into())), "Bench: couldn't read it (x)");
+}

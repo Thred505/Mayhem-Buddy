@@ -84,6 +84,7 @@ impl<'a> Runner<'a> {
     /// window on every pass while there are spells for it, so the panel follows a moved client.
     /// Only an answer changes the spells: a read that fails, runs out its deadline or gets another
     /// status keeps them, so a slow client doesn't make the panel blink.
+    /// Each answer's bench goes to augur.log when it changes (`got_bench`).
     pub(super) fn poll_lobby(&mut self, env: &mut dyn Env, now: Instant) {
         if !self.champ_select {
             return;
@@ -95,6 +96,7 @@ impl<'a> Runner<'a> {
                 // Your champion, or none yet (the client sends 0).
                 Some(Ok(r)) if r.status == 200 => {
                     let text = r.text();
+                    self.got_bench(riot::champ_select_bench(&text));
                     self.spells_champion = riot::champ_select_champion(&text);
                     let mut spells = self
                         .spells_champion
@@ -116,6 +118,22 @@ impl<'a> Runner<'a> {
         }
         self.client = if self.spells.is_some() { env.client_window() } else { None };
         self.say_lobby();
+    }
+
+    /// The bench in a champion-select answer: said in augur.log when it isn't the one said last,
+    /// at most `BENCH_LINES` times a champion select, then once that no more are said.
+    fn got_bench(&mut self, bench: riot::Bench) {
+        if self.bench_said.as_ref() == Some(&bench) || self.bench_lines > BENCH_LINES {
+            return;
+        }
+        self.bench_lines += 1;
+        let line = if self.bench_lines > BENCH_LINES {
+            "Bench: changing too often; no more bench lines this champion select".to_string()
+        } else {
+            bench_line(&self.pack, &bench)
+        };
+        self.say(&line);
+        self.bench_said = Some(bench);
     }
 
     /// Say a champion's spells once per champion select ("Spells: Annie — Flash + Mark 52.1% /
@@ -170,4 +188,23 @@ impl<'a> Runner<'a> {
 /// A pair's win rate as the panel writes it: a rate of 0 is a pair with too few games for a number.
 pub(super) fn rate_text(win_rate: f32) -> String {
     if win_rate > 0.0 { percent(win_rate) } else { "few games".into() }
+}
+
+/// "Bench: Kayle (10), Zed (238), ? (4242)" in the client's order, a champion the pack doesn't
+/// know as "?"; "Bench: empty", "Bench: off", or "Bench: couldn't read it (…)". Only champion ids
+/// and the pack's own names: nothing of the session's players.
+pub(super) fn bench_line(pack: &DataPack, bench: &riot::Bench) -> String {
+    match bench {
+        riot::Bench::Off => "Bench: off".into(),
+        riot::Bench::Champions(ids) if ids.is_empty() => "Bench: empty".into(),
+        riot::Bench::Champions(ids) => {
+            let name = |id: i64| match pack.champions.binary_search_by_key(&id, |c| c.id) {
+                Ok(i) => pack.champions[i].name.as_str(),
+                Err(_) => "?",
+            };
+            let named: Vec<String> = ids.iter().map(|&id| format!("{} ({id})", name(id))).collect();
+            format!("Bench: {}", named.join(", "))
+        }
+        riot::Bench::Unread(why) => format!("Bench: couldn't read it ({why})"),
+    }
 }

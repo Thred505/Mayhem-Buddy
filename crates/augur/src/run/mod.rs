@@ -54,7 +54,7 @@ use app_loop::{
 #[cfg(test)]
 use reader::after_comma;
 #[cfg(test)]
-use spells::rate_text;
+use spells::{bench_line, rate_text};
 #[cfg(test)]
 use start::dead_line;
 
@@ -109,6 +109,9 @@ const FAILING_SLOW: Duration = Duration::from_secs(5);
 /// In a Mayhem champion select, read the champion you hold this often: a reroll or a swap shows
 /// within about this long.
 const LOBBY_EVERY: Duration = Duration::from_secs(1);
+/// The most "Bench:" lines one champion select writes to augur.log; past them, one line says so.
+/// A bench that keeps changing can't fill the log.
+const BENCH_LINES: u32 = 40;
 /// After a click on a pair, its row says "Set" or "Couldn't set" this long.
 pub const SET_SHOWN: Duration = Duration::from_secs(2);
 
@@ -361,6 +364,10 @@ pub struct Runner<'a> {
     spells_said: Option<LobbySpells>,
     panel_said: Option<&'static str>,
     client_said: bool,
+    /// The bench said last in augur.log in this champion select, and how many bench lines it has
+    /// written (`BENCH_LINES` at most, then one more that says so).
+    bench_said: Option<riot::Bench>,
+    bench_lines: u32,
     /// The spells for a champion: `LobbySpells::new`, or the tests' own.
     spells_for: fn(&DataPack, &StylePack, i64) -> Option<LobbySpells>,
 }
@@ -489,6 +496,8 @@ impl<'a> Runner<'a> {
             spells_said: None,
             panel_said: None,
             client_said: false,
+            bench_said: None,
+            bench_lines: 0,
             spells_for: LobbySpells::new,
         };
         // Images kept from a run that didn't end its game (a crash, or Augur closed mid-game).

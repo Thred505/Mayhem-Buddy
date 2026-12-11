@@ -257,6 +257,19 @@ impl FakeEnv {
         );
         self.lcu.insert(riot::CHAMP_SELECT.into(), (200, body));
     }
+
+    /// The champion-select session with `champion` in your cell and `bench` on the bench, in the
+    /// shape Augur reads (`benchEnabled`, `benchChampions`).
+    pub fn benched(&mut self, champion: i64, bench: &[i64]) {
+        let entries: Vec<String> =
+            bench.iter().map(|id| format!(r#"{{"championId":{id},"isPriority":false}}"#)).collect();
+        let body = format!(
+            r#"{{"localPlayerCellId":2,"benchEnabled":true,"benchChampions":[{}],
+                "myTeam":[{{"cellId":1,"championId":99}},{{"cellId":2,"championId":{champion}}}]}}"#,
+            entries.join(",")
+        );
+        self.lcu.insert(riot::CHAMP_SELECT.into(), (200, body));
+    }
 }
 
 /// One style on `pack()`: "Punch loop" starts with Mystic Punch (1), Sneakerhead (2) builds
@@ -336,6 +349,16 @@ pub fn pack() -> DataPack {
         rates: Default::default(),
         spells: Default::default(),
     }
+}
+
+/// `pack()` with Kayle (10) and Zed (238) too, for the bench.
+pub fn bench_pack() -> DataPack {
+    let mut p = pack();
+    p.champions.push(Champion { id: 10, name: "Kayle".into(), alias: "Kayle".into() });
+    p.champions.push(Champion { id: 238, name: "Zed".into(), alias: "Zed".into() });
+    // Sorted by id, as a loaded pack is: names are found by binary search.
+    p.champions.sort_by_key(|c| c.id);
+    p
 }
 
 pub fn logs_dir(name: &str) -> PathBuf {

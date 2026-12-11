@@ -75,6 +75,7 @@ impl<'a> Runner<'a> {
             (self.spells, self.client, self.spells_said, self.panel_said) = (None, None, None, None);
             self.set = None;
             self.client_said = false;
+            (self.bench_said, self.bench_lines) = (None, 0);
         }
     }
 

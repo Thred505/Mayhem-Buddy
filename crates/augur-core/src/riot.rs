@@ -79,6 +79,99 @@ pub fn champ_select_spells(json: &str) -> Option<[i64; 2]> {
     Some([me["spell1Id"].as_i64()?, me["spell2Id"].as_i64()?])
 }
 
+/// The most champions a bench holds.
+pub const BENCH_SLOTS: usize = 10;
+
+/// The bench in champion select: the champions anyone on your team can swap for (ARAM modes).
+/// Riot doesn't document it, so the shape is inferred: `benchEnabled` (a bool) and `benchChampions`,
+/// a list of `{"championId": 22, "isPriority": false}`. The list's order is kept, to be checked
+/// against the screen through augur.log's "Bench:" line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Bench {
+    /// `benchEnabled` is false: this champion select has no bench.
+    Off,
+    /// The champions' ids in the list's order, at most `BENCH_SLOTS`; an id of 0 stays 0. Empty
+    /// while the bench is.
+    Champions(Vec<i64>),
+    /// The bench in another shape, for augur.log: what kind of value was found and the field
+    /// names, never a value (an unknown shape could hold a player's id).
+    Unread(String),
+}
+
+/// The most characters of an unread bench that augur.log gets.
+const UNREAD_CHARS: usize = 120;
+
+/// `text` without control characters (one line of augur.log), cut to `UNREAD_CHARS` with "…"
+/// when it was longer.
+fn cut(text: &str) -> String {
+    let mut chars = text.chars().filter(|c| !c.is_control());
+    let mut out: String = chars.by_ref().take(UNREAD_CHARS).collect();
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    out
+}
+
+/// What kind of JSON value `v` is, for a bench that doesn't read: its value is never said.
+fn kind(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "a bool",
+        Value::Number(_) => "a number",
+        Value::String(_) => "text",
+        Value::Array(_) => "a list",
+        Value::Object(_) => "an object",
+    }
+}
+
+/// The bench from the champion-select session.
+pub fn champ_select_bench(json: &str) -> Bench {
+    let Ok(v) = serde_json::from_str::<Value>(json) else {
+        return Bench::Unread("the session isn't JSON".into());
+    };
+    if v["benchEnabled"].as_bool() == Some(false) {
+        return Bench::Off;
+    }
+    let Some(list) = v.get("benchChampions") else {
+        // Only the names of fields that say "bench", so the log shows what it's called now.
+        let named: Vec<&str> = v
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(k, _)| k.as_str())
+            .filter(|k| k.to_ascii_lowercase().contains("bench"))
+            .collect();
+        let named = if named.is_empty() { "none".to_string() } else { named.join(", ") };
+        return Bench::Unread(cut(&format!("no benchChampions; bench fields: {named}")));
+    };
+    let Some(entries) = list.as_array() else {
+        return Bench::Unread(format!("benchChampions is {}, not a list", kind(list)));
+    };
+    if entries.len() > BENCH_SLOTS {
+        return Bench::Unread(format!("{} entries, more than the {BENCH_SLOTS} slots", entries.len()));
+    }
+    let mut ids = Vec::with_capacity(entries.len());
+    for (i, entry) in entries.iter().enumerate() {
+        let n = i + 1;
+        let Some(fields) = entry.as_object() else {
+            return Bench::Unread(format!("bench entry {n} is {}, not an object", kind(entry)));
+        };
+        let id = &entry["championId"];
+        match id.as_i64() {
+            Some(id) if id >= 0 => ids.push(id),
+            _ => {
+                // A number here is a champion id, not a player's: the one value said.
+                let id = if id.is_number() { id.to_string() } else { kind(id).to_string() };
+                let names: Vec<&str> = fields.keys().map(String::as_str).collect();
+                let names = names.join(", ");
+                let why = format!("bench entry {n} has no champion id: championId is {id}; fields: {names}");
+                return Bench::Unread(cut(&why));
+            }
+        }
+    }
+    Bench::Champions(ids)
+}
+
 /// The spells to send as [D, F] for the pair `want`, with `held` on the keys now: a spell you
 /// hold keeps its key, and the other spell takes the other key. `None` when you hold the pair
 /// already, in either order: nothing to send.
@@ -563,6 +656,81 @@ mod tests {
         assert_eq!(champ_select_champion(&session(r#"{"cellId": 1, "championId": 99}"#)), None);
         assert_eq!(champ_select_champion("{}"), None);
         assert_eq!(champ_select_champion("not json"), None);
+    }
+
+    #[test]
+    fn reads_the_bench_in_the_order_the_client_lists_it() {
+        let session = |bench: &str| {
+            format!(r#"{{"localPlayerCellId": 2, "benchEnabled": true, {bench}, "myTeam": []}}"#)
+        };
+        let three = r#""benchChampions": [{"championId": 22, "isPriority": false},
+                       {"championId": 157, "isPriority": true}, {"championId": 1, "isPriority": false}]"#;
+        assert_eq!(champ_select_bench(&session(three)), Bench::Champions(vec![22, 157, 1]));
+        assert_eq!(champ_select_bench(&session(r#""benchChampions": []"#)), Bench::Champions(vec![]));
+        let empty_slot = r#""benchChampions": [{"championId": 0}, {"championId": 99}]"#;
+        assert_eq!(
+            champ_select_bench(&session(empty_slot)),
+            Bench::Champions(vec![0, 99]),
+            "an id of 0 stays"
+        );
+        assert_eq!(champ_select_bench(r#"{"benchEnabled": false, "benchChampions": []}"#), Bench::Off);
+        let no_flag = r#"{"benchChampions": [{"championId": 22}]}"#;
+        assert_eq!(
+            champ_select_bench(no_flag),
+            Bench::Champions(vec![22]),
+            "the list reads without the flag"
+        );
+        let ten: Vec<String> = (1..=10).map(|id| format!(r#"{{"championId": {id}}}"#)).collect();
+        let full = format!(r#"{{"benchChampions": [{}]}}"#, ten.join(","));
+        assert_eq!(champ_select_bench(&full), Bench::Champions((1..=10).collect()), "a full bench");
+        assert_eq!(BENCH_SLOTS, 10);
+    }
+
+    #[test]
+    fn a_bench_that_doesnt_read_says_what_kind_it_found_and_never_a_value() {
+        let unread = |json: &str| match champ_select_bench(json) {
+            Bench::Unread(why) => why,
+            other => panic!("{json}: {other:?}"),
+        };
+        assert_eq!(unread("not json"), "the session isn't JSON");
+        assert_eq!(unread("[]"), "no benchChampions; bench fields: none");
+        // Only field names that say "bench": never a value, and never myTeam's player ids.
+        let named = r#"{"benchEnabled": true, "myTeam": [{"puuid": "secret-id"}], "benchSlots": 3}"#;
+        assert_eq!(unread(named), "no benchChampions; bench fields: benchEnabled, benchSlots");
+        assert_eq!(unread(r#"{"myTeam": []}"#), "no benchChampions; bench fields: none");
+        assert_eq!(unread(r#"{"benchChampions": {"22": true}}"#), "benchChampions is an object, not a list");
+        let long = format!(r#"{{"benchChampions": "{}"}}"#, "x".repeat(300));
+        assert_eq!(unread(&long), "benchChampions is text, not a list");
+        assert_eq!(unread(r#"{"benchChampions": [22, 157]}"#), "bench entry 1 is a number, not an object");
+        assert_eq!(
+            unread(r#"{"benchChampions": [{"championId": 22}, {"championId": "157"}]}"#),
+            "bench entry 2 has no champion id: championId is text; fields: championId"
+        );
+        assert_eq!(
+            unread(r#"{"benchChampions": [{"championId": -1}]}"#),
+            "bench entry 1 has no champion id: championId is -1; fields: championId"
+        );
+        assert_eq!(
+            unread(r#"{"benchChampions": [{"isPriority": false}]}"#),
+            "bench entry 1 has no champion id: championId is null; fields: isPriority"
+        );
+        // A player's id in an entry of an unknown shape: its name may show, its value never.
+        let why = unread(r#"{"benchChampions": [{"championId": "x", "puuid": "secret-id"}]}"#);
+        assert_eq!(why, "bench entry 1 has no champion id: championId is text; fields: championId, puuid");
+        // An entry's field names are cut too, and can't split the line either.
+        let keys: Vec<String> = (0..60).map(|i| format!(r#""field{i}": 0"#)).collect();
+        let why = unread(&format!(r#"{{"benchChampions": [{{{}}}]}}"#, keys.join(",")));
+        assert!(why.ends_with('…') && why.chars().count() == UNREAD_CHARS + 1, "{why}");
+        let why = unread(r#"{"benchChampions": [{"a\nb": 0}]}"#);
+        assert_eq!(why, "bench entry 1 has no champion id: championId is null; fields: ab");
+        let eleven: Vec<String> = (1..=11).map(|id| format!(r#"{{"championId": {id}}}"#)).collect();
+        let over = format!(r#"{{"benchChampions": [{}]}}"#, eleven.join(","));
+        assert_eq!(unread(&over), "11 entries, more than the 10 slots");
+        let many: Vec<String> = (0..60).map(|i| format!(r#""bench{i}": 0"#)).collect();
+        let why = unread(&format!("{{{}}}", many.join(",")));
+        assert!(why.ends_with('…') && why.chars().count() == UNREAD_CHARS + 1, "{why}");
+        // A key name can't split augur.log's line.
+        assert_eq!(unread(r#"{"bench\nx": 0}"#), "no benchChampions; bench fields: benchx");
     }
 
     #[test]
