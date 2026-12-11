@@ -59,7 +59,7 @@ pub struct Combo {
     pub star: bool,
     /// The progress line; `None` with nothing to track (then only the expanded tracker shows).
     pub track: Option<Track>,
-    /// "Keep E at rank 1", when the style's hold shows for your champion.
+    /// "Keep E at rank 1", while the goal's hold shows for your champion (`Scene::hold_line`).
     pub condition: Option<String>,
     /// The play line of a style written for your champion.
     pub tip: Option<String>,
@@ -259,6 +259,10 @@ mod tests {
         let c = Combo::new(&scene(&pack, &styles, 1, &[1001], Some(&b)), false).unwrap();
         assert_eq!(c.condition.as_deref(), Some("Keep W at rank 1"));
         assert_eq!(c.track, stat("85", "75", Progress::Reached), "no \"(135 maxed)\", no cooldowns");
+        // W at rank 2: the hold has passed, so no condition and the max-rank target.
+        let b = Build { ranks: [3, 2, 0, 0], ..build(85.0, false) };
+        let c = Combo::new(&scene(&pack, &styles, 1, &[1001], Some(&b)), false).unwrap();
+        assert_eq!((c.condition, c.track), (None, stat("85", "135", Progress::Near)));
     }
 
     #[test]

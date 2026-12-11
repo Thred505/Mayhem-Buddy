@@ -12,7 +12,7 @@ use crate::pack::{DataPack, Tier};
 use crate::reasons::Reasons;
 use crate::riot::Build;
 use crate::styles::{
-    ChampionData, Damage, Goal, Hold, Kind, SLOTS, Source, Style, StylePack, WEAPON_OF_DESTINY,
+    ChampionData, Damage, Goal, Hold, Kind, SLOTS, Source, Style, StylePack, Target, WEAPON_OF_DESTINY,
 };
 use std::collections::BTreeSet;
 
@@ -228,6 +228,17 @@ impl Scene<'_> {
         best.map(|(s, _)| s)
     }
 
+    /// The hold that shows on `t` (`Target::shown_hold`) until one of its spells passes the rank
+    /// it's held at; then the max-rank target counts. Ranks only rise in a game, so a passed hold
+    /// stays gone. Without a fresh answer from the game, no spell has passed.
+    fn hold<'t>(&self, t: &'t Target) -> Option<&'t Hold> {
+        let ranks = self.build.map_or([0; 4], |b| b.ranks);
+        let passed = |(slot, held): (&String, &u32)| {
+            SLOTS.iter().position(|s| s == slot).is_some_and(|i| ranks[i] > *held)
+        };
+        t.shown_hold().filter(|h| !h.ranks.iter().any(passed))
+    }
+
     /// The style names your champion, or is generic and shares one of its roles; and doesn't skip it.
     pub fn suits(&self, s: &Style) -> bool {
         let Some(c) = self.champion else { return false };
@@ -236,14 +247,17 @@ impl Scene<'_> {
     }
 
     /// The running goal: its style, stat, your value now and your champion's target (the held one
-    /// when its hold shows).
+    /// while its hold shows, `hold`).
     pub(crate) fn goal(&self) -> Option<(&Style, &str, f64, f64)> {
         let style = self.active()?;
         let c = self.champion?;
         let goal = style.goal.as_ref()?;
         let stat = goal_stat(goal);
         let target = match goal {
-            Goal::SpellLoop { .. } => style.targets.get(&c)?.shown_value(),
+            Goal::SpellLoop { .. } => {
+                let t = style.targets.get(&c)?;
+                self.hold(t).map_or(t.value, |h| h.value)
+            }
             Goal::Stat { target, .. } => style.targets.get(&c).map_or(*target, |t| t.value),
         };
         let now = *self.build?.stats.get(live_stat(stat)?)?;
@@ -388,10 +402,10 @@ impl Scene<'_> {
             .collect()
     }
 
-    /// "Keep Q at rank 1": the ranks to hold, when `style`'s hold shows for your champion.
+    /// "Keep Q at rank 1": the ranks to hold, while `style`'s hold shows for your champion (`hold`).
     pub(crate) fn hold_line(&self, style: &Style) -> Option<String> {
         let t = style.targets.get(&self.champion?)?;
-        Some(keep(&t.spells, t.shown_hold()?))
+        Some(keep(&t.spells, self.hold(t)?))
     }
 
     /// "Q 2.1 s" for each loop spell, at your current rank and haste.
@@ -419,7 +433,7 @@ impl Scene<'_> {
 
     fn goal_text(&self, style: &Style, stat: &str, now: f64, target: f64) -> String {
         let line = progress(stat, now, target);
-        let held = self.champion.and_then(|c| style.targets.get(&c)).and_then(|t| Some((t, t.shown_hold()?)));
+        let held = self.champion.and_then(|c| style.targets.get(&c)).and_then(|t| Some((t, self.hold(t)?)));
         match held {
             Some((t, hold)) => {
                 format!("{} · {line} ({} maxed)", keep(&t.spells, hold), amount(stat, t.value))
@@ -849,13 +863,44 @@ mod tests {
         assert_eq!(s.dead().unwrap().title, "Missile loop · Keep W at rank 1 · haste 85 / 75 (135 maxed)");
     }
 
+    /// `build(haste)` with Q, W, E and R at `ranks`.
+    fn ranked(haste: f64, ranks: [u32; 4]) -> Build {
+        Build { ranks, ..build(haste) }
+    }
+
     #[test]
-    fn the_hold_line_stays_the_same_at_any_rank() {
-        // Annie's Q is at rank 3 already: the line still says rank 1, and her cooldowns are today's.
-        let (pack, styles) = (sample_pack(), held(&[("Q", 1)], 75.0));
-        let b = build(85.0);
-        let s = scene(&pack, &styles, 1, &[1001], Some(&b));
-        assert_eq!(s.under()[1], "Keep Q at rank 1 · haste 85 / 75 (135 maxed) · Q 2.2 s, W 7.6 s");
+    fn a_hold_shows_up_to_its_rank_and_goes_once_the_spell_passes_it() {
+        let (pack, styles) = (sample_pack(), held(&[("W", 1)], 75.0));
+        let at = |ranks| {
+            let b = ranked(85.0, ranks);
+            let s = scene(&pack, &styles, 1, &[1001], Some(&b));
+            (s.goal_line(), s.under().pop(), s.note(1003).map(|n| n.text()))
+        };
+        let kept = (
+            Some("Keep W at rank 1 · haste 85 / 75 (135 maxed)".to_string()),
+            Some("Keep W at rank 1 · haste 85 / 75 (135 maxed) · Q 2.2 s, W 7.6 s".to_string()),
+            Some("+60 haste → 145 / 75".to_string()),
+        );
+        assert_eq!(at([0, 0, 0, 0]), kept, "W not learned yet");
+        assert_eq!(at([3, 1, 0, 0]), kept, "W at its rank");
+        // W at rank 2: the hold has passed, so the target is the max-rank one, and W's cooldown is
+        // rank 2's 13 s at 85 haste.
+        let passed = (
+            Some("haste 85 / 135".to_string()),
+            Some("haste 85 / 135 · Q 2.2 s, W 7.0 s".to_string()),
+            Some("+60 haste → 145 / 135".to_string()),
+        );
+        assert_eq!(at([3, 2, 0, 0]), passed);
+        assert_eq!(
+            at([5, 5, 1, 1]),
+            (passed.0.clone(), Some("haste 85 / 135 · Q 2.2 s, W 5.4 s".into()), passed.2)
+        );
+        let dead = Build { dead: true, ..ranked(85.0, [3, 2, 0, 0]) };
+        let s = scene(&pack, &styles, 1, &[1001], Some(&dead));
+        assert_eq!(s.dead().unwrap().title, "Missile loop · haste 85 / 135");
+        // Another spell's rank never counts.
+        let b = ranked(85.0, [5, 1, 5, 3]);
+        assert_eq!(scene(&pack, &styles, 1, &[1001], Some(&b)).goal_line(), kept.0);
     }
 
     #[test]
@@ -878,7 +923,7 @@ mod tests {
     #[test]
     fn two_held_spells_read_in_loop_order() {
         let pack = sample_pack();
-        let b = build(85.0);
+        let b = ranked(85.0, [1, 1, 0, 0]);
         let line = |styles: &StylePack| scene(&pack, styles, 1, &[1001], Some(&b)).goal_line().unwrap();
         assert_eq!(
             line(&held(&[("Q", 1), ("W", 1)], 60.0)),
@@ -888,6 +933,15 @@ mod tests {
             line(&held(&[("W", 1), ("Q", 4)], 60.0)),
             "Keep Q at rank 4 and W at rank 1 · haste 85 / 60 (135 maxed)"
         );
+    }
+
+    #[test]
+    fn a_two_spell_hold_goes_when_either_spell_passes_it() {
+        let (pack, styles) = (sample_pack(), held(&[("Q", 1), ("W", 1)], 60.0));
+        let line = |ranks| scene(&pack, &styles, 1, &[1001], Some(&ranked(85.0, ranks))).goal_line();
+        assert_eq!(line([1, 1, 0, 0]).as_deref(), Some("Keep Q and W at rank 1 · haste 85 / 60 (135 maxed)"));
+        assert_eq!(line([2, 1, 0, 0]).as_deref(), Some("haste 85 / 135"), "Q passed");
+        assert_eq!(line([1, 2, 0, 0]).as_deref(), Some("haste 85 / 135"), "W passed");
     }
 
     #[test]
