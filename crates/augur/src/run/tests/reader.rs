@@ -303,7 +303,8 @@ fn clicks_outside_the_cards_say_where_they_landed_five_times_a_screen() {
     let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
     let t0 = Instant::now();
     let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
-    // Under the right card's frame (y 227–691 at 1080p): 1301/1920, 712/1080; then five more.
+    // Under the right card (its click area ends at y 707 at 1080p): 1301/1920, 712/1080; then
+    // five more.
     env.clicks = vec![(1301, 712), (10, 10), (20, 10), (30, 10), (40, 10), (50, 10), (60, 10)];
     tick_until(&mut r, &mut env, t0, 0, 300);
     let game = read_log(&dir, "game-");
@@ -316,6 +317,25 @@ fn clicks_outside_the_cards_say_where_they_landed_five_times_a_screen() {
     let game = read_log(&dir, "game-");
     let more = game.find("…and 2 more clicks outside the cards").expect(&game);
     assert!(more < game.find("Picked Sneakerhead").expect(&game), "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_click_on_a_card_s_edge_chooses_it() {
+    let dir = logs_dir("run-card-edge");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
+    // The middle card's top-left and bottom-right corners at 1080p: on the card (800–1120 by
+    // 180–707), outside the frame its marks sit in (811–1109 by 227–691).
+    env.clicks = vec![(805, 185), (1115, 700)];
+    tick_until(&mut r, &mut env, t0, 0, 300);
+    ocr.0.borrow_mut().clear();
+    close_cards(&mut r, &mut env, t0, 300);
+    let game = read_log(&dir, "game-");
+    assert_eq!(game.matches("Clicked card 2").count(), 2, "{game}");
+    assert!(!game.contains("Click outside the cards"), "{game}");
+    assert!(game.contains("Picked Sneakerhead"), "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

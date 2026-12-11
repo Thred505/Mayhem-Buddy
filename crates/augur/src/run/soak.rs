@@ -563,7 +563,7 @@ fn failing_captures_keep_the_hook_and_slow_the_reader() {
     let captures = e.captures - before;
     assert!(captures < 500, "{captures} captures in 10 minutes");
     assert!(e.hooked && e.starts == 1, "the hook stays on");
-    // A click still counts against the cards' frames; then the cards close.
+    // A click still counts against the cards' click areas; then the cards close.
     e.env.clicks = vec![(960, 450)];
     run_for(&mut r, &mut e, t0, &mut at, 2_000);
     e.env.screen = Some(no_cards());

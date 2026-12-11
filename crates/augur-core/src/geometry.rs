@@ -1,5 +1,6 @@
 //! Where the pick screen puts things. Every number is in pixels of a 1080-high game, and the cards
-//! scale with the game height. The measurements are Hexsight's, taken from real games.
+//! scale with the game height. The measurements are Hexsight's, taken from real games, except the
+//! cards' edges, measured on a full-frame still of the pick screen.
 //! `capture_rect` and `band_rows` are Hexsight's `crop_of` and `band_rows`. Adapted from Hexsight
 //! (github.com/bard58/hexsight, MIT; see THIRD-PARTY-NOTICES.md).
 //!
@@ -32,17 +33,22 @@ pub const CAPTURE_HEIGHT: f32 = 0.66;
 /// reads the game's title font far better a little larger.
 pub const BAND_HEIGHT: f32 = 308.0;
 
-/// The top and bottom of a card's frame, as fractions of the game height. Not measured, so the
-/// click area is kept inside the frame: the pixel check's rim rows (0.30 to 0.60) cross it, its top
-/// sits about 0.30 of the capture height above the titles (Hexsight's estimate), and the reroll
-/// button below the card stays outside.
+/// The top and bottom of the frame the overlay's marks sit in, as fractions of the game height:
+/// inside the card, where the marks were designed. The pixel check's rim rows (0.30 to 0.60) cross
+/// it. Clicks take the whole card (`click_areas`).
 pub const CARD_TOP: f32 = 0.21;
 pub const CARD_BOTTOM: f32 = 0.64;
 /// The cards' top edge as drawn, as a fraction of the game height: 180 px at 1080p, from a
 /// full-frame still of the pick screen (a player's reroll clicks put their cards up to 10 px lower).
-/// Measured, unlike `CARD_TOP`, which sits lower to keep the click area inside the frame. The
-/// overlay's card lines stay above it.
+/// Measured, unlike `CARD_TOP`, the top of the marks' frame. The overlay's card lines stay above it,
+/// and the click area starts at it.
 pub const CARD_TOP_EDGE: f32 = 180.0 / 1080.0;
+/// The cards' outer edge from their center, and their bottom edge as a fraction of the game height:
+/// 160 px and 707 px at 1080p, from the same still (cards 320 px wide). The reroll button starts
+/// 23 px under the bottom edge, and a player's reroll clicks 34 px under it, so a click area that
+/// stops at it leaves the reroll out.
+pub const CARD_HALF: f32 = 160.0;
+pub const CARD_BOTTOM_EDGE: f32 = 707.0 / 1080.0;
 
 /// How many cards the pick screen shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -72,13 +78,25 @@ impl Layout {
     }
 }
 
-/// Where the cards' frames sit on screen, left to right, in a game window at `game`. A click
-/// inside one chooses that card.
+/// Where the overlay puts each card's marks, left to right, in a game window at `game`: a frame
+/// inside the card (`CARD_TOP` to `CARD_BOTTOM`, `CARD_RIM` either side of its center).
 pub fn card_frames(game: Rect, layout: Layout) -> Vec<Rect> {
+    frames_at(game, layout, (CARD_TOP, CARD_BOTTOM), CARD_RIM)
+}
+
+/// Where a click chooses a card, left to right, in a game window at `game`: the whole card, from
+/// `CARD_TOP_EDGE` to `CARD_BOTTOM_EDGE` and `CARD_HALF` either side of its center.
+pub fn click_areas(game: Rect, layout: Layout) -> Vec<Rect> {
+    frames_at(game, layout, (CARD_TOP_EDGE, CARD_BOTTOM_EDGE), CARD_HALF)
+}
+
+/// A rectangle around each card's center, from `rows` (fractions of the game height) and `half`
+/// pixels at 1080p either side.
+fn frames_at(game: Rect, layout: Layout, rows: (f32, f32), half: f32) -> Vec<Rect> {
     let unit = game.h as f32 / 1080.0;
-    let top = game.y + (CARD_TOP * game.h as f32).round() as i32;
-    let bottom = game.y + (CARD_BOTTOM * game.h as f32).round() as i32;
-    let half = (CARD_RIM * unit).round() as i32;
+    let top = game.y + (rows.0 * game.h as f32).round() as i32;
+    let bottom = game.y + (rows.1 * game.h as f32).round() as i32;
+    let half = (half * unit).round() as i32;
     let middle = game.x as f32 + game.w as f32 / 2.0;
     layout
         .offsets()
@@ -112,8 +130,10 @@ pub fn pitch(w: u32, h: u32) -> f32 {
 }
 
 /// The columns of a capture `w` by `h` that a card's frame can cover, three cards or four: from
-/// the left edge of the leftmost Maestro card to the right edge of the rightmost, as a pixel range.
-/// The titles sit inside it; outside it is the screen's background art.
+/// the left edge of the leftmost Maestro frame (`card_frames`) to the right edge of the rightmost,
+/// as a pixel range.
+/// The titles sit well inside it; outside it is the screen's background art and, on a four-card
+/// screen, the last few pixels of the outer cards.
 pub fn card_span(w: u32, h: u32) -> (u32, u32) {
     let unit = (h as f32 / CAPTURE_HEIGHT) / 1080.0;
     // A few pixels of margin for the rounding in `capture_rect` and `card_frames`.
@@ -226,6 +246,44 @@ mod tests {
         // A 1280x720 window at 100,50 scales and keeps its origin.
         let f = card_frames(Rect { x: 100, y: 50, w: 1280, h: 720 }, Layout::Three);
         assert_eq!(f[1], Rect { x: 641, y: 201, w: 198, h: 310 });
+    }
+
+    #[test]
+    fn click_areas_are_the_whole_card() {
+        let game = Rect { x: 0, y: 0, w: 1920, h: 1080 };
+        let a = click_areas(game, Layout::Three);
+        assert_eq!(a.len(), 3);
+        assert_eq!(a[1], Rect { x: 800, y: 180, w: 320, h: 527 });
+        assert_eq!((a[0].x, a[2].x), (432, 1168));
+        let xs: Vec<i32> = click_areas(game, Layout::Four).iter().map(|a| a.x).collect();
+        assert_eq!(xs, vec![248, 616, 984, 1352]);
+        // A 1280x720 window at 100,50 scales and keeps its origin.
+        let a = click_areas(Rect { x: 100, y: 50, w: 1280, h: 720 }, Layout::Three);
+        assert_eq!(a[1], Rect { x: 633, y: 170, w: 214, h: 351 });
+        assert_eq!(a[0].x, 388);
+    }
+
+    #[test]
+    fn click_areas_hold_the_marks_and_leave_the_reroll_button_out() {
+        for (gw, gh) in
+            [(1920, 1080), (1280, 720), (2560, 1440), (3440, 1440), (5120, 1440), (1366, 768), (2560, 1080)]
+        {
+            let game = Rect { x: 7, y: 3, w: gw, h: gh };
+            // The reroll button's top: 730 at 1080p on a full-frame still; the player's reroll
+            // clicks start at 741.
+            let reroll = game.y + (730.0 / 1080.0 * gh as f32).floor() as i32;
+            for layout in [Layout::Three, Layout::Four] {
+                let areas = click_areas(game, layout);
+                for (a, f) in areas.iter().zip(card_frames(game, layout)) {
+                    let inside = a.x <= f.x && f.x + f.w <= a.x + a.w && a.y <= f.y && f.y + f.h <= a.y + a.h;
+                    assert!(inside, "{gw}x{gh} {layout:?}: marks {f:?} inside {a:?}");
+                    assert!(a.y + a.h < reroll, "{gw}x{gh} {layout:?}: {a:?} reaches the reroll at {reroll}");
+                }
+                for pair in areas.windows(2) {
+                    assert!(pair[0].x + pair[0].w <= pair[1].x, "{gw}x{gh} {layout:?}: {pair:?} overlap");
+                }
+            }
+        }
     }
 
     #[test]

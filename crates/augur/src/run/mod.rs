@@ -14,7 +14,7 @@ use augur_core::combo::{self, AFTER_RESPAWN, Combo};
 use augur_core::game::{
     Change, EVENT_CARDS, FAST_WINDOW, HEARTBEAT, Pace, SCAN_CARDS, SCAN_FAST, Status, Watcher, picks_due,
 };
-use augur_core::geometry::{Layout, Rect, capture_rect, card_frames};
+use augur_core::geometry::{Layout, Rect, capture_rect, click_areas};
 use augur_core::live_fields;
 use augur_core::lobby::LobbySpells;
 use augur_core::localapi::{QUICK, Response};

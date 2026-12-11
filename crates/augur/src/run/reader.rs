@@ -123,7 +123,7 @@ impl<'a> Runner<'a> {
         self.frame = bgra;
         self.last_slots = slots.clone();
         let mut events = match slots {
-            Some((layout, slots)) => self.tracker.seen(&slots, card_frames(window.rect, layout)),
+            Some((layout, slots)) => self.tracker.seen(&slots, click_areas(window.rect, layout)),
             None if unread => self.tracker.unread(),
             None => self.tracker.missed(),
         };

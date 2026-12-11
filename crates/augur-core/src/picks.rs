@@ -1,5 +1,5 @@
 //! The pick tracker: turns what the card reader saw, and where the player clicked, into picks.
-//! A click inside a card's frame chooses it; a name change in that card's slot afterwards means the
+//! A click inside a card's click area chooses it; a name change in that card's slot afterwards means the
 //! click was a reroll. Cards that go from view with a card chosen are that pick. Cards that go
 //! without one are hidden (the scoreboard, a popup, the shop, the game's hide button), not picked:
 //! they come back, or another screen (or the game's end) closes them as an unknown pick. Cards the
@@ -46,12 +46,12 @@ pub enum Event {
         slot: usize,
         id: i64,
     },
-    /// A click inside the frame of card `slot`.
+    /// A click inside the click area of card `slot`.
     Chose(usize),
     /// The card a click chose while the cards weren't read, still read `TENTATIVE_READS` reads
     /// later: that click wasn't the pick.
     ChoiceDropped(usize),
-    /// A click outside every card's frame, in screen pixels. `held` when it was made while the
+    /// A click outside every card's click area, in screen pixels. `held` when it was made while the
     /// cards were out of view.
     Outside {
         x: i32,
@@ -114,7 +114,7 @@ struct Screen {
     unread_last: bool,
     /// Clicks waiting for a look that reads the same cards, in screen pixels, the last `HELD_MAX`.
     held: Vec<(i32, i32)>,
-    /// The card of the last click inside a frame after a pixel "no", before the hide.
+    /// The card of the last click inside a click area after a pixel "no", before the hide.
     went: Option<usize>,
 }
 
@@ -137,12 +137,12 @@ impl Screen {
         }
     }
 
-    /// The card whose frame (`x`, `y`) is in.
+    /// The card whose click area (`x`, `y`) is in.
     fn frame_of(&self, x: i32, y: i32) -> Option<usize> {
         self.frames.iter().position(|f| x >= f.x && x < f.x + f.w && y >= f.y && y < f.y + f.h)
     }
 
-    /// A click on the cards: it chooses the card whose frame it's in.
+    /// A click on the cards: it chooses the card whose click area it's in.
     fn choose(&mut self, x: i32, y: i32, how: How) -> Event {
         self.clicks += 1;
         match self.frame_of(x, y) {
@@ -199,8 +199,8 @@ impl Tracker {
         self.screen.as_ref().filter(|s| !s.hidden).map(|s| s.slots.clone())
     }
 
-    /// A look that read the cards: the augment read in each slot, and each card's frame on screen
-    /// (one per slot).
+    /// A look that read the cards: the augment read in each slot, and each card's click area on
+    /// screen (one per slot).
     pub fn seen(&mut self, slots: &[Option<i64>], frames: Vec<Rect>) -> Vec<Event> {
         let mut out = Vec::new();
         if let Some(s) = self.screen.as_mut() {
@@ -396,8 +396,8 @@ impl Tracker {
     }
 
     /// A left click at (`x`, `y`), in screen pixels. With the cards out of view (hidden, or the
-    /// last look's pixel check said no), it waits for the next look; one inside a frame before the
-    /// hide is remembered as the card clicked as they went.
+    /// last look's pixel check said no), it waits for the next look; one inside a click area before
+    /// the hide is remembered as the card clicked as they went.
     pub fn click(&mut self, x: i32, y: i32) -> Vec<Event> {
         let Some(s) = self.screen.as_mut() else { return vec![] };
         if s.hidden || s.away {
@@ -546,7 +546,8 @@ mod tests {
     use crate::geometry::{Layout, card_frames};
 
     const GAME: Rect = Rect { x: 0, y: 0, w: 1920, h: 1080 };
-    // Card centers at 1080p: 592, 960, 1328; frames from y 227 to 691.
+    // Card centers at 1080p: 592, 960, 1328. The rectangles here are the marks' frames (y 227 to
+    // 691), inside the game loop's click areas (`click_areas`): the tracker takes any.
     const LEFT: (i32, i32) = (592, 450);
     const MIDDLE: (i32, i32) = (960, 450);
     const RIGHT: (i32, i32) = (1328, 450);
@@ -613,7 +614,7 @@ mod tests {
     fn a_reroll_changes_one_slot_and_clears_a_click_on_it() {
         let mut t = Tracker::default();
         t.seen(&ABC, frames());
-        // A click that landed on the middle card's reroll button, inside the frame estimate.
+        // A click on the middle card; then its slot rerolls: the click wasn't the pick.
         t.click(MIDDLE.0, 680);
         assert_eq!(
             t.seen(&[Some(1), Some(9), Some(3)], frames()),
@@ -627,7 +628,7 @@ mod tests {
     fn a_reroll_seen_while_another_card_is_unread_is_still_a_reroll() {
         let mut t = Tracker::default();
         t.seen(&ABC, frames());
-        // A click on the left card's reroll button, inside the frame estimate.
+        // A click on the left card; then its slot rerolls.
         t.click(592, 680);
         // The next look: the left card rerolled, and a tooltip hides the middle one.
         assert_eq!(
@@ -766,7 +767,7 @@ mod tests {
 
     #[test]
     fn a_held_click_the_cards_outlast_was_not_the_pick() {
-        // The show control, or a popup's close button, over a card's frame.
+        // The show control, or a popup's close button, over a card's area.
         let mut t = Tracker::default();
         t.seen(&ABC, frames());
         close_cards(&mut t);
@@ -775,7 +776,7 @@ mod tests {
         assert_eq!(t.seen(&ABC, frames()), vec![]);
         assert_eq!(t.seen(&ABC, frames()), vec![]);
         assert_eq!(t.seen(&ABC, frames()), vec![Event::ChoiceDropped(0)], "three reads later: they stayed");
-        t.click(1328, 700); // the pick, outside every frame
+        t.click(1328, 712); // the pick, under the card: outside every area
         assert_eq!(close_cards(&mut t), vec![Event::Hidden { clicks: 2, went: None }], "not a wrong pick");
         // A held click the cards don't outlast is the pick: the cards go at once.
         let mut t = Tracker::default();
@@ -875,7 +876,7 @@ mod tests {
         t.seen(&ABC, frames());
         close_cards(&mut t);
         for x in [100, 200, 300, 400] {
-            t.click(x, 100); // outside every frame
+            t.click(x, 100); // outside every area
         }
         t.click(MIDDLE.0, MIDDLE.1);
         let back = t.seen(&ABC, frames());
@@ -946,15 +947,15 @@ mod tests {
 
     #[test]
     fn a_click_as_the_cards_go_is_forgotten_when_they_come_back() {
-        // The shop opens under the cursor: an item over the middle card's frame.
+        // The shop opens under the cursor: an item over the middle card's area.
         let mut t = gone_after_a_click();
         assert_eq!(t.seen(&ABC, frames()), vec![Event::Back]);
         t.click(LEFT.0, LEFT.1);
         assert_eq!(close_cards(&mut t), vec![Event::Picked(1)], "the real pick wins");
-        // Back, then the pick clicked outside every frame: no shop pick either.
+        // Back, then the pick clicked outside every area: no shop pick either.
         let mut t = gone_after_a_click();
         t.seen(&ABC, frames());
-        t.click(1328, 700);
+        t.click(1328, 712);
         assert_eq!(close_cards(&mut t), vec![Event::Hidden { clicks: 1, went: None }]);
         assert_eq!(t.finish(), vec![Event::UnknownPick { clicks: 1, clicked: None }]);
         // A click over a frame while hidden never names the pick.
