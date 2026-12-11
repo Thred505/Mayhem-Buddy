@@ -431,6 +431,44 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_seq_without_bands_keeps_the_whole_pack_and_is_tried_again_at_the_next_start() {
+        // A new patch's first seq can come without its rank bands ("bands": false): latest.json
+        // lists no bands/ files, and the tag has none.
+        let dir = temp_dir("refresh-no-bands");
+        let no_bands = |seq: u64| {
+            let total = sha256_hex(TOTAL.as_bytes());
+            let latest = format!(
+                r#"{{"patch": "16.23", "mode": "normal", "path": "p", "seq": {seq}, "bands": false,
+                     "files": {{"hero_augments.json": {{"sha256": "{total}"}}}}}}"#
+            );
+            FakeFetch::new()
+                .with("HX/main/latest.json", &latest)
+                .with(&format!("HX/data-v{seq}/p/hero_augments.json"), TOTAL)
+                .with("CD/cherry-augments.json", CHERRY_SAMPLE)
+                .with("CD/augment-lists.json", LISTS_SAMPLE)
+                .with("CD/champion-summary.json", CHAMPIONS_SAMPLE)
+        };
+        let asked = [
+            "HX/main/latest.json",
+            "HX/data-v26/p/hero_augments.json",
+            "HX/data-v26/p/bands/casual/hero_augments.json",
+        ];
+        for start in 0..2 {
+            let net = no_bands(26);
+            let (pack, outcome) = refresh(&net, &sources(), &dir, sample_pack());
+            assert_eq!(
+                outcome,
+                Outcome::Failed("HX/data-v26/p/bands/casual/hero_augments.json: 404".into()),
+                "start {start}"
+            );
+            assert_eq!(pack, sample_pack(), "start {start}: the whole old pack, nothing of the new seq");
+            assert!(!dir.join(CACHE_FILE).exists() && !dir.join(REFUSED_FILE).exists(), "start {start}");
+            // Each start asks again, total stats first: no lists, no spell pairs, and no memory.
+            assert_eq!(*net.asked.lock().unwrap(), asked, "start {start}");
+        }
+    }
+
+    #[test]
     fn a_refusal_on_a_new_patch_is_not_remembered() {
         let dir = temp_dir("refresh-new-patch-refused");
         let net = network_with_total(19, "16.23", r#"{"1": {}, "62": {}}"#);

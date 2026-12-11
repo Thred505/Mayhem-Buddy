@@ -74,6 +74,23 @@ fn the_update_s_pack_swaps_in_on_its_own() {
 }
 
 #[test]
+fn a_refresh_that_failed_is_one_line_and_the_data_stays() {
+    // As when AramHex's newest seq has no rank bands: the startup refresh hands back the old pack.
+    let dir = logs_dir("update-failed");
+    let ocr = FakeOcr(None);
+    let mut r = Runner::new(&ocr, pack(), &dir, Instant::now());
+    r.swap_styles(styles(), "built in", &[]);
+    let why = "https://raw.githubusercontent.com/czgreat/aramhex-data/data-v26/patches/16.24/normal/bands/casual/hero_augments.json: http status: 404";
+    r.take(FromUpdate::Pack(pack(), Outcome::Failed(why.into())));
+    assert_eq!(r.view().data, "Patch 16.22 · 1 play style");
+    let log = read_log(&dir, "augur.log");
+    let line = format!("Data: patch 16.22 (AramHex #{}); refresh: Failed({why:?})", pack().aramhex_seq);
+    assert_eq!(log.matches(&line).count(), 1, "{log}");
+    assert_eq!(log.matches("refresh: Failed").count(), 1, "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn augur_log_says_when_the_refresh_kept_the_old_spell_pairs() {
     let dir = logs_dir("kept-pairs");
     let ocr = FakeOcr(None);
