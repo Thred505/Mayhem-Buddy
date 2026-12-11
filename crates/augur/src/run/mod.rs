@@ -3,6 +3,7 @@
 //! its own thread and publishes what the main window shows; the game logs carry the rest. The
 //! Windows calls sit behind `Env`, so the whole loop runs with fakes on Linux.
 
+use crate::api_log::ApiLog;
 use crate::ink::{self, Ink};
 use crate::reader_log::ReaderLog;
 use crate::report::{LOG_CAP, Log, clear_bands, clear_logs, keep_newest, old_path, save_band, stamp_after};
@@ -266,6 +267,8 @@ pub struct Runner<'a> {
     unread_said: Option<Instant>,
     /// This game's looks: how many, their time, and the pace they kept.
     reader: ReaderLog,
+    /// This game's requests to League's two local APIs, for the line its end says.
+    api: ApiLog,
     /// When the cards were last hidden, the hides this game, all their time and the longest.
     hidden_at: Option<Instant>,
     hides: u32,
@@ -429,6 +432,7 @@ impl<'a> Runner<'a> {
             bands_saved: 0,
             unread_said: None,
             reader: ReaderLog::default(),
+            api: ApiLog::new(QUICK),
             hidden_at: None,
             hides: 0,
             hidden_for: Duration::ZERO,

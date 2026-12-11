@@ -23,6 +23,28 @@ pub const QUICK: Duration = Duration::from_millis(750);
 /// A request's deadline for the rare big reads, like a game's match history, and for `--check`. At
 /// most 1 s of it goes to connecting.
 pub const SLOW: Duration = Duration::from_secs(3);
+
+/// The share of a request's deadline its connect may take: a third.
+pub fn connect_share(deadline: Duration) -> Duration {
+    deadline / 3
+}
+
+/// The error of a request that ran out its deadline.
+pub fn timed_out_after(deadline: Duration) -> String {
+    format!("timed out after {} ms", deadline.as_millis())
+}
+
+/// The error of a connect that ran out its share of the deadline.
+pub fn no_connect_within(within: Duration) -> String {
+    format!("couldn't connect within {} ms", within.as_millis())
+}
+
+/// A failed connect in Augur's words when it ran out its share, so a count of them doesn't hang on
+/// the system's wording; any other failure as the system says it.
+fn connect_failed(e: &io::Error, within: Duration) -> String {
+    if e.kind() == io::ErrorKind::TimedOut { no_connect_within(within) } else { e.to_string() }
+}
+
 const RIOT_ROOT: &[u8] = include_bytes!("../certs/riotgames.pem");
 /// Bodies above this are refused. A late-game `allgamedata` is a few hundred KB.
 const MAX_BODY: usize = 16 * 1024 * 1024;
@@ -102,7 +124,8 @@ impl LocalApi {
         let at = format!("127.0.0.1:{port}{path}");
         let fail = |e: String| format!("{at}: {e}");
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        let tcp = TcpStream::connect_timeout(&addr, deadline / 3).map_err(|e| fail(e.to_string()))?;
+        let within = connect_share(deadline);
+        let tcp = TcpStream::connect_timeout(&addr, within).map_err(|e| fail(connect_failed(&e, within)))?;
         let name = ServerName::IpAddress(Ipv4Addr::LOCALHOST.into());
         let conn =
             rustls::ClientConnection::new(self.config.clone(), name).map_err(|e| fail(e.to_string()))?;
@@ -144,7 +167,7 @@ impl Timed {
     }
 
     fn timed_out(&self) -> io::Error {
-        io::Error::new(io::ErrorKind::TimedOut, format!("timed out after {} ms", self.deadline.as_millis()))
+        io::Error::new(io::ErrorKind::TimedOut, timed_out_after(self.deadline))
     }
 
     /// The socket's timeout was the time left, so its firing means the deadline passed.
@@ -559,6 +582,19 @@ mod tests {
         assert_eq!(base64(b"ab"), "YWI=");
         assert_eq!(base64(b"abc"), "YWJj");
         assert_eq!(base64(b""), "");
+    }
+
+    #[test]
+    fn the_two_deadline_errors_are_augur_s_own_words() {
+        let ms = Duration::from_millis;
+        assert_eq!(connect_share(ms(750)), ms(250));
+        assert_eq!(timed_out_after(ms(750)), "timed out after 750 ms");
+        assert_eq!(no_connect_within(ms(250)), "couldn't connect within 250 ms");
+        // A connect that ran out its share says so in those words; any other failure is the system's.
+        let ran_out = io::Error::from(io::ErrorKind::TimedOut);
+        assert_eq!(connect_failed(&ran_out, ms(250)), "couldn't connect within 250 ms");
+        let refused = io::Error::from(io::ErrorKind::ConnectionRefused);
+        assert_eq!(connect_failed(&refused, ms(250)), refused.to_string());
     }
 
     /// Hands out its bytes `step` at a time at most, as a socket can.

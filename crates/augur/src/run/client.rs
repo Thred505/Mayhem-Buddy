@@ -111,25 +111,27 @@ impl<'a> Runner<'a> {
         ok_text(self.lcu(env, &lock, CURRENT_SUMMONER)).and_then(|t| riot::parse_puuid(&t))
     }
 
-    /// GET on the League Client API, saying so when it runs out its deadline.
+    /// GET on the League Client API, timed, saying so when it runs out its deadline.
     pub(super) fn lcu(&mut self, env: &mut dyn Env, lock: &Lockfile, path: &str) -> Result<Response, String> {
+        let asked = Instant::now();
         let answer = env.lcu(lock, path);
-        self.note_slow(&answer);
+        self.note_answer(asked.elapsed(), &answer);
         answer
     }
 
-    /// GET on the Live Client Data API, saying so when it runs out its deadline.
+    /// GET on the Live Client Data API, timed, saying so when it runs out its deadline.
     pub(super) fn live(&mut self, env: &mut dyn Env, path: &str) -> Result<Response, String> {
+        let asked = Instant::now();
         let answer = env.live(path);
-        self.note_slow(&answer);
+        self.note_answer(asked.elapsed(), &answer);
         answer
     }
 
-    /// Say once a game that a request ran out the game loop's deadline: League is slow to answer,
-    /// and the loop waited that long for it.
-    fn note_slow(&mut self, answer: &Result<Response, String>) {
-        let timed_out = format!("timed out after {} ms", QUICK.as_millis());
-        if !self.slow_said && answer.as_ref().is_err_and(|e| e.contains(&timed_out)) {
+    /// Count an answer for the game's end line. Say once a game that a request ran out the game
+    /// loop's deadline: League is slow to answer, and the loop waited that long for it.
+    fn note_answer(&mut self, took: Duration, answer: &Result<Response, String>) {
+        let timed_out = self.api.answer(took, answer.as_ref().err().map(String::as_str));
+        if timed_out && !self.slow_said {
             self.slow_said = true;
             let secs = QUICK.as_secs_f64();
             self.say(&format!("The game's data took over {secs} s to answer; Augur keeps trying"));

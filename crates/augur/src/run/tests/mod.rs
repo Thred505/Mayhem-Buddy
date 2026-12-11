@@ -43,6 +43,8 @@ pub struct FakeEnv {
     pub asked: Vec<String>,
     /// Paths whose requests, on either API, run out the game loop's deadline.
     pub timed_out: Vec<String>,
+    /// Paths whose requests, on either API, can't connect within their share of the deadline.
+    pub unconnected: Vec<String>,
     /// Path to (status, body) for a PATCH on the League Client API.
     pub patch: HashMap<String, (u16, String)>,
     /// The game's clock, in seconds, in each answer `level` and `build` write: 0 by default, which
@@ -92,10 +94,18 @@ impl Running {
 }
 
 impl FakeEnv {
-    /// The local API's error for a request to `path` on `port` that ran out its deadline.
-    fn timed_out(&self, port: u16, path: &str) -> Option<String> {
-        let slow = self.timed_out.iter().any(|p| p == path);
-        slow.then(|| format!("127.0.0.1:{port}{path}: timed out after 750 ms"))
+    /// The local API's error for a request to `path` on `port` that ran out its deadline, or that
+    /// couldn't connect within its share of it.
+    fn failed(&self, port: u16, path: &str) -> Option<String> {
+        use augur_core::localapi::{connect_share, no_connect_within, timed_out_after};
+        let words = if self.timed_out.iter().any(|p| p == path) {
+            timed_out_after(QUICK)
+        } else if self.unconnected.iter().any(|p| p == path) {
+            no_connect_within(connect_share(QUICK))
+        } else {
+            return None;
+        };
+        Some(format!("127.0.0.1:{port}{path}: {words}"))
     }
 }
 
@@ -105,7 +115,7 @@ impl Env for FakeEnv {
     }
     fn lcu(&mut self, lock: &Lockfile, path: &str) -> Result<Response, String> {
         self.asked.push(path.to_string());
-        if let Some(e) = self.timed_out(lock.port, path) {
+        if let Some(e) = self.failed(lock.port, path) {
             return Err(e);
         }
         match self.lcu.get(path) {
@@ -115,7 +125,7 @@ impl Env for FakeEnv {
     }
     fn live(&mut self, path: &str) -> Result<Response, String> {
         self.asked.push(path.to_string());
-        if let Some(e) = self.timed_out(augur_core::localapi::LIVE_PORT, path) {
+        if let Some(e) = self.failed(augur_core::localapi::LIVE_PORT, path) {
             return Err(e);
         }
         match &self.live {
@@ -134,7 +144,7 @@ impl Env for FakeEnv {
     }
     fn lcu_patch(&mut self, lock: &Lockfile, path: &str, json: &str) -> Result<Response, String> {
         self.asked.push(format!("PATCH {path} {json}"));
-        if let Some(e) = self.timed_out(lock.port, path) {
+        if let Some(e) = self.failed(lock.port, path) {
             return Err(e);
         }
         match self.patch.get(path) {

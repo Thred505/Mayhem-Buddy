@@ -59,6 +59,7 @@ impl<'a> Runner<'a> {
         (self.last_slots, self.cards_gone, self.next_scan) = (None, false, None);
         (self.fast_until, self.due) = (None, 0);
         self.reader = ReaderLog::default();
+        self.api = ApiLog::new(QUICK);
         // Read for each game: the client can switch accounts between games.
         self.puuid = self.read_puuid(env);
         self.fullscreen = self.window_mode(env) == Some(WindowMode::Fullscreen);
@@ -104,6 +105,8 @@ impl<'a> Runner<'a> {
         for line in self.reader.lines() {
             self.say(&line);
         }
+        let line = self.api.line();
+        self.say(&line);
         let hidden = match self.hides {
             0 => "Cards hidden: never".to_string(),
             n => format!(

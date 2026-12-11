@@ -13,6 +13,9 @@
 
 #[cfg(windows)]
 mod app;
+// Used by the game loop; on Linux its tests only.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod api_log;
 mod check;
 // Used by the Windows overlay window; on Linux its tests only.
 #[cfg_attr(not(windows), allow(dead_code))]

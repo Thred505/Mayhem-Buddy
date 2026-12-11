@@ -285,3 +285,41 @@ fn says_once_a_game_that_league_took_too_long_to_answer() {
     assert_eq!(said(&dir), (1, 2), "said again in the next game");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_game_s_end_counts_its_requests_and_the_ones_that_ran_out_their_deadlines() {
+    let dir = logs_dir("deadline-count");
+    let ocr = FakeOcr(None);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+    env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));
+    env.session("InProgress", 2400, 0);
+    r.tick(&mut env, t0);
+    let lives = |env: &FakeEnv| env.asked.iter().filter(|a| *a == LIVE_DATA).count();
+    let before = lives(&env);
+    env.timed_out = vec![LIVE_DATA.into()];
+    for s in 1..=3 {
+        r.tick(&mut env, ms(t0, s * 2000));
+    }
+    let timed_out = lives(&env) - before;
+    env.timed_out.clear();
+    env.unconnected = vec![LIVE_DATA.into()];
+    for s in 4..=5 {
+        r.tick(&mut env, ms(t0, s * 2000));
+    }
+    let unconnected = lives(&env) - before - timed_out;
+    env.unconnected.clear();
+    env.session("EndOfGame", 2400, 0);
+    r.tick(&mut env, ms(t0, 12_000));
+    assert!(timed_out >= 1 && unconnected >= 1);
+    let game = read_log(&dir, "game-");
+    let line = game.lines().find_map(|l| l.find("Game data: ").map(|at| &l[at..])).expect(&game);
+    let end = format!(", {timed_out} timed out at 750 ms, {unconnected} couldn't connect within 250 ms");
+    assert!(line.ends_with(&end), "{line}");
+    let requests: usize = line["Game data: ".len()..].split(' ').next().unwrap().parse().unwrap();
+    assert!(requests > timed_out + unconnected, "{line}");
+    // A connect that runs out isn't the deadline's "took over" line.
+    assert_eq!(game.matches("took over 0.75 s").count(), 1, "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
