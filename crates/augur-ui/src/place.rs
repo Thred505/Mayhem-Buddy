@@ -11,14 +11,17 @@ use augur_core::combo::Combo;
 use augur_core::geometry;
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
 
-/// The bottom of the reroll buttons under the cards, at 1080p. From the mocks: confirm in game.
-pub const REROLL_BOTTOM: f32 = 741.0;
-/// The first line under the cards starts this far below the reroll buttons.
-pub const UNDER_GAP: f32 = 29.0;
-/// The type sizes of the two lines under the cards, at 1080p (Caveat).
-pub const UNDER_TYPE: [f32; 2] = [26.0, 24.0];
-/// Their line boxes: `UNDER_TYPE` at line height 1.15.
-pub const UNDER_ROWS: [f32; 2] = [UNDER_TYPE[0] * 1.15, UNDER_TYPE[1] * 1.15];
+/// The cards' top edge at 1080p (`geometry::CARD_TOP_EDGE`, 180). The card lines sit above it:
+/// under the cards, they covered the reroll buttons and the show/hide button.
+pub const CARD_TOP_EDGE: f32 = geometry::CARD_TOP_EDGE * 1080.0;
+/// The last card line ends this far above `CARD_TOP_EDGE`.
+pub const LINES_GAP: f32 = 29.0;
+/// The shade behind the card lines: this tall, and this much wider than the card row.
+const LINES_SHADE: Vec2 = vec2(86.0, 112.0);
+/// The type sizes of the two lines above the cards, at 1080p (Caveat).
+pub const LINE_TYPE: [f32; 2] = [26.0, 24.0];
+/// Their line boxes: `LINE_TYPE` at line height 1.15.
+pub const LINE_ROWS: [f32; 2] = [LINE_TYPE[0] * 1.15, LINE_TYPE[1] * 1.15];
 /// A note's line box at 1080p: `NOTE_TYPE` px sans on 21 px rows, two rows.
 pub const NOTE_ROW: f32 = 21.0;
 /// A note's type size at 1080p: Segoe UI Semibold, the tracker's sans.
@@ -115,24 +118,26 @@ pub fn card(frame: geometry::Rect, s: Scale) -> CardMarks {
     }
 }
 
-/// The lines under the cards.
+/// The lines above the cards.
 #[derive(Clone, Debug, PartialEq)]
-pub struct UnderLines {
+pub struct CardLines {
     /// The middle of the card row.
     pub center: f32,
     /// From the first card's left edge to the last card's right edge.
     pub width: f32,
-    /// Each line's box top and height.
+    /// Each line's box top and height, top to bottom.
     pub rows: Vec<(f32, f32)>,
-    /// The edgeless shade behind them.
+    /// The edgeless shade behind them, its bottom on the cards' top edge.
     pub shade: Rect,
 }
 
-/// `lines` lines (one or two) under the card row `row` (client pixels).
-pub fn under(row: geometry::Rect, lines: usize, s: Scale) -> UnderLines {
+/// `lines` lines (one or two) above the card row `row` (client pixels): the last one ends
+/// `LINES_GAP` above `CARD_TOP_EDGE`, and the shade stops at that edge, so neither touches a card.
+pub fn lines(row: geometry::Rect, lines: usize, s: Scale) -> CardLines {
     let (left, right) = (row.x as f32, (row.x + row.w) as f32);
-    let mut top = s.len(REROLL_BOTTOM + UNDER_GAP);
-    let rows: Vec<(f32, f32)> = UNDER_ROWS[..lines.clamp(1, 2)]
+    let heights = &LINE_ROWS[..lines.clamp(1, 2)];
+    let mut top = s.len(CARD_TOP_EDGE - LINES_GAP - heights.iter().sum::<f32>());
+    let rows: Vec<(f32, f32)> = heights
         .iter()
         .map(|h| {
             let row = (top, s.len(*h));
@@ -140,12 +145,14 @@ pub fn under(row: geometry::Rect, lines: usize, s: Scale) -> UnderLines {
             row
         })
         .collect();
-    let first = rows[0].0;
     let center = (left + right) / 2.0 / s.ppp;
     let width = (right - left) / s.ppp;
-    let shade =
-        Rect::from_center_size(pos2(center, (first + top) / 2.0), vec2(width + s.len(86.0), s.len(112.0)));
-    UnderLines { center, width, rows, shade }
+    let edge = s.len(CARD_TOP_EDGE);
+    let shade = Rect::from_min_max(
+        pos2(center - (width + s.len(LINES_SHADE.x)) / 2.0, edge - s.len(LINES_SHADE.y)),
+        pos2(center + (width + s.len(LINES_SHADE.x)) / 2.0, edge),
+    );
+    CardLines { center, width, rows, shade }
 }
 
 /// The tracker's text column at placement A: its left edge, its top and its width. The tracker is
@@ -429,34 +436,51 @@ mod tests {
     }
 
     #[test]
-    fn the_lines_under_span_the_cards_below_the_reroll_buttons() {
+    fn the_lines_sit_above_the_cards_and_their_shade_stops_at_the_card_top() {
         let s = Scale::new(1080, 1.0);
-        let u = under(row(&frames(1920, 1080, Layout::Three)), 2, s);
-        assert_eq!((u.center, u.width), (960.0, 1034.0));
-        assert!(near(u.rows[0].0, 770.0) && near(u.rows[0].1, 29.9) && near(u.rows[1].0, 799.9));
-        assert!(near(u.shade.width(), 1120.0) && near(u.shade.height(), 112.0));
-        assert!(near(u.shade.center().y, 770.0 + (29.9 + 27.6) / 2.0));
-        let one = under(row(&frames(1920, 1080, Layout::Three)), 1, s);
+        let l = lines(row(&frames(1920, 1080, Layout::Three)), 2, s);
+        assert_eq!((l.center, l.width), (960.0, 1034.0));
+        assert!(near(l.rows[0].0, 93.5) && near(l.rows[0].1, 29.9), "{:?}", l.rows);
+        assert!(near(l.rows[1].0, 123.4) && near(l.rows[1].1, 27.6), "{:?}", l.rows);
+        assert!(near(l.rows[1].0 + l.rows[1].1, 151.0), "the last line ends 29 px above the cards");
+        assert!(near(l.shade.width(), 1120.0) && near(l.shade.height(), 112.0));
+        assert!(near(l.shade.bottom(), 180.0), "the shade stops at the card top: {:?}", l.shade);
+        let one = lines(row(&frames(1920, 1080, Layout::Three)), 1, s);
         assert_eq!(one.rows.len(), 1);
-        assert!(near(one.shade.center().y, 770.0 + 29.9 / 2.0), "the shade centers on what's there");
-        let four = under(row(&frames(1920, 1080, Layout::Four)), 2, s);
+        assert!(near(one.rows[0].0, 121.1) && near(one.rows[0].1, 29.9), "{:?}", one.rows);
+        assert!(near(one.shade.bottom(), 180.0), "one line or two: {:?}", one.shade);
+        let four = lines(row(&frames(1920, 1080, Layout::Four)), 2, s);
         assert_eq!((four.center, four.width), (960.0, 1402.0));
+        assert_eq!(four.rows, l.rows);
     }
 
     #[test]
-    fn the_lines_under_scale_with_the_height_and_center_on_wide_screens() {
-        for (w, h) in SCREENS {
-            let s = Scale::new(h, 1.0);
+    fn the_lines_above_scale_with_the_height_and_center_on_wide_screens() {
+        // A 1024x576 client, 16:10 and 4:3 too. At 4:3 with four cards the shade runs past the
+        // client's sides, where Windows cuts it.
+        for (w, h) in SCREENS.into_iter().chain([(1024, 576), (1920, 1200), (1024, 768)]) {
             let u = h as f32 / 1080.0;
-            for layout in [Layout::Three, Layout::Four] {
-                let f = frames(w, h, layout);
-                let lines = under(row(&f), 2, s);
-                assert!(near(lines.rows[0].0, 770.0 * u), "{w}x{h}");
-                assert!((lines.center - w as f32 / 2.0).abs() <= 1.0, "{w}x{h}: {}", lines.center);
-                let span = (f[f.len() - 1].x + f[f.len() - 1].w - f[0].x) as f32;
-                assert_eq!(lines.width, span);
-                // Below every card, with the reroll buttons' 50 px between.
-                assert!(f.iter().all(|c| ((c.y + c.h) as f32) < lines.rows[0].0 - 70.0 * u));
+            for ppp in [1.0, 1.5] {
+                let s = Scale::new(h, ppp);
+                for layout in [Layout::Three, Layout::Four] {
+                    let f = frames(w, h, layout);
+                    for n in [1, 2] {
+                        let l = lines(row(&f), n, s);
+                        let last = l.rows[l.rows.len() - 1];
+                        assert!(near(last.0 + last.1, 151.0 * u / ppp), "{w}x{h} @{ppp}: {:?}", l.rows);
+                        assert!(near(l.shade.bottom(), 180.0 * u / ppp), "{w}x{h} @{ppp}");
+                        assert!(
+                            l.shade.top() >= 0.0 && l.rows[0].0 >= 0.0,
+                            "{w}x{h} @{ppp}: inside the client"
+                        );
+                        let mid = w as f32 / 2.0 / ppp;
+                        assert!((l.center - mid).abs() <= 1.0, "{w}x{h} @{ppp}: {}", l.center);
+                        let span = (f[f.len() - 1].x + f[f.len() - 1].w - f[0].x) as f32 / ppp;
+                        assert_eq!(l.width, span);
+                        // Above every card, the shade included, and clear of the reroll buttons below.
+                        assert!(f.iter().all(|c| l.shade.bottom() <= c.y as f32 / ppp), "{w}x{h} @{ppp}");
+                    }
+                }
             }
         }
     }

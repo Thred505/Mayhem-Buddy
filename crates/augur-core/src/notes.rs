@@ -1,4 +1,4 @@
-//! What the play styles and the card reasons add to a pick: one note per card, the lines under the
+//! What the play styles and the card reasons add to a pick: one note per card, the lines above the
 //! cards, and what shows while you're dead. Pure: the run loop and the overlay only display what this
 //! returns.
 
@@ -103,7 +103,7 @@ pub struct Dead {
     pub rows: Vec<PathRow>,
 }
 
-/// A style's why line (`Style::why`) for the window to show once a game, under the cards.
+/// A style's why line (`Style::why`) for the window to show once a game, above the cards.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Why {
     pub id: String,
@@ -352,7 +352,7 @@ impl Scene<'_> {
         s.fun || (s.champions.contains(&c) && s.source == Source::Hand) || self.pack.tier(c, offer) != Tier::D
     }
 
-    /// The lines under the cards: "<style>: <play>", then the goal's numbers when there's a goal.
+    /// The lines above the cards: "<style>: <play>", then the goal's numbers when there's a goal.
     /// With no play line yet: "<style>: <members not picked yet>", or just the name once all are.
     pub fn under(&self) -> Vec<String> {
         let Some(style) = self.active() else { return Vec::new() };
@@ -778,7 +778,7 @@ mod tests {
     }
 
     #[test]
-    fn under_the_cards_the_style_then_its_goal() {
+    fn above_the_cards_the_style_then_its_goal() {
         let (pack, styles) = (sample_pack(), sample_styles(1));
         let b = build(85.0);
         let s = scene(&pack, &styles, 1, &[1001], Some(&b));

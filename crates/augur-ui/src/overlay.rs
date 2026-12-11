@@ -5,7 +5,7 @@
 //! copies of the text, no blur. `paint` draws an `Overlay` on the overlay window's painter.
 
 use crate::combo::{StarOutline, star};
-use crate::place::{self, GRADE_TYPE, NOTE_ROW, NOTE_TYPE, RATE_SIZE, RATE_TYPE, Scale, UNDER_TYPE};
+use crate::place::{self, GRADE_TYPE, LINE_TYPE, NOTE_ROW, NOTE_TYPE, RATE_SIZE, RATE_TYPE, Scale};
 use crate::theme::{FADED, FAR, INK, LOW_TIER, NEAR, OUTLINE, QUIET, REACHED, SCRIM};
 use crate::{brand, fonts};
 use augur_core::geometry;
@@ -119,7 +119,7 @@ pub fn paint(painter: &Painter, overlay: &Overlay, icons: &mut ItemIcons) {
         && !overlay.cards.is_empty()
         && !overlay.under.is_empty()
     {
-        paint_under(painter, row, &overlay.under, s);
+        paint_lines(painter, row, &overlay.under, s);
     }
     if overlay.cards.is_empty()
         && let Some(combo) = &overlay.combo
@@ -349,11 +349,11 @@ fn tier_color(letter: char) -> Color32 {
     }
 }
 
-/// The lines under the cards in Caveat, at `UNDER_TYPE`'s sizes.
-fn paint_under(painter: &Painter, row: geometry::Rect, lines: &[String], s: Scale) {
-    let place = place::under(row, lines.len(), s);
+/// The lines above the cards in Caveat, at `LINE_TYPE`'s sizes.
+fn paint_lines(painter: &Painter, row: geometry::Rect, lines: &[String], s: Scale) {
+    let place = place::lines(row, lines.len(), s);
     painter.add(Shape::mesh(shade(place.shade)));
-    for ((text, (top, height)), size) in lines.iter().zip(&place.rows).zip(UNDER_TYPE) {
+    for ((text, (top, height)), size) in lines.iter().zip(&place.rows).zip(LINE_TYPE) {
         let font = fonts::hand(s.len(size));
         let text = cut(text, place.width, measure(painter, &font));
         let line = hand(painter, &text, s.len(size), *height, INK);
@@ -815,7 +815,7 @@ mod tests {
     }
 
     #[test]
-    fn the_lines_under_the_cards_center_on_the_row_one_line_each() {
+    fn the_lines_above_the_cards_center_on_the_row_one_line_each() {
         let mut o = one_card(Grade::Letter('A'), None);
         o.under = vec![
             "Archmage loop: Alternate your two loop spells; keep the others ready so every refund lands on \
@@ -836,7 +836,7 @@ mod tests {
         for line in [one, two] {
             assert!((line.pos.x + line.galley.size().x / 2.0 - 960.0).abs() < 0.01);
         }
-        assert!((one.pos.y - 770.0).abs() < 0.01 && (two.pos.y - 799.9).abs() < 0.01);
+        assert!((one.pos.y - 93.5).abs() < 0.01 && (two.pos.y - 123.4).abs() < 0.01);
         o.cards.clear();
         assert!(painted(&o, 1.0).is_empty(), "no marks, no lines");
     }
@@ -1049,7 +1049,7 @@ mod tests {
                                 adds shields; Bread And Jam brings W back at once.";
 
     #[test]
-    fn every_why_in_the_list_fits_the_second_line_under_three_cards_whole() {
+    fn every_why_in_the_list_fits_the_second_line_above_three_cards_whole() {
         let (list, _) = augur_core::styles::StylePack::from_json(include_str!("../../../data/styles.json"))
             .expect("the shipped list loads");
         let mut whys: Vec<&str> =
@@ -1058,7 +1058,7 @@ mod tests {
         let frames = frames(Layout::Three);
         let last = frames[2];
         let row = geometry::Rect { w: last.x + last.w - frames[0].x, ..frames[0] };
-        let width = place::under(row, 2, Scale::new(1080, 1.0)).width;
+        let width = place::lines(row, 2, Scale::new(1080, 1.0)).width;
         let ctx = Context::default();
         fonts::install(&ctx, UiFaces::default());
         let mut cut_whys = Vec::new();
@@ -1066,7 +1066,7 @@ mod tests {
         for frame in 0..2 {
             let mut out = ctx.run_ui(RawInput::default(), |ui| {
                 if frame == 1 {
-                    let font = fonts::hand(UNDER_TYPE[1]);
+                    let font = fonts::hand(LINE_TYPE[1]);
                     let row_two = measure(ui.painter(), &font);
                     cut_whys = whys.iter().filter(|w| cut(w, width, &row_two) != **w).copied().collect();
                 }
@@ -1214,7 +1214,7 @@ mod tests {
     }
 
     #[test]
-    fn the_cards_the_under_lines_and_the_tracker_paint_at_any_scale_without_a_panic() {
+    fn the_cards_the_card_lines_and_the_tracker_paint_at_any_scale_without_a_panic() {
         use augur_core::combo::{Progress, Track};
         let f = frames(Layout::Three);
         let card = |i: usize, grade, win_rate, note: &str| Card {

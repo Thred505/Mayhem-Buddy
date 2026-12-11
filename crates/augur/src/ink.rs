@@ -20,7 +20,7 @@ pub const MARGIN: f32 = 16.0;
 pub const CARRY: Duration = Duration::from_secs(1);
 
 /// Every rect `overlay` paints in, in screen pixels, each grown by `MARGIN`. It goes by the same
-/// rules as the painter (`augur_ui::overlay::paint`): a strip per card, the lines under the cards
+/// rules as the painter (`augur_ui::overlay::paint`): a strip per card, the lines above the cards
 /// with cards, the combo tracker without them.
 pub fn of(overlay: &Overlay) -> Vec<Rect> {
     // Every part of the model, named: a part added to `Overlay` doesn't build until its ink is here.
@@ -41,7 +41,7 @@ pub fn of(overlay: &Overlay) -> Vec<Rect> {
         && !cards.is_empty()
         && !under.is_empty()
     {
-        let u = place::under(*row, under.len(), s);
+        let u = place::lines(*row, under.len(), s);
         let text = u.rows.iter().fold(u.shade, |all, (top, height)| {
             let line =
                 egui::Rect::from_min_size(pos2(u.center - u.width / 2.0, *top), vec2(u.width, *height));
@@ -165,7 +165,7 @@ mod tests {
         Rect { x: 0, y: 0, w, h }
     }
 
-    /// Cards up: every card lettered, rated and noted, and two lines under them.
+    /// Cards up: every card lettered, rated and noted, and two lines above them.
     fn with_cards(c: Rect, layout: Layout) -> Overlay {
         let frames = card_frames(Rect { x: 0, y: 0, ..c }, layout);
         let row =
@@ -352,19 +352,29 @@ mod tests {
     }
 
     #[test]
-    fn the_marks_and_the_lines_under_the_cards_stay_below_the_title_band() {
+    fn the_marks_stay_below_the_title_band_and_the_card_lines_above_the_cards() {
         for (w, h) in SCREENS {
             let cap = capture_rect(client(w, h));
             let (top, rows) = band_rows(cap.h as u32);
             for layout in [Layout::Three, Layout::Four] {
-                let ink = in_capture(&of(&with_cards(client(w, h), layout)), cap);
-                assert_eq!(ink.len(), layout.cards() + 1, "{w}x{h}: a strip per card and the lines under");
-                for r in ink {
+                let o = with_cards(client(w, h), layout);
+                let ink = in_capture(&of(&o), cap);
+                assert_eq!(ink.len(), layout.cards() + 1, "{w}x{h}: a strip per card and the card lines");
+                let (lines, strips) = ink.split_last().unwrap();
+                for r in strips {
                     assert!(
                         r.y >= (top + rows) as i32,
                         "{w}x{h} {layout:?}: {r:?} reaches the band (rows {top}+{rows})"
                     );
                 }
+                assert!(
+                    lines.y + lines.h <= top as i32,
+                    "{w}x{h} {layout:?}: the card lines {lines:?} reach the band (rows {top}+{rows})"
+                );
+                // Above the cards' frames too, so above every row the pixel check reads.
+                let screen = of(&o)[layout.cards()];
+                let card_top = o.cards[0].frame.y;
+                assert!(screen.y + screen.h <= card_top, "{w}x{h} {layout:?}: {screen:?} over {card_top}");
             }
         }
     }

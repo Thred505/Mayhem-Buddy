@@ -38,6 +38,11 @@ pub const BAND_HEIGHT: f32 = 308.0;
 /// button below the card stays outside.
 pub const CARD_TOP: f32 = 0.21;
 pub const CARD_BOTTOM: f32 = 0.64;
+/// The cards' top edge as drawn, as a fraction of the game height: 180 px at 1080p, from a
+/// full-frame still of the pick screen (a player's reroll clicks put their cards up to 10 px lower).
+/// Measured, unlike `CARD_TOP`, which sits lower to keep the click area inside the frame. The
+/// overlay's card lines stay above it.
+pub const CARD_TOP_EDGE: f32 = 180.0 / 1080.0;
 
 /// How many cards the pick screen shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

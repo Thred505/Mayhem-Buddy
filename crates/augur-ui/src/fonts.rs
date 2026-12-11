@@ -11,7 +11,7 @@ static CAVEAT_BRUSH: &[u8] = include_bytes!("../fonts/CaveatBrush-Regular.ttf");
 static CAVEAT: &[u8] = include_bytes!("../fonts/Caveat-SemiBold.ttf");
 
 pub const BRUSH: &str = "caveat-brush";
-/// Caveat at weight 600: the lines under the cards.
+/// Caveat at weight 600: the lines above the cards.
 pub const HAND: &str = "caveat";
 pub const UI: &str = "ui";
 pub const UI_STRONG: &str = "ui-strong";
@@ -109,7 +109,7 @@ pub fn install(ctx: &egui::Context, faces: UiFaces) {
     ctx.data_mut(|d| d.insert_temp(slant_id(), slant));
 }
 
-/// Caveat SemiBold at `size` points: the overlay's handwriting, the lines under the cards. A glyph
+/// Caveat SemiBold at `size` points: the overlay's handwriting, the lines above the cards. A glyph
 /// Caveat lacks (an arrow, a dot) comes from Segoe UI Semibold when the system has it, then from
 /// egui's proportional faces, and last from its monospace Hack.
 pub fn hand(size: f32) -> FontId {
@@ -175,7 +175,7 @@ mod tests {
     }
 
     #[test]
-    fn the_hand_family_is_caveat_first_and_has_every_glyph_the_lines_under_the_cards_use() {
+    fn the_hand_family_is_caveat_first_and_has_every_glyph_the_lines_above_the_cards_use() {
         for faces in
             [UiFaces::default(), UiFaces { semibold: Some(CAVEAT_BRUSH.to_vec()), ..UiFaces::default() }]
         {

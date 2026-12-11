@@ -315,7 +315,7 @@ mod tests {
             Combo::new(&scene(&pack, styles, champion, picks, Some(&b)), true).and_then(|c| c.tip)
         };
         assert_eq!(tip(&styles, 62, &[1002]).as_deref(), Some("Dash in, waltz out."));
-        assert_eq!(tip(&styles, 1, &[1001]), None, "a generic style's line stays under the cards");
+        assert_eq!(tip(&styles, 1, &[1001]), None, "a generic style's line stays above the cards");
         styles.styles[1].play = "  ".into();
         assert_eq!(tip(&styles, 62, &[1002]), None, "no play line");
         styles.styles[1].play = "Dash in, waltz out.".into();

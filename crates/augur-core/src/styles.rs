@@ -199,7 +199,7 @@ pub struct Style {
     pub fun: bool,
     /// One sentence on why the cards work together, our words (at most 120 characters, no digit,
     /// no "%", none of the pick words). Empty when the style has none, or while the card-text
-    /// guard holds it. Shown once a game under the cards.
+    /// guard holds it. Shown once a game above the cards.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub why: String,
 }

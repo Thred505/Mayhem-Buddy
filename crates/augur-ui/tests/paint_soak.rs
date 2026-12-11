@@ -64,7 +64,7 @@ static ALLOCATOR: Counting = Counting;
 
 const CLIENT: Rect = Rect { x: 0, y: 0, w: 1920, h: 1080 };
 
-/// Three cards and the two under lines. `rate` and `last_note` are the parts a scene can vary.
+/// Three cards and the two card lines. `rate` and `last_note` are the parts a scene can vary.
 fn cards_scene(rate: f32, last_note: &str) -> Overlay {
     let f = card_frames(CLIENT, Layout::Three);
     let card = |i: usize, grade, win_rate, note: &str| Card {
@@ -198,7 +198,7 @@ fn two_thousand_passes_keep_textures_galleys_memory_and_heap_flat() {
     let item_ids: Vec<i64> = styles.items.keys().take(4).copied().collect();
 
     let cards = cards_scene(54.2, "Wants autos; you cast spells, and this note runs long enough to balance");
-    soak("three cards + under lines", |_, ui, icons| paint(ui.painter(), &cards, icons));
+    soak("three cards + card lines", |_, ui, icons| paint(ui.painter(), &cards, icons));
 
     let dead = tracker_scene(&item_ids, 85, true);
     soak("tracker while dead, 4 items", |_, ui, icons| paint(ui.painter(), &dead, icons));

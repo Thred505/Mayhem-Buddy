@@ -1,5 +1,5 @@
 //! What the overlay window draws at one moment: a mark on each card while the cards are up and the
-//! lines under them, else the combo tracker. Pure: the game loop builds it and the window paints
+//! lines above them, else the combo tracker. Pure: the game loop builds it and the window paints
 //! it. Card frames are in pixels of the game's client area, from its top-left corner.
 
 use crate::combo::Combo;
@@ -52,9 +52,9 @@ pub struct Overlay {
     /// One per card that was read, left to right. Empty while the cards aren't up.
     pub cards: Vec<Card>,
     /// While the cards are up: the card row, from the first card's left edge to the last card's
-    /// right edge, read or not. The lines under the cards span it.
+    /// right edge, read or not. The lines above the cards span it.
     pub row: Option<Rect>,
-    /// The lines under the cards: none, one or two. Only with card marks.
+    /// The lines above the cards: none, one or two. Only with card marks.
     pub under: Vec<String>,
     /// The combo tracker; never while the cards are up (they win).
     pub combo: Option<Combo>,
@@ -211,7 +211,7 @@ mod tests {
     }
 
     #[test]
-    fn the_lines_under_the_cards_come_with_the_cards() {
+    fn the_lines_above_the_cards_come_with_the_cards() {
         let (pack, styles) = (sample_pack(), sample_styles(1));
         let b = build(false);
         let s = scene(&pack, &styles, Some(1), &[1001], Some(&b));

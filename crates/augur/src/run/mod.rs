@@ -314,7 +314,7 @@ pub struct Runner<'a> {
     fields_saved: bool,
     /// The styles whose why line has shown this game, by id: each shows once a game.
     whys_shown: BTreeSet<String>,
-    /// The why line under the cards that are up, from the screen's first look, a reroll or a card
+    /// The why line above the cards that are up, from the screen's first look, a reroll or a card
     /// read late, or back with the same cards.
     why_now: Option<Why>,
     /// The why of the cards that closed or hid last, back if the same cards come back.
@@ -365,8 +365,8 @@ pub struct Runner<'a> {
     spells_for: fn(&DataPack, &StylePack, i64) -> Option<LobbySpells>,
 }
 
-/// The lines under the cards with `why` added where there's room: under no line, the style's name
-/// and then its why; under one, the why as the second; under two, nothing. Never "<name>: <why>",
+/// The lines above the cards with `why` added where there's room: with no line, the style's name
+/// and then its why; with one, the why as the second; with two, nothing. Never "<name>: <why>",
 /// which would be cut.
 fn with_why(under: &mut Vec<String>, why: &Why) {
     match under.len() {
@@ -657,7 +657,7 @@ impl<'a> Runner<'a> {
             if let Some(start) = held.and_then(|held| combo::start(s, &held)) {
                 o.combo = Some(start);
             }
-            // The why rides with the card marks, where the lines under them leave room this frame.
+            // The why rides with the card marks, where the lines above them leave room this frame.
             if let Some(why) = self.why_now.as_ref().filter(|_| !o.cards.is_empty()) {
                 with_why(&mut o.under, why);
             }

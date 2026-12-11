@@ -1,5 +1,5 @@
 //! The overlay previews, after the design mocks: the three reference pick screens (gold, prismatic,
-//! and the stress screen with long notes over bright card art), the lines under the cards, a
+//! and the stress screen with long notes over bright card art), the lines above the cards, a
 //! four-card screen at 1440p, and the combo tracker fighting and dead. Every letter carries a
 //! sample win rate. Also the spells window, as it shows in champion select.
 
@@ -45,7 +45,7 @@ fn sample_rate(grade: Grade) -> Option<f32> {
 }
 
 /// An overlay on a client `w` × `h` with these marks on the cards of `layout`, and these lines
-/// under them.
+/// above them.
 fn on_cards(w: i32, h: i32, layout: Layout, marks: &[(Grade, Option<&str>)], under: &[&str]) -> Overlay {
     let client = geometry::Rect { x: 0, y: 0, w, h };
     let frames = card_frames(client, layout);
@@ -529,7 +529,7 @@ pub fn stars(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         (FewGames, Some("✦ Durand shield (2 of 3)")),
         (Letter('C'), None),
     ];
-    /// One screen: its name, the stand-in cards, their marks and the lines under them.
+    /// One screen: its name, the stand-in cards, their marks and the lines above them.
     struct Shot<'a> {
         name: &'a str,
         cards: &'a [StandIn<'a>],
