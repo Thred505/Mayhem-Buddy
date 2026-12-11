@@ -230,6 +230,8 @@ fn a_refused_cache_s_note_is_cut_to_200_characters() {
         format!("cached pack.json refused: data pack: invalid type: string \"{}\"", "x".repeat(4 << 20));
     let line = loaded_from(false, Some(long.clone()));
     let kept: String = long.chars().take(200).collect();
+    // A cut that breaks says the line's length, not its megabytes: the test's output is public.
+    assert!(line.len() < 1024, "the line is {} bytes", line.len());
     assert_eq!(line, format!("built in ({kept}…)"));
     // Exactly 200 characters, multi-byte ones too, stay whole.
     let euros = "€".repeat(200);
@@ -313,18 +315,21 @@ fn the_game_s_end_counts_its_requests_and_the_ones_that_ran_out_their_deadlines(
     r.tick(&mut env, t0);
     let lives = |env: &FakeEnv| env.asked.iter().filter(|a| *a == LIVE_DATA).count();
     let before = lives(&env);
-    env.timed_out = vec![LIVE_DATA.into()];
-    for s in 1..=3 {
-        r.tick(&mut env, ms(t0, s * 2000));
-    }
-    let timed_out = lives(&env) - before;
-    env.timed_out.clear();
     env.unconnected = vec![LIVE_DATA.into()];
-    for s in 4..=5 {
+    for s in 1..=2 {
         r.tick(&mut env, ms(t0, s * 2000));
     }
-    let unconnected = lives(&env) - before - timed_out;
+    let unconnected = lives(&env) - before;
     env.unconnected.clear();
+    // A connect that runs out isn't the deadline's "took over" line.
+    let so_far = read_log(&dir, "game-");
+    assert!(!so_far.contains("took over"), "{so_far}");
+    env.timed_out = vec![LIVE_DATA.into()];
+    for s in 3..=5 {
+        r.tick(&mut env, ms(t0, s * 2000));
+    }
+    let timed_out = lives(&env) - before - unconnected;
+    env.timed_out.clear();
     env.session("EndOfGame", 2400, 0);
     r.tick(&mut env, ms(t0, 12_000));
     assert!(timed_out >= 1 && unconnected >= 1);
@@ -334,7 +339,11 @@ fn the_game_s_end_counts_its_requests_and_the_ones_that_ran_out_their_deadlines(
     assert!(line.ends_with(&end), "{line}");
     let requests: usize = line["Game data: ".len()..].split(' ').next().unwrap().parse().unwrap();
     assert!(requests > timed_out + unconnected, "{line}");
-    // A connect that runs out isn't the deadline's "took over" line.
+    // Only this game's requests: from the session read that started it to the one that ended it.
+    let start = env.asked.iter().position(|a| a == SESSION).unwrap() + 1;
+    let asked = env.asked[start..].iter().filter(|a| *a != "capture").count();
+    assert_eq!(requests, asked, "{line}");
+    // The deadline's line, once a game.
     assert_eq!(game.matches("took over 0.75 s").count(), 1, "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
