@@ -297,6 +297,10 @@ impl Pace {
 /// comes on a screen of its own, beside the four pick levels', so it never counts as theirs, and the
 /// match history lists it out of place. 3176 is the event's HUD holder, never a card.
 pub const EVENT_CARDS: [i64; 4] = [3170, 3171, 3172, 3173];
+/// Ids the match history lists that are never a card, with the name the pick check gives them: an
+/// event's holder slot, blank-named in the game's data, so not in the pack. 3176 is
+/// GoH_PentakillAug_Generic.
+pub const EVENT_HOLDERS: [(i64, &str); 1] = [(3176, "the Pentakill event")];
 
 #[cfg(test)]
 mod tests {

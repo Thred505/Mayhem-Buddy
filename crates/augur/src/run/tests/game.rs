@@ -55,8 +55,9 @@ fn the_pick_check_lines_up_around_the_history_s_extras_and_names_its_six_slots()
     let dir = logs_dir("pick-check-extras");
     let ocr = FakeOcr(None);
     let mut r = Runner::new(&ocr, pack(), &dir, Instant::now());
-    // As in the Pentakill games: the event's holder first, an event pick before the pick it
-    // followed, and a full history without the last pick. 3170 and up aren't in the pack.
+    // As in the Pentakill games: the event's holder first (named), an event pick before the pick it
+    // followed, and a full history without the last pick. 3170 and up aren't in the pack; other
+    // ids the pack doesn't name print as they are.
     let recorded = [Pick::Known(1), Pick::Known(2), Pick::Known(3), Pick::Known(3170)];
     r.report_check(5, &recorded, &[3176, 2, 1, 3, 3177, 3178]);
     let log = read_log(&dir, "augur.log");
@@ -69,7 +70,7 @@ fn the_pick_check_lines_up_around_the_history_s_extras_and_names_its_six_slots()
             "  2. Sneakerhead: match",
             "  3. Symphony of War: match",
             "  4. recorded augment 3170, not in the history, which keeps 6",
-            "  Also in the history, not recorded: augment 3176, augment 3177, augment 3178",
+            "  Also in the history, not recorded: the Pentakill event (3176), augment 3177, augment 3178",
         ],
         "{log}"
     );

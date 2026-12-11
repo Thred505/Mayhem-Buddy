@@ -239,7 +239,15 @@ impl<'a> Runner<'a> {
             self.say(&format!("  {}. {line}", i + 1));
         }
         if !checked.extras.is_empty() {
-            let names: Vec<String> = checked.extras.iter().map(|id| self.name(*id)).collect();
+            // An event's holder slot is named; any other id the pack doesn't know prints as it is.
+            let holder = |id: i64| {
+                augur_core::game::EVENT_HOLDERS.iter().find(|(h, _)| *h == id).map(|(_, label)| *label)
+            };
+            let names: Vec<String> = checked
+                .extras
+                .iter()
+                .map(|&id| holder(id).map_or_else(|| self.name(id), |label| format!("{label} ({id})")))
+                .collect();
             self.say(&format!("  Also in the history, not recorded: {}", names.join(", ")));
         }
     }
