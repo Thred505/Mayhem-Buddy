@@ -577,7 +577,8 @@ mod tests {
 
     #[test]
     fn base64_pads_like_the_standard() {
-        assert_eq!(base64(b"riot:pw"), "cmlvdDpwdw==");
+        // A credential, a fixture's too, isn't printed when this fails: the test's output is public.
+        assert!(base64(b"riot:pw") == "cmlvdDpwdw==", "the credential isn't encoded as the standard does");
         assert_eq!(base64(b"a"), "YQ==");
         assert_eq!(base64(b"ab"), "YWI=");
         assert_eq!(base64(b"abc"), "YWJj");
@@ -852,18 +853,42 @@ mod tests {
         end + 4 + body
     }
 
+    /// `request` with its Authorization header's value as "…": a failing test prints this, and its
+    /// output is public, so no credential is in it, a fixture's either.
+    fn hide_auth(request: &str) -> String {
+        const KEY: &str = "Authorization: ";
+        let Some(at) = request.find(KEY) else { return request.to_string() };
+        let from = at + KEY.len();
+        let end = request[from..].find("\r\n").map_or(request.len(), |e| from + e);
+        format!("{}…{}", &request[..from], &request[end..])
+    }
+
+    /// `request` is `expected`, said without either one's Authorization value when it isn't.
+    fn assert_request(request: &str, expected: &str) {
+        assert_eq!(hide_auth(request), hide_auth(expected));
+        assert!(request == expected, "the request's Authorization header isn't the one expected");
+    }
+
+    #[test]
+    fn a_hidden_request_keeps_all_but_its_credential() {
+        // Not a credential, so this test's own failure prints none.
+        let request = "GET /x HTTP/1.1\r\nAuthorization: some value\r\nConnection: close\r\n\r\n";
+        assert_eq!(hide_auth(request), "GET /x HTTP/1.1\r\nAuthorization: …\r\nConnection: close\r\n\r\n");
+        assert_eq!(hide_auth("GET /x HTTP/1.1\r\n\r\n"), "GET /x HTTP/1.1\r\n\r\n");
+    }
+
     #[test]
     fn get_sends_the_same_request_as_before() {
         let api = LocalApi::with_root(&fixture("root.pem")).unwrap();
         let (port, request) =
             serve("leaf-v3-sha256.pem", true, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
         api.get(port, "/lol-gameflow/v1/session", Some("pw"), SLOW).unwrap();
-        assert_eq!(
-            request.recv().unwrap(),
-            format!(
+        assert_request(
+            &request.recv().unwrap(),
+            &format!(
                 "GET /lol-gameflow/v1/session HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\n\
                  Authorization: Basic cmlvdDpwdw==\r\nConnection: close\r\n\r\n"
-            )
+            ),
         );
     }
 
@@ -874,13 +899,13 @@ mod tests {
         let body = r#"{"spell1Id":4,"spell2Id":32}"#;
         let r = api.patch(port, "/lol-champ-select/v1/session/my-selection", Some("pw"), body, SLOW).unwrap();
         assert_eq!((r.status, r.text().as_str()), (204, ""));
-        assert_eq!(
-            request.recv().unwrap(),
-            format!(
+        assert_request(
+            &request.recv().unwrap(),
+            &format!(
                 "PATCH /lol-champ-select/v1/session/my-selection HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
                  Accept: application/json\r\nContent-Type: application/json\r\nContent-Length: 28\r\n\
                  Authorization: Basic cmlvdDpwdw==\r\nConnection: close\r\n\r\n{body}"
-            )
+            ),
         );
         assert_eq!(body.len(), 28);
     }
@@ -922,8 +947,9 @@ mod tests {
         let api = LocalApi::with_root(&fixture("root.pem")).unwrap();
         let (port, _) = serve("leaf-impostor.pem", true, "HTTP/1.1 204 No Content\r\n\r\n");
         let err = api.patch(port, "/x", Some("secret-pw"), "{}", SLOW).unwrap_err();
+        // First, so the next message can print the error.
+        assert!(!err.contains("secret-pw"), "the error holds the password");
         assert!(err.starts_with(&format!("127.0.0.1:{port}/x: ")), "{err}");
-        assert!(!err.contains("secret-pw"), "{err}");
     }
 
     #[test]
@@ -936,8 +962,16 @@ mod tests {
             let r = api.get(port, "/lol-gameflow/v1/session", Some("pw"), SLOW).unwrap();
             assert_eq!((r.status, r.text().as_str()), (200, "ok"), "{cert} tls13={tls13}");
             let request = request.recv().unwrap();
-            assert!(request.starts_with("GET /lol-gameflow/v1/session HTTP/1.1\r\n"), "{request}");
-            assert!(request.contains("Authorization: Basic cmlvdDpwdw==\r\n"), "{request}");
+            assert!(
+                request.starts_with("GET /lol-gameflow/v1/session HTTP/1.1\r\n"),
+                "{}",
+                hide_auth(&request)
+            );
+            let shown = hide_auth(&request);
+            assert!(
+                request.contains("Authorization: Basic cmlvdDpwdw==\r\n"),
+                "not the fixture's Basic auth: {shown}"
+            );
         }
         let (port, request) =
             serve("leaf-v3-sha256.pem", true, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
@@ -950,8 +984,9 @@ mod tests {
         let api = LocalApi::with_root(&fixture("root.pem")).unwrap();
         let (port, _) = serve("leaf-impostor.pem", true, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
         let err = api.get(port, "/x", Some("secret-pw"), SLOW).unwrap_err();
+        // First, so the next message can print the error.
+        assert!(!err.contains("secret-pw"), "the error holds the password");
         assert!(err.starts_with(&format!("127.0.0.1:{port}/x: ")), "{err}");
-        assert!(!err.contains("secret-pw"), "{err}");
     }
 
     #[test]
