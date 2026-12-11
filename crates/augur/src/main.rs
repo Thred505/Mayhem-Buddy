@@ -225,7 +225,7 @@ fn load_data(dir: &Path) -> ((DataPack, StylePack, Reasons, Icons), run::Loaded)
     let starter = DataPack::from_json(STARTER).expect("the built-in data pack is valid");
     let (pack, pack_note) = refresh::load_noted(dir, &starter);
     let built_in = built_in_styles();
-    let (list, list_note) = styles::load_noted(dir, &built_in);
+    let (list, list_note, list_warnings) = styles::load_noted(dir, &built_in);
     let built_in_r = built_in_reasons();
     let (reasons, reasons_note) = reasons::load_noted(dir, &built_in_r);
     let built_in_i = built_in_icons();
@@ -233,6 +233,7 @@ fn load_data(dir: &Path) -> ((DataPack, StylePack, Reasons, Icons), run::Loaded)
     let loaded = run::Loaded {
         pack: run::loaded_from(pack != starter, pack_note),
         styles: run::loaded_from(list != built_in, list_note),
+        style_warnings: list_warnings,
         reasons: run::loaded_from(reasons != built_in_r, reasons_note),
         icons: run::loaded_from(icons != built_in_i, icons_note),
     };

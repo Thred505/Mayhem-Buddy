@@ -248,11 +248,12 @@ fn augur_log_says_where_each_piece_of_startup_data_came_from() {
     let loaded = Loaded {
         pack: "cached".into(),
         styles: "built in (cached styles.json refused: styles: schema 2)".into(),
+        style_warnings: vec![],
         reasons: "built in".into(),
         icons: "built in (cached icons.bin is v7, the list is v6)".into(),
     };
     r.say_loaded(&loaded, 6);
-    r.swap_styles(styles(), &loaded.styles, &[]);
+    r.swap_styles(styles(), &loaded.styles, &loaded.style_warnings);
     r.swap_reasons(Reasons::default(), &loaded.reasons);
     let log = read_log(&dir, "augur.log");
     let p = pack();
@@ -261,6 +262,32 @@ fn augur_log_says_where_each_piece_of_startup_data_came_from() {
     assert!(log.contains("styles); built in (cached styles.json refused: styles: schema 2)"), "{log}");
     assert!(log.contains("Card reasons: v0; built in"), "{log}");
     assert!(!log.contains("built in or cached"), "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fit_warnings_are_said_once_until_they_change() {
+    let dir = logs_dir("fit-once");
+    let ocr = FakeOcr(None);
+    let t0 = Instant::now();
+    // `styles()`'s one style, punch-loop, has core [1] and support [2]. A pack without augment 2
+    // (Sneakerhead) keeps the style and gives one fit warning.
+    let mut lean = pack();
+    lean.augments.retain(|a| a.id != 2);
+    let mut r = Runner::new(&ocr, lean.clone(), &dir, t0);
+    let said = |dir: &Path| read_log(dir, "augur.log").matches("aren't in this patch's Mayhem list").count();
+    r.swap_styles(styles(), "built in", &[]);
+    assert_eq!(said(&dir), 1);
+    // The refresh's pack, then its list: the same warning, not said again.
+    r.swap_pack(lean, "Updated");
+    r.swap_styles(styles(), "refresh: Unchanged", &[]);
+    assert_eq!(said(&dir), 1);
+    // A pack that has every augment: no warning. Then the lean one again: said again.
+    r.swap_pack(pack(), "Updated");
+    let mut lean = pack();
+    lean.augments.retain(|a| a.id != 2);
+    r.swap_pack(lean, "Updated");
+    assert_eq!(said(&dir), 2);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

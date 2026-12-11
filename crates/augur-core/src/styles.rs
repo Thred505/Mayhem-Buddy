@@ -587,27 +587,28 @@ pub fn load(cache_dir: &Path, starter: &StylePack) -> StylePack {
     load_noted(cache_dir, starter).0
 }
 
-/// `load`, and when a cache file was there but refused, a note saying why. No cache file, and a
-/// cache that is simply not newer, give no note.
-pub fn load_noted(cache_dir: &Path, starter: &StylePack) -> (StylePack, Option<String>) {
+/// `load`, and when a cache file was there but refused, a note saying why, and the cached list's
+/// own warnings (empty when the built-in list is used). No cache file, and a cache that is simply
+/// not newer, give no note.
+pub fn load_noted(cache_dir: &Path, starter: &StylePack) -> (StylePack, Option<String>, Vec<String>) {
     let path = cache_dir.join(STYLES_FILE);
     if !path.exists() {
-        return (starter.clone(), None);
+        return (starter.clone(), None, Vec::new());
     }
     let cached = cache::read_capped(&path, MAX_STYLES_BYTES).and_then(|bytes| {
         let json = String::from_utf8(bytes).map_err(|_| format!("cached {STYLES_FILE} isn't text"))?;
-        StylePack::from_json(&json)
-            .map(|(pack, _)| pack)
-            .map_err(|e| format!("cached {STYLES_FILE} refused: {e}"))
+        StylePack::from_json(&json).map_err(|e| format!("cached {STYLES_FILE} refused: {e}"))
     });
     match cached {
         // A list from before spell names loses to a built-in one that has them, as a pack without
         // rates or spell pairs does (see `refresh::load`).
-        Ok(c) if c.version > starter.version && (!c.spells.is_empty() || starter.spells.is_empty()) => {
-            (c, None)
+        Ok((c, warnings))
+            if c.version > starter.version && (!c.spells.is_empty() || starter.spells.is_empty()) =>
+        {
+            (c, None, warnings)
         }
-        Ok(_) => (starter.clone(), None),
-        Err(e) => (starter.clone(), Some(e)),
+        Ok(_) => (starter.clone(), None, Vec::new()),
+        Err(e) => (starter.clone(), Some(e), Vec::new()),
     }
 }
 
@@ -1203,7 +1204,7 @@ pub(crate) mod tests {
         let dir = temp_dir("styles-load-big");
         let starter = sample_styles(3);
         sparse(&dir.join(STYLES_FILE), MAX_STYLES_BYTES + 1);
-        let (pack, note) = load_noted(&dir, &starter);
+        let (pack, note, _) = load_noted(&dir, &starter);
         assert_eq!(pack, starter);
         assert!(note.unwrap().contains("cap"));
     }
@@ -1222,13 +1223,30 @@ pub(crate) mod tests {
     fn load_noted_says_why_a_styles_cache_is_refused_and_is_quiet_otherwise() {
         let dir = temp_dir("styles-load-noted");
         let starter = sample_styles(3);
-        assert_eq!(load_noted(&dir, &starter), (starter.clone(), None), "no cache");
+        assert_eq!(load_noted(&dir, &starter), (starter.clone(), None, vec![]), "no cache");
         std::fs::write(dir.join(STYLES_FILE), "not json").unwrap();
-        let (pack, note) = load_noted(&dir, &starter);
+        let (pack, note, _) = load_noted(&dir, &starter);
         assert_eq!(pack, starter);
         assert!(note.unwrap().contains("refused"));
         std::fs::write(dir.join(STYLES_FILE), sample_styles(4).to_json()).unwrap();
-        assert_eq!(load_noted(&dir, &starter), (sample_styles(4), None), "a newer cache is used");
+        assert_eq!(load_noted(&dir, &starter), (sample_styles(4), None, vec![]), "a newer cache is used");
+    }
+
+    #[test]
+    fn load_noted_gives_a_cached_list_s_own_warnings() {
+        let dir = temp_dir("styles-load-warnings");
+        let starter = sample_styles(3);
+        // A newer list, one of its styles with a blank name.
+        let mut cached: Value = serde_json::from_str(&sample_styles(4).to_json()).unwrap();
+        cached["styles"][0]["name"] = "".into();
+        std::fs::write(dir.join(STYLES_FILE), cached.to_string()).unwrap();
+        let (pack, note, warnings) = load_noted(&dir, &starter);
+        assert_eq!((pack.version, note), (4, None));
+        assert!(warnings.iter().any(|w| w.contains("can't be blank")), "{warnings:?}");
+        // The same list, no newer than the built-in one: the built-in list is used, with no warnings.
+        cached["version"] = 3.into();
+        std::fs::write(dir.join(STYLES_FILE), cached.to_string()).unwrap();
+        assert_eq!(load_noted(&dir, &starter), (starter.clone(), None, vec![]));
     }
 
     #[test]
@@ -1640,7 +1658,7 @@ pub(crate) mod tests {
             }
             let dir = temp_dir(&format!("styles-cap-{len}"));
             std::fs::write(dir.join(STYLES_FILE), &body).unwrap();
-            let (pack, note) = load_noted(&dir, &current);
+            let (pack, note, _) = load_noted(&dir, &current);
             if loads {
                 assert_eq!((pack.version, note), (5, None), "{len} bytes cached");
             } else {

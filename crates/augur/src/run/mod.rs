@@ -183,6 +183,8 @@ struct HistoryCheck {
 pub struct Loaded {
     pub pack: String,
     pub styles: String,
+    /// The cached play-style list's own warnings, said with its line at the start.
+    pub style_warnings: Vec<String>,
     pub reasons: String,
     pub icons: String,
 }
@@ -290,6 +292,8 @@ pub struct Runner<'a> {
     /// The play-style list as loaded or refreshed, and the same list fitted to the data pack.
     styles_all: Option<StylePack>,
     styles: Option<StylePack>,
+    /// The last fit's warnings, as said: the next fit says its own only when they differ.
+    fit_said: Vec<String>,
     /// The card reasons: none until the built-in or cached ones are swapped in.
     reasons: Reasons,
     /// Your build from the last Live Client answer, and when it came.
@@ -450,6 +454,7 @@ impl<'a> Runner<'a> {
             counts: Vec::new(),
             styles_all: None,
             styles: None,
+            fit_said: Vec::new(),
             reasons: Reasons::default(),
             build: None,
             respawned: None,
@@ -567,14 +572,18 @@ impl<'a> Runner<'a> {
         }
     }
 
-    /// Fit the play-style list to the data pack's augments.
+    /// Fit the play-style list to the data pack's augments. Its warnings are said when they differ
+    /// from the last fit's: the startup refresh fits again with the same pack and list.
     fn fit_styles(&mut self) {
         let Some(all) = &self.styles_all else { return };
         let mut fitted = all.clone();
         let warnings = fitted.retain_known(&self.pack);
         self.styles = Some(fitted);
-        for w in warnings {
-            self.say(&format!("Play styles: {w}"));
+        if warnings != self.fit_said {
+            for w in &warnings {
+                self.say(&format!("Play styles: {w}"));
+            }
+            self.fit_said = warnings;
         }
     }
 

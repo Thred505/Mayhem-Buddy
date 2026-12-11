@@ -145,7 +145,7 @@ pub fn run(
         runner.reading_off();
     }
     runner.say_loaded(loaded, icons_version);
-    runner.swap_styles(styles, &loaded.styles, &[]);
+    runner.swap_styles(styles, &loaded.styles, &loaded.style_warnings);
     runner.swap_reasons(reasons, &loaded.reasons);
     let mut shown = None;
     // The overlay window starts with nothing to show, and no lobby.
