@@ -851,3 +851,26 @@ fn failing_captures_while_hidden_keep_the_slow_pace() {
     assert!(r.tracker.hidden() && env.listening, "the hook stays on");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn with_card_reading_off_each_games_log_says_so_at_its_start() {
+    // A game log with no cards read says why; augur.log already has the startup line.
+    for off in [true, false] {
+        let dir = logs_dir(if off { "run-reading-off-game-log" } else { "run-reading-on-game-log" });
+        let ocr = three_cards();
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        if off {
+            r.reading_off();
+        }
+        let mut env = FakeEnv::default();
+        in_mayhem_game(&mut env);
+        tick_until(&mut r, &mut env, t0, 0, 2_000);
+        let game = read_log(&dir, "game-");
+        let augur = read_log(&dir, "augur.log");
+        assert!(game.contains("Mayhem game started"), "{game}");
+        assert_eq!(game.matches("Card reader: off (no English OCR)").count(), usize::from(off), "{game}");
+        assert!(!augur.contains("Card reader: off"), "{augur}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

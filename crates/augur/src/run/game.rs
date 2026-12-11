@@ -21,6 +21,11 @@ impl<'a> Runner<'a> {
             }
         }
         self.say("Mayhem game started");
+        if self.reading_off
+            && let Some(g) = self.game_log.as_mut()
+        {
+            g.say(CARD_READER_OFF);
+        }
         let id = self.watcher.game().and_then(|g| g.id);
         // The same game started again (the client and the game lost a moment) isn't a new game, and
         // has its field names already.

@@ -99,6 +99,8 @@ const SET_BORDERLESS: &str =
 /// Said once at startup when Windows has no English OCR: everything but the card reader runs.
 const READING_OFF: &str = "Card reading is off: Windows has no English OCR. Add English (United States) in \
      Windows Settings > Time & language > Language & region, then restart Augur.";
+/// The game log's line when card reading is off (`READING_OFF` is augur.log's, once a run).
+const CARD_READER_OFF: &str = "Card reader: off (no English OCR)";
 /// Captures failing for this long slow the reader to the heartbeat until one works.
 const FAILING_SLOW: Duration = Duration::from_secs(5);
 /// In a Mayhem champion select, read the champion you hold this often: a reroll or a swap shows
