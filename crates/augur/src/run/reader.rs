@@ -26,7 +26,9 @@ impl<'a> Runner<'a> {
         let pause = pace.pause();
         // While the cards are hidden, a click brings the next look sooner (though never within
         // `click_gap` of the last): if it was on the cards coming back, that look still finds them.
-        if self.listening && self.tracker.hidden() {
+        // Not while captures fail: the tries keep their pace (the heartbeat past `FAILING_SLOW`),
+        // and the clicks wait for the next.
+        if self.listening && self.tracker.hidden() && self.failing_since.is_none() {
             let clicks = env.clicks();
             if !clicks.is_empty() {
                 self.clicks_waiting.extend(clicks);

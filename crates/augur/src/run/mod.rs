@@ -751,9 +751,11 @@ impl<'a> Runner<'a> {
         }
         // While the cards are hidden, check for a click every `CLICK_CHECK`, but only when one could
         // bring a look sooner than the pace: past the watch, at the heartbeat. In the watch and at
-        // half a second the floor is the pace, so the check would only add wakes.
+        // half a second the floor is the pace, so the check would only add wakes. Not while captures
+        // fail: a click can't bring a try sooner then.
         if self.listening
             && self.tracker.hidden()
+            && self.failing_since.is_none()
             && let (Some(scan), Some(at)) = (self.next_scan, self.looked_at)
             && scan > at + self.click_gap(now)
         {

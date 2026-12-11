@@ -819,3 +819,35 @@ fn a_new_game_does_not_start_with_the_last_game_s_capture_failure() {
     assert!(!game.contains("Capture failed") && !game.contains("Capture working again"), "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn failing_captures_while_hidden_keep_the_slow_pace() {
+    // Captures fail in the middle of a hide (the lock screen) while the player clicks away.
+    let dir = logs_dir("run-hidden-failing");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
+    let hidden = hide(&mut r, &mut env, &ocr, t0, 0);
+    assert!(r.tracker.hidden() && env.listening);
+    env.screen = None;
+    // A click before every pass, at least every 100 ms, for 16 s.
+    let (mut at, mut tries) = (hidden, Vec::new());
+    while at < hidden + 16_000 {
+        env.clicks = vec![(100, 100)];
+        let before = looks(&env);
+        let next = r.tick(&mut env, ms(t0, at)).saturating_duration_since(t0).as_millis() as u64;
+        if looks(&env) > before {
+            tries.push(at);
+        }
+        at = next.clamp(at + 1, at + 100);
+    }
+    // From 6 s on, captures have failed for longer than `FAILING_SLOW`: a try each heartbeat.
+    let late = tries.iter().filter(|t| **t >= hidden + 6_000).count();
+    assert!(late <= 8, "{late} capture tries in 10 s: {tries:?}");
+    // Without clicks, the loop wakes for its own reasons only, not every 50 ms.
+    env.clicks.clear();
+    let wakes = tick_until(&mut r, &mut env, t0, at, at + 3_000);
+    assert!(wakes.len() < 15, "{} wakes in 3 s: {wakes:?}", wakes.len());
+    assert!(r.tracker.hidden() && env.listening, "the hook stays on");
+    let _ = std::fs::remove_dir_all(&dir);
+}
