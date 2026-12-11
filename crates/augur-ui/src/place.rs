@@ -6,6 +6,9 @@
 //! (the frame's top isn't measured in game; the strip above the reroll button is what counts).
 //! The mock cards have a 2 px border, and the marks sit inside it. Two marks differ from the mocks:
 //! the notes sit 12 px higher, and the win rate goes at the grade's foot. Both came with the win rates.
+//!
+//! The card lines sit above the cards, placed from the cards' top edge as measured on a still of the
+//! pick screen (`geometry::CARD_TOP_EDGE`), not from the mocks.
 
 use augur_core::combo::Combo;
 use augur_core::geometry;

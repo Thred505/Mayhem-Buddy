@@ -6,7 +6,7 @@ use crate::geometry::{CAPTURE_HEIGHT, CAPTURE_TOP, CARD_INNER, CARD_PITCH, CARD_
 
 /// Rows that cross the frame of a card between its corner decorations, and the two empty rows of
 /// the body under the description text (fractions of the game height).
-const RIM_ROWS: [f32; 6] = [0.30, 0.36, 0.42, 0.48, 0.54, 0.60];
+pub const RIM_ROWS: [f32; 6] = [0.30, 0.36, 0.42, 0.48, 0.54, 0.60];
 const BODY_ROWS: [f32; 2] = [0.585, 0.600];
 const BODY_DX: [f32; 7] = [-90.0, -60.0, -30.0, 0.0, 30.0, 60.0, 90.0];
 /// A card shows when this many of its 14 body points have the body color, or this many of its 12

@@ -151,6 +151,7 @@ mod tests {
     use augur_core::geometry::{Layout, band_rows, capture_rect, card_frames};
     use augur_core::icons::Icons;
     use augur_core::overlay::{Grade, Item};
+    use augur_core::presence::RIM_ROWS;
     use augur_ui::fonts::{self, UiFaces};
     use augur_ui::overlay::{ItemIcons, paint};
     use egui::{Context, Pos2, RawInput, Shape, ViewportId};
@@ -371,10 +372,10 @@ mod tests {
                     lines.y + lines.h <= top as i32,
                     "{w}x{h} {layout:?}: the card lines {lines:?} reach the band (rows {top}+{rows})"
                 );
-                // Above the cards' frames too, so above every row the pixel check reads.
+                // Above every row the pixel check reads too: it would see black where the lines were.
                 let screen = of(&o)[layout.cards()];
-                let card_top = o.cards[0].frame.y;
-                assert!(screen.y + screen.h <= card_top, "{w}x{h} {layout:?}: {screen:?} over {card_top}");
+                let first = (RIM_ROWS[0] * h as f32).floor() as i32;
+                assert!(screen.y + screen.h <= first, "{w}x{h} {layout:?}: {screen:?} over row {first}");
             }
         }
     }

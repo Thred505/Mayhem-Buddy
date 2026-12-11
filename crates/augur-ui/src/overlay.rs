@@ -1,5 +1,5 @@
 //! The overlay, marked in ink: on each card a scrim rising from its bottom edge, a pen stroke, the
-//! brush grade at −3°, with its win rate at its foot and a margin note in the sans; under the
+//! brush grade at −3°, with its win rate at its foot and a margin note in the sans; above the
 //! cards, two lines in Caveat on an edgeless shade; without cards, the combo tracker at the left
 //! edge (`combo`). Every effect is plain egui: meshes with vertex colors, triangle strips and offset
 //! copies of the text, no blur. `paint` draws an `Overlay` on the overlay window's painter.
@@ -837,6 +837,16 @@ mod tests {
             assert!((line.pos.x + line.galley.size().x / 2.0 - 960.0).abs() < 0.01);
         }
         assert!((one.pos.y - 93.5).abs() < 0.01 && (two.pos.y - 123.4).abs() < 0.01);
+        // Nothing of the lines' reaches over a card: what starts above the cards' top edge ends on it.
+        let above: Vec<Rect> = s
+            .iter()
+            .map(Shape::visual_bounding_rect)
+            .filter(|r| r.is_positive() && r.min.y < 180.0)
+            .collect();
+        assert!(above.len() >= 3, "the shade and two lines: {above:?}");
+        for r in above {
+            assert!(r.max.y <= 180.0, "{r:?} over the cards");
+        }
         o.cards.clear();
         assert!(painted(&o, 1.0).is_empty(), "no marks, no lines");
     }
