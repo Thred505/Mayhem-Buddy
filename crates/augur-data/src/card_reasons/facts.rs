@@ -514,6 +514,7 @@ mod tests {
             wod: vec![],
             paths: vec![],
             fourth: vec![],
+            starts: vec![],
         }
     }
 

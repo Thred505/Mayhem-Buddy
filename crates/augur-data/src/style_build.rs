@@ -246,8 +246,20 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
             .filter(|f| game.items.finished(f.id))
             .copied()
             .collect();
-        champions
-            .insert(c.id, ChampionData { roles, damage, core_items, cooldowns, builds, wod, paths, fourth });
+        champions.insert(
+            c.id,
+            ChampionData {
+                roles,
+                damage,
+                core_items,
+                cooldowns,
+                builds,
+                wod,
+                paths,
+                fourth,
+                starts: Vec::new(),
+            },
+        );
     }
 
     let mut grants: BTreeMap<i64, BTreeMap<String, f64>> = BTreeMap::new();

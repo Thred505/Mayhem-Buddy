@@ -290,6 +290,21 @@ impl From<FourthItem> for [i64; 2] {
     }
 }
 
+/// The most starting sets a champion has: the most played and, when another wins clearly more, that
+/// one.
+pub const MAX_STARTS: usize = 2;
+
+/// One starting set for the Start: its items in buying order, a repeated item once per copy (base ids;
+/// potions as bought, which the Start leaves out), and how much more its games win than all the games
+/// of the routes it started on, in tenths of a percentage point (28 = +2.8). Written as
+/// `{"items": [...], "lift": n}`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartSet {
+    pub items: Vec<i64>,
+    #[serde(default)]
+    pub lift: i16,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ChampionData {
     /// CommunityDragon roles: "mage", "marksman", "tank", …
@@ -316,6 +331,11 @@ pub struct ChampionData {
     /// The champion's 4th-item candidates, best lift first. Lists from before them have none.
     #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_list")]
     pub fourth: Vec<FourthItem>,
+    /// The champion's starting sets on its first item path: the most played first, then, when another
+    /// start there wins clearly more, that one. At most `MAX_STARTS`. Lists from before them have
+    /// none, and older Augurs skip the field and read `builds[0].starters`, the first set's items.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_list")]
+    pub starts: Vec<StartSet>,
 }
 
 /// Reads the entries this Augur understands and skips the rest (a build family a newer list adds,
@@ -439,6 +459,29 @@ impl StylePack {
             champion.builds.retain(|b| !b.items.is_empty());
             if lost > 0 {
                 warnings.push(format!("champion {id}: {lost} build item(s) aren't in the item list"));
+            }
+            // A start shows whole or not at all: a set with an item the list doesn't name goes, and so
+            // do a set with the same items as one before it and any past `MAX_STARTS`.
+            let mut kept: Vec<StartSet> = Vec::new();
+            let before = champion.starts.len();
+            for set in std::mem::take(&mut champion.starts) {
+                let sorted = |items: &[i64]| {
+                    let mut s = items.to_vec();
+                    s.sort();
+                    s
+                };
+                let named = !set.items.is_empty() && set.items.iter().all(|i| pack.items.contains_key(i));
+                let repeat = kept.iter().any(|k| sorted(&k.items) == sorted(&set.items));
+                if named && !repeat && kept.len() < MAX_STARTS {
+                    kept.push(set);
+                }
+            }
+            let dropped = before - kept.len();
+            champion.starts = kept;
+            if dropped > 0 {
+                warnings.push(format!(
+                    "champion {id}: {dropped} starting set(s) dropped (an unnamed item, a repeat, or past {MAX_STARTS})"
+                ));
             }
         }
         let mut seen = HashSet::new();
@@ -875,6 +918,7 @@ pub(crate) fn sample_styles(version: u64) -> StylePack {
                     wod: vec![],
                     paths: vec![],
                     fourth: vec![],
+                    starts: vec![],
                 },
             ),
             (
@@ -888,6 +932,7 @@ pub(crate) fn sample_styles(version: u64) -> StylePack {
                     wod: vec![],
                     paths: vec![],
                     fourth: vec![],
+                    starts: vec![],
                 },
             ),
         ]),
@@ -1657,6 +1702,81 @@ pub(crate) mod tests {
         let (old, _) = StylePack::from_json(&plain).unwrap();
         assert!(old.champions.values().all(|c| c.wod.is_empty()), "a list from before has none");
         assert!(old.champions.values().flat_map(|c| &c.builds).all(|b| b.starters.is_empty()));
+    }
+
+    /// `with_wod_and_starters` plus Annie's two starting sets: the most played (her build's
+    /// starters) and a better-winning one, Long Sword and Guardian's Blade.
+    fn with_starts() -> StylePack {
+        let mut pack = with_wod_and_starters();
+        pack.items.extend([(1036, "Long Sword".to_string()), (3177, "Guardian's Blade".to_string())]);
+        pack.items.extend([(2003, "Health Potion".to_string()), (1055, "Doran's Blade".to_string())]);
+        pack.champions.get_mut(&1).unwrap().starts = vec![
+            StartSet { items: vec![2003, 2003, 1055], lift: 4 },
+            StartSet { items: vec![1036, 3177], lift: 28 },
+        ];
+        pack
+    }
+
+    #[test]
+    fn starting_sets_round_trip_as_items_and_lift_and_a_list_without_them_has_none() {
+        let pack = with_starts();
+        let json = pack.to_json();
+        assert!(json.contains("\"starts\": ["), "{json}");
+        let v: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["champions"]["1"]["starts"][1], serde_json::json!({"items": [1036, 3177], "lift": 28}));
+        let (back, warnings) = StylePack::from_json(&json).unwrap();
+        assert_eq!((back, warnings), (pack, vec![]));
+        let plain = with_wod_and_starters().to_json();
+        assert!(!plain.contains("\"starts\""), "not written when empty");
+        let (old, _) = StylePack::from_json(&plain).unwrap();
+        assert!(old.champions.values().all(|c| c.starts.is_empty()), "a list from before has none");
+    }
+
+    #[test]
+    fn a_set_with_an_unnamed_item_a_repeat_or_a_third_is_dropped_and_a_broken_one_skipped() {
+        let mut pack = with_starts();
+        let annie = pack.champions.get_mut(&1).unwrap();
+        annie.starts.insert(0, StartSet { items: vec![1036, 9999], lift: 50 });
+        annie.starts.push(StartSet { items: vec![3177, 1036], lift: 28 });
+        annie.starts.push(StartSet { items: vec![1055], lift: 1 });
+        let mut v: Value = serde_json::from_str(&pack.to_json()).unwrap();
+        v["champions"]["1"]["starts"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"items": [1055], "lift": 99999}));
+        let (back, warnings) = StylePack::from_json(&v.to_string()).unwrap();
+        assert_eq!(
+            back.champions[&1].starts,
+            vec![
+                StartSet { items: vec![2003, 2003, 1055], lift: 4 },
+                StartSet { items: vec![1036, 3177], lift: 28 }
+            ],
+            "9999 has no name; [3177, 1036] repeats [1036, 3177]; a third is past MAX_STARTS; 99999 is out of range"
+        );
+        assert_eq!(
+            warnings,
+            vec!["champion 1: 3 starting set(s) dropped (an unnamed item, a repeat, or past 2)"]
+        );
+    }
+
+    #[test]
+    fn an_augur_from_before_starts_reads_a_list_with_them() {
+        // Augur 0.6.6's champion shape, cut to the fields this checks. Serde skips the field it doesn't name.
+        #[derive(Deserialize)]
+        struct OldList {
+            champions: BTreeMap<i64, OldChampion>,
+        }
+        #[derive(Deserialize)]
+        struct OldChampion {
+            #[serde(default)]
+            builds: Vec<BuildOption>,
+            #[serde(default)]
+            paths: Vec<ItemPath>,
+        }
+        let json = with_starts().to_json();
+        let old: OldList = serde_json::from_str(&json).unwrap();
+        assert_eq!(old.champions[&1].builds[0].starters, vec![2003, 2003, 1055]);
+        assert!(old.champions[&1].paths.is_empty());
     }
 
     #[test]

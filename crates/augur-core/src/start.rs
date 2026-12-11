@@ -3,6 +3,7 @@
 
 use crate::notes::base_item;
 use crate::riot::GameStart;
+use crate::styles::{ChampionData, MAX_STARTS, StartSet};
 use std::time::{Duration, Instant};
 
 /// The starting items show this far into the game, on the game's own clock: the loading screen
@@ -286,6 +287,17 @@ impl StartWindow {
     pub fn held(&self) -> Vec<i64> {
         self.held.clone()
     }
+}
+
+/// The starting sets the Start shows for a champion: the list's `starts`, the most played first;
+/// from a list from before them, its main build's `starters` as one set. As the list has them,
+/// potions included.
+pub fn sets(data: &ChampionData) -> Vec<StartSet> {
+    if !data.starts.is_empty() {
+        return data.starts.iter().take(MAX_STARTS).cloned().collect();
+    }
+    let starters = data.builds.first().map(|b| &b.starters).filter(|s| !s.is_empty());
+    starters.map(|s| vec![StartSet { items: s.clone(), lift: 0 }]).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -854,5 +866,40 @@ mod tests {
         // Cards up for half an hour before it shows.
         assert!(w.show(at(t, 1_800_000), false));
         assert_eq!(w.shown_into(), Some(Duration::MAX));
+    }
+
+    #[test]
+    fn the_start_reads_the_list_s_sets_and_from_a_list_before_them_the_main_build_s_starters() {
+        use crate::styles::{BuildOption, ChampionData, Cooldowns, Damage, Family, StartSet};
+        let build = |starters: Vec<i64>| BuildOption {
+            family: Family::Ap,
+            items: vec![3118],
+            next: vec![],
+            sets: vec![],
+            cards: vec![],
+            starters,
+        };
+        let mut data = ChampionData {
+            roles: vec![],
+            damage: Damage::Ap,
+            core_items: vec![],
+            cooldowns: Cooldowns::default(),
+            builds: vec![build(vec![1056, 2003])],
+            wod: vec![],
+            paths: vec![],
+            fourth: vec![],
+            starts: vec![],
+        };
+        assert_eq!(sets(&data), vec![StartSet { items: vec![1056, 2003], lift: 0 }], "a list from before");
+        data.starts = vec![
+            StartSet { items: vec![1036, 1037], lift: 9 },
+            StartSet { items: vec![1036, 3177], lift: 28 },
+        ];
+        assert_eq!(sets(&data), data.starts, "the list's sets, the most played first");
+        data.starts.clear();
+        data.builds = vec![build(vec![])];
+        assert!(sets(&data).is_empty(), "no starters, no sets");
+        data.builds.clear();
+        assert!(sets(&data).is_empty());
     }
 }

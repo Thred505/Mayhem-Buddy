@@ -1109,8 +1109,10 @@ mod tests {
         let started: Vec<i64> = styles
             .champions
             .values()
-            .flat_map(|c| &c.builds)
-            .flat_map(|b| b.starters.iter().map(|id| base_item(*id)))
+            .flat_map(|c| {
+                c.builds.iter().flat_map(|b| &b.starters).chain(c.starts.iter().flat_map(|s| &s.items))
+            })
+            .map(|id| base_item(*id))
             .collect();
         let named: Vec<&i64> =
             BOOTS.iter().filter(|id| styles.items.contains_key(*id) && !started.contains(*id)).collect();
