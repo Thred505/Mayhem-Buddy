@@ -110,7 +110,8 @@ impl Combo {
             title: style.map_or_else(|| scene.build_title(), |s| s.name.clone()),
             star: style.is_some_and(|s| s.fun),
             track,
-            condition: style.and_then(|s| scene.hold_line(s)),
+            // The goal's hold goes with the goal's numbers; without them, the active style's, as before.
+            condition: scene.goal().map_or(style, |(s, ..)| Some(s)).and_then(|s| scene.hold_line(s)),
             tip,
             items,
             // The compact tracker shows the first row's items alone.
@@ -160,18 +161,21 @@ pub fn start(scene: &Scene, held: &[i64]) -> Option<Combo> {
     })
 }
 
-/// The active style's progress: its goal's numbers when it has a goal (and the stats are fresh),
-/// else the chain's picks left; `None` once a chain is done.
+/// The progress: the goal's numbers whenever a style you've started has a goal (`Scene::goal`, so
+/// the loop's while Archmage is held under a chain too), else the active style's picks left; `None`
+/// once a chain is done, and for the active style's goal without fresh stats.
 fn track(scene: &Scene) -> Option<Track> {
     let style = scene.active()?;
-    if style.goal.is_some() {
-        let (_, stat, now, target) = scene.goal()?;
+    if let Some((_, stat, now, target)) = scene.goal() {
         return Some(Track::Stat {
             label: label(stat).to_string(),
             now: amount(stat, now),
             target: amount(stat, target),
             progress: Progress::of(shown(stat, now), shown(stat, target)),
         });
+    }
+    if style.goal.is_some() {
+        return None;
     }
     let picks = scene.left(style);
     let progress = if picks.len() == 1 { Progress::Near } else { Progress::Far };
@@ -263,6 +267,34 @@ mod tests {
         let b = Build { ranks: [3, 2, 0, 0], ..build(85.0, false) };
         let c = Combo::new(&scene(&pack, &styles, 1, &[1001], Some(&b)), false).unwrap();
         assert_eq!((c.condition, c.track), (None, stat("85", "135", Progress::Near)));
+    }
+
+    #[test]
+    fn the_loop_s_goal_tracks_under_a_chain_you_added_to_after_it() {
+        let (pack, mut styles) = (sample_pack(), crate::notes::with_chain());
+        styles.styles[0].targets.get_mut(&1).unwrap().hold =
+            Some(Hold { ranks: BTreeMap::from([("W".to_string(), 1)]), value: 75.0 });
+        let b = build(85.0, false);
+        let tracker = |picks: &[i64]| Combo::new(&scene(&pack, &styles, 1, picks, Some(&b)), false);
+        let c = tracker(&[1001, 1002]).unwrap();
+        assert_eq!((c.title.as_str(), c.star), ("Waltz chain", false));
+        assert_eq!(
+            (c.track, c.condition.as_deref()),
+            (stat("85", "75", Progress::Reached), Some("Keep W at rank 1"))
+        );
+        // The chain done, the goal still shows while you fight.
+        let c = tracker(&[1001, 1002, 1004]).unwrap();
+        assert_eq!((c.title.as_str(), c.track), ("Waltz chain", stat("85", "75", Progress::Reached)));
+        // Without the loop, the chain's picks left, as before.
+        let c = tracker(&[1002]).unwrap();
+        let needs = Track::Needs { picks: vec!["Shield Bash".into()], progress: Progress::Near };
+        assert_eq!((c.track, c.condition), (Some(needs), None));
+        // No haste from the game: no goal numbers, so no hold under the chain either, as before.
+        let no_haste = Build { stats: BTreeMap::new(), ..build(85.0, false) };
+        let c = Combo::new(&scene(&pack, &styles, 1, &[1001, 1002], Some(&no_haste)), false).unwrap();
+        assert_eq!(c.condition, None);
+        // The loop on Wukong, who has no target: a goal without numbers tracks nothing, as before.
+        assert_eq!(Combo::new(&scene(&pack, &styles, 62, &[1001], Some(&b)), false), None);
     }
 
     #[test]

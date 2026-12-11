@@ -94,8 +94,8 @@ fn mark(star: bool) -> &'static str {
 /// the item paths' rows (`Scene::rows`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dead {
-    /// The style's name, then " · " and its goal line when it has one; `Scene::build_title` with no
-    /// style.
+    /// The style's name, then " · " and the running goal's line (`Scene::goal_line`) when there is
+    /// one; `Scene::build_title` with no style.
     pub title: String,
     /// Up to `ITEMS` item ids to buy next (`Scene::next_items`).
     pub items: Vec<i64>,
@@ -218,8 +218,21 @@ impl Scene<'_> {
     /// added to most recently, then a measured style before a unique one (`Style::fun`), then the
     /// earlier in the list.
     pub fn active(&self) -> Option<&Style> {
+        Self::best(self.started())
+    }
+
+    /// The started style with a goal: the active one when it has a goal, else the first of the
+    /// others that do, in `active`'s order. So the loop's goal shows while Archmage is held under
+    /// a chain you've added to since.
+    pub(crate) fn goal_style(&self) -> Option<&Style> {
+        Self::best(self.started().into_iter().filter(|(s, _, _)| s.goal.is_some()).collect())
+    }
+
+    /// `active`'s order: the most members picked, then the latest pick, then a measured style
+    /// before a unique one, then the earlier in the list.
+    fn best(started: Vec<(&Style, u32, usize)>) -> Option<&Style> {
         let mut best: Option<(&Style, (u32, usize, bool))> = None;
-        for (s, held, last) in self.started() {
+        for (s, held, last) in started {
             let key = (held, last, !s.fun);
             if best.is_none_or(|(_, k)| key > k) {
                 best = Some((s, key));
@@ -246,10 +259,10 @@ impl Scene<'_> {
         s.suits(c, roles)
     }
 
-    /// The running goal: its style, stat, your value now and your champion's target (the held one
-    /// while its hold shows, `hold`).
+    /// The running goal: its style (`goal_style`), stat, your value now and your champion's target
+    /// (the held one while its hold shows, `hold`).
     pub(crate) fn goal(&self) -> Option<(&Style, &str, f64, f64)> {
-        let style = self.active()?;
+        let style = self.goal_style()?;
         let c = self.champion?;
         let goal = style.goal.as_ref()?;
         let stat = goal_stat(goal);
@@ -366,7 +379,8 @@ impl Scene<'_> {
         s.fun || (s.champions.contains(&c) && s.source == Source::Hand) || self.pack.tier(c, offer) != Tier::D
     }
 
-    /// The lines above the cards: "<style>: <play>", then the goal's numbers when there's a goal.
+    /// The lines above the cards: "<style>: <play>", then the running goal's numbers (`goal_line`)
+    /// when there's a goal.
     /// With no play line yet: "<style>: <members not picked yet>", or just the name once all are.
     pub fn under(&self) -> Vec<String> {
         let Some(style) = self.active() else { return Vec::new() };
@@ -377,7 +391,8 @@ impl Scene<'_> {
             format!("{}: {}", style.name, style.play)
         };
         let mut lines = vec![first];
-        if let Some((_, stat, now, target)) = self.goal() {
+        // The goal's own style: the active one, or the loop held under a chain.
+        if let Some((style, stat, now, target)) = self.goal() {
             let mut line = self.goal_text(style, stat, now, target);
             if matches!(style.goal, Some(Goal::SpellLoop { .. })) {
                 let spells = self.loop_cooldowns(style, now);
@@ -571,6 +586,24 @@ impl Scene<'_> {
     }
 }
 
+/// sample_styles with "Waltz chain" last, for the tests here and in the tracker: an auto chain of
+/// Annie's (1), core Blade Waltz (1002) and Shield Bash (1004), no goal and no play line. Taken
+/// after Magic Missile (1001), it ties Missile loop on members and is the more recent, so it's the
+/// active style.
+#[cfg(test)]
+pub(crate) fn with_chain() -> StylePack {
+    let mut styles = crate::styles::sample_styles(1);
+    let mut chain = styles.styles[1].clone();
+    chain.id = "auto-annie-waltz".into();
+    chain.name = "Waltz chain".into();
+    chain.champions = vec![1];
+    chain.champion_items.clear();
+    chain.play.clear();
+    chain.source = Source::Auto;
+    styles.styles.push(chain);
+    styles
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -582,7 +615,7 @@ mod tests {
 
     use super::*;
     use crate::builds::fixtures;
-    use crate::pack::{Augment, Rarity, sample_pack};
+    use crate::pack::{Augment, DataPack, Rarity, sample_pack};
     use crate::reasons::{Reasons, sample_reasons};
     use crate::styles::sample_styles;
     use std::collections::BTreeMap;
@@ -942,6 +975,54 @@ mod tests {
         assert_eq!(line([1, 1, 0, 0]).as_deref(), Some("Keep Q and W at rank 1 · haste 85 / 60 (135 maxed)"));
         assert_eq!(line([2, 1, 0, 0]).as_deref(), Some("haste 85 / 135"), "Q passed");
         assert_eq!(line([1, 2, 0, 0]).as_deref(), Some("haste 85 / 135"), "W passed");
+    }
+
+    #[test]
+    fn the_loop_s_goal_shows_under_a_chain_you_added_to_after_it() {
+        let (pack, mut styles) = (sample_pack(), with_chain());
+        let b = build(85.0);
+        let s = scene(&pack, &styles, 1, &[1001, 1002], Some(&b));
+        assert_eq!(s.active().map(|a| a.name.as_str()), Some("Waltz chain"));
+        assert_eq!(s.goal_line().as_deref(), Some("haste 85 / 135"));
+        assert_eq!(s.under(), vec!["Waltz chain: Shield Bash", "haste 85 / 135 · Q 2.2 s, W 7.6 s"]);
+        assert_eq!(s.note(1003).unwrap().text(), "+60 haste → 145 / 135", "offers count toward it");
+        let dead = Build { dead: true, ..build(85.0) };
+        let title = scene(&pack, &styles, 1, &[1001, 1002], Some(&dead)).dead().unwrap().title;
+        assert_eq!(title, "Waltz chain · haste 85 / 135");
+        // The hold is the loop's, so it leads the line under the chain too.
+        styles.styles[0].targets.get_mut(&1).unwrap().hold =
+            Some(Hold { ranks: BTreeMap::from([("W".to_string(), 1)]), value: 75.0 });
+        let s = scene(&pack, &styles, 1, &[1001, 1002], Some(&b));
+        assert_eq!(s.under()[1], "Keep W at rank 1 · haste 85 / 75 (135 maxed) · Q 2.2 s, W 7.6 s");
+        // Without Magic Missile there's no loop, so no goal.
+        let s = scene(&pack, &styles, 1, &[1002], Some(&b));
+        assert_eq!((s.goal_line(), s.under()), (None, vec!["Waltz chain: Shield Bash".to_string()]));
+    }
+
+    #[test]
+    fn on_the_shipped_list_the_archmage_goal_shows_whatever_chain_you_add_to_after_it() {
+        let (styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
+        let archmage = styles.style("archmage-loop").unwrap();
+        let members: Vec<i64> = archmage.core.iter().chain(&archmage.support).copied().collect();
+        let b = Build { ranks: [0; 4], ..build(100.0) };
+        let mut under_a_chain = BTreeSet::new();
+        for &c in archmage.targets.keys() {
+            let alone = scene(&pack, &styles, c, &archmage.core, Some(&b)).goal_line();
+            assert!(alone.is_some(), "champion {c}");
+            // Each chain of yours with a card the loop doesn't count, taken after Archmage.
+            let chains =
+                styles.styles.iter().filter(|s| s.source == Source::Auto && s.champions.contains(&c));
+            for card in chains.flat_map(|s| &s.core).filter(|id| !members.contains(id)) {
+                let picks = [archmage.core[0], *card];
+                let s = scene(&pack, &styles, c, &picks, Some(&b));
+                if s.active().is_some_and(|a| a.id != archmage.id) {
+                    assert_eq!(s.goal_line(), alone, "champion {c}, card {card}");
+                    under_a_chain.insert(c);
+                }
+            }
+        }
+        assert!(!under_a_chain.is_empty());
     }
 
     #[test]
