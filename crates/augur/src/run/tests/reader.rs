@@ -423,7 +423,7 @@ fn a_reroll_clears_the_click_and_a_close_without_a_choice_is_unknown() {
 }
 
 #[test]
-fn play_styles_add_notes_the_lines_under_the_cards_and_what_to_buy_while_dead() {
+fn play_styles_add_notes_the_lines_above_the_cards_and_what_to_buy_while_dead() {
     let dir = logs_dir("styles");
     let ocr = Script(std::cell::RefCell::new(vec![
         line("Mystic Punch", 0.26),
@@ -459,7 +459,7 @@ fn play_styles_add_notes_the_lines_under_the_cards_and_what_to_buy_while_dead() 
         "Cards: S Mystic Punch, unlocks Punch loop | B Sneakerhead | few games Symphony of War",
         "Picked Mystic Punch",
         "Cards: B Sneakerhead, +60 haste → 145 / 135 | A Blade Waltz | (unread)",
-        "Under the cards: Punch loop: Weave autos between spells. / haste 85 / 135 · Q 2.2 s, W 7.6 s",
+        "Above the cards: Punch loop: Weave autos between spells. / haste 85 / 135 · Q 2.2 s, W 7.6 s",
         "Dead: Punch loop · haste 85 / 135; buy Malignance",
     ] {
         assert!(game.contains(line), "{line:?} in\n{game}");
@@ -543,7 +543,9 @@ fn a_build_older_than_ten_seconds_shows_no_numbers() {
     let game = read_log(&dir, "game-");
     assert!(game.contains("Cards: B Sneakerhead, builds Punch loop (2 of 2) | A Blade Waltz"), "{game}");
     assert!(!game.contains("+60 haste → 145"), "{game}");
-    for l in game.lines().filter(|l| l.contains("Under the cards:")) {
+    let lines: Vec<&str> = game.lines().filter(|l| l.contains("Above the cards:")).collect();
+    assert!(!lines.is_empty(), "the lines are logged: {game}");
+    for l in lines {
         assert!(!l.contains("haste"), "{l}");
     }
     let _ = std::fs::remove_dir_all(&dir);

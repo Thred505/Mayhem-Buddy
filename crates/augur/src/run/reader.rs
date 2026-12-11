@@ -373,7 +373,7 @@ impl<'a> Runner<'a> {
                         with_why(&mut under, why);
                     }
                     if !under.is_empty() {
-                        self.say(&format!("Under the cards: {}", under.join(" / ")));
+                        self.say(&format!("Above the cards: {}", under.join(" / ")));
                     }
                 }
                 // A reroll, or a card read late, can bring a why while none shows.
@@ -388,7 +388,7 @@ impl<'a> Runner<'a> {
     }
 
     /// The next style's why line, for the cards in `slots`, when one is left this game and the lines
-    /// under the cards have room for it (fewer than two). Said once a style a game.
+    /// above the cards have room for it (fewer than two). Said once a style a game.
     fn show_why(&mut self, slots: &[Option<i64>]) {
         let offers: Vec<i64> = slots.iter().flatten().copied().collect();
         let shown = &self.whys_shown;

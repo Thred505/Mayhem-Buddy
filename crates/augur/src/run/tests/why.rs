@@ -20,7 +20,7 @@ pub fn why_styles(goal: bool, waltz: bool) -> StylePack {
 }
 
 #[test]
-fn a_why_goes_under_the_cards_as_its_style_s_name_and_why_or_as_the_second_line_or_not_at_all() {
+fn a_why_goes_above_the_cards_as_its_style_s_name_and_why_or_as_the_second_line_or_not_at_all() {
     let why = Why { id: "punch-loop".into(), name: "Punch loop".into(), why: "Punches refund.".into() };
     let with = |under: &[&str]| {
         let mut under: Vec<String> = under.iter().map(|l| l.to_string()).collect();
@@ -33,7 +33,7 @@ fn a_why_goes_under_the_cards_as_its_style_s_name_and_why_or_as_the_second_line_
 }
 
 #[test]
-fn a_why_shows_once_a_game_under_the_cards_with_its_name_and_not_where_two_lines_are() {
+fn a_why_shows_once_a_game_above_the_cards_with_its_name_and_not_where_two_lines_are() {
     let dir = logs_dir("why-once");
     let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
     let t0 = Instant::now();
@@ -45,14 +45,14 @@ fn a_why_shows_once_a_game_under_the_cards_with_its_name_and_not_where_two_lines
     env.window = Some(Window { rect: CLIENT, foreground: true });
     env.screen = Some(capture_of(&screen_with_cards(true)).0);
     r.tick(&mut env, t0);
-    // Mystic Punch unlocks Punch loop, and nothing is under the cards: its name, then its why.
+    // Mystic Punch unlocks Punch loop, and nothing is above the cards: its name, then its why.
     assert_eq!(r.overlay().under, ["Punch loop", "Each spell's punch refunds the loop."]);
     let log = read_log(&dir, "game-");
     let at = |line: &str| log.find(line).unwrap_or_else(|| panic!("{line:?} in\n{log}"));
     let (cards, why, under) = (
         at("Cards: S Mystic Punch, ✦ unlocks Punch loop | B Sneakerhead | few games Symphony of War"),
         at("Why: Punch loop"),
-        at("Under the cards: Punch loop / Each spell's punch refunds the loop."),
+        at("Above the cards: Punch loop / Each spell's punch refunds the loop."),
     );
     assert!(cards < why && why < under, "in that order:\n{log}");
     // Picked: the screen is over, its why set aside in case the same cards come back.
@@ -99,7 +99,7 @@ fn a_second_style_s_why_goes_under_the_first_style_s_line() {
     let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
-    // Punch loop without its goal: one line under the cards once it's started.
+    // Punch loop without its goal: one line above the cards once it's started.
     r.swap_styles(why_styles(false, true), "built in", &[]);
     let mut env = FakeEnv::default();
     in_mayhem_game(&mut env);
@@ -131,7 +131,7 @@ fn a_second_style_s_why_goes_under_the_first_style_s_line() {
     for line in [
         "Why: Punch loop",
         "Why: Waltz",
-        "Under the cards: Punch loop: Weave autos between spells. / Each step lands on the next cast.",
+        "Above the cards: Punch loop: Weave autos between spells. / Each step lands on the next cast.",
     ] {
         assert_eq!(log.matches(line).count(), 1, "{line:?} in\n{log}");
     }
@@ -165,8 +165,8 @@ fn a_reroll_can_bring_a_why_and_cards_hidden_and_back_keep_it() {
     let log = read_log(&dir, "game-");
     assert!(log.contains("Reroll, card 2: Symphony of War -> Mystic Punch"), "{log}");
     assert_eq!(r.overlay().under, ["Punch loop", "Each spell's punch refunds the loop."]);
-    // Said as its own line: the lines under the cards are said with the cards' first look.
-    assert!(log.contains("Why: Punch loop") && !log.contains("Under the cards:"), "{log}");
+    // Said as its own line: the lines above the cards are said with the cards' first look.
+    assert!(log.contains("Why: Punch loop") && !log.contains("Above the cards:"), "{log}");
     // A look without the cards takes the marks away, and the why with them.
     env.screen = Some(capture_of(&screen_with_cards(false)).0);
     r.tick(&mut env, ms(t0, 11_200));
@@ -276,7 +276,7 @@ fn a_new_screen_drops_the_last_screen_s_why_so_its_return_never_brings_it() {
     let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
-    // Punch loop without its goal: one line under the cards once it's started.
+    // Punch loop without its goal: one line above the cards once it's started.
     r.swap_styles(why_styles(false, false), "built in", &[]);
     let mut env = FakeEnv::default();
     in_mayhem_game(&mut env);
@@ -372,7 +372,7 @@ fn a_why_stays_with_its_screen_through_a_reroll_and_a_click_that_wasn_t_a_pick()
     let log = read_log(&dir, "game-");
     assert!(log.contains("that close wasn't a pick"), "{log}");
     assert_eq!(log.matches("Why: ").count(), 1, "{log}");
-    assert_eq!(log.matches("Under the cards: Punch loop / Each spell").count(), 2, "{log}");
+    assert_eq!(log.matches("Above the cards: Punch loop / Each spell").count(), 2, "{log}");
     // The game ends with that why up; the next one, with no cards yet, starts with none.
     let at = at + 2_000;
     env.session("EndOfGame", 2400, 77);

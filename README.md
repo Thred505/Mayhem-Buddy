@@ -54,7 +54,7 @@ to play it, and the items that fit. There are two kinds in `data/styles.json`:
 
   Each augment in a chain must be C tier or better for that champion in AramHex (or have too few
   games to tell). Chains of one champion that share two augments are combined. An auto entry has
-  no play line yet, so the line under the cards lists the augments still to pick. Its id names the
+  no play line yet, so the line above the cards lists the augments still to pick. Its id names the
   champion and its first two augments, e.g. `auto-pantheon-steel-your-heart-tank-engine`.
 
 The build checks every name and writes `data/styles.json` and `data/icons.bin`; never edit those
@@ -184,11 +184,11 @@ pick its log records what the overlay shows, for example:
     Cards: S 54.2% Mystic Punch | B 49.8% Sneakerhead, Strong with Magic Missile | few games Symphony of War
 
 Each card gets one note: the play-style list's (see "Play styles" above) when one fits, else its card
-reason. The lines under the cards and what to buy while you're dead are logged too:
+reason. The lines above the cards and what to buy while you're dead are logged too:
 
     Cards: S 53.6% Archmage, unlocks Archmage loop | B 49.8% Sneakerhead | few games Symphony of War
     Cards: B 50.4% Recursion, +60 haste → 145 / 230 | A 52.1% Blade Waltz | C 48.3% Spin To Win
-    Under the cards: Archmage loop: Alternate your two loop spells; … / haste 85 / 230 · Q 2.2 s, W 7.6 s
+    Above the cards: Archmage loop: Alternate your two loop spells; … / haste 85 / 230 · Q 2.2 s, W 7.6 s
     Dead: Archmage loop · haste 85 / 230; buy Cosmic Drive, Malignance
 
 Once a game it also logs `Live stats:`, the names of the stats the game sends; ability haste
