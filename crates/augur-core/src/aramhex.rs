@@ -120,9 +120,14 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// `file`'s entry in `latest.json`: a file it doesn't list can't be verified.
+fn listed<'a>(latest: &'a Latest, file: &str) -> Result<&'a FileEntry, String> {
+    latest.files.get(file).ok_or_else(|| format!("AramHex latest.json does not list {file}"))
+}
+
 /// Checks a downloaded file against the SHA-256 that `latest.json` lists for it.
 pub fn verify(latest: &Latest, file: &str, bytes: &[u8]) -> Result<(), String> {
-    let want = latest.files.get(file).ok_or_else(|| format!("AramHex latest.json does not list {file}"))?;
+    let want = listed(latest, file)?;
     let got = sha256_hex(bytes);
     if got.eq_ignore_ascii_case(&want.sha256) {
         Ok(())
@@ -135,7 +140,8 @@ pub fn fetch_latest(fetch: &dyn Fetch, base: &str) -> Result<Latest, String> {
     parse_latest(&text(fetch.get_capped(&latest_url(base), LATEST_MAX_BYTES)?)?)
 }
 
-/// Download one file of `latest`, at most `max` bytes, and verify it.
+/// Download one file of `latest`, at most `max` bytes, and verify it. A file `latest.json` doesn't
+/// list is never fetched.
 pub fn download_bytes(
     fetch: &dyn Fetch,
     base: &str,
@@ -143,6 +149,7 @@ pub fn download_bytes(
     file: &str,
     max: u64,
 ) -> Result<Vec<u8>, String> {
+    listed(latest, file)?;
     let bytes = fetch.get_capped(&file_url(base, latest, file), max)?;
     verify(latest, file, &bytes)?;
     Ok(bytes)
@@ -255,6 +262,20 @@ mod tests {
         assert_eq!(download_spells(&fake, "B", &latest).unwrap()[&1]["4+32"].wins, 4600);
         let tampered = fake.with("B/data-v24/patches/16.23/normal/bands/casual/hero_spells.json", "{}");
         assert!(download_spells(&tampered, "B", &latest).unwrap_err().contains("SHA-256"));
+    }
+
+    #[test]
+    fn an_unlisted_file_is_never_fetched() {
+        // The tag may hold a file latest.json doesn't list; it can't be verified, so it isn't asked for.
+        let spells = r#"{"1": {}}"#;
+        let url = "B/data-v24/patches/16.23/normal/bands/casual/hero_spells.json";
+        let latest = r#"{"patch": "16.23", "mode": "normal", "path": "patches/16.23/normal", "seq": 24,
+                         "files": {}}"#;
+        let fake = FakeFetch::new().with(&latest_url("B"), latest).with(url, spells);
+        let latest = fetch_latest(&fake, "B").unwrap();
+        let err = download_spells(&fake, "B", &latest).unwrap_err();
+        assert_eq!(err, "AramHex latest.json does not list bands/casual/hero_spells.json");
+        assert!(!fake.was_asked(url), "{:?}", fake.asks());
     }
 
     #[test]

@@ -559,6 +559,10 @@ pub(crate) mod tests {
             matches!(&outcome, Outcome::Failed(e) if e.contains("does not list bands/casual/hero_spells.json")),
             "{outcome:?}"
         );
+        assert!(
+            !net.was_asked("HX/data-v19/p/bands/casual/hero_spells.json"),
+            "an unlisted file isn't fetched"
+        );
     }
 
     #[test]
