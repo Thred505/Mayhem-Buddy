@@ -535,7 +535,7 @@ impl Scene<'_> {
             let items = (self.items_left().into_iter())
                 .filter_map(|id| Some(Item { id, name: self.styles.items.get(&id)?.clone() }))
                 .map(|item| RowItem { item, owned: false });
-            PathRow { items: items.collect(), lift: None }
+            PathRow { items: items.collect(), lift: None, popular: false }
         });
         let destiny = self.destiny();
         let finished = builds::finished(self.styles, &owned);

@@ -5,11 +5,11 @@
 //! Ten seconds into the game, the "Start" tracker (`start`) names the starting items to buy.
 //! Pure: the overlay paints what this returns.
 
-use crate::builds::PathRow;
-use crate::notes::{Scene, amount, base_item, label, shown};
+use crate::builds::{PathRow, RowItem};
+use crate::notes::{ITEMS, Scene, amount, base_item, label, shown};
 use crate::overlay::Item;
-use crate::start::POTIONS;
-use crate::styles::{Kind, Source};
+use crate::start::{self, POTIONS};
+use crate::styles::{Kind, Source, StartSet};
 use std::time::Duration;
 
 /// How long the tracker stays expanded after you respawn.
@@ -128,16 +128,53 @@ impl Combo {
     }
 }
 
-/// The "Start" tracker: your champion's main build's starting items (`BuildOption::starters`) you
-/// don't hold yet, in buying order, a repeated one once with how many copies are left, never a
-/// potion (`start::POTIONS`); expanded, with nothing to track. `held` is, per id, the most copies
-/// held at once since the game's start, one entry per copy; ids match by `notes::base_item`. `None`
-/// without a fresh answer from the game, or with no starting item left that the list has a name for.
+/// The "Start" tracker: your champion's starting sets (`start::sets`). One set: its items you don't
+/// hold yet, in buying order, a repeated one once with how many copies are left. Two: two path rows,
+/// the better-winning set first with its ±, then the most-played one, "popular". Never a potion
+/// (`start::POTIONS`); expanded, with nothing to track. `held` is, per id, the most copies held at
+/// once since the game's start, one entry per copy; ids match by `notes::base_item`. `None` without a
+/// fresh answer from the game, or with no starting item left that the list has a name for.
 pub fn start(scene: &Scene, held: &[i64]) -> Option<Combo> {
     scene.build?;
     let data = scene.champion.and_then(|c| scene.styles.champions.get(&c))?;
-    let starters = &data.builds.first()?.starters;
-    let copies = |list: &[i64], id: i64| list.iter().filter(|i| base_item(**i) == base_item(id)).count();
+    let sets = start::sets(data);
+    match sets.as_slice() {
+        [] => None,
+        [one] => one_start(scene, &one.items, held),
+        [popular, best, ..] => {
+            match (start_row(scene, best, held, false), start_row(scene, popular, held, true)) {
+                (Some(b), Some(p)) => Some(Combo { rows: vec![b, p], ..start_combo() }),
+                // A set the list names nothing of (or only potions of): the other shows alone, as one set.
+                (Some(_), None) => one_start(scene, &best.items, held),
+                _ => one_start(scene, &popular.items, held),
+            }
+        }
+    }
+}
+
+/// How many copies of `id` `list` holds, by base id.
+fn copies(list: &[i64], id: i64) -> usize {
+    list.iter().filter(|i| base_item(**i) == base_item(id)).count()
+}
+
+/// The Start with nothing in it yet: its title, expanded.
+fn start_combo() -> Combo {
+    Combo {
+        title: START.to_string(),
+        star: false,
+        track: None,
+        condition: None,
+        tip: None,
+        items: vec![],
+        rows: vec![],
+        expanded: true,
+        destiny: false,
+        counts: vec![],
+    }
+}
+
+/// One set's Start, as it always was: the items you don't hold yet, each once with its count.
+fn one_start(scene: &Scene, starters: &[i64], held: &[i64]) -> Option<Combo> {
     let (mut items, mut counts) = (Vec::<Item>::new(), Vec::<u8>::new());
     for id in starters.iter().filter(|id| !POTIONS.contains(&base_item(**id))) {
         let left = copies(starters, *id).saturating_sub(copies(held, *id));
@@ -147,18 +184,20 @@ pub fn start(scene: &Scene, held: &[i64]) -> Option<Combo> {
         items.push(Item { id: *id, name: name.clone() });
         counts.push(u8::try_from(left).unwrap_or(u8::MAX));
     }
-    (!items.is_empty()).then(|| Combo {
-        title: START.to_string(),
-        star: false,
-        track: None,
-        condition: None,
-        tip: None,
-        items,
-        rows: vec![],
-        expanded: true,
-        destiny: false,
-        counts,
-    })
+    (!items.is_empty()).then(|| Combo { items, counts, ..start_combo() })
+}
+
+/// One set's row: its named items without potions, once per copy, at most `notes::ITEMS`; a copy is
+/// owned while you've held that many. `None` when the list names none of them.
+fn start_row(scene: &Scene, set: &StartSet, held: &[i64], popular: bool) -> Option<PathRow> {
+    let mut items: Vec<RowItem> = Vec::new();
+    for &id in set.items.iter().filter(|id| !POTIONS.contains(&base_item(**id))) {
+        let Some(name) = scene.styles.items.get(&id) else { continue };
+        let copy = 1 + items.iter().filter(|i| base_item(i.item.id) == base_item(id)).count();
+        items.push(RowItem { item: Item { id, name: name.clone() }, owned: copies(held, id) >= copy });
+    }
+    items.truncate(ITEMS);
+    (!items.is_empty()).then_some(PathRow { items, lift: Some(set.lift), popular })
 }
 
 /// The progress: the goal's numbers whenever a style you've started has a goal (`Scene::goal`, so
@@ -480,6 +519,81 @@ mod tests {
 
     fn names(list: &[(&str, u8)]) -> Vec<(String, u8)> {
         list.iter().map(|(name, n)| (name.to_string(), *n)).collect()
+    }
+
+    /// `starting(&[1042, 1042, 2003])` with two sets for Annie: the most played (her starters, +0.4) and
+    /// a better-winning one, Long Sword and Guardian's Blade (+2.8).
+    fn two_starts() -> StylePack {
+        let mut styles = starting(&[1042, 1042, 2003]);
+        styles.items.insert(3177, "Guardian's Blade".into());
+        styles.champions.get_mut(&1).unwrap().starts = vec![
+            StartSet { items: vec![1042, 1042, 2003], lift: 4 },
+            StartSet { items: vec![1036, 3177], lift: 28 },
+        ];
+        styles
+    }
+
+    /// A row as the tests read it: its (id, owned) items, its lift and whether it's the popular row.
+    type SeenRow = (Vec<(i64, bool)>, Option<i16>, bool);
+
+    fn start_rows(c: &Combo) -> Vec<SeenRow> {
+        c.rows
+            .iter()
+            .map(|r| (r.items.iter().map(|i| (i.item.id, i.owned)).collect(), r.lift, r.popular))
+            .collect()
+    }
+
+    #[test]
+    fn two_sets_draw_the_best_row_first_then_the_popular_one_each_copy_its_own_icon() {
+        let (pack, b) = (sample_pack(), build(0.0, false));
+        let styles = two_starts();
+        let start_of = |held: &[i64]| start(&scene(&pack, &styles, 1, &[1003], Some(&b)), held).unwrap();
+        let c = start_of(&[]);
+        assert_eq!(
+            (c.title.as_str(), c.expanded, c.items.is_empty(), c.counts.is_empty()),
+            ("Start", true, true, true)
+        );
+        assert_eq!(
+            start_rows(&c),
+            vec![
+                (vec![(1036, false), (3177, false)], Some(28), false),
+                (vec![(1042, false), (1042, false)], Some(4), true),
+            ],
+            "the potion is left out; Dagger twice"
+        );
+        let c = start_of(&[1042, 1036]);
+        assert_eq!(
+            start_rows(&c),
+            vec![
+                (vec![(1036, true), (3177, false)], Some(28), false),
+                (vec![(1042, true), (1042, false)], Some(4), true),
+            ],
+            "one Dagger held: its first copy owned"
+        );
+        assert_eq!(start_of(&[1036, 3177, 1042, 1042]).rows.len(), 2, "the window ends it, not the tracker");
+    }
+
+    #[test]
+    fn one_set_or_a_second_the_list_names_nothing_of_is_the_start_as_before() {
+        let (pack, b) = (sample_pack(), build(0.0, false));
+        let mut styles = two_starts();
+        styles.champions.get_mut(&1).unwrap().starts.truncate(1);
+        let c = start(&scene(&pack, &styles, 1, &[1003], Some(&b)), &[]).unwrap();
+        assert_eq!((counted(&c), c.rows.is_empty()), (names(&[("Dagger", 2)]), true));
+        let mut styles = two_starts();
+        styles.items.remove(&3177);
+        styles.items.remove(&1036);
+        let c = start(&scene(&pack, &styles, 1, &[1003], Some(&b)), &[]).unwrap();
+        assert_eq!(
+            (counted(&c), c.rows.is_empty()),
+            (names(&[("Dagger", 2)]), true),
+            "the popular set alone"
+        );
+        // The popular set only potions, the better one real: the better one alone.
+        let mut styles = two_starts();
+        styles.champions.get_mut(&1).unwrap().starts[0].items = vec![2003, 2003];
+        let c = start(&scene(&pack, &styles, 1, &[1003], Some(&b)), &[]).unwrap();
+        assert_eq!(ids(&c.items), vec![1036, 3177], "Long Sword and Guardian's Blade by name");
     }
 
     #[test]

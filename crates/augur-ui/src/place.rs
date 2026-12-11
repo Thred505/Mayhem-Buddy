@@ -648,7 +648,7 @@ mod tests {
         use augur_core::overlay::Item;
         let items =
             ids.iter().map(|id| RowItem { item: Item { id: *id, name: String::new() }, owned: false });
-        PathRow { items: items.collect(), lift }
+        PathRow { items: items.collect(), lift, popular: false }
     }
 
     /// Ashe's tracker expanded with two path rows in place of her items.

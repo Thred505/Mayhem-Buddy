@@ -767,7 +767,7 @@ mod tests {
         let items = items
             .iter()
             .map(|(id, owned)| RowItem { item: Item { id: *id, name: String::new() }, owned: *owned });
-        PathRow { items: items.collect(), lift }
+        PathRow { items: items.collect(), lift, popular: false }
     }
 
     /// Jinx dead, no style: Yun Tal's path at +3.4, then The Collector's at +2.5.

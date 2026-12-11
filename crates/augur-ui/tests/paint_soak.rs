@@ -122,6 +122,7 @@ fn paths_scene(item_ids: &[i64]) -> Overlay {
             .map(|(k, id)| RowItem { item: Item { id: *id, name: String::new() }, owned: k == 0 && lift > 0 })
             .collect(),
         lift: Some(lift),
+        popular: false,
     };
     overlay.combo.as_mut().expect("the tracker").rows = vec![row(34), row(-14)];
     overlay

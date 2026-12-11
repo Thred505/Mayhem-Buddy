@@ -41,6 +41,9 @@ pub struct PathRow {
     pub items: Vec<RowItem>,
     /// The path's lift in tenths of a percentage point (34 = +3.4); `None` for a style's own items.
     pub lift: Option<i16>,
+    /// The Start's most-played row, beside a better-winning one: the tracker writes a quiet "popular"
+    /// after its ±.
+    pub popular: bool,
 }
 
 /// A lift as the tracker and the logs write it, without the "%": "+3.4", "−1.4" (a true minus,
@@ -164,7 +167,7 @@ pub fn measured(
             Some(RowItem { item, owned: owned.contains(&id) })
         })
         .collect();
-    PathRow { items, lift: Some(path.lift) }
+    PathRow { items, lift: Some(path.lift), popular: false }
 }
 
 /// Builds and paths from the 16.23 list, for the tests here and in the notes and the tracker.

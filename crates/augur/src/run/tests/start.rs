@@ -623,7 +623,7 @@ fn the_dead_line_names_the_weapon_of_destiny_item() {
 fn path_row(items: &[(i64, &str, bool)], lift: Option<i16>) -> PathRow {
     let items =
         items.iter().map(|&(id, name, owned)| RowItem { item: Item { id, name: name.into() }, owned });
-    PathRow { items: items.collect(), lift }
+    PathRow { items: items.collect(), lift, popular: false }
 }
 
 #[test]

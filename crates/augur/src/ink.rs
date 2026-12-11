@@ -235,6 +235,7 @@ mod tests {
                 .map(|&(id, name, owned)| RowItem { item: Item { id, name: name.into() }, owned })
                 .collect(),
             lift,
+            popular: false,
         };
         let first =
             [(4629, "Cosmic Drive", false), (3118, "Malignance", true), (3089, "Rabadon's Deathcap", true)];

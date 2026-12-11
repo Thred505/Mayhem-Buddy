@@ -392,6 +392,7 @@ pub fn paths(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
             .map(|(id, owned)| RowItem { item: Item { id: *id, name: String::new() }, owned: *owned })
             .collect(),
         lift,
+        popular: false,
     };
     let (n, d) = (|id| (id, false), |id| (id, true));
     let block = |title: &str, rows: Vec<PathRow>| Combo {
