@@ -188,12 +188,18 @@ pub struct Loaded {
 }
 
 /// Where one piece of startup data came from: the cache when it won over the built-in copy, else
-/// the built-in copy, with why a cache that was there was refused.
+/// the built-in copy, with why a cache that was there was refused. That reason is cut to 200
+/// characters: a parse error quotes the value it refused, and a hand-edited cache can make that
+/// megabytes.
 pub fn loaded_from(cached: bool, note: Option<String>) -> String {
+    const MOST: usize = 200;
     match (cached, note) {
         (true, _) => "cached".into(),
         (false, None) => "built in".into(),
-        (false, Some(why)) => format!("built in ({why})"),
+        (false, Some(why)) => match why.char_indices().nth(MOST) {
+            Some((at, _)) => format!("built in ({}…)", &why[..at]),
+            None => format!("built in ({why})"),
+        },
     }
 }
 

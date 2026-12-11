@@ -224,6 +224,21 @@ fn where_startup_data_came_from_reads_plainly() {
 }
 
 #[test]
+fn a_refused_cache_s_note_is_cut_to_200_characters() {
+    // serde quotes the value it refused: a hand-edited cache can make that megabytes.
+    let long =
+        format!("cached pack.json refused: data pack: invalid type: string \"{}\"", "x".repeat(4 << 20));
+    let line = loaded_from(false, Some(long.clone()));
+    let kept: String = long.chars().take(200).collect();
+    assert_eq!(line, format!("built in ({kept}…)"));
+    // Exactly 200 characters, multi-byte ones too, stay whole.
+    let euros = "€".repeat(200);
+    assert_eq!(loaded_from(false, Some(euros.clone())), format!("built in ({euros})"));
+    let more = "€".repeat(201);
+    assert_eq!(loaded_from(false, Some(more)), format!("built in ({euros}…)"));
+}
+
+#[test]
 fn augur_log_says_where_each_piece_of_startup_data_came_from() {
     let dir = logs_dir("loaded");
     let ocr = FakeOcr(None);

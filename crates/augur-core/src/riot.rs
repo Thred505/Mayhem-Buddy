@@ -338,7 +338,9 @@ mod tests {
     #[test]
     fn reads_the_lockfile() {
         let lock = parse_lockfile("LeagueClient:21652:52314:Xy-9_zQ:https\n").unwrap();
-        assert_eq!(lock, Lockfile { port: 52314, password: "Xy-9_zQ".into() });
+        // Field by field, and the password without its value: a failing test's output is public.
+        assert_eq!(lock.port, 52314);
+        assert!(lock.password == "Xy-9_zQ", "the password wasn't read as written");
         assert_eq!(parse_lockfile("LeagueClient:1:notaport:pw:https"), None);
         assert_eq!(parse_lockfile("LeagueClient:1:2:"), None);
         assert_eq!(parse_lockfile("LeagueClient:1:2::https"), None);
