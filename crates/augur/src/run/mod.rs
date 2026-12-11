@@ -54,6 +54,8 @@ use app_loop::{
 #[cfg(test)]
 use reader::after_comma;
 #[cfg(test)]
+use spells::rate_text;
+#[cfg(test)]
 use start::dead_line;
 
 /// Look for the League client this often while it's closed.

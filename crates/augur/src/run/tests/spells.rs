@@ -634,3 +634,11 @@ fn the_client_window_is_followed_at_every_tick_while_the_spells_show() {
     assert_eq!(env.asked.iter().filter(|a| *a == riot::CHAMP_SELECT).count(), 1, "read once meanwhile");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_spell_rate_rounds_as_the_panel_does() {
+    // 5025 basis points is exactly 50.25: the panel's `percent` rounds it up, `{:.1}` to even.
+    assert_eq!(rate_text(50.25), "50.3%");
+    assert_eq!(rate_text(52.14), "52.1%");
+    assert_eq!(rate_text(0.0), "few games");
+}

@@ -1,6 +1,7 @@
 //! Champion select: the spells panel, its clicks, and what it logs.
 
 use super::*;
+use augur_core::pack::percent;
 
 impl<'a> Runner<'a> {
     /// What a Mayhem champion select shows now: `None` outside one, before you hold a champion, and
@@ -130,12 +131,7 @@ impl<'a> Runner<'a> {
                 .spells
                 .pairs
                 .iter()
-                .map(|p| {
-                    // As on the panel: a win rate of 0 is a pair with too few games for a number.
-                    let rate =
-                        if p.win_rate > 0.0 { format!("{:.1}%", p.win_rate) } else { "few games".into() };
-                    format!("{} + {} {rate}", p.names[0], p.names[1])
-                })
+                .map(|p| format!("{} + {} {}", p.names[0], p.names[1], rate_text(p.win_rate)))
                 .collect();
             self.say(&format!("Spells: {} — {}", lobby.spells.champion, pairs.join(" / ")));
             self.spells_said = Some(said);
@@ -169,4 +165,9 @@ impl<'a> Runner<'a> {
             self.say(&format!("Spells panel: {place}"));
         }
     }
+}
+
+/// A pair's win rate as the panel writes it: a rate of 0 is a pair with too few games for a number.
+pub(super) fn rate_text(win_rate: f32) -> String {
+    if win_rate > 0.0 { percent(win_rate) } else { "few games".into() }
 }
