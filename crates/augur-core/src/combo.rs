@@ -295,6 +295,10 @@ mod tests {
         assert_eq!(c.condition, None);
         // The loop on Wukong, who has no target: a goal without numbers tracks nothing, as before.
         assert_eq!(Combo::new(&scene(&pack, &styles, 62, &[1001], Some(&b)), false), None);
+        // And under his chain: the loop's goal has no numbers, so the chain's picks left, no hold.
+        let c = Combo::new(&scene(&pack, &styles, 62, &[1001, 1002], Some(&b)), false).unwrap();
+        let needs = Track::Needs { picks: vec!["Shield Bash".into()], progress: Progress::Near };
+        assert_eq!((c.title.as_str(), c.track, c.condition), ("Waltz Wukong", Some(needs), None));
     }
 
     #[test]
