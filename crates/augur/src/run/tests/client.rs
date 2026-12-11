@@ -80,7 +80,7 @@ fn a_refresh_that_failed_is_one_line_and_the_data_stays() {
     let ocr = FakeOcr(None);
     let mut r = Runner::new(&ocr, pack(), &dir, Instant::now());
     r.swap_styles(styles(), "built in", &[]);
-    let why = "https://raw.githubusercontent.com/czgreat/aramhex-data/data-v26/patches/16.24/normal/bands/casual/hero_augments.json: http status: 404";
+    let why = "AramHex #26 (16.24) has no rank bands yet; keeping patch 16.22 data";
     r.take(FromUpdate::Pack(pack(), Outcome::Failed(why.into())));
     assert_eq!(r.view().data, "Patch 16.22 · 1 play style");
     let log = read_log(&dir, "augur.log");

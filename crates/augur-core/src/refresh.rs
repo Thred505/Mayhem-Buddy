@@ -1,7 +1,7 @@
 //! The data part of the startup update. Newer AramHex stats become new tiers and spell pairs in the
-//! cache. On a new patch, the CommunityDragon lists are fetched too. Any failure keeps the pack
-//! Augur already has, except that spell pairs that can't be had keep the old pairs while the
-//! tiers update. `update::run` drives `find_newer` and `apply`.
+//! cache. On a new patch, the CommunityDragon lists are fetched too. A seq without rank bands is not
+//! downloaded. Any failure keeps the pack Augur already has, except that spell pairs that can't be
+//! had keep the old pairs while the tiers update. `update::run` drives `find_newer` and `apply`.
 
 use crate::cache;
 use crate::fetch::{Fetch, text};
@@ -129,8 +129,10 @@ fn refused(cache_dir: &Path) -> Option<(u64, String)> {
 }
 
 /// Ask AramHex once whether it has data newer than `current`. A seq more than `MAX_SEQ_JUMP` above
-/// ours, or the seq an earlier start refused (`REFUSED_FILE` in `cache_dir`), is an error: the
-/// current pack stays, and nothing is downloaded.
+/// ours, the seq an earlier start refused (`REFUSED_FILE` in `cache_dir`), or a seq whose
+/// latest.json lists no rank bands (`aramhex::CASUAL_FILE`, which the tiers need) is an error: the
+/// current pack stays, and nothing is downloaded. A seq without bands isn't remembered: the next
+/// start reads latest.json again.
 pub fn find_newer(
     fetch: &dyn Fetch,
     sources: &Sources,
@@ -152,6 +154,13 @@ pub fn find_newer(
     {
         return Err(format!(
             "AramHex seq {seq} was refused at an earlier start ({why}); waiting for a newer one"
+        ));
+    }
+    // A new patch's first seq can come without its rank bands; its files can't make tiers.
+    if !latest.files.contains_key(aramhex::CASUAL_FILE) {
+        return Err(format!(
+            "AramHex #{} ({}) has no rank bands yet; keeping patch {} data",
+            latest.seq, latest.patch, current.patch
         ));
     }
     Ok(Some(Newer { latest }))
@@ -430,31 +439,68 @@ pub(crate) mod tests {
         assert!(!dir.join(REFUSED_FILE).exists());
     }
 
-    #[test]
-    fn a_seq_without_bands_keeps_the_whole_pack_and_is_tried_again_at_the_next_start() {
-        // A new patch's first seq can come without its rank bands ("bands": false): latest.json
-        // lists no bands/ files, and the tag has none.
-        let dir = temp_dir("refresh-no-bands");
-        let no_bands = |seq: u64| {
-            let total = sha256_hex(TOTAL.as_bytes());
-            let latest = format!(
-                r#"{{"patch": "16.23", "mode": "normal", "path": "p", "seq": {seq}, "bands": false,
-                     "files": {{"hero_augments.json": {{"sha256": "{total}"}}}}}}"#
-            );
-            FakeFetch::new()
-                .with("HX/main/latest.json", &latest)
-                .with(&format!("HX/data-v{seq}/p/hero_augments.json"), TOTAL)
-                .with("CD/cherry-augments.json", CHERRY_SAMPLE)
-                .with("CD/augment-lists.json", LISTS_SAMPLE)
-                .with("CD/champion-summary.json", CHAMPIONS_SAMPLE)
+    /// AramHex at `seq` on patch 16.23 with its total stats. `listed` puts the two casual band files
+    /// in latest.json (with their hashes) and `served` puts them in the tag; a seq without bands has
+    /// neither.
+    fn bands(seq: u64, listed: bool, served: bool) -> FakeFetch {
+        let total = sha256_hex(TOTAL.as_bytes());
+        let band = if listed {
+            format!(
+                r#", "bands/casual/hero_augments.json": {{"sha256": "{}"}},
+                     "bands/casual/hero_spells.json": {{"sha256": "{}"}}"#,
+                sha256_hex(CASUAL.as_bytes()),
+                sha256_hex(SPELLS.as_bytes())
+            )
+        } else {
+            String::new()
         };
+        let latest = format!(
+            r#"{{"patch": "16.23", "mode": "normal", "path": "p", "seq": {seq}, "bands": {listed},
+                 "files": {{"hero_augments.json": {{"sha256": "{total}"}}{band}}}}}"#
+        );
+        let net = FakeFetch::new()
+            .with("HX/main/latest.json", &latest)
+            .with(&format!("HX/data-v{seq}/p/hero_augments.json"), TOTAL)
+            .with("CD/cherry-augments.json", CHERRY_SAMPLE)
+            .with("CD/augment-lists.json", LISTS_SAMPLE)
+            .with("CD/champion-summary.json", CHAMPIONS_SAMPLE);
+        if !served {
+            return net;
+        }
+        net.with(&format!("HX/data-v{seq}/p/bands/casual/hero_augments.json"), CASUAL)
+            .with(&format!("HX/data-v{seq}/p/bands/casual/hero_spells.json"), SPELLS)
+    }
+
+    #[test]
+    fn a_seq_without_bands_is_not_downloaded_and_keeps_the_whole_pack() {
+        // A new patch's first seq can come without its rank bands ("bands": false): latest.json
+        // lists no bands/ files. Nothing past latest.json is fetched, at this start or the next.
+        let dir = temp_dir("refresh-no-bands");
+        for start in 0..2 {
+            let net = bands(26, false, false);
+            let (pack, outcome) = refresh(&net, &sources(), &dir, sample_pack());
+            assert_eq!(
+                outcome,
+                Outcome::Failed("AramHex #26 (16.23) has no rank bands yet; keeping patch 16.22 data".into()),
+                "start {start}"
+            );
+            assert_eq!(pack, sample_pack(), "start {start}: the whole old pack");
+            assert!(!dir.join(CACHE_FILE).exists() && !dir.join(REFUSED_FILE).exists(), "start {start}");
+            assert_eq!(*net.asked.lock().unwrap(), ["HX/main/latest.json"], "start {start}");
+        }
+    }
+
+    #[test]
+    fn a_band_file_listed_but_missing_keeps_the_whole_pack_and_is_tried_again_at_the_next_start() {
+        // A broken publish: latest.json lists the band file, the tag lacks it. As before the guard.
+        let dir = temp_dir("refresh-band-missing");
         let asked = [
             "HX/main/latest.json",
             "HX/data-v26/p/hero_augments.json",
             "HX/data-v26/p/bands/casual/hero_augments.json",
         ];
         for start in 0..2 {
-            let net = no_bands(26);
+            let net = bands(26, true, false);
             let (pack, outcome) = refresh(&net, &sources(), &dir, sample_pack());
             assert_eq!(
                 outcome,
@@ -463,9 +509,56 @@ pub(crate) mod tests {
             );
             assert_eq!(pack, sample_pack(), "start {start}: the whole old pack, nothing of the new seq");
             assert!(!dir.join(CACHE_FILE).exists() && !dir.join(REFUSED_FILE).exists(), "start {start}");
-            // Each start asks again, total stats first: no lists, no spell pairs, and no memory.
             assert_eq!(*net.asked.lock().unwrap(), asked, "start {start}");
         }
+    }
+
+    #[test]
+    fn the_same_seq_re_published_with_bands_is_taken_at_the_next_start() {
+        let dir = temp_dir("refresh-bands-later");
+        let (_, first) = refresh(&bands(26, false, false), &sources(), &dir, sample_pack());
+        assert!(matches!(&first, Outcome::Failed(e) if e.contains("no rank bands yet")), "{first:?}");
+        let (pack, again) = refresh(&bands(26, true, true), &sources(), &dir, sample_pack());
+        assert_eq!(again, Outcome::Updated);
+        assert_eq!((pack.patch.as_str(), pack.aramhex_seq), ("16.23", 26));
+    }
+
+    #[test]
+    fn the_seq_checks_come_before_the_bands_line() {
+        let dir = temp_dir("refresh-bands-current");
+        // Up to date: nothing to say.
+        let current = DataPack { aramhex_seq: 26, ..sample_pack() };
+        let net = bands(26, false, false);
+        let (pack, outcome) = refresh(&net, &sources(), &dir, current.clone());
+        assert_eq!((pack, outcome), (current, Outcome::Unchanged));
+        assert_eq!(*net.asked.lock().unwrap(), ["HX/main/latest.json"]);
+        // A typo'd seq says the jump, not the bands.
+        let typo = sample_pack().aramhex_seq + MAX_SEQ_JUMP + 1;
+        let (_, outcome) = refresh(&bands(typo, false, false), &sources(), &dir, sample_pack());
+        assert!(
+            matches!(&outcome, Outcome::Failed(e) if e.contains(&format!("more than {MAX_SEQ_JUMP} above ours"))),
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
+    fn a_seq_with_casual_stats_but_no_casual_spell_pairs_still_updates_the_tiers() {
+        // Only the casual stats are needed; the spell pairs stay a side dish.
+        let dir = temp_dir("refresh-bands-no-spells");
+        let latest = format!(
+            r#"{{"patch": "16.22", "mode": "normal", "path": "p", "seq": 19,
+                 "files": {{"hero_augments.json": {{"sha256": "{}"}},
+                            "bands/casual/hero_augments.json": {{"sha256": "{}"}}}}}}"#,
+            sha256_hex(TOTAL.as_bytes()),
+            sha256_hex(CASUAL.as_bytes())
+        );
+        let net = network(19, "16.22").with("HX/main/latest.json", &latest);
+        let (pack, outcome) = refresh(&net, &sources(), &dir, sample_pack());
+        assert_new_tiers_old_spells(&pack, &outcome, &sample_pack(), &dir);
+        assert!(
+            matches!(&outcome, Outcome::Failed(e) if e.contains("does not list bands/casual/hero_spells.json")),
+            "{outcome:?}"
+        );
     }
 
     #[test]

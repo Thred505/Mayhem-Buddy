@@ -59,9 +59,9 @@ pub struct Updated {
 
 /// Check AramHex, the play-style list and the card reasons at once (so being offline costs one timeout,
 /// not two), then fetch what they have that's newer. `report` hears `Checking` first, then each download
-/// as it starts. A seq AramHex has that is more than `refresh::MAX_SEQ_JUMP` above ours, or that an
-/// earlier start refused (`refresh::REFUSED_FILE` in `cache_dir`), is not downloaded: the data step
-/// reports `Failed` and the current pack stays.
+/// as it starts. A seq AramHex has that is more than `refresh::MAX_SEQ_JUMP` above ours, that an
+/// earlier start refused (`refresh::REFUSED_FILE` in `cache_dir`), or that lists no rank bands, is
+/// not downloaded: the data step reports `Failed` and the current pack stays.
 /// `pack_ready` gets the data pack, new or kept, once, on this thread, as soon as the AramHex
 /// step is done and before the play-style and card-reason steps.
 #[allow(clippy::too_many_arguments)] // the startup's inputs, then its two listeners
