@@ -1,11 +1,21 @@
-//! TEMPORARY: the screenshots for measuring the bench's places (see `Shots`). Delete this file,
-//! `shots/`, `tests/shots.rs` and every line marked "TEMPORARY (shots)" once the places are measured.
+//! TEMPORARY: the screenshots for measuring the bench's places. At most one of each a run: the
+//! opening card pick in champion select, the bench once you hold a champion (taken again while it
+//! fills, so its file has the fullest bench), and a game's first cards. Each is the whole monitor
+//! League is on, at its real pixels, in a fixed file in the logs folder; each run starts by deleting
+//! the last run's. The game loop only decides, from what its pass read: the copy and the PNG are
+//! made on a thread of their own, one shot at a time, and the loop never waits for one. A shot that
+//! fails is said in one line and not tried again. Delete this file, `shots/`, `tests/shots.rs` and
+//! every line marked "TEMPORARY (shots)" once the places are measured.
 
 // Until the game loop takes the shots on Windows (removed with the copy on Windows).
 #![allow(dead_code)]
 
+use super::{ClientWindow, Env, Runner, Window};
 use augur_core::geometry::Rect;
+use augur_core::riot;
 use std::path::Path;
+use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// The most pixels a shot takes: a 5K monitor's (5120x2880), 59 MB as BGRA.
@@ -150,6 +160,298 @@ fn write_png(path: &Path, rgb: &[u8], w: u32, h: u32) -> Result<(), String> {
     out.flush().map_err(|e| format!("couldn't write {name}: {e}"))
 }
 
+/// The card pick has to have shown this long before its shot: its cards may still be coming in.
+/// It lasts 4 to 13 s from the first answer in the field logs.
+pub const CARD_PICK_AFTER: Duration = Duration::from_secs(2);
+/// A bench that hasn't changed for this long is taken; a full one at once.
+pub const BENCH_SETTLE: Duration = Duration::from_secs(2);
+/// A shot still saving after this long stops the shots for the run; its line still comes when it
+/// ends.
+pub const SHOT_TIME: Duration = Duration::from_secs(10);
+/// A reason is cut to this many characters in its line.
+const WHY_MOST: usize = 200;
+
+/// Copies the whole monitor with the most of a rect on it, on the shot's thread.
+pub type Grabber = Arc<dyn Fn(Rect) -> Result<Grab, String> + Send + Sync>;
+
+/// The shots' grabber for a run whose logs go to `logs`: none yet (the copy on Windows comes
+/// next), so no shots.
+pub fn live(_logs: &Path) -> Option<Grabber> {
+    None
+}
+
+/// What this pass read, for the shots.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Moment {
+    /// In a Mayhem champion select whose session has answered.
+    pub lobby: Option<Lobby>,
+    /// The League game window, while the cards are up and in view, League is in front and not in
+    /// Fullscreen.
+    pub cards: Option<Window>,
+    /// The overlay's marks show in captures (`Runner::set_ink_in_captures`).
+    pub overlay_in_captures: bool,
+}
+
+/// A champion select, for the shots.
+#[derive(Clone, Copy, Debug)]
+pub struct Lobby {
+    /// You hold a champion: the card pick is over.
+    pub holding: bool,
+    /// The champions on the bench.
+    pub bench: usize,
+    /// The client window as this pass read it; `None` when it didn't.
+    pub client: Option<ClientWindow>,
+}
+
+/// A shot that is due: its kind, the League window it's of, what its line says of the moment and
+/// the window, and the part of League to give in the shot's own pixels.
+struct Due {
+    kind: Kind,
+    near: Rect,
+    what: String,
+    inner: (&'static str, Rect),
+}
+
+/// A shot being copied and saved on its thread.
+struct Running {
+    kind: Kind,
+    what: String,
+    inner: (&'static str, Rect),
+    started: Instant,
+    handle: JoinHandle<Result<Saved, String>>,
+}
+
+/// The shots of this run: which were tried, the one saving, and the champion select they follow.
+#[derive(Default)]
+pub struct Shots {
+    /// `None`: no shots this run.
+    grabber: Option<Grabber>,
+    /// How many of the last run's shots went as this run started: said at the first pass.
+    cleared: Option<usize>,
+    running: Option<Running>,
+    card_pick_tried: bool,
+    game_cards_tried: bool,
+    /// The bench of the last bench shot tried; after one failed, none more.
+    bench_tried: Option<usize>,
+    bench_failed: bool,
+    /// A shot ran past `SHOT_TIME`: none more this run.
+    stopped: bool,
+    /// Since when this champion select's card pick has shown, and the bench's count since when.
+    pick_since: Option<Instant>,
+    bench_since: Option<(usize, Instant)>,
+}
+
+impl Shots {
+    /// The shots of a run whose logs go to `logs`. With a grabber, the last run's shots go first.
+    pub fn new(grabber: Option<Grabber>, logs: &Path) -> Shots {
+        let cleared = grabber.as_ref().map(|_| clear_old(logs));
+        Shots { grabber, cleared, ..Shots::default() }
+    }
+
+    /// One pass at `now`: the line of a shot that ended, and the next shot started when one is due
+    /// and none is saving. Never waits. Its files go in `logs`.
+    pub fn pass(&mut self, m: &Moment, env: &mut dyn Env, logs: &Path, now: Instant) -> Vec<String> {
+        if self.grabber.is_none() {
+            return Vec::new();
+        }
+        let mut lines = Vec::new();
+        if let Some(n) = self.cleared.take() {
+            lines.push(if n == 0 {
+                "Shots: on".into()
+            } else {
+                format!("Shots: on; removed {n} from the last run")
+            });
+        }
+        lines.extend(self.ended(now));
+        if self.stopped {
+            return lines;
+        }
+        self.follow(m, now);
+        if self.running.is_none()
+            && let Some(due) = self.due(m, env, now)
+        {
+            lines.extend(self.start(due, logs, now));
+        }
+        lines
+    }
+
+    /// The line of the shot saving: once it has ended, or once, when it runs past `SHOT_TIME`.
+    fn ended(&mut self, now: Instant) -> Option<String> {
+        let running = self.running.as_ref()?;
+        if running.handle.is_finished() {
+            let running = self.running.take()?;
+            let result = running.handle.join().unwrap_or_else(|_| Err("its thread stopped".into()));
+            if result.is_err() && running.kind == Kind::Bench {
+                self.bench_failed = true;
+            }
+            return Some(line(running.kind, &running.what, running.inner, result));
+        }
+        if self.stopped || now.saturating_duration_since(running.started) < SHOT_TIME {
+            return None;
+        }
+        self.stopped = true;
+        let file = running.kind.file();
+        Some(format!("Shot {file} still saving after {} s: no more shots this run", SHOT_TIME.as_secs()))
+    }
+
+    /// Follow the champion select: since when its card pick shows, and its bench's count.
+    fn follow(&mut self, m: &Moment, now: Instant) {
+        match m.lobby {
+            None => (self.pick_since, self.bench_since) = (None, None),
+            Some(l) if !l.holding => {
+                if self.pick_since.is_none() {
+                    self.pick_since = Some(now);
+                }
+                self.bench_since = None;
+            }
+            Some(l) => {
+                self.pick_since = None;
+                if self.bench_since.is_none_or(|(n, _)| n != l.bench) {
+                    self.bench_since = Some((l.bench, now));
+                }
+            }
+        }
+    }
+
+    /// The shot due now. The client window is read here only on a pass with a champion-select shot
+    /// due and no client read.
+    fn due(&self, m: &Moment, env: &mut dyn Env, now: Instant) -> Option<Due> {
+        if let Some(w) = m.cards.filter(|_| !self.game_cards_tried) {
+            let marks = if m.overlay_in_captures { "; the overlay's marks may show" } else { "" };
+            let what = format!("first cards; game window {}{marks}", place(w.rect));
+            return Some(Due { kind: Kind::GameCards, near: w.rect, what, inner: ("game window", w.rect) });
+        }
+        let lobby = m.lobby?;
+        let (kind, what) = if lobby.holding {
+            let (n, since) = self.bench_since?;
+            let settled = n >= riot::BENCH_SLOTS || now.saturating_duration_since(since) >= BENCH_SETTLE;
+            if self.bench_failed || !settled || self.bench_tried.is_some_and(|tried| n <= tried) {
+                return None;
+            }
+            (Kind::Bench, format!("bench {n}"))
+        } else {
+            let shown =
+                self.pick_since.is_some_and(|since| now.saturating_duration_since(since) >= CARD_PICK_AFTER);
+            if self.card_pick_tried || !shown {
+                return None;
+            }
+            (Kind::CardPick, "card pick".to_string())
+        };
+        let client = lobby.client.or_else(|| env.client_window()).filter(|c| c.foreground && !c.minimized)?;
+        let what =
+            format!("{what}; client window {}, client area {}", place(client.rect), place(client.area));
+        Some(Due { kind, near: client.rect, what, inner: ("client area", client.area) })
+    }
+
+    /// Start the shot of the monitor `due.near` is on, on its own thread: tried from here. The line
+    /// when the thread can't start.
+    fn start(&mut self, due: Due, logs: &Path, now: Instant) -> Option<String> {
+        let grabber = self.grabber.clone()?;
+        let Due { kind, near, what, inner } = due;
+        match kind {
+            Kind::CardPick => self.card_pick_tried = true,
+            Kind::GameCards => self.game_cards_tried = true,
+            Kind::Bench => self.bench_tried = self.bench_since.map(|(n, _)| n),
+        }
+        let dir = logs.to_path_buf();
+        let spawned =
+            std::thread::Builder::new().name("shot".into()).spawn(move || save(&dir, kind, grabber(near)?));
+        match spawned {
+            Ok(handle) => {
+                self.running = Some(Running { kind, what, inner, started: now, handle });
+                None
+            }
+            Err(e) => {
+                self.bench_failed |= kind == Kind::Bench;
+                Some(line(kind, &what, inner, Err(format!("couldn't start its thread: {e}"))))
+            }
+        }
+    }
+
+    /// Wait, at most 5 s, for the shot saving to end, so the next pass says its line.
+    #[cfg(test)]
+    pub fn settle(&self) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while self.running.as_ref().is_some_and(|r| !r.handle.is_finished()) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+/// A shot's line in augur.log: where League and the monitor were, the part of League `inner`
+/// names in the shot's own pixels, and how long it took; or why it wasn't saved.
+fn line(
+    kind: Kind,
+    what: &str,
+    (label, inner): (&'static str, Rect),
+    result: Result<Saved, String>,
+) -> String {
+    match result {
+        Ok(s) => {
+            let scale = if s.scale > 0.0 { format!("{:.0}%", s.scale * 100.0) } else { "unknown".into() };
+            let shifted = Rect { x: inner.x - s.monitor.x, y: inner.y - s.monitor.y, ..inner };
+            format!(
+                "Shot saved: {} at {}, {what}; monitor {}, scale {scale}; {label} in the shot {}; copy {} ms, \
+                 PNG {} ms, {:.1} MB",
+                kind.file(),
+                s.at,
+                place(s.monitor),
+                place(shifted),
+                s.grab.as_millis(),
+                s.save.as_millis(),
+                s.bytes as f64 / (1024.0 * 1024.0)
+            )
+        }
+        Err(why) => {
+            let why = match why.char_indices().nth(WHY_MOST) {
+                Some((at, _)) => format!("{}…", &why[..at]),
+                None => why,
+            };
+            format!("Shot {} not saved ({what}): {why}", kind.file())
+        }
+    }
+}
+
+/// "1024x576 at 448,232".
+fn place(r: Rect) -> String {
+    format!("{}x{} at {},{}", r.w, r.h, r.x, r.y)
+}
+
+/// The champions on a bench, from its raw list: a 0 is an empty slot.
+fn bench_count(bench: Option<&riot::Bench>) -> usize {
+    match bench {
+        Some(riot::Bench::Champions(ids)) => ids.iter().filter(|&&id| id != 0).count(),
+        _ => 0,
+    }
+}
+
+impl<'a> Runner<'a> {
+    /// The shots' look at this pass (`Shots::pass`), from what it read; their lines are said.
+    /// Once a pass, after its reads and its look.
+    pub(super) fn take_shots(&mut self, env: &mut dyn Env, now: Instant) {
+        let lobby = (self.champ_select && self.bench_read_at.is_some()).then(|| Lobby {
+            holding: self.spells_champion.is_some(),
+            bench: bench_count(self.bench.as_ref()),
+            client: self.client,
+        });
+        let in_game = self.watcher.game().is_some();
+        let cards = self
+            .game_window
+            .filter(|w| in_game && w.foreground && !self.fullscreen && self.tracker.cards_up());
+        let moment = Moment { lobby, cards, overlay_in_captures: self.ink_in_captures };
+        for line in self.shots.pass(&moment, env, &self.logs, now) {
+            self.say(&line);
+        }
+    }
+
+    /// Take shots with `grabber`: the tests' own copies of the screen.
+    #[cfg(test)]
+    pub(super) fn with_grabber(mut self, grabber: Grabber) -> Runner<'a> {
+        self.shots = Shots::new(Some(grabber), &self.logs);
+        self
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,5 +589,35 @@ mod tests {
         assert_eq!(clear_old(&dir), 0);
         assert_eq!(clear_old(&dir.join("missing")), 0, "no folder, nothing to clear");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bench_counts_its_champions_not_its_empty_slots() {
+        assert_eq!(bench_count(Some(&riot::Bench::Champions(vec![10, 0, 1]))), 2);
+        assert_eq!(bench_count(Some(&riot::Bench::Off)), 0);
+        assert_eq!(bench_count(Some(&riot::Bench::Unread("no benchChampions".into()))), 0);
+        assert_eq!(bench_count(None), 0);
+    }
+
+    #[test]
+    fn a_line_gives_the_client_area_in_the_shot_s_pixels_an_unknown_scale_and_a_cut_reason() {
+        // A monitor left of the main one: the shot's pixels start at its corner.
+        let saved = Saved {
+            monitor: Rect { x: -1920, y: 0, w: 1920, h: 1080 },
+            scale: 0.0,
+            at: "18:42:07".into(),
+            grab: Duration::from_millis(12),
+            save: Duration::from_millis(41),
+            bytes: 3 * 1024 * 1024 + 200 * 1024,
+        };
+        let area = ("client area", Rect { x: -1472, y: 232, w: 1024, h: 576 });
+        assert_eq!(
+            line(Kind::Bench, "bench 7; client window 1024x576 at -1472,232", area, Ok(saved)),
+            "Shot saved: shot-bench.png at 18:42:07, bench 7; client window 1024x576 at -1472,232; \
+             monitor 1920x1080 at -1920,0, scale unknown; client area in the shot 1024x576 at 448,232; \
+             copy 12 ms, PNG 41 ms, 3.2 MB"
+        );
+        let cut = line(Kind::CardPick, "card pick", area, Err("x".repeat(300)));
+        assert_eq!(cut, format!("Shot shot-card-pick.png not saved (card pick): {}…", "x".repeat(200)));
     }
 }

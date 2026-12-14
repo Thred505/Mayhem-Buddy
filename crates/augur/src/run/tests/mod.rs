@@ -14,6 +14,7 @@ mod labels;
 mod overlay;
 mod pace;
 mod reader;
+mod shots; // TEMPORARY (shots)
 mod spells;
 mod start;
 mod why;
