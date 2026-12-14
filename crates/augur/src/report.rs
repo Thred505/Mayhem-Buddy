@@ -113,10 +113,11 @@ impl Cleared {
 }
 
 /// Delete the files Augur writes in its logs folder `dir`, except those in `keep`: the last run's
-/// log, the game logs, the saved title bands, the Live Client field names and the watch logs, each
-/// with its rolled-over copy. augur.log is never deleted (the game loop empties it). Nothing else is
-/// touched: not a name Augur doesn't make, not a folder, not the launcher's log. A missing folder
-/// has nothing to clear, and a file that can't be deleted stays and isn't counted.
+/// log, the game logs, the saved title bands, the Live Client field names, the watch logs and the
+/// screenshots (`run::shots`; TEMPORARY (shots)), each with its rolled-over copy. augur.log is never
+/// deleted (the game loop empties it). Nothing else is touched: not a name Augur doesn't make, not a
+/// folder, not the launcher's log. A missing folder has nothing to clear, and a file that can't be
+/// deleted stays and isn't counted.
 pub fn clear_logs(dir: &Path, keep: &[PathBuf]) -> Cleared {
     let Ok(entries) = std::fs::read_dir(dir) else { return Cleared::default() };
     let mut cleared = Cleared::default();
@@ -149,6 +150,7 @@ fn augur_made(name: &str) -> bool {
         || stamped("game-", ".old.log")
         || stamped("band-", ".png")
         || stamped("live-fields-", ".txt")
+        || crate::run::shots::ours(name) // TEMPORARY (shots)
 }
 
 /// Milliseconds since 1970, zero-padded, for file names that sort by time.
@@ -185,13 +187,13 @@ fn format_time((year, month, day, hour, minute, second): DateTime) -> String {
 
 /// The local date and time on this machine's clock.
 #[cfg(windows)]
-fn local_time() -> DateTime {
+pub(crate) fn local_time() -> DateTime {
     crate::win::local_time()
 }
 
 /// Augur ships for Windows only; on other systems (tests, development runs) this is UTC.
 #[cfg(not(windows))]
-fn local_time() -> DateTime {
+pub(crate) fn local_time() -> DateTime {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     utc_from_secs(secs as i64)
 }

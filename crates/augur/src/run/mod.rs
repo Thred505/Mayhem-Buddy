@@ -43,6 +43,7 @@ mod app_loop;
 mod client;
 mod game;
 mod reader;
+pub(crate) mod shots; // TEMPORARY (shots)
 mod spells;
 mod start;
 #[cfg(windows)]
