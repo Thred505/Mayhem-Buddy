@@ -1,4 +1,4 @@
-//! Champion select: the spells panel, its clicks, and what it logs.
+//! Champion select: the spells panel, its clicks, the bench's labels, and what they log.
 
 use super::*;
 use augur_core::pack::percent;
@@ -87,7 +87,8 @@ impl<'a> Runner<'a> {
     /// window on every pass while there are spells for it, so the panel follows a moved client.
     /// Only an answer changes the spells: a read that fails, runs out its deadline or gets another
     /// status keeps them, so a slow client doesn't make the panel blink.
-    /// Each answer's bench goes to augur.log when it changes (`got_bench`).
+    /// Each answer's bench goes to augur.log when it changes (`got_bench`). While the bench can be
+    /// labelled it's read every `BENCH_EVERY`, and the client window on every pass.
     pub(super) fn poll_lobby(&mut self, env: &mut dyn Env, now: Instant) {
         if !self.champ_select {
             return;
@@ -100,7 +101,7 @@ impl<'a> Runner<'a> {
                 Some(Ok(r)) if r.status == 200 => {
                     // One parse a read: the bench, your champion and your spells all read it.
                     let session = riot::ChampSelect::parse(&r.text());
-                    self.got_bench(session.bench());
+                    self.got_bench(session.bench(), now);
                     self.spells_champion = session.champion();
                     let mut spells = self
                         .spells_champion
@@ -114,31 +115,96 @@ impl<'a> Runner<'a> {
                         self.set = None;
                     }
                     self.spells = spells;
+                    // Only an answer keeps the faster pace: reads that time out or fail wait
+                    // `LOBBY_EVERY`, so they can't run back to back.
+                    if self.labelling() {
+                        self.next_lobby = now + BENCH_EVERY;
+                    }
                 }
-                // No champion-select session.
-                Some(Ok(r)) if r.status == 404 => self.spells = None,
+                // No champion-select session: no spells, and no bench.
+                Some(Ok(r)) if r.status == 404 => {
+                    self.spells = None;
+                    (self.bench, self.bench_reads) = (None, 0);
+                }
                 _ => {}
             }
         }
-        self.client = if self.spells.is_some() { env.client_window() } else { None };
+        // The client window while there are spells to dock beside it or a bench to label, so both
+        // follow a moved client.
+        self.client = if self.spells.is_some() || self.labelling() { env.client_window() } else { None };
         self.say_client();
         self.say_lobby();
+        self.say_bench_labels();
     }
 
-    /// The bench in a champion-select answer: said in augur.log when it isn't the one said last,
-    /// at most `BENCH_LINES` times a champion select, then once that no more are said.
-    fn got_bench(&mut self, bench: riot::Bench) {
-        if self.bench_said.as_ref() == Some(&bench) || self.bench_lines > BENCH_LINES {
+    /// The bench in a champion-select answer at `now`: counted while it stays the same, for the
+    /// labels; and said in augur.log when it isn't the one said last, at most `BENCH_LINES` times a
+    /// champion select, then once that no more are said.
+    fn got_bench(&mut self, bench: riot::Bench, now: Instant) {
+        let same = self.bench.as_ref() == Some(&bench);
+        self.bench_reads = if same { self.bench_reads.saturating_add(1) } else { 1 };
+        self.bench_read_at = Some(now);
+        if self.bench_said.as_ref() != Some(&bench) && self.bench_lines <= BENCH_LINES {
+            self.bench_lines += 1;
+            let line = if self.bench_lines > BENCH_LINES {
+                "Bench: changing too often; no more bench lines this champion select".to_string()
+            } else {
+                bench_line(&self.pack, &bench)
+            };
+            self.say(&line);
+            self.bench_said = Some(bench.clone());
+        }
+        self.bench = Some(bench);
+    }
+
+    /// The labels are on, you hold a champion, and the last answer gave a bench they can go on:
+    /// the session is read faster and the client window followed.
+    fn labelling(&self) -> bool {
+        self.bench_gate && self.spells_champion.is_some() && bench::champions(self.bench.as_ref()).is_ok()
+    }
+
+    /// The bench's labels now, or why there are none.
+    pub(super) fn bench_labels(&self) -> Result<Vec<bench::Label>, bench::Hidden> {
+        let client = self.client.map(|c| bench::Client {
+            area: c.area,
+            window: c.rect,
+            foreground: c.foreground,
+            minimized: c.minimized,
+        });
+        let moment = bench::Moment {
+            measured: self.bench_gate,
+            mayhem: self.champ_select,
+            holding: self.spells_champion.is_some(),
+            bench: self.bench.as_ref(),
+            reads: self.bench_reads,
+            read_at: self.bench_read_at,
+            client,
+            now: self.clock,
+        };
+        bench::labels(&moment, |id| self.pack.champion_rate(id))
+    }
+
+    /// With the labels on, say when they show or hide, and why: "Bench labels: shown", "Bench
+    /// labels: hidden (client behind another window)". A swap or a reroll in flight lasts one read
+    /// and says nothing. At most `BENCH_LINES` a champion select, then once that no more are said.
+    fn say_bench_labels(&mut self) {
+        if !self.bench_gate || self.labels_lines > BENCH_LINES {
             return;
         }
-        self.bench_lines += 1;
-        let line = if self.bench_lines > BENCH_LINES {
-            "Bench: changing too often; no more bench lines this champion select".to_string()
-        } else {
-            bench_line(&self.pack, &bench)
+        let state = self.bench_labels().map(|_| ());
+        if state == Err(bench::Hidden::Changing) || self.labels_said == Some(state) {
+            return;
+        }
+        self.labels_lines += 1;
+        let line = match state {
+            _ if self.labels_lines > BENCH_LINES => {
+                "Bench labels: changing too often; no more label lines this champion select".to_string()
+            }
+            Ok(()) => "Bench labels: shown".to_string(),
+            Err(why) => format!("Bench labels: hidden ({})", why.text()),
         };
         self.say(&line);
-        self.bench_said = Some(bench);
+        self.labels_said = Some(state);
     }
 
     /// Say the client window once per champion select: where it is, its monitor's work area and

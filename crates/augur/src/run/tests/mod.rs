@@ -6,10 +6,11 @@ use augur_core::lobby::SpellPair;
 use augur_core::overlay::{Grade, Item};
 use augur_core::pack::{Augment, Champion, Rarity};
 use augur_core::styles::{BuildOption, Family, FourthItem, ItemPath, Refreshed, StartSet};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 mod client;
 mod game;
+mod labels;
 mod overlay;
 mod pace;
 mod reader;
@@ -390,6 +391,8 @@ pub fn bench_pack() -> DataPack {
     p.champions.push(Champion { id: 238, name: "Zed".into(), alias: "Zed".into() });
     // Sorted by id, as a loaded pack is: names are found by binary search.
     p.champions.sort_by_key(|c| c.id);
+    // Annie's own win rate is 50.03 %, Kayle's 56.35 %; Zed has too few games for one.
+    p.champion_rates = BTreeMap::from([(1, 5003), (10, 5635)]);
     p
 }
 

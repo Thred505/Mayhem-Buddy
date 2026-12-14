@@ -9,6 +9,7 @@ use crate::reader_log::ReaderLog;
 use crate::report::{LOG_CAP, Log, clear_bands, clear_logs, keep_newest, old_path, save_band, stamp_after};
 use crate::resources::{Memory, Resources};
 use crate::watch::{Seen, Watch};
+use augur_core::bench;
 use augur_core::builds::lift_number;
 use augur_core::combo::{self, AFTER_RESPAWN, Combo};
 use augur_core::game::{
@@ -109,9 +110,12 @@ const FAILING_SLOW: Duration = Duration::from_secs(5);
 /// In a Mayhem champion select, read the champion you hold this often: a reroll or a swap shows
 /// within about this long.
 const LOBBY_EVERY: Duration = Duration::from_secs(1);
-/// The most "Bench:" lines one champion select writes to augur.log; past them, one line says so.
-/// A bench that keeps changing can't fill the log.
+/// The most "Bench:" lines one champion select writes to augur.log, and the most "Bench labels:"
+/// lines; past either, one line says so. A bench that keeps changing can't fill the log.
 const BENCH_LINES: u32 = 40;
+/// While the bench can be labelled, read the champion-select session this often instead of
+/// `LOBBY_EVERY`: a swap's old labels show at most this long before the read that hides them.
+const BENCH_EVERY: Duration = Duration::from_millis(250);
 /// After a click on a pair, its row says "Set" or "Couldn't set" this long.
 pub const SET_SHOWN: Duration = Duration::from_secs(2);
 
@@ -384,6 +388,16 @@ pub struct Runner<'a> {
     /// written (`BENCH_LINES` at most, then one more that says so).
     bench_said: Option<riot::Bench>,
     bench_lines: u32,
+    /// The bench from the last champion-select answer, how many answers in a row gave it, and when
+    /// the last answer came: what the labels' rules read (`augur_core::bench`).
+    bench: Option<riot::Bench>,
+    bench_reads: u32,
+    bench_read_at: Option<Instant>,
+    /// The bench labels are on (`bench::LAYOUT_MEASURED`, or a test's own); the labels' state said
+    /// last in this champion select, and how many label lines it has written.
+    bench_gate: bool,
+    labels_said: Option<Result<(), bench::Hidden>>,
+    labels_lines: u32,
     /// The spells for a champion: `LobbySpells::new`, or the tests' own.
     spells_for: fn(&DataPack, &StylePack, i64) -> Option<LobbySpells>,
 }
@@ -517,6 +531,12 @@ impl<'a> Runner<'a> {
             client_said: false,
             bench_said: None,
             bench_lines: 0,
+            bench: None,
+            bench_reads: 0,
+            bench_read_at: None,
+            bench_gate: bench::LAYOUT_MEASURED,
+            labels_said: None,
+            labels_lines: 0,
             spells_for: LobbySpells::new,
         };
         // Images kept from a run that didn't end its game (a crash, or Augur closed mid-game).
@@ -539,6 +559,13 @@ impl<'a> Runner<'a> {
         spells_for: fn(&DataPack, &StylePack, i64) -> Option<LobbySpells>,
     ) -> Runner<'a> {
         self.spells_for = spells_for;
+        self
+    }
+
+    /// Turn the bench labels on or off, whatever `bench::LAYOUT_MEASURED` says.
+    #[cfg(test)]
+    fn with_bench_gate(mut self, on: bool) -> Runner<'a> {
+        self.bench_gate = on;
         self
     }
 
@@ -673,11 +700,19 @@ impl<'a> Runner<'a> {
         self.ink_in_captures = on;
     }
 
-    /// What the overlay shows now: nothing without League in front, in Fullscreen or without a
-    /// play-style list. With nothing to draw it's always the default, so a League window that moves
-    /// meanwhile changes nothing. The marks go on the first look without cards; a look that's
-    /// unread while the cards are up keeps them.
+    /// What the overlay shows now: in a Mayhem champion select, the bench's win rates over the
+    /// League client's client area when `bench::labels` allows them; otherwise nothing without
+    /// League in front, in Fullscreen or without a play-style list. With nothing to draw it's
+    /// always the default, so a League window that moves meanwhile changes nothing. The marks go
+    /// on the first look without cards; a look that's unread while the cards are up keeps them.
     pub fn overlay(&self) -> Overlay {
+        // The bench's labels in champion select. Once a game is followed, its marks take over.
+        if self.watcher.game().is_none()
+            && let Some(area) = self.client.map(|c| c.area)
+            && let Ok(bench) = self.bench_labels()
+        {
+            return Overlay { client: area, bench, ..Overlay::default() };
+        }
         let Some(w) = self.game_window.filter(|w| w.foreground && !self.fullscreen) else {
             return Overlay::default();
         };

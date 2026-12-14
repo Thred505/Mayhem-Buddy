@@ -2,7 +2,7 @@
 //! mode switched mid-game, cards that can't be read or seen, a deleted logs folder, and fifty games
 //! in a row. Each test ticks the loop at the times it asks for, as `run` does.
 
-use super::tests::{FakeEnv, logs_dir, ms, pack, read_log};
+use super::tests::{CLIENT_576, FakeEnv, bench_pack, logs_dir, ms, pack, read_log};
 use super::*;
 use crate::watch::tests::{bands_differ, capture_of, line, retitled, screen_sized, screen_with_cards};
 use augur_core::matcher::Line;
@@ -229,6 +229,97 @@ fn a_minute(r: &mut Runner, e: &mut Counted, t0: Instant, at: &mut u64) -> (usiz
     let (captures, published) = (e.captures, e.published.len());
     let wakes = run_like_app(r, e, t0, at, 60_000);
     (wakes, e.captures - captures, e.published.len() - published)
+}
+
+/// Ten benches, each from the one before as the client changes them: from
+/// Kayle (10), Zed (238) and Annie (1) the bench grows on the right to ten, then champions are
+/// replaced in their own slots (Talon, 91, comes back in another one; Kayle is taken and given
+/// back). The client never reorders a bench. Ids past the three aren't in the pack.
+const TRACE: [&[i64]; 10] = [
+    &[10, 238, 1, 91],
+    &[10, 238, 1, 91, 32, 83],
+    &[10, 238, 1, 91, 32, 83, 84, 31],
+    &[10, 238, 1, 91, 32, 83, 84, 31, 78, 79],
+    &[10, 238, 1, 91, 32, 83, 266, 31, 78, 79],
+    &[10, 238, 1, 91, 32, 83, 266, 31, 62, 79],
+    &[10, 238, 1, 75, 32, 83, 266, 31, 62, 79],
+    &[10, 238, 1, 75, 32, 83, 266, 31, 62, 91],
+    &[5, 238, 1, 75, 32, 83, 266, 31, 62, 91],
+    &[10, 238, 1, 75, 32, 83, 266, 31, 62, 91],
+];
+
+/// The champion-select session reads so far.
+fn session_reads(e: &Counted) -> usize {
+    e.env.asked.iter().filter(|a| *a == riot::CHAMP_SELECT).count()
+}
+
+/// Two seconds into a Mayhem champion select on a 1024x576 client: you hold a champion with no
+/// spells (99), and Kayle, Zed and Annie are on the bench.
+fn on_the_bench(r: &mut Runner, e: &mut Counted, t0: Instant, at: &mut u64) {
+    e.env.lock = Some(lockfile(50_000));
+    e.env.client = Some(CLIENT_576);
+    e.env.session("ChampSelect", 2400, 0);
+    e.env.benched(99, &[10, 238, 1]);
+    run_like_app(r, e, t0, at, 2_000);
+}
+
+/// A minute of it, the bench changing every 6 s as `TRACE` has it, the client behind another
+/// window from change `behind_from` on: the loop's wakes, the session reads, the client-window
+/// reads, the captures, the overlays published and augur.log's growth in bytes.
+fn a_bench_minute(
+    r: &mut Runner,
+    e: &mut Counted,
+    dir: &Path,
+    t0: Instant,
+    at: &mut u64,
+    behind_from: Option<usize>,
+) -> [usize; 6] {
+    let (reads, clients, captures, published) =
+        (session_reads(e), e.client_reads, e.captures, e.published.len());
+    let bytes = read_log(dir, "augur.log").len();
+    let mut wakes = 0;
+    for (k, bench) in TRACE.iter().enumerate() {
+        if Some(k) == behind_from {
+            e.env.client = Some(ClientWindow { foreground: false, ..CLIENT_576 });
+        }
+        e.env.benched(99, bench);
+        wakes += run_like_app(r, e, t0, at, 6_000);
+    }
+    [
+        wakes,
+        session_reads(e) - reads,
+        e.client_reads - clients,
+        e.captures - captures,
+        e.published.len() - published,
+        read_log(dir, "augur.log").len() - bytes,
+    ]
+}
+
+#[test]
+fn a_minute_of_champion_select_with_the_bench_labels_off_costs_what_it_did() {
+    let dir = logs_dir("bench-off-minute");
+    let ocr = Lines(RefCell::new(vec![]));
+    let t0 = Instant::now();
+    // No play styles, so no spells: nothing to dock, and with the labels off nothing to draw.
+    let mut r = Runner::new(&ocr, bench_pack(), &dir, t0).with_bench_gate(false);
+    let mut e = like_app();
+    let mut at = 0;
+    on_the_bench(&mut r, &mut e, t0, &mut at);
+    let [wakes, reads, clients, captures, published, bytes] =
+        a_bench_minute(&mut r, &mut e, &dir, t0, &mut at, None);
+    println!(
+        "bench labels off: {wakes} wakes, {reads} session reads, {clients} client reads, \
+         {published} published, {bytes} B of augur.log a minute"
+    );
+    // Measured before the labels: 60 wakes and 60 reads, one a second (the gameflow's 2 s polls
+    // fall on them); plus 20 %.
+    assert!(wakes <= 72 && (59..=61).contains(&reads), "{wakes} wakes, {reads} reads");
+    assert_eq!((clients, captures, published), (0, 0, 0), "nothing read or drawn for a bench");
+    // Ten "Bench:" lines, 68 to 117 bytes as the bench grows to ten (1,065 B), and nothing else;
+    // plus 20 %.
+    assert!(bytes <= 1280, "{bytes} bytes");
+    assert!(!read_log(&dir, "augur.log").contains("Bench labels:"));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The capture of SMALL's screen with or without the cards, made once.

@@ -76,6 +76,8 @@ impl<'a> Runner<'a> {
             self.set = None;
             self.client_said = false;
             (self.bench_said, self.bench_lines) = (None, 0);
+            (self.bench, self.bench_reads, self.bench_read_at) = (None, 0, None);
+            (self.labels_said, self.labels_lines) = (None, 0);
         }
     }
 
