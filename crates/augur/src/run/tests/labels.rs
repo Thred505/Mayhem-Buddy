@@ -327,3 +327,29 @@ fn the_game_s_start_takes_the_overlay_from_the_bench_to_the_game_s_marks() {
     assert!(o.bench.is_empty() && o.combo.is_some(), "{o:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_data_can_turn_the_bench_labels_off_and_a_file_without_the_flag_turns_them_back_on() {
+    let dir = logs_dir("bench-switch");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let (mut r, mut env) = on_the_bench(&ocr, &dir, t0);
+    r.tick(&mut env, t0);
+    r.tick(&mut env, ms(t0, 500));
+    assert_eq!(r.overlay().bench.len(), 2, "no flag: on");
+    // The startup refresh brings card reasons that turn them off.
+    r.swap_reasons(Reasons { bench_labels: Some(false), ..Reasons::default() }, "refresh: Updated");
+    r.tick(&mut env, ms(t0, 1000));
+    assert!(r.overlay().is_empty(), "turned off in the data");
+    let reads = session_reads(&env);
+    r.tick(&mut env, ms(t0, 1500));
+    assert_eq!(session_reads(&env), reads, "back to once a second");
+    // A later file without the flag: on again at the next read.
+    r.swap_reasons(Reasons::default(), "refresh: Updated");
+    r.tick(&mut env, ms(t0, 2000));
+    assert_eq!(r.overlay().bench.len(), 2);
+    let log = read_log(&dir, "augur.log");
+    assert!(log.contains("Card reasons: v0; refresh: Updated; bench labels turned off\n"), "{log}");
+    assert!(log.contains("Bench labels: hidden (turned off in the data)\n"), "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

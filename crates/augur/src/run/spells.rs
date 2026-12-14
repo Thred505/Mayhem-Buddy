@@ -160,7 +160,10 @@ impl<'a> Runner<'a> {
     /// The labels are on, you hold a champion, and the last answer gave a bench they can go on:
     /// the session is read faster and the client window followed.
     fn labelling(&self) -> bool {
-        self.bench_gate && self.spells_champion.is_some() && bench::champions(self.bench.as_ref()).is_ok()
+        self.bench_gate
+            && self.reasons.bench_labels_on()
+            && self.spells_champion.is_some()
+            && bench::champions(self.bench.as_ref()).is_ok()
     }
 
     /// The bench's labels now, or why there are none.
@@ -173,6 +176,7 @@ impl<'a> Runner<'a> {
         });
         let moment = bench::Moment {
             measured: self.bench_gate,
+            switched_on: self.reasons.bench_labels_on(),
             mayhem: self.champ_select,
             holding: self.spells_champion.is_some(),
             bench: self.bench.as_ref(),

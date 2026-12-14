@@ -39,6 +39,10 @@ pub struct Reasons {
     /// Offered augment id -> `[picked augment id, line]`, where one of the two feeds the other.
     #[serde(default)]
     pub feeds: BTreeMap<i64, Vec<[i64; 2]>>,
+    /// The bench's win rates in champion select: `Some(false)` turns them off in every Augur that
+    /// reads this file, with no release. Absent, as in every file from before it, means on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bench_labels: Option<bool>,
 }
 
 impl Reasons {
@@ -48,6 +52,11 @@ impl Reasons {
         let marks: usize = self.strong.values().chain(self.weak.values()).map(BTreeMap::len).sum();
         let pairs: usize = self.pairs.values().flat_map(BTreeMap::values).map(Vec::len).sum();
         marks + pairs + self.feeds.values().map(Vec::len).sum::<usize>()
+    }
+
+    /// The bench's win rates may show: the file doesn't turn them off.
+    pub fn bench_labels_on(&self) -> bool {
+        self.bench_labels != Some(false)
     }
 
     /// Parse a file. A newer schema, a line over 38 characters or with a '%' in it, or a line that
@@ -232,6 +241,7 @@ pub(crate) fn sample_reasons(version: u64) -> Reasons {
             BTreeMap::from([(1001, vec![[1002, 4]]), (1002, vec![[1003, 5]]), (1003, vec![[1002, 4]])]),
         )]),
         feeds: BTreeMap::from([(1003, vec![[1004, 3], [1002, 1]]), (1004, vec![[1002, 1]])]),
+        bench_labels: None,
     }
 }
 
@@ -455,5 +465,37 @@ mod tests {
     #[test]
     fn its_startup_step_names_the_version() {
         assert_eq!(Step::Reasons { version: 3 }.what(), "card reasons v3");
+    }
+
+    #[test]
+    fn the_bench_labels_are_on_unless_the_file_turns_them_off() {
+        assert!(sample_reasons(4).bench_labels_on() && Reasons::default().bench_labels_on());
+        // A file from before the switch has no flag: the labels stay on.
+        let old = Reasons::from_json(r#"{"schema": 1, "version": 2}"#).unwrap();
+        assert_eq!((old.bench_labels, old.bench_labels_on()), (None, true));
+        assert!(!sample_reasons(4).to_json().contains("bench_labels"), "no flag, nothing written");
+        let off = Reasons::from_json(r#"{"schema": 1, "version": 3, "bench_labels": false}"#).unwrap();
+        assert!(!off.bench_labels_on());
+        assert_eq!(Reasons::from_json(&off.to_json()).unwrap(), off, "the flag round-trips");
+        let on = Reasons::from_json(r#"{"schema": 1, "version": 3, "bench_labels": true}"#).unwrap();
+        assert!(on.bench_labels_on());
+    }
+
+    #[test]
+    fn a_newer_file_turns_the_labels_off_and_the_cache_keeps_them_off() {
+        let dir = temp_dir("reasons-bench-switch");
+        let current = sample_reasons(4);
+        let off = Reasons { bench_labels: Some(false), ..sample_reasons(5) };
+        let fetch = FakeFetch::new().with("GH/reasons.json", &off.to_json());
+        let newer = find_newer(&fetch, "GH", &current).unwrap().expect("a higher version, every line kept");
+        let (taken, outcome) = apply(&dir, newer);
+        assert_eq!((taken.bench_labels_on(), outcome), (false, Outcome::Updated));
+        // The next start, offline: the cached copy is newer than the built-in, so they stay off.
+        assert!(!load(&dir, &current).bench_labels_on());
+        // A newer file that doesn't load is refused whole: the startup keeps the reasons in hand.
+        for broken in ["{".to_string(), Reasons { schema: SCHEMA + 1, ..sample_reasons(6) }.to_json()] {
+            let fetch = FakeFetch::new().with("GH/reasons.json", &broken);
+            assert!(find_newer(&fetch, "GH", &taken).is_err(), "{broken}");
+        }
     }
 }

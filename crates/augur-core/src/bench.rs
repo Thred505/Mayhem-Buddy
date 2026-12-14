@@ -64,6 +64,7 @@ pub struct Label {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hidden {
     NotMeasured,
+    SwitchedOff,
     NotMayhem,
     Picking,
     NoBench,
@@ -83,6 +84,7 @@ impl Hidden {
     pub fn text(self) -> &'static str {
         match self {
             Hidden::NotMeasured => "places not measured yet",
+            Hidden::SwitchedOff => "turned off in the data",
             Hidden::NotMayhem => "not Mayhem",
             Hidden::Picking => "before you hold a champion",
             Hidden::NoBench => "no bench",
@@ -104,6 +106,8 @@ impl Hidden {
 pub struct Moment<'a> {
     /// `LAYOUT_MEASURED`, or a test's own.
     pub measured: bool,
+    /// The data hasn't turned the labels off (`Reasons::bench_labels_on`).
+    pub switched_on: bool,
     /// In a Mayhem champion select (queue 2400).
     pub mayhem: bool,
     /// You hold a champion: the opening card pick is over.
@@ -190,6 +194,9 @@ pub fn labels(m: &Moment, rate: impl Fn(i64) -> Option<f32>) -> Result<Vec<Label
     if !m.measured {
         return Err(Hidden::NotMeasured);
     }
+    if !m.switched_on {
+        return Err(Hidden::SwitchedOff);
+    }
     if !m.mayhem {
         return Err(Hidden::NotMayhem);
     }
@@ -228,6 +235,7 @@ mod tests {
     fn moment(bench: &Bench, now: Instant) -> Moment<'_> {
         Moment {
             measured: true,
+            switched_on: true,
             mayhem: true,
             holding: true,
             bench: Some(bench),
@@ -385,6 +393,7 @@ mod tests {
         let scaled = Client { window: Rect { w: 2880, h: 1620, ..AREA }, ..CLIENT };
         let cases = [
             (Moment { measured: false, ..ok }, Hidden::NotMeasured),
+            (Moment { switched_on: false, ..ok }, Hidden::SwitchedOff),
             (Moment { mayhem: false, ..ok }, Hidden::NotMayhem),
             (Moment { holding: false, ..ok }, Hidden::Picking),
             (Moment { bench: None, ..ok }, Hidden::NoBench),
@@ -403,6 +412,7 @@ mod tests {
         // The gate comes first: with it off, nothing else is looked at.
         let all_wrong = Moment {
             measured: false,
+            switched_on: false,
             mayhem: false,
             holding: false,
             bench: None,
@@ -420,6 +430,7 @@ mod tests {
 
     #[test]
     fn every_reason_reads_as_a_few_plain_words() {
+        assert_eq!(Hidden::SwitchedOff.text(), "turned off in the data");
         assert_eq!(Hidden::Picking.text(), "before you hold a champion");
         assert_eq!(Hidden::Behind.text(), "client behind another window");
         assert_eq!(Hidden::ClientRects.text(), "client area doesn't match its window");

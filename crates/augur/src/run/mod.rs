@@ -611,9 +611,11 @@ impl<'a> Runner<'a> {
         self.fit_styles();
     }
 
-    /// Use card reasons: the built-in or cached ones at startup, or the startup refresh's.
+    /// Use card reasons: the built-in or cached ones at startup, or the startup refresh's. Their
+    /// bench switch takes effect at the next pass.
     pub fn swap_reasons(&mut self, reasons: Reasons, outcome: &str) {
-        self.say(&format!("Card reasons: v{}; {outcome}", reasons.version));
+        let off = if reasons.bench_labels_on() { "" } else { "; bench labels turned off" };
+        self.say(&format!("Card reasons: v{}; {outcome}{off}", reasons.version));
         self.reasons = reasons;
     }
 

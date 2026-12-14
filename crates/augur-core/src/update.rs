@@ -691,4 +691,17 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn a_card_reasons_file_that_doesn_t_load_leaves_the_bench_labels_as_they_were() {
+        let dir = temp_dir("update-bench-switch");
+        let off = Reasons { bench_labels: Some(false), ..sample_reasons(2) };
+        let net = network(18, "16.22")
+            .with("GH/styles.json", &sample_styles(4).to_json())
+            .with("GH/reasons.json", "{");
+        let u =
+            run(&net, &sources(), &dir, sample_pack(), &sample_styles(4), &off, &mut |_| {}, &mut |_, _| {});
+        assert!(matches!(u.reasons_outcome, Outcome::Failed(_)), "{:?}", u.reasons_outcome);
+        assert_eq!(u.reasons, off, "the reasons in hand, switch and all");
+    }
 }

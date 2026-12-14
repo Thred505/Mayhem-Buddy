@@ -161,6 +161,8 @@ pub fn build(input: &Inputs, previous: Option<&str>) -> Result<Built, String> {
     if let Some(prev) = previous {
         let prev = Reasons::from_json(prev).map_err(|e| format!("previous reasons.json: {e}"))?;
         next.version = prev.version;
+        // The bench switch is set by hand in data/reasons.json, not built: a rebuild keeps it.
+        next.bench_labels = prev.bench_labels;
         if prev != next {
             next.version = prev.version + 1;
         }
@@ -274,6 +276,7 @@ fn table(
         weak: lines(weak),
         pairs: pairs.iter().map(|(c, links)| (*c, by_offer(links))).collect(),
         feeds: by_offer(feeds),
+        bench_labels: None,
     }
 }
 
@@ -467,6 +470,20 @@ mod tests {
         assert_eq!(run(&f, Some(&first.json)).unwrap().reasons.version, 2);
         assert_eq!(run(&f, Some(&v7)).unwrap().reasons.version, 8);
         assert!(run(&f, Some("not json")).err().unwrap().contains("previous reasons.json"));
+    }
+
+    #[test]
+    fn a_rebuild_keeps_the_bench_switch_of_the_file_before_it() {
+        let f = fixture();
+        let first = run(&f, None).unwrap();
+        let off = first.json.replacen("\"version\": 1", "\"version\": 1,\n  \"bench_labels\": false", 1);
+        let again = run(&f, Some(&off)).unwrap();
+        assert_eq!(
+            (again.reasons.bench_labels, again.reasons.version),
+            (Some(false), 1),
+            "kept, nothing else new"
+        );
+        assert_eq!(run(&f, Some(&first.json)).unwrap().reasons.bench_labels, None, "absent stays absent");
     }
 
     #[test]
