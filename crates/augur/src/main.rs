@@ -49,6 +49,9 @@ mod report;
 mod resources;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod run;
+// Read and saved by the Windows app; on Linux its tests only.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod settings_file;
 #[cfg(windows)]
 mod spells_window;
 #[cfg_attr(not(windows), allow(dead_code))]

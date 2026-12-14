@@ -371,6 +371,28 @@ mod tests {
     }
 
     #[test]
+    fn tidy_leaves_the_options_file_alone() {
+        // The app's options sit in Augur's folder, beside `app`.
+        let root = temp_dir("tidy-settings");
+        let l = Layout::new(root.clone());
+        fs::create_dir_all(l.app_dir()).unwrap();
+        let options = ["settings.json", "settings.bad.json", "settings.json.tmp"];
+        for name in options {
+            fs::write(root.join(name), name).unwrap();
+        }
+        // Everything tidy does, at once.
+        fs::write(l.download(), b"half").unwrap();
+        fs::write(l.new_manifest(), b"{\"format\":1,").unwrap();
+        fs::write(l.old_app(), b"MZ old").unwrap();
+        let said = tidy(&l);
+        assert_eq!(said.len(), 3, "{said:?}");
+        for name in options {
+            assert_eq!(read(&root.join(name)), name.as_bytes(), "{name}");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_download_that_matches_its_manifest_is_kept() {
         let l = layout("download");
         let pair = generate().unwrap();

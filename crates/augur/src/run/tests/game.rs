@@ -460,6 +460,27 @@ fn clearing_the_logs_keeps_this_games_log_and_leaves_augur_log_one_line() {
 }
 
 #[test]
+fn clear_logs_leaves_the_options_file_alone() {
+    // Augur's folder: the logs in `logs`, the options beside it.
+    let app = logs_dir("clear-options");
+    let logs = app.join("logs");
+    let ocr = FakeOcr(None);
+    let mut r = Runner::new(&ocr, pack(), &logs, Instant::now());
+    let names = ["settings.json", "settings.bad.json", "settings.json.tmp"];
+    for name in names {
+        std::fs::write(app.join(name), name).unwrap();
+        // The same names in the logs folder: not names Augur makes there.
+        std::fs::write(logs.join(name), name).unwrap();
+    }
+    r.clear_logs();
+    for name in names {
+        assert_eq!(std::fs::read(app.join(name)).unwrap(), name.as_bytes(), "{name}");
+        assert!(logs.join(name).exists(), "logs/{name}");
+    }
+    let _ = std::fs::remove_dir_all(&app);
+}
+
+#[test]
 fn keeps_twenty_game_logs() {
     let dir = logs_dir("keep");
     let ocr = FakeOcr(None);
