@@ -55,6 +55,25 @@ pub fn backdrop(painter: &Painter, w: f32, h: f32, grey: bool) {
     glow(painter, at(960.0, 470.0), vec2(1100.0, 620.0) * u, Color32::from_rgba_unmultiplied(4, 8, 12, 140));
 }
 
+/// A stand-in League client in champion select, `w` × `h` points: a dark ground with a warm glow
+/// across the row under the bench, and the bench's portraits as plain grey squares at `slots`
+/// (client pixels, `ppp` pixels per point). Not Riot's art: somewhere for the labels to sit.
+pub fn client(painter: &Painter, w: f32, h: f32, slots: &[geometry::Rect], ppp: f32) {
+    painter.rect_filled(
+        Rect::from_min_size(Pos2::ZERO, vec2(w, h)),
+        0.0,
+        Color32::from_rgb(0x0b, 0x13, 0x19),
+    );
+    let row = slots.first().map_or(0.0, |s| (s.y + s.h) as f32 / ppp);
+    let warm = Color32::from_rgba_unmultiplied(255, 200, 120, 120);
+    glow(painter, pos2(w / 2.0, row + h * 0.02), vec2(w * 0.3, h * 0.06), warm);
+    for (k, s) in slots.iter().enumerate() {
+        let r = Rect::from_min_size(pos2(s.x as f32, s.y as f32) / ppp, vec2(s.w as f32, s.h as f32) / ppp);
+        let v = 0x3a + (k as u8 % 3) * 0x14;
+        painter.rect_filled(r, 0.0, Color32::from_rgb(v, v + 0x08, v + 0x10));
+    }
+}
+
 /// One stand-in card: its frame, title and description, and a reroll button under it.
 pub struct StandIn<'a> {
     pub title: &'a str,

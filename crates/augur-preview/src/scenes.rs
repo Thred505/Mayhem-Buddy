@@ -1,10 +1,12 @@
 //! The overlay previews, after the design mocks: the three reference pick screens (gold, prismatic,
 //! and the stress screen with long notes over bright card art), the lines above the cards, a
 //! four-card screen at 1440p, and the combo tracker fighting and dead. Every letter carries a
-//! sample win rate. Also the spells window, as it shows in champion select.
+//! sample win rate. Also the spells window, as it shows in champion select, and the bench's win rates
+//! over a stand-in client.
 
 use crate::raster;
 use crate::stand_in::{self, GOLD, PRISMATIC, StandIn};
+use augur_core::bench::{self, Label};
 use augur_core::builds::{PathRow, RowItem};
 use augur_core::combo::{Combo, Progress, Track};
 use augur_core::geometry::{self, Layout, card_frames};
@@ -16,7 +18,7 @@ use augur_ui::lobby;
 use augur_ui::overlay::{self, ItemIcons};
 use augur_ui::place::Scale;
 use egui::Color32;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The item and summoner-spell icons that ship with the play-style list.
 const ICONS: &[u8] = include_bytes!("../../../data/icons.bin");
@@ -608,4 +610,68 @@ pub fn stars(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         shown += 1;
     }
     shown
+}
+
+/// The bench's win rates over a stand-in League client in champion select: at 1024x576 (the
+/// client's smallest size), 1280x720, 1920x1080, and 2560x1440 at 150 %. Eight of the ten portraits
+/// have a number; the 3rd and the 8th have none and get no label. With `AUGUR_PREVIEW_CLIENT`
+/// naming a full-screen PNG of a champion select and `AUGUR_PREVIEW_CLIENT_AREA` its client area
+/// ("x,y,w,h" in the PNG's pixels, as augur.log's "Client window" line gives it at 100 %), one more:
+/// the labels over that client area. Returns how many.
+pub fn bench_rates(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
+    const RATES: [Option<f32>; 10] = [
+        Some(52.6),
+        Some(49.8),
+        None,
+        Some(55.1),
+        Some(50.0),
+        Some(47.3),
+        Some(51.9),
+        None,
+        Some(53.4),
+        Some(48.6),
+    ];
+    let labels = |client: geometry::Rect| -> Vec<Label> {
+        let slots = bench::slots(geometry::Rect { x: 0, y: 0, ..client });
+        slots.into_iter().zip(RATES).filter_map(|(slot, rate)| Some(Label { slot, rate: rate? })).collect()
+    };
+    let sizes = [
+        ("bench-576p", 1024, 576, 1.0),
+        ("bench-720p", 1280, 720, 1.0),
+        ("bench-1080p", 1920, 1080, 1.0),
+        ("bench-1440p", 2560, 1440, 1.5),
+    ];
+    for (name, w, h, ppp) in sizes {
+        let client = geometry::Rect { x: 0, y: 0, w, h };
+        let o = Overlay { client, bench: labels(client), ..Overlay::default() };
+        let slots = bench::slots(client);
+        let img = raster::render_screen_at(w as u32, h as u32, ppp, Color32::BLACK, faces(), |ui| {
+            stand_in::client(ui.painter(), w as f32 / ppp, h as f32 / ppp, &slots, ppp);
+            overlay::paint(ui.painter(), &o, &mut ItemIcons::default());
+        });
+        img.save(out.join(format!("{name}.png"))).expect("save the PNG");
+    }
+    let Some(path) = std::env::var_os("AUGUR_PREVIEW_CLIENT").map(PathBuf::from) else { return sizes.len() };
+    let area = std::env::var("AUGUR_PREVIEW_CLIENT_AREA")
+        .expect("AUGUR_PREVIEW_CLIENT_AREA: x,y,w,h of the client area");
+    let n: Vec<u32> = area.split(',').map(|v| v.trim().parse().expect("x,y,w,h in whole pixels")).collect();
+    let &[x, y, w, h] = n.as_slice() else { panic!("AUGUR_PREVIEW_CLIENT_AREA is x,y,w,h, not {area}") };
+    let screen = image::open(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())).to_rgba8();
+    assert!(x + w <= screen.width() && y + h <= screen.height(), "the client area is inside the shot");
+    let crop = image::imageops::crop_imm(&screen, x, y, w, h).to_image();
+    let client = geometry::Rect { x: 0, y: 0, w: w as i32, h: h as i32 };
+    let o = Overlay { client, bench: labels(client), ..Overlay::default() };
+    let mut ground: Option<egui::TextureHandle> = None;
+    let img = raster::render_screen_at(w, h, 1.0, Color32::BLACK, faces(), |ui| {
+        let tex = ground.get_or_insert_with(|| {
+            let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], crop.as_raw());
+            ui.ctx().load_texture("client", image, egui::TextureOptions::NEAREST)
+        });
+        let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+        let at = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32));
+        ui.painter().image(tex.id(), at, whole, Color32::WHITE);
+        overlay::paint(ui.painter(), &o, &mut ItemIcons::default());
+    });
+    img.save(out.join("bench-shot.png")).expect("save the PNG");
+    sizes.len() + 1
 }
