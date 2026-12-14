@@ -114,8 +114,10 @@ const LOBBY_EVERY: Duration = Duration::from_secs(1);
 /// lines; past either, one line says so. A bench that keeps changing can't fill the log.
 const BENCH_LINES: u32 = 40;
 /// While the bench can be labelled, read the champion-select session this often instead of
-/// `LOBBY_EVERY`: a swap's old labels show at most this long before the read that hides them.
-const BENCH_EVERY: Duration = Duration::from_millis(250);
+/// `LOBBY_EVERY`: a swap's old labels show at most this long before the read that hides them. It is
+/// three of the loop's `OVERLAY_TICK` wakes, so the reads ride the wakes the drawn overlay already
+/// has and add none of their own.
+const BENCH_EVERY: Duration = Duration::from_millis(300);
 /// After a click on a pair, its row says "Set" or "Couldn't set" this long.
 pub const SET_SHOWN: Duration = Duration::from_secs(2);
 

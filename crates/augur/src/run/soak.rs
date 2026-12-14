@@ -340,10 +340,11 @@ fn a_minute_of_champion_select_with_the_bench_labelled_keeps_to_its_budget() {
         "bench labelled: {wakes} wakes, {reads} session reads, {clients} client reads, \
          {published} published, {bytes} B of augur.log a minute"
     );
-    // About 530: ten a second while the labels show, four a second while they don't. The budget is
-    // the spells window's champion select: one wake per 100 ms, plus 20 %.
+    // Measured 508: ten a second while the labels show (a read on every third 100 ms wake), about
+    // three and a third while they don't (a read every 300 ms). The budget is the spells window's
+    // champion select: one wake per 100 ms, plus 20 %.
     assert!(wakes <= 720, "{wakes} wakes");
-    assert!(reads <= 241, "four times a second at most: {reads} reads");
+    assert!((199..=201).contains(&reads), "every 300 ms while labelled: {reads} reads");
     assert!(clients <= wakes && captures == 0, "{clients} client reads, {captures} captures");
     // Each change hides the labels for a read and shows them again: two publishes a change.
     assert!(published <= 2 * 10 + 2, "{published} published");
@@ -390,9 +391,11 @@ fn a_minute_of_champion_select_with_the_spells_window_up_and_the_bench_labelled_
     println!(
         "bench labelled, spells up: {wakes} wakes, {reads} session reads, {published} published a minute"
     );
-    // The spells window's 100 ms tick, which the labels share: its budget, plus nothing.
-    assert!(wakes <= 720, "{wakes} wakes");
-    assert!(reads <= 241, "four times a second at most: {reads} reads");
+    // Measured 600, the spells window's own champion select (one wake per 100 ms, as in
+    // `each_state_wakes_the_loop_within_its_budget`): each read lands on one of the window's own
+    // wakes, so the labels add none.
+    assert!(wakes <= 600, "{wakes} wakes");
+    assert!((199..=201).contains(&reads), "every 300 ms while labelled: {reads} reads");
     assert_eq!(captures, 0, "nothing captured in champion select");
     // Each change hides the label for a read and shows it again: two publishes a change.
     assert!(published <= 2 * 10 + 2, "{published} published");
