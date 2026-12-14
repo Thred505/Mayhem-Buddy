@@ -378,6 +378,7 @@ fn a_minute_of_champion_select_with_the_spells_window_up_and_the_bench_labelled_
     assert!(r.lobby().is_some(), "Annie's spells are up");
     assert!(on_screen(&e).is_some_and(|o| o.bench.len() == 1), "Kayle's label; Zed has no number");
     let (reads, captures, published) = (session_reads(&e), e.captures, e.published.len());
+    let lobbies = e.lobbies.len();
     let mut wakes = 0;
     // Ten changes, one every 6 s, as the client makes them: slot 1 is replaced in place, Lee Sin
     // (64) and Zed in turn. Kayle keeps slot 0, and her label blinks for a read at each change.
@@ -399,6 +400,7 @@ fn a_minute_of_champion_select_with_the_spells_window_up_and_the_bench_labelled_
     assert_eq!(captures, 0, "nothing captured in champion select");
     // Each change hides the label for a read and shows it again: two publishes a change.
     assert!(published <= 2 * 10 + 2, "{published} published");
+    assert_eq!(e.lobbies.len() - lobbies, 0, "the spells window stays as it was while the bench changes");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
