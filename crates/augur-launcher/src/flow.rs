@@ -75,7 +75,10 @@ impl Launcher<'_> {
         for line in install::tidy(self.layout) {
             self.log.line(&line);
         }
-        let installed = install::installed(self.layout);
+        let (installed, note) = install::installed_noted(self.layout);
+        if let Some(note) = note {
+            self.log.line(&note);
+        }
         self.log
             .line(&format!("installed app: {}", installed.map_or("none".to_string(), |v| format!("v{v}"))));
         // With nothing installed yet there's nothing else to run, so these don't hold an install up.
@@ -556,6 +559,23 @@ mod tests {
         let launcher = Launcher { layout: &w.layout, net: &net, system: &system, keys: &w.keys, log: &w.log };
         assert!(launcher.update(Some(v("0.5.0")), &manifest, &bytes));
         assert!(system.started().is_empty(), "no second start");
+    }
+
+    #[test]
+    fn a_cut_short_app_is_downloaded_again_even_at_the_latest_version() {
+        let w = World::new("flow-cut-short");
+        w.install("0.5.0", b"MZ app 0.5.0");
+        fs::write(w.layout.app(), b"MZ ap").unwrap();
+        let net = w.github("0.5.0", b"MZ app 0.5.0");
+        let system = FakeSystem::default();
+        assert!(w.start(&net, &system));
+        assert_eq!(w.app(), b"MZ app 0.5.0");
+        assert_eq!(system.started()[0].0, b"MZ app 0.5.0".to_vec());
+        assert!(
+            w.log_text().contains("the installed app is 5 bytes, not the 12 its manifest says"),
+            "{}",
+            w.log_text()
+        );
     }
 
     #[test]

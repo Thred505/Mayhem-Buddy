@@ -14,13 +14,32 @@ use std::path::Path;
 use std::time::Duration;
 
 /// The installed app's version: None without an app; `Version::ZERO` for an app whose manifest is
-/// missing or unreadable, so any release replaces it.
+/// missing or unreadable, or whose size isn't the manifest's (a file cut short), so any release
+/// replaces it.
 pub fn installed(layout: &Layout) -> Option<Version> {
-    if !layout.app().is_file() {
-        return None;
+    installed_noted(layout).0
+}
+
+/// `installed`, and a line for the log when the app's size isn't its manifest's. One look at the
+/// file, as before: its metadata says both that it's there and how big it is. No hash: that would
+/// read the whole app at every start.
+pub fn installed_noted(layout: &Layout) -> (Option<Version>, Option<String>) {
+    let size = match fs::metadata(layout.app()) {
+        Ok(m) if m.is_file() => m.len(),
+        _ => return (None, None),
+    };
+    let Some(manifest) = fs::read(layout.manifest()).ok().and_then(|bytes| Manifest::parse(&bytes).ok())
+    else {
+        return (Some(Version::ZERO), None);
+    };
+    if size != manifest.size {
+        let note = format!(
+            "the installed app is {size} bytes, not the {} its manifest says, so it's installed again",
+            manifest.size
+        );
+        return (Some(Version::ZERO), Some(note));
     }
-    let manifest = fs::read(layout.manifest()).ok().and_then(|bytes| Manifest::parse(&bytes).ok());
-    Some(manifest.map_or(Version::ZERO, |m| m.version))
+    (Some(manifest.version), None)
 }
 
 /// How long a version that failed to start is left alone before it's tried again.
@@ -280,6 +299,21 @@ mod tests {
         assert_eq!(installed(&l), Some(Version::ZERO));
         put(&l, "0.4.1", b"MZ app");
         assert_eq!(installed(&l), Some(v("0.4.1")));
+    }
+
+    #[test]
+    fn an_app_whose_size_isnt_its_manifest_s_counts_as_unknown() {
+        let l = layout("install-cut-short");
+        put(&l, "0.4.1", b"MZ app 0.4.1");
+        assert_eq!(installed_noted(&l), (Some(v("0.4.1")), None));
+        fs::write(l.app(), b"MZ app").unwrap();
+        let (version, note) = installed_noted(&l);
+        assert_eq!(version, Some(Version::ZERO));
+        let said = "the installed app is 6 bytes, not the 12 its manifest says, so it's installed again";
+        assert_eq!(note.as_deref(), Some(said));
+        fs::write(l.app(), b"MZ app 0.4.1 and more").unwrap();
+        assert_eq!(installed_noted(&l).0, Some(Version::ZERO), "a grown file too");
+        assert_eq!(installed(&l), Some(Version::ZERO));
     }
 
     #[test]
