@@ -130,11 +130,12 @@ impl Combo {
 
 /// The "Start" tracker: your champion's starting sets (`start::sets`). With Weapon of Destiny's item
 /// to buy and a part of it that starting gold buys, that part alone, marked (`start::scene_sets`).
-/// One set: its items you don't hold yet, in buying order, a repeated one once with how many copies are
-/// left. Two: two path rows, the better-winning set first with its ±, then the most-played one, "popular". Never a potion
-/// (`start::POTIONS`); expanded, with nothing to track. `held` is, per id, the most copies held at
-/// once since the game's start, one entry per copy; ids match by `notes::base_item`. `None` without a
-/// fresh answer from the game, or with no starting item left that the list has a name for.
+/// One set: its items you don't hold yet, in buying order, a repeated one once with how many copies
+/// are left. Two: two path rows, the better-winning set first with its ±, then the most-played one,
+/// "popular". Never a potion (`start::POTIONS`); expanded, with nothing to track. `held` is, per id,
+/// the most copies held at once since the game's start, one entry per copy; ids match by
+/// `notes::base_item`. `None` without a fresh answer from the game, or with no starting item left
+/// that the list has a name for.
 pub fn start(scene: &Scene, held: &[i64]) -> Option<Combo> {
     scene.build?;
     let (sets, destiny) = start::scene_sets(scene);

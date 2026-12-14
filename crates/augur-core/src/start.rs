@@ -129,9 +129,9 @@ fn sets_of(starts: &[Vec<i64>]) -> Vec<Vec<i64>> {
 }
 
 impl StartWindow {
-    /// One answer from the game: the item ids you hold, once per copy, your champion's starting sets
-    /// (`starts`: the sets the Start judges (`start::scene_sets`): your champion's, or Weapon of
-    /// Destiny's part), and the game's clock (`gameTime`).
+    /// One answer from the game: the item ids you hold, once per copy, the sets the Start judges
+    /// (`starts`, from `start::scene_sets`): your champion's, or Weapon of Destiny's part, and the
+    /// game's clock (`gameTime`).
     /// How they ended, when this answer ends them: either set held whole ends them, and so does a buy
     /// that neither set lists.
     pub fn answer(
