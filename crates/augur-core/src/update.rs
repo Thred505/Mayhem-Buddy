@@ -403,7 +403,8 @@ mod tests {
         assert_eq!(pack.spells, sample_pack().spells, "the current pairs");
         assert!(
             matches!(&outcome, Outcome::Failed(e) if e.starts_with("updated, but the spell pairs didn't come (")
-                && e.contains("past the time limit")),
+                && e.contains("past the time limit")
+                && e.contains("; the champion win rates didn't come (")),
             "{outcome:?}"
         );
         assert_eq!(crate::refresh::load(&dir, &sample_pack()), pack, "cached, as for any failure there");

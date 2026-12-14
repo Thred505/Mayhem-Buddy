@@ -369,6 +369,7 @@ fn the_data_can_turn_the_bench_labels_off_and_a_file_without_the_flag_turns_them
     r.swap_reasons(Reasons { bench_labels: Some(false), ..Reasons::default() }, "refresh: Updated");
     r.tick(&mut env, ms(t0, 1000));
     assert!(r.overlay().is_empty(), "turned off in the data");
+    assert!(r.client.is_none(), "the client window isn't read while switched off");
     let reads = session_reads(&env);
     r.tick(&mut env, ms(t0, 1500));
     assert_eq!(session_reads(&env), reads, "back to once a second");
@@ -378,6 +379,8 @@ fn the_data_can_turn_the_bench_labels_off_and_a_file_without_the_flag_turns_them
     assert_eq!(r.overlay().bench.len(), 2);
     let log = read_log(&dir, "augur.log");
     assert!(log.contains("Card reasons: v0; refresh: Updated; bench labels turned off\n"), "{log}");
-    assert!(log.contains("Bench labels: hidden (turned off in the data)\n"), "{log}");
+    assert!(log.contains("Card reasons: v0; refresh: Updated\n"), "{log}");
+    assert_eq!(log.matches("bench labels turned off").count(), 1, "{log}");
+    assert_eq!(log.matches("Bench labels: hidden (turned off in the data)").count(), 1, "{log}");
     let _ = std::fs::remove_dir_all(&dir);
 }
