@@ -235,6 +235,29 @@ impl<'a> Runner<'a> {
         }
     }
 
+    /// Where a click at (`x`, `y`), in screen pixels, landed in the game window: "x 0.308, y 0.417
+    /// of the game window". `None` with no game window known.
+    fn in_window(&self, x: i32, y: i32) -> Option<String> {
+        let r = self.game_window.map(|w| w.rect).filter(|r| r.w > 0 && r.h > 0)?;
+        Some(format!(
+            "x {:.3}, y {:.3} of the game window",
+            (x - r.x) as f32 / r.w as f32,
+            (y - r.y) as f32 / r.h as f32
+        ))
+    }
+
+    /// What follows "Clicked card N": where it landed, when the game window is known, and how it
+    /// was made unless in view.
+    fn click_place(&self, x: i32, y: i32, how: Made) -> String {
+        let at = self.in_window(x, y).map(|at| format!(" at {at}")).unwrap_or_default();
+        let how = match how {
+            Made::InView => "",
+            Made::Unread => ", with the cards unread",
+            Made::Held => ", made while they were out of view",
+        };
+        format!("{at}{how}")
+    }
+
     /// A failed capture with League in front. The hook stays: clicks still count against the cards'
     /// last frames. After `FAILING_SLOW` of these, the reader looks at the heartbeat's pace.
     fn failed_capture(&mut self, now: Instant, pause: Duration) {
@@ -308,9 +331,11 @@ impl<'a> Runner<'a> {
                     )
                 }
                 Event::ReadLate { slot, id } => format!("Card {} read: {}", slot + 1, self.name(*id)),
-                Event::Chose(slot) => format!("Clicked card {}", slot + 1),
+                Event::Chose { slot, x, y, how } => {
+                    format!("Clicked card {}{}", slot + 1, self.click_place(*x, *y, *how))
+                }
                 Event::Outside { x, y, held } => {
-                    let Some(r) = self.game_window.map(|w| w.rect).filter(|r| r.w > 0 && r.h > 0) else {
+                    let Some(at) = self.in_window(*x, *y) else {
                         continue;
                     };
                     if self.outside_said == OUTSIDE_SAID {
@@ -318,12 +343,8 @@ impl<'a> Runner<'a> {
                         continue;
                     }
                     self.outside_said += 1;
-                    format!(
-                        "Click outside the cards at x {:.3}, y {:.3} of the game window{}",
-                        (x - r.x) as f32 / r.w as f32,
-                        (y - r.y) as f32 / r.h as f32,
-                        if *held { ", made while they were out of view" } else { "" }
-                    )
+                    let held = if *held { ", made while they were out of view" } else { "" };
+                    format!("Click outside the cards at {at}{held}")
                 }
                 Event::ChoiceDropped(slot) => {
                     format!("The cards stayed after the click on card {}: it wasn't the pick", slot + 1)

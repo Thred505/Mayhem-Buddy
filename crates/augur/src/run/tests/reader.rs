@@ -1,4 +1,5 @@
 use super::*;
+use crate::watch::tests::retitled;
 
 #[test]
 fn only_notes_that_start_with_a_word_of_ours_lose_their_capital() {
@@ -257,7 +258,12 @@ fn the_new_reader_lines_read_as_planned() {
     unhide(&mut env, &ocr);
     tick_until(&mut r, &mut env, t0, 1_600, 5_000);
     let game = read_log(&dir, "game-");
-    assert!(game.contains("Clicked card 2"), "{game}");
+    assert!(
+        game.contains(
+            "Clicked card 2 at x 0.500, y 0.417 of the game window, made while they were out of view\n"
+        ),
+        "{game}"
+    );
     assert!(game.contains("The cards stayed after the click on card 2: it wasn't the pick"), "{game}");
     // The game ends with the hook having seen nothing.
     env.session("EndOfGame", 2400, 77);
@@ -336,6 +342,36 @@ fn a_click_on_a_card_s_edge_chooses_it() {
     assert_eq!(game.matches("Clicked card 2").count(), 2, "{game}");
     assert!(!game.contains("Click outside the cards"), "{game}");
     assert!(game.contains("Picked Sneakerhead"), "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn card_clicks_say_where_they_landed_and_how_they_were_made() {
+    let t0 = Instant::now();
+    // In view: card 1's center, 592/1920 and 450/1080 of the game window.
+    let dir = logs_dir("run-click-in-view");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
+    env.clicks = vec![(592, 450)];
+    tick_until(&mut r, &mut env, t0, 0, 200);
+    let game = read_log(&dir, "game-");
+    assert!(game.contains("Clicked card 1 at x 0.308, y 0.417 of the game window\n"), "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+    // After an unread look (a tooltip over the titles: one name read), card 3's center.
+    let dir = logs_dir("run-click-unread");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
+    let (cards, w, h) = capture_of(&screen_with_cards(true));
+    env.screen = Some(retitled(&cards, w, h, 255));
+    *ocr.0.borrow_mut() = vec![line("Sneakerhead", 0.5)];
+    tick_until(&mut r, &mut env, t0, 0, 200);
+    env.clicks = vec![(1328, 450)];
+    tick_until(&mut r, &mut env, t0, 200, 400);
+    let game = read_log(&dir, "game-");
+    assert!(
+        game.contains("Clicked card 3 at x 0.692, y 0.417 of the game window, with the cards unread\n"),
+        "{game}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
