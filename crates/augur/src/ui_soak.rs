@@ -144,18 +144,27 @@ fn soak(games: usize) -> ([Vec<End>; 2], usize) {
     (passes, in_file)
 }
 
-/// The bytes held at any game's end in the second pass may be at most this many more than at the
-/// first pass's end: by then every icon, glyph and text the games draw was made once. Measured 0 B
-/// (a debug build, 2.7 s for both passes), the same at every end. A leak of 512 B a game is 6 KiB
-/// over the twelve games.
-const BOUND: isize = 4 << 10;
+/// The first pass, from the 3rd game's end to the 12th's: what each game draws for the first time
+/// may hold at most this many more bytes, so a cache of what was shown that never lets go fails it.
+/// Measured +34 KB: the item icons drawn for the first time (22 to 50 textures) and the glyphs of
+/// new text. A leak of 16 KiB a game is 144 KiB over those nine games. A data release changes the
+/// games painted, so the bound has room.
+const NEW_BOUND: isize = 128 << 10;
+
+/// The second pass, the same games drawn again: the bytes held at any of its ends may be at most
+/// this many more than at the first pass's end, by when every icon, glyph and text was made once.
+/// Measured 0 B (a debug build, 2.7 s for both passes), the same at every end. A leak of 512 B a
+/// game is 6 KiB over the twelve games.
+const AGAIN_BOUND: isize = 4 << 10;
 
 #[test]
 fn the_ui_s_heap_and_font_atlas_stay_flat_over_twelve_games() {
     let ([first, again], in_file) = soak(12);
     let made = first[11];
+    let grew = made.held - first[2].held;
+    assert!(grew <= NEW_BOUND, "{grew} more bytes held after game 12 than after game 3: {first:?}");
     let grew = again.iter().map(|e| e.held - made.held).max().unwrap();
-    assert!(grew <= BOUND, "{grew} more bytes held in the same games drawn again: {first:?} {again:?}");
+    assert!(grew <= AGAIN_BOUND, "{grew} more bytes held in the same games drawn again: {first:?} {again:?}");
     // The first games make the atlas; it then keeps its size.
     let atlas = first[2].atlas;
     assert!(

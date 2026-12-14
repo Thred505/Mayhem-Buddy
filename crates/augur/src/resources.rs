@@ -77,7 +77,7 @@ pub struct Trim {
     /// How long the heaps' trim took, or why it failed.
     pub heaps: Result<Duration, String>,
     pub after_heaps: Option<u64>,
-    /// The whole trim, its reads included: the game's end waits this long for it.
+    /// The trim's steps and the reads after them: the game's end waits this long for them.
     pub took: Duration,
 }
 
@@ -110,7 +110,7 @@ impl Trim {
             Ok(took) => {
                 format!("{}the heaps' caches were trimmed ({} ms)", after(self.after_heaps), ms(*took))
             }
-            Err(why) => format!("trimming the heaps' caches failed: {why}"),
+            Err(why) => format!("trimming the heaps' caches failed: {}", why.replace(['\r', '\n'], " ")),
         });
         parts.push(format!("{} ms in all", ms(self.took)));
         format!("Trim at the game's end: {}", parts.join("; "))
@@ -373,6 +373,14 @@ mod tests {
             failed.line(),
             "Trim at the game's end: 140 MB of private memory; trimming the heaps' caches failed: The parameter is incorrect. (0x80070057); 97 ms in all"
         );
+        // A reason over more than one line stays on the trim's one line.
+        let lines = Trim { heaps: Err("Not enough memory.\r\nTry again.\n".into()), ..failed };
+        assert!(
+            lines.line().contains("failed: Not enough memory.  Try again. ; 97 ms in all"),
+            "{}",
+            lines.line()
+        );
+        assert!(!lines.line().contains(['\r', '\n']));
     }
 
     #[test]

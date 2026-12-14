@@ -15,7 +15,8 @@ pub trait Ocr {
     /// The largest side the engine accepts.
     fn max_side(&self) -> u32;
     /// Make a new engine and drop the old one, so whatever the old one kept goes with it. An `Ocr`
-    /// that wraps another must pass this on: the default does nothing and says `NotNeeded`.
+    /// the game loop holds that wraps another must pass this on: the default does nothing and says
+    /// `NotNeeded`. (One made for a single look, as the card watcher's is, needn't.)
     fn renew(&self) -> Renew {
         Renew::NotNeeded
     }
@@ -48,7 +49,8 @@ pub const WARM_SIZE: (u32, u32) = (256, 64);
 /// The warm-up's image, BGRA: the word AUGMENT in block capitals, black on white. It has text, so
 /// a warm-up runs the engine's reading of words and not only its search for lines.
 pub fn warm_up_image() -> Vec<u8> {
-    // 5x7 capitals, each cell 6 px square, 6 px between letters.
+    // 5x7 capitals, each cell 5 px square, a cell between letters, the word in the middle with
+    // white around it (25 px at the sides, 14 above).
     const LETTERS: [[&str; 7]; 7] = [
         [".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"], // A
         ["#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."], // U
@@ -58,14 +60,16 @@ pub fn warm_up_image() -> Vec<u8> {
         ["#...#", "##..#", "#.#.#", "#..##", "#...#", "#...#", "#...#"], // N
         ["#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."], // T
     ];
-    const CELL: u32 = 6;
+    const CELL: u32 = 5;
+    const PITCH: u32 = 6 * CELL;
     let (w, h) = WARM_SIZE;
+    let (left0, top) = ((w - (7 * PITCH - CELL)) / 2, (h - 7 * CELL) / 2);
     let mut image = vec![255u8; (w * h * 4) as usize];
     for (k, rows) in LETTERS.iter().enumerate() {
-        let left = 5 + 36 * k as u32;
+        let left = left0 + PITCH * k as u32;
         for (row, cells) in rows.iter().enumerate() {
             for (col, _) in cells.bytes().enumerate().filter(|&(_, c)| c == b'#') {
-                let (x0, y0) = (left + col as u32 * CELL, 11 + row as u32 * CELL);
+                let (x0, y0) = (left + col as u32 * CELL, top + row as u32 * CELL);
                 for y in y0..y0 + CELL {
                     for x in x0..x0 + CELL {
                         let at = ((y * w + x) * 4) as usize;
@@ -285,21 +289,22 @@ mod tests {
                 other => panic!("({x}, {y}) is {other:?}"),
             }
         };
-        // Seven letters 30 px wide with 6 between, in a 5 px margin left and right and 11 above and
-        // below; each letter has ink, and the gaps and margins have none.
+        // Seven letters 25 px wide and 35 high with 5 between, in the middle: 25 px of white on the
+        // left, 26 on the right, 14 above and 15 below. Each letter has ink; the gaps and margins
+        // have none.
         let ink = |xs: std::ops::Range<u32>, ys: std::ops::Range<u32>| {
             xs.flat_map(|x| ys.clone().map(move |y| (x, y))).filter(|&(x, y)| black(x, y)).count()
         };
-        assert_eq!(ink(0..5, 0..h) + ink(251..w, 0..h) + ink(0..w, 0..11) + ink(0..w, 53..h), 0);
+        assert_eq!(ink(0..25, 0..h) + ink(230..w, 0..h) + ink(0..w, 0..14) + ink(0..w, 49..h), 0);
         for k in 0..7 {
-            let left = 5 + 36 * k;
-            assert!(ink(left..left + 30, 11..53) > 0, "letter {k}");
+            let left = 25 + 30 * k;
+            assert!(ink(left..left + 25, 14..49) > 0, "letter {k}");
             if k < 6 {
-                assert_eq!(ink(left + 30..left + 36, 0..h), 0, "the gap after letter {k}");
+                assert_eq!(ink(left + 25..left + 30, 0..h), 0, "the gap after letter {k}");
             }
         }
         // A's top row is .###. : its corners are white and its middle black.
-        assert!(!black(5, 11) && black(5 + 6, 11) && !black(5 + 24, 11));
+        assert!(!black(25, 14) && black(25 + 5, 14) && !black(25 + 20, 14));
     }
 
     #[test]

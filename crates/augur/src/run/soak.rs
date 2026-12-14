@@ -835,9 +835,9 @@ fn fifty_games_with_restarts_stay_bounded() {
     // At most this many bytes of augur.log a game: 2304, plus 80 for `Card reader time: …`, 160
     // for `Game data: …`, 80 for where the game's two card clicks landed (`at x …, y … of the
     // game window`), and the memory lines: 140 for `Memory at the game's start`, 190 for
-    // `Resources at the game's end`, 190 for `Trim at the game's end` and 270 for `Memory after
-    // the trim` (131, 186, 183 and 262 measured).
-    let most = 2304 + 80 + 160 + 80 + 140 + 190 + 190 + 270;
+    // `Resources at the game's end`, 210 for `Trim at the game's end` and 270 for `Memory after
+    // the trim` (131, 186, 196 and 262 measured).
+    let most = 2304 + 80 + 160 + 80 + 140 + 190 + 210 + 270;
     for restart in [false, true] {
         let kind: Vec<(u64, u64)> =
             growth.iter().copied().filter(|(g, _)| (g % 10 == 0) == restart).collect();
