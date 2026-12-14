@@ -14,7 +14,10 @@ use crate::combo::{BODY, LABEL, NUMBER, TITLE};
 use augur_core::bench::LABEL_GAP;
 use augur_core::combo::Combo;
 use augur_core::geometry;
+use augur_core::overlay::Look;
+use augur_core::settings::{CARD_SIZES, Choice, STEP, TRACKER_SIZES};
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
+use std::sync::LazyLock;
 
 /// The cards' top edge at 1080p (`geometry::CARD_TOP_EDGE`, 180). The card lines sit above it:
 /// under the cards, they covered the reroll buttons and the show/hide button.
@@ -439,6 +442,167 @@ pub fn combo_bounds(c: &Combo, s: Scale) -> Rect {
 pub fn combo_bounds_at(c: &Combo, s: Scale, at: Option<(i32, i32)>) -> Rect {
     let p = combo_at(c, if c.tip.is_some() { 2 } else { 0 }, s, at);
     p.ink.union(p.shade)
+}
+
+/// Each rect the card reader blanks grows by this much, at 1080p, for the outlines, the drop copies
+/// and the rounding between points and pixels. Like the outlines, it keeps its size at any part
+/// size.
+pub const MARGIN: f32 = 16.0;
+
+/// The rect the card reader blanks for `r` (client pixels, a `Scale` at 1 pixel per point) when
+/// Windows can't keep the overlay out of captures: `r` grown by `MARGIN` and out to whole pixels,
+/// in screen pixels (`client`'s corner added). `ink::of` blanks exactly this, and `keep_clear`
+/// keeps the tracker's off the cards.
+pub fn mask_rect(r: Rect, s: Scale, client: geometry::Rect) -> geometry::Rect {
+    let r = r.expand(s.fixed(MARGIN));
+    let (x0, y0) = (r.min.x.floor() as i32, r.min.y.floor() as i32);
+    let (x1, y1) = (r.max.x.ceil() as i32, r.max.y.ceil() as i32);
+    geometry::Rect {
+        x: client.x.saturating_add(x0),
+        y: client.y.saturating_add(y0),
+        w: x1.saturating_sub(x0),
+        h: y1.saturating_sub(y0),
+    }
+}
+
+/// The tracker's two largest shapes, which hold every other: expanded with a ✦ title, a goal, the
+/// rank to hold, a two-line tip, the Weapon of Destiny's label and four items (the tallest); and
+/// the same with two path rows, whose "or" hangs furthest left.
+static LARGEST: LazyLock<[Combo; 2]> = LazyLock::new(|| {
+    use augur_core::builds::{PathRow, RowItem};
+    use augur_core::combo::{Progress, Track};
+    use augur_core::overlay::Item;
+    let item = |id| Item { id, name: String::new() };
+    let items = Combo {
+        title: String::new(),
+        star: true,
+        track: Some(Track::Needs { picks: vec![], progress: Progress::Far }),
+        condition: Some(String::new()),
+        tip: Some(String::new()),
+        items: (0..4).map(item).collect(),
+        rows: vec![],
+        expanded: true,
+        destiny: true,
+        counts: vec![],
+    };
+    let row = || PathRow {
+        items: (0..4).map(|id| RowItem { item: item(id), owned: false }).collect(),
+        lift: Some(0),
+        popular: false,
+    };
+    let paths = Combo { rows: vec![row(), row()], ..items.clone() };
+    [items, paths]
+});
+
+/// The tracker's largest shape at the size `s` carries with its column at `at` (`combo_at`): the
+/// union of `LARGEST`'s two. Its ink (outlines in, no shade) and its bounds (`combo_bounds_at`, the
+/// shade in). A spot that keeps these clear keeps every state of the tracker clear.
+pub fn largest(s: Scale, at: Option<(i32, i32)>) -> (Rect, Rect) {
+    let [a, b] = LARGEST.each_ref().map(|c| combo_at(c, 2, s, at));
+    (a.ink.union(b.ink), a.ink.union(a.shade).union(b.ink).union(b.shade))
+}
+
+/// Where `keep_clear` draws the tracker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Clear {
+    /// The column's top-left, in client pixels.
+    pub at: (i32, i32),
+    /// The spot is clear: the largest shape's masking rect (`mask_rect`) at least 1 px off every
+    /// whole card of a three-card screen, and its ink on the screen. `false`: no spot is, and `at`
+    /// is the wanted spot kept on the screen.
+    pub clear: bool,
+}
+
+/// The spot nearest `want` (the column's top-left, client pixels) where the tracker at `size`
+/// percent on a `w` × `h` client is clear (`Clear`), by straight-line distance, ties to the lesser
+/// x, then y. With none clear, `want` kept on the screen. Whole pixels; never panics, whatever it's
+/// given.
+///
+/// Worked out once on the largest shape at spot (0, 0), then in whole pixels: the free spots are
+/// the box that keeps its ink on the screen, less, per card, the rect of spots whose mask would
+/// come within 1 px of it. So the nearest is `want`, or on a side of the box or of one of those
+/// rects: at most 9 places on each axis to try. (Drawn at another spot, the shape's edges move by
+/// float rounding, far under the 1 px kept clear.)
+pub fn keep_clear(w: i32, h: i32, size: u32, want: (i32, i32)) -> Clear {
+    let client = geometry::Rect { x: 0, y: 0, w, h };
+    let s = Scale::new(h, 1.0).sized(size);
+    let (ink, bounds) = largest(s, Some((0, 0)));
+    let m = mask_rect(bounds, s, client);
+    // On each axis, the spots that keep the ink on the screen: `lo` to `hi`, both whole pixels.
+    let whole = |v: f32| i64::from(v as i32);
+    let lo = (whole((-ink.min.x).ceil()), whole((-ink.min.y).ceil()));
+    let hi = (whole((w as f32 - ink.max.x).floor()), whole((h as f32 - ink.max.y).floor()));
+    // Into lo..=hi, or `lo` on a screen too small for the ink. No `clamp`: it panics on crossed bounds.
+    let fit = |v: i64, lo: i64, hi: i64| v.max(lo).min(hi.max(lo));
+    let (wx, wy) = (i64::from(want.0), i64::from(want.1));
+    // For each whole card, the spots whose mask comes within 1 px of it, on each axis (inclusive).
+    let banned: Vec<[(i64, i64); 2]> = geometry::click_areas(client, geometry::Layout::Three)
+        .iter()
+        .map(|c| {
+            let (cx, cy, cw, ch) = (i64::from(c.x), i64::from(c.y), i64::from(c.w), i64::from(c.h));
+            let (mx, my, mw, mh) = (i64::from(m.x), i64::from(m.y), i64::from(m.w), i64::from(m.h));
+            [(cx - mx - mw, cx + cw - mx), (cy - my - mh, cy + ch - my)]
+        })
+        .collect();
+    let clear =
+        |x: i64, y: i64| banned.iter().all(|[bx, by]| !(bx.0 <= x && x <= bx.1 && by.0 <= y && y <= by.1));
+    let places = |axis: usize, v: i64, lo: i64, hi: i64| {
+        let mut out = vec![fit(v, lo, hi), lo, hi];
+        out.extend(banned.iter().flat_map(|b| [b[axis].0 - 1, b[axis].1 + 1]));
+        out.retain(|p| lo <= *p && *p <= hi);
+        out
+    };
+    let (xs, ys) = (places(0, wx, lo.0, hi.0), places(1, wy, lo.1, hi.1));
+    let far = |(x, y): (i64, i64)| {
+        let (dx, dy) = (i128::from(x - wx), i128::from(y - wy));
+        (dx * dx + dy * dy, x, y)
+    };
+    let spot = xs.iter().flat_map(|x| ys.iter().map(move |y| (*x, *y))).filter(|(x, y)| clear(*x, *y));
+    // Every place is in `lo..=hi`, which came from `i32`s; the bounds here are never crossed.
+    let pixel = |v: i64| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    match spot.min_by_key(|p| far(*p)) {
+        Some((x, y)) => Clear { at: (pixel(x), pixel(y)), clear: true },
+        None => Clear { at: (pixel(fit(wx, lo.0, hi.0)), pixel(fit(wy, lo.1, hi.1))), clear: false },
+    }
+}
+
+/// The tracker's size as drawn on a `w` × `h` client when the player chose `chosen` percent: the
+/// chosen size where some spot keeps it clear (`keep_clear`), else the largest `STEP` under it that
+/// has one, never under 100. 100 or less is drawn as chosen; over `TRACKER_SIZES`, as its top.
+pub fn fitting_size(w: i32, h: i32, chosen: u32) -> u32 {
+    if chosen <= 100 {
+        return chosen;
+    }
+    let mut size = chosen.min(TRACKER_SIZES.1);
+    while size > 100 {
+        if keep_clear(w, h, size, (0, 0)).clear {
+            return size;
+        }
+        size = ((size - 1) / STEP * STEP).max(100);
+    }
+    100
+}
+
+/// How the overlay is drawn on a `w` × `h` client for the player's `choice`: the card notes as
+/// chosen; the tracker at the size that fits (`fitting_size`), its spot kept clear (`keep_clear`)
+/// from the chosen one, as fractions of the client. Today's spot (`None`) at 100 % is never moved:
+/// it stays `None`, today's overlay to the pixel, whatever the screen.
+pub fn look_for(w: i32, h: i32, choice: &Choice) -> Look {
+    // A parsed `Choice` is always in range; a hand-made one is brought into it, so every `Look` is.
+    let tracker = fitting_size(w, h, choice.tracker_size.max(TRACKER_SIZES.0));
+    let tracker_at = match choice.tracker_at {
+        None if tracker == 100 => None,
+        at => {
+            let s = Scale::new(h, 1.0);
+            let want = match at {
+                Some([x, y]) => ((x * w as f32).round() as i32, (y * h as f32).round() as i32),
+                None => (s.fixed(COMBO_LEFT).round() as i32, s.fixed(COMBO_TOP).round() as i32),
+            };
+            Some(keep_clear(w, h, tracker, want).at)
+        }
+    };
+    let cards = choice.card_size.clamp(CARD_SIZES.0, CARD_SIZES.1);
+    Look { cards, card_look: choice.card_look, tracker, tracker_at }
 }
 
 #[cfg(test)]
@@ -1072,5 +1236,293 @@ mod tests {
         assert!(near(p.tip.unwrap().height(), 170.0 / 13.0));
         assert!(near(p.destiny.unwrap().height(), 12.5));
         assert!(near(p.title.height(), 25.0 * 0.75) && near(p.icons[0].height(), 28.0 * 0.75), "not floored");
+    }
+
+    /// The whole cards of a three-card screen `w` × `h`.
+    fn whole_cards(w: i32, h: i32) -> Vec<geometry::Rect> {
+        geometry::click_areas(geometry::Rect { x: 0, y: 0, w, h }, Layout::Three)
+    }
+
+    /// Whether the tracker at `size` with its column at `at` is clear on a `w` × `h` screen, worked
+    /// out from the shapes drawn there: the largest shape's masking rect with a pixel between it
+    /// and every whole card, and its ink on the screen. Float rounding moves a shape's edge by far
+    /// under 0.01 px from one spot to the next, and this allows that much: it checks whole pixels.
+    fn clear_at(w: i32, h: i32, size: u32, at: (i32, i32)) -> bool {
+        let s = Scale::new(h, 1.0).sized(size);
+        let (ink, bounds) = largest(s, Some(at));
+        let m = mask_rect(bounds.shrink(0.01), s, geometry::Rect { x: 0, y: 0, w, h });
+        let screen = Rect::from_min_max(pos2(0.0, 0.0), pos2(w as f32, h as f32)).expand(0.01);
+        let on = screen.contains_rect(ink);
+        let off =
+            |c: &geometry::Rect| m.x + m.w < c.x || c.x + c.w < m.x || m.y + m.h < c.y || c.y + c.h < m.y;
+        on && whole_cards(w, h).iter().all(off)
+    }
+
+    /// The runs of whole numbers in `0..=end` that `keep` keeps, as (first, last).
+    fn runs(end: i32, keep: impl Fn(i32) -> bool) -> Vec<(i32, i32)> {
+        let mut out: Vec<(i32, i32)> = Vec::new();
+        for v in (0..=end).filter(|v| keep(*v)) {
+            match out.last_mut() {
+                Some(run) if run.1 + 1 == v => run.1 = v,
+                _ => out.push((v, v)),
+            }
+        }
+        out
+    }
+
+    /// 16:9 at 720p, 1080p, 1440p and 4K.
+    const WIDE: [(i32, i32); 4] = [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)];
+
+    #[test]
+    fn the_mask_is_the_rect_grown_by_the_margin_out_to_whole_pixels_at_any_size() {
+        let r = Rect::from_min_max(pos2(10.2, 20.7), pos2(30.1, 40.0));
+        let at = geometry::Rect { x: 100, y: 50, w: 1920, h: 1080 };
+        // 10.2 - 16 to 30.1 + 16 across, out to -6 and 47; 20.7 - 16 to 40 + 16 down, out to 4 and 56.
+        let want = geometry::Rect { x: 100 - 6, y: 50 + 4, w: 53, h: 52 };
+        for size in [65, 75, 100, 145] {
+            assert_eq!(
+                mask_rect(r, Scale::new(1080, 1.0).sized(size), at),
+                want,
+                "{size}: the margin keeps its size"
+            );
+        }
+        // 1440p: the margin is 21.3 px, so -11.1 to 51.4 across, out to -12 and 52.
+        let m = mask_rect(r, Scale::new(1440, 1.0), at);
+        assert_eq!((m.x, m.w), (100 - 12, 64), "{m:?}");
+    }
+
+    /// The Start's shapes: its two starting rows, the second the popular one, four items at most; one
+    /// set of three items, counted; Weapon of Destiny's part alone, with its label.
+    fn starts() -> Vec<Combo> {
+        let mut start = ashe(true);
+        (start.title, start.track, start.condition) = ("Start".into(), None, None);
+        let mut two = Combo { items: vec![], ..start.clone() };
+        two.rows = vec![path_row(&[1036, 3177], Some(28)), path_row(&[1042, 1042, 1036, 3177], Some(-327))];
+        two.rows[1].popular = true;
+        let one = Combo { items: start.items[..3].to_vec(), counts: vec![2, 1, 2], ..start.clone() };
+        let destiny = Combo { items: start.items[..1].to_vec(), destiny: true, ..start };
+        vec![two, one, destiny]
+    }
+
+    #[test]
+    fn the_largest_shape_holds_every_tracker_at_every_size_and_spot() {
+        for (w, h) in SCREENS {
+            for size in (75..=145).step_by(5) {
+                let s = Scale::new(h, 1.0).sized(size);
+                for at in [None, Some((0, 0)), Some((w / 2, h / 3))] {
+                    let (ink, bounds) = largest(s, at);
+                    for c in every_combo().into_iter().chain(starts()) {
+                        for tip in [0, 1, 2] {
+                            let p = combo_at(&c, tip, s, at);
+                            assert!(
+                                ink.expand(0.01).contains_rect(p.ink)
+                                    && bounds.expand(0.01).contains_rect(p.ink.union(p.shade)),
+                                "{w}x{h} {size}"
+                            );
+                        }
+                        assert!(bounds.expand(0.01).contains_rect(combo_bounds_at(&c, s, at)));
+                    }
+                }
+            }
+        }
+        // Its left is the "or" box's, 22 px left of the column; its foot the four-item block's, 251 px
+        // down; each with the 5 px ink margin, at 1080p.
+        let (ink, bounds) = largest(Scale::new(1080, 1.0), Some((100, 100)));
+        assert_eq!((ink.left(), ink.top(), ink.right(), ink.bottom()), (100.0 - 27.0, 95.0, 345.0, 356.0));
+        assert_eq!(
+            (bounds.left(), bounds.top(), bounds.right(), bounds.bottom()),
+            (-5.0, 37.0, 359.0, 414.0)
+        );
+    }
+
+    #[test]
+    fn at_16_9_a_spot_clears_the_cards_up_to_145_percent_and_none_at_150() {
+        // The cap on the tracker's size. A change to its shape that moves it fails here. With the
+        // common laptop clients too (1366 × 768, 1600 × 900).
+        for (w, h) in WIDE.into_iter().chain([(1366, 768), (1600, 900)]) {
+            for size in (75..=145).step_by(5) {
+                let c = keep_clear(w, h, size, (0, 0));
+                assert!(c.clear && clear_at(w, h, size, c.at), "{w}x{h} at {size} %: {c:?}");
+            }
+            assert!(!keep_clear(w, h, 150, (0, 0)).clear, "{w}x{h} at 150 %");
+        }
+    }
+
+    #[test]
+    fn at_1080p_the_free_areas_are_left_right_and_below_the_cards_then_left_only() {
+        // Left and right of the cards at T 400; below them, over the chat, at L 900.
+        type Runs = &'static [(i32, i32)];
+        let cases: [(u32, Runs, Runs); 10] = [
+            (100, &[(27, 156), (1610, 1675)], &[(787, 824)]),
+            (105, &[(29, 143), (1616, 1663)], &[(791, 811)]),
+            (110, &[(30, 130), (1621, 1651)], &[(794, 798)]),
+            (115, &[(31, 117), (1626, 1639)], &[]),
+            (120, &[(32, 104)], &[]),
+            (125, &[(33, 91)], &[]),
+            (130, &[(34, 78)], &[]),
+            (140, &[(36, 52)], &[]),
+            (145, &[(37, 39)], &[]),
+            (150, &[], &[]),
+        ];
+        for (size, across, down) in cases {
+            assert_eq!(runs(1920, |l| clear_at(1920, 1080, size, (l, 400))), across, "{size} %: across");
+            assert_eq!(runs(1080, |t| clear_at(1920, 1080, size, (900, t))), down, "{size} %: down");
+        }
+    }
+
+    #[test]
+    fn a_spot_on_a_card_goes_to_the_nearest_clear_one_and_a_clear_one_stays() {
+        let at = |want| keep_clear(1920, 1080, 100, want);
+        assert_eq!(at((60, 400)), Clear { at: (60, 400), clear: true }, "clear: it stays");
+        assert_eq!(at((157, 400)), Clear { at: (156, 400), clear: true }, "a drag stops at the edge");
+        assert_eq!(at((1609, 400)), Clear { at: (1610, 400), clear: true });
+        assert_eq!(at((800, 400)), Clear { at: (800, 787), clear: true }, "below is nearer than left");
+        assert_eq!(at((300, 300)), Clear { at: (156, 300), clear: true }, "left is nearer than below");
+        assert_eq!(at((0, 0)), Clear { at: (27, 5), clear: true }, "the ink comes onto the screen");
+        assert_eq!(at((1920, 1080)), Clear { at: (1675, 824), clear: true });
+        // 145 %: the left strip is all there is.
+        assert_eq!(keep_clear(1920, 1080, 145, (1700, 300)), Clear { at: (39, 300), clear: true });
+    }
+
+    #[test]
+    fn on_16_10_and_4_3_a_spot_stays_on_the_screen_and_clears_the_cards_up_to_110_percent() {
+        for (w, h) in [(1920, 1200), (1440, 1080)] {
+            for size in [75, 100, 110, 125, 145] {
+                for want in [(0, 0), (34, 400), (w / 2, h / 2), (w, h), (w - 300, 200)] {
+                    let c = keep_clear(w, h, size, want);
+                    assert_eq!(c.clear, size <= 110, "{w}x{h} at {size} % from {want:?}");
+                    assert_eq!(c.clear, clear_at(w, h, size, c.at), "{w}x{h} at {size} %");
+                    let (ink, _) = largest(Scale::new(h, 1.0).sized(size), Some(c.at));
+                    let screen = Rect::from_min_max(pos2(0.0, 0.0), pos2(w as f32, h as f32)).expand(0.01);
+                    assert!(screen.contains_rect(ink), "{w}x{h} at {size} %: {ink:?} on the screen");
+                }
+            }
+        }
+        // 4:3 at 110 %: below the cards only.
+        let c = keep_clear(1440, 1080, 110, (34, 400));
+        assert!(c.at.1 > 707, "{c:?}");
+    }
+
+    #[test]
+    fn the_size_drawn_is_the_largest_that_fits_and_never_under_100() {
+        for (w, h) in [(1920, 1200), (1440, 1080)] {
+            assert_eq!(fitting_size(w, h, 130), 110, "{w}x{h}");
+            assert_eq!(fitting_size(w, h, 145), 110, "{w}x{h}");
+        }
+        for (w, h) in
+            WIDE.into_iter().chain([(1366, 768), (1600, 900), (2560, 1080), (3440, 1440), (5120, 1440)])
+        {
+            assert_eq!(fitting_size(w, h, 145), 145, "{w}x{h}");
+            assert_eq!(fitting_size(w, h, 200), 145, "over the range: its top");
+        }
+        for (w, h) in WIDE.into_iter().chain([(1920, 1200), (1440, 1080), (1024, 1024), (260, 1080)]) {
+            for size in [75, 90, 100] {
+                assert_eq!(fitting_size(w, h, size), size, "{w}x{h}: 100 % or less is never changed");
+            }
+        }
+        // Below the cards is clear at 100 % wherever the ink fits across: only a sliver of a screen
+        // has no clear spot at 100 %. It's drawn at 100 %, as near the screen as it can be.
+        assert!(!keep_clear(260, 1080, 100, (0, 0)).clear);
+        assert_eq!(fitting_size(260, 1080, 145), 100);
+    }
+
+    #[test]
+    fn today_s_spot_at_100_percent_is_never_moved_on_any_screen() {
+        let screens =
+            SCREENS.into_iter().chain(WIDE).chain([(1920, 1200), (1440, 1080), (1366, 768), (260, 1080)]);
+        for (w, h) in screens {
+            for card_look in augur_core::settings::CardLook::ALL {
+                let choice = Choice { card_look, card_size: 70, ..Choice::default() };
+                let look = look_for(w, h, &choice);
+                assert_eq!((look.tracker, look.tracker_at), (100, None), "{w}x{h}");
+                assert_eq!((look.cards, look.card_look), (70, card_look));
+            }
+            assert_eq!(look_for(w, h, &Choice::default()), Look::default(), "{w}x{h}");
+        }
+        // On 4:3 it keeps today's overlap with the left card.
+        let s = Scale::new(1080, 1.0);
+        assert!(!clear_at(1440, 1080, 100, (s.fixed(COMBO_LEFT) as i32, s.fixed(COMBO_TOP) as i32)));
+    }
+
+    #[test]
+    fn at_16_9_today_s_spot_at_any_other_size_is_clear_and_nudged_on_from_135_percent() {
+        for (w, h) in WIDE {
+            for size in (75..=145).step_by(5).filter(|s| *s != 100) {
+                let look = look_for(w, h, &Choice { tracker_size: size, ..Choice::default() });
+                let at = look.tracker_at.expect("kept clear like a moved spot");
+                assert!(clear_at(w, h, size, at), "{w}x{h} at {size} %: {at:?}");
+            }
+        }
+        let at = |size| look_for(1920, 1080, &Choice { tracker_size: size, ..Choice::default() }).tracker_at;
+        assert_eq!(at(130), Some((34, 360)), "as today's, in whole pixels");
+        assert_eq!(at(135), Some((35, 360)), "the \"or\" box's empty end comes onto the screen");
+        assert_eq!(at(145), Some((37, 360)), "by 3 px at most");
+    }
+
+    #[test]
+    fn a_moved_spot_is_its_fractions_of_the_client_kept_clear() {
+        let choice = Choice { tracker_at: Some([0.836, 0.22]), ..Choice::default() };
+        assert_eq!(
+            look_for(1920, 1080, &choice).tracker_at,
+            Some((1610, 238)),
+            "1605 is too near the right card"
+        );
+        let choice = Choice { tracker_at: Some([0.02, 0.4]), ..Choice::default() };
+        assert_eq!(look_for(2560, 1440, &choice).tracker_at, Some((51, 576)));
+        let choice = Choice { tracker_at: Some([0.5, 0.75]), tracker_size: 130, ..Choice::default() };
+        let look = look_for(1440, 1080, &choice);
+        assert_eq!(look.tracker, 110, "4:3: drawn at the size that fits");
+        assert!(clear_at(1440, 1080, 110, look.tracker_at.unwrap()));
+    }
+
+    #[test]
+    fn keep_clear_never_panics_and_answers_on_the_screen() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |n: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        for _ in 0..20_000 {
+            let (w, h) = (next(8_000) as i32 - 100, next(5_000) as i32 - 100);
+            let size = next(320) as u32;
+            let want = (next(40_000) as i32 - 20_000, next(40_000) as i32 - 20_000);
+            let c = keep_clear(w, h, size, want);
+            let s = Scale::new(h, 1.0).sized(size);
+            // Some whole-pixel spot keeps the ink on this screen.
+            let (ink, _) = largest(s, Some((0, 0)));
+            let fits = (-ink.min.x).ceil() <= (w as f32 - ink.max.x).floor()
+                && (-ink.min.y).ceil() <= (h as f32 - ink.max.y).floor();
+            if fits {
+                let (ink, _) = largest(s, Some(c.at));
+                let screen = Rect::from_min_max(pos2(0.0, 0.0), pos2(w as f32, h as f32)).expand(0.01);
+                assert!(screen.contains_rect(ink), "{w}x{h} at {size} % from {want:?}: {c:?}");
+            }
+            if c.clear {
+                assert!(clear_at(w, h, size, c.at), "{w}x{h} at {size} %: {c:?}");
+            }
+        }
+        // A hand-made choice out of range still gives a look in range, on any screen.
+        for _ in 0..2_000 {
+            let (w, h) = (next(8_000) as i32 - 100, next(5_000) as i32 - 100);
+            let choice =
+                Choice { tracker_size: next(320) as u32, card_size: next(320) as u32, ..Choice::default() };
+            let look = look_for(w, h, &choice);
+            assert!((CARD_SIZES.0..=CARD_SIZES.1).contains(&look.cards), "{w}x{h} {choice:?}: {look:?}");
+            assert!(
+                (TRACKER_SIZES.0..=TRACKER_SIZES.1).contains(&look.tracker),
+                "{w}x{h} {choice:?}: {look:?}"
+            );
+        }
+        for (w, h) in [(0, 0), (1, 1), (-5, -5), (i32::MAX, i32::MAX), (i32::MIN, 1080)] {
+            for want in [(0, 0), (i32::MIN, i32::MAX), (i32::MAX, i32::MIN)] {
+                let _ = keep_clear(w, h, 145, want);
+                let _ = fitting_size(w, h, 145);
+                let _ = look_for(
+                    w,
+                    h,
+                    &Choice { tracker_size: 145, tracker_at: Some([0.5, 0.5]), ..Choice::default() },
+                );
+            }
+        }
     }
 }
