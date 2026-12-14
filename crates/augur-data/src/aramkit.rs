@@ -380,8 +380,8 @@ pub fn check_against(before: &Digest, next: &Digest) -> Result<(), String> {
 
 /// A champion's starts follow its first item path unless that path's routes give none. Thin data
 /// early in a patch falls back for some, so under half of the champions with ARAMKit paths taking
-/// theirs from it means the paths and the starts no longer meet (a renamed field, a changed scope):
-/// the build stops, unsaved.
+/// theirs from it most likely means the paths and the starts no longer meet (a renamed field, a
+/// changed scope), or else that the data set is still thin: the build stops, unsaved.
 pub fn check_starts(next: &Digest) -> Result<(), String> {
     let on_path = next.starts.values().filter(|s| s.on_path).count();
     let with_paths = next.paths.len();

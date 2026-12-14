@@ -233,7 +233,7 @@ mod tests {
              since the last list."
         );
         assert!(line(&now, &digest, None).ends_with("changed for 2 of 2 since the last list."));
-        // Potions are never shown: a different potion count or order isn't a change.
+        // Potions are never shown: adding or dropping potions isn't a change.
         let potions = pack(
             r#"[{"items": [2003, 2003, 1055], "lift": 0}, {"items": [1036], "lift": 20}]"#,
             r#"[{"items": [3802, 2003], "lift": 3}]"#,

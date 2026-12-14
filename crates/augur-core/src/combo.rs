@@ -616,8 +616,7 @@ mod tests {
     }
 
     /// Every champion of the list (`list_text`) with no `starts` gets one row from its main build's
-    /// starters. A list where some champions have starts (their rows have their own tests) is checked on
-    /// the others only; a champion with starts is left alone.
+    /// starters when one is named. Champions with starts are left alone: their rows have their own tests.
     fn check_one_row_starts(list_text: &str) {
         let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
         let (styles, _) = StylePack::from_json(list_text).unwrap();
