@@ -322,6 +322,83 @@ fn a_minute_of_champion_select_with_the_bench_labels_off_costs_what_it_did() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn a_minute_of_champion_select_with_the_bench_labelled_keeps_to_its_budget() {
+    let dir = logs_dir("bench-on-minute");
+    let ocr = Lines(RefCell::new(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, bench_pack(), &dir, t0).with_bench_gate(true);
+    let mut e = like_app();
+    let mut at = 0;
+    on_the_bench(&mut r, &mut e, t0, &mut at);
+    assert!(on_screen(&e).is_some_and(|o| o.bench.len() == 2), "Kayle's and Annie's labels");
+    let before = read_log(&dir, "augur.log").len();
+    // Eight changes in front, then behind another window for the last two.
+    let [wakes, reads, clients, captures, published, bytes] =
+        a_bench_minute(&mut r, &mut e, &dir, t0, &mut at, Some(8));
+    println!(
+        "bench labelled: {wakes} wakes, {reads} session reads, {clients} client reads, \
+         {published} published, {bytes} B of augur.log a minute"
+    );
+    // About 530: ten a second while the labels show, four a second while they don't. The budget is
+    // the spells window's champion select: one wake per 100 ms, plus 20 %.
+    assert!(wakes <= 720, "{wakes} wakes");
+    assert!(reads <= 241, "four times a second at most: {reads} reads");
+    assert!(clients <= wakes && captures == 0, "{clients} client reads, {captures} captures");
+    // Each change hides the labels for a read and shows them again: two publishes a change.
+    assert!(published <= 2 * 10 + 2, "{published} published");
+    // Ten "Bench:" lines (1,065 B, as in the gate-off row) and one label line of 72: behind another
+    // window. Plus 20 %.
+    assert!(bytes <= 1365, "{bytes} bytes");
+    let log = read_log(&dir, "augur.log");
+    let added = &log[before..];
+    assert_eq!(added.matches("Bench labels: ").count(), 1, "{added}");
+    assert!(added.contains("Bench labels: hidden (client behind another window)\n"), "{added}");
+    assert!(!log.contains("bench changing"), "a swap in flight says nothing");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_minute_of_champion_select_with_the_spells_window_up_and_the_bench_labelled_keeps_to_its_budget() {
+    let dir = logs_dir("bench-spells-minute");
+    let ocr = Lines(RefCell::new(vec![]));
+    let t0 = Instant::now();
+    let mut r =
+        Runner::new(&ocr, bench_pack(), &dir, t0).with_spells(super::tests::spells_of).with_bench_gate(true);
+    r.swap_styles(super::tests::styles(), "built in", &[]);
+    let mut e = like_app();
+    let mut at = 0;
+    e.env.lock = Some(lockfile(50_000));
+    e.env.client = Some(CLIENT_576);
+    e.env.session("ChampSelect", 2400, 0);
+    // You hold Annie, whose spells dock beside the client; Kayle and Zed are on the bench.
+    e.env.benched(1, &[10, 238]);
+    run_like_app(&mut r, &mut e, t0, &mut at, 2_000);
+    assert!(r.lobby().is_some(), "Annie's spells are up");
+    assert!(on_screen(&e).is_some_and(|o| o.bench.len() == 1), "Kayle's label; Zed has no number");
+    let (reads, captures, published) = (session_reads(&e), e.captures, e.published.len());
+    let mut wakes = 0;
+    // Ten changes, one every 6 s, as the client makes them: slot 1 is replaced in place, Lee Sin
+    // (64) and Zed in turn. Kayle keeps slot 0, and her label blinks for a read at each change.
+    for k in 0..10 {
+        let bench: &[i64] = if k % 2 == 0 { &[10, 64] } else { &[10, 238] };
+        e.env.benched(1, bench);
+        wakes += run_like_app(&mut r, &mut e, t0, &mut at, 6_000);
+    }
+    let reads = session_reads(&e) - reads;
+    let (captures, published) = (e.captures - captures, e.published.len() - published);
+    println!(
+        "bench labelled, spells up: {wakes} wakes, {reads} session reads, {published} published a minute"
+    );
+    // The spells window's 100 ms tick, which the labels share: its budget, plus nothing.
+    assert!(wakes <= 720, "{wakes} wakes");
+    assert!(reads <= 241, "four times a second at most: {reads} reads");
+    assert_eq!(captures, 0, "nothing captured in champion select");
+    // Each change hides the label for a read and shows it again: two publishes a change.
+    assert!(published <= 2 * 10 + 2, "{published} published");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The capture of SMALL's screen with or without the cards, made once.
 fn small_cards() -> Vec<u8> {
     static CARDS: OnceLock<Vec<u8>> = OnceLock::new();
