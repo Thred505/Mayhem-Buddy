@@ -29,7 +29,7 @@ use augur_core::refresh::Outcome;
 use augur_core::riot::{self, Build, GameStart, ItemFacts, Lockfile, Phase, Session, WindowMode};
 use augur_core::start::{NOT_A_BUY, POTIONS, START_CAP, StartEnd, StartGone, StartWindow};
 use augur_core::styles::StylePack;
-use augur_core::update::Updated;
+use augur_core::update::{UPDATE_TIME, Updated};
 use augur_ui::lobby;
 use augur_ui::shell::{ClientAt, Lobby, spells_where};
 use augur_ui::status::{View, data_line};
@@ -579,6 +579,12 @@ impl<'a> Runner<'a> {
                 let outcome = format!("refresh: {:?}", u.styles.outcome);
                 self.swap_styles(u.styles.styles, &outcome, &u.styles.warnings);
                 self.swap_reasons(u.reasons, &format!("refresh: {:?}", u.reasons_outcome));
+                if u.timed_out {
+                    self.say(&format!(
+                        "Startup update: stopped after {} s; what hadn't arrived stays as it was",
+                        UPDATE_TIME.as_secs()
+                    ));
+                }
             }
         }
     }

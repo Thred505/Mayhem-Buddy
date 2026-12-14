@@ -1361,6 +1361,7 @@ fn fifty_games_moving_fullscreen_and_swapping() {
                 reasons: reasons(g + 1),
                 reasons_outcome,
                 offline: false,
+                timed_out: false,
             }));
             why = reason(g + 1);
         }

@@ -3,12 +3,17 @@
 //! can show it. Every failure keeps what Augur already has; only when neither source answers
 //! does the window say it couldn't check.
 
-use crate::fetch::Fetch;
+use crate::fetch::{Deadline, Fetch};
 use crate::pack::DataPack;
 use crate::reasons::{self, Reasons};
 use crate::refresh::{self, Outcome, Sources};
 use crate::styles::{self, Refreshed, StylePack};
 use std::path::Path;
+use std::time::{Duration, Instant};
+
+/// How long the startup update may take in all. Past it nothing more is asked for, and what hadn't
+/// arrived stays as it was. The startup window's button goes on at any time.
+pub const UPDATE_TIME: Duration = Duration::from_secs(60);
 
 /// One download the check found.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +60,8 @@ pub struct Updated {
     pub reasons_outcome: Outcome,
     /// None of AramHex, the play-style list and the card reasons could be checked.
     pub offline: bool,
+    /// The update ran into `UPDATE_TIME`: what hadn't arrived by then stays as it was.
+    pub timed_out: bool,
 }
 
 /// Check AramHex, the play-style list and the card reasons at once (so being offline costs one timeout,
@@ -64,9 +71,27 @@ pub struct Updated {
 /// not downloaded: the data step reports `Failed` and the current pack stays.
 /// `pack_ready` gets the data pack, new or kept, once, on this thread, as soon as the AramHex
 /// step is done and before the play-style and card-reason steps.
+/// It takes at most `UPDATE_TIME` in all: past it nothing more is asked for, a request under way is
+/// cut, and what hadn't arrived stays as it was.
 #[allow(clippy::too_many_arguments)] // the startup's inputs, then its two listeners
 pub fn run(
     fetch: &(dyn Fetch + Sync),
+    sources: &Sources,
+    cache_dir: &Path,
+    pack: DataPack,
+    list: &StylePack,
+    reasons: &Reasons,
+    report: &mut dyn FnMut(Progress),
+    pack_ready: &mut dyn FnMut(DataPack, Outcome),
+) -> Updated {
+    let deadline = Deadline::new(fetch, Instant::now() + UPDATE_TIME, &Instant::now);
+    run_on(&deadline, sources, cache_dir, pack, list, reasons, report, pack_ready)
+}
+
+/// `run`, with its requests under `fetch`'s time limit.
+#[allow(clippy::too_many_arguments)]
+fn run_on(
+    fetch: &Deadline<'_>,
     sources: &Sources,
     cache_dir: &Path,
     pack: DataPack,
@@ -120,7 +145,7 @@ pub fn run(
             reasons::apply(cache_dir, newer)
         }
     };
-    Updated { styles, reasons, reasons_outcome, offline }
+    Updated { styles, reasons, reasons_outcome, offline, timed_out: fetch.ran_out() }
 }
 
 /// Numbers the downloads. A step the check didn't foresee (the lists, for an augment the stats
@@ -234,6 +259,196 @@ mod tests {
         assert_eq!(pack.patch, "16.23");
         assert_eq!((u.styles.styles.version, u.reasons.version), (5, 3));
         assert_eq!(crate::reasons::load(&dir, &sample_reasons(2)).version, 3, "the new reasons are cached");
+    }
+
+    /// `fetch` on a clock that moves `step` with every request.
+    struct Slow<'a> {
+        fetch: &'a FakeFetch,
+        clock: &'a std::sync::Mutex<Instant>,
+        step: Duration,
+    }
+
+    impl Fetch for Slow<'_> {
+        fn get(&self, url: &str) -> Result<Vec<u8>, String> {
+            *self.clock.lock().unwrap() += self.step;
+            self.fetch.get(url)
+        }
+        fn get_capped(&self, url: &str, max: u64) -> Result<Vec<u8>, String> {
+            *self.clock.lock().unwrap() += self.step;
+            self.fetch.get_capped(url, max)
+        }
+    }
+
+    /// `fetch` on a clock that reaches `until` as `after` arrives, as if that download took the rest
+    /// of the time.
+    struct CutAfter<'a> {
+        fetch: &'a FakeFetch,
+        clock: &'a std::sync::Mutex<Instant>,
+        after: &'a str,
+        until: Instant,
+    }
+
+    impl Fetch for CutAfter<'_> {
+        fn get(&self, url: &str) -> Result<Vec<u8>, String> {
+            self.get_capped(url, u64::MAX)
+        }
+        fn get_capped(&self, url: &str, max: u64) -> Result<Vec<u8>, String> {
+            let got = self.fetch.get_capped(url, max);
+            if url == self.after {
+                *self.clock.lock().unwrap() = self.until;
+            }
+            got
+        }
+    }
+
+    /// `run_on` with card reasons v2 in hand, under `deadline`: what came back and the pack handed over.
+    fn under(
+        deadline: &Deadline<'_>,
+        pack: DataPack,
+        list: &StylePack,
+        dir: &Path,
+    ) -> (Updated, (DataPack, Outcome)) {
+        let mut ready = Vec::new();
+        let u =
+            run_on(deadline, &sources(), dir, pack, list, &sample_reasons(2), &mut |_| {}, &mut |p, o| {
+                ready.push((p, o))
+            });
+        assert_eq!(ready.len(), 1, "the pack is handed over exactly once");
+        (u, ready.pop().expect("one pack"))
+    }
+
+    fn past_the_limit(outcome: &Outcome) -> bool {
+        matches!(outcome, Outcome::Failed(e) if e.contains("past the time limit"))
+    }
+
+    #[test]
+    fn past_its_time_the_update_asks_for_nothing_more_and_keeps_what_it_had() {
+        let dir = temp_dir("update-deadline");
+        let mut current = sample_pack();
+        current.tiers.clear();
+        let net = network(19, "16.23")
+            .with("GH/styles.json", &sample_styles(5).to_json())
+            .with_bytes("GH/icons.bin", sample_icons(5).encode())
+            .with("GH/reasons.json", &sample_reasons(3).to_json());
+        let t0 = Instant::now();
+        let clock = std::sync::Mutex::new(t0);
+        // 20 s a request. The three checks (latest.json, styles.json, reasons.json: one request each)
+        // start at 0, 20 and 40 s, whatever order their threads run in, so all three are asked; they
+        // end at 60 s, so no download is.
+        let slow = Slow { fetch: &net, clock: &clock, step: Duration::from_secs(20) };
+        let now = || *clock.lock().unwrap();
+        let deadline = Deadline::new(&slow, t0 + UPDATE_TIME, &now);
+        let (u, (pack, pack_outcome)) = under(&deadline, current.clone(), &sample_styles(4), &dir);
+        assert!(u.timed_out);
+        assert!(past_the_limit(&pack_outcome), "{pack_outcome:?}");
+        assert_eq!(pack, current, "the pack stays");
+        assert!(!dir.join(refresh::CACHE_FILE).exists());
+        assert!(past_the_limit(&u.styles.outcome), "{:?}", u.styles.outcome);
+        // The list came with its check, in time; its icons didn't. As when the icons fail for any
+        // reason: the new list for this run, with the icons in hand, and nothing cached.
+        assert_eq!(u.styles.styles.version, 5);
+        assert!(u.styles.icons.is_none());
+        assert!(!dir.join(styles::STYLES_FILE).exists() && !dir.join(styles::ICONS_FILE).exists());
+        assert!(!net.was_asked("GH/icons.bin"), "nothing is asked for past the limit");
+        assert!(!net.was_asked("HX/data-v19/p/hero_augments.json"));
+        assert_eq!(net.asked.lock().unwrap().len(), 3, "the three checks only");
+        // The reasons came whole with their check: caching them asks for nothing.
+        assert_eq!((u.reasons.version, u.reasons_outcome), (3, Outcome::Updated));
+        assert!(!u.offline);
+    }
+
+    #[test]
+    fn a_limit_that_cuts_the_data_midway_keeps_the_whole_old_pack_and_caches_nothing() {
+        // A new patch, so the stats, the spell pairs and then CommunityDragon's lists are fetched.
+        for after in [
+            "HX/data-v19/p/hero_augments.json",
+            "HX/data-v19/p/bands/casual/hero_augments.json",
+            "HX/data-v19/p/bands/casual/hero_spells.json",
+            "CD/cherry-augments.json",
+            "CD/augment-lists.json",
+        ] {
+            let dir = temp_dir("update-cut-data");
+            let mut current = sample_pack();
+            current.tiers.clear();
+            let net = network(19, "16.23");
+            let t0 = Instant::now();
+            let clock = std::sync::Mutex::new(t0);
+            let cut = CutAfter { fetch: &net, clock: &clock, after, until: t0 + UPDATE_TIME };
+            let now = || *clock.lock().unwrap();
+            let deadline = Deadline::new(&cut, t0 + UPDATE_TIME, &now);
+            let (u, (pack, outcome)) = under(&deadline, current.clone(), &sample_styles(4), &dir);
+            assert!(net.was_asked(after), "{after}");
+            assert_eq!(pack, current, "cut after {after}: the whole old pack");
+            assert!(past_the_limit(&outcome), "{after}: {outcome:?}");
+            assert!(!dir.join(refresh::CACHE_FILE).exists(), "{after}: nothing cached");
+            assert!(!dir.join(refresh::REFUSED_FILE).exists(), "{after}: not remembered as refused");
+            assert!(u.timed_out, "{after}");
+        }
+    }
+
+    #[test]
+    fn on_the_same_patch_a_limit_at_the_spell_pairs_keeps_the_old_pairs_as_any_failure_there_does() {
+        // The pairs are a side dish: the new tiers come with the current pairs, and are cached.
+        let dir = temp_dir("update-cut-spells");
+        let net = network(19, "16.22");
+        let t0 = Instant::now();
+        let clock = std::sync::Mutex::new(t0);
+        let after = "HX/data-v19/p/bands/casual/hero_augments.json";
+        let cut = CutAfter { fetch: &net, clock: &clock, after, until: t0 + UPDATE_TIME };
+        let now = || *clock.lock().unwrap();
+        let deadline = Deadline::new(&cut, t0 + UPDATE_TIME, &now);
+        let (u, (pack, outcome)) = under(&deadline, sample_pack(), &sample_styles(4), &dir);
+        assert!(!net.was_asked("HX/data-v19/p/bands/casual/hero_spells.json"));
+        assert_eq!(pack.aramhex_seq, 19, "the new tiers");
+        assert_eq!(pack.spells, sample_pack().spells, "the current pairs");
+        assert!(
+            matches!(&outcome, Outcome::Failed(e) if e.starts_with("updated, but the spell pairs didn't come (")
+                && e.contains("past the time limit")),
+            "{outcome:?}"
+        );
+        assert_eq!(crate::refresh::load(&dir, &sample_pack()), pack, "cached, as for any failure there");
+        assert!(u.timed_out);
+    }
+
+    /// `fetch`, noting the time each request is given.
+    struct Timed<'a>(&'a FakeFetch, std::sync::Mutex<Vec<Duration>>);
+
+    impl Fetch for Timed<'_> {
+        fn get(&self, url: &str) -> Result<Vec<u8>, String> {
+            self.0.get(url)
+        }
+        fn get_capped(&self, url: &str, max: u64) -> Result<Vec<u8>, String> {
+            self.0.get_capped(url, max)
+        }
+        fn get_capped_within(&self, url: &str, max: u64, within: Duration) -> Result<Vec<u8>, String> {
+            self.1.lock().unwrap().push(within);
+            self.0.get_capped(url, max)
+        }
+    }
+
+    #[test]
+    fn the_startup_update_gives_its_requests_a_minute_in_all() {
+        let dir = temp_dir("update-minute");
+        let net = network(18, "16.22")
+            .with("GH/styles.json", &sample_styles(4).to_json())
+            .with("GH/reasons.json", &sample_reasons(2).to_json());
+        let timed = Timed(&net, std::sync::Mutex::new(Vec::new()));
+        let u = run(
+            &timed,
+            &sources(),
+            &dir,
+            sample_pack(),
+            &sample_styles(4),
+            &sample_reasons(2),
+            &mut |_| {},
+            &mut |_, _| {},
+        );
+        let given = timed.1.lock().unwrap().clone();
+        assert_eq!(given.len(), 3, "the three checks: {given:?}");
+        // What's left of the minute: a test machine takes well under 5 s to get here.
+        let fair = |d: &Duration| *d <= UPDATE_TIME && *d > UPDATE_TIME - Duration::from_secs(5);
+        assert!(given.iter().all(fair), "{given:?}");
+        assert!(!u.timed_out);
     }
 
     #[test]

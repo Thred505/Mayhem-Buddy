@@ -122,6 +122,7 @@ fn the_rest_of_the_update_swaps_the_play_styles_and_the_card_reasons() {
         reasons,
         reasons_outcome: Outcome::Updated,
         offline: false,
+        timed_out: false,
     }));
     assert_eq!(r.view().data, "Patch 16.22 · 2 play styles");
     assert_eq!(r.reasons.version, v);
@@ -129,6 +130,28 @@ fn the_rest_of_the_update_swaps_the_play_styles_and_the_card_reasons() {
     assert!(log.contains("Play styles: v4 (2 styles); refresh: Updated"), "{log}");
     assert!(log.contains(&format!("Card reasons: v{v}; refresh: Updated")), "{log}");
     assert!(!log.contains("Data: patch"), "the pack came on its own: {log}");
+    assert!(!log.contains("Startup update: stopped"), "an update in time says nothing: {log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_update_that_ran_out_of_time_says_so_once() {
+    let dir = logs_dir("update-late");
+    let ocr = FakeOcr(None);
+    let mut r = Runner::new(&ocr, pack(), &dir, Instant::now());
+    r.swap_styles(styles(), "built in", &[]);
+    let late = Outcome::Failed("GH/icons.bin: not asked, past the time limit".into());
+    let refreshed = Refreshed { styles: styles(), icons: None, outcome: late, warnings: vec![] };
+    r.take(FromUpdate::Rest(Updated {
+        styles: refreshed,
+        reasons: crate::built_in_reasons(),
+        reasons_outcome: Outcome::Unchanged,
+        offline: false,
+        timed_out: true,
+    }));
+    let log = read_log(&dir, "augur.log");
+    let line = "Startup update: stopped after 60 s; what hadn't arrived stays as it was";
+    assert_eq!(log.matches(line).count(), 1, "{log}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

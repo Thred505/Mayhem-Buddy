@@ -1,7 +1,8 @@
 //! Downloads sit behind a trait, so tests can stand in for the network.
 //! Every download asks for gzip; a cap counts the unpacked bytes.
 
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 pub trait Fetch {
     /// The response body, or an error naming the URL. Non-2xx responses are errors.
@@ -15,6 +16,12 @@ pub trait Fetch {
             return Err(format!("{url}: {} bytes, over the {max}-byte cap", body.len()));
         }
         Ok(body)
+    }
+
+    /// `get_capped`, given up after `within` however the server paces it. A stand-in for the network
+    /// keeps no time, so the default is `get_capped`.
+    fn get_capped_within(&self, url: &str, max: u64, _within: Duration) -> Result<Vec<u8>, String> {
+        self.get_capped(url, max)
     }
 }
 
@@ -45,6 +52,8 @@ impl Default for Timeouts {
 
 pub struct Http {
     agent: ureq::Agent,
+    /// `Timeouts.global`: no request is given longer.
+    global: Duration,
 }
 
 impl Http {
@@ -72,7 +81,7 @@ impl Http {
             .user_agent(concat!("Augur/", env!("CARGO_PKG_VERSION")))
             .build()
             .into();
-        Http { agent }
+        Http { agent, global: timeouts.global }
     }
 }
 
@@ -88,8 +97,67 @@ impl Fetch for Http {
     }
 
     fn get_capped(&self, url: &str, max: u64) -> Result<Vec<u8>, String> {
-        let mut res = self.agent.get(url).call().map_err(|e| format!("{url}: {e}"))?;
+        self.get_capped_within(url, max, self.global)
+    }
+
+    fn get_capped_within(&self, url: &str, max: u64, within: Duration) -> Result<Vec<u8>, String> {
+        let call = self.agent.get(url).config().timeout_global(Some(within.min(self.global))).build().call();
+        let mut res = call.map_err(|e| format!("{url}: {e}"))?;
         res.body_mut().with_config().limit(max).read_to_vec().map_err(|e| format!("{url}: {e}"))
+    }
+}
+
+/// How near the limit a failed request counts as cut by it: a wait timer can end a tick early.
+const CUT_MARGIN: Duration = Duration::from_millis(100);
+
+/// A `Fetch` with one time limit for all its requests: one asked for at or after `until` fails at
+/// once, and one under way is given up at `until`. `now` is its clock.
+pub struct Deadline<'a> {
+    fetch: &'a (dyn Fetch + Sync),
+    until: Instant,
+    now: &'a (dyn Fn() -> Instant + Sync),
+    /// The limit refused or cut a request.
+    ran_out: AtomicBool,
+}
+
+impl<'a> Deadline<'a> {
+    pub fn new(
+        fetch: &'a (dyn Fetch + Sync),
+        until: Instant,
+        now: &'a (dyn Fn() -> Instant + Sync),
+    ) -> Deadline<'a> {
+        Deadline { fetch, until, now, ran_out: AtomicBool::new(false) }
+    }
+
+    /// Whether the limit refused or cut a request, so something didn't arrive because of it. All
+    /// arriving just before the limit is not running out.
+    pub fn ran_out(&self) -> bool {
+        self.ran_out.load(Ordering::Relaxed)
+    }
+}
+
+impl Fetch for Deadline<'_> {
+    fn get(&self, url: &str) -> Result<Vec<u8>, String> {
+        self.get_capped(url, MAX_BODY)
+    }
+
+    fn get_capped(&self, url: &str, max: u64) -> Result<Vec<u8>, String> {
+        let left = self.until.saturating_duration_since((self.now)());
+        if left.is_zero() {
+            self.ran_out.store(true, Ordering::Relaxed);
+            return Err(format!("{url}: not asked, past the time limit"));
+        }
+        // ureq starts its own clock after `left` is read, so a request it gives up on ends at
+        // `until`, or up to a timer's tick before it on the clock read here.
+        self.fetch.get_capped_within(url, max, left).map_err(|e| {
+            // One that failed at the limit was cut by it (the transport's own words say "timeout").
+            if (self.now)() + CUT_MARGIN >= self.until {
+                self.ran_out.store(true, Ordering::Relaxed);
+                format!("{e} (past the time limit)")
+            } else {
+                e
+            }
+        })
     }
 }
 
@@ -103,7 +171,7 @@ mod tests {
     use crate::testkit::FakeFetch;
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use std::sync::mpsc;
+    use std::sync::{Mutex, mpsc};
     use std::time::Instant;
 
     /// Only `get` is written, so `get_capped` is the trait's own.
@@ -151,6 +219,96 @@ mod tests {
         assert!(err.starts_with(&url), "{err}");
         assert_eq!(http.get_capped(&url, 2000).unwrap().len(), 2000);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn a_request_given_a_time_gives_up_at_it_however_the_server_paces_it() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/f", listener.local_addr().unwrap());
+        let (done, finished) = mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = stream.read(&mut buf);
+            // A head promising 100 bytes, one byte, then nothing until the test is done.
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nx");
+            let _ = finished.recv();
+        });
+        // A read may wait 5 s, so only the time given can end it sooner.
+        let timeouts = Timeouts { per_read: Duration::from_secs(5), ..Timeouts::default() };
+        let http = Http::unencrypted_for_tests(timeouts);
+        let began = Instant::now();
+        let err = http.get_capped_within(&url, 1000, Duration::from_millis(300)).unwrap_err();
+        let took = began.elapsed();
+        done.send(()).unwrap();
+        server.join().unwrap();
+        assert!(err.starts_with(&url), "{err}");
+        assert!(took < Duration::from_secs(3), "gave up after {took:?}");
+    }
+
+    #[test]
+    fn a_deadline_passes_the_time_left_and_refuses_once_it_is_over() {
+        /// Records the time each request was given.
+        struct Timed(Mutex<Vec<Duration>>);
+        impl Fetch for Timed {
+            fn get(&self, _url: &str) -> Result<Vec<u8>, String> {
+                Ok(b"ok".to_vec())
+            }
+            fn get_capped_within(&self, url: &str, max: u64, within: Duration) -> Result<Vec<u8>, String> {
+                self.0.lock().unwrap().push(within);
+                self.get_capped(url, max)
+            }
+        }
+        let inner = Timed(Mutex::new(Vec::new()));
+        let t0 = Instant::now();
+        let clock = Mutex::new(t0);
+        let now = || *clock.lock().unwrap();
+        let deadline = Deadline::new(&inner, t0 + Duration::from_secs(60), &now);
+        assert_eq!(deadline.get_capped("u", 10).unwrap(), b"ok");
+        *clock.lock().unwrap() = t0 + Duration::from_secs(45);
+        assert_eq!(deadline.get_capped("u", 10).unwrap(), b"ok");
+        assert!(!deadline.ran_out());
+        *clock.lock().unwrap() = t0 + Duration::from_secs(60);
+        let err = deadline.get_capped("v", 10).unwrap_err();
+        assert_eq!(err, "v: not asked, past the time limit");
+        assert!(deadline.ran_out());
+        assert_eq!(*inner.0.lock().unwrap(), [Duration::from_secs(60), Duration::from_secs(15)]);
+    }
+
+    #[test]
+    fn a_request_the_limit_cut_says_so_and_one_that_failed_before_it_doesnt() {
+        /// Fails every request, with the clock at `ends_at` when it does.
+        struct Failing<'a> {
+            clock: &'a Mutex<Instant>,
+            ends_at: Instant,
+            error: &'static str,
+        }
+        impl Fetch for Failing<'_> {
+            fn get(&self, url: &str) -> Result<Vec<u8>, String> {
+                *self.clock.lock().unwrap() = self.ends_at;
+                Err(format!("{url}: {}", self.error))
+            }
+        }
+        let t0 = Instant::now();
+        let until = t0 + Duration::from_secs(60);
+        let clock = Mutex::new(t0);
+        let now = || *clock.lock().unwrap();
+        let early = Failing { clock: &clock, ends_at: t0 + Duration::from_secs(5), error: "404" };
+        let deadline = Deadline::new(&early, until, &now);
+        assert_eq!(deadline.get_capped("u", 10).unwrap_err(), "u: 404");
+        assert!(!deadline.ran_out());
+        *clock.lock().unwrap() = t0;
+        let cut = Failing { clock: &clock, ends_at: until, error: "timeout: global" };
+        let deadline = Deadline::new(&cut, until, &now);
+        assert_eq!(deadline.get_capped("u", 10).unwrap_err(), "u: timeout: global (past the time limit)");
+        assert!(deadline.ran_out());
+        // A wait timer can end a tick before the clock reaches the limit: that's the limit too.
+        *clock.lock().unwrap() = t0;
+        let early_tick =
+            Failing { clock: &clock, ends_at: until - Duration::from_millis(10), error: "timeout: global" };
+        let deadline = Deadline::new(&early_tick, until, &now);
+        assert_eq!(deadline.get_capped("u", 10).unwrap_err(), "u: timeout: global (past the time limit)");
+        assert!(deadline.ran_out());
     }
 
     /// 2000 'x' bytes, gzip-encoded (Python's `gzip.compress(b"x" * 2000, mtime=0)`).
