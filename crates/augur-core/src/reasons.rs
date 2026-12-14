@@ -240,11 +240,49 @@ impl Newer {
     }
 }
 
-/// Ask our repo once whether its card reasons are newer than `current`.
-pub fn find_newer(fetch: &dyn Fetch, base: &str, current: &Reasons) -> Result<Option<Newer>, String> {
+/// Why `find_newer` didn't take a file, and whether its bench switch is taken all the same.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Refused {
+    pub why: String,
+    /// A newer file refused for its bad lines alone that turns the bench labels off: the switch
+    /// holds (off only, never on). In an emergency the likeliest bad file is a hand edit.
+    pub labels_off: bool,
+}
+
+impl From<String> for Refused {
+    fn from(why: String) -> Refused {
+        Refused { why, labels_off: false }
+    }
+}
+
+impl Refused {
+    /// `why` the noted parse refused `json`. Its switch holds when only its lines were bad (its
+    /// structure reads), it is newer than `current`, and it turns the labels off.
+    fn reading(why: String, json: &str, current: &Reasons) -> Refused {
+        let labels_off =
+            Reasons::from_json_as_is(json).is_ok_and(|r| r.version > current.version && !r.bench_labels_on());
+        let why = if labels_off { format!("{why}; only its bench switch is taken: labels off") } else { why };
+        Refused { why, labels_off }
+    }
+
+    /// The reasons to go on with: `current`, with the bench labels off when this file turned them
+    /// off.
+    pub fn keep(&self, current: &Reasons) -> Reasons {
+        let mut kept = current.clone();
+        if self.labels_off {
+            kept.bench_labels = Some(false);
+        }
+        kept
+    }
+}
+
+/// Ask our repo once whether its card reasons are newer than `current`. A file refused for its
+/// lines can still turn the bench labels off (`Refused`).
+pub fn find_newer(fetch: &dyn Fetch, base: &str, current: &Reasons) -> Result<Option<Newer>, Refused> {
     let bytes = fetch.get_capped(&format!("{base}/{REASONS_FILE}"), MAX_REASONS_BYTES as u64)?;
     let json = text(bytes)?;
-    let (reasons, note) = Reasons::from_json_noted(&json)?;
+    let (reasons, note) =
+        Reasons::from_json_noted(&json).map_err(|why| Refused::reading(why, &json, current))?;
     if reasons.version <= current.version {
         return Ok(None);
     }
@@ -254,14 +292,16 @@ pub fn find_newer(fetch: &dyn Fetch, base: &str, current: &Reasons) -> Result<Op
             reasons.version,
             crate::styles::MAX_VERSION_JUMP,
             current.version
-        ));
+        )
+        .into());
     }
     // Reasons that parse but carry no line would take away every line the current ones give.
     if reasons.strings.is_empty() && !current.strings.is_empty() {
         return Err(format!(
             "the newer card reasons (v{}) have no lines; keeping the current card reasons",
             reasons.version
-        ));
+        )
+        .into());
     }
     // As for the play-style list: under a quarter of our lines is a sliver.
     if reasons.line_count() * 4 < current.line_count() {
@@ -270,7 +310,8 @@ pub fn find_newer(fetch: &dyn Fetch, base: &str, current: &Reasons) -> Result<Op
             reasons.version,
             reasons.line_count(),
             current.line_count()
-        ));
+        )
+        .into());
     }
     Ok(Some(Newer { json, reasons, note }))
 }
@@ -585,7 +626,7 @@ mod tests {
     fn refresh(fetch: &FakeFetch, dir: &Path, current: &Reasons) -> (Reasons, Outcome) {
         match find_newer(fetch, "GH", current) {
             Ok(None) => (current.clone(), Outcome::Unchanged),
-            Err(e) => (current.clone(), Outcome::Failed(e)),
+            Err(e) => (e.keep(current), Outcome::Failed(e.why)),
             Ok(Some(newer)) => {
                 assert_eq!(newer.step(), Step::Reasons { version: newer.reasons.version });
                 apply(dir, newer)
@@ -757,5 +798,38 @@ mod tests {
             let fetch = FakeFetch::new().with("GH/reasons.json", &broken);
             assert!(find_newer(&fetch, "GH", &taken).is_err(), "{broken}");
         }
+    }
+
+    #[test]
+    fn a_newer_file_refused_for_its_lines_still_turns_the_bench_labels_off_never_on() {
+        // In an emergency the likeliest bad file is a hand edit: its off switch holds, its lines don't.
+        let current = sample_reasons(4);
+        let mut file = Reasons { bench_labels: Some(false), ..sample_reasons(5) };
+        file.strings[0] = "".into();
+        file.strings[2] = "".into();
+        let at = |file: &Reasons| FakeFetch::new().with("GH/reasons.json", &file.to_json());
+        let refused = find_newer(&at(&file), "GH", &current).unwrap_err();
+        assert!(refused.labels_off, "{refused:?}");
+        assert!(refused.why.starts_with("reasons: too many bad lines to drop"), "{refused:?}");
+        assert!(refused.why.ends_with("; only its bench switch is taken: labels off"), "{refused:?}");
+        let kept = refused.keep(&current);
+        assert_eq!((kept.version, kept.bench_labels_on()), (4, false));
+        assert_eq!(Reasons { bench_labels: None, ..kept }, current, "the lines in hand stay");
+        // Never on: a refused file without the switch, or with it on, leaves the labels as they were.
+        let off_now = Reasons { bench_labels: Some(false), ..current.clone() };
+        for flag in [None, Some(true)] {
+            let refused =
+                find_newer(&at(&Reasons { bench_labels: flag, ..file.clone() }), "GH", &off_now).unwrap_err();
+            assert!(!refused.labels_off, "{flag:?}");
+            assert_eq!(refused.keep(&off_now), off_now, "{flag:?}: still off");
+        }
+        // Only a newer file counts, as for a file that loads.
+        let refused = find_newer(&at(&Reasons { version: 4, ..file.clone() }), "GH", &current).unwrap_err();
+        assert!(!refused.labels_off, "{refused:?}");
+        // And only one whose structure reads: a line past the table says nothing to trust.
+        let mut broken = file.clone();
+        broken.feeds.insert(1001, vec![[1002, 99]]);
+        let refused = find_newer(&at(&broken), "GH", &current).unwrap_err();
+        assert!(!refused.labels_off && refused.why.contains("past the string table"), "{refused:?}");
     }
 }

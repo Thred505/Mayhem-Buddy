@@ -110,7 +110,7 @@ fn run_on(
         let data = refresh::find_newer(fetch, sources, &pack, cache_dir);
         let found = styles_check.join().unwrap_or_else(|_| Err("the play-style check stopped".into()));
         let found_reasons =
-            reasons_check.join().unwrap_or_else(|_| Err("the card reasons check stopped".into()));
+            reasons_check.join().unwrap_or_else(|_| Err("the card reasons check stopped".to_string().into()));
         (data, found, found_reasons)
     });
     let offline = data.is_err() && found.is_err() && found_reasons.is_err();
@@ -141,7 +141,8 @@ fn run_on(
     };
     let (reasons, reasons_outcome, reasons_note) = match found_reasons {
         Ok(None) => (reasons.clone(), Outcome::Unchanged, None),
-        Err(e) => (reasons.clone(), Outcome::Failed(e), None),
+        // A file refused for its lines can still turn the bench labels off.
+        Err(e) => (e.keep(reasons), Outcome::Failed(e.why), None),
         Ok(Some(newer)) => {
             steps.start(newer.step());
             let note = newer.note().map(String::from);
@@ -727,5 +728,38 @@ mod tests {
             run(&net, &sources(), &dir, sample_pack(), &sample_styles(4), &off, &mut |_| {}, &mut |_, _| {});
         assert!(matches!(u.reasons_outcome, Outcome::Failed(_)), "{:?}", u.reasons_outcome);
         assert_eq!(u.reasons, off, "the reasons in hand, switch and all");
+    }
+
+    #[test]
+    fn a_card_reasons_file_refused_for_its_lines_still_turns_the_bench_labels_off() {
+        let dir = temp_dir("update-bench-switch-bad-lines");
+        let mut file = Reasons { bench_labels: Some(false), ..sample_reasons(3) };
+        file.strings[0] = "".into();
+        file.strings[2] = "".into();
+        let net = network(18, "16.22")
+            .with("GH/styles.json", &sample_styles(4).to_json())
+            .with("GH/reasons.json", &file.to_json());
+        let current = sample_reasons(2);
+        let u = run(
+            &net,
+            &sources(),
+            &dir,
+            sample_pack(),
+            &sample_styles(4),
+            &current,
+            &mut |_| {},
+            &mut |_, _| {},
+        );
+        assert!(
+            matches!(&u.reasons_outcome, Outcome::Failed(e) if e.ends_with("labels off")),
+            "{:?}",
+            u.reasons_outcome
+        );
+        assert_eq!(
+            (u.reasons.version, u.reasons.bench_labels_on()),
+            (2, false),
+            "the lines in hand, labels off"
+        );
+        assert!(!dir.join(crate::reasons::REASONS_FILE).exists(), "a refused file isn't cached");
     }
 }
