@@ -9,11 +9,12 @@ use crate::chains::Auto;
 use crate::champdata::ROLES;
 use crate::items::{self, Items};
 use crate::layout;
+use crate::starts::Starts;
 use augur_core::goals::{HOLD_MIN, best_ranks, loop_target};
 use augur_core::pack::{DataPack, Tier};
 use augur_core::styles::{
     BuildOption, ChampionData, Cooldowns, Damage, FourthItem, Goal, Hold, ItemPath, Kind, SCHEMA, SLOTS,
-    Source, Style, StyleItems, StylePack, Target,
+    Source, StartSet, Style, StyleItems, StylePack, Target,
 };
 use regex::Regex;
 use serde::Deserialize;
@@ -163,6 +164,8 @@ pub struct GameData<'a> {
     pub fourth: &'a BTreeMap<i64, Vec<FourthItem>>,
     /// Champion id -> AramHex's paths, for a champion without ARAMKit ones (`paths::aramhex_paths`).
     pub fallback_paths: &'a BTreeMap<i64, Vec<ItemPath>>,
+    /// Champion id -> its starting sets (`aramkit::Digest::starts`).
+    pub starts: &'a BTreeMap<i64, Starts>,
     /// Champion id -> the cards that lean to each of its builds, in the builds' order (`leans::cards`).
     pub cards: &'a BTreeMap<i64, Vec<Vec<i64>>>,
     /// Chains made from published data (`chains::build`), and their traps.
@@ -246,19 +249,19 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
             .filter(|f| game.items.finished(f.id))
             .copied()
             .collect();
+        // The starts follow the first item path the digest had: kept while the list's first path is
+        // still that one; each set shows whole or not at all.
+        let first_path = game.paths.get(&c.id).and_then(|p| p.first());
+        let starts: Vec<StartSet> = match game.starts.get(&c.id) {
+            Some(s) if !s.on_path || paths.first() == first_path => (s.sets.iter())
+                .filter(|set| set.items.iter().all(|id| game.items.by_id.contains_key(id)))
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        };
         champions.insert(
             c.id,
-            ChampionData {
-                roles,
-                damage,
-                core_items,
-                cooldowns,
-                builds,
-                wod,
-                paths,
-                fourth,
-                starts: Vec::new(),
-            },
+            ChampionData { roles, damage, core_items, cooldowns, builds, wod, paths, fourth, starts },
         );
     }
 
@@ -347,6 +350,7 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
         .chain(champions.values().flat_map(|c| &c.wod))
         .chain(champions.values().flat_map(|c| &c.paths).flat_map(|p| &p.items))
         .chain(champions.values().flat_map(|c| &c.fourth).map(|f| &f.id))
+        .chain(champions.values().flat_map(|c| &c.starts).flat_map(|s| &s.items))
         .copied()
         .collect();
     let items = used.into_iter().map(|id| (id, game.items.by_id[&id].name.clone())).collect();
@@ -804,6 +808,7 @@ fn two_fastest(c: &Cooldowns) -> Option<Vec<String>> {
 mod tests {
     use super::*;
     use crate::items::ITEMS_SAMPLE;
+    use augur_core::styles::{MAX_STARTS, StartSet};
 
     #[test]
     fn the_shipped_list_names_each_champions_styles_apart() {
@@ -994,6 +999,36 @@ mod tests {
             "{started} of {} main builds have starting items",
             mains.len()
         );
+        // From the digest that ships the starts on (rule 8), almost every champion with builds has them.
+        let digest: serde_json::Value =
+            serde_json::from_str(include_str!("../../../data/sources/aramkit.json")).unwrap();
+        let with_builds = list.champions.values().filter(|c| !c.builds.is_empty()).count();
+        let with_starts = list.champions.values().filter(|c| !c.starts.is_empty()).count();
+        if digest["rule"].as_u64().unwrap_or(0) >= 8 {
+            assert!(
+                with_starts * 20 >= with_builds * 19,
+                "{with_starts} of {with_builds} champions have starts"
+            );
+        }
+        for (id, c) in &list.champions {
+            assert!(c.starts.len() <= MAX_STARTS, "champion {id}: {:?}", c.starts);
+            for s in &c.starts {
+                assert!(s.items.len() <= 6 && s.items.iter().all(shown), "champion {id}: {:?}", s.items);
+            }
+            if let [a, b] = &c.starts[..] {
+                let sorted = |v: &[i64]| {
+                    let mut v = v.to_vec();
+                    v.sort();
+                    v
+                };
+                assert_ne!(sorted(&a.items), sorted(&b.items), "champion {id}");
+            }
+            if let Some(first) = c.starts.first() {
+                // Installed Augurs read the first set; a main build dropped for unsold items fails this, and
+                // that's worth knowing before a release.
+                assert_eq!(Some(&first.items), c.builds.first().map(|b| &b.starters), "champion {id}");
+            }
+        }
         for (id, c) in &list.champions {
             let once: BTreeSet<&i64> = c.wod.iter().collect();
             assert!(
@@ -1115,6 +1150,7 @@ mod tests {
         paths: BTreeMap<i64, Vec<ItemPath>>,
         fourth: BTreeMap<i64, Vec<FourthItem>>,
         fallback_paths: BTreeMap<i64, Vec<ItemPath>>,
+        starts: BTreeMap<i64, Starts>,
         /// Augment id -> raw kiwi text (the real 2026-12-05 strings for the three test augments).
         texts: HashMap<i64, String>,
         /// The card-text record; `None` confirms every style in the edits as its cards read in `texts`.
@@ -1175,6 +1211,7 @@ mod tests {
             paths: BTreeMap::new(),
             fourth: BTreeMap::new(),
             fallback_paths: BTreeMap::new(),
+            starts: BTreeMap::new(),
             texts: HashMap::from([
                 (1068, "Gain @AbilityHaste@ Ability Haste.".to_string()),
                 (
@@ -1230,6 +1267,7 @@ mod tests {
             paths: &f.paths,
             fourth: &f.fourth,
             fallback_paths: &f.fallback_paths,
+            starts: &f.starts,
             texts: &f.texts,
             card_text: &record,
             auto,
@@ -1500,6 +1538,31 @@ mod tests {
             cards: BTreeMap::from([(1, vec![vec![1068], vec![1388]])]),
             ..fixture()
         }
+    }
+
+    #[test]
+    fn the_starts_ship_while_their_first_path_is_the_list_s_and_each_set_only_whole() {
+        // `with_builds` sells (BUILD_ITEMS) Malignance, Cosmic Drive and Spear of Shojin as finished items,
+        // and Lost Chapter and Ionian Boots as parts; 9999 isn't sold.
+        let path = ItemPath { items: [3118, 4629, 3161], lift: 15 };
+        let sets = vec![
+            StartSet { items: vec![3802, 3158], lift: 4 },
+            StartSet { items: vec![3802, 9999], lift: 30 },
+        ];
+        let mut f = with_builds();
+        f.paths = BTreeMap::from([(1, vec![path])]);
+        f.starts = BTreeMap::from([(1, Starts { on_path: true, sets: sets.clone() })]);
+        let s = run_fixture(EDITS, None, &Auto::default(), &f).unwrap().styles;
+        assert_eq!(s.champions[&1].starts, vec![sets[0].clone()], "9999 isn't sold: that set goes");
+        assert!(s.items.contains_key(&3802) && s.items.contains_key(&3158), "a start's items are named");
+        // The list's first path is no longer the digest's (one item isn't sold): the starts don't follow it.
+        f.paths = BTreeMap::from([(1, vec![ItemPath { items: [3118, 4629, 9999], lift: 20 }, path])]);
+        let s = run_fixture(EDITS, None, &Auto::default(), &f).unwrap().styles;
+        assert!(s.champions[&1].starts.is_empty());
+        // From the main build's routes, they don't depend on the path.
+        f.starts.get_mut(&1).unwrap().on_path = false;
+        let s = run_fixture(EDITS, None, &Auto::default(), &f).unwrap().styles;
+        assert_eq!(s.champions[&1].starts, vec![sets[0].clone()]);
     }
 
     #[test]

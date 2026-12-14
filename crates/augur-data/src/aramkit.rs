@@ -382,7 +382,6 @@ pub fn check_against(before: &Digest, next: &Digest) -> Result<(), String> {
 /// early in a patch falls back for some, so under half of the champions with ARAMKit paths taking
 /// theirs from it means the paths and the starts no longer meet (a renamed field, a changed scope):
 /// the build stops, unsaved.
-#[allow(dead_code)] // The digest build calls it next.
 pub fn check_starts(next: &Digest) -> Result<(), String> {
     let on_path = next.starts.values().filter(|s| s.on_path).count();
     let with_paths = next.paths.len();

@@ -8,7 +8,7 @@ use crate::builds::{Archetype, Route, same_items};
 use crate::items::{Items, base_id};
 use crate::paths;
 use augur_core::start::POTIONS;
-use augur_core::styles::{ItemPath, StartSet};
+use augur_core::styles::{ItemPath, StartSet, StylePack};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -169,8 +169,63 @@ pub fn choose(
     (!sets.is_empty()).then_some(Starts { on_path: false, sets })
 }
 
+/// The build's line on the starts: champions with two rows and with one, how many the list kept on their
+/// first item path (`digest`), and how many show other items than `before` (the list before this build)
+/// did, as the Start reads them (`start::sets`; a lift alone isn't a change).
+pub fn line(now: &StylePack, digest: &BTreeMap<i64, Starts>, before: Option<&StylePack>) -> String {
+    let count = |n: usize| if n == 1 { "champion" } else { "champions" };
+    let two = now.champions.values().filter(|c| c.starts.len() == 2).count();
+    let one = now.champions.values().filter(|c| augur_core::start::sets(c).len() == 1).count();
+    let kept = |id: &i64| now.champions.get(id).is_some_and(|c| !c.starts.is_empty());
+    let on_path = digest.iter().filter(|(id, s)| s.on_path && kept(id)).count();
+    // The items the Start shows, not their lifts: a lift moves a tenth with every refresh.
+    let shown = |p: &StylePack, id: &i64| {
+        p.champions
+            .get(id)
+            .map(augur_core::start::sets)
+            .map(|sets| sets.into_iter().map(|s| s.items).collect::<Vec<_>>())
+    };
+    let changed =
+        now.champions.keys().filter(|id| before.is_none_or(|b| shown(b, id) != shown(now, id))).count();
+    format!(
+        "Start: {two} {} with two rows, {one} with one; {on_path} {} the first item path; changed for {changed} of {} \
+         since the last list.",
+        count(two),
+        if on_path == 1 { "follows" } else { "follow" },
+        now.champions.len()
+    )
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_build_line_counts_two_rows_one_row_the_first_path_and_what_changed() {
+        // Two champions with names for their starts' items.
+        let pack = |one: &str, two: &str| {
+            let json = format!(
+                r#"{{"schema": 1, "version": 1, "patch": "16.23", "styles": [],
+                     "champions": {{"1": {{"damage": "ap", "starts": {one}}}, "62": {{"damage": "ad", "starts": {two}}}}},
+                     "items": {{"1036": "Long Sword", "1055": "Doran's Blade", "3802": "Lost Chapter"}}}}"#
+            );
+            StylePack::from_json(&json).unwrap().0
+        };
+        let now = pack(
+            r#"[{"items": [1055], "lift": 0}, {"items": [1036], "lift": 20}]"#,
+            r#"[{"items": [3802], "lift": 3}]"#,
+        );
+        let before = pack(r#"[{"items": [1055], "lift": 0}]"#, r#"[{"items": [3802], "lift": 1}]"#);
+        let digest = BTreeMap::from([
+            (1, Starts { on_path: true, sets: vec![] }),
+            (62, Starts { on_path: false, sets: vec![] }),
+        ]);
+        assert_eq!(
+            line(&now, &digest, Some(&before)),
+            "Start: 1 champion with two rows, 1 with one; 1 follows the first item path; changed for 1 of 2 \
+             since the last list."
+        );
+        assert!(line(&now, &digest, None).ends_with("changed for 2 of 2 since the last list."));
+    }
     use super::*;
     use crate::builds::tests::items;
     use crate::builds::{Id, Starter};

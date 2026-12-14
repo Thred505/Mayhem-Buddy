@@ -298,6 +298,7 @@ fn build_styles(
     if let Some(before) = &compare_with {
         aramkit::check_against(before, &digest)?;
     }
+    aramkit::check_starts(&digest)?;
     save_digest(&digest)?;
     let aramkit_ref = |id| aramkit::champion_url(aramkit::BASE, &digest.data_path, id);
     // Autos that won't ship take no part in naming.
@@ -368,6 +369,7 @@ fn build_styles(
         paths: &digest.paths,
         fourth: &digest.fourth,
         fallback_paths: &fallback_paths,
+        starts: &digest.starts,
         auto: &auto,
     };
     let built = style_build::build(&edits, &game, previous.as_deref())?;
@@ -456,6 +458,8 @@ fn build_styles(
         builds.iter().filter(|b| !b[0].starters.is_empty()).count(),
         builds.len()
     ));
+    let before = previous.as_deref().and_then(|p| styles::StylePack::from_json(p).ok()).map(|(s, _)| s);
+    wrote.push(starts::line(&built.styles, &digest.starts, before.as_ref()));
     let wod_champions = built.styles.champions.values().filter(|c| !c.wod.is_empty()).count();
     wrote.push(format!(
         "Weapon of Destiny: a first item for {wod_champions} of {} champions; their games are in \
