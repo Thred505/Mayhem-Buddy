@@ -796,6 +796,15 @@ mod tests {
         let c = start(&s, &[1001, 1036]).unwrap();
         assert_eq!(ids(&c.items), vec![1042, 1056, 1054], "two bought: the fifth comes up");
         assert_eq!(c.counts, vec![2, 1, 1]);
+        // The same when two sets fall back to one: the popular set only potions, the better one five.
+        let mut two = two_starts();
+        two.items.insert(1054, "Doran's Shield".into());
+        two.champions.get_mut(&1).unwrap().starts = vec![
+            StartSet { items: vec![2003, 2003], lift: 4 },
+            StartSet { items: vec![1001, 1036, 1042, 1056, 1054], lift: 28 },
+        ];
+        let c = start(&scene(&pack, &two, 1, &[1003], Some(&b)), &[]).unwrap();
+        assert_eq!(ids(&c.items), vec![1001, 1036, 1042, 1056], "a fallback to one set keeps the cap");
     }
 
     #[test]
