@@ -23,6 +23,8 @@ mod exclude;
 // Tests only: per-thread allocation counts for the soaks.
 #[cfg(test)]
 mod heap;
+#[cfg(test)]
+mod ui_soak;
 // Used by the game loop's reader; on Linux its tests only.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod ink;
