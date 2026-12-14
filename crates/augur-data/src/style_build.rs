@@ -341,6 +341,7 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
             .cloned(),
     );
 
+    let (item_gold, parts) = gold_and_parts(&champions, game.items);
     let used: BTreeSet<i64> = styles
         .iter()
         .flat_map(|s| s.items.ap.iter().chain(&s.items.ad).chain(s.champion_items.values().flatten()))
@@ -351,10 +352,12 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
         .chain(champions.values().flat_map(|c| &c.paths).flat_map(|p| &p.items))
         .chain(champions.values().flat_map(|c| &c.fourth).map(|f| &f.id))
         .chain(champions.values().flat_map(|c| &c.starts).flat_map(|s| &s.items))
+        // Every part, so Weapon of Destiny's start (the costliest part starting gold buys) can name it;
+        // its icon comes with the name.
+        .chain(parts.keys())
         .copied()
         .collect();
     let items = used.into_iter().map(|id| (id, game.items.by_id[&id].name.clone())).collect();
-    let (item_gold, parts) = gold_and_parts(&champions, game.items);
 
     let mut next = StylePack {
         schema: SCHEMA,
@@ -1543,7 +1546,7 @@ mod tests {
     #[test]
     fn the_starts_ship_while_their_first_path_is_the_list_s_and_each_set_only_whole() {
         // `with_builds` sells (BUILD_ITEMS) Malignance, Cosmic Drive and Spear of Shojin as finished items,
-        // and Lost Chapter and Ionian Boots as parts; 9999 isn't sold.
+        // and Lost Chapter as a part and Ionian Boots as boots; 9999 isn't sold.
         let path = ItemPath { items: [3118, 4629, 3161], lift: 15 };
         let sets = vec![
             StartSet { items: vec![3802, 3158], lift: 4 },
@@ -1590,6 +1593,18 @@ mod tests {
             "finished items and their parts; Twin is neither"
         );
         assert_eq!(s.parts, BTreeMap::from([(3802, vec![3118])]));
+    }
+
+    #[test]
+    fn every_part_is_named_so_a_destiny_start_can_show_it() {
+        // Lost Chapter (3802) is Malignance's part and no list holds it.
+        let f = with_builds();
+        let s = run_fixture(EDITS, None, &Auto::default(), &f).unwrap().styles;
+        assert!(!s.parts.is_empty());
+        for id in s.parts.keys() {
+            assert_eq!(s.items.get(id), Some(&f.items.by_id[id].name), "part {id} is named");
+        }
+        assert_eq!(s.items[&3802], "Lost Chapter");
     }
 
     #[test]
