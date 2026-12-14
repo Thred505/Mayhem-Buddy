@@ -3,7 +3,7 @@
 //! to hold in violet italic beside a margin rule, a style's tip), then the items as icons, or
 //! expanded one per row with its name (a quiet "Destiny" under the Weapon of Destiny item's icon,
 //! a quiet "×2" after a starting item to buy twice), or as item path rows (four icons, an owned one
-//! dimmed with a ✓, and the path's ± after them). On an edgeless elliptical shade; every effect is
+//! dimmed with a ✓, and the path's ± after them, a quiet "popular" after the Start's most-played row's). On an edgeless elliptical shade; every effect is
 //! plain egui, with no blur.
 
 use crate::overlay::{
@@ -53,6 +53,8 @@ const CHECK_POINTS: [Vec2; 3] = [vec2(0.0, 0.55), vec2(0.38, 0.92), vec2(1.0, 0.
 const CHECK_WIDTH: (f32, f32) = (4.0, 2.0);
 /// The word before row 2.
 const OR: &str = "or";
+/// After the Start's most-played row's ±, beside a better-winning row.
+const POPULAR: &str = " popular";
 /// The item icons' corners, and an owned item's dimming under them.
 const CORNER: f32 = 3.0;
 
@@ -116,7 +118,8 @@ pub fn paint(painter: &Painter, combo: &Combo, s: Scale, icons: &mut ItemIcons) 
     }
 }
 
-/// A path row: its icons (an owned one done), its ± ("+3.4%", the "%" quiet) and, on row 2, a quiet
+/// A path row: its icons (an owned one done), its ± ("+3.4%", the "%" quiet, then a quiet "popular"
+/// on the Start's most-played row) and, on row 2, a quiet
 /// "or" against its box's right edge. No plate, box or keyline.
 fn path_row(painter: &Painter, row: &PathRow, at: &place::RowPlace, s: Scale, icons: &mut ItemIcons) {
     for (item, rect) in row.items.iter().zip(&at.icons) {
@@ -133,6 +136,9 @@ fn path_row(painter: &Painter, row: &PathRow, at: &place::RowPlace, s: Scale, ic
         let mut job = LayoutJob::default();
         job.append(&lift_number(lift), 0.0, sans(font.clone(), lift_color(lift), at.lift.height()));
         job.append("%", 0.0, sans(font.clone(), QUIET, at.lift.height()));
+        if row.popular {
+            job.append(POPULAR, 0.0, sans(font.clone(), QUIET, at.lift.height()));
+        }
         let number = painter.layout_job(job);
         outlined_at(painter, &number, at.lift.min, None, SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
     }
@@ -907,6 +913,52 @@ mod tests {
                 lines(&shapes).iter().filter(|t| t.galley.text() == "or").count(),
                 1,
                 "row 2 only, {ppp}"
+            );
+        }
+    }
+
+    /// The Start's two rows: Long Sword and Guardian's Blade (+2.8), then two Daggers (+0.4), popular.
+    fn start_two() -> Combo {
+        let mut c = jinx();
+        c.title = "Start".into();
+        c.rows = vec![
+            row(&[(1036, false), (3177, false)], Some(28)),
+            row(&[(1042, false), (1042, false)], Some(4)),
+        ];
+        c.rows[1].popular = true;
+        c
+    }
+
+    #[test]
+    fn the_popular_row_reads_its_lift_then_a_quiet_popular_and_the_best_row_only_its_lift() {
+        for ppp in [1.0, 1.5] {
+            let shapes = painted(&start_two(), ppp);
+            let t = line(&shapes, "+0.4% popular");
+            assert_eq!(runs(sections(t)), vec![("+0.4% popular".into(), QUIET, LABEL / ppp)], "{ppp}");
+            assert_eq!(t.pos, place::combo(&start_two(), 0, Scale::new(1080, ppp)).rows[1].lift.min);
+            let best = line(&shapes, "+2.8%");
+            assert_eq!(
+                runs(sections(best)),
+                vec![("+2.8".into(), REACHED, LABEL / ppp), ("%".into(), QUIET, LABEL / ppp)]
+            );
+            assert_eq!(lines(&shapes).iter().filter(|t| t.galley.text().contains("popular")).count(), 1);
+        }
+    }
+
+    #[test]
+    fn popular_fits_its_line_box_after_four_icons_at_any_lift() {
+        for ppp in [1.0, 1.5] {
+            let mut c = start_two();
+            c.rows[1] = row(&[(1036, false), (1036, false), (1042, false), (3177, false)], Some(-327));
+            c.rows[1].popular = true;
+            let shapes = painted(&c, ppp);
+            let t = line(&shapes, "\u{2212}32.7% popular");
+            let at = place::combo(&c, 0, Scale::new(1080, ppp)).rows[1].lift;
+            assert!(
+                t.pos.x + t.galley.size().x <= at.right() + 0.01,
+                "{ppp}: {} past {}",
+                t.galley.size().x,
+                at.width()
             );
         }
     }

@@ -207,6 +207,12 @@ fn two_thousand_passes_keep_textures_galleys_memory_and_heap_flat() {
     let paths = paths_scene(&item_ids);
     soak("tracker while dead, two path rows", |_, ui, icons| paint(ui.painter(), &paths, icons));
 
+    let mut start = paths_scene(&item_ids);
+    let combo = start.combo.as_mut().expect("the tracker");
+    combo.title = "Start".into();
+    combo.rows[1].popular = true;
+    soak("Start, two rows, the second popular", |_, ui, icons| paint(ui.painter(), &start, icons));
+
     // Alive, the haste goes up as you buy: a new number, and a new colour now and then.
     soak("compact tracker, haste changing every pass", |pass, ui, icons| {
         let overlay = tracker_scene(&item_ids, 60 + (pass % 211) as u32, false);

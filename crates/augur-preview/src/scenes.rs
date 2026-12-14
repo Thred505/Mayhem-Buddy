@@ -344,6 +344,23 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         destiny: false,
         counts: vec![1, 2, 1],
     };
+    // Corki after his first pick: the better-winning start, then the most played, popular.
+    let start_rows = {
+        let row = |items: &[(i64, &str)], lift: i16, popular: bool| PathRow {
+            items: items.iter().map(|(id, n)| RowItem { item: item(*id, n), owned: false }).collect(),
+            lift: Some(lift),
+            popular,
+        };
+        Combo {
+            rows: vec![
+                row(&[(1036, "Long Sword"), (3177, "Guardian's Blade")], 39, false),
+                row(&[(1036, "Long Sword"), (1037, "Pickaxe")], 14, true),
+            ],
+            items: vec![],
+            counts: vec![],
+            ..start.clone()
+        }
+    };
     let mut tahm_two_left = tahm(false);
     tahm_two_left.track =
         Some(Track::Needs { picks: vec!["Tank Engine".into(), "Goliath".into()], progress: Progress::Far });
@@ -361,6 +378,7 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         ("combo-ezreal-expanded", ezreal, false, true, false),
         ("combo-destiny-expanded", urgot, true, true, false),
         ("combo-start", start, false, true, false),
+        ("combo-start-two-rows", start_rows, false, true, false),
     ];
     for (name, combo, grey, shop, timer) in &shots {
         let mut icons = ItemIcons::new(icons.clone());
