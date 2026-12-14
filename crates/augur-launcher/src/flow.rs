@@ -138,13 +138,27 @@ impl Launcher<'_> {
 
     fn update(&self, installed: Option<Version>, manifest: &Manifest, bytes: &[u8]) -> bool {
         let status = Status::new(manifest.version, installed.is_none(), manifest.size);
-        let mut started = false;
+        let mut started = None;
         self.system.with_splash(&status, &mut || {
             // However the work ends, even in a panic, the splash hears that it's over.
             let _over = Over(&status);
-            started = self.download_and_run(installed, manifest, bytes, &status);
+            // A bug in the work mustn't leave nothing running: see below.
+            let work = || self.download_and_run(installed, manifest, bytes, &status);
+            started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok();
         });
-        started
+        started.unwrap_or_else(|| {
+            // The panic hook has logged the bug itself. An app it had already started keeps running.
+            self.log.line("the update stopped on a bug");
+            if self.system.app_running() {
+                return true;
+            }
+            // As after a launcher that was cut off: the half download goes, and an app a half swap
+            // moved aside comes back.
+            for line in install::tidy(self.layout) {
+                self.log.line(&line);
+            }
+            self.run_installed(Some(couldnt_install("It stopped on a bug.")))
+        })
     }
 
     fn download_and_run(
@@ -475,6 +489,73 @@ mod tests {
         assert_eq!(system.started(), [(b"MZ app 0.5.0".to_vec(), None)]);
         assert!(system.told().is_empty());
         assert!(w.log_text().contains("installed v0.5.0"), "{}", w.log_text());
+    }
+
+    /// GitHub whose app download hits a bug.
+    struct BuggyDownload(FakeNet);
+
+    impl Net for BuggyDownload {
+        fn get(&self, url: &str, cap: u64) -> Result<Vec<u8>, String> {
+            self.0.get(url, cap)
+        }
+
+        fn download(
+            &self,
+            _url: &str,
+            _cap: u64,
+            _out: &mut dyn std::io::Write,
+            _progress: &mut dyn FnMut(u64) -> bool,
+        ) -> Result<u64, String> {
+            // A panic without the panic hook's message on stderr.
+            std::panic::resume_unwind(Box::new("a bug in the download"));
+        }
+    }
+
+    #[test]
+    fn a_bug_in_the_update_still_starts_the_installed_app() {
+        let w = World::new("flow-update-bug");
+        w.install("0.5.0", b"MZ app 0.5.0");
+        let net = BuggyDownload(w.github("0.6.0", b"MZ app 0.6.0"));
+        let system = FakeSystem::default();
+        let started =
+            Launcher { layout: &w.layout, net: &net, system: &system, keys: &w.keys, log: &w.log }.start();
+        assert!(started);
+        assert_eq!(system.started(), vec![(b"MZ app 0.5.0".to_vec(), None)]);
+        let log = w.log_text();
+        assert!(log.contains("the update stopped on a bug\n"), "{log}");
+        assert!(log.contains("removed a leftover download"), "{log}");
+        assert!(!w.layout.download().exists(), "the half download is tidied away");
+        assert!(system.told().is_empty());
+        assert_eq!(w.app(), b"MZ app 0.5.0");
+    }
+
+    #[test]
+    fn a_bug_in_a_first_install_says_it_couldnt_finish() {
+        let w = World::new("flow-first-bug");
+        let net = BuggyDownload(w.github("0.6.0", b"MZ app 0.6.0"));
+        let system = FakeSystem::default();
+        let started =
+            Launcher { layout: &w.layout, net: &net, system: &system, keys: &w.keys, log: &w.log }.start();
+        assert!(!started);
+        assert!(system.started().is_empty());
+        let told = system.told();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0], "Augur couldn't finish installing. Start Augur again.\n\nIt stopped on a bug.");
+    }
+
+    #[test]
+    fn a_bug_after_the_app_started_starts_no_second_one() {
+        let w = World::new("flow-bug-running");
+        w.install("0.5.0", b"MZ app 0.5.0");
+        let net = BuggyDownload(w.github("0.6.0", b"MZ app 0.6.0"));
+        let Check::Newer { manifest, bytes } = check::check(&net, Some(v("0.5.0")), None, &w.keys) else {
+            panic!("a newer release");
+        };
+        // As if the bug came after the app had started.
+        let system = FakeSystem { app_running: true, ..FakeSystem::default() };
+        let launcher = Launcher { layout: &w.layout, net: &net, system: &system, keys: &w.keys, log: &w.log };
+        assert!(launcher.update(Some(v("0.5.0")), &manifest, &bytes));
+        assert!(system.started().is_empty(), "no second start");
     }
 
     #[test]
