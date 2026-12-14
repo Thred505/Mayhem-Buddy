@@ -811,7 +811,7 @@ fn two_fastest(c: &Cooldowns) -> Option<Vec<String>> {
 mod tests {
     use super::*;
     use crate::items::ITEMS_SAMPLE;
-    use augur_core::styles::{MAX_STARTS, StartSet};
+    use augur_core::styles::MAX_STARTS;
 
     #[test]
     fn the_shipped_list_names_each_champions_styles_apart() {
@@ -1546,18 +1546,25 @@ mod tests {
     #[test]
     fn the_starts_ship_while_their_first_path_is_the_list_s_and_each_set_only_whole() {
         // `with_builds` sells (BUILD_ITEMS) Malignance, Cosmic Drive and Spear of Shojin as finished items,
-        // and Lost Chapter as a part and Ionian Boots as boots; 9999 isn't sold.
+        // and Lost Chapter as a part and Ionian Boots as boots; 9999 isn't sold. Doran's Ring is sold and
+        // only the start holds it, so only the starts can name it.
         let path = ItemPath { items: [3118, 4629, 3161], lift: 15 };
         let sets = vec![
-            StartSet { items: vec![3802, 3158], lift: 4 },
+            StartSet { items: vec![1056, 3158], lift: 4 },
             StartSet { items: vec![3802, 9999], lift: 30 },
         ];
-        let mut f = with_builds();
+        let mut sample: serde_json::Value = serde_json::from_str(BUILD_ITEMS).unwrap();
+        sample["data"].as_object_mut().unwrap().insert(
+            "1056".into(),
+            serde_json::json!({"name": "Doran's Ring", "maps": {"12": true},
+                               "gold": {"purchasable": true, "total": 400}}),
+        );
+        let mut f = Fixture { items: Items::parse(&sample.to_string()).unwrap(), ..with_builds() };
         f.paths = BTreeMap::from([(1, vec![path])]);
         f.starts = BTreeMap::from([(1, Starts { on_path: true, sets: sets.clone() })]);
         let s = run_fixture(EDITS, None, &Auto::default(), &f).unwrap().styles;
         assert_eq!(s.champions[&1].starts, vec![sets[0].clone()], "9999 isn't sold: that set goes");
-        assert!(s.items.contains_key(&3802) && s.items.contains_key(&3158), "a start's items are named");
+        assert_eq!(s.items[&1056], "Doran's Ring", "a start's items are named");
         // The list's first path is no longer the digest's (one item isn't sold): the starts don't follow it.
         f.paths = BTreeMap::from([(1, vec![ItemPath { items: [3118, 4629, 9999], lift: 20 }, path])]);
         let s = run_fixture(EDITS, None, &Auto::default(), &f).unwrap().styles;
@@ -1726,6 +1733,7 @@ mod tests {
         );
         assert_eq!(s.parts, BTreeMap::from([(3802, vec![3118])]), "parts only of listed items");
         assert!(!s.items.contains_key(&3065), "gold only: nothing names it");
+        assert!(!s.items.contains_key(&3067), "no unlisted item's part is named");
     }
 
     #[test]

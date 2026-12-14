@@ -1,8 +1,8 @@
 //! ARAMKit (aramkit.com) public data. Its terms allow republishing its data with credit ("Data:
 //! aramkit.com") and ask for no heavy load, so champion files are fetched one a second and only
 //! when ARAMKit publishes a new data set; a download that stops part way resumes where it stopped.
-//! Rates are compared here, in `builds` and in `paths`. Only the item paths' and 4th items' lifts
-//! leave them, and no game counts.
+//! Rates are compared here, in `builds`, in `paths` and in `starts`. Only the item paths', 4th items' and
+//! starting sets' lifts leave them, and no game counts.
 
 use crate::builds::{self, ChampionBuilds};
 use crate::items::Items;
@@ -30,10 +30,10 @@ pub const STRONG_LIFT_OVER_MEDIAN: f64 = 0.015;
 pub const MIN_PAIRS_TO_JUDGE: usize = 5;
 /// The most pairs kept per champion, best lift first.
 pub const MAX_PAIRS: usize = 3;
-/// Goes up whenever the pair rule above, the build rule (`builds`) or the path rule (`paths`)
-/// changes, so a saved digest made by an older rule is read again instead of reused. 6: builds
-/// keep their starting items. 7: each champion's item paths and 4th items, with their lifts. 8: each
-/// champion's starting sets on its first item path, with their lifts.
+/// Goes up whenever the pair rule above, the build rule (`builds`), the path rule (`paths`) or the
+/// start rule (`starts`) changes, so a saved digest made by an older rule is read again instead of
+/// reused. 6: builds keep their starting items. 7: each champion's item paths and 4th items, with their
+/// lifts. 8: each champion's starting sets on its first item path, with their lifts.
 pub const RULE: u32 = 8;
 const MAX_FILE: usize = 2 * 1024 * 1024;
 /// `data/versions.json` is a few hundred bytes.
@@ -42,11 +42,11 @@ const VERSIONS_MAX_BYTES: u64 = 64 * 1024;
 const RANKINGS_MAX_BYTES: u64 = 4 * 1024 * 1024;
 
 /// What the build keeps from one ARAMKit data set: the pairs that passed, each champion's builds as
-/// ids, and its item paths and 4th items as ids with their lifts. No game counts, and no other
-/// rates.
+/// ids, and its item paths, 4th items and starting sets as ids with their lifts. No game counts, and no
+/// other rates.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Digest {
-    /// The pair, build or path rule that made it (`RULE`).
+    /// The pair, build, path or start rule that made it (`RULE`).
     #[serde(default)]
     pub rule: u32,
     /// The Data Dragon version its items were judged with (AP/AD weights, finished and sold items).
@@ -515,7 +515,6 @@ fn read_champion(
 
 #[cfg(test)]
 mod tests {
-    use crate::starts;
     use augur_core::styles::StartSet;
     /// True when every number in the value is a whole number (no leaked rate).
     fn whole(v: &serde_json::Value) -> bool {
@@ -908,6 +907,11 @@ mod tests {
         let d =
             fetch_digest(&f, "B", None, Duration::ZERO, &crate::builds::tests::items(), "16.23.1").unwrap();
         assert_eq!(d.builds[&1].builds[0].starters, vec![2003, 2003, 1055]);
+        // No path here, so the main build's routes give the start; its route has no win rate: no lift.
+        assert_eq!(
+            d.starts[&1],
+            Starts { on_path: false, sets: vec![StartSet { items: vec![2003, 2003, 1055], lift: 0 }] }
+        );
         let json = d.to_json();
         assert!(json.contains(r#""starters": [2003, 2003, 1055]"#), "{json}");
         assert!(!json.contains("sample") && !json.contains("0.4"), "no counts or rates: {json}");

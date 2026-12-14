@@ -14,7 +14,8 @@ use std::collections::BTreeMap;
 
 /// A start needs this many games, summed over the routes.
 pub const MIN_START_GAMES: u64 = 1_000;
-/// The second set needs this share of the routes' listed start games, so a rare odd start never shows…
+/// The second set needs this share of the games of all the pooled valid starts (not those skipped as
+/// only potions, unsold or too big), so a rare odd start never shows…
 pub const MIN_BEST_SHARE: f64 = 0.05;
 /// …and to beat the most played by this much (half a point), so near ties stay one row.
 pub const MIN_BEST_GAIN: f64 = 0.005;
@@ -316,10 +317,12 @@ mod tests {
     #[test]
     fn win_rates_are_judged_on_their_own_routes_and_summed_over_them() {
         // Lost Chapter only on a route that wins anyway, level with it: no better than Doran's Blade, which
-        // beats its own, weaker route by 2 points on 4,000 games: 4,000 × 0.02 / 5,000 = 0.016.
-        let rich = route(10_000, Some(0.60), &[(3_000, Some(0.60), &[3802])]);
+        // is on both routes and beats each: 2,000 games 4 points over the rich one, 4,000 games 2 points over
+        // the poor one. 2,000 × 0.04 + 4,000 × 0.02 = 160 over 6,000 + 1,000 games = 0.0229 → +23 (a start
+        // that kept only one route's gain would show 80 over 7,000 = +11, or 16 over the poor route alone).
+        let rich = route(10_000, Some(0.60), &[(3_000, Some(0.60), &[3802]), (2_000, Some(0.64), &[1055])]);
         let poor = route(30_000, Some(0.45), &[(9_000, Some(0.45), &[1036]), (4_000, Some(0.47), &[1055])]);
-        assert_eq!(picked(&[rich, poor]), vec![set(&[1036], 0), set(&[1055], 16)]);
+        assert_eq!(picked(&[rich, poor]), vec![set(&[1036], 0), set(&[1055], 23)]);
     }
 
     #[test]
@@ -360,9 +363,19 @@ mod tests {
     }
 
     #[test]
+    fn a_start_of_four_items_is_kept_and_a_most_played_start_nobody_rated_has_no_second_row() {
+        // Four items besides potions is the most a row holds: Long Sword four times is kept.
+        let four = route(9_000, Some(0.5), &[(2_000, Some(0.5), &[1036, 1036, 1036, 1036, 2003])]);
+        assert_eq!(picked(&[four]), vec![set(&[1036, 1036, 1036, 1036, 2003], 0)]);
+        // The most played has no win rate to judge by, so no start can beat it, however clearly it wins.
+        let r = route(50_000, Some(0.5), &[(20_000, None, &[3802]), (5_000, Some(0.6), &[1055])]);
+        assert_eq!(picked(&[r]), vec![set(&[3802], 0)]);
+    }
+
+    #[test]
     fn a_start_inside_the_most_played_one_or_around_it_is_never_the_second() {
-        // Long Sword alone wins far more than Long Sword + Lost Chapter, and a third start with both and Doran's
-        // Blade too; neither may be the second row. Doran's Blade alone may.
+        // Long Sword alone wins far more than Long Sword + Lost Chapter, and a third start with both and
+        // Doran's Blade too; neither may be the second row. Doran's Blade alone may.
         let r = |extra: &[(u64, Option<f64>, &[i64])]| {
             let mut sets: Vec<(u64, Option<f64>, &[i64])> = vec![(8_000, Some(0.5), &[1036, 3802])];
             sets.extend_from_slice(extra);
