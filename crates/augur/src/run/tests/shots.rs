@@ -359,7 +359,7 @@ fn a_due_shot_waits_for_the_one_saving_and_ten_seconds_of_saving_stop_the_shots(
 fn a_run_with_shots_starts_by_clearing_the_last_run_s() {
     let dir = logs_dir("shots-start");
     std::fs::create_dir_all(&dir).unwrap();
-    for n in ["shot-bench.png", "shot-game-cards.part", "band-000000000000001.png"] {
+    for n in ["shot-bench.png", "shot-game-cards.part", "game-000000000000001.log"] {
         std::fs::write(dir.join(n), b"x").unwrap();
     }
     let (ocr, t0, asked) = (three_cards(), Instant::now(), Asked::default());
@@ -368,6 +368,7 @@ fn a_run_with_shots_starts_by_clearing_the_last_run_s() {
     tick_at(&mut r, &mut env, t0);
     tick_at(&mut r, &mut env, ms(t0, 5000));
     assert!(!dir.join("shot-bench.png").exists() && !dir.join("shot-game-cards.part").exists());
+    assert!(dir.join("game-000000000000001.log").exists(), "only the shots' own names go");
     let log = read_log(&dir, "augur.log");
     assert_eq!(log.matches(" Shots: on; removed 2 from the last run\n").count(), 1, "{log}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -390,4 +391,64 @@ fn without_a_grabber_there_are_no_shots_and_no_files_touched() {
     assert!(!log.contains(" Shot") && shot_lines(&dir).is_empty(), "{log}");
     assert!(dir.join("shot-bench.png").exists(), "shots off: nothing of theirs is touched");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_first_cards_wait_for_league_in_front_and_out_of_fullscreen() {
+    let dir = logs_dir("shots-cards-filters");
+    let (ocr, t0, asked) = (three_cards(), Instant::now(), Asked::default());
+    // The cards are up before the shots are on, so each filter is met with the cards already up.
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, true, false);
+    tick_at(&mut r, &mut env, t0);
+    assert!(r.tracker.cards_up());
+    let mut r = r.with_grabber(grabber(&asked));
+    r.set_ink_in_captures(true);
+    env.window = Some(Window { rect: CLIENT, foreground: false });
+    pass(&mut r, &mut env, t0, 200);
+    assert!(r.tracker.cards_up() && asked.lock().unwrap().is_empty(), "League behind");
+    env.window = Some(Window { rect: CLIENT, foreground: true });
+    r.fullscreen = true;
+    pass(&mut r, &mut env, t0, 400);
+    assert!(r.tracker.cards_up() && asked.lock().unwrap().is_empty(), "in Fullscreen");
+    r.fullscreen = false;
+    pass(&mut r, &mut env, t0, 600);
+    assert_eq!(*asked.lock().unwrap(), [CLIENT]);
+    let lines = shot_lines(&dir);
+    let want = ", first cards; game window 1920x1080 at 100,50; the overlay's marks may show; monitor ";
+    assert!(lines.len() == 1 && lines[0].contains(want), "{lines:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_champion_select_that_stops_answering_takes_no_bench_shot() {
+    let dir = logs_dir("shots-404");
+    let (ocr, t0, asked) = (three_cards(), Instant::now(), Asked::default());
+    let (mut r, mut env) = in_champ_select(&ocr, &dir, t0, grabber(&asked));
+    // You hold a champion at the first read; from 1000 champion select answers 404 (a dodge the
+    // gameflow hasn't caught yet): its "bench" is no bench to take.
+    env.benched(99, &[10, 238, 1]);
+    pass(&mut r, &mut env, t0, 0);
+    env.lcu.insert(riot::CHAMP_SELECT.into(), (404, String::new()));
+    for at in [1000, 2000, 3000, 4000, 5000] {
+        pass(&mut r, &mut env, t0, at);
+    }
+    assert!(asked.lock().unwrap().is_empty(), "{:?}", shot_lines(&dir));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_run_whose_logs_are_off_takes_no_shots() {
+    let dir = logs_dir("shots-logs-off");
+    std::fs::write(&dir, b"a file where the logs folder goes").unwrap();
+    let (ocr, t0, asked) = (three_cards(), Instant::now(), Asked::default());
+    let (mut r, mut env) = in_champ_select(&ocr, &dir, t0, grabber(&asked));
+    assert!(!r.view().logs_on);
+    env.benched(99, &[10, 238, 1]);
+    for at in [0, 1000, 2000, 3000] {
+        pass(&mut r, &mut env, t0, at);
+    }
+    assert!(asked.lock().unwrap().is_empty(), "no copy for a save that can't happen");
+    let _ = std::fs::remove_file(&dir);
 }

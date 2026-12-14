@@ -404,7 +404,7 @@ pub struct Runner<'a> {
     /// The spells for a champion: `LobbySpells::new`, or the tests' own.
     spells_for: fn(&DataPack, &StylePack, i64) -> Option<LobbySpells>,
     /// TEMPORARY (shots): the screenshots for measuring the bench's places.
-    shots: shots::Shots,
+    shots: shots::Shots, // TEMPORARY (shots)
 }
 
 /// The lines above the cards with `why` added where there's room: with no line, the style's name
@@ -807,7 +807,7 @@ impl<'a> Runner<'a> {
             self.read_window(env);
         }
         // TEMPORARY (shots): after the pass's reads and its look, so no read waits for a shot.
-        self.take_shots(env, now);
+        self.take_shots(env, now); // TEMPORARY (shots)
         self.check_history(env, now);
         let status = self.status();
         if self.shown != Some(status) {

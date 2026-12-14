@@ -208,8 +208,8 @@ running and answering, and its window mode. `augur.exe --data` prints the data s
 For a while Augur also saves screenshots in the same folder, which help measure where the
 champion-select bench sits: `shot-card-pick.png` (the opening card pick), `shot-bench.png` (the
 bench once you hold a champion) and `shot-game-cards.png` (the first cards of a game). Each shows
-everything on the monitor League is on, so look at them before you send the folder to anyone. They
-never leave your PC, each start deletes the last run's, and "Clear logs" deletes them.
+everything on the monitor League is on, so look at them before you send the folder to anyone. Augur
+never uploads them; each start deletes the last run's, and "Clear logs" deletes them.
 
 `--check`, `--watch` and `--data` print to the terminal they're started from. `augur.exe` has no
 console of its own, so cmd shows its prompt before the output; `start /wait augur.exe --check`

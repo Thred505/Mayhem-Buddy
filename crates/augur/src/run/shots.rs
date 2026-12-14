@@ -59,13 +59,32 @@ pub fn ours(name: &str) -> bool {
     KINDS.iter().any(|k| name == k.file() || name == k.part())
 }
 
-/// Delete the shots, and the parts, an earlier run left in `dir`. How many went.
-pub fn clear_old(dir: &Path) -> usize {
-    KINDS
-        .iter()
-        .flat_map(|k| [k.file(), k.part()])
-        .filter(|name| std::fs::remove_file(dir.join(name)).is_ok())
-        .count()
+/// Delete the shots, and the parts, an earlier run left in `dir`: how many went, and the names of
+/// those that are still there (held by another program).
+pub fn clear_old(dir: &Path) -> (usize, Vec<&'static str>) {
+    let (mut removed, mut stayed) = (0, Vec::new());
+    for name in KINDS.iter().flat_map(|k| [k.file(), k.part()]) {
+        let path = dir.join(name);
+        if std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+        } else if path.exists() {
+            stayed.push(name);
+        }
+    }
+    (removed, stayed)
+}
+
+/// The first pass's line: what the start removed, and any earlier shot that stayed, so it isn't
+/// taken for this run's.
+fn on_line(removed: usize, stayed: &[&str]) -> String {
+    let mut line = "Shots: on".to_string();
+    if removed > 0 {
+        line += &format!("; removed {removed} from the last run");
+    }
+    if !stayed.is_empty() {
+        line += &format!("; couldn't remove the last run's {}", stayed.join(", "));
+    }
+    line
 }
 
 /// A monitor a shot can take: not empty, and at most `MAX_PIXELS`.
@@ -108,8 +127,8 @@ pub struct Saved {
 pub fn save(dir: &Path, kind: Kind, grab: Grab) -> Result<Saved, String> {
     let started = Instant::now();
     let Grab { mut bgra, w, h, monitor, scale, took } = grab;
-    to_rgb(&mut bgra, w, h)?;
     std::fs::create_dir_all(dir).map_err(|e| format!("couldn't make the logs folder: {e}"))?;
+    to_rgb(&mut bgra, w, h)?;
     let (part, file) = (dir.join(kind.part()), dir.join(kind.file()));
     // The time is read once the PNG is written: the rename keeps the file's time.
     let written = write_png(&part, &bgra, w, h).map(|()| crate::report::local_time()).and_then(|time| {
@@ -232,8 +251,8 @@ struct Running {
 pub struct Shots {
     /// `None`: no shots this run.
     grabber: Option<Grabber>,
-    /// How many of the last run's shots went as this run started: said at the first pass.
-    cleared: Option<usize>,
+    /// What the start removed of the last run's shots, and what stayed: said at the first pass.
+    cleared: Option<(usize, Vec<&'static str>)>,
     running: Option<Running>,
     card_pick_tried: bool,
     game_cards_tried: bool,
@@ -248,8 +267,10 @@ pub struct Shots {
 }
 
 impl Shots {
-    /// The shots of a run whose logs go to `logs`. With a grabber, the last run's shots go first.
+    /// The shots of a run whose logs go to `logs`. With a grabber, the last run's shots go first. With
+    /// no logs folder, none: a copy would only fail on the folder.
     pub fn new(grabber: Option<Grabber>, logs: &Path) -> Shots {
+        let grabber = grabber.filter(|_| logs.is_dir());
         let cleared = grabber.as_ref().map(|_| clear_old(logs));
         Shots { grabber, cleared, ..Shots::default() }
     }
@@ -261,12 +282,8 @@ impl Shots {
             return Vec::new();
         }
         let mut lines = Vec::new();
-        if let Some(n) = self.cleared.take() {
-            lines.push(if n == 0 {
-                "Shots: on".into()
-            } else {
-                format!("Shots: on; removed {n} from the last run")
-            });
+        if let Some((removed, stayed)) = self.cleared.take() {
+            lines.push(on_line(removed, &stayed));
         }
         lines.extend(self.ended(now));
         if self.stopped {
@@ -435,7 +452,10 @@ impl<'a> Runner<'a> {
     /// The shots' look at this pass (`Shots::pass`), from what it read; their lines are said.
     /// Once a pass, after its reads and its look.
     pub(super) fn take_shots(&mut self, env: &mut dyn Env, now: Instant) {
-        let lobby = (self.champ_select && self.bench_read_at.is_some()).then(|| Lobby {
+        // Only while the last read answered: a 404 mid-select (a dodge the gameflow hasn't caught)
+        // leaves a stale champion and no bench.
+        let answered = self.bench_read_at.is_some() && self.bench.is_some();
+        let lobby = (self.champ_select && answered).then(|| Lobby {
             holding: self.spells_champion.is_some(),
             bench: bench_count(self.bench.as_ref()),
             client: self.client,
@@ -584,17 +604,28 @@ mod tests {
     }
 
     #[test]
-    fn an_earlier_run_s_shots_are_cleared_and_nothing_else() {
+    fn an_earlier_run_s_shots_are_cleared_and_one_that_stays_is_named() {
         let dir = dir("old");
         std::fs::create_dir_all(&dir).unwrap();
         for n in ["shot-bench.png", "shot-card-pick.part", "augur.log", "band-000000000000001.png"] {
             std::fs::write(dir.join(n), b"x").unwrap();
         }
-        assert_eq!(clear_old(&dir), 2);
-        assert_eq!(names(&dir), ["augur.log", "band-000000000000001.png"]);
-        assert_eq!(clear_old(&dir), 0);
-        assert_eq!(clear_old(&dir.join("missing")), 0, "no folder, nothing to clear");
+        // One that can't be deleted (here a folder in its place; on Windows, an editor holding it).
+        std::fs::create_dir_all(dir.join("shot-game-cards.png").join("busy")).unwrap();
+        assert_eq!(clear_old(&dir), (2, vec!["shot-game-cards.png"]));
+        assert_eq!(names(&dir), ["augur.log", "band-000000000000001.png", "shot-game-cards.png"]);
+        assert_eq!(clear_old(&dir.join("missing")), (0, vec![]), "no folder, nothing to clear");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_first_line_says_what_the_start_removed_and_what_stayed() {
+        assert_eq!(on_line(0, &[]), "Shots: on");
+        assert_eq!(on_line(2, &[]), "Shots: on; removed 2 from the last run");
+        assert_eq!(
+            on_line(1, &["shot-bench.png", "shot-bench.part"]),
+            "Shots: on; removed 1 from the last run; couldn't remove the last run's shot-bench.png, shot-bench.part"
+        );
     }
 
     #[test]
