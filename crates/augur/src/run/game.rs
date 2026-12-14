@@ -21,6 +21,11 @@ impl<'a> Runner<'a> {
             }
         }
         self.say("Mayhem game started");
+        // What memory the game starts from: champion select's share shows against the last end.
+        if let Some(held) = env.resources() {
+            self.say(&crate::resources::start_line(&held, self.last_end.as_ref()));
+        }
+        self.last_ocr = None;
         if self.reading_off
             && let Some(g) = self.game_log.as_mut()
         {
@@ -135,6 +140,11 @@ impl<'a> Runner<'a> {
         if let Some(held) = env.resources() {
             self.say(&held.line(self.resources_said.as_ref()));
             self.resources_said = Some(held);
+            self.last_end = Some(held);
+            if let Some(memory) = env.memory() {
+                let last_ocr = self.last_ocr.map(|at| now.saturating_duration_since(at));
+                self.say(&memory.line(last_ocr));
+            }
         }
         (self.tracker, self.counts) = (Tracker::default(), Vec::new());
         (self.next_scan, self.fast_until, self.fullscreen, self.failing_since) = (None, None, false, None);

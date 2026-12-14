@@ -7,7 +7,7 @@ use crate::api_log::ApiLog;
 use crate::ink::{self, Ink};
 use crate::reader_log::ReaderLog;
 use crate::report::{LOG_CAP, Log, clear_bands, clear_logs, keep_newest, old_path, save_band, stamp_after};
-use crate::resources::Resources;
+use crate::resources::{Memory, Resources};
 use crate::watch::{Seen, Watch};
 use augur_core::builds::lift_number;
 use augur_core::combo::{self, AFTER_RESPAWN, Combo};
@@ -162,6 +162,11 @@ pub trait Env {
     /// What this process holds of the system's resources now, and the most so far; `None` when the
     /// system doesn't say (and off Windows).
     fn resources(&mut self) -> Option<Resources> {
+        None
+    }
+    /// What private memory is made of now, by overlapping views; `None` when the system doesn't
+    /// say (and off Windows).
+    fn memory(&mut self) -> Option<Memory> {
         None
     }
 }
@@ -326,6 +331,10 @@ pub struct Runner<'a> {
     games: u64,
     /// The last `Resources` line's numbers this run, for the next line's changes.
     resources_said: Option<Resources>,
+    /// The last game's end as it was left, for the next game's start line.
+    last_end: Option<Resources>,
+    /// When a look last ran OCR this game.
+    last_ocr: Option<Instant>,
     /// The client's id for the game counted last: a game started again with the same id (its session
     /// lost for a moment during the loading screen, or the client restarted) still counts once. A game
     /// counted before its id came takes the id when it comes.
@@ -474,6 +483,8 @@ impl<'a> Runner<'a> {
             game_names: BTreeMap::new(),
             games: 0,
             resources_said: None,
+            last_end: None,
+            last_ocr: None,
             counted: None,
             fields_saved: false,
             whys_shown: BTreeSet::new(),

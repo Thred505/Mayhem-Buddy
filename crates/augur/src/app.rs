@@ -278,6 +278,8 @@ fn overlay_pass(
     // which eframe takes as visible. If occlusion starts being reported, the overlay stays hidden
     // for good, with only "couldn't be drawn" in augur.log; then try sending the overlay
     // `ViewportCommand::RequestPaintWhileHidden` when the game loop publishes (`Windows::overlay`).
+    // For the memory line at each game's end; a moment of the Context's lock.
+    crate::resources::set_atlas(ui.ctx().fonts(|f| f.font_image_resolution()));
     let cover = overlay_cover(&drawn);
     let paint = lock(overlay).show(cover.rect(), Instant::now(), ui.ctx());
     let (failed, excluded) = {

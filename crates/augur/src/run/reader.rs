@@ -99,6 +99,9 @@ impl<'a> Runner<'a> {
         }
         let seen = self.watch.look(self.ocr, &self.matcher, &bgra, w, h, now, marks_up);
         self.reader.look(captured - started, captured.elapsed(), self.watch.read_text());
+        if self.watch.read_text() {
+            self.last_ocr = Some(now);
+        }
         self.cards_gone = matches!(seen, Seen::NoCards);
         // An unread look, or a `Same` that repeats one (a read's `Same` keeps its slots).
         let unread =

@@ -73,4 +73,7 @@ impl Env for WinEnv {
     fn resources(&mut self) -> Option<crate::resources::Resources> {
         super::resources()
     }
+    fn memory(&mut self) -> Option<crate::resources::Memory> {
+        Some(super::memory())
+    }
 }

@@ -134,3 +134,68 @@ pub fn resources() -> Option<crate::resources::Resources> {
         })
     }
 }
+
+/// What private memory is made of now, by views that overlap. What Windows can't say is left at 0 or
+/// `None`, and the line leaves it out. All in kernel32, so no new DLL is loaded. Only the process
+/// heap is summarised: another component's heap may be unserialised, or destroyed while it's read.
+pub fn memory() -> crate::resources::Memory {
+    use crate::resources::{BIG, Memory};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows::Win32::System::Memory::{
+        GetProcessHeap, GetProcessHeaps, HEAP_SUMMARY, MEM_COMMIT, MEM_PRIVATE, MEMORY_BASIC_INFORMATION,
+        VirtualQuery,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+    use windows::core::{BOOL, s, w};
+    let started = std::time::Instant::now();
+    let mut m = Memory::default();
+    // Every committed private region, from address 0 while Windows answers.
+    let mut at = 0usize;
+    loop {
+        let mut region = MEMORY_BASIC_INFORMATION::default();
+        let size = std::mem::size_of::<MEMORY_BASIC_INFORMATION>();
+        let at_ptr = std::ptr::without_provenance::<core::ffi::c_void>(at);
+        if unsafe { VirtualQuery(Some(at_ptr), &mut region, size) } == 0 {
+            break;
+        }
+        let bytes = region.RegionSize as u64;
+        if region.State == MEM_COMMIT && region.Type == MEM_PRIVATE {
+            m.private += bytes;
+            if bytes >= BIG {
+                m.big += 1;
+            }
+            let place = m.largest.iter().position(|&b| bytes > b).unwrap_or(m.largest.len());
+            if place < 5 {
+                m.largest.insert(place, bytes);
+                m.largest.truncate(5);
+            }
+        }
+        match region.BaseAddress.addr().checked_add(region.RegionSize) {
+            Some(next) if next > at => at = next,
+            _ => break,
+        }
+    }
+    // `HeapSummary` looked up by name: Microsoft gives build 20348 as its first, and an import this
+    // Windows lacks stops the exe from loading. Never the `windows` crate's own, which imports it.
+    type Summary = unsafe extern "system" fn(HANDLE, u32, *mut HEAP_SUMMARY) -> BOOL;
+    m.heap = unsafe {
+        let found =
+            GetModuleHandleW(w!("kernel32.dll")).ok().and_then(|k| GetProcAddress(k, s!("HeapSummary")));
+        found.zip(GetProcessHeap().ok()).and_then(|(f, heap)| {
+            let summary = std::mem::transmute::<unsafe extern "system" fn() -> isize, Summary>(f);
+            let mut sum =
+                HEAP_SUMMARY { cb: std::mem::size_of::<HEAP_SUMMARY>() as u32, ..Default::default() };
+            summary(heap, 0, &mut sum).as_bool().then_some((sum.cbAllocated as u64, sum.cbCommitted as u64))
+        })
+    };
+    // How many heaps there are: an empty list gets the count (0 when the call fails).
+    m.heaps = unsafe { GetProcessHeaps(&mut []) };
+    let mut handles = 0u32;
+    if unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut handles) }.is_ok() {
+        m.handles = handles;
+    }
+    m.atlas = crate::resources::atlas();
+    m.read = started.elapsed();
+    m
+}

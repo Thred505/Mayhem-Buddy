@@ -48,6 +48,31 @@ struct Counted {
     lobbies: Vec<Option<Lobby>>,
 }
 
+/// `Counted` whose system says what it holds, so each game's start and end say their memory lines.
+fn with_memory() -> Counted {
+    let mut e = Counted::default();
+    let mb = 1 << 20;
+    e.env.resources = Some(Resources {
+        gdi: 37,
+        gdi_most: 40,
+        user: 31,
+        user_most: 32,
+        private: 104 * mb,
+        private_most: 152 * mb,
+    });
+    e.env.memory = Some(crate::resources::Memory {
+        private: 111 * mb,
+        largest: vec![20 * mb, 8 * mb, 4 * mb, 2 * mb, 2 * mb],
+        big: 3,
+        heap: Some((61 * mb, 70 * mb)),
+        heaps: 3,
+        handles: 412,
+        atlas: Some((16384, 64)),
+        read: std::time::Duration::from_millis(3),
+    });
+    e
+}
+
 /// `Counted` as `run` starts: the overlay window has nothing to show yet.
 fn like_app() -> Counted {
     Counted { shown: Some(Overlay::default()), lobby_shown: Some(None), ..Counted::default() }
@@ -93,6 +118,12 @@ impl Env for Counted {
     fn clicks(&mut self) -> Vec<(i32, i32)> {
         let clicks = self.env.clicks();
         if self.hooked { clicks } else { vec![] }
+    }
+    fn resources(&mut self) -> Option<Resources> {
+        self.env.resources()
+    }
+    fn memory(&mut self) -> Option<Memory> {
+        self.env.memory()
     }
 }
 
@@ -693,7 +724,7 @@ fn fifty_games_with_restarts_stay_bounded() {
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, soak_pack(), &dir, t0);
     r.swap_styles(super::tests::styles(), "built in", &[]);
-    let mut e = Counted::default();
+    let mut e = with_memory();
     let (cards, w, h) = capture_of(&screen_sized(480, 270, true));
     let empty = capture_of(&screen_sized(480, 270, false)).0;
     // A reroll changes the middle title.
@@ -786,9 +817,10 @@ fn fifty_games_with_restarts_stay_bounded() {
     // start with a client restart log a few more lines.
     let growth: Vec<(u64, u64)> = sizes.windows(2).zip(1..).map(|(w, g)| (g, w[1] - w[0])).collect();
     // At most this many bytes of augur.log a game: 2304, plus 80 for `Card reader time: …`, 160
-    // for `Game data: …`, and 80 for where the game's two card clicks landed (`at x …, y … of the
-    // game window`).
-    let most = 2304 + 80 + 160 + 80;
+    // for `Game data: …`, 80 for where the game's two card clicks landed (`at x …, y … of the
+    // game window`), and the memory lines: 140 for `Memory at the game's start`, 190 for
+    // `Resources at the game's end` and 270 for `Memory after the trim` (131, 186 and 262 measured).
+    let most = 2304 + 80 + 160 + 80 + 140 + 190 + 270;
     for restart in [false, true] {
         let kind: Vec<(u64, u64)> =
             growth.iter().copied().filter(|(g, _)| (g % 10 == 0) == restart).collect();
@@ -841,7 +873,7 @@ fn the_loop_s_heap_is_flat_over_twelve_games() {
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, soak_pack(), &dir, t0);
     r.swap_styles(super::tests::styles(), "built in", &[]);
-    let mut e = Counted::default();
+    let mut e = with_memory();
     let (cards, w, h) = capture_of(&screen_sized(480, 270, true));
     let empty = capture_of(&screen_sized(480, 270, false)).0;
     let rerolled = retitled(&cards, w, h, 255);

@@ -581,6 +581,245 @@ fn a_game_s_end_says_its_resources_and_their_change_since_the_last_game() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+const MB: u64 = 1 << 20;
+
+/// A game's resources, with only the memory set.
+fn held(private: u64, most: u64) -> Resources {
+    Resources { private, private_most: most, ..Resources::default() }
+}
+
+fn split() -> Memory {
+    Memory {
+        private: 111 * MB,
+        largest: vec![20 * MB, 8 * MB],
+        big: 1,
+        heap: Some((61 * MB, 70 * MB)),
+        heaps: 3,
+        handles: 412,
+        atlas: Some((16384, 64)),
+        read: Duration::from_millis(3),
+    }
+}
+
+/// An engine that counts its runs and reads nothing.
+struct Runs(std::cell::Cell<usize>);
+
+impl Ocr for Runs {
+    fn recognize(&self, _bgra: &[u8], _w: u32, _h: u32) -> Option<Vec<augur_core::matcher::Line>> {
+        self.0.set(self.0.get() + 1);
+        Some(vec![])
+    }
+    fn max_side(&self) -> u32 {
+        2600
+    }
+}
+
+/// `tick_until`, giving the time of the last pass in it that ran OCR.
+fn last_run(
+    r: &mut Runner,
+    env: &mut FakeEnv,
+    ocr: &Runs,
+    t0: Instant,
+    from: u64,
+    until: u64,
+) -> Option<u64> {
+    let (mut at, mut last) = (from, None);
+    loop {
+        let runs = ocr.0.get();
+        let next = tick_at(r, env, ms(t0, at)).saturating_duration_since(t0).as_millis() as u64;
+        if ocr.0.get() > runs {
+            last = Some(at);
+        }
+        if at >= until {
+            return last;
+        }
+        at = next.clamp(at + 1, until);
+    }
+}
+
+/// Passes from `from` ms until the game is over; the time of the pass that ended it.
+fn until_over(r: &mut Runner, env: &mut FakeEnv, t0: Instant, from: u64) -> u64 {
+    let mut at = from;
+    while r.status() == Status::InGame {
+        let next = tick_at(r, env, ms(t0, at)).saturating_duration_since(t0).as_millis() as u64;
+        if r.status() != Status::InGame {
+            return at;
+        }
+        at = next.max(at + 1);
+        assert!(at < from + 10_000, "the game didn't end");
+    }
+    at
+}
+
+#[test]
+fn the_start_line_follows_mayhem_game_started_and_is_said_once_a_game() {
+    let dir = logs_dir("start-line");
+    let ocr = FakeOcr(Some(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let first = held(98 * MB, 141 * MB);
+    let mut env = FakeEnv { lock: Some(lock()), resources: Some(first), ..FakeEnv::default() };
+    env.session("InProgress", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 0, 2_000);
+    let line = crate::resources::start_line(&first, None);
+    let (game, augur) = (read_log(&dir, "game-"), read_log(&dir, "augur.log"));
+    assert_eq!((game.matches(&line).count(), augur.matches(&line).count()), (1, 1), "{augur}");
+    // Right after the game's start.
+    let after =
+        |log: &str| log[log.find("Mayhem game started").unwrap()..].lines().nth(1).map(str::to_string);
+    assert_eq!(after(&game).as_deref().map(|l| l.ends_with(&line)), Some(true), "{game}");
+    assert_eq!(after(&augur).as_deref().map(|l| l.ends_with(&line)), Some(true), "{augur}");
+    // The same game started again says it again: the line is about memory now.
+    let session = env.lcu.remove(SESSION).unwrap();
+    tick_until(&mut r, &mut env, t0, 2_000, 9_000);
+    env.lcu.insert(SESSION.into(), session);
+    tick_until(&mut r, &mut env, t0, 9_000, 11_000);
+    let augur = read_log(&dir, "augur.log");
+    assert_eq!(augur.matches("Mayhem game started").count(), 2, "started again");
+    assert_eq!(augur.matches("Memory at the game's start").count(), 2, "{augur}");
+    // The next game's change is from this game's end.
+    env.session("EndOfGame", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 11_000, 13_000);
+    let second = held(104 * MB, 150 * MB);
+    env.resources = Some(second);
+    env.session("InProgress", 2400, 78);
+    tick_until(&mut r, &mut env, t0, 13_000, 15_000);
+    let augur = read_log(&dir, "augur.log");
+    assert_eq!(augur.matches("Memory at the game's start").count(), 3, "{augur}");
+    assert!(augur.contains(&crate::resources::start_line(&second, Some(&first))), "{augur}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_memory_line_follows_the_resources_line_once_a_game() {
+    let dir = logs_dir("memory-line");
+    let ocr = FakeOcr(Some(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let first = held(97 * MB, 131 * MB);
+    let mut env =
+        FakeEnv { lock: Some(lock()), resources: Some(first), memory: Some(split()), ..FakeEnv::default() };
+    overlay_game(&mut r, &mut env, false, false);
+    tick_until(&mut r, &mut env, t0, 0, 4_000);
+    env.session("EndOfGame", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 4_000, 6_000);
+    let (game, augur) = (read_log(&dir, "game-"), read_log(&dir, "augur.log"));
+    for log in [&game, &augur] {
+        assert_eq!(log.matches("Memory after the trim: ").count(), 1, "{log}");
+        let at = |text: &str| log.find(text).unwrap_or_else(|| panic!("{text:?} in {log}"));
+        assert!(at("Card reader: ") < at("Resources at the game's end"), "{log}");
+        assert!(at("Resources at the game's end") < at("Memory after the trim: "), "{log}");
+        // The views as `Memory::line` gives them, then the OCR part and the read.
+        assert!(log.contains("Memory after the trim: 111 MB private in all, the largest blocks 20 and 8 MB (1 of 4 MB or more); the heap uses 61 MB and holds 70 MB; 3 heaps, 412 handles; font atlas 16384x64; "), "{log}");
+    }
+    // The next game says its own.
+    env.memory = Some(Memory { private: 120 * MB, ..split() });
+    env.session("InProgress", 2400, 78);
+    tick_until(&mut r, &mut env, t0, 6_000, 10_000);
+    env.session("EndOfGame", 2400, 78);
+    tick_until(&mut r, &mut env, t0, 10_000, 12_000);
+    let augur = read_log(&dir, "augur.log");
+    assert_eq!(augur.matches("Memory after the trim: ").count(), 2, "{augur}");
+    assert!(augur.contains("Memory after the trim: 120 MB private in all"), "{augur}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn no_memory_lines_when_the_system_doesnt_say() {
+    let dir = logs_dir("memory-none");
+    let ocr = FakeOcr(Some(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    // No resources: none of the lines, whatever the split would say.
+    let mut env = FakeEnv { lock: Some(lock()), memory: Some(split()), ..FakeEnv::default() };
+    env.session("InProgress", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 0, 4_000);
+    env.session("EndOfGame", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 4_000, 6_000);
+    let augur = read_log(&dir, "augur.log");
+    assert!(augur.contains("Game over."), "{augur}");
+    for text in ["Memory at the game's start", "Resources at the game's end", "Memory after the trim"] {
+        assert!(!augur.contains(text), "{text:?} in {augur}");
+    }
+    // Resources but no split: the start and Resources lines, no memory line.
+    (env.resources, env.memory) = (Some(held(97 * MB, 131 * MB)), None);
+    env.session("InProgress", 2400, 78);
+    tick_until(&mut r, &mut env, t0, 6_000, 10_000);
+    env.session("EndOfGame", 2400, 78);
+    tick_until(&mut r, &mut env, t0, 10_000, 12_000);
+    let augur = read_log(&dir, "augur.log");
+    assert_eq!(augur.matches("Memory at the game's start").count(), 1, "{augur}");
+    assert_eq!(augur.matches("Resources at the game's end").count(), 1, "{augur}");
+    assert!(!augur.contains("Memory after the trim"), "{augur}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_last_ocr_run_is_timed_from_the_game_s_end() {
+    let dir = logs_dir("last-ocr");
+    let ocr = Runs(std::cell::Cell::new(0));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv {
+        lock: Some(lock()),
+        resources: Some(held(97 * MB, 131 * MB)),
+        memory: Some(split()),
+        ..FakeEnv::default()
+    };
+    // Cards up and unread: the looks run OCR. Then League goes out of view: no looks.
+    overlay_game(&mut r, &mut env, true, false);
+    let read = last_run(&mut r, &mut env, &ocr, t0, 0, 4_000).expect("OCR ran");
+    env.window = None;
+    assert_eq!(last_run(&mut r, &mut env, &ocr, t0, 4_000, 18_000), None);
+    env.session("EndOfGame", 2400, 77);
+    let end = until_over(&mut r, &mut env, t0, 18_000);
+    let secs = ((end - read) as f64 / 1000.0).round();
+    let augur = read_log(&dir, "augur.log");
+    let want = format!("; the last OCR run was {secs} s before the end; read in 3 ms");
+    assert!(augur.contains(&want), "{want:?} in {augur}");
+    // A game without one.
+    env.session("InProgress", 2400, 78);
+    tick_until(&mut r, &mut env, t0, end, end + 4_000);
+    env.session("EndOfGame", 2400, 78);
+    tick_until(&mut r, &mut env, t0, end + 4_000, end + 6_000);
+    let augur = read_log(&dir, "augur.log");
+    let last = &augur[augur.rfind("Memory after the trim").expect("a second memory line")..];
+    assert!(last.contains("; no OCR ran this game; read in 3 ms"), "{augur}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_last_ocr_run_resets_at_a_game_s_start() {
+    let dir = logs_dir("last-ocr-again");
+    let ocr = Runs(std::cell::Cell::new(0));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv {
+        lock: Some(lock()),
+        resources: Some(held(97 * MB, 131 * MB)),
+        memory: Some(split()),
+        ..FakeEnv::default()
+    };
+    overlay_game(&mut r, &mut env, true, false);
+    assert!(last_run(&mut r, &mut env, &ocr, t0, 0, 4_000).is_some(), "OCR ran");
+    // The client and the game lost a moment, and the same game started again, with League out of
+    // view since: no OCR ran in it.
+    env.window = None;
+    let (session, live) = (env.lcu.remove(SESSION).unwrap(), env.live.take());
+    tick_until(&mut r, &mut env, t0, 4_000, 18_000);
+    assert!(r.watcher.game().is_none(), "the game ended");
+    env.live = live;
+    env.lcu.insert(SESSION.into(), session);
+    tick_until(&mut r, &mut env, t0, 18_000, 20_000);
+    assert_eq!(read_log(&dir, "augur.log").matches("Mayhem game started").count(), 2, "started again");
+    env.session("EndOfGame", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 20_000, 22_000);
+    let augur = read_log(&dir, "augur.log");
+    let last = &augur[augur.rfind("Memory after the trim").expect("a memory line")..];
+    assert!(last.contains("; no OCR ran this game; read in 3 ms"), "{augur}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_clock_set_back_keeps_the_new_games_logs() {
     let dir = logs_dir("clock-back");

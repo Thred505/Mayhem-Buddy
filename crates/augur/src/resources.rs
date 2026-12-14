@@ -1,6 +1,9 @@
 //! What the app holds of Windows' resources at a game's end. Games played one after another in one
 //! run show whether anything grows: a leak shows as a count that climbs game after game.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
 /// GDI and user objects, and private memory in bytes: now, and the most so far this run.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Resources {
@@ -17,7 +20,6 @@ impl Resources {
     /// 98 MB of private memory (+2 MB); the most so far 61 GDI, 40 user, 131 MB", the memory rounded
     /// to the MB. `last` is the last game's line this run; without one the changes are left out.
     pub fn line(&self, last: Option<&Resources>) -> String {
-        let mb = |bytes: u64| (bytes + (1 << 19)) >> 20;
         let (gdi, user, private) = (self.gdi, self.user, mb(self.private));
         let now = match last {
             None => format!(
@@ -36,6 +38,116 @@ impl Resources {
             self.user_most,
             mb(self.private_most)
         )
+    }
+}
+
+/// Private memory in whole MB, as every line shows it.
+fn mb(bytes: u64) -> u64 {
+    (bytes + (1 << 19)) >> 20
+}
+
+/// "Memory at the game's start: 104 MB of private memory (+0 MB since the last game's end); the most
+/// so far 152 MB". `last_end` is the last game's end as it was left, after its trims.
+pub fn start_line(now: &Resources, last_end: Option<&Resources>) -> String {
+    let private = mb(now.private);
+    let change = match last_end {
+        None => "no game before it this run".to_string(),
+        Some(end) => format!("{:+} MB since the last game's end", private as i64 - mb(end.private) as i64),
+    };
+    format!(
+        "Memory at the game's start: {private} MB of private memory ({change}); the most so far {} MB",
+        mb(now.private_most)
+    )
+}
+
+/// A private region this big or bigger counts as a big block.
+pub const BIG: u64 = 4 << 20;
+
+/// What private memory is made of after a game's end trims, by views that overlap: they are compared
+/// game against game, never added up.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Memory {
+    /// Committed private bytes in this process's address space, by a walk of it.
+    pub private: u64,
+    /// The largest committed private regions (five at most), biggest first.
+    pub largest: Vec<u64>,
+    /// How many committed private regions are `BIG` or more.
+    pub big: u32,
+    /// The process heap: bytes in use and bytes it holds committed. `None` when Windows can't say.
+    pub heap: Option<(u64, u64)>,
+    /// Heaps in the process, and handles it holds; 0 when Windows can't say.
+    pub heaps: u32,
+    pub handles: u32,
+    /// The font atlas, as the overlay window last saw it; `None` before its first pass.
+    pub atlas: Option<(u32, u32)>,
+    /// How long the reading took.
+    pub read: Duration,
+}
+
+impl Memory {
+    /// "Memory after the trim: …". `last_ocr` is how long before the game's end the last OCR ran;
+    /// `None` when none ran this game.
+    pub fn line(&self, last_ocr: Option<Duration>) -> String {
+        let mut parts = Vec::new();
+        // The walk: nothing when it found nothing.
+        if self.private > 0 || !self.largest.is_empty() {
+            let mut walk = format!("{} MB private in all", mb(self.private));
+            if !self.largest.is_empty() {
+                let sizes: Vec<String> = self.largest.iter().map(|&b| mb(b).to_string()).collect();
+                let (last, rest) = sizes.split_last().expect("not empty");
+                let (s, list) = if rest.is_empty() {
+                    ("", last.clone())
+                } else {
+                    ("s", format!("{} and {last}", rest.join(", ")))
+                };
+                let big = match self.big {
+                    0 => "none".to_string(),
+                    n => n.to_string(),
+                };
+                walk += &format!(", the largest block{s} {list} MB ({big} of {} MB or more)", mb(BIG));
+            }
+            parts.push(walk);
+        }
+        if let Some((used, held)) = self.heap {
+            parts.push(format!("the heap uses {} MB and holds {} MB", mb(used), mb(held)));
+        }
+        let plural = |n: u32, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+        let counts: Vec<String> = [(self.heaps, "heap"), (self.handles, "handle")]
+            .into_iter()
+            .filter(|&(n, _)| n > 0)
+            .map(|(n, one)| plural(n, one))
+            .collect();
+        if !counts.is_empty() {
+            parts.push(counts.join(", "));
+        }
+        parts.push(match self.atlas {
+            Some((w, h)) => format!("font atlas {w}x{h}"),
+            None => "font atlas not made yet".to_string(),
+        });
+        parts.push(match last_ocr {
+            Some(before) => format!("the last OCR run was {} s before the end", before.as_secs_f64().round()),
+            None => "no OCR ran this game".to_string(),
+        });
+        parts.push(format!("read in {} ms", (self.read.as_micros() + 500) / 1000));
+        format!("Memory after the trim: {}", parts.join("; "))
+    }
+}
+
+/// The font atlas's size as the overlay window last saw it: 0 before its first pass, else width in
+/// the high half and height in the low.
+static FONT_ATLAS: AtomicU64 = AtomicU64::new(0);
+
+/// Called from the overlay window's pass with `font_image_resolution`.
+pub fn set_atlas(size: [usize; 2]) {
+    let side = |n: usize| u32::try_from(n).unwrap_or(u32::MAX) as u64;
+    FONT_ATLAS.store(side(size[0]) << 32 | side(size[1]), Ordering::Relaxed);
+}
+
+/// The atlas size last set, or `None` before any.
+pub fn atlas() -> Option<(u32, u32)> {
+    match FONT_ATLAS.load(Ordering::Relaxed) {
+        0 => None,
+        both => Some(((both >> 32) as u32, both as u32)),
     }
 }
 
@@ -76,5 +188,82 @@ mod tests {
             last.line(Some(&now)),
             "Resources at the game's end: 49 GDI objects (-3 since the last game), 38 user objects (+0), 96 MB of private memory (-2 MB); the most so far 60 GDI, 40 user, 130 MB"
         );
+    }
+
+    const MB: u64 = 1 << 20;
+
+    fn memory() -> Memory {
+        Memory {
+            private: 111 * MB,
+            largest: vec![20 * MB, 8 * MB, 4 * MB, 2 * MB, 2 * MB],
+            big: 3,
+            heap: Some((61 * MB, 70 * MB)),
+            heaps: 3,
+            handles: 412,
+            atlas: Some((16384, 64)),
+            read: Duration::from_micros(3_400),
+        }
+    }
+
+    #[test]
+    fn the_memory_line_gives_every_view_and_the_last_ocr_run() {
+        assert_eq!(
+            memory().line(Some(Duration::from_millis(14_400))),
+            "Memory after the trim: 111 MB private in all, the largest blocks 20, 8, 4, 2 and 2 MB (3 of 4 MB or more); the heap uses 61 MB and holds 70 MB; 3 heaps, 412 handles; font atlas 16384x64; the last OCR run was 14 s before the end; read in 3 ms"
+        );
+    }
+
+    #[test]
+    fn the_memory_line_leaves_out_what_windows_couldn_t_say() {
+        let m = Memory { heap: None, heaps: 0, handles: 0, ..memory() };
+        assert_eq!(
+            m.line(Some(Duration::from_secs(2))),
+            "Memory after the trim: 111 MB private in all, the largest blocks 20, 8, 4, 2 and 2 MB (3 of 4 MB or more); font atlas 16384x64; the last OCR run was 2 s before the end; read in 3 ms"
+        );
+        let one = Memory { largest: vec![5 * MB], big: 1, heaps: 1, handles: 0, ..memory() };
+        assert!(one.line(None).contains(
+            "the largest block 5 MB (1 of 4 MB or more); the heap uses 61 MB and holds 70 MB; 1 heap; "
+        ));
+        let none = Memory { largest: vec![3 * MB, MB], big: 0, ..memory() };
+        assert!(none.line(None).contains("the largest blocks 3 and 1 MB (none of 4 MB or more)"));
+        // A walk that found nothing is left out.
+        let walk = Memory { private: 0, largest: vec![], big: 0, ..memory() };
+        assert!(
+            walk.line(None).starts_with("Memory after the trim: the heap uses 61 MB"),
+            "{}",
+            walk.line(None)
+        );
+    }
+
+    #[test]
+    fn the_memory_line_says_when_there_is_no_atlas_or_no_ocr_run() {
+        let m = Memory { atlas: None, ..memory() };
+        let line = m.line(None);
+        assert!(line.contains("; font atlas not made yet; no OCR ran this game; read in 3 ms"), "{line}");
+    }
+
+    #[test]
+    fn the_start_line_gives_the_change_since_the_last_game_s_end() {
+        let at = |private, most| Resources { private, private_most: most, ..Resources::default() };
+        assert_eq!(
+            start_line(&at(98 * MB, 141 * MB), None),
+            "Memory at the game's start: 98 MB of private memory (no game before it this run); the most so far 141 MB"
+        );
+        // As the Resources line rounds: the change is the shown numbers'.
+        assert_eq!(
+            start_line(&at(104 * MB + MB / 2, 152 * MB), Some(&at(104 * MB - 1, 150 * MB))),
+            "Memory at the game's start: 105 MB of private memory (+1 MB since the last game's end); the most so far 152 MB"
+        );
+        assert!(start_line(&at(90 * MB, 152 * MB), Some(&at(104 * MB, 150 * MB))).contains("(-14 MB since"));
+    }
+
+    #[test]
+    fn the_atlas_is_none_until_set_then_its_last_size() {
+        // One test owns the static, so no other test races it.
+        assert_eq!(atlas(), None);
+        set_atlas([16384, 64]);
+        assert_eq!(atlas(), Some((16384, 64)));
+        set_atlas([2048, 256]);
+        assert_eq!(atlas(), Some((2048, 256)));
     }
 }
