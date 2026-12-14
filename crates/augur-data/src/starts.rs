@@ -171,19 +171,21 @@ pub fn choose(
 
 /// The build's line on the starts: champions with two rows and with one, how many the list kept on their
 /// first item path (`digest`), and how many show other items than `before` (the list before this build)
-/// did, as the Start reads them (`start::sets`; a lift alone isn't a change).
+/// did, as the Start reads them (`start::sets`), potions aside (it never shows them); a lift alone isn't
+/// a change.
 pub fn line(now: &StylePack, digest: &BTreeMap<i64, Starts>, before: Option<&StylePack>) -> String {
     let count = |n: usize| if n == 1 { "champion" } else { "champions" };
     let two = now.champions.values().filter(|c| c.starts.len() == 2).count();
     let one = now.champions.values().filter(|c| augur_core::start::sets(c).len() == 1).count();
     let kept = |id: &i64| now.champions.get(id).is_some_and(|c| !c.starts.is_empty());
     let on_path = digest.iter().filter(|(id, s)| s.on_path && kept(id)).count();
-    // The items the Start shows, not their lifts: a lift moves a tenth with every refresh.
+    // The items the Start shows, not their lifts (a lift moves a tenth with every refresh) and not potions.
     let shown = |p: &StylePack, id: &i64| {
-        p.champions
-            .get(id)
-            .map(augur_core::start::sets)
-            .map(|sets| sets.into_iter().map(|s| s.items).collect::<Vec<_>>())
+        p.champions.get(id).map(augur_core::start::sets).map(|sets| {
+            (sets.into_iter())
+                .map(|s| s.items.into_iter().filter(|i| !POTIONS.contains(i)).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        })
     };
     let changed =
         now.champions.keys().filter(|id| before.is_none_or(|b| shown(b, id) != shown(now, id))).count();
@@ -199,6 +201,10 @@ pub fn line(now: &StylePack, digest: &BTreeMap<i64, Starts>, before: Option<&Sty
 #[cfg(test)]
 mod tests {
 
+    use super::*;
+    use crate::builds::tests::items;
+    use crate::builds::{Id, Starter};
+
     #[test]
     fn the_build_line_counts_two_rows_one_row_the_first_path_and_what_changed() {
         // Two champions with names for their starts' items.
@@ -206,7 +212,8 @@ mod tests {
             let json = format!(
                 r#"{{"schema": 1, "version": 1, "patch": "16.23", "styles": [],
                      "champions": {{"1": {{"damage": "ap", "starts": {one}}}, "62": {{"damage": "ad", "starts": {two}}}}},
-                     "items": {{"1036": "Long Sword", "1055": "Doran's Blade", "3802": "Lost Chapter"}}}}"#
+                     "items": {{"1036": "Long Sword", "1055": "Doran's Blade", "2003": "Health Potion",
+                                "3802": "Lost Chapter"}}}}"#
             );
             StylePack::from_json(&json).unwrap().0
         };
@@ -225,10 +232,39 @@ mod tests {
              since the last list."
         );
         assert!(line(&now, &digest, None).ends_with("changed for 2 of 2 since the last list."));
+        // Potions are never shown: a different potion count or order isn't a change.
+        let potions = pack(
+            r#"[{"items": [2003, 2003, 1055], "lift": 0}, {"items": [1036], "lift": 20}]"#,
+            r#"[{"items": [3802, 2003], "lift": 3}]"#,
+        );
+        assert!(line(&potions, &digest, Some(&now)).ends_with("changed for 0 of 2 since the last list."));
     }
-    use super::*;
-    use crate::builds::tests::items;
-    use crate::builds::{Id, Starter};
+
+    #[test]
+    fn the_first_build_with_starts_is_judged_against_the_old_lists_first_starters() {
+        // A list from before the starts has only each champion's main build's starters.
+        let json = |one: &str, two: &str| {
+            format!(
+                r#"{{"schema": 1, "version": 1, "patch": "16.23", "styles": [],
+                     "champions": {{"1": {{"damage": "ap", {one}}}, "62": {{"damage": "ad", {two}}}}},
+                     "items": {{"1036": "Long Sword", "1055": "Doran's Blade", "2003": "Health Potion",
+                                "3802": "Lost Chapter"}}}}"#
+            )
+        };
+        let builds = |starters: &str| {
+            format!(r#""builds": [{{"family": "ap", "items": [3802], "starters": {starters}}}]"#)
+        };
+        let before = StylePack::from_json(&json(&builds("[2003, 1055]"), &builds("[3802]"))).unwrap().0;
+        let now = StylePack::from_json(&json(
+            r#""starts": [{"items": [1055], "lift": 0}]"#,
+            r#""starts": [{"items": [3802], "lift": 0}, {"items": [1036], "lift": 9}]"#,
+        ))
+        .unwrap()
+        .0;
+        assert!(
+            line(&now, &BTreeMap::new(), Some(&before)).ends_with("changed for 1 of 2 since the last list.")
+        );
+    }
 
     /// A route of `games` won `rate` of the time, with its starting sets: (games, win rate, ids).
     fn route(games: u64, rate: Option<f64>, sets: &[(u64, Option<f64>, &[i64])]) -> Route {

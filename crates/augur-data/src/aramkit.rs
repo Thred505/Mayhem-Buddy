@@ -390,7 +390,8 @@ pub fn check_starts(next: &Digest) -> Result<(), String> {
     }
     Err(format!(
         "ARAMKit {}: starting items follow the first item path for {on_path} of {with_paths} champions with \
-         paths, under half. Its format may have changed, so the digest isn't saved",
+         paths, under half. Its format may have changed, or the data set is still thin (build again once \
+         ARAMKit has more games), so the digest isn't saved",
         next.data_path
     ))
 }
@@ -1050,6 +1051,7 @@ mod tests {
         d.starts.insert(2, on(false));
         let err = check_starts(&d).unwrap_err();
         assert!(err.contains("follow the first item path for 1 of 4 champions"), "{err}");
+        assert!(err.contains("the data set is still thin"), "{err}");
         assert_eq!(check_starts(&Digest::default()), Ok(()), "no paths, nothing to follow");
     }
 
