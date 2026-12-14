@@ -2,7 +2,7 @@
 //! each frame reads it, paints, and says what the window has to do: fit its content, gain its
 //! title bar when the main view takes over, and keep its place on screen. Also the overlay
 //! window's and the spells window's settings, which egui needs every pass, what the overlay covers
-//! (the game's marks), and where the spells window goes beside the League client.
+//! (the game's marks, or the bench's win rates over the League client in champion select), and where the spells window goes beside the League client.
 
 use crate::lobby;
 use crate::overlay::ItemIcons;
@@ -387,6 +387,8 @@ pub fn spells_rect(at: Where, client: &ClientAt, size: Vec2) -> Rect {
 pub enum Cover {
     /// League's client area, for the game's marks.
     Marks(Rect),
+    /// The League client's client area, for the bench's win rates in champion select.
+    Bench(Rect),
     /// Nothing: the window hides.
     Nothing,
 }
@@ -395,16 +397,22 @@ impl Cover {
     /// The rect the window covers, in screen pixels; `None` when it hides.
     pub fn rect(self) -> Option<Rect> {
         match self {
-            Cover::Marks(r) => Some(r),
+            Cover::Marks(r) | Cover::Bench(r) => Some(r),
             Cover::Nothing => None,
         }
     }
 }
 
-/// What the overlay window covers: the game's marks when there are any, else nothing. The spells
-/// panel has a window of its own (`spells_viewport`).
+/// What the overlay window covers: the League client for the bench's win rates, the game for its
+/// marks, else nothing. The spells panel has a window of its own (`spells_viewport`).
 pub fn overlay_cover(overlay: &Overlay) -> Cover {
-    if overlay.is_empty() { Cover::Nothing } else { Cover::Marks(overlay.client) }
+    if !overlay.bench.is_empty() {
+        Cover::Bench(overlay.client)
+    } else if overlay.is_empty() {
+        Cover::Nothing
+    } else {
+        Cover::Marks(overlay.client)
+    }
 }
 
 /// What the workers publish.
@@ -1545,6 +1553,23 @@ mod spells_window_tests {
         assert_eq!(overlay_cover(&marks), Cover::Marks(client));
         assert_eq!(Cover::Marks(client).rect(), Some(client));
         assert_eq!(Cover::Nothing.rect(), None);
+    }
+
+    #[test]
+    fn in_champion_select_the_overlay_window_covers_the_league_client_then_hands_over_to_the_game() {
+        let client = Rect { x: 448, y: 232, w: 1024, h: 576 };
+        let label = augur_core::bench::Label { slot: Rect { x: 282, y: 9, w: 38, h: 38 }, rate: 50.0 };
+        let bench = Overlay { client, bench: vec![label], ..Overlay::default() };
+        assert_eq!(overlay_cover(&bench), Cover::Bench(client));
+        assert_eq!(Cover::Bench(client).rect(), Some(client));
+        // The game starts: the bench goes, the window hides, then covers the game for its marks.
+        let up = OverlayAt { placed: Some(client), shown: true };
+        assert_eq!(overlay_steps(overlay_cover(&Overlay::default()).rect(), up), vec![OverlayStep::Hide]);
+        let game = Rect { x: 0, y: 0, w: 1920, h: 1080 };
+        assert_eq!(
+            overlay_steps(Cover::Marks(game).rect(), OverlayAt::default()),
+            vec![OverlayStep::Place(game)]
+        );
     }
 
     #[test]

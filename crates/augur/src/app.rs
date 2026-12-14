@@ -1,6 +1,7 @@
 //! The app: the main window on the main thread, showing the startup view and then the main view
 //! (`augur_ui::shell`); the overlay window, which exists from the start and stays hidden while it
-//! has nothing to show, for the game's marks over League; and in a Mayhem champion select the
+//! has nothing to show, for the game's marks over League and, in a Mayhem champion select, for the
+//! bench's win rates over the League client; and in a Mayhem champion select the
 //! spells window beside the League client (`spells_window`). The startup update and the
 //! game-following loop run on their own threads and publish into `Shared`.
 
@@ -254,7 +255,7 @@ impl App {
 }
 
 /// One pass of the overlay window, on the UI thread: take what the workers left, then hide, or
-/// place, show and paint the game's marks. It asks for another pass only after a placement, so a
+/// place, show and paint the game's marks or the bench's win rates. It asks for another pass only after a placement, so a
 /// hidden overlay costs nothing.
 fn overlay_pass(
     ui: &mut egui::Ui,
@@ -290,7 +291,9 @@ fn overlay_pass(
     if !paint {
         return;
     }
-    if let Cover::Marks(_) = cover {
+    // The game's marks, or the bench's win rates over the League client: `paint` draws whichever
+    // the overlay holds.
+    if cover != Cover::Nothing {
         augur_ui::overlay::paint(ui.painter(), &drawn, &mut lock(icons));
     }
 }

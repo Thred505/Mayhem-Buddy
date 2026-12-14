@@ -1,13 +1,14 @@
 //! The overlay, marked in ink: on each card a scrim rising from its bottom edge, a pen stroke, the
 //! brush grade at −3°, with its win rate at its foot and a margin note in the sans; above the
 //! cards, two lines in Caveat on an edgeless shade; without cards, the combo tracker at the left
-//! edge (`combo`). Every effect is plain egui: meshes with vertex colors, triangle strips and offset
+//! edge (`combo`); in champion select, a win rate in the sans under each bench portrait. Every effect is plain egui: meshes with vertex colors, triangle strips and offset
 //! copies of the text, no blur. `paint` draws an `Overlay` on the overlay window's painter.
 
 use crate::combo::{StarOutline, star};
 use crate::place::{self, GRADE_TYPE, LINE_TYPE, NOTE_ROW, NOTE_TYPE, RATE_SIZE, RATE_TYPE, Scale};
-use crate::theme::{FADED, FAR, INK, LOW_TIER, NEAR, OUTLINE, QUIET, REACHED, SCRIM};
+use crate::theme::{FADED, FAR, INK, LOW_TIER, NEAR, OUTLINE, QUIET, REACHED, SCRIM, TEXT};
 use crate::{brand, fonts};
+use augur_core::bench::Label;
 use augur_core::geometry;
 use augur_core::icons::Icons;
 use augur_core::notes;
@@ -112,6 +113,10 @@ impl ItemIcons {
 /// cards win: with card marks up, the tracker isn't drawn.
 pub fn paint(painter: &Painter, overlay: &Overlay, icons: &mut ItemIcons) {
     let s = Scale::new(overlay.client.h, painter.pixels_per_point());
+    // In champion select the overlay holds the bench's win rates alone.
+    for label in &overlay.bench {
+        paint_bench(painter, label, s);
+    }
     for card in &overlay.cards {
         paint_card(painter, card, s);
     }
@@ -329,6 +334,25 @@ fn rate_line(painter: &Painter, letter: char, rate: f32, s: Scale) -> Arc<Galley
     painter.layout_job(job)
 }
 
+/// "52.6%" in the sans under a bench portrait: the number in the window text and the "%" quiet,
+/// every label alike, with the sans outline and drop never thinner than at 1080p. No plate.
+fn paint_bench(painter: &Painter, label: &Label, s: Scale) {
+    let m = place::bench(label.slot, s);
+    let format = |color| TextFormat {
+        font_id: fonts::strong(m.size),
+        color,
+        line_height: Some(m.line.height()),
+        ..Default::default()
+    };
+    let text = percent(label.rate);
+    let mut job = LayoutJob::default();
+    job.append(text.trim_end_matches('%'), 0.0, format(TEXT));
+    job.append("%", 0.0, format(QUIET));
+    let line = painter.layout_job(job);
+    let at = pos2(m.line.center().x - line.size().x / 2.0, m.line.top());
+    outlined_at(painter, &line, at, None, SANS_OUTLINE, (0.0, Align2::LEFT_TOP), m.scale);
+}
+
 /// A grade letter's color, which its pen stroke shares: S and A in the red ink, B amber, C and D a
 /// low grey. The win rate beside it keeps its own colors (`tier_color`).
 fn grade_color(letter: char) -> Color32 {
@@ -449,8 +473,9 @@ fn shade(rect: Rect) -> Mesh {
 mod tests {
     use super::*;
     use crate::fonts::UiFaces;
-    use crate::place::RATE_TYPE;
+    use crate::place::{BENCH_FLOOR, BENCH_TYPE, RATE_TYPE};
     use crate::theme::{FAR, NEAR, QUIET, REACHED};
+    use augur_core::bench::LABEL_GAP;
     use augur_core::combo::Combo;
     use augur_core::geometry::{Layout, card_frames};
     use augur_core::overlay::Item;
@@ -1267,6 +1292,7 @@ mod tests {
                 destiny: false,
                 counts: vec![],
             }),
+            bench: Vec::new(),
         };
         // The tracker waits while cards are up, so it's painted on its own as well.
         let tracker = Overlay { cards: vec![], ..overlay.clone() };
@@ -1296,6 +1322,77 @@ mod tests {
         for (top, bottom) in [(100.0, 0.0), (50.0, 50.0), (0.0, f32::NAN)] {
             let mesh = scrim(Rect::from_min_max(pos2(0.0, top), pos2(50.0, bottom)), 8.0);
             assert!(mesh.is_empty(), "{top} to {bottom}");
+        }
+    }
+
+    fn benched(client: geometry::Rect, labels: &[(usize, f32)]) -> Overlay {
+        let slots = augur_core::bench::slots(client);
+        let bench = labels.iter().map(|&(i, rate)| Label { slot: slots[i], rate }).collect();
+        Overlay { client, bench, ..Overlay::default() }
+    }
+
+    #[test]
+    fn a_bench_label_is_a_window_text_number_and_a_quiet_percent_centred_under_its_portrait() {
+        let shapes = painted(&benched(CLIENT, &[(0, 52.6), (2, 50.0)]), 1.0);
+        let labels = outlined(&shapes);
+        assert_eq!(labels.len(), 2, "one text per label, nothing else");
+        let slots = augur_core::bench::slots(CLIENT);
+        for (o, (slot, text)) in labels.iter().zip([(slots[0], "52.6%"), (slots[2], "50.0%")]) {
+            let g = &o.ink.galley;
+            assert_eq!(g.text(), text);
+            let colors: Vec<Color32> = g.job.sections.iter().map(|s| s.format.color).collect();
+            assert_eq!(colors, vec![TEXT, QUIET], "{text}: the same on every label");
+            assert_eq!(g.job.sections[0].format.font_id, fonts::strong(BENCH_TYPE));
+            let mid = o.ink.pos.x + g.size().x / 2.0;
+            assert!((mid - (slot.x as f32 + slot.w as f32 / 2.0)).abs() < 0.5, "{text}: centred");
+            assert!((o.ink.pos.y - ((slot.y + slot.h) as f32 + LABEL_GAP)).abs() < 1e-3, "{text}: under it");
+            assert_eq!(o.drop.override_text_color, Some(Color32::from_black_alpha(128)), "the sans drop");
+            assert!((o.drop.pos.y - o.ink.pos.y - 2.0).abs() < 1e-3, "2 px down at 1080p");
+            assert!(o.outlines.iter().all(|c| c.override_text_color == Some(OUTLINE)));
+        }
+        assert!(rects(&shapes).is_empty(), "no plate, frame or keyline");
+        assert!(!shapes.iter().any(|s| matches!(s, Shape::Mesh(_))), "no scrim or shade");
+    }
+
+    #[test]
+    fn a_small_client_s_bench_labels_keep_to_the_floor_and_150_percent_is_two_thirds_the_points() {
+        let size = |shapes: &[Shape]| outlined(shapes)[0].ink.galley.job.sections[0].format.font_id.size;
+        let small = geometry::Rect { x: 0, y: 0, w: 1280, h: 720 };
+        assert!((size(&painted(&benched(small, &[(9, 52.6)]), 1.0)) - BENCH_FLOOR).abs() < 1e-4);
+        assert!((size(&painted(&benched(CLIENT, &[(0, 52.6)]), 1.5)) - BENCH_TYPE / 1.5).abs() < 1e-4);
+        // At 1024x576 the outline and drop keep their 1080p size: a 2 px drop, not 1.07 (or 1.5).
+        let tiny = geometry::Rect { x: 0, y: 0, w: 1024, h: 576 };
+        let shapes = painted(&benched(tiny, &[(0, 52.6)]), 1.0);
+        let o = &outlined(&shapes)[0];
+        assert!((o.ink.galley.job.sections[0].format.font_id.size - BENCH_FLOOR).abs() < 1e-4);
+        assert!((o.drop.pos.y - o.ink.pos.y - 2.0).abs() < 1e-3, "{}", o.drop.pos.y - o.ink.pos.y);
+        assert!(
+            o.outlines.iter().all(|c| ((c.pos - o.ink.pos).length() - 1.0).abs() < 1e-3
+                || ((c.pos - o.ink.pos).length() - 2f32.sqrt()).abs() < 1e-3),
+            "1 px axial and diagonal"
+        );
+    }
+
+    #[test]
+    fn on_a_1024x576_client_ten_bench_labels_keep_clear_of_each_other() {
+        let tiny = geometry::Rect { x: 0, y: 0, w: 1024, h: 576 };
+        let all: Vec<(usize, f32)> = (0..10).map(|i| (i, 48.0 + i as f32)).collect();
+        let shapes = painted(&benched(tiny, &all), 1.0);
+        // Each label's whole ink: its drop, its outline and its text.
+        let inks: Vec<Rect> = outlined(&shapes)
+            .iter()
+            .map(|o| {
+                o.copies().map(|t| Shape::Text(t.clone()).visual_bounding_rect()).reduce(Rect::union).unwrap()
+            })
+            .collect();
+        assert_eq!(inks.len(), 10);
+        for pair in inks.windows(2) {
+            let gap = pair[1].left() - pair[0].right();
+            assert!(gap >= 4.0, "{gap:.1} px between neighbours: {pair:?}");
+        }
+        for (ink, slot) in inks.iter().zip(augur_core::bench::slots(tiny)) {
+            let mid = slot.x as f32 + slot.w as f32 / 2.0;
+            assert!((ink.center().x - mid).abs() < 1.0, "centred on its portrait: {ink:?}, {slot:?}");
         }
     }
 }

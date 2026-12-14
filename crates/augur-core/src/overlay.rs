@@ -1,7 +1,9 @@
 //! What the overlay window draws at one moment: a mark on each card while the cards are up and the
-//! lines above them, else the combo tracker. Pure: the game loop builds it and the window paints
+//! lines above them, else the combo tracker; in champion select, a win rate under each bench
+//! portrait. Pure: the game loop builds it and the window paints
 //! it. Card frames are in pixels of the game's client area, from its top-left corner.
 
+use crate::bench::Label;
 use crate::combo::Combo;
 use crate::geometry::{Layout, Rect, card_frames};
 use crate::notes::Scene;
@@ -47,7 +49,8 @@ pub struct Item {
 /// Everything the overlay shows. The default shows nothing.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Overlay {
-    /// League's client area, in screen pixels: where the overlay window goes.
+    /// The client area it covers, in screen pixels: where the overlay window goes. League's, or in a
+    /// Mayhem champion select the League client's.
     pub client: Rect,
     /// One per card that was read, left to right. Empty while the cards aren't up.
     pub cards: Vec<Card>,
@@ -58,6 +61,8 @@ pub struct Overlay {
     pub under: Vec<String>,
     /// The combo tracker; never while the cards are up (they win).
     pub combo: Option<Combo>,
+    /// In champion select: a win rate under each bench portrait that has one. Never with the rest.
+    pub bench: Vec<Label>,
 }
 
 impl Overlay {
@@ -86,12 +91,12 @@ impl Overlay {
             })
             .collect();
         let under = if cards.is_empty() { Vec::new() } else { scene.under() };
-        Overlay { client, cards, row, under, combo: None }
+        Overlay { client, cards, row, under, combo: None, bench: Vec::new() }
     }
 
     /// Nothing to draw: the overlay window can hide.
     pub fn is_empty(&self) -> bool {
-        self.cards.is_empty() && self.combo.is_none()
+        self.cards.is_empty() && self.combo.is_none() && self.bench.is_empty()
     }
 }
 
@@ -274,5 +279,12 @@ mod tests {
         let s = scene(&pack, &styles, Some(1), &[], Some(&owns_core));
         assert!(Overlay::new(&s, None, CLIENT, true).is_empty(), "dead, no style, every core item owned");
         assert!(Overlay::default().is_empty());
+    }
+
+    #[test]
+    fn bench_labels_alone_are_something_to_draw() {
+        let label = crate::bench::Label { slot: Rect { x: 528, y: 16, w: 72, h: 72 }, rate: 50.03 };
+        assert!(!Overlay { client: CLIENT, bench: vec![label], ..Overlay::default() }.is_empty());
+        assert!(Overlay { client: CLIENT, ..Overlay::default() }.is_empty());
     }
 }

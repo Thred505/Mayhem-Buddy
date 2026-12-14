@@ -116,6 +116,14 @@ mod contrast_tests {
     }
 
     #[test]
+    fn the_bench_label_reads_on_its_outline() {
+        for (name, color) in [("TEXT", TEXT), ("QUIET", QUIET)] {
+            let ratio = contrast(color, OUTLINE);
+            assert!(ratio >= 7.0, "{name} is {ratio:.2}:1 on the outline ink");
+        }
+    }
+
+    #[test]
     fn the_spells_rows_read_in_every_state() {
         // A tint drawn over the window's ground (premultiplied alpha).
         let over = |tint: Color32| {

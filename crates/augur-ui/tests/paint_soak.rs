@@ -2,6 +2,7 @@
 //!
 //! The counting allocator below counts the whole process, so this file holds exactly one `#[test]`.
 
+use augur_core::bench::{self, Label};
 use augur_core::builds::{PathRow, RowItem};
 use augur_core::combo::{Combo, Progress, Track};
 use augur_core::geometry::{Layout, Rect, card_frames};
@@ -83,7 +84,15 @@ fn cards_scene(rate: f32, last_note: &str) -> Overlay {
         row: Some(Rect { x: f[0].x, w: f[2].x + f[2].w - f[0].x, ..f[0] }),
         under: vec!["Archmage loop: alternate Q and E".into(), "+60 haste → 145 / 220 (255 maxed)".into()],
         combo: None,
+        bench: Vec::new(),
     }
+}
+
+/// The bench's win rates under all ten portraits of a League client `client` big, from `rate`.
+fn bench_scene(client: Rect, rate: impl Fn(usize) -> f32) -> Overlay {
+    let slots = bench::slots(client);
+    let bench = slots.into_iter().enumerate().map(|(k, slot)| Label { slot, rate: rate(k) }).collect();
+    Overlay { client, bench, ..Overlay::default() }
 }
 
 /// The combo tracker: a goal at `haste` of 255, the rank to hold, and one icon (and, expanded, a
@@ -247,6 +256,16 @@ fn two_thousand_passes_keep_textures_galleys_memory_and_heap_flat() {
         "Only empowers your R, Final Spark",
         "Snowballs off your takedowns",
     ];
+    let bench = bench_scene(CLIENT, |k| 47.0 + k as f32);
+    soak("bench labels, ten", |_, ui, icons| paint(ui.painter(), &bench, icons));
+
+    // Swaps and rerolls: new numbers every pass, on a 1024x576 client at the type floor.
+    let small = Rect { x: 0, y: 0, w: 1024, h: 576 };
+    soak("bench labels at 1024x576, rates changing every pass", |pass, ui, icons| {
+        let overlay = bench_scene(small, |k| 45.0 + ((pass + k) % 97) as f32 / 10.0);
+        paint(ui.painter(), &overlay, icons);
+    });
+
     soak("cards, text changing every pass", |pass, ui, icons| {
         let overlay = cards_scene(50.0 + (pass % 97) as f32 / 10.0, notes[pass % notes.len()]);
         paint(ui.painter(), &overlay, icons);

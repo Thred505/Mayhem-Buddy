@@ -5,6 +5,7 @@
 //!
 //! Pure: rects in screen pixels, then in a capture's pixels.
 
+use augur_core::bench::Label;
 use augur_core::combo::Combo;
 use augur_core::geometry::Rect;
 use augur_core::overlay::{Card, Overlay};
@@ -21,10 +22,10 @@ pub const CARRY: Duration = Duration::from_secs(1);
 
 /// Every rect `overlay` paints in, in screen pixels, each grown by `MARGIN`. It goes by the same
 /// rules as the painter (`augur_ui::overlay::paint`): a strip per card, the lines above the cards
-/// with cards, the combo tracker without them.
+/// with cards, the combo tracker without them, and in champion select each bench label's line box.
 pub fn of(overlay: &Overlay) -> Vec<Rect> {
     // Every part of the model, named: a part added to `Overlay` doesn't build until its ink is here.
-    let Overlay { client, cards, row, under, combo } = overlay;
+    let Overlay { client, cards, row, under, combo, bench } = overlay;
     let s = Scale::new(client.h, 1.0);
     let at = |r: egui::Rect| screen(r.expand(s.len(MARGIN)), *client);
     let mut ink = Vec::new();
@@ -67,6 +68,11 @@ pub fn of(overlay: &Overlay) -> Vec<Rect> {
         } = tracker;
         // Its shade too, which runs off the screen's left edge; `in_capture` cuts it.
         ink.push(at(place::combo_bounds(tracker, s)));
+    }
+    // The bench's win rates, over the League client in champion select: each label's line box.
+    for label in bench {
+        let Label { slot, rate: _ } = label;
+        ink.push(at(place::bench(*slot, s).line));
     }
     ink
 }
@@ -190,6 +196,29 @@ mod tests {
                 "Builds Missile loop · haste 85 / 220".into(),
             ],
             combo: None,
+            bench: Vec::new(),
+        }
+    }
+
+    /// The bench's win rates under all ten portraits of a League client `c` big.
+    fn benched(c: Rect) -> Overlay {
+        let slots = augur_core::bench::slots(Rect { x: 0, y: 0, ..c });
+        let bench = slots.into_iter().map(|slot| Label { slot, rate: 56.4 }).collect();
+        Overlay { client: c, bench, ..Overlay::default() }
+    }
+
+    #[test]
+    fn the_ink_holds_the_bench_labels_at_every_client_size() {
+        for (w, h) in [(1024, 576), (1280, 720), (1600, 900), (1920, 1080), (2560, 1440)] {
+            let c = Rect { x: 448, y: 232, w, h };
+            let o = benched(c);
+            let ink = of(&o);
+            assert_eq!(ink.len(), 10, "{w}x{h}: one rect a label");
+            let shapes = painted(&Overlay { client: client(w, h), ..o.clone() });
+            assert_eq!(shapes.len(), 100, "{w}x{h}: ten copies a label");
+            for r in shapes {
+                assert!(inside(r, &ink, (c.x, c.y)), "{w}x{h}: {r:?} outside {ink:?}");
+            }
         }
     }
 

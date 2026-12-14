@@ -10,6 +10,7 @@
 //! The card lines sit above the cards, placed from the cards' top edge as measured on a still of the
 //! pick screen (`geometry::CARD_TOP_EDGE`), not from the mocks.
 
+use augur_core::bench::LABEL_GAP;
 use augur_core::combo::Combo;
 use augur_core::geometry;
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
@@ -57,6 +58,44 @@ pub const GRADE_TYPE: f32 = 76.0;
 pub const STROKE_BOX: Vec2 = vec2(80.0, 18.0);
 /// The win rate's width, from its top-left: the most its number takes.
 pub const RATE_WIDTH: f32 = 80.0;
+/// A bench label's type at 1080p (Segoe UI Semibold, the note's size) and its line box.
+pub const BENCH_TYPE: f32 = 16.0;
+pub const BENCH_ROW: f32 = 20.0;
+/// The least a bench label's type gets, in pixels: the tracker's floor. A small client's label is
+/// grown to it, its line box alike; its outline never thins below its 1080p size.
+pub const BENCH_FLOOR: f32 = 12.0;
+/// A bench label's line box width at 1080p, centred on its portrait. "52.6%" takes about 45; 60
+/// keeps each box inside the 88 px pitch, and inside the pitch at the floor on a 1024x576 client
+/// (45 of 46).
+pub const BENCH_WIDTH: f32 = 60.0;
+
+/// One bench label's place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BenchMark {
+    /// Its line box, centred under the portrait.
+    pub line: Rect,
+    /// Its type size, in points.
+    pub size: f32,
+    /// The scale its outline and drop go by: the client's, grown to the floor as the type is, and
+    /// never under 1080p's, so small type keeps the full 1 px outline and 2 px drop.
+    pub scale: Scale,
+}
+
+/// The label under the portrait at `slot` (client pixels): `BENCH_TYPE` on `BENCH_ROW` at 1080p,
+/// `bench::LABEL_GAP` under it (tuned with the places), never under `BENCH_FLOOR` pixels.
+pub fn bench(slot: geometry::Rect, s: Scale) -> BenchMark {
+    let at_1080 = BENCH_TYPE * s.unit;
+    let grow = if at_1080 > 0.0 { (BENCH_FLOOR / at_1080).max(1.0) } else { 1.0 };
+    let grown = Scale { unit: s.unit * grow, ..s };
+    let foot = s.at(slot.x as f32 + slot.w as f32 / 2.0, (slot.y + slot.h) as f32);
+    let (w, h) = (grown.len(BENCH_WIDTH), grown.len(BENCH_ROW));
+    let top = foot.y + s.len(LABEL_GAP);
+    BenchMark {
+        line: Rect::from_min_size(pos2(foot.x - w / 2.0, top), vec2(w, h)),
+        size: grown.len(BENCH_TYPE),
+        scale: Scale { unit: grown.unit.max(1.0), ..s },
+    }
+}
 /// From game pixels to window points: `unit` game pixels per 1080p pixel, and the window's
 /// pixels per point.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -784,5 +823,42 @@ mod tests {
         assert_eq!(combo(&compact, 0, s), combo(&ashe(false), 0, s), "the compact shows no rows");
         let p = combo(&ashe(true), 0, s);
         assert!(p.rows.is_empty() && p.icons.len() == 4, "no rows: the items with their names");
+    }
+
+    #[test]
+    fn a_bench_label_sits_centred_under_its_portrait_and_keeps_to_the_floor() {
+        let slot = geometry::Rect { x: 528, y: 16, w: 72, h: 72 };
+        let m = bench(slot, Scale::new(1080, 1.0));
+        let line = (m.line.center().x, m.line.top(), m.line.width(), m.line.height());
+        assert_eq!((line, m.size), ((564.0, 88.0 + LABEL_GAP, 60.0, 20.0), 16.0));
+        assert_eq!(m.scale, Scale::new(1080, 1.0), "at 1080p nothing grows");
+        let at_150 = bench(slot, Scale::new(1080, 1.5));
+        assert!(
+            (at_150.size - 16.0 / 1.5).abs() < 1e-4
+                && (at_150.line.top() - (88.0 + LABEL_GAP) / 1.5).abs() < 1e-4
+        );
+        // A 1280x720 client: 16 px would be 10.7, under the floor, so the label is 12 px on a 15 px line.
+        let small = bench(geometry::Rect { x: 352, y: 11, w: 48, h: 48 }, Scale::new(720, 1.0));
+        assert!(
+            (small.size - BENCH_FLOOR).abs() < 1e-4 && (small.line.height() - 15.0).abs() < 1e-3,
+            "{small:?}"
+        );
+        assert!((small.line.center().x - 376.0).abs() < 1e-4);
+        assert!((small.line.top() - (59.0 + LABEL_GAP * 720.0 / 1080.0)).abs() < 1e-4);
+        // A 1024x576 client: 12 px too, its outline at its 1080p size (never thinner), and its line
+        // box 45 px wide, inside the 46 to 47 px pitch.
+        let tiny = bench(geometry::Rect { x: 282, y: 9, w: 38, h: 38 }, Scale::new(576, 1.0));
+        assert!((tiny.size - BENCH_FLOOR).abs() < 1e-4 && (tiny.scale.unit - 1.0).abs() < 1e-5, "{tiny:?}");
+        assert_eq!(small.scale.unit, 1.0, "a 1280x720 client's outline is 1080p's too");
+        assert_eq!(bench(slot, Scale::new(1440, 1.0)).scale.unit, 1440.0 / 1080.0, "a larger one grows");
+        assert!((tiny.line.width() - 45.0).abs() < 1e-3 && (tiny.line.center().x - 301.0).abs() < 1e-4);
+        assert!((tiny.line.top() - (47.0 + LABEL_GAP * 576.0 / 1080.0)).abs() < 1e-4);
+        // Whatever the font, the ten line boxes at 1024x576 don't overlap: 45 px in a 46.5 px pitch.
+        let s576 = Scale::new(576, 1.0);
+        let boxes: Vec<Rect> = augur_core::bench::slots(geometry::Rect { x: 0, y: 0, w: 1024, h: 576 })
+            .into_iter()
+            .map(|slot| bench(slot, s576).line)
+            .collect();
+        assert!(boxes.windows(2).all(|w| w[0].right() <= w[1].left()), "line boxes overlap: {boxes:?}");
     }
 }
