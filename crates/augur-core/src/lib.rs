@@ -12,6 +12,9 @@ pub mod fetch;
 pub mod game;
 pub mod geometry;
 pub mod goals;
+// Tests only: per-thread allocation counts for the soaks.
+#[cfg(test)]
+mod heap;
 pub mod icons;
 pub mod live_fields;
 pub mod lobby;

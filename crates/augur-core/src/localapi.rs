@@ -840,6 +840,72 @@ mod tests {
         (port, rx)
     }
 
+    /// An HTTPS server on 127.0.0.1 for `count` requests, one a connection, as the League client
+    /// and the game answer: each gets a 64 KiB JSON body with its Content-Length, then the
+    /// connection is closed with `close_notify`.
+    fn serve_many(tls13: bool, count: usize) -> u16 {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let key = provider
+            .key_provider
+            .load_private_key(PrivateKeyDer::from_pem_slice(&fixture("leaf.key")).unwrap());
+        let certified = rustls::sign::CertifiedKey::new(vec![der("leaf-v3-sha256.pem")], key.unwrap());
+        let versions: &[&rustls::SupportedProtocolVersion] =
+            if tls13 { &[&rustls::version::TLS13] } else { &[&rustls::version::TLS12] };
+        let config = Arc::new(
+            rustls::ServerConfig::builder_with_provider(provider)
+                .with_protocol_versions(versions)
+                .unwrap()
+                .with_no_client_auth()
+                .with_cert_resolver(Arc::new(One(Arc::new(certified)))),
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let body = format!("{{\"data\":\"{}\"}}", "x".repeat((64 << 10) - 11));
+            let reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+            for _ in 0..count {
+                let Ok((socket, _)) = listener.accept() else { return };
+                // The reply and its close in one go, not held back for the client's ack.
+                let _ = socket.set_nodelay(true);
+                let server = rustls::ServerConnection::new(config.clone()).unwrap();
+                let mut tls = rustls::StreamOwned::new(server, socket);
+                let (mut request, mut buf) = (Vec::new(), [0u8; 1024]);
+                while find(&request, b"\r\n\r\n").is_none() {
+                    match tls.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => request.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let _ = tls.write_all(reply.as_bytes());
+                tls.conn.send_close_notify();
+                let _ = tls.flush();
+            }
+        });
+        port
+    }
+
+    /// The client's own heap over many requests, half on TLS 1.3 and half on TLS 1.2: what it
+    /// keeps between them (its resumption cache) fills in the first few and stays. Measured +0 B
+    /// from request 20 to 100, in about 5 s in a debug build: on Linux each request waits ~45 ms for
+    /// the server's delayed ack (the client's socket keeps Nagle on), which the user's PC doesn't
+    /// (7 ms a request in its game logs). A leak of 256 bytes a request fails it at 20 KB.
+    #[test]
+    fn a_hundred_requests_hold_nothing_more() {
+        let api = LocalApi::with_root(&fixture("root.pem")).unwrap();
+        let ports = [serve_many(true, 50), serve_many(false, 50)];
+        let mut after_20 = 0;
+        for i in 0..100 {
+            let r = api.get(ports[i % 2], "/liveclientdata/allgamedata", Some("pw"), SLOW).unwrap();
+            assert_eq!((r.status, r.body.len()), (200, 64 << 10), "request {i}");
+            drop(r);
+            if i == 19 {
+                after_20 = crate::heap::live();
+            }
+        }
+        let grew = crate::heap::live() - after_20;
+        assert!(grew <= 8 << 10, "{grew} more bytes held after 100 requests than after 20");
+    }
+
     /// The length of a request's head plus the body its Content-Length names; the head alone
     /// until the head is all there.
     fn head_and_body(request: &[u8]) -> usize {
