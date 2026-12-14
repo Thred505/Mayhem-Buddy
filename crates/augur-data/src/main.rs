@@ -24,6 +24,7 @@ mod leans;
 mod patch;
 mod paths;
 mod retry;
+mod starts;
 mod style_build;
 mod summoner;
 mod tags;

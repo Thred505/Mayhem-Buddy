@@ -478,6 +478,7 @@ fn read_champion(
 
 #[cfg(test)]
 mod tests {
+    use crate::starts;
     /// True when every number in the value is a whole number (no leaked rate).
     fn whole(v: &serde_json::Value) -> bool {
         match v {
@@ -1029,9 +1030,16 @@ mod tests {
             ),
             (0.15, 20_000, 0.05, 2.0, 1000)
         );
+        assert_eq!((builds::LINK_LEAD, builds::MAX_NEXT, builds::MAX_SETS), (1.5, 3, 5));
         assert_eq!(
-            (builds::LINK_LEAD, builds::MAX_NEXT, builds::MAX_SETS, builds::MIN_START_GAMES),
-            (1.5, 3, 5, 1_000)
+            (
+                starts::MIN_START_GAMES,
+                starts::MIN_BEST_SHARE,
+                starts::MIN_BEST_GAIN,
+                starts::SHRINK_GAMES,
+                starts::MAX_START_ITEMS
+            ),
+            (1_000, 0.05, 0.005, 1000.0, 4)
         );
         assert_eq!(
             (

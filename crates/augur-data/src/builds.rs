@@ -5,6 +5,7 @@
 
 use crate::aramkit::{self, archetype_family};
 use crate::items::{Items, base_id};
+use crate::starts;
 use augur_core::styles::Family;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -27,8 +28,6 @@ pub const MIN_LINK_GAMES: u64 = 1000;
 pub const LINK_LEAD: f64 = 1.5;
 pub const MAX_NEXT: usize = 3;
 pub const MAX_SETS: usize = 5;
-/// A starting set needs this many games, summed over the build's archetypes' routes.
-pub const MIN_START_GAMES: u64 = 1_000;
 
 /// `builds` in a champion file: the raw scope ("unfiltered") is the one with augment links; the
 /// scope ARAMKit's site shows ("filtered") is the one item paths are read from.
@@ -106,6 +105,9 @@ pub struct Holders {
 pub struct Route {
     #[serde(default)]
     pub sample_count: u64,
+    /// How often its games were won, a fraction; the starting sets are judged against it.
+    #[serde(default)]
+    pub win_rate: Option<f64>,
     #[serde(default)]
     pub purchase_order: Vec<Id>,
     #[serde(default)]
@@ -121,6 +123,9 @@ pub struct Route {
 pub struct Starter {
     #[serde(default)]
     pub sample_count: u64,
+    /// How often games that started with it on this route were won, a fraction.
+    #[serde(default)]
+    pub win_rate: Option<f64>,
     #[serde(default)]
     pub items: Vec<Id>,
 }
@@ -185,7 +190,8 @@ pub struct Build {
     /// Augments measured to go with this build more than with the champion's other builds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub linked: Vec<i64>,
-    /// The starting set its archetypes' routes began with most (`starters`), in buying order.
+    /// The most-played starting set of its archetypes' routes (`starts::pick`); for the main build, the
+    /// champion's first set (`aramkit::judge`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub starters: Vec<i64>,
 }
@@ -320,35 +326,12 @@ fn build(archetypes: &[Archetype], members: &[usize], family: Family, items: &It
     Build { family, keys, items: main, next, sets, linked: Vec::new(), starters }
 }
 
-/// The starting set the routes of a build's archetypes (`members`) began with most, summed over
-/// them, when that's `MIN_START_GAMES` or more. Two sets with the same items in any order are one;
-/// it keeps the order of the route that started it most and a repeated item once per copy. A set with an
-/// item the Abyss doesn't sell is skipped, and a tie goes to the lower ids.
+/// The most-played starting set over the routes of a build's archetypes (`members`), as
+/// `starts::pick` chooses it.
 fn starters(archetypes: &[Archetype], members: &[usize], items: &Items) -> Vec<i64> {
-    // Sorted ids -> (games in all, the most games one route started it in, that route's order).
-    let mut sets: BTreeMap<Vec<i64>, (u64, u64, Vec<i64>)> = BTreeMap::new();
-    let routes = members.iter().flat_map(|&i| &archetypes[i].profiles).flat_map(|p| &p.routes);
-    for s in routes.flat_map(|r| &r.starters) {
-        let order: Vec<i64> = s.items.iter().map(|x| base_id(x.id)).collect();
-        if order.is_empty() || !order.iter().all(|id| items.by_id.contains_key(id)) {
-            continue;
-        }
-        let mut key = order.clone();
-        key.sort();
-        let set = sets.entry(key).or_insert((0, 0, Vec::new()));
-        set.0 += s.sample_count;
-        if set.2.is_empty() || s.sample_count > set.1 {
-            (set.1, set.2) = (s.sample_count, order);
-        }
-    }
-    let mut best: Option<&(u64, u64, Vec<i64>)> = None;
-    for set in sets.values() {
-        // The map runs from the lower ids up, so a tie keeps the first.
-        if best.is_none_or(|b| set.0 > b.0) {
-            best = Some(set);
-        }
-    }
-    best.filter(|b| b.0 >= MIN_START_GAMES).map(|b| b.2.clone()).unwrap_or_default()
+    let routes: Vec<&Route> =
+        members.iter().flat_map(|&i| &archetypes[i].profiles).flat_map(|p| &p.routes).collect();
+    starts::pick(&routes, items).into_iter().next().map(|s| s.items).unwrap_or_default()
 }
 
 /// The route most games took; the first of equals.
