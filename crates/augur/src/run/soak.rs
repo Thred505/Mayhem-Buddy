@@ -618,7 +618,7 @@ fn changing_unread_band_backs_off() {
 /// in, or a hover).
 fn cards_unreadable() -> Vec<u8> {
     let cap = capture_rect(FRONT.rect);
-    let (w, h) = (cap.w as u32, cap.h as u32);
+    let (w, h) = cap.pixel_size().expect("the 1080p window has a capture area");
     let unreadable = retitled(&cards(), w, h, 255);
     assert!(bands_differ(&cards(), &unreadable, w, h));
     unreadable

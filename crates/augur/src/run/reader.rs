@@ -70,7 +70,10 @@ impl<'a> Runner<'a> {
         let started = std::time::Instant::now();
         // The frame goes back once this look is done with it, on every path from here.
         let mut bgra = std::mem::take(&mut self.frame);
-        if !env.capture(cap, &mut bgra) {
+        // A capture area with no pixels (a window too small for one) fails as the real capture
+        // does, before asking it.
+        let Some((w, h)) = cap.pixel_size().and_then(|size| env.capture(cap, &mut bgra).then_some(size))
+        else {
             self.frame = bgra;
             if !self.capture_failed {
                 self.say("Capture failed");
@@ -79,14 +82,13 @@ impl<'a> Runner<'a> {
             self.tracker.no_look();
             self.failed_capture(now, pause);
             return;
-        }
+        };
         let captured = std::time::Instant::now();
         if self.capture_failed {
             self.say("Capture working again");
             self.capture_failed = false;
         }
         self.failing_since = None;
-        let (w, h) = (cap.w as u32, cap.h as u32);
         // What the overlay draws now and drew a moment ago, followed even while it's kept out of
         // captures, so a change of that is known. While its marks show in captures, they're
         // blanked first; while card marks are blanked, carried ones too, the band stands in for

@@ -252,19 +252,18 @@ pub fn run(pack: &augur_core::pack::DataPack, logs: &std::path::Path) -> Result<
             background = false;
         }
         let cap = capture_rect(game.rect);
-        match capturer.capture(cap, &mut bgra) {
-            false => {
+        match cap.pixel_size().and_then(|size| capturer.capture(cap, &mut bgra).then_some(size)) {
+            None => {
                 if !capture_failed {
                     log.say("Capture failed");
                     capture_failed = true;
                 }
             }
-            true => {
+            Some((w, h)) => {
                 if capture_failed {
                     log.say("Capture working again");
                     capture_failed = false;
                 }
-                let (w, h) = (cap.w as u32, cap.h as u32);
                 let t = Instant::now();
                 let seen = watch.step(&ocr, &m, &bgra, w, h, t);
                 for line in ocr_said.try_iter() {

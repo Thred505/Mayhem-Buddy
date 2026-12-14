@@ -84,7 +84,7 @@ impl Capturer {
 
     fn copy(&mut self, r: Rect, into: &mut Vec<u8>) -> bool {
         let (w, h) = (r.w, r.h);
-        let Some(len) = crate::pixels::buffer_len(w, h) else { return false };
+        let Some(len) = crate::pixels::buffer_len(r) else { return false };
         unsafe {
             let screen = GetDC(Some(HWND::default()));
             if screen.is_invalid() {

@@ -18,6 +18,14 @@ pub struct Rect {
     pub h: i32,
 }
 
+impl Rect {
+    /// Its width and height in pixels, when both are positive; `None` for a rect with no pixels.
+    pub fn pixel_size(self) -> Option<(u32, u32)> {
+        let side = |n: i32| u32::try_from(n).ok().filter(|n| *n > 0);
+        Some((side(self.w)?, side(self.h)?))
+    }
+}
+
 /// Distance between the centers of two cards.
 pub const CARD_PITCH: f32 = 368.0;
 /// From the center of a card to the middle of its light frame, and to a point just inside the dark
@@ -179,6 +187,14 @@ pub fn layout_of(xs: &[f32], w: u32, h: u32) -> Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rect_has_a_pixel_size_only_when_both_sides_are_positive() {
+        assert_eq!(Rect { x: -5, y: 3, w: 1536, h: 712 }.pixel_size(), Some((1536, 712)));
+        for (w, h) in [(0, 712), (1536, 0), (-1536, 712), (1536, -1), (i32::MIN, 1)] {
+            assert_eq!(Rect { x: 0, y: 0, w, h }.pixel_size(), None, "{w}x{h}");
+        }
+    }
 
     #[test]
     fn the_card_span_holds_every_frame_of_both_layouts() {

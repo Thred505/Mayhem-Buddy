@@ -923,6 +923,25 @@ fn a_new_game_does_not_start_with_the_last_game_s_capture_failure() {
 }
 
 #[test]
+fn a_window_too_small_for_a_capture_area_is_a_failed_capture_not_a_look() {
+    // As the real capture refuses such an area: the fake one would capture it.
+    let dir = logs_dir("run-capture-no-area");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    in_mayhem_game(&mut env);
+    env.window = Some(Window { rect: Rect { x: 0, y: 0, w: 0, h: 1080 }, foreground: true });
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    tick_until(&mut r, &mut env, t0, 0, 2_000);
+    assert!(!env.asked.iter().any(|a| a == "capture"), "{:?}", env.asked);
+    assert!(r.tracker.slots().is_none(), "no cards read from it");
+    let game = read_log(&dir, "game-");
+    assert_eq!(game.matches("Capture failed").count(), 1, "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn failing_captures_while_hidden_keep_the_slow_pace() {
     // Captures fail in the middle of a hide (the lock screen) while the player clicks away.
     let dir = logs_dir("run-hidden-failing");
