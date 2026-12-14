@@ -3,7 +3,7 @@
 
 use augur_core::band::shrink_to_fit;
 use augur_core::matcher::Line;
-use augur_core::reader::{Ocr, Renew, WARM_LIMIT, renew_with};
+use augur_core::reader::{Ocr, Renew, WARM_LIMIT, WARM_SIZE, renew_with, warm_up_image};
 use std::cell::RefCell;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
@@ -20,8 +20,6 @@ const FALLBACK_MAX_DIMENSION: u32 = 2600;
 const OCR_TIMEOUT: Duration = Duration::from_secs(3);
 /// How often a running recognition is looked at.
 const OCR_POLL: Duration = Duration::from_millis(10);
-/// The warm-up's image: white, the size of a small band.
-const WARM_SIZE: (u32, u32) = (256, 64);
 
 pub struct WinOcr {
     /// A new one at each game's end (`renew`), so whatever the old one kept goes with it.
@@ -125,12 +123,13 @@ fn bitmap(bgra: &[u8], w: u32, h: u32) -> Option<SoftwareBitmap> {
     .ok()
 }
 
-/// One small recognition on a new `engine`, so it loads what it needs now and not in the next
-/// game's first read: how long it took, `None` when it failed. One still running at `WARM_LIMIT` is
-/// asked to cancel and says its time so far; the engine it ran on is then dropped.
+/// One small recognition on a new `engine`, of a word, so it loads what it needs now and not in the
+/// next game's first read: how long it took, `None` when it failed. One still running at
+/// `WARM_LIMIT` is asked to cancel and says its time so far; it is then dropped with its engine,
+/// not kept like a stranded read: it holds the new engine only, and the trim line says so each time.
 fn warm(engine: &OcrEngine) -> Option<Duration> {
     let (w, h) = WARM_SIZE;
-    let bmp = bitmap(&vec![255; (w * h * 4) as usize], w, h)?;
+    let bmp = bitmap(&warm_up_image(), w, h)?;
     let start = Instant::now();
     let op = engine.RecognizeAsync(&bmp).ok()?;
     loop {

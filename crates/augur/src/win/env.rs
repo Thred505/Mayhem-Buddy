@@ -76,7 +76,7 @@ impl Env for WinEnv {
     fn memory(&mut self) -> Option<crate::resources::Memory> {
         Some(super::memory())
     }
-    fn trim_heaps(&mut self) -> Option<std::time::Duration> {
+    fn trim_heaps(&mut self) -> Result<std::time::Duration, String> {
         super::trim_heaps()
     }
 }

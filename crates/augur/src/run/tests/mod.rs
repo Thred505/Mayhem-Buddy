@@ -194,9 +194,9 @@ impl Env for FakeEnv {
     fn memory(&mut self) -> Option<Memory> {
         self.memory.clone()
     }
-    fn trim_heaps(&mut self) -> Option<Duration> {
+    fn trim_heaps(&mut self) -> Result<Duration, String> {
         self.trims += 1;
-        self.trim
+        self.trim.ok_or_else(|| "refused".into())
     }
 }
 

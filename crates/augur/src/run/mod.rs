@@ -169,10 +169,10 @@ pub trait Env {
     fn memory(&mut self) -> Option<Memory> {
         None
     }
-    /// Ask the system to trim every heap's caches and give back what it can: how long it took,
-    /// `None` when it failed (and off Windows).
-    fn trim_heaps(&mut self) -> Option<Duration> {
-        None
+    /// Ask the system to trim every heap's caches and give back what it can: how long it took, or
+    /// why it failed.
+    fn trim_heaps(&mut self) -> Result<Duration, String> {
+        Err("not on this system".into())
     }
 }
 

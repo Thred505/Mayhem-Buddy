@@ -136,7 +136,7 @@ impl Env for Counted {
     fn memory(&mut self) -> Option<Memory> {
         self.env.memory()
     }
-    fn trim_heaps(&mut self) -> Option<Duration> {
+    fn trim_heaps(&mut self) -> Result<Duration, String> {
         self.env.trim_heaps()
     }
 }

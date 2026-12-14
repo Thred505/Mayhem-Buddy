@@ -856,17 +856,23 @@ fn a_game_s_end_renews_the_ocr_engine_then_trims_the_heaps_and_says_both() {
         before: 140 * MB,
         ocr: RENEWED,
         after_ocr: Some(120 * MB),
-        heaps: Some(Duration::from_millis(6)),
+        heaps: Ok(Duration::from_millis(6)),
         after_heaps: Some(111 * MB),
+        took: Duration::ZERO,
     };
+    // Up to the whole trim's time, which is this machine's.
+    let said = trim.line();
+    let said = said.strip_suffix("; 0 ms in all").expect("the line ends with its time");
     let (game, augur) = (read_log(&dir, "game-"), read_log(&dir, "augur.log"));
     for log in [&game, &augur] {
-        assert_eq!(log.matches(&trim.line()).count(), 1, "{log}");
+        assert_eq!(log.matches(said).count(), 1, "{log}");
         let at = |text: &str| log.find(text).unwrap_or_else(|| panic!("{text:?} in {log}"));
         // The Resources line keeps its number: the one before the trims.
         let resources = steps[0].line(None);
-        assert!(at(&resources) < at(&trim.line()), "{log}");
-        assert!(at(&trim.line()) < at("Memory after the trim: "), "{log}");
+        assert!(at(&resources) < at(said), "{log}");
+        assert!(at(said) < at("Memory after the trim: "), "{log}");
+        let rest = &log[at(said) + said.len()..];
+        assert!(rest.starts_with("; ") && rest.contains(" ms in all\n"), "{log}");
     }
     // The next game's start is against the end as the trims left it.
     env.session("InProgress", 2400, 78);

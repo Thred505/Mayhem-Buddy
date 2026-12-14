@@ -168,6 +168,7 @@ impl<'a> Runner<'a> {
     /// whatever the old one kept goes with it, then the heaps' caches, which then hold what the old
     /// engine freed. Says each step's memory; returns the last read.
     fn trim(&mut self, env: &mut dyn Env, held: Resources) -> Resources {
+        let started = Instant::now();
         let mut last = held;
         let mut read = |env: &mut dyn Env| {
             let now = env.resources();
@@ -179,8 +180,9 @@ impl<'a> Runner<'a> {
         let ocr = self.ocr.renew();
         let after_ocr = if matches!(ocr, Renew::Renewed { .. }) { read(env) } else { None };
         let heaps = env.trim_heaps();
-        let after_heaps = if heaps.is_some() { read(env) } else { None };
-        let trim = crate::resources::Trim { before: held.private, ocr, after_ocr, heaps, after_heaps };
+        let after_heaps = if heaps.is_ok() { read(env) } else { None };
+        let took = started.elapsed();
+        let trim = crate::resources::Trim { before: held.private, ocr, after_ocr, heaps, after_heaps, took };
         self.say(&trim.line());
         last
     }

@@ -68,20 +68,22 @@ pub fn start_line(now: &Resources, last_end: Option<&Resources>) -> String {
 
 /// What a game's end trims gave back: private memory before them, after a new OCR engine and after
 /// the heaps' caches were trimmed. An after that the system didn't say is `None`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Trim {
     pub before: u64,
     pub ocr: Renew,
     /// After a new engine went in (`Renew::Renewed` only).
     pub after_ocr: Option<u64>,
-    /// How long the heaps' trim took; `None` when it failed.
-    pub heaps: Option<Duration>,
+    /// How long the heaps' trim took, or why it failed.
+    pub heaps: Result<Duration, String>,
     pub after_heaps: Option<u64>,
+    /// The whole trim, its reads included: the game's end waits this long for it.
+    pub took: Duration,
 }
 
 impl Trim {
     /// "Trim at the game's end: 140 MB of private memory; 120 MB after a new OCR engine (made in 60
-    /// ms, warmed in 25 ms); 111 MB after the heaps' caches were trimmed (6 ms)".
+    /// ms, warmed in 25 ms); 111 MB after the heaps' caches were trimmed (6 ms); 97 ms in all".
     pub fn line(&self) -> String {
         let after = |bytes: Option<u64>| bytes.map_or(String::new(), |b| format!("{} MB after ", mb(b)));
         let mut parts = vec![format!("{} MB of private memory", mb(self.before))];
@@ -104,12 +106,13 @@ impl Trim {
             )),
             Renew::NotNeeded => {}
         }
-        parts.push(match self.heaps {
-            Some(took) => {
-                format!("{}the heaps' caches were trimmed ({} ms)", after(self.after_heaps), ms(took))
+        parts.push(match &self.heaps {
+            Ok(took) => {
+                format!("{}the heaps' caches were trimmed ({} ms)", after(self.after_heaps), ms(*took))
             }
-            None => "trimming the heaps' caches failed".into(),
+            Err(why) => format!("trimming the heaps' caches failed: {why}"),
         });
+        parts.push(format!("{} ms in all", ms(self.took)));
         format!("Trim at the game's end: {}", parts.join("; "))
     }
 }
@@ -316,8 +319,9 @@ mod tests {
             before: 140 * MB,
             ocr,
             after_ocr: Some(120 * MB),
-            heaps: Some(Duration::from_micros(6_400)),
+            heaps: Ok(Duration::from_micros(6_400)),
             after_heaps: Some(111 * MB),
+            took: Duration::from_micros(96_600),
         }
     }
 
@@ -327,13 +331,13 @@ mod tests {
             Renew::Renewed { made: Duration::from_millis(60), warmed: Duration::from_micros(24_600) };
         assert_eq!(
             trim(renewed).line(),
-            "Trim at the game's end: 140 MB of private memory; 120 MB after a new OCR engine (made in 60 ms, warmed in 25 ms); 111 MB after the heaps' caches were trimmed (6 ms)"
+            "Trim at the game's end: 140 MB of private memory; 120 MB after a new OCR engine (made in 60 ms, warmed in 25 ms); 111 MB after the heaps' caches were trimmed (6 ms); 97 ms in all"
         );
         // An after the system didn't say: the step without its memory.
         let unsaid = Trim { after_ocr: None, after_heaps: None, ..trim(renewed) };
         assert_eq!(
             unsaid.line(),
-            "Trim at the game's end: 140 MB of private memory; a new OCR engine (made in 60 ms, warmed in 25 ms); the heaps' caches were trimmed (6 ms)"
+            "Trim at the game's end: 140 MB of private memory; a new OCR engine (made in 60 ms, warmed in 25 ms); the heaps' caches were trimmed (6 ms); 97 ms in all"
         );
     }
 
@@ -341,7 +345,7 @@ mod tests {
     fn the_trim_line_says_when_the_old_ocr_engine_was_kept() {
         let kept = |ocr| {
             let line = trim(ocr).line();
-            let rest = "; 111 MB after the heaps' caches were trimmed (6 ms)";
+            let rest = "; 111 MB after the heaps' caches were trimmed (6 ms); 97 ms in all";
             let line = line.strip_suffix(rest).unwrap_or_else(|| panic!("{line}")).to_string();
             line.strip_prefix("Trim at the game's end: 140 MB of private memory").unwrap().to_string()
         };
@@ -359,10 +363,14 @@ mod tests {
 
     #[test]
     fn the_trim_line_says_when_the_heaps_trim_failed() {
-        let failed = Trim { heaps: None, after_heaps: None, ..trim(Renew::NotNeeded) };
+        let failed = Trim {
+            heaps: Err("The parameter is incorrect. (0x80070057)".into()),
+            after_heaps: None,
+            ..trim(Renew::NotNeeded)
+        };
         assert_eq!(
             failed.line(),
-            "Trim at the game's end: 140 MB of private memory; trimming the heaps' caches failed"
+            "Trim at the game's end: 140 MB of private memory; trimming the heaps' caches failed: The parameter is incorrect. (0x80070057); 97 ms in all"
         );
     }
 

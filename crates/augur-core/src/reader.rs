@@ -41,6 +41,42 @@ pub enum Renew {
 /// The longest a new engine's warm-up may take before the old engine is kept instead.
 pub const WARM_LIMIT: Duration = Duration::from_millis(150);
 
+/// The warm-up image's size: a small band's.
+pub const WARM_SIZE: (u32, u32) = (256, 64);
+
+/// The warm-up's image, BGRA: the word AUGMENT in block capitals, black on white. It has text, so
+/// a warm-up runs the engine's reading of words and not only its search for lines.
+pub fn warm_up_image() -> Vec<u8> {
+    // 5x7 capitals, each cell 6 px square, 6 px between letters.
+    const LETTERS: [[&str; 7]; 7] = [
+        [".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"], // A
+        ["#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."], // U
+        [".###.", "#...#", "#....", "#.###", "#...#", "#...#", ".###."], // G
+        ["#...#", "##.##", "#.#.#", "#.#.#", "#...#", "#...#", "#...#"], // M
+        ["#####", "#....", "#....", "####.", "#....", "#....", "#####"], // E
+        ["#...#", "##..#", "#.#.#", "#..##", "#...#", "#...#", "#...#"], // N
+        ["#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."], // T
+    ];
+    const CELL: u32 = 6;
+    let (w, h) = WARM_SIZE;
+    let mut image = vec![255u8; (w * h * 4) as usize];
+    for (k, rows) in LETTERS.iter().enumerate() {
+        let left = 5 + 36 * k as u32;
+        for (row, cells) in rows.iter().enumerate() {
+            for (col, _) in cells.bytes().enumerate().filter(|&(_, c)| c == b'#') {
+                let (x0, y0) = (left + col as u32 * CELL, 11 + row as u32 * CELL);
+                for y in y0..y0 + CELL {
+                    for x in x0..x0 + CELL {
+                        let at = ((y * w + x) * 4) as usize;
+                        image[at..at + 3].fill(0);
+                    }
+                }
+            }
+        }
+    }
+    image
+}
+
 /// Swap a new engine into `current`, unless one is `busy`, `make` can't make one, or the new one's
 /// warm-up fails or takes `WARM_LIMIT` or more: then the old one stays. `warm` runs one small
 /// recognition on the new engine and says how long it took, `None` when it failed; one still
@@ -233,6 +269,36 @@ mod tests {
         fn drop(&mut self) {
             self.1.set(self.1.get() + 1);
         }
+    }
+
+    #[test]
+    fn the_warm_up_image_is_seven_black_letters_on_white() {
+        let (w, h) = WARM_SIZE;
+        let image = warm_up_image();
+        assert_eq!(image.len(), (w * h * 4) as usize);
+        let black = |x: u32, y: u32| {
+            let at = ((y * w + x) * 4) as usize;
+            match &image[at..at + 4] {
+                [0, 0, 0, 255] => true,
+                [255, 255, 255, 255] => false,
+                other => panic!("({x}, {y}) is {other:?}"),
+            }
+        };
+        // Seven letters 30 px wide with 6 between, in a 5 px margin left and right and 11 above and
+        // below; each letter has ink, and the gaps and margins have none.
+        let ink = |xs: std::ops::Range<u32>, ys: std::ops::Range<u32>| {
+            xs.flat_map(|x| ys.clone().map(move |y| (x, y))).filter(|&(x, y)| black(x, y)).count()
+        };
+        assert_eq!(ink(0..5, 0..h) + ink(251..w, 0..h) + ink(0..w, 0..11) + ink(0..w, 53..h), 0);
+        for k in 0..7 {
+            let left = 5 + 36 * k;
+            assert!(ink(left..left + 30, 11..53) > 0, "letter {k}");
+            if k < 6 {
+                assert_eq!(ink(left + 30..left + 36, 0..h), 0, "the gap after letter {k}");
+            }
+        }
+        // A's top row is .###. : its corners are white and its middle black.
+        assert!(!black(5, 11) && black(5 + 6, 11) && !black(5 + 24, 11));
     }
 
     #[test]

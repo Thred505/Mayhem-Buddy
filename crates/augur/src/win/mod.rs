@@ -137,8 +137,8 @@ pub fn resources() -> Option<crate::resources::Resources> {
 
 /// Ask Windows to trim every heap's caches and give back what it can: `HeapOptimizeResources` on no
 /// heap in particular is every heap with the low-fragmentation heap (Windows 8.1 and later). How
-/// long it took; `None` when it failed.
-pub fn trim_heaps() -> Option<std::time::Duration> {
+/// long it took, or Windows' error.
+pub fn trim_heaps() -> Result<std::time::Duration, String> {
     use windows::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
     // HEAP_OPTIMIZE_RESOURCES_INFORMATION { Version: 1, Flags: 0 }, without another feature for it.
     let info: [u32; 2] = [1, 0];
@@ -151,8 +151,8 @@ pub fn trim_heaps() -> Option<std::time::Duration> {
             std::mem::size_of_val(&info),
         )
     }
-    .ok()?;
-    Some(started.elapsed())
+    .map_err(|e| e.to_string())?;
+    Ok(started.elapsed())
 }
 
 /// What private memory is made of now, by views that overlap. What Windows can't say is left at 0 or
