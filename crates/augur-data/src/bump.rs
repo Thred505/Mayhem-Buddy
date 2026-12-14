@@ -145,7 +145,7 @@ fn above(own: u64, published: u64, name: &str) -> Result<u64, String> {
 /// comes back in today's), but nothing the file says: a field the type doesn't know, or an entry
 /// it would drop, is refused.
 fn only_layout_differs(name: &str, text: &str, rewritten: &str) -> Result<(), String> {
-    let value = |s: &str| serde_json::from_str::<serde_json::Value>(s).map_err(|e| format!("{name}: {e}"));
+    let value = |s: &str| serde_json::from_str::<Value>(s).map_err(|e| format!("{name}: {e}"));
     if value(text)? != value(rewritten)? {
         return Err(format!(
             "{name} holds something augur-data build doesn't write, so bump would change it"
@@ -177,7 +177,6 @@ pub fn git_show(data_dir: &Path, rev: &str, name: &str) -> Result<Option<String>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
 
     const STYLES: &str = include_str!("../../../data/styles.json");
     const ICONS: &[u8] = include_bytes!("../../../data/icons.bin");
@@ -415,6 +414,12 @@ mod tests {
             own.version += ahead;
             let files =
                 Files { styles: file_text(&list), icons: icons.encode(), reasons: own.to_json() + "\n" };
+            let at_own = Published {
+                styles: Some(styles_edited(list.version, |_| {})),
+                reasons: Some(REASONS.into()),
+            };
+            let e = bump(&files, &at_own, "HEAD").err().unwrap();
+            assert!(e.contains("nothing to bump"), "ahead {ahead}: the content matches: {e}");
 
             let published = Published {
                 styles: Some(styles_edited(now.version + 3, |_| {})),
