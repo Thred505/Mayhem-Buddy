@@ -131,11 +131,11 @@ impl Combo {
 /// The "Start" tracker: your champion's starting sets (`start::sets`). With Weapon of Destiny's item
 /// to buy and a part of it that starting gold buys, that part alone, marked (`start::scene_sets`).
 /// One set: its items you don't hold yet, in buying order, a repeated one once with how many copies
-/// are left. Two: two path rows, the better-winning set first with its ±, then the most-played one,
-/// "popular". Never a potion (`start::POTIONS`); expanded, with nothing to track. `held` is, per id,
-/// the most copies held at once since the game's start, one entry per copy; ids match by
-/// `notes::base_item`. `None` without a fresh answer from the game, or with no starting item left
-/// that the list has a name for.
+/// are left, at most `ITEMS` at a time. Two: two path rows, the better-winning set first with its ±,
+/// then the most-played one, "popular". Never a potion (`start::POTIONS`); expanded, with nothing to
+/// track. `held` is, per id, the most copies held at once since the game's start, one entry per copy;
+/// ids match by `notes::base_item`. `None` without a fresh answer from the game, or with no starting
+/// item left that the list has a name for.
 pub fn start(scene: &Scene, held: &[i64]) -> Option<Combo> {
     scene.build?;
     let (sets, destiny) = start::scene_sets(scene);
@@ -174,7 +174,7 @@ fn start_combo() -> Combo {
     }
 }
 
-/// One set's Start, as it always was: the items you don't hold yet, each once with its count.
+/// One set's Start: the items you don't hold yet, each once with its count, at most `ITEMS` of them.
 fn one_start(scene: &Scene, starters: &[i64], held: &[i64]) -> Option<Combo> {
     let (mut items, mut counts) = (Vec::<Item>::new(), Vec::<u8>::new());
     for id in starters.iter().filter(|id| !POTIONS.contains(&base_item(**id))) {
@@ -184,6 +184,10 @@ fn one_start(scene: &Scene, starters: &[i64], held: &[i64]) -> Option<Combo> {
         let Some(name) = scene.styles.items.get(id).filter(|_| left > 0 && !listed) else { continue };
         items.push(Item { id: *id, name: name.clone() });
         counts.push(u8::try_from(left).unwrap_or(u8::MAX));
+        // At most `ITEMS` at a time, as the tracker's other lists: buying one brings the next.
+        if items.len() == ITEMS {
+            break;
+        }
     }
     (!items.is_empty()).then(|| Combo { items, counts, ..start_combo() })
 }
@@ -598,7 +602,8 @@ mod tests {
     }
 
     /// What the Start shows for one champion with no `starts`, worked out from the list alone: the
-    /// named non-potion starters, each base id once at its first place, with the copies listed.
+    /// named non-potion starters, each base id once at its first place, with the copies listed, at
+    /// most `ITEMS` of them (as `one_start` stops).
     fn expected_start(styles: &StylePack, starters: &[i64]) -> Vec<(i64, u8)> {
         let mut out: Vec<(i64, u8)> = Vec::new();
         for &id in starters {
@@ -612,6 +617,7 @@ mod tests {
                 out.push((id, 1));
             }
         }
+        out.truncate(ITEMS);
         out
     }
 
@@ -775,6 +781,21 @@ mod tests {
             Some(vec![1042, 1056]),
             "the copy left keeps its place"
         );
+    }
+
+    #[test]
+    fn a_one_set_start_shows_at_most_four_items_and_the_next_comes_up_as_you_buy() {
+        // The tracker's other lists stop at four, and the overlay keeps room for four.
+        let (pack, b) = (sample_pack(), build(0.0, false));
+        let mut styles = starting(&[1001, 1036, 1042, 1056, 1054, 1042]);
+        styles.items.insert(1054, "Doran's Shield".into());
+        let s = scene(&pack, &styles, 1, &[1003], Some(&b));
+        let c = start(&s, &[]).unwrap();
+        assert_eq!(ids(&c.items), vec![1001, 1036, 1042, 1056], "the first four, in buying order");
+        assert_eq!(c.counts, vec![1, 1, 2, 1], "the Daggers keep their count");
+        let c = start(&s, &[1001, 1036]).unwrap();
+        assert_eq!(ids(&c.items), vec![1042, 1056, 1054], "two bought: the fifth comes up");
+        assert_eq!(c.counts, vec![2, 1, 1]);
     }
 
     #[test]
