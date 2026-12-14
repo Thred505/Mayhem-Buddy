@@ -57,8 +57,9 @@ struct End {
     textures: usize,
 }
 
-/// `games` games, each screen drawn for `FRAMES` frames; and the number of item icons in the file.
-fn soak(games: usize) -> (Vec<End>, usize) {
+/// `games` games, each screen drawn for `FRAMES` frames, then the same games again: each pass's
+/// ends, and the number of item icons in the file. The second pass draws nothing for the first time.
+fn soak(games: usize) -> ([Vec<End>; 2], usize) {
     const FRAMES: usize = 2;
     let pack = DataPack::from_json(crate::STARTER).expect("the built-in pack");
     let styles = StylePack::from_json(crate::STYLES).expect("the built-in styles").0;
@@ -72,29 +73,51 @@ fn soak(games: usize) -> (Vec<End>, usize) {
     fonts::install(&ctx, UiFaces { regular: None, semibold: None, semibold_italic: None });
     let mut icons = ItemIcons::new(file);
     let client = GameRect { x: 0, y: 0, w: 1920, h: 1080 };
-    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
-    // Made up front: its own growth would count.
-    let mut ends = Vec::with_capacity(games);
+    // Made up front: their own growth would count.
+    let mut passes = [Vec::with_capacity(games), Vec::with_capacity(games)];
     frame(&ctx, |_| {});
-    for _ in 0..games {
-        let champion = rng.pick(&champions);
-        if let Some(spells) = LobbySpells::new(&pack, &styles, champion) {
-            for _ in 0..FRAMES {
-                frame(&ctx, |ui| {
-                    augur_ui::lobby::paint(ui, &spells, augur_ui::lobby::Layout::Panel, &[], &mut icons);
-                });
+    for ends in &mut passes {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        for _ in 0..games {
+            let champion = rng.pick(&champions);
+            if let Some(spells) = LobbySpells::new(&pack, &styles, champion) {
+                for _ in 0..FRAMES {
+                    frame(&ctx, |ui| {
+                        augur_ui::lobby::paint(ui, &spells, augur_ui::lobby::Layout::Panel, &[], &mut icons);
+                    });
+                }
             }
-        }
-        let mut picks: Vec<i64> = Vec::new();
-        for screen in 0..5 {
-            // A card screen and two rerolls, at more haste each screen.
-            for _ in 0..3 {
-                let slots: Vec<Option<i64>> = (0..3).map(|_| Some(rng.pick(&augments))).collect();
+            let mut picks: Vec<i64> = Vec::new();
+            for screen in 0..5 {
+                // A card screen and two rerolls, at more haste each screen.
+                for _ in 0..3 {
+                    let slots: Vec<Option<i64>> = (0..3).map(|_| Some(rng.pick(&augments))).collect();
+                    let build = Build {
+                        stats: BTreeMap::from([("abilityHaste".to_string(), 40.0 + screen as f64 * 20.0)]),
+                        ranks: [3, 2, 1, 1],
+                        dead: false,
+                        items: (0..screen).map(|_| rng.pick(&items)).collect(),
+                    };
+                    let scene = Scene {
+                        pack: &pack,
+                        styles: &styles,
+                        champion: Some(champion),
+                        picks: &picks,
+                        build: Some(&build),
+                        reasons: &reasons,
+                    };
+                    let shown = Overlay::new(&scene, Some(&slots), client, false);
+                    for _ in 0..FRAMES {
+                        frame(&ctx, |ui| augur_ui::overlay::paint(ui.painter(), &shown, &mut icons));
+                    }
+                }
+                picks.push(rng.pick(&augments));
+                // Dead, with the panel expanded.
                 let build = Build {
-                    stats: BTreeMap::from([("abilityHaste".to_string(), 40.0 + screen as f64 * 20.0)]),
+                    stats: BTreeMap::from([("abilityHaste".to_string(), 85.0)]),
                     ranks: [3, 2, 1, 1],
-                    dead: false,
-                    items: (0..screen).map(|_| rng.pick(&items)).collect(),
+                    dead: true,
+                    items: (0..=screen).map(|_| rng.pick(&items)).collect(),
                 };
                 let scene = Scene {
                     pack: &pack,
@@ -104,56 +127,42 @@ fn soak(games: usize) -> (Vec<End>, usize) {
                     build: Some(&build),
                     reasons: &reasons,
                 };
-                let shown = Overlay::new(&scene, Some(&slots), client, false);
+                let shown = Overlay::new(&scene, None, client, true);
                 for _ in 0..FRAMES {
                     frame(&ctx, |ui| augur_ui::overlay::paint(ui.painter(), &shown, &mut icons));
                 }
             }
-            picks.push(rng.pick(&augments));
-            // Dead, with the panel expanded.
-            let build = Build {
-                stats: BTreeMap::from([("abilityHaste".to_string(), 85.0)]),
-                ranks: [3, 2, 1, 1],
-                dead: true,
-                items: (0..=screen).map(|_| rng.pick(&items)).collect(),
-            };
-            let scene = Scene {
-                pack: &pack,
-                styles: &styles,
-                champion: Some(champion),
-                picks: &picks,
-                build: Some(&build),
-                reasons: &reasons,
-            };
-            let shown = Overlay::new(&scene, None, client, true);
-            for _ in 0..FRAMES {
-                frame(&ctx, |ui| augur_ui::overlay::paint(ui.painter(), &shown, &mut icons));
-            }
+            // The game's end: nothing to show, for two frames: egui lets go of text laid out for the
+            // last one shown only when a frame doesn't use it.
+            frame(&ctx, |_| {});
+            frame(&ctx, |_| {});
+            let atlas = ctx.fonts(|f| f.font_image_resolution());
+            let textures = ctx.tex_manager().read().num_allocated();
+            ends.push(End { held: crate::heap::live(), atlas, textures });
         }
-        // The game's end: nothing to show, for two frames: egui lets go of text laid out for the
-        // last one shown only when a frame doesn't use it.
-        frame(&ctx, |_| {});
-        frame(&ctx, |_| {});
-        let atlas = ctx.fonts(|f| f.font_image_resolution());
-        let textures = ctx.tex_manager().read().num_allocated();
-        ends.push(End { held: crate::heap::live(), atlas, textures });
     }
-    (ends, in_file)
+    (passes, in_file)
 }
 
-/// The bytes held at the 12th game's end may be at most this many more than at the 3rd's: the first
-/// games make what's made once. Measured +34 KB (a debug build, 1.6 s): the item icons drawn for the
-/// first time (22 to 50 textures) and the glyphs of new text. A leak of 16 KiB a game is 144 KiB
-/// over those nine games, and this fails at 181 KB with one. A data release changes the games
-/// painted, so the bound has room.
-const BOUND: isize = 128 << 10;
+/// The bytes held at any game's end in the second pass may be at most this many more than at the
+/// first pass's end: by then every icon, glyph and text the games draw was made once. Measured 0 B
+/// (a debug build, 2.7 s for both passes), the same at every end. A leak of 512 B a game is 6 KiB
+/// over the twelve games.
+const BOUND: isize = 4 << 10;
 
 #[test]
 fn the_ui_s_heap_and_font_atlas_stay_flat_over_twelve_games() {
-    let (ends, in_file) = soak(12);
-    let grew = ends[11].held - ends[2].held;
-    assert!(grew <= BOUND, "{grew} more bytes held after game 12 than after game 3: {ends:?}");
-    assert!(ends[2..].iter().all(|e| e.atlas == ends[2].atlas), "the font atlas grew: {ends:?}");
-    // One texture for the atlas, one for each icon drawn: never one a frame.
-    assert!(ends[11].textures <= 1 + in_file, "{} textures, {in_file} icons: {ends:?}", ends[11].textures);
+    let ([first, again], in_file) = soak(12);
+    let made = first[11];
+    let grew = again.iter().map(|e| e.held - made.held).max().unwrap();
+    assert!(grew <= BOUND, "{grew} more bytes held in the same games drawn again: {first:?} {again:?}");
+    // The first games make the atlas; it then keeps its size.
+    let atlas = first[2].atlas;
+    assert!(
+        first[2..].iter().chain(&again).all(|e| e.atlas == atlas),
+        "the font atlas grew: {first:?} {again:?}"
+    );
+    // One texture for the atlas, one for each icon drawn: never one a frame, and none made again.
+    assert!(made.textures <= 1 + in_file, "{} textures, {in_file} icons: {first:?}", made.textures);
+    assert!(again.iter().all(|e| e.textures == made.textures), "textures made again: {again:?}");
 }

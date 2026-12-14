@@ -58,11 +58,14 @@ pub struct FakeEnv {
     pub resources: Option<Resources>,
     /// What `memory` returns.
     pub memory: Option<Memory>,
-    /// What `resources` returns before `resources`, one a call: each trim step's own number.
+    /// What `resources` returns first, one a call, before it falls back on `resources`: each of a
+    /// game end's reads its own number.
     pub resources_after: std::collections::VecDeque<Resources>,
     /// What `trim_heaps` returns, and how many times it was called.
     pub trim: Option<Duration>,
     pub trims: usize,
+    /// Where `resources` and `trim_heaps` note each call, in order with a `Renewing`'s renewals.
+    pub steps: Option<Steps>,
     /// A game clock that runs, for the answers `level` and `build` write: set by `running`.
     pub game: Option<Running>,
     /// This PC's time of the pass in progress, which a running clock reads: `tick_at` sets it.
@@ -189,12 +192,14 @@ impl Env for FakeEnv {
         (std::mem::take(&mut self.hook_events), std::mem::take(&mut self.hook_late))
     }
     fn resources(&mut self) -> Option<Resources> {
+        note(&self.steps, "resources");
         self.resources_after.pop_front().or(self.resources)
     }
     fn memory(&mut self) -> Option<Memory> {
         self.memory.clone()
     }
     fn trim_heaps(&mut self) -> Result<Duration, String> {
+        note(&self.steps, "trim");
         self.trims += 1;
         self.trim.ok_or_else(|| "refused".into())
     }
@@ -411,18 +416,30 @@ fn lock() -> Lockfile {
     Lockfile { port: 52314, password: "pw".into() }
 }
 
+/// The calls a game's end makes, in order, for the tests that check its steps: a `FakeEnv` and a
+/// `Renewing` given the same one note theirs in it.
+pub type Steps = std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>;
+
+fn note(steps: &Option<Steps>, step: &'static str) {
+    if let Some(steps) = steps {
+        steps.borrow_mut().push(step);
+    }
+}
+
 /// `FakeOcr` whose renewals are counted and answered from `script`, then with `then`.
 pub struct Renewing {
     pub ocr: FakeOcr,
     pub renews: std::cell::Cell<usize>,
     pub script: std::cell::RefCell<std::collections::VecDeque<Renew>>,
     pub then: Renew,
+    /// Where each renewal is noted as "renew".
+    pub steps: Option<Steps>,
 }
 
 impl Renewing {
     pub fn new(ocr: FakeOcr, script: &[Renew], then: Renew) -> Renewing {
         let script = std::cell::RefCell::new(script.iter().copied().collect());
-        Renewing { ocr, renews: std::cell::Cell::new(0), script, then }
+        Renewing { ocr, renews: std::cell::Cell::new(0), script, then, steps: None }
     }
 }
 
@@ -434,6 +451,7 @@ impl Ocr for Renewing {
         self.ocr.max_side()
     }
     fn renew(&self) -> Renew {
+        note(&self.steps, "renew");
         self.renews.set(self.renews.get() + 1);
         self.script.borrow_mut().pop_front().unwrap_or(self.then)
     }

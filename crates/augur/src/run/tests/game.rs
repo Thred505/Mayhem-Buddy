@@ -884,6 +884,80 @@ fn a_game_s_end_renews_the_ocr_engine_then_trims_the_heaps_and_says_both() {
 }
 
 #[test]
+fn a_game_s_end_renews_then_trims_and_reads_after_each_step_that_ran() {
+    let dir = logs_dir("trim-steps");
+    let steps = Steps::default();
+    let mut ocr = Renewing::new(FakeOcr(Some(vec![])), &[RENEWED, Renew::Busy], RENEWED);
+    ocr.steps = Some(steps.clone());
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv {
+        lock: Some(lock()),
+        resources: Some(held(97 * MB, 150 * MB)),
+        steps: Some(steps.clone()),
+        ..FakeEnv::default()
+    };
+    // Each end has three reads ready: 140 MB, 120 and 111. The steps the end makes, its trim line
+    // between the before and the whole time, and the next start against the end's last read.
+    let ends = [held(140 * MB, 150 * MB), held(120 * MB, 150 * MB), held(111 * MB, 150 * MB)];
+    let renewed = "; 120 MB after a new OCR engine (made in 60 ms, warmed in 25 ms)";
+    let games: [(i64, Option<Duration>, &[&str], String); 3] = [
+        (
+            77,
+            Some(Duration::from_millis(6)),
+            &["resources", "renew", "resources", "trim", "resources"],
+            format!("{renewed}; 111 MB after the heaps' caches were trimmed (6 ms)"),
+        ),
+        // The old engine kept: no read after it, so the heaps' trim has the second.
+        (
+            78,
+            Some(Duration::from_millis(6)),
+            &["resources", "renew", "trim", "resources"],
+            "; the OCR engine was still busy, so it was kept; 120 MB after the heaps' caches were trimmed (6 ms)"
+                .into(),
+        ),
+        // The heaps' trim refused: no read after it.
+        (
+            79,
+            None,
+            &["resources", "renew", "resources", "trim"],
+            format!("{renewed}; trimming the heaps' caches failed: refused"),
+        ),
+    ];
+    let starts = ["(no game before it this run)", "(-14 MB since", "(-23 MB since", "(-23 MB since"];
+    let last_line = |dir: &std::path::Path, text: &str| {
+        let augur = read_log(dir, "augur.log");
+        let at = augur.rfind(text).unwrap_or_else(|| panic!("{text:?} in {augur}"));
+        augur[at + text.len()..].lines().next().unwrap().to_string()
+    };
+    let mut at = 0;
+    for (k, (id, trim, made, said)) in games.into_iter().enumerate() {
+        env.session("InProgress", 2400, id);
+        tick_until(&mut r, &mut env, t0, at, at + 4_000);
+        let start = last_line(&dir, "Memory at the game's start: ");
+        assert!(start.contains(starts[k]), "game {id}: {start}");
+        env.trim = trim;
+        env.resources_after = ends.into_iter().collect();
+        steps.borrow_mut().clear();
+        env.session("EndOfGame", 2400, id);
+        tick_until(&mut r, &mut env, t0, at + 4_000, at + 6_000);
+        assert_eq!(*steps.borrow(), made, "game {id}");
+        let reads = made.iter().filter(|&&s| s == "resources").count();
+        assert_eq!(env.resources_after.len(), ends.len() - reads, "game {id}");
+        env.resources_after.clear();
+        let line = last_line(&dir, "Trim at the game's end: 140 MB of private memory");
+        let rest = line.strip_prefix(said.as_str()).unwrap_or_else(|| panic!("game {id}: {line}"));
+        assert!(rest.starts_with("; ") && rest.ends_with(" ms in all"), "game {id}: {line}");
+        at += 6_000;
+    }
+    env.session("InProgress", 2400, 80);
+    tick_until(&mut r, &mut env, t0, at, at + 4_000);
+    let start = last_line(&dir, "Memory at the game's start: ");
+    assert!(start.contains(starts[3]), "game 80: {start}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn no_trim_without_resources() {
     let dir = logs_dir("trim-none");
     let ocr = Renewing::new(FakeOcr(Some(vec![])), &[], RENEWED);
