@@ -127,7 +127,7 @@ impl<'a> Runner<'a> {
 
     /// Whether a buy that no set lists ends the Start: always on the usual start; on Weapon of
     /// Destiny's, only an item the list prices (`item_gold`: finished items and parts of 800 gold or
-    /// more), as the 300 to 550 gold left after the part buys small items first.
+    /// more), as the up to 600 gold left after the part buys small items first.
     fn ends_start(styles: Option<&StylePack>, destiny: bool) -> impl Fn(i64) -> bool + '_ {
         move |id| !destiny || styles.is_some_and(|s| s.item_gold.contains_key(&id))
     }

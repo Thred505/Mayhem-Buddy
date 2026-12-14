@@ -473,7 +473,7 @@ mod tests {
         let (mut w, usual) = due_with_ring(t);
         assert_eq!(w.judge(&usual, |_| true), None);
         assert!(w.open());
-        // Waiting: nothing, and the phase doesn't move (without the guard, no sets would end it).
+        // Waiting: nothing, and the phase doesn't move.
         let mut w = StartWindow::default();
         assert_eq!(w.judge(&[], |_| true), None);
         assert_eq!(w, StartWindow::default());

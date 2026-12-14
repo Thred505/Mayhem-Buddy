@@ -3,8 +3,8 @@
 //! to hold in violet italic beside a margin rule, a style's tip), then the items as icons, or
 //! expanded one per row with its name (a quiet "Destiny" under the Weapon of Destiny item's icon,
 //! a quiet "×2" after a starting item to buy twice), or as item path rows (four icons, an owned one
-//! dimmed with a ✓, and the path's ± after them, a quiet "popular" after the Start's most-played row's). On an edgeless elliptical shade; every effect is
-//! plain egui, with no blur.
+//! dimmed with a ✓, and the path's ± after them, a quiet "popular" after the Start's most-played row).
+//! On an edgeless elliptical shade; every effect is plain egui, with no blur.
 
 use crate::overlay::{
     HAND_OUTLINE, ItemIcons, SANS_OUTLINE, balance, cut, icon, measure, outlined_at, scrim_color,

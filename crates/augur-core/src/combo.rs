@@ -615,15 +615,18 @@ mod tests {
         out
     }
 
-    #[test]
-    fn the_shipped_list_gives_every_champion_today_s_one_row_start() {
+    /// Every champion of the list (`list_text`) with no `starts` gets one row from its main build's
+    /// starters. A list where some champions have starts (their rows have their own tests) is checked on
+    /// the others only; a champion with starts is left alone.
+    fn check_one_row_starts(list_text: &str) {
         let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
-        let (styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        let (styles, _) = StylePack::from_json(list_text).unwrap();
+        assert!(!styles.champions.is_empty(), "an empty list can't pass");
         let b = build(0.0, false);
         let (mut checked, mut with_start, mut with_names) = (0, 0, 0);
         for (&id, data) in styles.champions.iter().filter(|(_, d)| d.starts.is_empty()) {
             checked += 1;
-            let starters = data.builds.first().map(|b| b.starters.clone()).unwrap_or_default();
+            let starters = data.builds.first().map(|o| o.starters.clone()).unwrap_or_default();
             let sets = start::sets(data);
             let want_sets = if starters.is_empty() {
                 vec![]
@@ -648,10 +651,44 @@ mod tests {
             assert_eq!(shown, want, "champion {id}: named starters in first-seen order with their copies");
         }
         if checked == 0 {
-            return; // A later list gives every champion starts; their rows have their own tests.
+            return; // Every champion has starts; their rows have their own tests.
         }
-        assert!(with_start > 0, "an empty or broken list can't pass");
+        // Where some champions have starts, one without them often names no starters either.
+        if checked == styles.champions.len() {
+            assert!(with_start > 0, "an empty or broken list can't pass");
+        }
         assert_eq!(with_start, with_names);
+    }
+
+    #[test]
+    fn the_shipped_list_gives_every_champion_today_s_one_row_start() {
+        check_one_row_starts(include_str!("../../../data/styles.json"));
+    }
+
+    #[test]
+    fn a_list_where_only_some_champions_have_starts_is_checked_on_the_others_only() {
+        let (styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&styles.to_json()).unwrap();
+        let champions = value["champions"].as_object_mut().unwrap();
+        let (own, _) = styles
+            .champions
+            .iter()
+            .find(|(_, d)| d.builds.first().is_some_and(|o| !o.starters.is_empty()))
+            .expect("a champion with starters");
+        for (k, c) in champions.iter_mut() {
+            if *k == own.to_string() {
+                // Its own starters, as its one set.
+                let starters = c["builds"][0]["starters"].clone();
+                c["starts"] = serde_json::json!([{"items": starters, "lift": 0}]);
+            } else if let Some(builds) = c.get_mut("builds").and_then(|b| b.as_array_mut()) {
+                for o in builds {
+                    o.as_object_mut().unwrap().remove("starters");
+                }
+            }
+        }
+        let (partial, _) = StylePack::from_json(&value.to_string()).unwrap();
+        assert!(!partial.champions[own].starts.is_empty(), "the one champion keeps its starts");
+        check_one_row_starts(&value.to_string());
     }
 
     #[test]

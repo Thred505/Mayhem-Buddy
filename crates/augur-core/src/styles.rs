@@ -361,8 +361,8 @@ pub struct StylePack {
     /// Augment id -> stat -> what taking it adds, e.g. {"haste": 60}.
     #[serde(default)]
     pub grants: BTreeMap<i64, BTreeMap<String, f64>>,
-    /// Item id -> name: every item the list shows (styles, builds, paths, 4th items, starts, Weapon of
-    /// Destiny) and every part in `parts`.
+    /// Item id -> name: every item the list shows (styles, core items, builds, paths, 4th items, starts,
+    /// Weapon of Destiny) and every part in `parts`. Older lists name only the parts some list holds.
     #[serde(default)]
     pub items: BTreeMap<i64, String>,
     /// Summoner spell id -> name: every spell Mayhem allows, and any other spell the data pack's
