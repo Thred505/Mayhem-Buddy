@@ -1,9 +1,10 @@
 //! The starting items: when they show, on the game's own clock, and what ends them. The caller
 //! reads the game and keeps the time, so this runs on Linux.
 
-use crate::notes::base_item;
+use crate::builds;
+use crate::notes::{Scene, base_item};
 use crate::riot::GameStart;
-use crate::styles::{ChampionData, MAX_STARTS, StartSet};
+use crate::styles::{ChampionData, MAX_STARTS, StartSet, StylePack};
 use std::time::{Duration, Instant};
 
 /// The starting items show this far into the game, on the game's own clock: the loading screen
@@ -119,7 +120,8 @@ fn copies(ids: &[i64], id: i64) -> usize {
 
 impl StartWindow {
     /// One answer from the game: the item ids you hold, once per copy, your champion's starting sets
-    /// (`starts`: one, or the most played and a better-winning one), and the game's clock (`gameTime`).
+    /// (`starts`: the sets the Start judges (`start::scene_sets`): your champion's, or Weapon of
+    /// Destiny's part), and the game's clock (`gameTime`).
     /// How they ended, when this answer ends them: either set held whole ends them, and so does a buy
     /// that neither set lists.
     pub fn answer(
@@ -308,6 +310,36 @@ pub fn sets(data: &ChampionData) -> Vec<StartSet> {
     }
     let starters = data.builds.first().map(|b| &b.starters).filter(|s| !s.is_empty());
     starters.map(|s| vec![StartSet { items: s.clone(), lift: 0 }]).unwrap_or_default()
+}
+
+/// ARAM's starting gold: what you have to spend at the start (Boots and Hextech Alternator is one
+/// real start). Weapon of Destiny's start (`destiny_set`) spends no more.
+pub const START_GOLD: u32 = 1_400;
+
+/// Weapon of Destiny's start for its item `destiny` (`Scene::destiny`): the costliest part of it
+/// (`styles.parts`) that `START_GOLD` buys (`styles.item_gold`) and the tracker may show
+/// (`builds::named`), as one set; of two at one price, the lower id. `parts` holds only parts of 800
+/// gold or more, so two never fit. `None` when no part does, and the champion's own start stays.
+pub fn destiny_set(styles: &StylePack, destiny: i64) -> Option<StartSet> {
+    let fits = |(part, into): (&i64, &Vec<i64>)| {
+        let gold = *styles.item_gold.get(part)?;
+        (into.contains(&destiny) && builds::named(styles, *part) && gold <= START_GOLD)
+            .then_some((gold, std::cmp::Reverse(*part)))
+    };
+    let (_, std::cmp::Reverse(part)) = styles.parts.iter().filter_map(fits).max()?;
+    Some(StartSet { items: vec![part], lift: 0 })
+}
+
+/// What the Start shows and judges buys against now, and whether it's Weapon of Destiny's: with
+/// Weapon of Destiny's item still to buy (`Scene::destiny`) and a part of it that fits
+/// (`destiny_set`), that part alone, in place of any other set; else the champion's own (`sets`).
+/// Empty without the champion in the list.
+pub fn scene_sets(scene: &Scene) -> (Vec<StartSet>, bool) {
+    if let Some(set) = scene.destiny().and_then(|d| destiny_set(scene.styles, d)) {
+        return (vec![set], true);
+    }
+    let data = scene.champion.and_then(|c| scene.styles.champions.get(&c));
+    (data.map(sets).unwrap_or_default(), false)
 }
 
 #[cfg(test)]
@@ -1003,5 +1035,44 @@ mod tests {
         assert!(sets(&data).is_empty(), "no starters, no sets");
         data.builds.clear();
         assert!(sets(&data).is_empty());
+    }
+
+    /// A list with Shadowflame (4645) and its parts: Needlessly Large Rod 1,200, Hextech Alternator
+    /// 1,100, Verdant Barrier 1,600 (past starting gold) and a costlier unnamed Blasting Wand 1,300;
+    /// Rabadon's (3089) with only the unnamed one.
+    fn destiny_list() -> StylePack {
+        let mut styles = crate::styles::sample_styles(1);
+        styles.items.extend([
+            (4645, "Shadowflame".to_string()),
+            (1058, "Needlessly Large Rod".to_string()),
+            (3145, "Hextech Alternator".to_string()),
+            (4632, "Verdant Barrier".to_string()),
+        ]);
+        styles.item_gold.extend([(4645, 3200), (1058, 1200), (3145, 1100), (4632, 1600), (1026, 1300)]);
+        styles.parts.extend([
+            (1058, vec![4645]),
+            (3145, vec![4645]),
+            (4632, vec![4645]),
+            (1026, vec![3089, 4645]),
+        ]);
+        styles
+    }
+
+    #[test]
+    fn weapon_of_destiny_starts_with_the_costliest_part_starting_gold_buys_that_the_list_names() {
+        let styles = destiny_list();
+        assert_eq!(
+            destiny_set(&styles, 4645),
+            Some(StartSet { items: vec![1058], lift: 0 }),
+            "Verdant Barrier is past 1,400 and the costlier Blasting Wand is unnamed"
+        );
+        assert_eq!(destiny_set(&styles, 3089), None, "Rabadon's only part is unnamed");
+        let mut tie = styles.clone();
+        tie.item_gold.insert(3145, 1200);
+        assert_eq!(destiny_set(&tie, 4645).unwrap().items, vec![1058], "one price: the lower id");
+        let mut poor = styles.clone();
+        poor.item_gold.retain(|id, _| *id == 4645);
+        assert_eq!(destiny_set(&poor, 4645), None, "no part priced");
+        assert_eq!(destiny_set(&styles, 3118), None, "no part");
     }
 }

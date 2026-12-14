@@ -74,7 +74,7 @@ impl<'a> Runner<'a> {
 
     /// The items `held` the starting items count, and the others by base id with why: an item the
     /// game gives free (its price is 0) isn't a buy, nor one without a price that the list doesn't
-    /// name. An item in either starting set, a potion and the `NOT_A_BUY` items are never left out here.
+    /// name. An item in the sets the Start judges, a potion and the `NOT_A_BUY` items are never left out here.
     fn buys_counted(
         &self,
         held: &[i64],
@@ -114,11 +114,13 @@ impl<'a> Runner<'a> {
         }
     }
 
-    /// Your champion's starting sets (`start::sets`), each as the list has it.
+    /// The sets the Start judges buys against (`start::scene_sets`): Weapon of Destiny's part, or your
+    /// champion's starting sets. The scene is as the last answer left it (`got_build` stores the new
+    /// build after this), so owned items are one answer behind; no start buys a finished item, so
+    /// Weapon of Destiny's check can't differ in the Start's window.
     fn starts(&self) -> Vec<Vec<i64>> {
-        let champion = self.watcher.game().and_then(|g| g.champion);
-        let data = self.styles.as_ref().zip(champion).and_then(|(s, c)| s.champions.get(&c));
-        data.map(|d| augur_core::start::sets(d).into_iter().map(|s| s.items).collect()).unwrap_or_default()
+        let sets = self.with_scene(|s| augur_core::start::scene_sets(s).0);
+        sets.unwrap_or_default().into_iter().map(|s| s.items).collect()
     }
 
     /// "Health Potion ×2, item 2052": item ids held once per copy, named by base id, in the order
