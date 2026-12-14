@@ -370,8 +370,9 @@ struct Loose {
     patch: String,
     #[serde(default)]
     styles: Vec<Value>,
+    /// Read one by one in `from_json`, as styles are.
     #[serde(default)]
-    champions: BTreeMap<i64, ChampionData>,
+    champions: BTreeMap<String, Value>,
     #[serde(default)]
     grants: BTreeMap<i64, BTreeMap<String, f64>>,
     #[serde(default)]
@@ -387,9 +388,10 @@ struct Loose {
 }
 
 impl StylePack {
-    /// Parse a list. A style that doesn't parse or doesn't check out is dropped and named in the
-    /// warnings (the first 20, each cut to one line of 200 characters, then a count: see `Warnings`);
-    /// the rest load. A broken top level or a newer schema is an error.
+    /// Parse a list. A champion or a style that doesn't parse or doesn't check out is dropped and
+    /// named in the warnings (the first 20, each cut to one line of 200 characters, then a count: see
+    /// `Warnings`); the rest load, and a style that needs a dropped champion fails its check the same
+    /// way. A broken top level or a newer schema is an error.
     pub fn from_json(json: &str) -> Result<(StylePack, Vec<String>), String> {
         let loose: Loose = serde_json::from_str(json).map_err(|e| format!("styles: {e}"))?;
         if loose.schema == 0 || loose.schema > SCHEMA {
@@ -400,7 +402,7 @@ impl StylePack {
             version: loose.version,
             patch: loose.patch,
             styles: Vec::new(),
-            champions: loose.champions,
+            champions: BTreeMap::new(),
             grants: loose.grants,
             items: loose.items,
             spells: loose.spells,
@@ -409,6 +411,18 @@ impl StylePack {
             parts: loose.parts,
         };
         let mut warnings = Warnings::default();
+        for (key, value) in loose.champions {
+            // Written as `to_json` writes an id, so no two keys name one champion.
+            match key.parse::<i64>().ok().filter(|id| id.to_string() == key) {
+                None => warnings.push(format!("champion {key}: not a champion id, dropped")),
+                Some(id) => match serde_json::from_value::<ChampionData>(value) {
+                    Ok(champion) => {
+                        pack.champions.insert(id, champion);
+                    }
+                    Err(e) => warnings.push(format!("champion {id}: {e}, dropped")),
+                },
+            }
+        }
         let unnamed = |list: &mut Vec<i64>| {
             let before = list.len();
             list.retain(|item| pack.items.contains_key(item));
@@ -1344,6 +1358,30 @@ pub(crate) mod tests {
         v["styles"].as_array_mut().unwrap().push(first);
         let (_, warnings) = StylePack::from_json(&v.to_string()).unwrap();
         assert_eq!(warnings, vec!["style missile   loop  x: a second entry with this id, dropped"]);
+    }
+
+    #[test]
+    fn a_champion_that_doesnt_read_is_dropped_with_its_styles_and_the_rest_load() {
+        let mut v: Value = serde_json::from_str(&sample_styles(4).to_json()).unwrap();
+        v["champions"]["1"]["damage"] = 5.into(); // Annie's entry no longer reads
+        v["champions"]["x"] = v["champions"]["62"].clone(); // nor does a key that isn't an id
+        v["champions"]["01"] = v["champions"]["62"].clone(); // nor one that isn't written as one
+        let (pack, warnings) = StylePack::from_json(&v.to_string()).unwrap();
+        assert_eq!(pack.champions.keys().copied().collect::<Vec<_>>(), vec![62], "Wukong stays");
+        assert!(
+            warnings.iter().any(|w| w.starts_with("champion 1: ") && w.ends_with(", dropped")),
+            "{warnings:?}"
+        );
+        assert!(warnings.contains(&"champion x: not a champion id, dropped".to_string()), "{warnings:?}");
+        assert!(warnings.contains(&"champion 01: not a champion id, dropped".to_string()), "{warnings:?}");
+        // The loop style has a target for Annie, so it goes too; Wukong's style loads.
+        let ids: Vec<&str> = pack.styles.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["waltz-wukong"]);
+        // `parse_style` puts the style's id before its error.
+        assert!(
+            warnings.contains(&"style #1: missile-loop: unknown champion 1, dropped".to_string()),
+            "{warnings:?}"
+        );
     }
 
     #[test]
