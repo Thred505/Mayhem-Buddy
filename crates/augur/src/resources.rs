@@ -132,8 +132,9 @@ pub struct Memory {
     pub big: u32,
     /// The process heap: bytes in use and bytes it holds committed. `None` when Windows can't say.
     pub heap: Option<(u64, u64)>,
-    /// Heaps in the process, and handles it holds; 0 when Windows can't say.
+    /// Heaps in the process; 0 when Windows can't say.
     pub heaps: u32,
+    /// Handles the process holds; 0 when Windows can't say.
     pub handles: u32,
     /// The font atlas, as the overlay window last saw it; `None` before its first pass.
     pub atlas: Option<(u32, u32)>,

@@ -14,7 +14,8 @@ pub trait Ocr {
     fn recognize(&self, bgra: &[u8], w: u32, h: u32) -> Option<Vec<Line>>;
     /// The largest side the engine accepts.
     fn max_side(&self) -> u32;
-    /// Make a new engine and drop the old one, so whatever the old one kept goes with it.
+    /// Make a new engine and drop the old one, so whatever the old one kept goes with it. An `Ocr`
+    /// that wraps another must pass this on: the default does nothing and says `NotNeeded`.
     fn renew(&self) -> Renew {
         Renew::NotNeeded
     }

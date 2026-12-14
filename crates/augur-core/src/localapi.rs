@@ -887,8 +887,8 @@ mod tests {
     /// The client's own heap over many requests, half on TLS 1.3 and half on TLS 1.2: what it
     /// keeps between them (its resumption cache) fills in the first few and stays. Measured +0 B
     /// from request 20 to 100, in about 5 s in a debug build: on Linux each request waits ~45 ms for
-    /// the server's delayed ack (the client's socket keeps Nagle on), which the user's PC doesn't
-    /// (7 ms a request in its game logs). A leak of 256 bytes a request fails it at 20 KB.
+    /// the server's delayed ack (the client's socket keeps Nagle on), which a Windows PC doesn't
+    /// (about 7 ms a request in its game logs). A leak of 256 bytes a request fails it at 20 KB.
     #[test]
     fn a_hundred_requests_hold_nothing_more() {
         let api = LocalApi::with_root(&fixture("root.pem")).unwrap();
