@@ -21,6 +21,16 @@ impl Ocr for Lines {
     fn max_side(&self) -> u32 {
         64
     }
+    /// Counted on this test's thread, which runs the loop.
+    fn renew(&self) -> Renew {
+        RENEWS.with(|n| n.set(n.get() + 1));
+        Renew::Renewed { made: Duration::ZERO, warmed: Duration::ZERO }
+    }
+}
+
+thread_local! {
+    /// `Lines::renew`'s calls on this thread.
+    static RENEWS: Cell<usize> = const { Cell::new(0) };
 }
 
 fn three_names() -> Vec<Line> {
@@ -70,6 +80,7 @@ fn with_memory() -> Counted {
         atlas: Some((16384, 64)),
         read: std::time::Duration::from_millis(3),
     });
+    e.env.trim = Some(std::time::Duration::from_millis(1));
     e
 }
 
@@ -124,6 +135,9 @@ impl Env for Counted {
     }
     fn memory(&mut self) -> Option<Memory> {
         self.env.memory()
+    }
+    fn trim_heaps(&mut self) -> Option<Duration> {
+        self.env.trim_heaps()
     }
 }
 
@@ -813,14 +827,17 @@ fn fifty_games_with_restarts_stay_bounded() {
     assert!(marks >= 100 && panels >= 50, "{marks} with marks, {panels} with the panel");
     assert_eq!(e.starts, e.stops);
     assert!(e.starts >= 100 && !e.hooked, "{} hook starts", e.starts);
+    // Each game's end trims once: a new engine, then the heaps.
+    assert_eq!((RENEWS.with(Cell::get), e.env.trims), (50, 50));
     // augur.log's growth for games 1 to 49, each within 10 % of its kind's mean: the games that
     // start with a client restart log a few more lines.
     let growth: Vec<(u64, u64)> = sizes.windows(2).zip(1..).map(|(w, g)| (g, w[1] - w[0])).collect();
     // At most this many bytes of augur.log a game: 2304, plus 80 for `Card reader time: …`, 160
     // for `Game data: …`, 80 for where the game's two card clicks landed (`at x …, y … of the
     // game window`), and the memory lines: 140 for `Memory at the game's start`, 190 for
-    // `Resources at the game's end` and 270 for `Memory after the trim` (131, 186 and 262 measured).
-    let most = 2304 + 80 + 160 + 80 + 140 + 190 + 270;
+    // `Resources at the game's end`, 190 for `Trim at the game's end` and 270 for `Memory after
+    // the trim` (131, 186, 183 and 262 measured).
+    let most = 2304 + 80 + 160 + 80 + 140 + 190 + 190 + 270;
     for restart in [false, true] {
         let kind: Vec<(u64, u64)> =
             growth.iter().copied().filter(|(g, _)| (g % 10 == 0) == restart).collect();

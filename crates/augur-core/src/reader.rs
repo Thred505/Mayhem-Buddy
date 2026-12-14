@@ -5,6 +5,8 @@
 use crate::band::{band_to_capture, title_band};
 use crate::geometry::{Layout, card_span, layout_of, pitch, slot_center, slot_of};
 use crate::matcher::{Card, Line, Matcher};
+use std::cell::RefCell;
+use std::time::{Duration, Instant};
 
 pub trait Ocr {
     /// Text lines in a BGRA image, with places as fractions of the image. `None` when the engine
@@ -12,6 +14,58 @@ pub trait Ocr {
     fn recognize(&self, bgra: &[u8], w: u32, h: u32) -> Option<Vec<Line>>;
     /// The largest side the engine accepts.
     fn max_side(&self) -> u32;
+    /// Make a new engine and drop the old one, so whatever the old one kept goes with it.
+    fn renew(&self) -> Renew {
+        Renew::NotNeeded
+    }
+}
+
+/// What a renewal of the OCR engine did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Renew {
+    /// A new engine is in, made and warmed up in these times; the old one is dropped.
+    Renewed { made: Duration, warmed: Duration },
+    /// A recognition was still running on the engine, so it was kept.
+    Busy,
+    /// A new engine couldn't be made, so the old one was kept.
+    Failed,
+    /// The new engine's warm-up failed, so it was dropped and the old one kept.
+    WarmFailed,
+    /// The new engine's warm-up took this long, `WARM_LIMIT` or more, so it was dropped and the
+    /// old one kept.
+    WarmSlow(Duration),
+    /// There is no engine to renew.
+    NotNeeded,
+}
+
+/// The longest a new engine's warm-up may take before the old engine is kept instead.
+pub const WARM_LIMIT: Duration = Duration::from_millis(150);
+
+/// Swap a new engine into `current`, unless one is `busy`, `make` can't make one, or the new one's
+/// warm-up fails or takes `WARM_LIMIT` or more: then the old one stays. `warm` runs one small
+/// recognition on the new engine and says how long it took, `None` when it failed; one still
+/// running at `WARM_LIMIT` is given up and says its time so far.
+pub fn renew_with<E>(
+    current: &RefCell<E>,
+    busy: bool,
+    make: impl FnOnce() -> Option<E>,
+    warm: impl FnOnce(&E) -> Option<Duration>,
+) -> Renew {
+    if busy {
+        return Renew::Busy;
+    }
+    let started = Instant::now();
+    let Some(new) = make() else { return Renew::Failed };
+    let made = started.elapsed();
+    match warm(&new) {
+        None => Renew::WarmFailed,
+        Some(took) if took >= WARM_LIMIT => Renew::WarmSlow(took),
+        Some(warmed) => {
+            // The old one goes here, after the new one is in.
+            drop(current.replace(new));
+            Renew::Renewed { made, warmed }
+        }
+    }
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -169,7 +223,77 @@ pub fn read_cards(ocr: &dyn Ocr, matcher: &Matcher, bgra: &[u8], w: u32, h: u32)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// An engine that counts how many of its kind were dropped.
+    struct Probe(u32, Rc<Cell<u32>>);
+
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            self.1.set(self.1.get() + 1);
+        }
+    }
+
+    #[test]
+    fn a_busy_engine_is_kept_and_none_is_made() {
+        let dropped = Rc::new(Cell::new(0));
+        let current = RefCell::new(Probe(1, dropped.clone()));
+        let made = Cell::new(false);
+        let renew = renew_with(
+            &current,
+            true,
+            || {
+                made.set(true);
+                Some(Probe(2, dropped.clone()))
+            },
+            |_| Some(Duration::ZERO),
+        );
+        assert_eq!(renew, Renew::Busy);
+        assert!(!made.get());
+        assert_eq!((current.borrow().0, dropped.get()), (1, 0));
+    }
+
+    #[test]
+    fn an_engine_that_cant_be_made_keeps_the_old_one() {
+        let dropped = Rc::new(Cell::new(0));
+        let current = RefCell::new(Probe(1, dropped.clone()));
+        let renew = renew_with(&current, false, || None, |_: &Probe| Some(Duration::ZERO));
+        assert_eq!(renew, Renew::Failed);
+        assert_eq!((current.borrow().0, dropped.get()), (1, 0));
+    }
+
+    #[test]
+    fn a_warmed_engine_goes_in_and_the_old_one_is_dropped() {
+        let dropped = Rc::new(Cell::new(0));
+        let current = RefCell::new(Probe(1, dropped.clone()));
+        let warmed = WARM_LIMIT - Duration::from_millis(1);
+        let renew = renew_with(
+            &current,
+            false,
+            || Some(Probe(2, dropped.clone())),
+            |e| {
+                assert_eq!(e.0, 2, "the new one is warmed");
+                Some(warmed)
+            },
+        );
+        let Renew::Renewed { made, warmed: took } = renew else { panic!("{renew:?}") };
+        assert!(made < Duration::from_secs(1), "{made:?}");
+        assert_eq!(took, warmed);
+        assert_eq!((current.borrow().0, dropped.get()), (2, 1));
+    }
+
+    #[test]
+    fn a_warm_up_that_fails_or_runs_long_keeps_the_old_engine() {
+        for (answer, want) in [(None, Renew::WarmFailed), (Some(WARM_LIMIT), Renew::WarmSlow(WARM_LIMIT))] {
+            let dropped = Rc::new(Cell::new(0));
+            let current = RefCell::new(Probe(1, dropped.clone()));
+            let renew = renew_with(&current, false, || Some(Probe(2, dropped.clone())), |_| answer);
+            assert_eq!(renew, want);
+            // The new one is dropped; the old one stays.
+            assert_eq!((current.borrow().0, dropped.get()), (1, 1), "{want:?}");
+        }
+    }
 
     /// Answers the band image (about 308 rows high) with `band` and anything else with `whole`.
     struct FakeOcr {

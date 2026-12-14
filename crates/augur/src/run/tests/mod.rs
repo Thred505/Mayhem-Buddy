@@ -58,6 +58,11 @@ pub struct FakeEnv {
     pub resources: Option<Resources>,
     /// What `memory` returns.
     pub memory: Option<Memory>,
+    /// What `resources` returns before `resources`, one a call: each trim step's own number.
+    pub resources_after: std::collections::VecDeque<Resources>,
+    /// What `trim_heaps` returns, and how many times it was called.
+    pub trim: Option<Duration>,
+    pub trims: usize,
     /// A game clock that runs, for the answers `level` and `build` write: set by `running`.
     pub game: Option<Running>,
     /// This PC's time of the pass in progress, which a running clock reads: `tick_at` sets it.
@@ -184,10 +189,14 @@ impl Env for FakeEnv {
         (std::mem::take(&mut self.hook_events), std::mem::take(&mut self.hook_late))
     }
     fn resources(&mut self) -> Option<Resources> {
-        self.resources
+        self.resources_after.pop_front().or(self.resources)
     }
     fn memory(&mut self) -> Option<Memory> {
         self.memory.clone()
+    }
+    fn trim_heaps(&mut self) -> Option<Duration> {
+        self.trims += 1;
+        self.trim
     }
 }
 
@@ -400,6 +409,34 @@ pub fn read_log(dir: &Path, prefix: &str) -> String {
 
 fn lock() -> Lockfile {
     Lockfile { port: 52314, password: "pw".into() }
+}
+
+/// `FakeOcr` whose renewals are counted and answered from `script`, then with `then`.
+pub struct Renewing {
+    pub ocr: FakeOcr,
+    pub renews: std::cell::Cell<usize>,
+    pub script: std::cell::RefCell<std::collections::VecDeque<Renew>>,
+    pub then: Renew,
+}
+
+impl Renewing {
+    pub fn new(ocr: FakeOcr, script: &[Renew], then: Renew) -> Renewing {
+        let script = std::cell::RefCell::new(script.iter().copied().collect());
+        Renewing { ocr, renews: std::cell::Cell::new(0), script, then }
+    }
+}
+
+impl Ocr for Renewing {
+    fn recognize(&self, bgra: &[u8], w: u32, h: u32) -> Option<Vec<augur_core::matcher::Line>> {
+        self.ocr.recognize(bgra, w, h)
+    }
+    fn max_side(&self) -> u32 {
+        self.ocr.max_side()
+    }
+    fn renew(&self) -> Renew {
+        self.renews.set(self.renews.get() + 1);
+        self.script.borrow_mut().pop_front().unwrap_or(self.then)
+    }
 }
 
 fn three_cards() -> FakeOcr {

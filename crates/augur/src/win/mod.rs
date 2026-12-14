@@ -135,6 +135,26 @@ pub fn resources() -> Option<crate::resources::Resources> {
     }
 }
 
+/// Ask Windows to trim every heap's caches and give back what it can: `HeapOptimizeResources` on no
+/// heap in particular is every heap with the low-fragmentation heap (Windows 8.1 and later). How
+/// long it took; `None` when it failed.
+pub fn trim_heaps() -> Option<std::time::Duration> {
+    use windows::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
+    // HEAP_OPTIMIZE_RESOURCES_INFORMATION { Version: 1, Flags: 0 }, without another feature for it.
+    let info: [u32; 2] = [1, 0];
+    let started = std::time::Instant::now();
+    unsafe {
+        HeapSetInformation(
+            None,
+            HeapOptimizeResources,
+            Some((&raw const info).cast::<core::ffi::c_void>()),
+            std::mem::size_of_val(&info),
+        )
+    }
+    .ok()?;
+    Some(started.elapsed())
+}
+
 /// What private memory is made of now, by views that overlap. What Windows can't say is left at 0 or
 /// `None`, and the line leaves it out. All in kernel32, so no new DLL is loaded. Only the process
 /// heap is summarised: another component's heap may be unserialised, or destroyed while it's read.

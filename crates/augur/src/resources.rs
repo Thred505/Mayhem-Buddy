@@ -1,6 +1,7 @@
 //! What the app holds of Windows' resources at a game's end. Games played one after another in one
 //! run show whether anything grows: a leak shows as a count that climbs game after game.
 
+use augur_core::reader::{Renew, WARM_LIMIT};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -41,6 +42,11 @@ impl Resources {
     }
 }
 
+/// A time in whole ms, as every line shows it.
+fn ms(time: Duration) -> u128 {
+    (time.as_micros() + 500) / 1000
+}
+
 /// Private memory in whole MB, as every line shows it.
 fn mb(bytes: u64) -> u64 {
     (bytes + (1 << 19)) >> 20
@@ -58,6 +64,54 @@ pub fn start_line(now: &Resources, last_end: Option<&Resources>) -> String {
         "Memory at the game's start: {private} MB of private memory ({change}); the most so far {} MB",
         mb(now.private_most)
     )
+}
+
+/// What a game's end trims gave back: private memory before them, after a new OCR engine and after
+/// the heaps' caches were trimmed. An after that the system didn't say is `None`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Trim {
+    pub before: u64,
+    pub ocr: Renew,
+    /// After a new engine went in (`Renew::Renewed` only).
+    pub after_ocr: Option<u64>,
+    /// How long the heaps' trim took; `None` when it failed.
+    pub heaps: Option<Duration>,
+    pub after_heaps: Option<u64>,
+}
+
+impl Trim {
+    /// "Trim at the game's end: 140 MB of private memory; 120 MB after a new OCR engine (made in 60
+    /// ms, warmed in 25 ms); 111 MB after the heaps' caches were trimmed (6 ms)".
+    pub fn line(&self) -> String {
+        let after = |bytes: Option<u64>| bytes.map_or(String::new(), |b| format!("{} MB after ", mb(b)));
+        let mut parts = vec![format!("{} MB of private memory", mb(self.before))];
+        match self.ocr {
+            Renew::Renewed { made, warmed } => parts.push(format!(
+                "{}a new OCR engine (made in {} ms, warmed in {} ms)",
+                after(self.after_ocr),
+                ms(made),
+                ms(warmed)
+            )),
+            Renew::Busy => parts.push("the OCR engine was still busy, so it was kept".into()),
+            Renew::Failed => parts.push("a new OCR engine couldn't be made, so the old one was kept".into()),
+            Renew::WarmFailed => {
+                parts.push("a new OCR engine failed its warm-up, so the old one was kept".into())
+            }
+            Renew::WarmSlow(took) => parts.push(format!(
+                "a new OCR engine took {} ms to warm up, {} or more, so the old one was kept",
+                ms(took),
+                ms(WARM_LIMIT)
+            )),
+            Renew::NotNeeded => {}
+        }
+        parts.push(match self.heaps {
+            Some(took) => {
+                format!("{}the heaps' caches were trimmed ({} ms)", after(self.after_heaps), ms(took))
+            }
+            None => "trimming the heaps' caches failed".into(),
+        });
+        format!("Trim at the game's end: {}", parts.join("; "))
+    }
 }
 
 /// A private region this big or bigger counts as a big block.
@@ -128,7 +182,7 @@ impl Memory {
             Some(before) => format!("the last OCR run was {} s before the end", before.as_secs_f64().round()),
             None => "no OCR ran this game".to_string(),
         });
-        parts.push(format!("read in {} ms", (self.read.as_micros() + 500) / 1000));
+        parts.push(format!("read in {} ms", ms(self.read)));
         format!("Memory after the trim: {}", parts.join("; "))
     }
 }
@@ -255,6 +309,61 @@ mod tests {
             "Memory at the game's start: 105 MB of private memory (+1 MB since the last game's end); the most so far 152 MB"
         );
         assert!(start_line(&at(90 * MB, 152 * MB), Some(&at(104 * MB, 150 * MB))).contains("(-14 MB since"));
+    }
+
+    fn trim(ocr: Renew) -> Trim {
+        Trim {
+            before: 140 * MB,
+            ocr,
+            after_ocr: Some(120 * MB),
+            heaps: Some(Duration::from_micros(6_400)),
+            after_heaps: Some(111 * MB),
+        }
+    }
+
+    #[test]
+    fn the_trim_line_gives_each_step_s_memory_and_time() {
+        let renewed =
+            Renew::Renewed { made: Duration::from_millis(60), warmed: Duration::from_micros(24_600) };
+        assert_eq!(
+            trim(renewed).line(),
+            "Trim at the game's end: 140 MB of private memory; 120 MB after a new OCR engine (made in 60 ms, warmed in 25 ms); 111 MB after the heaps' caches were trimmed (6 ms)"
+        );
+        // An after the system didn't say: the step without its memory.
+        let unsaid = Trim { after_ocr: None, after_heaps: None, ..trim(renewed) };
+        assert_eq!(
+            unsaid.line(),
+            "Trim at the game's end: 140 MB of private memory; a new OCR engine (made in 60 ms, warmed in 25 ms); the heaps' caches were trimmed (6 ms)"
+        );
+    }
+
+    #[test]
+    fn the_trim_line_says_when_the_old_ocr_engine_was_kept() {
+        let kept = |ocr| {
+            let line = trim(ocr).line();
+            let rest = "; 111 MB after the heaps' caches were trimmed (6 ms)";
+            let line = line.strip_suffix(rest).unwrap_or_else(|| panic!("{line}")).to_string();
+            line.strip_prefix("Trim at the game's end: 140 MB of private memory").unwrap().to_string()
+        };
+        assert_eq!(kept(Renew::Busy), "; the OCR engine was still busy, so it was kept");
+        assert_eq!(kept(Renew::Failed), "; a new OCR engine couldn't be made, so the old one was kept");
+        assert_eq!(kept(Renew::WarmFailed), "; a new OCR engine failed its warm-up, so the old one was kept");
+        assert_eq!(
+            kept(Renew::WarmSlow(Duration::from_millis(152))),
+            "; a new OCR engine took 152 ms to warm up, 150 or more, so the old one was kept"
+        );
+        // Card reading off: no engine, nothing said of it.
+        assert_eq!(kept(Renew::NotNeeded), "");
+        assert_eq!(WARM_LIMIT, Duration::from_millis(150), "the line's 150");
+    }
+
+    #[test]
+    fn the_trim_line_says_when_the_heaps_trim_failed() {
+        let failed = Trim { heaps: None, after_heaps: None, ..trim(Renew::NotNeeded) };
+        assert_eq!(
+            failed.line(),
+            "Trim at the game's end: 140 MB of private memory; trimming the heaps' caches failed"
+        );
     }
 
     #[test]

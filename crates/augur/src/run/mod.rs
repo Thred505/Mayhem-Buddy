@@ -23,7 +23,7 @@ use augur_core::notes::{Dead, Note, STAR, Scene, Why, base_item};
 use augur_core::overlay::Overlay;
 use augur_core::pack::DataPack;
 use augur_core::picks::{Check, Event, Looks, Made, Pick, Tracker, check};
-use augur_core::reader::Ocr;
+use augur_core::reader::{Ocr, Renew};
 use augur_core::reasons::Reasons;
 use augur_core::refresh::Outcome;
 use augur_core::riot::{self, Build, GameStart, ItemFacts, Lockfile, Phase, Session, WindowMode};
@@ -167,6 +167,11 @@ pub trait Env {
     /// What private memory is made of now, by overlapping views; `None` when the system doesn't
     /// say (and off Windows).
     fn memory(&mut self) -> Option<Memory> {
+        None
+    }
+    /// Ask the system to trim every heap's caches and give back what it can: how long it took,
+    /// `None` when it failed (and off Windows).
+    fn trim_heaps(&mut self) -> Option<Duration> {
         None
     }
 }

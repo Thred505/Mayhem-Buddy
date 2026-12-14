@@ -3,7 +3,7 @@
 
 use augur_core::band::shrink_to_fit;
 use augur_core::matcher::Line;
-use augur_core::reader::Ocr;
+use augur_core::reader::{Ocr, Renew, WARM_LIMIT, renew_with};
 use std::cell::RefCell;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
@@ -20,10 +20,15 @@ const FALLBACK_MAX_DIMENSION: u32 = 2600;
 const OCR_TIMEOUT: Duration = Duration::from_secs(3);
 /// How often a running recognition is looked at.
 const OCR_POLL: Duration = Duration::from_millis(10);
+/// The warm-up's image: white, the size of a small band.
+const WARM_SIZE: (u32, u32) = (256, 64);
 
 pub struct WinOcr {
-    engine: OcrEngine,
+    /// A new one at each game's end (`renew`), so whatever the old one kept goes with it.
+    engine: RefCell<OcrEngine>,
     max_side: u32,
+    /// The recognizer's language tag, for each new engine; `None` when Windows didn't say.
+    tag: Option<HSTRING>,
     language: String,
     /// The recognition that timed out and was asked to cancel, kept until the engine lets go of it.
     stranded: RefCell<Option<IAsyncOperation<OcrResult>>>,
@@ -48,12 +53,16 @@ impl WinOcr {
             })
         })?;
         let max_side = OcrEngine::MaxImageDimension().unwrap_or(FALLBACK_MAX_DIMENSION);
-        let language = engine
-            .RecognizerLanguage()
-            .and_then(|l| l.LanguageTag())
-            .map(|t| t.to_string_lossy())
-            .unwrap_or_else(|_| "unknown".into());
-        Some(WinOcr { engine, max_side, language, stranded: RefCell::new(None), log })
+        let tag = engine.RecognizerLanguage().and_then(|l| l.LanguageTag()).ok();
+        let language = tag.as_ref().map_or_else(|| "unknown".into(), |t| t.to_string_lossy());
+        Some(WinOcr {
+            engine: RefCell::new(engine),
+            max_side,
+            tag,
+            language,
+            stranded: RefCell::new(None),
+            log,
+        })
     }
 
     pub fn language(&self) -> &str {
@@ -78,7 +87,8 @@ impl WinOcr {
     /// The engine's reading of `bmp`, or `None` when it fails, is cancelled, or isn't done within
     /// `OCR_TIMEOUT` (then it is asked to cancel).
     fn read(&self, bmp: &SoftwareBitmap) -> Option<OcrResult> {
-        let op = self.engine.RecognizeAsync(bmp).ok()?;
+        // Borrowed for the call alone: a renewal swaps the engine between reads.
+        let op = self.engine.borrow().RecognizeAsync(bmp).ok()?;
         let start = Instant::now();
         loop {
             match op.Status().ok()? {
@@ -100,9 +110,56 @@ impl WinOcr {
     }
 }
 
+/// `bgra` as a bitmap the engine takes.
+fn bitmap(bgra: &[u8], w: u32, h: u32) -> Option<SoftwareBitmap> {
+    let writer = DataWriter::new().ok()?;
+    writer.WriteBytes(bgra).ok()?;
+    let buf = writer.DetachBuffer().ok()?;
+    SoftwareBitmap::CreateCopyWithAlphaFromBuffer(
+        &buf,
+        BitmapPixelFormat::Bgra8,
+        w as i32,
+        h as i32,
+        BitmapAlphaMode::Ignore,
+    )
+    .ok()
+}
+
+/// One small recognition on a new `engine`, so it loads what it needs now and not in the next
+/// game's first read: how long it took, `None` when it failed. One still running at `WARM_LIMIT` is
+/// asked to cancel and says its time so far; the engine it ran on is then dropped.
+fn warm(engine: &OcrEngine) -> Option<Duration> {
+    let (w, h) = WARM_SIZE;
+    let bmp = bitmap(&vec![255; (w * h * 4) as usize], w, h)?;
+    let start = Instant::now();
+    let op = engine.RecognizeAsync(&bmp).ok()?;
+    loop {
+        match op.Status().ok()? {
+            AsyncStatus::Started => {}
+            AsyncStatus::Completed => return op.GetResults().ok().map(|_| start.elapsed()),
+            _ => return None, // Canceled or Error
+        }
+        if start.elapsed() >= WARM_LIMIT {
+            let _ = op.Cancel();
+            return Some(start.elapsed());
+        }
+        std::thread::sleep(OCR_POLL);
+    }
+}
+
 impl Ocr for WinOcr {
     fn max_side(&self) -> u32 {
         self.max_side
+    }
+
+    /// A new engine for the same language, warmed up, in place of this one; not while a
+    /// recognition is stuck on it.
+    fn renew(&self) -> Renew {
+        let make = || {
+            let tag = self.tag.as_ref()?;
+            OcrEngine::TryCreateFromLanguage(&Language::CreateLanguage(tag).ok()?).ok()
+        };
+        renew_with(&self.engine, self.still_stuck(), make, warm)
     }
 
     fn recognize(&self, bgra: &[u8], w: u32, h: u32) -> Option<Vec<Line>> {
@@ -115,17 +172,7 @@ impl Ocr for WinOcr {
             Some((px, sw, sh)) => (px.as_slice(), *sw, *sh),
             None => (bgra, w, h),
         };
-        let writer = DataWriter::new().ok()?;
-        writer.WriteBytes(bgra).ok()?;
-        let buf = writer.DetachBuffer().ok()?;
-        let bmp = SoftwareBitmap::CreateCopyWithAlphaFromBuffer(
-            &buf,
-            BitmapPixelFormat::Bgra8,
-            w as i32,
-            h as i32,
-            BitmapAlphaMode::Ignore,
-        )
-        .ok()?;
+        let bmp = bitmap(bgra, w, h)?;
         let res = self.read(&bmp)?;
         let mut out = Vec::new();
         for line in res.Lines().ok()? {

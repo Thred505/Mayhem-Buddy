@@ -140,7 +140,7 @@ impl<'a> Runner<'a> {
         if let Some(held) = env.resources() {
             self.say(&held.line(self.resources_said.as_ref()));
             self.resources_said = Some(held);
-            self.last_end = Some(held);
+            self.last_end = Some(self.trim(env, held));
             if let Some(memory) = env.memory() {
                 let last_ocr = self.last_ocr.map(|at| now.saturating_duration_since(at));
                 self.say(&memory.line(last_ocr));
@@ -162,6 +162,27 @@ impl<'a> Runner<'a> {
                 self.game_log = None;
             }
         }
+    }
+
+    /// Give back what can be at a game's end, from `held` (read before): a new OCR engine, so
+    /// whatever the old one kept goes with it, then the heaps' caches, which then hold what the old
+    /// engine freed. Says each step's memory; returns the last read.
+    fn trim(&mut self, env: &mut dyn Env, held: Resources) -> Resources {
+        let mut last = held;
+        let mut read = |env: &mut dyn Env| {
+            let now = env.resources();
+            if let Some(now) = now {
+                last = now;
+            }
+            now.map(|r| r.private)
+        };
+        let ocr = self.ocr.renew();
+        let after_ocr = if matches!(ocr, Renew::Renewed { .. }) { read(env) } else { None };
+        let heaps = env.trim_heaps();
+        let after_heaps = if heaps.is_some() { read(env) } else { None };
+        let trim = crate::resources::Trim { before: held.private, ocr, after_ocr, heaps, after_heaps };
+        self.say(&trim.line());
+        last
     }
 
     pub(super) fn check_history(&mut self, env: &mut dyn Env, now: Instant) {

@@ -820,6 +820,140 @@ fn the_last_ocr_run_resets_at_a_game_s_start() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+const RENEWED: Renew = Renew::Renewed { made: Duration::from_millis(60), warmed: Duration::from_millis(25) };
+
+/// A game from `from` ms: started, a few seconds in, ended, and two seconds after. Returns its end.
+fn a_game(r: &mut Runner, env: &mut FakeEnv, t0: Instant, id: i64, from: u64) -> u64 {
+    env.session("InProgress", 2400, id);
+    tick_until(r, env, t0, from, from + 4_000);
+    env.session("EndOfGame", 2400, id);
+    tick_until(r, env, t0, from + 4_000, from + 6_000);
+    from + 6_000
+}
+
+#[test]
+fn a_game_s_end_renews_the_ocr_engine_then_trims_the_heaps_and_says_both() {
+    let dir = logs_dir("trim");
+    let ocr = Renewing::new(FakeOcr(Some(vec![])), &[], RENEWED);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv {
+        lock: Some(lock()),
+        resources: Some(held(97 * MB, 150 * MB)),
+        memory: Some(split()),
+        trim: Some(Duration::from_millis(6)),
+        ..FakeEnv::default()
+    };
+    overlay_game(&mut r, &mut env, false, false);
+    tick_until(&mut r, &mut env, t0, 0, 4_000);
+    // The end's reads: before the trims, after the new engine, after the heaps' trim.
+    let steps = [held(140 * MB, 150 * MB), held(120 * MB, 150 * MB), held(111 * MB, 150 * MB)];
+    env.resources_after = steps.into_iter().collect();
+    env.session("EndOfGame", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 4_000, 6_000);
+    assert_eq!((ocr.renews.get(), env.trims), (1, 1));
+    let trim = crate::resources::Trim {
+        before: 140 * MB,
+        ocr: RENEWED,
+        after_ocr: Some(120 * MB),
+        heaps: Some(Duration::from_millis(6)),
+        after_heaps: Some(111 * MB),
+    };
+    let (game, augur) = (read_log(&dir, "game-"), read_log(&dir, "augur.log"));
+    for log in [&game, &augur] {
+        assert_eq!(log.matches(&trim.line()).count(), 1, "{log}");
+        let at = |text: &str| log.find(text).unwrap_or_else(|| panic!("{text:?} in {log}"));
+        // The Resources line keeps its number: the one before the trims.
+        let resources = steps[0].line(None);
+        assert!(at(&resources) < at(&trim.line()), "{log}");
+        assert!(at(&trim.line()) < at("Memory after the trim: "), "{log}");
+    }
+    // The next game's start is against the end as the trims left it.
+    env.session("InProgress", 2400, 78);
+    tick_until(&mut r, &mut env, t0, 6_000, 8_000);
+    let start = crate::resources::start_line(&held(97 * MB, 150 * MB), Some(&steps[2]));
+    assert!(start.contains("(-14 MB since the last game's end)"), "{start}");
+    assert!(read_log(&dir, "augur.log").contains(&start), "{start:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn no_trim_without_resources() {
+    let dir = logs_dir("trim-none");
+    let ocr = Renewing::new(FakeOcr(Some(vec![])), &[], RENEWED);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv { lock: Some(lock()), trim: Some(Duration::from_millis(6)), ..FakeEnv::default() };
+    a_game(&mut r, &mut env, t0, 77, 0);
+    assert_eq!((ocr.renews.get(), env.trims), (0, 0));
+    let augur = read_log(&dir, "augur.log");
+    assert!(augur.contains("Game over.") && !augur.contains("Trim at the game's end"), "{augur}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_busy_or_failed_renewal_keeps_reading_the_next_game() {
+    let dir = logs_dir("trim-kept");
+    let ocr = Renewing::new(three_cards(), &[Renew::Busy, Renew::Failed], RENEWED);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv {
+        lock: Some(lock()),
+        resources: Some(held(97 * MB, 150 * MB)),
+        trim: Some(Duration::from_millis(6)),
+        ..FakeEnv::default()
+    };
+    overlay_game(&mut r, &mut env, true, false);
+    let mut at = 0;
+    for (id, said) in [
+        (77, "the OCR engine was still busy, so it was kept"),
+        (78, "a new OCR engine couldn't be made, so the old one was kept"),
+    ] {
+        env.session("InProgress", 2400, id);
+        tick_until(&mut r, &mut env, t0, at, at + 4_000);
+        let game = read_log(&dir, "game-");
+        assert!(game.contains("Cards: "), "game {id} read its cards: {game}");
+        env.session("EndOfGame", 2400, id);
+        tick_until(&mut r, &mut env, t0, at + 4_000, at + 6_000);
+        let augur = read_log(&dir, "augur.log");
+        let trim = &augur[augur.rfind("Trim at the game's end").expect("a trim line")..];
+        assert!(trim.lines().next().unwrap().contains(said), "{augur}");
+        at += 6_000;
+    }
+    // And the game after them.
+    env.session("InProgress", 2400, 79);
+    tick_until(&mut r, &mut env, t0, at, at + 4_000);
+    assert!(read_log(&dir, "game-").contains("Cards: "), "game 79 read its cards");
+    assert_eq!(ocr.renews.get(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn each_game_s_end_trims_once() {
+    let dir = logs_dir("trim-once");
+    let ocr = Renewing::new(FakeOcr(Some(vec![])), &[], RENEWED);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv {
+        lock: Some(lock()),
+        resources: Some(held(97 * MB, 150 * MB)),
+        trim: Some(Duration::from_millis(6)),
+        ..FakeEnv::default()
+    };
+    let end = a_game(&mut r, &mut env, t0, 77, 0);
+    // The client closes and comes back between the games: no trim of its own.
+    env.lock = None;
+    env.lcu.clear();
+    tick_until(&mut r, &mut env, t0, end, end + 12_000);
+    env.lock = Some(lock());
+    tick_until(&mut r, &mut env, t0, end + 12_000, end + 14_000);
+    a_game(&mut r, &mut env, t0, 78, end + 14_000);
+    let augur = read_log(&dir, "augur.log");
+    assert_eq!(augur.matches("Trim at the game's end").count(), 2, "{augur}");
+    assert_eq!((ocr.renews.get(), env.trims), (2, 2));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_clock_set_back_keeps_the_new_games_logs() {
     let dir = logs_dir("clock-back");
