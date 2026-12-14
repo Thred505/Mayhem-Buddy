@@ -596,6 +596,101 @@ mod tests {
         assert_eq!(ids(&c.items), vec![1036, 3177], "Long Sword and Guardian's Blade by name");
     }
 
+    /// What the Start shows for one champion with no `starts`, worked out from the list alone: the
+    /// named non-potion starters, each base id once at its first place, with the copies listed.
+    fn expected_start(styles: &StylePack, starters: &[i64]) -> Vec<(i64, u8)> {
+        let mut out: Vec<(i64, u8)> = Vec::new();
+        for &id in starters {
+            let base = base_item(id);
+            if POTIONS.contains(&base) || !styles.items.contains_key(&id) {
+                continue;
+            }
+            if let Some(seen) = out.iter_mut().find(|(i, _)| base_item(*i) == base) {
+                seen.1 += 1;
+            } else {
+                out.push((id, 1));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_shipped_list_gives_every_champion_today_s_one_row_start() {
+        let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
+        let (styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        let b = build(0.0, false);
+        let (mut checked, mut with_start, mut with_names) = (0, 0, 0);
+        for (&id, data) in styles.champions.iter().filter(|(_, d)| d.starts.is_empty()) {
+            checked += 1;
+            let starters = data.builds.first().map(|b| b.starters.clone()).unwrap_or_default();
+            let sets = start::sets(data);
+            let want_sets = if starters.is_empty() {
+                vec![]
+            } else {
+                vec![StartSet { items: starters.clone(), lift: 0 }]
+            };
+            assert_eq!(sets, want_sets, "champion {id}: the main build's starters as one set");
+            let want = expected_start(&styles, &starters);
+            let got = start(&scene(&pack, &styles, id, &[], Some(&b)), &[]);
+            assert_eq!(
+                got.is_some(),
+                !want.is_empty(),
+                "champion {id}: a Start exactly when a starter is named"
+            );
+            if !want.is_empty() {
+                with_names += 1;
+            }
+            let Some(c) = got else { continue };
+            with_start += 1;
+            assert!(c.rows.is_empty(), "champion {id}: one row, never path rows or popular");
+            let shown: Vec<(i64, u8)> = c.items.iter().enumerate().map(|(k, i)| (i.id, c.count(k))).collect();
+            assert_eq!(shown, want, "champion {id}: named starters in first-seen order with their copies");
+        }
+        if checked == 0 {
+            return; // A later list gives every champion starts; their rows have their own tests.
+        }
+        assert!(with_start > 0, "an empty or broken list can't pass");
+        assert_eq!(with_start, with_names);
+    }
+
+    #[test]
+    fn a_list_with_no_starts_rows_reads_the_same_whether_the_field_is_missing_or_empty() {
+        let (styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&styles.to_json()).unwrap();
+        let champions = value["champions"].as_object_mut().expect("champions object");
+        let key = champions
+            .iter()
+            .find(|(_, c)| c.get("starts").is_none())
+            .map(|(k, _)| k.clone())
+            .expect("a champion without starts");
+        // Strip every starts key so the text is a list from before them, whatever the shipped list holds.
+        for c in champions.values_mut() {
+            c.as_object_mut().unwrap().remove("starts");
+        }
+        let missing = serde_json::to_string(&value).unwrap();
+        assert!(!missing.contains("\"starts\""), "no starts key written");
+        let (read, warnings) = StylePack::from_json(&missing).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        for (id, data) in &read.champions {
+            let was = &styles.champions[id];
+            if was.starts.is_empty() {
+                assert_eq!(start::sets(data), start::sets(was), "champion {id}");
+            }
+        }
+        let id = key.parse::<i64>().unwrap();
+        let before = start::sets(&read.champions[&id]);
+        let first = read.champions[&id].builds.first().map(|b| b.starters.clone()).unwrap_or_default();
+        let one = if first.is_empty() { vec![] } else { vec![StartSet { items: first, lift: 0 }] };
+        assert_eq!(before, one, "a list from before starts gives the main build's starters as one set");
+        value["champions"][&key]["starts"] = serde_json::json!([]);
+        let empty = serde_json::to_string(&value).unwrap();
+        assert!(empty.contains("\"starts\":[]"));
+        let (read, warnings) = StylePack::from_json(&empty).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(read.champions[&id].starts.is_empty());
+        assert_eq!(start::sets(&read.champions[&id]), before);
+    }
+
     #[test]
     fn the_start_tracker_lists_the_main_builds_starting_items_a_repeat_once_with_its_count() {
         let (pack, styles) = (sample_pack(), starting(&[1056, 1042, 1042]));
