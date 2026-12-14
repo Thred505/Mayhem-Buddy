@@ -1,8 +1,11 @@
-//! The overlay, marked in ink: on each card a scrim rising from its bottom edge, a pen stroke, the
-//! brush grade at −3°, with its win rate at its foot and a margin note in the sans; above the
-//! cards, two lines in Caveat on an edgeless shade; without cards, the combo tracker at the left
-//! edge (`combo`); in champion select, a win rate in the sans under each bench portrait. Every effect is plain egui: meshes with vertex colors, triangle strips and offset
-//! copies of the text, no blur. `paint` draws an `Overlay` on the overlay window's painter.
+//! The overlay, marked in ink, in one of three looks (`CardLook`). Red pen: on each card a scrim
+//! rising from its bottom edge, a pen stroke, the brush grade at −3° with its win rate at its foot
+//! and a margin note in the sans. Clean: the same scrim, an upright sans letter with its rate,
+//! and the note. Minimal: the rate alone and a smaller note. Above the cards, two lines in Caveat on an
+//! edgeless shade; without cards, the combo tracker at the left edge (`combo`); in champion select,
+//! a win rate in the sans under each bench portrait. Every effect is plain egui: meshes with vertex
+//! colors, triangle strips and offset copies of the text, no blur. `paint` draws an `Overlay` on
+//! the overlay window's painter.
 
 use crate::combo::{StarOutline, star};
 use crate::place::{
@@ -204,9 +207,10 @@ pub(crate) fn measure<'a>(painter: &'a Painter, font: &'a FontId) -> impl Fn(&st
     move |text| painter.layout_no_wrap(text.to_string(), font.clone(), INK).size().x
 }
 
-/// The sans a card's note is drawn in, at the card notes' size (never under `place::TYPE_FLOOR`).
+/// The sans a card's note is drawn in, at the card notes' size (never under `place::TYPE_FLOOR`):
+/// the Red pen's, as the painter draws it.
 pub(crate) fn note_font(s: Scale) -> FontId {
-    fonts::strong(s.text(NOTE_TYPE))
+    note_type(CardLook::RedPen, s).0
 }
 
 /// A note without its ✦, and whether it had one. A unique style's note draws the ✦ at its first

@@ -14,6 +14,7 @@ use crate::combo::{BODY, LABEL, NUMBER, TITLE};
 use augur_core::bench::LABEL_GAP;
 use augur_core::combo::Combo;
 use augur_core::geometry;
+use augur_core::notes::ITEMS;
 use augur_core::overlay::Look;
 use augur_core::settings::{CARD_SIZES, Choice, STEP, TRACKER_SIZES};
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
@@ -142,13 +143,19 @@ impl Scale {
 
     /// A type size of `px` at 1080p, in points: as `len`, but never under `TYPE_FLOOR`.
     pub fn text(self, px: f32) -> f32 {
-        if px * self.part >= TYPE_FLOOR { self.len(px) } else { self.fixed(TYPE_FLOOR) }
+        if self.floored(px) { self.fixed(TYPE_FLOOR) } else { self.len(px) }
     }
 
     /// A line box `row` px high for type of `px`: as `len`, or for floored type, `row` to `px` as
     /// at today's size, so the box still holds its glyphs.
     pub fn row(self, row: f32, px: f32) -> f32 {
-        if px * self.part >= TYPE_FLOOR { self.len(row) } else { self.fixed(TYPE_FLOOR * row / px) }
+        if self.floored(px) { self.fixed(TYPE_FLOOR * row / px) } else { self.len(row) }
+    }
+
+    /// Type of `px` at 1080p is drawn at the floor, not at its own size: the one place that
+    /// decides, for `text` and `row` alike.
+    fn floored(self, px: f32) -> bool {
+        px * self.part < TYPE_FLOOR
     }
 
     /// A game pixel, in points.
@@ -327,14 +334,21 @@ pub fn combo(c: &Combo, tip_lines: usize, s: Scale) -> ComboPlace {
     combo_at(c, tip_lines, s, None)
 }
 
+/// Where the tracker's column starts, in points: `at` (client pixels) divided by the window's
+/// pixels per point, or with `None` today's spot, `COMBO_LEFT` and `COMBO_TOP` scaled by the height.
+pub fn spot(s: Scale, at: Option<(i32, i32)>) -> Pos2 {
+    match at {
+        Some((x, y)) => pos2(x as f32 / s.ppp, y as f32 / s.ppp),
+        None => pos2(s.fixed(COMBO_LEFT), s.fixed(COMBO_TOP)),
+    }
+}
+
 /// The tracker `combo` with its column's top-left at `at` (client pixels; `None` is today's spot,
 /// `COMBO_LEFT`, `COMBO_TOP` scaled by the height), at the tracker's size `s` carries. It grows
 /// from that corner; only the ink margin keeps its size.
 pub fn combo_at(c: &Combo, tip_lines: usize, s: Scale, at: Option<(i32, i32)>) -> ComboPlace {
-    let (left, mut y) = match at {
-        Some((x, y)) => (x as f32 / s.ppp, y as f32 / s.ppp),
-        None => (s.fixed(COMBO_LEFT), s.fixed(COMBO_TOP)),
-    };
+    let spot = spot(s, at);
+    let (left, mut y) = (spot.x, spot.y);
     let width = s.len(COMBO_WIDTH);
     // `h` in points: each row's height is given already scaled (and floored, `Scale::row`).
     let mut next = |h: f32, gap: f32| {
@@ -442,8 +456,8 @@ pub fn combo_bounds(c: &Combo, s: Scale) -> Rect {
 
 /// Everything the tracker `combo` changes on screen with its column at `at`, its shade included,
 /// for masking it out of captures: the bounds with a two-line tip, never smaller than what's
-/// drawn. The -2° title can lift its right end about 1 px above `ink` (measured at 720p); the margin
-/// and the shade hold it.
+/// drawn. The -2° title can lift its right end above `ink` (at 145 % a full-width title's tail rises
+/// several pixels); the margin and the shade hold it, and the masking rect is grown from both.
 pub fn combo_bounds_at(c: &Combo, s: Scale, at: Option<(i32, i32)>) -> Rect {
     let p = combo_at(c, if c.tip.is_some() { 2 } else { 0 }, s, at);
     p.ink.union(p.shade)
@@ -484,14 +498,14 @@ static LARGEST: LazyLock<[Combo; 2]> = LazyLock::new(|| {
         track: Some(Track::Needs { picks: vec![], progress: Progress::Far }),
         condition: Some(String::new()),
         tip: Some(String::new()),
-        items: (0..4).map(item).collect(),
+        items: (0..ITEMS as i64).map(item).collect(),
         rows: vec![],
         expanded: true,
         destiny: true,
         counts: vec![],
     };
     let row = || PathRow {
-        items: (0..4).map(|id| RowItem { item: item(id), owned: false }).collect(),
+        items: (0..ITEMS as i64).map(|id| RowItem { item: item(id), owned: false }).collect(),
         lift: Some(0),
         popular: false,
     };
@@ -512,8 +526,9 @@ pub fn largest(s: Scale, at: Option<(i32, i32)>) -> (Rect, Rect) {
 pub struct Clear {
     /// The column's top-left, in client pixels.
     pub at: (i32, i32),
-    /// The spot is clear: the largest shape's masking rect (`mask_rect`) at least 1 px off every
-    /// whole card of a three-card screen, and its ink on the screen. `false`: no spot is, and `at`
+    /// The spot is clear: the largest shape's masking rect (`mask_rect`), worked out at (0, 0), at
+    /// least 1 px off every whole card of a three-card screen (drawn at `at`, rounding can take that
+    /// pixel, never more, so the mask doesn't overlap a card), and its ink on the screen. `false`: no spot is, and `at`
     /// is the wanted spot kept on the screen.
     pub clear: bool,
 }
@@ -526,8 +541,9 @@ pub struct Clear {
 /// Worked out once on the largest shape at spot (0, 0), then in whole pixels: the free spots are
 /// the box that keeps its ink on the screen, less, per card, the rect of spots whose mask would
 /// come within 1 px of it. So the nearest is `want`, or on a side of the box or of one of those
-/// rects: at most 9 places on each axis to try. (Drawn at another spot, the shape's edges move by
-/// float rounding, far under the 1 px kept clear.)
+/// rects: at most 9 places on each axis to try. Drawn at the chosen spot, the shape's edges differ from those
+/// at (0, 0) by float rounding, which can round the mask out by a whole pixel: the 1 px gap can
+/// shrink to 0, never to an overlap.
 pub fn keep_clear(w: i32, h: i32, size: u32, want: (i32, i32)) -> Clear {
     let client = geometry::Rect { x: 0, y: 0, w, h };
     let s = Scale::new(h, 1.0).sized(size);
@@ -598,10 +614,12 @@ pub fn look_for(w: i32, h: i32, choice: &Choice) -> Look {
     let tracker_at = match choice.tracker_at {
         None if tracker == 100 => None,
         at => {
-            let s = Scale::new(h, 1.0);
             let want = match at {
                 Some([x, y]) => ((x * w as f32).round() as i32, (y * h as f32).round() as i32),
-                None => (s.fixed(COMBO_LEFT).round() as i32, s.fixed(COMBO_TOP).round() as i32),
+                None => {
+                    let p = spot(Scale::new(h, 1.0), None);
+                    (p.x.round() as i32, p.y.round() as i32)
+                }
             };
             Some(keep_clear(w, h, tracker, want).at)
         }
@@ -1232,6 +1250,20 @@ mod tests {
     }
 
     #[test]
+    fn a_moved_tracker_is_drawn_at_its_spot_in_points_at_any_windows_scale() {
+        let c = ashe(true);
+        for ppp in [1.0, 1.25, 1.5, 2.0] {
+            let s = Scale::new(1080, ppp).sized(145);
+            let p = combo_at(&c, 2, s, Some((1610, 300)));
+            assert_eq!(p.title.min, pos2(1610.0 / ppp, 300.0 / ppp), "ppp {ppp}");
+            assert_eq!(p.title.min, spot(s, Some((1610, 300))));
+            // Today's spot follows the window's scale the same way.
+            let today = combo_at(&c, 2, s, None);
+            assert_eq!(today.title.min, pos2(34.0 / ppp, 360.0 / ppp), "ppp {ppp}");
+        }
+    }
+
+    #[test]
     fn at_75_percent_the_floored_tracker_rows_keep_their_ratio() {
         let s = Scale::new(1080, 1.0).sized(75);
         let mut c = ashe(true);
@@ -1261,6 +1293,33 @@ mod tests {
         let off =
             |c: &geometry::Rect| m.x + m.w < c.x || c.x + c.w < m.x || m.y + m.h < c.y || c.y + c.h < m.y;
         on && whole_cards(w, h).iter().all(off)
+    }
+
+    /// The mask of the largest shape drawn at each spot `keep_clear` answers never overlaps a whole
+    /// card: rounding at the drawn spot can take the kept pixel (touching is allowed), no more.
+    #[test]
+    fn the_mask_at_the_drawn_spot_never_overlaps_a_card() {
+        let screens = [(1280, 720), (1920, 1080), (1366, 768), (2560, 1440), (2560, 1080), (3440, 1440)];
+        for (w, h) in screens {
+            let client = geometry::Rect { x: 0, y: 0, w, h };
+            for size in (75..=145).step_by(5) {
+                let s = Scale::new(h, 1.0).sized(size);
+                for want in [(0, 0), (34, 360), (w / 2, h / 2), (w - 300, 200), (w, h), (w / 3, h - 100)] {
+                    let c = keep_clear(w, h, size, want);
+                    if !c.clear {
+                        continue;
+                    }
+                    let m = mask_rect(largest(s, Some(c.at)).1, s, client);
+                    for card in whole_cards(w, h) {
+                        let apart = m.x + m.w <= card.x
+                            || card.x + card.w <= m.x
+                            || m.y + m.h <= card.y
+                            || card.y + card.h <= m.y;
+                        assert!(apart, "{w}x{h} at {size} % from {want:?}: {m:?} over {card:?}");
+                    }
+                }
+            }
+        }
     }
 
     /// The runs of whole numbers in `0..=end` that `keep` keeps, as (first, last).
@@ -1312,8 +1371,9 @@ mod tests {
     #[test]
     fn the_largest_shape_holds_every_tracker_at_every_size_and_spot() {
         for (w, h) in SCREENS {
-            for size in (75..=145).step_by(5) {
-                let s = Scale::new(h, 1.0).sized(size);
+            // At 1 and at 1.5 window pixels per point (Windows' 150 %).
+            for (size, ppp) in (75..=145).step_by(5).flat_map(|z| [(z, 1.0), (z, 1.5)]) {
+                let s = Scale::new(h, ppp).sized(size);
                 for at in [None, Some((0, 0)), Some((w / 2, h / 3))] {
                     let (ink, bounds) = largest(s, at);
                     for c in every_combo().into_iter().chain(starts()) {
@@ -1344,7 +1404,7 @@ mod tests {
     fn at_16_9_a_spot_clears_the_cards_up_to_145_percent_and_none_at_150() {
         // The cap on the tracker's size. A change to its shape that moves it fails here. With the
         // common laptop clients too (1366 × 768, 1600 × 900).
-        for (w, h) in WIDE.into_iter().chain([(1366, 768), (1600, 900)]) {
+        for (w, h) in WIDE.into_iter().chain([(1366, 768), (1600, 900), (1024, 576), (1152, 648)]) {
             for size in (75..=145).step_by(5) {
                 let c = keep_clear(w, h, size, (0, 0));
                 assert!(c.clear && clear_at(w, h, size, c.at), "{w}x{h} at {size} %: {c:?}");
