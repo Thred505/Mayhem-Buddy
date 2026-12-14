@@ -8,6 +8,7 @@ use crate::combo::Combo;
 use crate::geometry::{Layout, Rect, card_frames};
 use crate::notes::Scene;
 use crate::pack::Tier;
+use crate::settings::CardLook;
 
 /// The tier mark on a card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +45,27 @@ pub struct Card {
 pub struct Item {
     pub id: i64,
     pub name: String,
+}
+
+/// How the overlay is drawn: the card notes' size and look, and the tracker's size and spot, as
+/// the game loop resolved them for this screen (`augur_ui::place::look_for`). The painter and the
+/// reader's ink both read it, so they always agree.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    /// The card notes' size, in percent.
+    pub cards: u32,
+    pub card_look: CardLook,
+    /// The tracker's size as drawn, in percent (the chosen one, or the largest that fits).
+    pub tracker: u32,
+    /// The tracker column's top-left in client pixels, kept clear of the cards; `None` is today's
+    /// spot.
+    pub tracker_at: Option<(i32, i32)>,
+}
+
+impl Default for Look {
+    fn default() -> Look {
+        Look { cards: 100, card_look: CardLook::RedPen, tracker: 100, tracker_at: None }
+    }
 }
 
 /// Everything the overlay shows. The default shows nothing.
@@ -109,6 +131,16 @@ mod tests {
     use crate::styles::{StylePack, sample_styles};
     use std::collections::BTreeMap;
     use std::sync::LazyLock;
+
+    #[test]
+    fn the_default_look_is_today_s() {
+        let look = Look::default();
+        assert_eq!(
+            (look.cards, look.card_look, look.tracker, look.tracker_at),
+            (100, CardLook::RedPen, 100, None)
+        );
+        assert!(std::mem::size_of::<Look>() <= 32, "a small copy");
+    }
 
     static NO_REASONS: LazyLock<Reasons> = LazyLock::new(Reasons::default);
 

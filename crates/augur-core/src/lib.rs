@@ -32,6 +32,7 @@ pub mod reasons;
 pub mod refresh;
 pub mod riot;
 pub mod score;
+pub mod settings;
 pub mod spell_pairs;
 pub mod start;
 pub mod styles;
