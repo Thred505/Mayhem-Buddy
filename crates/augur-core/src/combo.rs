@@ -658,11 +658,12 @@ mod tests {
         let (styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
         let mut value: serde_json::Value = serde_json::from_str(&styles.to_json()).unwrap();
         let champions = value["champions"].as_object_mut().expect("champions object");
-        let key = champions
-            .iter()
-            .find(|(_, c)| c.get("starts").is_none())
-            .map(|(k, _)| k.clone())
-            .expect("a champion without starts");
+        // A champion with no starts is written without the key.
+        for (k, c) in champions.iter() {
+            if styles.champions[&k.parse::<i64>().unwrap()].starts.is_empty() {
+                assert!(c.get("starts").is_none(), "champion {k}: empty starts are skipped");
+            }
+        }
         // Strip every starts key so the text is a list from before them, whatever the shipped list holds.
         for c in champions.values_mut() {
             c.as_object_mut().unwrap().remove("starts");
@@ -677,10 +678,15 @@ mod tests {
                 assert_eq!(start::sets(data), start::sets(was), "champion {id}");
             }
         }
-        let id = key.parse::<i64>().unwrap();
-        let before = start::sets(&read.champions[&id]);
-        let first = read.champions[&id].builds.first().map(|b| b.starters.clone()).unwrap_or_default();
-        let one = if first.is_empty() { vec![] } else { vec![StartSet { items: first, lift: 0 }] };
+        // A champion the shipped list gives no starts, with a main build that has starters.
+        let Some((&id, data)) = read.champions.iter().find(|(id, d)| {
+            styles.champions[id].starts.is_empty() && d.builds.first().is_some_and(|b| !b.starters.is_empty())
+        }) else {
+            return; // A later list gives every champion starts; their rows have their own tests.
+        };
+        let key = id.to_string();
+        let before = start::sets(data);
+        let one = vec![StartSet { items: data.builds[0].starters.clone(), lift: 0 }];
         assert_eq!(before, one, "a list from before starts gives the main build's starters as one set");
         value["champions"][&key]["starts"] = serde_json::json!([]);
         let empty = serde_json::to_string(&value).unwrap();
