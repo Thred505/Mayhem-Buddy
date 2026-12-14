@@ -836,6 +836,17 @@ pub fn find_newer(fetch: &dyn Fetch, base: &str, current: &StylePack) -> Result<
             current.styles.len()
         ));
     }
+    // The same for champions: each one's builds, first items, starts and haste targets are in the
+    // list. Guard 7 stops any one publish from dropping more than a tenth of them or more than
+    // doubling.
+    if list.champions.len() * 4 < current.champions.len() {
+        return Err(format!(
+            "the newer list (v{}) keeps {} of {} champions; keeping the current list",
+            list.version,
+            list.champions.len(),
+            current.champions.len()
+        ));
+    }
     Ok(Some(Newer { json, list, warnings }))
 }
 
@@ -1613,6 +1624,34 @@ pub(crate) mod tests {
         assert!(!dir.join(STYLES_FILE).exists() && !dir.join(ICONS_FILE).exists());
         let quarter = refresh(&network(&sample_styles(5), &sample_icons(5)), "GH", &dir, &current);
         assert_eq!(quarter.outcome, Outcome::Updated, "two of eight is still taken");
+    }
+
+    /// `sample_styles(version)` with `extra` more champions: copies of Annie under ids 100, 101, ….
+    fn with_champions(version: u64, extra: i64) -> StylePack {
+        let mut list = sample_styles(version);
+        let annie = list.champions[&1].clone();
+        list.champions.extend((100..100 + extra).map(|id| (id, annie.clone())));
+        list
+    }
+
+    #[test]
+    fn a_newer_list_with_under_a_quarter_of_the_champions_is_refused() {
+        // Each champion's builds, first items, starts and haste targets are in the list: once cached,
+        // a list that lost most of them would take those away at every start.
+        let dir = temp_dir("styles-refresh-few-champions");
+        // Twenty of ours: four is under a quarter, five is a quarter.
+        let current = with_champions(4, 18);
+        let r = refresh(&network(&with_champions(5, 2), &sample_icons(5)), "GH", &dir, &current);
+        assert!(
+            matches!(&r.outcome, Outcome::Failed(e)
+                if e == "the newer list (v5) keeps 4 of 20 champions; keeping the current list"),
+            "{:?}",
+            r.outcome
+        );
+        assert_eq!(r.styles, current);
+        assert!(!dir.join(STYLES_FILE).exists() && !dir.join(ICONS_FILE).exists());
+        let quarter = refresh(&network(&with_champions(5, 3), &sample_icons(5)), "GH", &dir, &current);
+        assert_eq!(quarter.outcome, Outcome::Updated, "five of twenty is still taken");
     }
 
     #[test]
