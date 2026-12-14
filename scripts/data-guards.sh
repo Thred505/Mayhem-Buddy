@@ -93,9 +93,9 @@
 #        scripts/data-guards.sh files "$bad/data" data | grep ' 3 version'
 #      It must print three lines, all PASS (its other checks may FAIL: the patch or seq going back).
 #      A FAIL means bump didn't run or didn't work, and no installed Augur would take the files.
-#      bump said "matches HEAD: stays at v<n>", below main's version? That file already says what
-#      main's does: take main's copy (git checkout "$base" -- data/styles.json data/icons.bin, or
-#      data/reasons.json) and check again.
+#      bump keeps a file's version ("matches HEAD: stays at v<n>") only when it isn't below main's;
+#      a file that matches main's but sits below it goes one above as well, so guard 3 passes for
+#      every file bump ran over.
 #      No lines? The check stopped at guard 4 or 5: one copy has a file the other lacks. Make
 #      "$bad/data" match (rm the file you git rm'd, cp the one the checkout brought back).
 #   5. cargo test --workspace (the shipped-data tests too, as in the refresh's step 5). Data an older

@@ -3,12 +3,15 @@
 //! rollback (the last good files brought back at their old, lower versions) must also carry a
 //! version above the bad one. After `git checkout <good> -- data`, `bump` reads the versions HEAD
 //! published and raises each file whose content differs to one above; icons.bin is re-encoded at
-//! the list's new version, because Augur refuses icons made for another version.
+//! the list's new version, because Augur refuses icons made for another version. The published
+//! list is read as it is, so a style or an entry no app loads still counts as a difference, and a
+//! file that matches but sits below what was published goes above it as well.
 
 use crate::style_build::file_text;
 use augur_core::icons::Icons;
 use augur_core::reasons::Reasons;
-use augur_core::styles::StylePack;
+use augur_core::styles::{SCHEMA, StylePack};
+use serde_json::Value;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -43,7 +46,7 @@ pub fn bump(current: &Files, published: &Published, rev: &str) -> Result<Bumped,
     }
     let mut reasons = own_reasons(&current.reasons)?;
     let old_styles = match &published.styles {
-        Some(s) => Some(StylePack::from_json(s).map_err(|e| format!("{rev}:data/styles.json: {e}"))?.0),
+        Some(s) => Some(as_is(s).map_err(|e| format!("{rev}:data/styles.json: {e}"))?),
         None => None,
     };
     let old_reasons = match &published.reasons {
@@ -55,16 +58,21 @@ pub fn bump(current: &Files, published: &Published, rev: &str) -> Result<Bumped,
     let mut log = Vec::new();
     let mut moved = false;
 
-    let over = old_styles.as_ref().map_or(0, |p| p.version);
-    let same = old_styles.as_ref().is_some_and(|old| {
-        let mut s = styles.clone();
-        s.version = old.version;
-        s == *old
-    });
+    let over = old_styles.as_ref().map_or(0, |(v, _)| *v);
+    // As they are: what a published list holds that no app loads still counts. A match below what
+    // was published goes above it too: the next build counts on from this file's version, and apps
+    // take nothing that isn't above the one they hold.
+    let same = match &old_styles {
+        Some((v, old)) => {
+            *v <= styles.version
+                && as_is(&current.styles).map_err(|e| format!("data/styles.json: {e}"))?.1 == *old
+        }
+        None => false,
+    };
     if same {
         log.push(format!("data/styles.json matches {rev}: stays at v{}", styles.version));
     } else {
-        let v = styles.version.max(over) + 1;
+        let v = above(styles.version, over, "data/styles.json")?;
         log.push(format!(
             "data/styles.json v{} → v{v} (v{over} at {rev}); data/icons.bin re-encoded at v{v}",
             styles.version
@@ -80,12 +88,12 @@ pub fn bump(current: &Files, published: &Published, rev: &str) -> Result<Bumped,
     let same = old_reasons.as_ref().is_some_and(|old| {
         let mut r = reasons.clone();
         r.version = old.version;
-        r == *old
+        old.version <= reasons.version && r == *old
     });
     if same {
         log.push(format!("data/reasons.json matches {rev}: stays at v{}", reasons.version));
     } else {
-        let v = reasons.version.max(over) + 1;
+        let v = above(reasons.version, over, "data/reasons.json")?;
         log.push(format!("data/reasons.json v{} → v{v} (v{over} at {rev})", reasons.version));
         reasons.version = v;
         files.reasons = reasons.to_json() + "\n";
@@ -110,6 +118,27 @@ fn own_reasons(text: &str) -> Result<Reasons, String> {
     let r = Reasons::from_json(text).map_err(|e| format!("data/reasons.json: {e}"))?;
     only_layout_differs("data/reasons.json", text, &r.to_json())?;
     Ok(r)
+}
+
+/// A list as it is, for its version and content: a JSON object with a schema this build reads and a
+/// version, and everything else it holds, with the version taken out. Nothing is dropped, so a style,
+/// a champion or an entry no app loads still makes a published list differ (`StylePack::from_json`
+/// drops them, and a rollback over one would find nothing to bump).
+fn as_is(text: &str) -> Result<(u64, Value), String> {
+    let mut value: Value = serde_json::from_str(text).map_err(|e| format!("styles: {e}"))?;
+    let top = value.as_object_mut().ok_or("styles: not an object")?;
+    let schema = top.get("schema").and_then(Value::as_u64).ok_or("styles: no schema number")?;
+    if schema == 0 || schema > u64::from(SCHEMA) {
+        return Err(format!("styles: schema {schema} (this Augur reads up to {SCHEMA})"));
+    }
+    let version = top.remove("version").and_then(|v| v.as_u64()).ok_or("styles: no version number")?;
+    Ok((version, value))
+}
+
+/// One above both the working copy's version and the published one: apps take only a higher one.
+fn above(own: u64, published: u64, name: &str) -> Result<u64, String> {
+    let top = own.max(published);
+    top.checked_add(1).ok_or_else(|| format!("{name}: v{top} can't go any higher"))
 }
 
 /// Bump rewrites a file through its type. That may change the layout (an older build's file
@@ -148,6 +177,7 @@ pub fn git_show(data_dir: &Path, rev: &str, name: &str) -> Result<Option<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     const STYLES: &str = include_str!("../../../data/styles.json");
     const ICONS: &[u8] = include_bytes!("../../../data/icons.bin");
@@ -267,6 +297,159 @@ mod tests {
         assert!(bump(&off, &published, "HEAD").err().unwrap().contains("icons.bin is for"));
         let broken = Files { reasons: "{".into(), ..shipped() };
         assert!(bump(&broken, &published, "HEAD").err().unwrap().contains("data/reasons.json"));
+    }
+
+    /// The shipped list at `version`, with `edit` made to it as plain JSON: what a bad push could
+    /// publish, which no build would write.
+    fn styles_edited(version: u64, edit: impl FnOnce(&mut Value)) -> String {
+        let mut v: Value = serde_json::from_str(STYLES).unwrap();
+        v["version"] = version.into();
+        edit(&mut v);
+        serde_json::to_string_pretty(&v).unwrap()
+    }
+
+    /// One more style: a copy of the first, with its id and `field` set.
+    fn with_extra_style(v: &mut Value, id: &str, field: &str, text: &str) {
+        let mut extra = v["styles"][0].clone();
+        extra["id"] = id.into();
+        extra[field] = text.into();
+        v["styles"].as_array_mut().unwrap().push(extra);
+    }
+
+    /// An edit to a list as JSON. A fn pointer, so each closure's `&mut Value` is for any lifetime.
+    type Edit = fn(&mut Value);
+
+    #[test]
+    fn a_published_list_with_something_no_app_loads_is_still_bumped_over() {
+        // The rollback after a bad push that only added what apps drop: read through
+        // StylePack::from_json the two lists matched, and there was "nothing to bump". Published at
+        // the working copy's own version, so only the content can tell them apart.
+        let (now, _) = StylePack::from_json(STYLES).unwrap();
+        let edits: &[(&str, Edit)] = &[
+            ("a style with a blank name", |v| with_extra_style(v, "blank-name", "name", "  ")),
+            ("a style with a blank play", |v| with_extra_style(v, "blank-play", "play", " ")),
+            ("a style named with a control character", |v| {
+                with_extra_style(v, "a-bell", "name", "A bell\u{7}")
+            }),
+            ("a style with a why no app shows", |v| v["styles"][0]["why"] = "Refunds\u{2029}it".into()),
+            ("a champion entry that doesn't parse", |v| v["champions"]["424242"] = "not a champion".into()),
+            ("an unreadable build entry", |v| {
+                v["champions"]["1"]["builds"].as_array_mut().unwrap().push("not a build".into())
+            }),
+        ];
+        for &(what, edit) in edits {
+            let (loaded, _) = StylePack::from_json(&styles_edited(now.version, edit)).unwrap();
+            assert_eq!(loaded, now, "{what}: apps see today's list");
+        }
+        for &(what, edit) in edits {
+            let published =
+                Published { styles: Some(styles_edited(now.version, edit)), reasons: Some(REASONS.into()) };
+            let out = bump(&shipped(), &published, "HEAD").unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(version_of_styles(&out.files.styles), now.version + 1, "{what}");
+            assert_eq!(Icons::decode(&out.files.icons).unwrap().version, now.version + 1, "{what}");
+            assert_eq!(out.files.reasons, REASONS, "{what}: the reasons match, so they stay");
+        }
+    }
+
+    #[test]
+    fn a_published_list_no_app_could_read_is_bumped_over_and_one_without_a_version_is_refused() {
+        let (now, _) = StylePack::from_json(STYLES).unwrap();
+        let refused = styles_edited(now.version, |v| v["styles"] = "not a list".into());
+        assert!(StylePack::from_json(&refused).is_err(), "apps refuse it whole");
+        let published = Published { styles: Some(refused), reasons: Some(REASONS.into()) };
+        let out = bump(&shipped(), &published, "HEAD").unwrap();
+        assert_eq!(version_of_styles(&out.files.styles), now.version + 1);
+        // Without a version, a schema this build reads, or JSON at all, there's nothing to go above.
+        let cases = [
+            (
+                styles_edited(1, |v| drop(v.as_object_mut().unwrap().remove("version"))),
+                "HEAD:data/styles.json: styles: no version number",
+            ),
+            (
+                styles_edited(1, |v| v["version"] = "14".into()),
+                "HEAD:data/styles.json: styles: no version number",
+            ),
+            (
+                styles_edited(1, |v| drop(v.as_object_mut().unwrap().remove("schema"))),
+                "HEAD:data/styles.json: styles: no schema number",
+            ),
+            (
+                styles_edited(1, |v| v["schema"] = 2.into()),
+                "HEAD:data/styles.json: styles: schema 2 (this Augur reads up to 1)",
+            ),
+            (styles_edited(1, |v| v["schema"] = 0.into()), "HEAD:data/styles.json: styles: schema 0"),
+            ("[1, 2]".to_string(), "HEAD:data/styles.json: styles: not an object"),
+            ("{".to_string(), "HEAD:data/styles.json: styles: "),
+        ];
+        for (text, says) in cases {
+            let published = Published { styles: Some(text), reasons: Some(REASONS.into()) };
+            let e = bump(&shipped(), &published, "HEAD").err().unwrap();
+            assert!(e.contains(says), "{says}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_version_that_can_t_go_any_higher_is_refused() {
+        let at_the_top = styles_edited(u64::MAX, |v| with_extra_style(v, "more", "name", "More"));
+        let published = Published { styles: Some(at_the_top), reasons: Some(REASONS.into()) };
+        let e = bump(&shipped(), &published, "HEAD").err().unwrap();
+        assert_eq!(e, format!("data/styles.json: v{} can't go any higher", u64::MAX));
+        let published = Published { styles: Some(STYLES.into()), reasons: Some(reasons_v(u64::MAX, "more")) };
+        let e = bump(&shipped(), &published, "HEAD").err().unwrap();
+        assert_eq!(e, format!("data/reasons.json: v{} can't go any higher", u64::MAX));
+    }
+
+    #[test]
+    fn a_matching_file_below_what_was_published_still_goes_above_it() {
+        // A rollback from an older commit than the one published: the content matches, but apps
+        // hold the higher version, and the next build counts on from this file's. The new version
+        // is above both, with the working copy at the shipped version or itself above it.
+        let (now, _) = StylePack::from_json(STYLES).unwrap();
+        let reasons = Reasons::from_json(REASONS).unwrap();
+        for ahead in [0, 2] {
+            let mut list = now.clone();
+            list.version += ahead;
+            let mut icons = Icons::decode(ICONS).unwrap();
+            icons.version = list.version;
+            let mut own = reasons.clone();
+            own.version += ahead;
+            let files =
+                Files { styles: file_text(&list), icons: icons.encode(), reasons: own.to_json() + "\n" };
+
+            let published = Published {
+                styles: Some(styles_edited(now.version + 3, |_| {})),
+                reasons: Some(REASONS.into()),
+            };
+            let out = bump(&files, &published, "HEAD").unwrap();
+            let v = version_of_styles(&out.files.styles);
+            assert!(v > now.version + 3 && v > list.version, "v{v}, ahead {ahead}");
+            assert_eq!(v, now.version + 4);
+            assert_eq!(Icons::decode(&out.files.icons).unwrap().version, v, "icons follow the list");
+            assert_eq!(out.files.reasons, files.reasons, "the reasons aren't below what was published");
+
+            let mut higher = reasons.clone();
+            higher.version += 3;
+            let published = Published { styles: Some(STYLES.into()), reasons: Some(higher.to_json() + "\n") };
+            let out = bump(&files, &published, "HEAD").unwrap();
+            let v = Reasons::from_json(&out.files.reasons).unwrap().version;
+            assert!(v > higher.version && v > own.version, "v{v}, ahead {ahead}");
+            assert_eq!(v, reasons.version + 4);
+            assert_eq!(out.files.styles, files.styles, "the list isn't below what was published");
+            assert_eq!(out.files.icons, files.icons);
+        }
+    }
+
+    #[test]
+    fn the_same_list_in_another_layout_still_matches() {
+        // Through a Value and back, the keys come out sorted (the build writes `schema` first) and
+        // every list item on its own line; the indent changes on top. At the same version, nothing
+        // moves.
+        let (now, _) = StylePack::from_json(STYLES).unwrap();
+        let relaid = styles_edited(now.version, |_| {}).replace('\n', "\n   ");
+        assert_ne!(relaid.replace(char::is_whitespace, ""), STYLES.replace(char::is_whitespace, ""));
+        let published = Published { styles: Some(relaid), reasons: Some(REASONS.into()) };
+        let e = bump(&shipped(), &published, "HEAD").err().unwrap();
+        assert!(e.contains("nothing to bump"), "{e}");
     }
 
     /// A throwaway repo with data/styles.json committed.
