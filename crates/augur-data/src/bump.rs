@@ -58,25 +58,20 @@ pub fn bump(current: &Files, published: &Published, rev: &str) -> Result<Bumped,
     let mut log = Vec::new();
     let mut moved = false;
 
+    // A match below what was published goes above it too, for both files: the next build counts on
+    // from this file's version, and apps take nothing that isn't above the one they hold.
     let over = old_styles.as_ref().map_or(0, |(v, _)| *v);
-    // As they are: what a published list holds that no app loads still counts. A match below what
-    // was published goes above it too: the next build counts on from this file's version, and apps
-    // take nothing that isn't above the one they hold.
-    let same = match &old_styles {
-        Some((v, old)) => {
-            *v <= styles.version
-                && as_is(&current.styles).map_err(|e| format!("data/styles.json: {e}"))?.1 == *old
-        }
+    // As they are: what a published list holds that no app loads still counts.
+    let matches = match &old_styles {
+        Some((_, old)) => as_is(&current.styles).map_err(|e| format!("data/styles.json: {e}"))?.1 == *old,
         None => false,
     };
-    if same {
+    if matches && over <= styles.version {
         log.push(format!("data/styles.json matches {rev}: stays at v{}", styles.version));
     } else {
         let v = above(styles.version, over, "data/styles.json")?;
-        log.push(format!(
-            "data/styles.json v{} → v{v} (v{over} at {rev}); data/icons.bin re-encoded at v{v}",
-            styles.version
-        ));
+        let why = moves("data/styles.json", styles.version, v, over, matches, rev);
+        log.push(format!("{why}; data/icons.bin re-encoded at v{v}"));
         styles.version = v;
         icons.version = v;
         files.styles = file_text(&styles);
@@ -85,16 +80,16 @@ pub fn bump(current: &Files, published: &Published, rev: &str) -> Result<Bumped,
     }
 
     let over = old_reasons.as_ref().map_or(0, |r| r.version);
-    let same = old_reasons.as_ref().is_some_and(|old| {
+    let matches = old_reasons.as_ref().is_some_and(|old| {
         let mut r = reasons.clone();
         r.version = old.version;
-        old.version <= reasons.version && r == *old
+        r == *old
     });
-    if same {
+    if matches && over <= reasons.version {
         log.push(format!("data/reasons.json matches {rev}: stays at v{}", reasons.version));
     } else {
         let v = above(reasons.version, over, "data/reasons.json")?;
-        log.push(format!("data/reasons.json v{} → v{v} (v{over} at {rev})", reasons.version));
+        log.push(moves("data/reasons.json", reasons.version, v, over, matches, rev));
         reasons.version = v;
         files.reasons = reasons.to_json() + "\n";
         moved = true;
@@ -133,6 +128,16 @@ fn as_is(text: &str) -> Result<(u64, Value), String> {
     }
     let version = top.remove("version").and_then(|v| v.as_u64()).ok_or("styles: no version number")?;
     Ok((version, value))
+}
+
+/// The line for a file going from `own` to `v`: what `rev` published (at `over`) differs, or it
+/// matches but sits above this one.
+fn moves(name: &str, own: u64, v: u64, over: u64, matches: bool, rev: &str) -> String {
+    if matches {
+        format!("{name} matches {rev}, but {rev}'s v{over} is above it: v{own} → v{v}")
+    } else {
+        format!("{name} v{own} → v{v} (v{over} at {rev})")
+    }
 }
 
 /// One above both the working copy's version and the published one: apps take only a higher one.
@@ -431,6 +436,17 @@ mod tests {
             assert_eq!(v, now.version + 4);
             assert_eq!(Icons::decode(&out.files.icons).unwrap().version, v, "icons follow the list");
             assert_eq!(out.files.reasons, files.reasons, "the reasons aren't below what was published");
+            // The line says why a list that matches still moves.
+            let over = now.version + 3;
+            let says = [
+                format!(
+                    "data/styles.json matches HEAD, but HEAD's v{over} is above it: v{} → v{v}; \
+                     data/icons.bin re-encoded at v{v}",
+                    list.version
+                ),
+                format!("data/reasons.json matches HEAD: stays at v{}", own.version),
+            ];
+            assert_eq!(out.log, says, "ahead {ahead}");
 
             let mut higher = reasons.clone();
             higher.version += 3;
@@ -441,6 +457,14 @@ mod tests {
             assert_eq!(v, reasons.version + 4);
             assert_eq!(out.files.styles, files.styles, "the list isn't below what was published");
             assert_eq!(out.files.icons, files.icons);
+            let says = [
+                format!("data/styles.json matches HEAD: stays at v{}", list.version),
+                format!(
+                    "data/reasons.json matches HEAD, but HEAD's v{} is above it: v{} → v{v}",
+                    higher.version, own.version
+                ),
+            ];
+            assert_eq!(out.log, says, "ahead {ahead}");
         }
     }
 
