@@ -7,9 +7,6 @@
 //! fails is said in one line and not tried again. Delete this file, `shots/`, `tests/shots.rs` and
 //! every line marked "TEMPORARY (shots)" once the places are measured.
 
-// Until the game loop takes the shots on Windows (removed with the copy on Windows).
-#![allow(dead_code)]
-
 use super::{ClientWindow, Env, Runner, Window};
 use augur_core::geometry::Rect;
 use augur_core::riot;
@@ -17,6 +14,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+#[cfg(all(windows, not(test)))]
+mod screen;
 
 /// The most pixels a shot takes: a 5K monitor's (5120x2880), 59 MB as BGRA.
 pub const MAX_PIXELS: i64 = 5120 * 2880;
@@ -174,9 +174,15 @@ const WHY_MOST: usize = 200;
 /// Copies the whole monitor with the most of a rect on it, on the shot's thread.
 pub type Grabber = Arc<dyn Fn(Rect) -> Result<Grab, String> + Send + Sync>;
 
-/// The shots' grabber for a run whose logs go to `logs`: none yet (the copy on Windows comes
-/// next), so no shots.
-pub fn live(_logs: &Path) -> Option<Grabber> {
+/// The shots' grabber: the whole-monitor copy, in the app on Windows.
+#[cfg(all(windows, not(test)))]
+pub fn live() -> Option<Grabber> {
+    Some(Arc::new(screen::grab))
+}
+
+/// Elsewhere, and in tests, no shots.
+#[cfg(not(all(windows, not(test))))]
+pub fn live() -> Option<Grabber> {
     None
 }
 

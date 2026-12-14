@@ -543,7 +543,7 @@ impl<'a> Runner<'a> {
             labels_said: None,
             labels_lines: 0,
             spells_for: LobbySpells::new,
-            shots: shots::Shots::new(shots::live(logs), logs), // TEMPORARY (shots)
+            shots: shots::Shots::new(shots::live(), logs), // TEMPORARY (shots)
         };
         // Images kept from a run that didn't end its game (a crash, or Augur closed mid-game).
         runner.cleared_bands();
