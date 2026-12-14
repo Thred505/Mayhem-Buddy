@@ -353,15 +353,20 @@ pub const START_GOLD: u32 = 1_400;
 
 /// Weapon of Destiny's start for its item `destiny` (`Scene::destiny`): the costliest part of it
 /// (`styles.parts`) that `START_GOLD` buys (`styles.item_gold`) and the tracker may show
-/// (`builds::named`), as one set; of two at one price, the lower id. `parts` holds only parts of 800
-/// gold or more, so two never fit. `None` when no part does, and the champion's own start stays.
+/// (`builds::named`), as one set. Of two at one price, the one that goes into fewer of the list's
+/// items (Bramble Vest, not Chain Vest, for Thornmail), then the lower id. `parts` holds only parts
+/// of 800 gold or more, so two never fit. `None` when no part does, and the champion's own start
+/// stays.
 pub fn destiny_set(styles: &StylePack, destiny: i64) -> Option<StartSet> {
     let fits = |(part, into): (&i64, &Vec<i64>)| {
         let gold = *styles.item_gold.get(part)?;
-        (into.contains(&destiny) && builds::named(styles, *part) && gold <= START_GOLD)
-            .then_some((gold, std::cmp::Reverse(*part)))
+        (into.contains(&destiny) && builds::named(styles, *part) && gold <= START_GOLD).then_some((
+            gold,
+            std::cmp::Reverse(into.len()),
+            std::cmp::Reverse(*part),
+        ))
     };
-    let (_, std::cmp::Reverse(part)) = styles.parts.iter().filter_map(fits).max()?;
+    let (_, _, std::cmp::Reverse(part)) = styles.parts.iter().filter_map(fits).max()?;
     Some(StartSet { items: vec![part], lift: 0 })
 }
 
@@ -1200,5 +1205,26 @@ mod tests {
         poor.item_gold.retain(|id, _| *id == 4645);
         assert_eq!(destiny_set(&poor, 4645), None, "no part priced");
         assert_eq!(destiny_set(&styles, 3118), None, "no part");
+    }
+
+    #[test]
+    fn of_two_parts_at_one_price_the_destiny_start_is_the_one_that_goes_into_fewer_items() {
+        // As Thornmail's Bramble Vest (Thornmail alone) against its Chain Vest (many armour items):
+        // the part that goes into fewer items is the one that leads to Weapon of Destiny's item.
+        let mut tie = destiny_list();
+        tie.item_gold.insert(3145, 1200);
+        tie.parts.insert(1058, vec![4645, 3089]);
+        assert_eq!(
+            destiny_set(&tie, 4645).unwrap().items,
+            vec![3145],
+            "the Alternator goes into Shadowflame alone"
+        );
+        tie.parts.insert(3145, vec![4645, 3089]);
+        assert_eq!(destiny_set(&tie, 4645).unwrap().items, vec![1058], "into as many: the lower id");
+        // The price comes first: Needlessly Large Rod (1,200, into two) beats Hextech Alternator
+        // (1,100, into one).
+        let mut dearer = destiny_list();
+        dearer.parts.insert(1058, vec![4645, 3089]);
+        assert_eq!(destiny_set(&dearer, 4645).unwrap().items, vec![1058], "the dearer part");
     }
 }
