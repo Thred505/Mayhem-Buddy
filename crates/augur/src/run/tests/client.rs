@@ -141,6 +141,32 @@ fn the_rest_of_the_update_swaps_the_play_styles_and_the_card_reasons() {
 }
 
 #[test]
+fn a_dropped_line_and_the_bench_switch_are_said_on_the_card_reasons_line() {
+    // The update's card reasons dropped a line and turn the bench labels off: one line says both.
+    let dir = logs_dir("update-dropped-and-off");
+    let ocr = FakeOcr(None);
+    let mut r = Runner::new(&ocr, pack(), &dir, Instant::now());
+    r.swap_styles(styles(), "built in", &[]);
+    let refreshed =
+        Refreshed { styles: styles(), icons: None, outcome: Outcome::Unchanged, warnings: vec![] };
+    let reasons = Reasons { bench_labels: Some(false), ..crate::built_in_reasons() };
+    let v = reasons.version;
+    let dropped = "reasons: dropped a line that is blank, and the 2 of 10 entries that show it";
+    r.take(FromUpdate::Rest(Updated {
+        styles: refreshed,
+        reasons,
+        reasons_outcome: Outcome::Updated,
+        reasons_note: Some(dropped.into()),
+        offline: false,
+        timed_out: false,
+    }));
+    let log = read_log(&dir, "augur.log");
+    let line = format!("Card reasons: v{v}; refresh: Updated ({dropped}); bench labels turned off\n");
+    assert!(log.contains(&line), "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn an_update_that_ran_out_of_time_says_so_once() {
     let dir = logs_dir("update-late");
     let ocr = FakeOcr(None);

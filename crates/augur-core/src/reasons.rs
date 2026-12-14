@@ -229,12 +229,12 @@ pub struct Newer {
 }
 
 impl Newer {
-    /// The startup step for it. The file came with the check; caching it is what's left.
     /// What the file dropped as it was read, to say with the update's line.
     pub fn note(&self) -> Option<&str> {
         self.note.as_deref()
     }
 
+    /// The startup step for it. The file came with the check; caching it is what's left.
     pub fn step(&self) -> Step {
         Step::Reasons { version: self.reasons.version }
     }
@@ -392,6 +392,7 @@ mod tests {
             ("A bell\u{7}".into(), unshowable),
             ("Zero\u{200B}width".into(), unshowable),
             ("Back\u{202E}wards".into(), unshowable),
+            ("Letter\u{061C}mark".into(), unshowable),
             ("\u{FEFF}Marked".into(), unshowable),
             ("y".repeat(MAX_LINE_CHARS + 1), "is over 38 characters"),
             ("Gains 20% more".into(), "contains '%'"),
@@ -433,20 +434,22 @@ mod tests {
 
     #[test]
     fn a_bad_line_drops_only_the_entries_that_show_it() {
-        // Lines 6, 4 and 1 are each shown by two entries: strong lines, pair lines, feed lines.
+        // Lines 6, 4 and 1 are each shown by two entries (strong lines, pair lines, feed lines), line 0
+        // by one (the weak line).
         let sample = sample_reasons(4);
-        for ((bad, problem), line) in bad_lines().into_iter().zip([6, 4, 1].into_iter().cycle()) {
+        for ((bad, problem), line) in bad_lines().into_iter().zip([6, 4, 1, 0].into_iter().cycle()) {
+            let shown = EVERY_ENTRY_LINE.iter().filter(|&&i| i == line).count();
             let mut file = sample_reasons(4);
             file.strings[line] = bad.clone();
             let (r, note) = Reasons::from_json_noted(&file.to_json()).unwrap();
             let want: Vec<Option<&str>> =
                 EVERY_ENTRY_LINE.iter().map(|&i| (i != line).then_some(sample.strings[i].as_str())).collect();
             assert_eq!(every_entry(&r), want, "{bad:?}");
-            assert_eq!(r.line_count(), 8, "{bad:?}");
+            assert_eq!(r.line_count(), 10 - shown, "{bad:?}");
             assert_eq!(r.strings[line], "", "{bad:?}: its text is let go");
             assert_eq!(
                 note.unwrap(),
-                format!("reasons: dropped a line that {problem}, and the 2 of 10 entries that show it"),
+                format!("reasons: dropped a line that {problem}, and the {shown} of 10 entries that show it"),
                 "{bad:?}"
             );
         }
