@@ -928,6 +928,12 @@ fn with_destiny_part(mut styles: StylePack) -> StylePack {
     styles
 }
 
+/// `styles` with `id` priced: on a Destiny start, only a priced buy off its part ends the Start.
+fn with_price(mut styles: StylePack, id: i64) -> StylePack {
+    styles.item_gold.insert(id, 800);
+    styles
+}
+
 /// A game whose first cards, with Weapon of Destiny on the left, are up when the Start is due: the
 /// first answer 9 s into the game, so due at the 2 s answer, and the cards up until 6 s. `styles`
 /// gets the Destiny entries (`with_destiny_part`). Ticked to 6 s with the cards still up; the
@@ -1019,7 +1025,8 @@ fn show_destiny_cards(env: &mut FakeEnv, ocr: &Script) {
 #[test]
 fn with_the_destiny_start_another_buy_ends_it() {
     let ocr = Script(std::cell::RefCell::new(destiny_cards()));
-    let (mut r, mut env, dir, t0) = destiny_game("start-destiny-buy", &ocr, start_styles());
+    let styles = with_price(start_styles(), 1056);
+    let (mut r, mut env, dir, t0) = destiny_game("start-destiny-buy", &ocr, styles);
     let at = pick_first_and_close(&mut r, &mut env, t0, 6_000);
     assert_eq!(start_left(&r), left(&[("Needlessly Large Rod", 1)]));
     // Passes with the Start showing and nothing changed: the `Start:` line already said the part.
@@ -1034,9 +1041,10 @@ fn with_the_destiny_start_another_buy_ends_it() {
 }
 
 #[test]
-fn a_buy_before_the_destiny_pick_lands_ends_the_start_on_that_pass() {
+fn a_priced_buy_before_the_destiny_pick_lands_ends_the_start_on_that_pass() {
     let ocr = Script(std::cell::RefCell::new(destiny_cards()));
-    let (mut r, mut env, dir, t0) = destiny_start("start-destiny-early-buy", &ocr, start_styles());
+    let styles = with_price(start_styles(), 1056);
+    let (mut r, mut env, dir, t0) = destiny_start("start-destiny-early-buy", &ocr, styles);
     // Due at the 2 s answer; Doran's Ring is held from the 4 s answer, while the cards are still up.
     tick_until(&mut r, &mut env, t0, 0, 3_500);
     env.build_with(3, false, &[(1056, 1)]);
@@ -1062,8 +1070,9 @@ fn a_buy_before_the_destiny_pick_lands_ends_the_start_on_that_pass() {
 fn destiny_game_hidden<'a>(
     name: &str,
     ocr: &'a Script,
+    styles: StylePack,
 ) -> (Runner<'a>, FakeEnv, std::path::PathBuf, Instant, u64) {
-    let (mut r, mut env, dir, t0) = destiny_start(name, ocr, start_styles());
+    let (mut r, mut env, dir, t0) = destiny_start(name, ocr, styles);
     tick_until(&mut r, &mut env, t0, 0, 1_200);
     let at = hide(&mut r, &mut env, ocr, t0, 1_200);
     tick_until(&mut r, &mut env, t0, at, 3_000);
@@ -1073,9 +1082,10 @@ fn destiny_game_hidden<'a>(
 }
 
 #[test]
-fn a_usual_start_with_a_buy_then_a_late_destiny_pick_ends_on_that_pass() {
+fn a_usual_start_with_a_priced_buy_then_a_late_destiny_pick_ends_on_that_pass() {
     let ocr = Script(std::cell::RefCell::new(destiny_cards()));
-    let (mut r, mut env, dir, t0, at) = destiny_game_hidden("start-destiny-late-buy", &ocr);
+    let styles = with_price(start_styles(), 1056);
+    let (mut r, mut env, dir, t0, at) = destiny_game_hidden("start-destiny-late-buy", &ocr, styles);
     env.build_with(3, false, &[(1056, 1)]);
     tick_until(&mut r, &mut env, t0, at, 5_000);
     assert!(start_left(&r).is_some(), "Doran's Ring is on the usual list: still showing");
@@ -1091,9 +1101,68 @@ fn a_usual_start_with_a_buy_then_a_late_destiny_pick_ends_on_that_pass() {
 }
 
 #[test]
+fn on_a_destiny_start_a_small_buy_leaves_the_part_to_buy() {
+    let ocr = Script(std::cell::RefCell::new(destiny_cards()));
+    let mut styles = start_styles();
+    styles.items.insert(1036, "Long Sword".to_string());
+    let (mut r, mut env, dir, t0) = destiny_game("start-destiny-small", &ocr, styles);
+    let at = pick_first_and_close(&mut r, &mut env, t0, 6_000);
+    assert_eq!(start_left(&r), left(&[("Needlessly Large Rod", 1)]));
+    // A Long Sword: the list prices nothing that small, so the part is still to buy.
+    env.build_with(3, false, &[(1036, 1)]);
+    tick_until(&mut r, &mut env, t0, at, at + 2_500);
+    assert_eq!(start_left(&r), left(&[("Needlessly Large Rod", 1)]), "still the Start with the part");
+    assert!(!read_log(&dir, "game-").contains("Start gone"), "{}", read_log(&dir, "game-"));
+    env.build_with(3, false, &[(1036, 1), (1058, 1)]);
+    tick_until(&mut r, &mut env, t0, at + 2_500, at + 5_000);
+    assert_eq!(r.overlay().combo.filter(|c| c.title == "Start"), None);
+    let game = read_log(&dir, "game-");
+    assert_eq!(game.matches("Start gone: all bought").count(), 1, "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_small_buy_before_the_destiny_pick_leaves_the_destiny_start() {
+    let ocr = Script(std::cell::RefCell::new(destiny_cards()));
+    let (mut r, mut env, dir, t0) = destiny_start("start-destiny-early-small", &ocr, start_styles());
+    // Doran's Ring is held from the 4 s answer, while the cards are still up; the list doesn't price it.
+    tick_until(&mut r, &mut env, t0, 0, 3_500);
+    env.build_with(3, false, &[(1056, 1)]);
+    tick_until(&mut r, &mut env, t0, 3_500, 6_000);
+    let at = pick_first_and_close(&mut r, &mut env, t0, 6_000);
+    tick_until(&mut r, &mut env, t0, at, at + 1_000);
+    assert_eq!(r.tracker.known(), vec![augur_core::styles::WEAPON_OF_DESTINY]);
+    assert_eq!(start_left(&r), left(&[("Needlessly Large Rod", 1)]));
+    let game = read_log(&dir, "game-");
+    assert!(game.contains("Start: Needlessly Large Rod (Destiny) (at "), "{game}");
+    assert!(!game.contains("Start not shown") && !game.contains("Start gone"), "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The list has Destiny's data, but another augment is picked: the usual Start, and an unpriced buy
+/// off its sets ends it as it always did.
+#[test]
+fn without_a_destiny_pick_an_unpriced_buy_off_the_usual_sets_ends_the_start() {
+    let ocr = Script(std::cell::RefCell::new(destiny_cards()));
+    let (mut r, mut env, dir, t0) = destiny_game("start-no-destiny-small", &ocr, start_styles());
+    // Sneakerhead, the middle card.
+    env.clicks = vec![(CLIENT.x + 960, CLIENT.y + 450)];
+    tick_until(&mut r, &mut env, t0, 6_000, 6_200);
+    let at = close_cards(&mut r, &mut env, t0, 6_200);
+    assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Dagger", 2)]));
+    assert!(!r.tracker.known().contains(&augur_core::styles::WEAPON_OF_DESTINY));
+    env.build_with(3, false, &[(1001, 1)]);
+    tick_until(&mut r, &mut env, t0, at, at + 2_500);
+    assert_eq!(r.overlay().combo.filter(|c| c.title == "Start"), None);
+    let game = read_log(&dir, "game-");
+    assert_eq!(game.matches("Start gone: bought Boots").count(), 1, "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_destiny_pick_that_lands_after_the_start_line_says_what_it_shows_now_once() {
     let ocr = Script(std::cell::RefCell::new(destiny_cards()));
-    let (mut r, mut env, dir, t0, _) = destiny_game_hidden("start-destiny-now", &ocr);
+    let (mut r, mut env, dir, t0, _) = destiny_game_hidden("start-destiny-now", &ocr, start_styles());
     show_destiny_cards(&mut env, &ocr);
     tick_until(&mut r, &mut env, t0, 3_000, 6_000);
     let at = pick_first_and_close(&mut r, &mut env, t0, 6_000);
@@ -1114,7 +1183,8 @@ fn a_destiny_pick_that_lands_after_the_start_line_says_what_it_shows_now_once() 
 #[test]
 fn with_two_sets_and_destiny_the_start_judges_only_destiny_s_part() {
     let ocr = Script(std::cell::RefCell::new(destiny_cards()));
-    let (mut r, mut env, dir, t0) = destiny_game("start-destiny-two", &ocr, two_start_styles());
+    let (mut r, mut env, dir, t0) =
+        destiny_game("start-destiny-two", &ocr, with_price(two_start_styles(), 1036));
     let at = pick_first_and_close(&mut r, &mut env, t0, 6_000);
     let combo = r.overlay().combo.expect("the Start");
     assert_eq!((combo.title.as_str(), combo.destiny, combo.rows.is_empty()), ("Start", true, true));

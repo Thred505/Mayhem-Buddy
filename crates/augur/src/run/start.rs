@@ -35,9 +35,10 @@ impl<'a> Runner<'a> {
         }
         if self.watcher.game().is_some_and(|g| g.champion.is_some()) {
             let first = self.start.baseline().is_none();
-            let starts = self.starts();
+            let (starts, destiny) = self.starts();
             let (items, not_buys) = self.buys_counted(&build.items, &starts, facts);
-            let end = self.start.answer(&items, &starts, clock, game_start, now);
+            let ends = Self::ends_start(self.styles.as_ref(), destiny);
+            let end = self.start.answer_with(&items, &starts, ends, clock, game_start, now);
             if first {
                 // The only build log line that writes ×N: it reports what `Build.items` holds, stacks included.
                 let line = format!("Start baseline: holding {}", self.holding(&build.items));
@@ -119,9 +120,16 @@ impl<'a> Runner<'a> {
     /// champion's starting sets. The scene is as the last answer left it (`got_build` stores the new
     /// build after this), so owned items are one answer behind; no start buys a finished item, so
     /// Weapon of Destiny's check can't differ in the Start's window.
-    fn starts(&self) -> Vec<Vec<i64>> {
-        let sets = self.with_scene(|s| augur_core::start::scene_sets(s).0);
-        sets.unwrap_or_default().into_iter().map(|s| s.items).collect()
+    fn starts(&self) -> (Vec<Vec<i64>>, bool) {
+        let (sets, destiny) = self.with_scene(augur_core::start::scene_sets).unwrap_or_default();
+        (sets.into_iter().map(|s| s.items).collect(), destiny)
+    }
+
+    /// Whether a buy that no set lists ends the Start: always on the usual start; on Weapon of
+    /// Destiny's, only an item the list prices (`item_gold`: finished items and parts of 800 gold or
+    /// more), as the 300 to 550 gold left after the part buys small items first.
+    fn ends_start(styles: Option<&StylePack>, destiny: bool) -> impl Fn(i64) -> bool + '_ {
+        move |id| !destiny || styles.is_some_and(|s| s.item_gold.contains_key(&id))
     }
 
     /// "Health Potion ×2, item 2052": item ids held once per copy, named by base id, in the order
@@ -154,8 +162,9 @@ impl<'a> Runner<'a> {
             .any(|p| matches!(p, Pick::Known(id) if *id == augur_core::styles::WEAPON_OF_DESTINY));
         // Judge what you hold against them now, so a buy off Destiny's part ends the Start on that pass.
         if picked && self.start.open() {
-            let starts = self.starts();
-            if let Some(end) = self.start.judge(&starts) {
+            let (starts, destiny) = self.starts();
+            let ends = Self::ends_start(self.styles.as_ref(), destiny);
+            if let Some(end) = self.start.judge(&starts, ends) {
                 self.say_end(end);
             }
         }

@@ -142,6 +142,19 @@ impl StartWindow {
         game_start: GameStart,
         now: Instant,
     ) -> Option<StartEnd> {
+        self.answer_with(items, starts, |_| true, clock, game_start, now)
+    }
+
+    /// `answer`, with `ends`: whether a buy that no set lists ends the Start (by base id).
+    pub fn answer_with(
+        &mut self,
+        items: &[i64],
+        starts: &[Vec<i64>],
+        ends: impl Fn(i64) -> bool,
+        clock: Option<Duration>,
+        game_start: GameStart,
+        now: Instant,
+    ) -> Option<StartEnd> {
         let listed = starts.iter().any(|s| !s.is_empty());
         let sets = sets_of(starts);
         let lists = |id: &i64| sets.iter().any(|s| s.contains(id));
@@ -198,11 +211,12 @@ impl StartWindow {
             }
             self.phase = StartPhase::Due { at: now, clock };
         }
-        self.end_by(&sets)
+        self.end_by(&sets, &ends)
     }
 
-    /// How `sets` end the window, when what's held ends them: the tail of an answer, and `judge`.
-    fn end_by(&mut self, sets: &[Vec<i64>]) -> Option<StartEnd> {
+    /// How `sets` end the window, when what's held ends them: the tail of an answer, and `judge`. `ends`:
+    /// whether a buy that no set lists ends the Start (by base id).
+    fn end_by(&mut self, sets: &[Vec<i64>], ends: &dyn Fn(i64) -> bool) -> Option<StartEnd> {
         let lists = |id: &i64| sets.iter().any(|s| s.contains(id));
         if sets.is_empty() {
             // A start of only potions: said once, when they would have been armed.
@@ -215,7 +229,7 @@ impl StartWindow {
         let why = if sets.iter().any(held_whole) {
             StartGone::AllBought
         } else {
-            StartGone::OffList(*self.bought.iter().find(|id| !lists(id))?)
+            StartGone::OffList(*self.bought.iter().find(|id| !lists(id) && ends(**id))?)
         };
         let (phase, end) = match self.phase {
             StartPhase::Due { .. } => (StartPhase::Over, Some(StartEnd::NotShown(why))),
@@ -228,12 +242,15 @@ impl StartWindow {
 
     /// Judges what you've held against `starts` between answers: the sets can change without one (a
     /// Weapon of Destiny pick lands on a pass of its own). How they ended, when that ends them; `None`
-    /// unless they're due or showing.
-    pub fn judge(&mut self, starts: &[Vec<i64>]) -> Option<StartEnd> {
-        if !self.open() {
+    /// unless they're due or showing, and `None` with no set to judge (no scene between answers). `ends`:
+    /// whether a buy that no set lists ends the Start.
+    pub fn judge(&mut self, starts: &[Vec<i64>], ends: impl Fn(i64) -> bool) -> Option<StartEnd> {
+        let sets = sets_of(starts);
+        // No scene between answers (the game gone): nothing to judge against, and not "only potions".
+        if !self.open() || sets.is_empty() {
             return None;
         }
-        self.end_by(&sets_of(starts))
+        self.end_by(&sets, &ends)
     }
 
     /// A pass at `now`, with cards drawn or not: they show once they're due and no cards are drawn.
@@ -440,33 +457,77 @@ mod tests {
         let (mut w, _) = due_with_ring(t);
         assert!(w.open() && w.shown_into().is_none());
         let off = Some(StartEnd::NotShown(StartGone::OffList(1056)));
-        assert_eq!(w.judge(&[vec![1058]]), off);
+        assert_eq!(w.judge(&[vec![1058]], |_| true), off);
         assert!(!w.open(), "over");
-        assert_eq!(w.judge(&[vec![1058]]), None, "once");
+        assert_eq!(w.judge(&[vec![1058]], |_| true), None, "once");
         // Showing: the same, now gone.
         let (mut w, _) = due_with_ring(t);
         assert!(w.show(at(t, 10_000), false));
-        assert_eq!(w.judge(&[vec![1058]]), Some(StartEnd::Gone(StartGone::OffList(1056))));
-        assert_eq!(w.judge(&[vec![1058]]), None);
+        assert_eq!(w.judge(&[vec![1058]], |_| true), Some(StartEnd::Gone(StartGone::OffList(1056))));
+        assert_eq!(w.judge(&[vec![1058]], |_| true), None);
         // Holding the new set whole: all bought.
         let (mut w, _) = due_with_ring(t);
         assert!(w.show(at(t, 10_000), false));
-        assert_eq!(w.judge(&[vec![1056]]), Some(StartEnd::Gone(StartGone::AllBought)));
+        assert_eq!(w.judge(&[vec![1056]], |_| true), Some(StartEnd::Gone(StartGone::AllBought)));
         // Sets that still list the buy end nothing.
         let (mut w, usual) = due_with_ring(t);
-        assert_eq!(w.judge(&usual), None);
+        assert_eq!(w.judge(&usual, |_| true), None);
         assert!(w.open());
         // Waiting: nothing, and the phase doesn't move (without the guard, no sets would end it).
         let mut w = StartWindow::default();
-        assert_eq!(w.judge(&[]), None);
+        assert_eq!(w.judge(&[], |_| true), None);
         assert_eq!(w, StartWindow::default());
         assert_eq!(w.answer(&[], &[vec![1056]], ms(1), LISTED, at(t, 0)), None, "still waiting, not over");
         // Over: this only documents it, as `end_by` never moves an Over window.
         let (mut over, _) = due_with_ring(t);
-        over.judge(&[vec![1058]]);
+        over.judge(&[vec![1058]], |_| true);
         let before = format!("{over:?}");
-        assert_eq!(over.judge(&[vec![1056]]), None);
+        assert_eq!(over.judge(&[vec![1056]], |_| true), None);
         assert_eq!(format!("{over:?}"), before);
+    }
+
+    /// The test list prices Needlessly Large Rod, Shadowflame and Luden's Companion only.
+    fn priced(id: i64) -> bool {
+        [1058, 3145, 4645].contains(&id)
+    }
+
+    #[test]
+    fn a_judge_with_no_sets_between_answers_leaves_a_due_window_open() {
+        let t = Instant::now();
+        let (mut w, _) = due_with_ring(t);
+        assert_eq!(w.judge(&[], |_| true), None);
+        assert!(w.open(), "no scene to judge against: not 'only potions'");
+        assert_eq!(w.judge(&[vec![2003]], |_| true), None, "a set of only potions is no set either");
+        assert!(w.open());
+    }
+
+    #[test]
+    fn on_weapon_of_destiny_s_start_only_a_priced_buy_off_its_part_ends_it() {
+        let t = Instant::now();
+        let part = [vec![1058]];
+        // Showing, Long Sword bought: unpriced, so the part is still to buy.
+        let mut w = shown_with(t, &part);
+        assert_eq!(w.answer_with(&[1036], &part, priced, ms(10_501), LISTED, at(t, 10_500)), None);
+        assert!(w.showing(at(t, 10_500)));
+        // Then a priced item off the part ends it.
+        let end = w.answer_with(&[1036, 3145], &part, priced, ms(11_001), LISTED, at(t, 11_000));
+        assert_eq!(end, Some(StartEnd::Gone(StartGone::OffList(3145))));
+        // Holding the part whole still ends it.
+        let mut w = shown_with(t, &part);
+        let end = w.answer_with(&[1058], &part, priced, ms(10_501), LISTED, at(t, 10_500));
+        assert_eq!(end, Some(StartEnd::Gone(StartGone::AllBought)));
+        // Due, between answers: the judge follows the same rule.
+        let usual = vec![vec![1056]];
+        let mut w = StartWindow::default();
+        for wall in (0..=10_000).step_by(2_000) {
+            let held: &[i64] = if wall == 10_000 { &[1036] } else { &[] };
+            let end = w.answer_with(held, &usual, |id| id == 1056, ms(wall + 1), LISTED, at(t, wall));
+            assert_eq!(end, None);
+        }
+        assert_eq!(w.judge(&part, priced), None);
+        assert!(w.open());
+        // The usual start: every off-list buy ends it.
+        assert_eq!(w.judge(&part, |_| true), Some(StartEnd::NotShown(StartGone::OffList(1036))));
     }
 
     #[test]
