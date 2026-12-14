@@ -8,26 +8,28 @@
 use augur_core::bench::Label;
 use augur_core::combo::Combo;
 use augur_core::geometry::Rect;
-use augur_core::overlay::{Card, Overlay};
+use augur_core::overlay::{Card, Look, Overlay};
 use augur_ui::place::{self, GRADE_CELL, RATE_SIZE, RATE_WIDTH, STROKE_BOX, Scale};
 use egui::{pos2, vec2};
 use std::time::{Duration, Instant};
 
-/// Each painted rect grows by this much, at 1080p, for the outlines, the drop copies and the
-/// rounding between points and pixels.
-pub const MARGIN: f32 = 16.0;
 /// After the overlay changes, its old ink is still blanked this long: the overlay window draws the
 /// change a moment after the game loop publishes it.
 pub const CARRY: Duration = Duration::from_secs(1);
 
-/// Every rect `overlay` paints in, in screen pixels, each grown by `MARGIN`. It goes by the same
-/// rules as the painter (`augur_ui::overlay::paint`): a strip per card, the lines above the cards
-/// with cards, the combo tracker without them, and in champion select each bench label's line box.
+/// Every rect `overlay` paints in, in screen pixels, each grown by `place::MARGIN` and out to whole
+/// pixels (`place::mask_rect`). It goes by the same rules as the painter
+/// (`augur_ui::overlay::paint`): a strip per card, the lines above the cards with cards, the combo
+/// tracker without them, each at its size; the tracker at its spot; and in champion select each
+/// bench label's line box, at its own size.
 pub fn of(overlay: &Overlay) -> Vec<Rect> {
     // Every part of the model, named: a part added to `Overlay` doesn't build until its ink is here.
-    let Overlay { client, cards, row, under, combo, bench } = overlay;
-    let s = Scale::new(client.h, 1.0);
-    let at = |r: egui::Rect| screen(r.expand(s.len(MARGIN)), *client);
+    let Overlay { client, cards, row, under, combo, bench, look } = overlay;
+    // Every look draws inside the same rects, so only the sizes and the spot count here.
+    let Look { cards: card_size, card_look: _, tracker: tracker_size, tracker_at } = *look;
+    let base = Scale::new(client.h, 1.0);
+    let s = base.sized(card_size);
+    let at = |r: egui::Rect| place::mask_rect(r, base, *client);
     let mut ink = Vec::new();
     for card in cards {
         // A card's strip holds all of its marks, whatever they say.
@@ -67,21 +69,14 @@ pub fn of(overlay: &Overlay) -> Vec<Rect> {
             counts: _,
         } = tracker;
         // Its shade too, which runs off the screen's left edge; `in_capture` cuts it.
-        ink.push(at(place::combo_bounds(tracker, s)));
+        ink.push(at(place::combo_bounds_at(tracker, base.sized(tracker_size), tracker_at)));
     }
     // The bench's win rates, over the League client in champion select: each label's line box.
     for label in bench {
         let Label { slot, rate: _ } = label;
-        ink.push(at(place::bench(*slot, s).line));
+        ink.push(at(place::bench(*slot, base).line));
     }
     ink
-}
-
-/// `r` (client points at 1 pixel per point) in screen pixels, out to whole pixels.
-fn screen(r: egui::Rect, client: Rect) -> Rect {
-    let (x0, y0) = (r.min.x.floor() as i32, r.min.y.floor() as i32);
-    let (x1, y1) = (r.max.x.ceil() as i32, r.max.y.ceil() as i32);
-    Rect { x: client.x + x0, y: client.y + y0, w: x1 - x0, h: y1 - y0 }
 }
 
 /// `rects` (screen pixels) in the pixels of a capture of `cap`, cut to it; those outside it go.
@@ -158,6 +153,7 @@ mod tests {
     use augur_core::icons::Icons;
     use augur_core::overlay::{Grade, Item};
     use augur_core::presence::RIM_ROWS;
+    use augur_core::settings::{CARD_SIZES, CardLook, Choice, STEP, TRACKER_SIZES};
     use augur_ui::fonts::{self, UiFaces};
     use augur_ui::overlay::{ItemIcons, paint};
     use egui::{Context, Pos2, RawInput, Shape, ViewportId};
@@ -197,6 +193,7 @@ mod tests {
             ],
             combo: None,
             bench: Vec::new(),
+            look: Look::default(),
         }
     }
 
@@ -305,32 +302,64 @@ mod tests {
         out.into_inner()
     }
 
+    /// The icons the test trackers show.
+    fn test_icons() -> ItemIcons {
+        let png = BTreeMap::from([4629, 3118, 3089, 3157, 3135].map(|id| (id, png(48))));
+        ItemIcons::new(Icons { version: 1, png })
+    }
+
+    /// The real painter at 1 pixel per point, with the overlay's fonts and the test icons, kept
+    /// from paint to paint: installing the fonts and decoding the icons are most of a paint's cost.
+    struct Paints {
+        ctx: Context,
+        icons: ItemIcons,
+    }
+
+    impl Paints {
+        fn new() -> Paints {
+            let ctx = Context::default();
+            fonts::install(&ctx, UiFaces::default());
+            // The fonts take effect at the next pass.
+            let mut out = ctx.run_ui(RawInput::default(), |_| {});
+            out.textures_delta.clear();
+            Paints { ctx, icons: test_icons() }
+        }
+
+        /// Each shape's bounds as the painter draws `overlay`, in client pixels.
+        fn of(&mut self, overlay: &Overlay) -> Vec<egui::Rect> {
+            let size = vec2(overlay.client.w as f32, overlay.client.h as f32);
+            let mut input = RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(1.0);
+            let icons = &mut self.icons;
+            let mut out = self.ctx.run_ui(input, |ui| paint(ui.painter(), overlay, icons));
+            out.textures_delta.clear();
+            let shapes: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+            shapes.iter().map(Shape::visual_bounding_rect).filter(|r| r.is_positive()).collect()
+        }
+    }
+
     /// What the real painter draws for `overlay` at 1 pixel per point: each shape's bounds, in
     /// client pixels.
     fn painted(overlay: &Overlay) -> Vec<egui::Rect> {
-        let ctx = Context::default();
-        fonts::install(&ctx, UiFaces::default());
-        let mut icons = ItemIcons::new(Icons {
-            version: 1,
-            png: BTreeMap::from([
-                (4629, png(48)),
-                (3118, png(48)),
-                (3089, png(48)),
-                (3157, png(48)),
-                (3135, png(48)),
-            ]),
-        });
-        let size = vec2(overlay.client.w as f32, overlay.client.h as f32);
-        let mut input =
-            RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, size)), ..Default::default() };
-        input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(1.0);
-        let mut shapes = Vec::new();
-        for _ in 0..2 {
-            let mut out = ctx.run_ui(input.clone(), |ui| paint(ui.painter(), overlay, &mut icons));
-            out.textures_delta.clear();
-            shapes = out.shapes.into_iter().map(|c| c.shape).collect::<Vec<Shape>>();
+        Paints::new().of(overlay)
+    }
+
+    #[test]
+    fn one_pass_after_the_warm_up_paints_what_two_fresh_passes_do() {
+        // `Paints` is what the ink tests check against: it must miss no shape.
+        let c = client(1920, 1080);
+        let mut paints = Paints::new();
+        for o in [with_cards(c, Layout::Three), tracker(c, true)] {
+            // Fonts installed, no warm-up: the first pass doesn't have them yet.
+            let ctx = Context::default();
+            fonts::install(&ctx, UiFaces::default());
+            let mut fresh = Paints { ctx, icons: test_icons() };
+            let _ = fresh.of(&o);
+            assert_eq!(paints.of(&o), fresh.of(&o));
         }
-        shapes.iter().map(Shape::visual_bounding_rect).filter(|r| r.is_positive()).collect()
     }
 
     fn inside(r: egui::Rect, ink: &[Rect], at: (i32, i32)) -> bool {
@@ -340,23 +369,164 @@ mod tests {
         })
     }
 
+    /// Every look of the card notes at every size.
+    fn card_looks() -> Vec<Look> {
+        let sizes = (CARD_SIZES.0..=CARD_SIZES.1).step_by(STEP as usize);
+        let looks = CardLook::ALL.into_iter().flat_map(|l| sizes.clone().map(move |n| (l, n)));
+        looks.map(|(card_look, cards)| Look { cards, card_look, ..Look::default() }).collect()
+    }
+
+    /// The tracker at every size on a `w` × `h` client: at today's spot, and moved right of the
+    /// cards and below them, each kept clear as the game loop does (`place::look_for`).
+    fn tracker_looks(w: i32, h: i32) -> Vec<Look> {
+        let sizes = (TRACKER_SIZES.0..=TRACKER_SIZES.1).step_by(STEP as usize);
+        let spots = [None, Some([0.85, 0.2]), Some([0.45, 0.75])];
+        let choices = sizes
+            .flat_map(|n| spots.map(|at| Choice { tracker_size: n, tracker_at: at, ..Choice::default() }));
+        choices.map(|c| place::look_for(w, h, &c)).collect()
+    }
+
+    /// The "Start" tracker with two starting sets: the better-winning row, then the popular one with
+    /// four items and the widest ±; and Weapon of Destiny's Start, its part alone with its label.
+    fn starts(c: Rect) -> [Overlay; 2] {
+        let row = |ids: &[i64], lift, popular| PathRow {
+            items: ids
+                .iter()
+                .map(|&id| RowItem { item: Item { id, name: String::new() }, owned: false })
+                .collect(),
+            lift: Some(lift),
+            popular,
+        };
+        let mut two = start(c);
+        let combo = two.combo.as_mut().unwrap();
+        (combo.items, combo.counts) = (vec![], vec![]);
+        combo.rows = vec![row(&[4629, 3118], 28, false), row(&[3089, 3089, 3157, 3135], -327, true)];
+        let mut destiny = start(c);
+        let combo = destiny.combo.as_mut().unwrap();
+        (combo.items, combo.counts, combo.destiny) = (combo.items[..1].to_vec(), vec![], true);
+        [two, destiny]
+    }
+
+    /// Every tracker the tests draw: expanded at its largest, compact, with Destiny, the "Start"
+    /// tracker (one set, two sets and Weapon of Destiny's) and both path-row trackers.
+    fn trackers(c: Rect) -> Vec<Overlay> {
+        let mut destiny = tracker(c, true);
+        destiny.combo.as_mut().unwrap().destiny = true;
+        let mut all = vec![tracker(c, true), tracker(c, false), destiny, start(c)];
+        all.extend(starts(c));
+        all.extend(with_rows(c));
+        all
+    }
+
     #[test]
-    fn the_ink_holds_every_shape_the_painter_draws_at_every_size() {
+    fn the_ink_holds_every_shape_the_painter_draws_at_every_look_size_and_spot() {
+        let mut paints = Paints::new();
         for (w, h) in SCREENS {
             // Off the main monitor's corner, so the rects come out in screen pixels.
             let c = Rect { x: -w, y: 40, w, h };
-            let mut overlays: Vec<Overlay> = [Layout::Three, Layout::Four].map(|l| with_cards(c, l)).into();
-            let mut destiny = tracker(c, true);
-            destiny.combo.as_mut().unwrap().destiny = true;
-            overlays.extend([tracker(c, true), tracker(c, false), destiny, start(c)]);
-            overlays.extend(with_rows(c));
+            let mut overlays = Vec::new();
+            for look in card_looks() {
+                overlays.extend([Layout::Three, Layout::Four].map(|l| Overlay { look, ..with_cards(c, l) }));
+            }
+            for look in tracker_looks(w, h) {
+                overlays.extend(trackers(c).into_iter().map(|o| Overlay { look, ..o }));
+            }
             for o in overlays {
                 let ink = of(&o);
                 assert!(!ink.is_empty());
-                let shapes = painted(&Overlay { client: client(w, h), ..o.clone() });
+                let shapes = paints.of(&Overlay { client: client(w, h), ..o.clone() });
                 assert!(shapes.len() > 10, "{w}x{h}: the painter drew {}", shapes.len());
                 for r in shapes {
-                    assert!(inside(r, &ink, (c.x, c.y)), "{w}x{h}: {r:?} outside {ink:?}");
+                    assert!(inside(r, &ink, (c.x, c.y)), "{w}x{h} {:?}: {r:?} outside {ink:?}", o.look);
+                }
+            }
+        }
+    }
+
+    /// `of` as it was before the sizes and looks came, to pin today's rects to the pixel.
+    fn today_of(overlay: &Overlay) -> Vec<Rect> {
+        let Overlay { client, cards, row, under, combo, bench, look: _ } = overlay;
+        let s = Scale::new(client.h, 1.0);
+        let screen = |r: egui::Rect| {
+            let r = r.expand(s.len(16.0));
+            let (x0, y0) = (r.min.x.floor() as i32, r.min.y.floor() as i32);
+            let (x1, y1) = (r.max.x.ceil() as i32, r.max.y.ceil() as i32);
+            Rect { x: client.x + x0, y: client.y + y0, w: x1 - x0, h: y1 - y0 }
+        };
+        let mut ink = Vec::new();
+        for card in cards {
+            let m = place::card(card.frame, s);
+            let grade = egui::Rect::from_center_size(m.grade, vec2(s.len(GRADE_CELL.x), s.len(GRADE_CELL.y)));
+            let stroke = egui::Rect::from_min_size(m.stroke, vec2(s.len(STROKE_BOX.x), s.len(STROKE_BOX.y)));
+            let rate = egui::Rect::from_min_size(m.rate, vec2(s.len(RATE_WIDTH), s.len(RATE_SIZE)));
+            ink.push(screen(m.scrim.union(grade).union(stroke).union(rate).union(m.note)));
+        }
+        if let Some(row) = row
+            && !cards.is_empty()
+            && !under.is_empty()
+        {
+            let u = place::lines(*row, under.len(), s);
+            let text = u.rows.iter().fold(u.shade, |all, (top, height)| {
+                all.union(egui::Rect::from_min_size(
+                    pos2(u.center - u.width / 2.0, *top),
+                    vec2(u.width, *height),
+                ))
+            });
+            ink.push(screen(text));
+        }
+        if let (true, Some(tracker)) = (cards.is_empty(), combo) {
+            ink.push(screen(place::combo_bounds(tracker, s)));
+        }
+        for label in bench {
+            let Label { slot, rate: _ } = label;
+            ink.push(screen(place::bench(*slot, s).line));
+        }
+        ink
+    }
+
+    #[test]
+    fn at_today_s_look_the_ink_is_today_s_to_the_pixel() {
+        for (w, h) in SCREENS.into_iter().chain([(1920, 1200), (1440, 1080), (1280, 720)]) {
+            let c = Rect { x: 7, y: 3, w, h };
+            let mut all: Vec<Overlay> = [Layout::Three, Layout::Four].map(|l| with_cards(c, l)).into();
+            all.extend(trackers(c));
+            all.push(benched(c));
+            for o in all {
+                assert_eq!(o.look, Look::default());
+                assert_eq!(of(&o), today_of(&o), "{w}x{h}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_bench_labels_keep_their_ink_at_any_look() {
+        // The bench's win rates aren't card notes: no look or size moves their ink.
+        let look =
+            Look { cards: 65, card_look: CardLook::Minimal, tracker: 145, tracker_at: Some((37, 300)) };
+        for (w, h) in [(1024, 576), (1920, 1080), (2560, 1440)] {
+            let o = benched(client(w, h));
+            assert_eq!(of(&Overlay { look, ..o.clone() }), of(&o), "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn the_tracker_s_ink_is_place_s_mask_and_the_clamp_s_mask_holds_it() {
+        for (w, h) in SCREENS {
+            let c = client(w, h);
+            for look in tracker_looks(w, h) {
+                let s = Scale::new(h, 1.0).sized(look.tracker);
+                let largest = place::mask_rect(place::largest(s, look.tracker_at).1, s, c);
+                for o in trackers(c) {
+                    let o = Overlay { look, ..o };
+                    let bounds = place::combo_bounds_at(o.combo.as_ref().unwrap(), s, look.tracker_at);
+                    let ink = of(&o);
+                    assert_eq!(ink, vec![place::mask_rect(bounds, s, c)], "{w}x{h} {look:?}");
+                    let r = ink[0];
+                    let within = largest.x <= r.x
+                        && largest.y <= r.y
+                        && r.x + r.w <= largest.x + largest.w
+                        && r.y + r.h <= largest.y + largest.h;
+                    assert!(within, "{w}x{h} {look:?}: {r:?} outside the clamp's {largest:?}");
                 }
             }
         }
@@ -387,8 +557,11 @@ mod tests {
         for (w, h) in SCREENS {
             let cap = capture_rect(client(w, h));
             let (top, rows) = band_rows(cap.h as u32);
-            for layout in [Layout::Three, Layout::Four] {
-                let o = with_cards(client(w, h), layout);
+            for (layout, look) in [Layout::Three, Layout::Four]
+                .into_iter()
+                .flat_map(|l| card_looks().into_iter().map(move |k| (l, k)))
+            {
+                let o = Overlay { look, ..with_cards(client(w, h), layout) };
                 let ink = in_capture(&of(&o), cap);
                 assert_eq!(ink.len(), layout.cards() + 1, "{w}x{h}: a strip per card and the card lines");
                 let (lines, strips) = ink.split_last().unwrap();
@@ -436,7 +609,11 @@ mod tests {
         for expanded in [true, false] {
             let o = tracker(c, expanded);
             let bounds = place::combo_bounds(o.combo.as_ref().unwrap(), Scale::new(c.h, 1.0));
-            assert_eq!(of(&o), vec![screen(bounds.expand(MARGIN), c)], "the ink and the shade, grown");
+            assert_eq!(
+                of(&o),
+                vec![place::mask_rect(bounds, Scale::new(c.h, 1.0), c)],
+                "the ink and the shade, grown"
+            );
             // The painter draws nothing else with the cards, so neither does the ink.
             let with = Overlay { combo: o.combo.clone(), ..with_cards(c, Layout::Four) };
             assert_eq!(of(&with), of(&with_cards(c, Layout::Four)));

@@ -8,7 +8,7 @@ use augur_core::combo::{Combo, Progress, Track};
 use augur_core::geometry::{Layout, Rect, card_frames};
 use augur_core::icons::Icons;
 use augur_core::lobby::LobbySpells;
-use augur_core::overlay::{Card, Grade, Item, Overlay};
+use augur_core::overlay::{Card, Grade, Item, Look, Overlay};
 use augur_core::pack::DataPack;
 use augur_core::styles::StylePack;
 use augur_ui::fonts::{self, UiFaces};
@@ -85,6 +85,7 @@ fn cards_scene(rate: f32, last_note: &str) -> Overlay {
         under: vec!["Archmage loop: alternate Q and E".into(), "+60 haste → 145 / 220 (255 maxed)".into()],
         combo: None,
         bench: Vec::new(),
+        look: Look::default(),
     }
 }
 

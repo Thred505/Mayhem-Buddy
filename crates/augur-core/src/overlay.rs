@@ -85,6 +85,9 @@ pub struct Overlay {
     pub combo: Option<Combo>,
     /// In champion select: a win rate under each bench portrait that has one. Never with the rest.
     pub bench: Vec<Label>,
+    /// How it's drawn: the card notes' size and look, the tracker's size and spot. The game loop
+    /// sets it; the default is today's overlay.
+    pub look: Look,
 }
 
 impl Overlay {
@@ -113,7 +116,7 @@ impl Overlay {
             })
             .collect();
         let under = if cards.is_empty() { Vec::new() } else { scene.under() };
-        Overlay { client, cards, row, under, combo: None, bench: Vec::new() }
+        Overlay { client, cards, row, under, combo: None, bench: Vec::new(), look: Look::default() }
     }
 
     /// Nothing to draw: the overlay window can hide.

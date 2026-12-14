@@ -58,12 +58,20 @@ const POPULAR: &str = " popular";
 /// The item icons' corners, and an owned item's dimming under them.
 const CORNER: f32 = 3.0;
 
-/// Paint `combo` on `painter`, the overlay window's, at the scale of the game under it.
+/// Paint `combo` on `painter`, the overlay window's, at the scale of the game under it, at today's
+/// spot.
 pub fn paint(painter: &Painter, combo: &Combo, s: Scale, icons: &mut ItemIcons) {
+    paint_at(painter, combo, s, None, icons);
+}
+
+/// Paint `combo` with its column's top-left at `at` (client pixels; `None` is today's spot), at the
+/// tracker's size `s` carries (`place::combo_at`). Type never goes under `place::TYPE_FLOOR`; the
+/// outlines, drops and the icons' ring keep their size.
+pub fn paint_at(painter: &Painter, combo: &Combo, s: Scale, at: Option<(i32, i32)>, icons: &mut ItemIcons) {
     let width = s.len(place::COMBO_WIDTH);
-    let body = fonts::strong(s.len(BODY));
+    let body = fonts::strong(s.text(BODY));
     let tip = combo.tip.as_ref().map(|t| balance(t, width, measure(painter, &body)));
-    let p = place::combo(combo, tip.as_ref().map_or(0, |t| t.lines().count()), s);
+    let p = place::combo_at(combo, tip.as_ref().map_or(0, |t| t.lines().count()), s, at);
     painter.add(Shape::mesh(shade(p.shade)));
     title(painter, combo, &p, s);
     if let (Some(track), Some(rect)) = (&combo.track, p.track) {
@@ -72,14 +80,14 @@ pub fn paint(painter: &Painter, combo: &Combo, s: Scale, icons: &mut ItemIcons) 
     }
     if let (Some(text), Some(rect), Some(rule)) = (&combo.condition, p.condition, p.rule) {
         margin_rule(painter, rule, s);
-        let (font, slant) = fonts::strong_italic(painter.ctx(), s.len(BODY));
+        let (font, slant) = fonts::strong_italic(painter.ctx(), s.text(BODY));
         let text = cut(text, rect.width(), measure(painter, &font));
         let format = TextFormat { italics: slant, ..sans(font, CONDITION, rect.height()) };
         let line = painter.layout_job(LayoutJob::single_section(text, format));
         outlined_at(painter, &line, rect.min, Some(CONDITION), SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
     }
     if let (Some(tip), Some(rect)) = (tip, p.tip) {
-        let row = s.len(place::COMBO_LINE);
+        let row = s.row(place::COMBO_LINE, BODY);
         let lines = painter.layout_job(LayoutJob::single_section(tip, sans(body.clone(), TEXT, row)));
         outlined_at(painter, &lines, rect.min, Some(TEXT), SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
     }
@@ -108,7 +116,7 @@ pub fn paint(painter: &Painter, combo: &Combo, s: Scale, icons: &mut ItemIcons) 
         }
     }
     if let Some(rect) = p.destiny {
-        let font = fonts::strong(s.len(LABEL));
+        let font = fonts::strong(s.text(LABEL));
         let label =
             painter.layout_job(LayoutJob::single_section(DESTINY.into(), sans(font, QUIET, rect.height())));
         outlined_at(painter, &label, rect.min, Some(QUIET), SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
@@ -131,7 +139,7 @@ fn path_row(painter: &Painter, row: &PathRow, at: &place::RowPlace, s: Scale, ic
             }
         }
     }
-    let font = fonts::strong(s.len(LABEL));
+    let font = fonts::strong(s.text(LABEL));
     if let Some(lift) = row.lift {
         let mut job = LayoutJob::default();
         job.append(&lift_number(lift), 0.0, sans(font.clone(), lift_color(lift), at.lift.height()));
@@ -187,7 +195,7 @@ fn progress_color(p: Progress) -> Color32 {
 
 /// The title in the brush, turned −2° about its left middle, with the ✦ before it when there is one.
 fn title(painter: &Painter, combo: &Combo, p: &ComboPlace, s: Scale) {
-    let font = fonts::brush(s.len(TITLE));
+    let font = fonts::brush(s.text(TITLE));
     let indent = if combo.star { s.len(STAR_TEXT) } else { 0.0 };
     let text = cut(&combo.title, p.title.width() - indent, measure(painter, &font));
     let galley = painter.layout_no_wrap(text, font, INK);
@@ -204,8 +212,8 @@ fn title(painter: &Painter, combo: &Combo, p: &ComboPlace, s: Scale) {
 /// whole one, with "…".
 fn track_line(painter: &Painter, track: &Track, rect: Rect, s: Scale) -> Arc<Galley> {
     let row = rect.height();
-    let quiet = sans(fonts::strong(s.len(BODY)), QUIET, row);
-    let big = |p: Progress| sans(fonts::strong(s.len(NUMBER)), progress_color(p), row);
+    let quiet = sans(fonts::strong(s.text(BODY)), QUIET, row);
+    let big = |p: Progress| sans(fonts::strong(s.text(NUMBER)), progress_color(p), row);
     let job = |parts: &[(&str, &TextFormat)]| {
         let mut job = LayoutJob::default();
         for (text, format) in parts {
@@ -301,9 +309,10 @@ pub(crate) fn star(
         }
         Shape::mesh(mesh)
     };
-    let drop = vec2(0.0, s.len(outline.drop));
-    painter.add(fan(points(s.len(outline.drop_grow)), drop, Color32::from_black_alpha(128)));
-    painter.add(fan(points(s.len(outline.grow)), Vec2::ZERO, OUTLINE));
+    // The underlay and the drop are outlines: they keep their size whatever the part's.
+    let drop = vec2(0.0, s.fixed(outline.drop));
+    painter.add(fan(points(s.fixed(outline.drop_grow)), drop, Color32::from_black_alpha(128)));
+    painter.add(fan(points(s.fixed(outline.grow)), Vec2::ZERO, OUTLINE));
     painter.add(fan(points(0.0), Vec2::ZERO, color));
 }
 
@@ -1086,5 +1095,113 @@ mod tests {
         assert_eq!(cut, ["Mystic Punch + The Boom and…"], "only the long one is cut");
         let unique: BTreeSet<&str> = names.iter().map(|(name, _)| *name).collect();
         assert_eq!(titles.len(), unique.len(), "one title for each name");
+    }
+
+    /// What `paint_at` adds on a 1080p client at one pixel per point, with the tracker at `s`'s size
+    /// and its column at `at`.
+    fn painted_at(combo: &Combo, s: Scale, at: Option<(i32, i32)>) -> Vec<Shape> {
+        let ctx = Context::default();
+        fonts::install(&ctx, UiFaces::default());
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0))),
+            ..Default::default()
+        };
+        input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(1.0);
+        let mut icons = icons();
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| paint_at(ui.painter(), combo, s, at, &mut icons));
+            out.textures_delta.clear();
+            shapes = out.shapes.into_iter().map(|c| c.shape).collect();
+        }
+        shapes
+    }
+
+    #[test]
+    fn at_75_percent_no_text_is_under_10_px_and_the_rest_just_shrinks() {
+        let mut paths = jinx();
+        (paths.destiny, paths.star, paths.rows[1].lift) = (true, true, Some(-14));
+        let mut chain = ashe(false);
+        chain.track = Some(Track::Needs { picks: vec!["Tank Engine".into()], progress: Progress::Near });
+        chain.tip = Some("Grow huge; with AP, Q reaches from far".into());
+        let s = Scale::new(1080, 1.0).sized(75);
+        for c in [ashe(false), ashe(true), paths.clone(), start(), chain] {
+            for t in lines(&painted_at(&c, s, None)) {
+                assert!(sections(t).iter().all(|x| x.2 >= 10.0), "{:?}", sections(t));
+            }
+        }
+        let shapes = painted_at(&ashe(false), s, None);
+        let haste =
+            vec![("haste ".into(), QUIET, 10.0), ("85".into(), FAR, 12.0), (" / 255".into(), QUIET, 10.0)];
+        assert_eq!(
+            sections(line(&shapes, "haste 85 / 255")),
+            haste,
+            "13 × 0.75 floored at 10; 16 × 0.75 is 12"
+        );
+        assert_eq!(line(&shapes, "Archmage loop").galley.job.sections[0].format.font_id, fonts::brush(15.0));
+        let shapes = painted_at(&paths, s, None);
+        assert_eq!(sections(line(&shapes, "or"))[0].2, 10.0, "12 × 0.75 is 9: floored");
+        let p = place::combo_at(&paths, 0, s, None);
+        assert_eq!(line(&shapes, "Destiny").pos, p.destiny.unwrap().min);
+    }
+
+    #[test]
+    fn the_icons_ring_and_drop_keep_their_size_at_any_tracker_size() {
+        for size in [75, 100, 145] {
+            let s = Scale::new(1080, 1.0).sized(size);
+            let shapes = painted_at(&ashe(true), s, None);
+            let p = place::combo_at(&ashe(true), 0, s, None);
+            let rects: Vec<&RectShape> = shapes
+                .iter()
+                .filter_map(|s| match s {
+                    Shape::Rect(r) => Some(r),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(rects.len(), 9, "three icons: a drop, a ring and the picture each");
+            for (k, icon) in p.icons[..3].iter().enumerate() {
+                let (drop, ring, picture) = (rects[3 * k], rects[3 * k + 1], rects[3 * k + 2]);
+                assert_eq!(picture.rect, *icon, "{size}");
+                assert_eq!(ring.rect, icon.expand(2.0), "{size}: a 2 px ring");
+                assert_eq!(drop.rect, icon.expand(2.0).translate(vec2(0.0, 3.0)), "{size}: a 3 px drop");
+            }
+        }
+    }
+
+    #[test]
+    fn at_145_percent_at_a_moved_spot_every_mark_is_where_place_puts_it() {
+        let (s, at) = (Scale::new(1080, 1.0).sized(145), Some((1610, 300)));
+        let shapes = painted_at(&ashe(true), s, at);
+        let p = place::combo_at(&ashe(true), 0, s, at);
+        let icons: Vec<Rect> = pictures(&shapes).iter().map(|r| r.rect).collect();
+        assert_eq!(icons, p.icons[..3].to_vec());
+        assert_eq!(line(&shapes, "haste 85 / 255").pos, p.track.unwrap().min);
+        assert_eq!(line(&shapes, "Malignance").pos.x, p.names[1].left());
+        assert_eq!(meshes(&shapes)[0].vertices[0].pos, p.shade.center(), "the shade goes with it");
+        let title = line(&shapes, "Archmage loop");
+        assert_eq!(title.galley.job.sections[0].format.font_id, fonts::brush(s.text(TITLE)));
+        assert_eq!(p.title.min, pos2(1610.0, 300.0), "the column's top-left is the spot");
+    }
+
+    #[test]
+    fn the_popular_row_s_widest_line_fits_its_box_at_every_tracker_size() {
+        // Its type is floored at 10 px below 85 %, so the box shrinks faster than the line: 75 % is
+        // the tightest.
+        let mut c = start_two();
+        c.rows[1] = row(&[(1036, false), (1036, false), (1042, false), (3177, false)], Some(-327));
+        c.rows[1].popular = true;
+        for size in (75..=145).step_by(5) {
+            let s = Scale::new(1080, 1.0).sized(size);
+            let shapes = painted_at(&c, s, None);
+            let t = line(&shapes, "\u{2212}32.7% popular");
+            let at = place::combo_at(&c, 0, s, None).rows[1].lift;
+            assert_eq!(t.pos, at.min, "{size}");
+            assert!(
+                t.pos.x + t.galley.size().x <= at.right() + 0.01,
+                "{size}: {} past {}",
+                t.galley.size().x,
+                at.width()
+            );
+        }
     }
 }

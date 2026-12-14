@@ -12,7 +12,7 @@ use augur_core::combo::{Combo, Progress, Track};
 use augur_core::geometry::{self, Layout, card_frames};
 use augur_core::icons::Icons;
 use augur_core::lobby::{LobbySpells, SpellPair};
-use augur_core::overlay::{Card, Grade, Item, Overlay};
+use augur_core::overlay::{Card, Grade, Item, Look, Overlay};
 use augur_ui::fonts::UiFaces;
 use augur_ui::lobby;
 use augur_ui::overlay::{self, ItemIcons};
@@ -64,7 +64,7 @@ fn on_cards(w: i32, h: i32, layout: Layout, marks: &[(Grade, Option<&str>)], und
         })
         .collect();
     let under = under.iter().map(|l| l.to_string()).collect();
-    Overlay { client, cards, row: Some(row), under, combo: None, bench: Vec::new() }
+    Overlay { client, cards, row: Some(row), under, combo: None, bench: Vec::new(), look: Look::default() }
 }
 
 /// Render every overlay preview into `out`; `faces` gives the UI fonts. Returns how many.

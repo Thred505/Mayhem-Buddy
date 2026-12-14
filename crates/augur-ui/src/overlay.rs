@@ -59,8 +59,9 @@ const NOTE_STAR_OUTLINE: StarOutline =
     StarOutline { grow: SANS_OUTLINE.axial, drop: SANS_OUTLINE.drop, drop_grow: 0.0 };
 
 impl Outline {
+    /// The 8 dark copies' offsets. Outlines keep their size whatever the part's (`Scale::fixed`).
     fn offsets(self, s: Scale) -> [Vec2; 8] {
-        let (a, d) = (s.len(self.axial), s.len(self.diagonal));
+        let (a, d) = (s.fixed(self.axial), s.fixed(self.diagonal));
         [
             vec2(a, 0.0),
             vec2(-a, 0.0),
@@ -109,13 +110,16 @@ impl ItemIcons {
     }
 }
 
-/// Paint `overlay` on `painter`, the overlay window's, which covers League's client area. The
-/// cards win: with card marks up, the tracker isn't drawn.
+/// Paint `overlay` on `painter`, the overlay window's, which covers League's client area, at its
+/// look (`Overlay::look`): the card notes at their size with the lines above them, the tracker at
+/// its size and spot. The cards win: with card marks up, the tracker isn't drawn.
 pub fn paint(painter: &Painter, overlay: &Overlay, icons: &mut ItemIcons) {
-    let s = Scale::new(overlay.client.h, painter.pixels_per_point());
-    // In champion select the overlay holds the bench's win rates alone.
+    let base = Scale::new(overlay.client.h, painter.pixels_per_point());
+    let look = overlay.look;
+    let s = base.sized(look.cards);
+    // In champion select the overlay holds the bench's win rates alone, at their own size.
     for label in &overlay.bench {
-        paint_bench(painter, label, s);
+        paint_bench(painter, label, base);
     }
     for card in &overlay.cards {
         paint_card(painter, card, s);
@@ -129,7 +133,7 @@ pub fn paint(painter: &Painter, overlay: &Overlay, icons: &mut ItemIcons) {
     if overlay.cards.is_empty()
         && let Some(combo) = &overlay.combo
     {
-        crate::combo::paint(painter, combo, s, icons);
+        crate::combo::paint_at(painter, combo, base.sized(look.tracker), look.tracker_at, icons);
     }
 }
 
@@ -162,7 +166,7 @@ pub(crate) fn outlined_at(
         |t: TextShape| Shape::Text(if turn.0 == 0.0 { t } else { t.with_angle_and_anchor(turn.0, turn.1) });
     let copy =
         |at: Pos2, c: Color32| turned(TextShape::new(at, galley.clone(), c).with_override_text_color(c));
-    painter.add(copy(pos + vec2(0.0, s.len(outline.drop)), Color32::from_black_alpha(outline.drop_alpha)));
+    painter.add(copy(pos + vec2(0.0, s.fixed(outline.drop)), Color32::from_black_alpha(outline.drop_alpha)));
     for offset in outline.offsets(s) {
         painter.add(copy(pos + offset, OUTLINE));
     }
@@ -185,9 +189,9 @@ pub(crate) fn measure<'a>(painter: &'a Painter, font: &'a FontId) -> impl Fn(&st
     move |text| painter.layout_no_wrap(text.to_string(), font.clone(), INK).size().x
 }
 
-/// The sans a card's note is drawn in.
+/// The sans a card's note is drawn in, at the card notes' size (never under `place::TYPE_FLOOR`).
 pub(crate) fn note_font(s: Scale) -> FontId {
-    fonts::strong(s.len(NOTE_TYPE))
+    fonts::strong(s.text(NOTE_TYPE))
 }
 
 /// A note without its ✦, and whether it had one. A unique style's note draws the ✦ at its first
@@ -267,10 +271,10 @@ fn paint_card(painter: &Painter, card: &Card, s: Scale) {
     if stroke {
         brand::pen_stroke_in(painter, m.stroke, s.len(1.0), color);
     }
-    let grade = painter.layout_no_wrap(letter.to_string(), fonts::brush(s.len(GRADE_TYPE)), color);
+    let grade = painter.layout_no_wrap(letter.to_string(), fonts::brush(s.text(GRADE_TYPE)), color);
     let at = m.grade - grade.size() / 2.0;
     outlined(painter, &grade, at, color, GRADE_OUTLINE, TILT.to_radians(), s);
-    let (font, row, width) = (note_font(s), s.len(NOTE_ROW), m.note.width());
+    let (font, row, width) = (note_font(s), s.row(NOTE_ROW, NOTE_TYPE), m.note.width());
     let measure = measure(painter, &font);
     let sans = |text: String, color: Color32| {
         let format =
@@ -323,9 +327,9 @@ fn paint_card(painter: &Painter, card: &Card, s: Scale) {
 fn rate_line(painter: &Painter, letter: char, rate: f32, s: Scale) -> Arc<Galley> {
     let text = percent(rate);
     let format = |color| TextFormat {
-        font_id: fonts::strong(s.len(RATE_TYPE)),
+        font_id: fonts::strong(s.text(RATE_TYPE)),
         color,
-        line_height: Some(s.len(RATE_SIZE)),
+        line_height: Some(s.row(RATE_SIZE, RATE_TYPE)),
         ..Default::default()
     };
     let mut job = LayoutJob::default();
@@ -378,21 +382,21 @@ fn paint_lines(painter: &Painter, row: geometry::Rect, lines: &[String], s: Scal
     let place = place::lines(row, lines.len(), s);
     painter.add(Shape::mesh(shade(place.shade)));
     for ((text, (top, height)), size) in lines.iter().zip(&place.rows).zip(LINE_TYPE) {
-        let font = fonts::hand(s.len(size));
+        let font = fonts::hand(s.text(size));
         let text = cut(text, place.width, measure(painter, &font));
-        let line = hand(painter, &text, s.len(size), *height, INK);
+        let line = hand(painter, &text, s.text(size), *height, INK);
         let at = pos2(place.center - line.size().x / 2.0, *top);
         outlined(painter, &line, at, INK, HAND_OUTLINE, 0.0, s);
     }
 }
 
 /// An item icon in `rect`: its `corner` px corners (at 1080p), a 2 px dark outline and a 3 px
-/// drop below.
+/// drop below. The outline and the drop keep their size whatever the tracker's.
 pub(crate) fn icon(painter: &Painter, rect: Rect, texture: TextureId, corner: f32, s: Scale) {
-    let (corner, ring) = (s.len(corner), s.len(2.0));
+    let (corner, ring) = (s.len(corner), s.fixed(2.0));
     let around = rect.expand(ring);
     let drop = Color32::from_black_alpha(128);
-    painter.add(RectShape::filled(around.translate(vec2(0.0, s.len(3.0))), corner + ring, drop));
+    painter.add(RectShape::filled(around.translate(vec2(0.0, s.fixed(3.0))), corner + ring, drop));
     painter.add(RectShape::filled(around, corner + ring, OUTLINE));
     let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
     painter.add(RectShape::filled(rect, corner, Color32::WHITE).with_texture(texture, whole));
@@ -1293,6 +1297,7 @@ mod tests {
                 counts: vec![],
             }),
             bench: Vec::new(),
+            look: augur_core::overlay::Look::default(),
         };
         // The tracker waits while cards are up, so it's painted on its own as well.
         let tracker = Overlay { cards: vec![], ..overlay.clone() };
@@ -1394,5 +1399,47 @@ mod tests {
             let mid = slot.x as f32 + slot.w as f32 / 2.0;
             assert!((ink.center().x - mid).abs() < 1.0, "centred on its portrait: {ink:?}, {slot:?}");
         }
+    }
+
+    #[test]
+    fn the_bench_labels_are_drawn_the_same_at_any_look() {
+        use augur_core::{overlay::Look, settings::CardLook};
+        // The bench's win rates aren't card notes: no look or size moves or sizes them.
+        let o = benched(CLIENT, &[(0, 52.6), (2, 50.0), (9, 47.1)]);
+        let look =
+            Look { cards: 65, card_look: CardLook::Minimal, tracker: 145, tracker_at: Some((37, 300)) };
+        for ppp in [1.0, 1.5] {
+            assert_eq!(painted(&Overlay { look, ..o.clone() }, ppp), painted(&o, ppp), "at {ppp}");
+        }
+    }
+
+    #[test]
+    fn at_65_percent_the_card_marks_shrink_and_their_outlines_and_drops_don_t() {
+        let mut o = rated(Grade::Letter('S'), 54.2, Some("Fits Back To Basics"));
+        o.look.cards = 65;
+        let shapes = painted(&o, 1.0);
+        let s = Scale::new(1080, 1.0).sized(65);
+        let m = place::card(o.cards[0].frame, s);
+        let groups = outlined(&shapes);
+        let (grade, rate, note) = (&groups[0], &groups[1], &groups[2]);
+        assert_eq!(grade.ink.galley.job.sections[0].format.font_id, fonts::brush(s.text(GRADE_TYPE)));
+        assert_eq!(rate.ink.galley.job.sections[0].format.font_id, fonts::strong(s.text(RATE_TYPE)));
+        let format = &note.ink.galley.job.sections[0].format;
+        assert_eq!(format.line_height, Some(s.row(NOTE_ROW, NOTE_TYPE)));
+        assert!((format.font_id.size - 10.4).abs() < 1e-4, "16 px at 65 %: not floored");
+        assert!((rate.ink.pos - m.rate).length() < 0.01 && (note.ink.pos - m.note.min).length() < 0.01);
+        // The outlines and drops keep their size: the grade's drop 4 px, the sans's 2 px, its copies 1 px.
+        assert!((grade.drop.pos - grade.ink.pos - vec2(0.0, 4.0)).length() < 1e-4);
+        for g in [rate, note] {
+            assert!((g.drop.pos - g.ink.pos - vec2(0.0, 2.0)).length() < 1e-4);
+            assert!(g.outlines.iter().all(|c| (c.pos - g.ink.pos).abs().max_elem() == 1.0));
+        }
+        // The scrim keeps the card's width; only its top comes down.
+        let Shape::Mesh(scrim) = &shapes[0] else { panic!("the scrim first") };
+        let xs = scrim.vertices.iter().map(|v| v.pos.x);
+        let (left, right) = (xs.clone().fold(f32::MAX, f32::min), xs.fold(f32::MIN, f32::max));
+        let today = place::card(o.cards[0].frame, Scale::new(1080, 1.0)).scrim;
+        assert_eq!((left, right), (today.left(), today.right()));
+        assert!((m.scrim.height() - (111.0 * 0.65 - 4.0)).abs() < 0.01, "{:?}", m.scrim);
     }
 }
