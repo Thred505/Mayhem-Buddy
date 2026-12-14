@@ -122,6 +122,7 @@ pub struct Looks {
 }
 
 impl Looks {
+    /// All the looks counted.
     pub fn total(self) -> u32 {
         u32::from(self.read) + u32::from(self.unread) + u32::from(self.gone)
     }
@@ -155,7 +156,8 @@ struct Screen {
     /// The last look's pixel check said no (or, with the marks up, it read fewer than two names):
     /// the cards were out of view, so a click now waits for the next look.
     away: bool,
-    /// The last look was unread: a click now chooses, tentatively.
+    /// The last look was unread: a click now chooses, tentatively, unless a card chosen before the
+    /// cards went stands (`Event::Kept`).
     unread_last: bool,
     /// Clicks waiting for a look that reads the same cards, in screen pixels, the last `HELD_MAX`.
     held: Vec<(i32, i32)>,
@@ -357,7 +359,8 @@ impl Tracker {
     }
 
     /// A look whose pixel check saw cards but that read fewer than two names: a tooltip, the cards
-    /// fading in, or the shop. The cards are in view: a click now is on them, tentatively.
+    /// fading in, or the shop. The cards are in view: a click now is on them, tentatively, unless a
+    /// card chosen before the cards went stands (`Event::Kept`).
     pub fn unread(&mut self) -> Vec<Event> {
         self.miss(true)
     }
@@ -684,8 +687,11 @@ mod tests {
             t.click(MIDDLE.0, MIDDLE.1),
             vec![Event::Kept { slot: 1, x: MIDDLE.0, y: MIDDLE.1, earlier }]
         );
-        assert_eq!(misses(&mut t, 3), vec![]);
-        assert_eq!(t.missed(), vec![Event::Picked(1)]);
+        // Still as firm as it was: three reads later it isn't dropped.
+        for _ in 0..TENTATIVE_READS {
+            assert_eq!(t.seen(&ABC, frames()), vec![]);
+        }
+        assert_eq!(close_cards(&mut t), vec![Event::Picked(1)]);
     }
 
     #[test]
