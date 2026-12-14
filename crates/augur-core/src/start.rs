@@ -118,6 +118,16 @@ fn copies(ids: &[i64], id: i64) -> usize {
     ids.iter().filter(|i| **i == id).count()
 }
 
+/// `starts` without potions, which are never listed and never a buy, in base ids; a set of only
+/// potions is no set.
+fn sets_of(starts: &[Vec<i64>]) -> Vec<Vec<i64>> {
+    starts
+        .iter()
+        .map(|s| s.iter().map(|id| base_item(*id)).filter(|id| !POTIONS.contains(id)).collect::<Vec<i64>>())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
 impl StartWindow {
     /// One answer from the game: the item ids you hold, once per copy, your champion's starting sets
     /// (`starts`: the sets the Start judges (`start::scene_sets`): your champion's, or Weapon of
@@ -133,15 +143,7 @@ impl StartWindow {
         now: Instant,
     ) -> Option<StartEnd> {
         let listed = starts.iter().any(|s| !s.is_empty());
-        // Potions are left out on both sides: never listed, and never a buy. A set of only potions is
-        // no set.
-        let sets: Vec<Vec<i64>> = starts
-            .iter()
-            .map(|s| {
-                s.iter().map(|id| base_item(*id)).filter(|id| !POTIONS.contains(id)).collect::<Vec<i64>>()
-            })
-            .filter(|s| !s.is_empty())
-            .collect();
+        let sets = sets_of(starts);
         let lists = |id: &i64| sets.iter().any(|s| s.contains(id));
         // Poro-Snax and the trinkets come and go without a buy, unless a set lists them.
         let now_held: Vec<i64> = items
@@ -196,6 +198,12 @@ impl StartWindow {
             }
             self.phase = StartPhase::Due { at: now, clock };
         }
+        self.end_by(&sets)
+    }
+
+    /// How `sets` end the window, when what's held ends them: the tail of an answer, and `judge`.
+    fn end_by(&mut self, sets: &[Vec<i64>]) -> Option<StartEnd> {
+        let lists = |id: &i64| sets.iter().any(|s| s.contains(id));
         if sets.is_empty() {
             // A start of only potions: said once, when they would have been armed.
             let end = matches!(self.phase, StartPhase::Due { .. })
@@ -216,6 +224,16 @@ impl StartWindow {
         };
         self.phase = phase;
         end
+    }
+
+    /// Judges what you've held against `starts` between answers: the sets can change without one (a
+    /// Weapon of Destiny pick lands on a pass of its own). How they ended, when that ends them; `None`
+    /// unless they're due or showing.
+    pub fn judge(&mut self, starts: &[Vec<i64>]) -> Option<StartEnd> {
+        if !self.open() {
+            return None;
+        }
+        self.end_by(&sets_of(starts))
     }
 
     /// A pass at `now`, with cards drawn or not: they show once they're due and no cards are drawn.
@@ -402,6 +420,52 @@ mod tests {
         }
         assert!(w.show(at(t, 10_000), false));
         w
+    }
+
+    /// A game from `t` due at 10 s and holding Doran's Ring from then, under the usual set: not ended.
+    fn due_with_ring(t: Instant) -> (StartWindow, Vec<Vec<i64>>) {
+        let usual = vec![vec![1056, 1042, 1042]];
+        let mut w = StartWindow::default();
+        for wall in (0..=10_000).step_by(2_000) {
+            let held: &[i64] = if wall == 10_000 { &[1056] } else { &[] };
+            assert_eq!(w.answer(held, &usual, ms(wall + 1), LISTED, at(t, wall)), None);
+        }
+        (w, usual)
+    }
+
+    #[test]
+    fn between_answers_the_window_judges_new_sets_while_it_is_due_or_showing() {
+        let t = Instant::now();
+        // Due: the sets change to Weapon of Destiny's part, and the Ring was a buy off it.
+        let (mut w, _) = due_with_ring(t);
+        assert!(w.open() && w.shown_into().is_none());
+        let off = Some(StartEnd::NotShown(StartGone::OffList(1056)));
+        assert_eq!(w.judge(&[vec![1058]]), off);
+        assert!(!w.open(), "over");
+        assert_eq!(w.judge(&[vec![1058]]), None, "once");
+        // Showing: the same, now gone.
+        let (mut w, _) = due_with_ring(t);
+        assert!(w.show(at(t, 10_000), false));
+        assert_eq!(w.judge(&[vec![1058]]), Some(StartEnd::Gone(StartGone::OffList(1056))));
+        assert_eq!(w.judge(&[vec![1058]]), None);
+        // Holding the new set whole: all bought.
+        let (mut w, _) = due_with_ring(t);
+        assert!(w.show(at(t, 10_000), false));
+        assert_eq!(w.judge(&[vec![1056]]), Some(StartEnd::Gone(StartGone::AllBought)));
+        // Sets that still list the buy end nothing.
+        let (mut w, usual) = due_with_ring(t);
+        assert_eq!(w.judge(&usual), None);
+        assert!(w.open());
+        // Waiting and Over: nothing, and the phase doesn't move.
+        let mut w = StartWindow::default();
+        assert_eq!(w.judge(&[vec![1058]]), None);
+        assert!(!w.open());
+        assert_eq!(w.answer(&[], &[vec![1056]], ms(1), LISTED, at(t, 0)), None, "still waiting, not over");
+        let (mut over, _) = due_with_ring(t);
+        over.judge(&[vec![1058]]);
+        let before = format!("{over:?}");
+        assert_eq!(over.judge(&[vec![1056]]), None);
+        assert_eq!(format!("{over:?}"), before);
     }
 
     #[test]

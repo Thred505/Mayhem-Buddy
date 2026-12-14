@@ -41,7 +41,7 @@ impl<'a> Runner<'a> {
         (self.why_now, self.why_closed) = (None, None);
         self.counted = id;
         (self.build, self.respawned) = (None, None);
-        (self.start, self.start_said) = (StartWindow::default(), false);
+        (self.start, self.start_said, self.start_now_said) = (StartWindow::default(), false, false);
         (self.game_began, self.first_clock, self.clock_said) = (Some(now), None, false);
         (self.not_buys_said, self.game_names) = (Vec::new(), BTreeMap::new());
         (self.stats_said, self.stats_none_said, self.dead_said) = (false, false, false);

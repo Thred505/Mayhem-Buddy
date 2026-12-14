@@ -146,22 +146,41 @@ impl<'a> Runner<'a> {
         if let Some(end) = self.start.capped(now) {
             self.say_end(end);
         }
+        // The sets change between answers only when a Weapon of Destiny pick lands, so a game without
+        // one leaves the passes below as they were: no sets to build, no tracker to read.
+        let picked = (self.tracker.picks().iter())
+            .any(|p| matches!(p, Pick::Known(id) if *id == augur_core::styles::WEAPON_OF_DESTINY));
+        // Judge what you hold against them now, so a buy off Destiny's part ends the Start on that pass.
+        if picked && self.start.open() {
+            let starts = self.starts();
+            if let Some(end) = self.start.judge(&starts) {
+                self.say_end(end);
+            }
+        }
         // Weapon of Destiny changes the Start, and its pick lands at the close, four looks after the
         // first without cards: the first show waits for it. Every other pick shows the Start as before.
         let held_off =
             self.cards_drawn() || self.tracker.choosing() == Some(augur_core::styles::WEAPON_OF_DESTINY);
         self.start.show(now, held_off);
-        if self.start_said || !self.start.showing(now) {
+        if !self.start.showing(now) || (self.start_said && (self.start_now_said || !picked)) {
             return;
         }
         let held = self.start.held();
-        let Some(Some(items)) = self.with_scene(|s| combo::start(s, &held).map(|c| start_items(&c))) else {
+        let Some(Some(start)) = self.with_scene(|s| combo::start(s, &held)) else {
             return;
         };
-        self.start_said = true;
-        let at = game_clock(self.start.shown_into().unwrap_or_default());
-        self.say(&format!("Start: {items} (at {at} of the game)"));
-        self.say_clock(None);
+        let items = start_items(&start);
+        if !self.start_said {
+            self.start_said = true;
+            self.start_now_said = start.destiny;
+            let at = game_clock(self.start.shown_into().unwrap_or_default());
+            self.say(&format!("Start: {items} (at {at} of the game)"));
+            self.say_clock(None);
+        } else if start.destiny {
+            // A Weapon of Destiny pick that landed after the `Start:` line: what it shows now, once.
+            self.start_now_said = true;
+            self.say(&format!("Start now: {items}"));
+        }
     }
 
     /// "Clock: first answer 0.03 at 14.2 s; running from 0.52 at 31.0 s; GameStart 0.03; due at
@@ -269,17 +288,20 @@ fn rows_text(rows: &[PathRow], item: impl Fn(usize, &RowItem) -> String) -> Stri
     rows.join("; or ")
 }
 
-/// The Start tracker's items, a repeated one with how many are left: "Doran's Ring, Dagger ×2"; or,
+/// The Start tracker's items (Weapon of Destiny's part marked), a repeated one with how many are left: "Doran's Ring, Dagger ×2"; or,
 /// with two sets, its rows (`rows_text`).
 fn start_items(start: &Combo) -> String {
     if !start.rows.is_empty() {
         return rows_text(&start.rows, |_, i| i.item.name.clone());
     }
+    // Weapon of Destiny's part is marked as the dead line marks its item.
+    let mark =
+        |k: usize, name: String| if k == 0 && start.destiny { format!("{name} (Destiny)") } else { name };
     let names: Vec<String> = start
         .items
         .iter()
         .enumerate()
-        .map(|(k, i)| with_count(i.name.clone(), start.count(k).into()))
+        .map(|(k, i)| mark(k, with_count(i.name.clone(), start.count(k).into())))
         .collect();
     names.join(", ")
 }

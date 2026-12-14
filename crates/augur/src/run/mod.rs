@@ -337,6 +337,8 @@ pub struct Runner<'a> {
     stats_said: bool,
     stats_none_said: bool,
     start_said: bool,
+    /// The `Start now:` line was said, or the `Start:` line already showed Weapon of Destiny's part.
+    start_now_said: bool,
     /// When this game started, the first of its answers with a clock (when, and the game's clock
     /// then), and whether its `Clock:` line was said: once a game.
     game_began: Option<Instant>,
@@ -481,6 +483,7 @@ impl<'a> Runner<'a> {
             stats_said: false,
             stats_none_said: false,
             start_said: false,
+            start_now_said: false,
             game_began: None,
             first_clock: None,
             clock_said: false,

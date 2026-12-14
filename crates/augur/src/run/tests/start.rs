@@ -938,6 +938,18 @@ fn destiny_game<'a>(
     ocr: &'a Script,
     styles: StylePack,
 ) -> (Runner<'a>, FakeEnv, std::path::PathBuf, Instant) {
+    let (mut r, mut env, dir, t0) = destiny_start(name, ocr, styles);
+    tick_until(&mut r, &mut env, t0, 0, 6_000);
+    (r, env, dir, t0)
+}
+
+/// `destiny_game` before its first pass: the cards up from the start, for tests that buy or hide
+/// before the 6 s mark.
+fn destiny_start<'a>(
+    name: &str,
+    ocr: &'a Script,
+    styles: StylePack,
+) -> (Runner<'a>, FakeEnv, std::path::PathBuf, Instant) {
     let dir = logs_dir(name);
     let t0 = Instant::now();
     let mut pack = pack();
@@ -955,7 +967,6 @@ fn destiny_game<'a>(
     env.build(3, false);
     env.window = Some(Window { rect: CLIENT, foreground: true });
     env.screen = Some(capture_of(&screen_with_cards(true)).0);
-    tick_until(&mut r, &mut env, t0, 0, 6_000);
     (r, env, dir, t0)
 }
 
@@ -981,13 +992,162 @@ fn a_weapon_of_destiny_pick_on_the_first_cards_starts_with_its_part_once_the_pic
     assert_eq!(start_left(&r), left(&[("Needlessly Large Rod", 1)]));
     let game = read_log(&dir, "game-");
     let picked = game.find("Picked Weapon of Destiny").expect(&game);
-    // The log line's "(Destiny)" mark comes with the loop's re-judge and logs, a later change.
-    let said = game.find("Start: Needlessly Large Rod (at 0:16 of the game)").expect(&game);
+    let said = game.find("Start: Needlessly Large Rod (Destiny) (at 0:16 of the game)").expect(&game);
     assert!(picked < said, "the pick, then the Start: {game}");
     env.build_with(3, false, &[(1058, 1)]);
     tick_at(&mut r, &mut env, ms(t0, 9_000));
     assert_eq!(r.overlay(), Overlay::default());
     let game = read_log(&dir, "game-");
     assert_eq!(game.matches("Start gone: all bought").count(), 1, "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Click the first card, and let the cards go and the pick land: from `from` ms, the click's pass,
+/// then the looks that close them. The time of the last look.
+fn pick_first_and_close(r: &mut Runner, env: &mut FakeEnv, t0: Instant, from: u64) -> u64 {
+    env.clicks = vec![(CLIENT.x + 592, CLIENT.y + 450)];
+    tick_until(r, env, t0, from, from + 200);
+    close_cards(r, env, t0, from + 200)
+}
+
+/// The Destiny cards back on screen and readable, in place of `unhide`'s three.
+fn show_destiny_cards(env: &mut FakeEnv, ocr: &Script) {
+    *ocr.0.borrow_mut() = destiny_cards();
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+}
+
+#[test]
+fn with_the_destiny_start_another_buy_ends_it() {
+    let ocr = Script(std::cell::RefCell::new(destiny_cards()));
+    let (mut r, mut env, dir, t0) = destiny_game("start-destiny-buy", &ocr, start_styles());
+    let at = pick_first_and_close(&mut r, &mut env, t0, 6_000);
+    assert_eq!(start_left(&r), left(&[("Needlessly Large Rod", 1)]));
+    env.build_with(3, false, &[(1056, 1)]);
+    tick_until(&mut r, &mut env, t0, at, at + 2_500);
+    assert_eq!(r.overlay().combo.filter(|c| c.title == "Start"), None);
+    let game = read_log(&dir, "game-");
+    assert_eq!(game.matches("Start gone: bought Doran's Ring").count(), 1, "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_buy_before_the_destiny_pick_lands_ends_the_start_on_that_pass() {
+    let ocr = Script(std::cell::RefCell::new(destiny_cards()));
+    let (mut r, mut env, dir, t0) = destiny_start("start-destiny-early-buy", &ocr, start_styles());
+    // Due at the 2 s answer; Doran's Ring is held from the 4 s answer, while the cards are still up.
+    tick_until(&mut r, &mut env, t0, 0, 3_500);
+    env.build_with(3, false, &[(1056, 1)]);
+    tick_until(&mut r, &mut env, t0, 3_500, 6_000);
+    env.clicks = vec![(CLIENT.x + 592, CLIENT.y + 450)];
+    tick_until(&mut r, &mut env, t0, 6_000, 6_200);
+    env.screen = Some(capture_of(&screen_with_cards(false)).0);
+    for at in [6_400, 6_600, 6_800, 7_000] {
+        tick_at(&mut r, &mut env, ms(t0, at));
+    }
+    assert!(!read_log(&dir, "game-").contains("Start not shown"), "the pick hasn't landed");
+    tick_at(&mut r, &mut env, ms(t0, 7_200));
+    assert_eq!(r.tracker.known(), vec![augur_core::styles::WEAPON_OF_DESTINY]);
+    let game = read_log(&dir, "game-");
+    assert_eq!(game.matches("Start not shown: bought Doran's Ring first").count(), 1, "{game}");
+    assert!(!game.contains("Start:"), "no Start line: {game}");
+    assert_eq!(r.overlay().combo.filter(|c| c.title == "Start"), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A game whose first cards are hidden (the first screen read, no pick) when the Start is due, and
+/// its usual Start shown: the log says so. At `t0` + 3 s.
+fn destiny_game_hidden<'a>(
+    name: &str,
+    ocr: &'a Script,
+) -> (Runner<'a>, FakeEnv, std::path::PathBuf, Instant, u64) {
+    let (mut r, mut env, dir, t0) = destiny_start(name, ocr, start_styles());
+    tick_until(&mut r, &mut env, t0, 0, 1_200);
+    let at = hide(&mut r, &mut env, ocr, t0, 1_200);
+    tick_until(&mut r, &mut env, t0, at, 3_000);
+    assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Dagger", 2)]), "the usual Start");
+    assert!(read_log(&dir, "game-").contains("Start: Doran's Ring, Dagger ×2"));
+    (r, env, dir, t0, 3_000)
+}
+
+#[test]
+fn a_usual_start_with_a_buy_then_a_late_destiny_pick_ends_on_that_pass() {
+    let ocr = Script(std::cell::RefCell::new(destiny_cards()));
+    let (mut r, mut env, dir, t0, at) = destiny_game_hidden("start-destiny-late-buy", &ocr);
+    env.build_with(3, false, &[(1056, 1)]);
+    tick_until(&mut r, &mut env, t0, at, 5_000);
+    assert!(start_left(&r).is_some(), "Doran's Ring is on the usual list: still showing");
+    show_destiny_cards(&mut env, &ocr);
+    tick_until(&mut r, &mut env, t0, 5_000, 6_000);
+    let at = pick_first_and_close(&mut r, &mut env, t0, 6_000);
+    assert_eq!(r.tracker.known(), vec![augur_core::styles::WEAPON_OF_DESTINY], "{at}");
+    let game = read_log(&dir, "game-");
+    assert_eq!(game.matches("Start gone: bought Doran's Ring").count(), 1, "{game}");
+    assert!(!game.contains("Start now:"), "{game}");
+    assert_eq!(r.overlay().combo.filter(|c| c.title == "Start"), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_destiny_pick_that_lands_after_the_start_line_says_what_it_shows_now_once() {
+    let ocr = Script(std::cell::RefCell::new(destiny_cards()));
+    let (mut r, mut env, dir, t0, _) = destiny_game_hidden("start-destiny-now", &ocr);
+    show_destiny_cards(&mut env, &ocr);
+    tick_until(&mut r, &mut env, t0, 3_000, 6_000);
+    let at = pick_first_and_close(&mut r, &mut env, t0, 6_000);
+    tick_until(&mut r, &mut env, t0, at, at + 4_000);
+    assert_eq!(start_left(&r), left(&[("Needlessly Large Rod", 1)]));
+    assert!(r.overlay().combo.is_some_and(|c| c.destiny));
+    let game = read_log(&dir, "game-");
+    assert_eq!(game.matches("Start now: Needlessly Large Rod (Destiny)").count(), 1, "{game}");
+    assert_eq!(game.matches("Start: ").count(), 1, "the one Start line: {game}");
+    env.build_with(3, false, &[(1058, 1)]);
+    tick_until(&mut r, &mut env, t0, at + 4_000, at + 6_500);
+    let game = read_log(&dir, "game-");
+    assert_eq!(game.matches("Start gone: all bought").count(), 1, "{game}");
+    assert_eq!(game.matches("Start now:").count(), 1, "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn with_two_sets_and_destiny_the_start_judges_only_destiny_s_part() {
+    let ocr = Script(std::cell::RefCell::new(destiny_cards()));
+    let (mut r, mut env, dir, t0) = destiny_game("start-destiny-two", &ocr, two_start_styles());
+    let at = pick_first_and_close(&mut r, &mut env, t0, 6_000);
+    let combo = r.overlay().combo.expect("the Start");
+    assert_eq!((combo.title.as_str(), combo.destiny, combo.rows.len() <= 1), ("Start", true, true));
+    assert_eq!(start_left(&r), left(&[("Needlessly Large Rod", 1)]));
+    env.build_with(3, false, &[(1036, 1)]);
+    tick_until(&mut r, &mut env, t0, at, at + 2_500);
+    let game = read_log(&dir, "game-");
+    assert_eq!(game.matches("Start gone: bought Long Sword").count(), 1, "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Guard: a Weapon of Destiny picked after the usual start was bought whole changes nothing.
+#[test]
+fn destiny_picked_after_the_start_was_bought_changes_nothing() {
+    let ocr = Script(std::cell::RefCell::new(destiny_cards()));
+    let (mut r, mut env, dir, t0) = destiny_game("start-destiny-after", &ocr, start_styles());
+    // Sneakerhead, the middle card: the usual Start shows at the first look without cards.
+    env.clicks = vec![(CLIENT.x + 960, CLIENT.y + 450)];
+    tick_until(&mut r, &mut env, t0, 6_000, 6_200);
+    let at = close_cards(&mut r, &mut env, t0, 6_200);
+    assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Dagger", 2)]));
+    env.build_with(3, false, &[(1056, 1), (1042, 2)]);
+    tick_until(&mut r, &mut env, t0, at, 10_000);
+    assert!(read_log(&dir, "game-").contains("Start gone: all bought"));
+    // Later cards: Weapon of Destiny shared with the first, the others new.
+    *ocr.0.borrow_mut() =
+        vec![line("Weapon of Destiny", 0.26), line("Mystic Punch", 0.5), line("Blade Waltz", 0.74)];
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    tick_until(&mut r, &mut env, t0, 10_000, 12_000);
+    let at = pick_first_and_close(&mut r, &mut env, t0, 12_000);
+    tick_until(&mut r, &mut env, t0, at, at + 3_000);
+    assert!(r.tracker.known().contains(&augur_core::styles::WEAPON_OF_DESTINY));
+    assert_eq!(r.overlay().combo.filter(|c| c.title == "Start"), None);
+    let game = read_log(&dir, "game-");
+    assert_eq!(game.matches("Start: ").count(), 1, "{game}");
+    assert_eq!(game.matches("Start gone").count(), 1, "{game}");
+    assert!(!game.contains("Start now:") && !game.contains("Start not shown"), "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
