@@ -1,13 +1,14 @@
 //! The data part of the startup update. Newer AramHex stats become new tiers and spell pairs in the
 //! cache. On a new patch, the CommunityDragon lists are fetched too. A seq without rank bands is not
-//! downloaded. Any failure keeps the pack Augur already has, except that spell pairs that can't be
-//! had keep the old pairs while the tiers update. `update::run` drives `find_newer` and `apply`.
+//! downloaded. Any failure keeps the pack Augur already has, except that spell pairs and champion win
+//! rates that can't be had keep the old ones while the tiers update. `update::run` drives
+//! `find_newer` and `apply`.
 
 use crate::cache;
 use crate::fetch::{Fetch, text};
 use crate::pack::DataPack;
 use crate::update::Step;
-use crate::{aramhex, cdragon, spell_pairs, styles, tiers};
+use crate::{aramhex, cdragon, champion_rates, spell_pairs, styles, tiers};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -51,7 +52,8 @@ pub enum Outcome {
 /// The pack to start with: the cache if it is valid and strictly newer than the starter copy. At the
 /// same seq the starter wins, so tags fixed in a new build reach users who already have a cache. A
 /// winning cache still takes its tags from the starter for every augment the starter knows. A cache
-/// from before win rates (no `rates`) or before spell pairs (no `spells`) loses to a starter that has
+/// from before win rates (no `rates`), before spell pairs (no `spells`), or before bench win rates (no
+/// `champion_rates`) loses to a starter that has
 /// them, so they show at once. If AramHex is newer still, the usual startup check fetches it.
 pub fn load(cache_dir: &Path, starter: &DataPack) -> DataPack {
     load_noted(cache_dir, starter).0
@@ -72,7 +74,8 @@ pub fn load_noted(cache_dir: &Path, starter: &DataPack) -> (DataPack, Option<Str
         Ok(mut c)
             if c.aramhex_seq > starter.aramhex_seq
                 && (!c.rates.is_empty() || starter.rates.is_empty())
-                && (!c.spells.is_empty() || starter.spells.is_empty()) =>
+                && (!c.spells.is_empty() || starter.spells.is_empty())
+                && (!c.champion_rates.is_empty() || starter.champion_rates.is_empty()) =>
         {
             for a in &mut c.augments {
                 if let Some(s) = starter.augment(a.id) {
@@ -168,7 +171,7 @@ pub fn find_newer(
 
 /// Fetch what `find_newer` found, build the new pack and save it to `cache_dir`. `step` hears each
 /// download as it starts. A failed download or build keeps `current`; once the new pack is built it
-/// is returned even when spell pairs were kept or the cache couldn't be saved, as `Failed("updated,
+/// is returned even when spell pairs or champion win rates were kept or the cache couldn't be saved, as `Failed("updated,
 /// but …")`.
 pub fn apply(
     fetch: &dyn Fetch,
@@ -237,6 +240,8 @@ fn newer_pack(
     aramhex::check_rates(&casual, aramhex::CASUAL_FILE).map_err(Stop::Refused)?;
     // The spell pairs are a side dish: if they can't be had, the tiers still update.
     let spell_stats = aramhex::download_spells(fetch, &s.aramhex, &latest);
+    // The champions' own win rates, for the bench, are a side dish too.
+    let hero_stats = aramhex::download_heroes(fetch, &s.aramhex, &latest);
     // A new patch, or an augment the current pack has never heard of, means the lists are out of date.
     let unknown_augment = total.values().flat_map(|m| m.keys()).any(|id| current.augment(*id).is_none());
     let fetched_lists = !(latest.patch == current.patch && !unknown_augment);
@@ -273,7 +278,7 @@ fn newer_pack(
         tiers,
         rates,
         spells,
-        champion_rates: current.champion_rates.clone(),
+        champion_rates: hero_stats.as_ref().map(champion_rates::rates).unwrap_or_default(),
     };
     pack.drop_unknown_tiers();
     // A source that suddenly covers far fewer champions is broken, not news. Counted after the
@@ -321,9 +326,25 @@ fn newer_pack(
         pack.spells = current.spells.clone();
         pack.drop_unknown_tiers();
     }
+    // The same for the champion win rates: never an empty map while the current pack has some, or
+    // a starter with them would win at the next start and the cache would be refreshed for nothing.
+    let rates_warning = match &hero_stats {
+        Err(e) => Some(format!("the champion win rates didn't come ({e}); keeping the old ones")),
+        Ok(_) if pack.champion_rates.len() * 10 < current.champion_rates.len() * 9 => Some(format!(
+            "AramHex seq {seq} has win rates for {} listed champions, down from {}; keeping the old ones",
+            pack.champion_rates.len(),
+            current.champion_rates.len()
+        )),
+        Ok(_) => None,
+    };
+    if rates_warning.is_some() {
+        pack.champion_rates = current.champion_rates.clone();
+        pack.drop_unknown_tiers();
+    }
     // What gets cached must load again at the next start.
     pack.validate().map_err(refuse)?;
-    Ok((pack, spells_warning))
+    let warnings: Vec<String> = [spells_warning, rates_warning].into_iter().flatten().collect();
+    Ok((pack, (!warnings.is_empty()).then(|| warnings.join("; "))))
 }
 
 /// How many tier cells carry a letter from S to D, over every champion.
@@ -354,6 +375,9 @@ pub(crate) mod tests {
     // Annie's pairs: Flash + Mark at 52.2 %, Flash + Ghost at 47.8 %.
     const SPELLS: &str = r#"{"1": {"4+32": {"games": 9000, "wins": 4700, "win_rate": 0.522222, "low_sample": false},
                                    "4+6": {"games": 9000, "wins": 4300, "win_rate": 0.477778, "low_sample": false}}}"#;
+    // Annie's own win rate 51.11 %, Wukong's 48.89 %.
+    const HEROES: &str = r#"{"1": {"games": 9000, "wins": 4600, "win_rate": 0.511111, "low_sample": false},
+                             "62": {"games": 9000, "wins": 4400, "win_rate": 0.488889, "low_sample": false}}"#;
 
     /// `find_newer` then `apply`, as `update::run` does, with the steps heard.
     fn refresh(fetch: &FakeFetch, s: &Sources, dir: &Path, current: DataPack) -> (DataPack, Outcome) {
@@ -384,9 +408,11 @@ pub(crate) mod tests {
             r#"{{"patch": "{patch}", "mode": "normal", "path": "p", "seq": {seq},
                  "files": {{"hero_augments.json": {{"sha256": "{total_sha}"}},
                             "bands/casual/hero_augments.json": {{"sha256": "{}"}},
-                            "bands/casual/hero_spells.json": {{"sha256": "{}"}}}}}}"#,
+                            "bands/casual/hero_spells.json": {{"sha256": "{}"}},
+                            "bands/casual/heroes.json": {{"sha256": "{}"}}}}}}"#,
             sha256_hex(CASUAL.as_bytes()),
-            sha256_hex(SPELLS.as_bytes())
+            sha256_hex(SPELLS.as_bytes()),
+            sha256_hex(HEROES.as_bytes())
         )
     }
 
@@ -401,6 +427,7 @@ pub(crate) mod tests {
             .with(&format!("HX/data-v{seq}/p/hero_augments.json"), total)
             .with(&format!("HX/data-v{seq}/p/bands/casual/hero_augments.json"), CASUAL)
             .with(&format!("HX/data-v{seq}/p/bands/casual/hero_spells.json"), SPELLS)
+            .with(&format!("HX/data-v{seq}/p/bands/casual/heroes.json"), HEROES)
             .with("CD/cherry-augments.json", CHERRY_SAMPLE)
             .with("CD/augment-lists.json", LISTS_SAMPLE)
             .with("CD/champion-summary.json", CHAMPIONS_SAMPLE)
@@ -447,7 +474,7 @@ pub(crate) mod tests {
         assert!(!dir.join(REFUSED_FILE).exists());
     }
 
-    /// AramHex at `seq` on patch 16.23 with its total stats. `listed` puts the two casual band files
+    /// AramHex at `seq` on patch 16.23 with its total stats. `listed` puts the three casual band files
     /// in latest.json (with their hashes) and `served` puts them in the tag; a seq without bands has
     /// neither.
     fn bands(seq: u64, listed: bool, served: bool) -> FakeFetch {
@@ -455,9 +482,11 @@ pub(crate) mod tests {
         let band = if listed {
             format!(
                 r#", "bands/casual/hero_augments.json": {{"sha256": "{}"}},
-                     "bands/casual/hero_spells.json": {{"sha256": "{}"}}"#,
+                     "bands/casual/hero_spells.json": {{"sha256": "{}"}},
+                     "bands/casual/heroes.json": {{"sha256": "{}"}}"#,
                 sha256_hex(CASUAL.as_bytes()),
-                sha256_hex(SPELLS.as_bytes())
+                sha256_hex(SPELLS.as_bytes()),
+                sha256_hex(HEROES.as_bytes())
             )
         } else {
             String::new()
@@ -477,6 +506,7 @@ pub(crate) mod tests {
         }
         net.with(&format!("HX/data-v{seq}/p/bands/casual/hero_augments.json"), CASUAL)
             .with(&format!("HX/data-v{seq}/p/bands/casual/hero_spells.json"), SPELLS)
+            .with(&format!("HX/data-v{seq}/p/bands/casual/heroes.json"), HEROES)
     }
 
     #[test]
@@ -556,9 +586,11 @@ pub(crate) mod tests {
         let latest = format!(
             r#"{{"patch": "16.22", "mode": "normal", "path": "p", "seq": 19,
                  "files": {{"hero_augments.json": {{"sha256": "{}"}},
-                            "bands/casual/hero_augments.json": {{"sha256": "{}"}}}}}}"#,
+                            "bands/casual/hero_augments.json": {{"sha256": "{}"}},
+                            "bands/casual/heroes.json": {{"sha256": "{}"}}}}}}"#,
             sha256_hex(TOTAL.as_bytes()),
-            sha256_hex(CASUAL.as_bytes())
+            sha256_hex(CASUAL.as_bytes()),
+            sha256_hex(HEROES.as_bytes())
         );
         let net = network(19, "16.22").with("HX/main/latest.json", &latest);
         let (pack, outcome) = refresh(&net, &sources(), &dir, sample_pack());
@@ -971,6 +1003,76 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_refresh_fills_the_champion_win_rates_too() {
+        let dir = temp_dir("refresh-champion-rates");
+        let (pack, outcome) = refresh(&network(19, "16.22"), &sources(), &dir, sample_pack());
+        assert_eq!(outcome, Outcome::Updated);
+        assert_eq!(pack.champion_rates, BTreeMap::from([(1, 5111), (62, 4889)]));
+        assert_eq!(load(&dir, &sample_pack()), pack, "the saved cache loads at the next start");
+    }
+
+    #[test]
+    fn missing_champion_stats_update_the_tiers_and_keep_the_old_win_rates() {
+        let dir = temp_dir("refresh-no-heroes");
+        let net = network(19, "16.22").without("HX/data-v19/p/bands/casual/heroes.json");
+        let (pack, outcome) = refresh(&net, &sources(), &dir, sample_pack());
+        let Outcome::Failed(why) = &outcome else { panic!("{outcome:?}") };
+        assert!(why.starts_with("updated, but the champion win rates didn't come"), "{why}");
+        assert!(why.ends_with("keeping the old ones"), "{why}");
+        assert_eq!(pack.aramhex_seq, 19);
+        assert_eq!(pack.champion_rates, sample_pack().champion_rates, "the old numbers stay");
+        assert_eq!(load(&dir, &sample_pack()), pack, "never an empty map in the cache");
+    }
+
+    #[test]
+    fn a_seq_that_doesn_t_list_champion_stats_never_asks_for_them_and_keeps_the_old_win_rates() {
+        let dir = temp_dir("refresh-heroes-unlisted");
+        let latest = format!(
+            r#"{{"patch": "16.22", "mode": "normal", "path": "p", "seq": 19,
+                 "files": {{"hero_augments.json": {{"sha256": "{}"}},
+                            "bands/casual/hero_augments.json": {{"sha256": "{}"}},
+                            "bands/casual/hero_spells.json": {{"sha256": "{}"}}}}}}"#,
+            sha256_hex(TOTAL.as_bytes()),
+            sha256_hex(CASUAL.as_bytes()),
+            sha256_hex(SPELLS.as_bytes())
+        );
+        let net = network(19, "16.22").with("HX/main/latest.json", &latest);
+        let (pack, outcome) = refresh(&net, &sources(), &dir, sample_pack());
+        let Outcome::Failed(why) = &outcome else { panic!("{outcome:?}") };
+        assert!(why.contains("does not list bands/casual/heroes.json"), "{why}");
+        assert!(why.ends_with("keeping the old ones"), "{why}");
+        assert_eq!((pack.aramhex_seq, &pack.champion_rates), (19, &sample_pack().champion_rates));
+        assert!(!net.was_asked("HX/data-v19/p/bands/casual/heroes.json"), "an unlisted file isn't fetched");
+    }
+
+    #[test]
+    fn champion_win_rates_for_far_fewer_champions_keep_the_old_ones() {
+        let dir = temp_dir("refresh-heroes-shrunk");
+        let mut current = sample_pack();
+        for id in 100..120 {
+            current.champion_rates.insert(id, 5000);
+        }
+        let (pack, outcome) = refresh(&network(19, "16.22"), &sources(), &dir, current);
+        let Outcome::Failed(why) = &outcome else { panic!("{outcome:?}") };
+        assert!(why.contains("win rates for 2 listed champions, down from 22"), "{why}");
+        // The kept rows are trimmed to the champion list.
+        assert_eq!(pack.champion_rates, sample_pack().champion_rates);
+    }
+
+    #[test]
+    fn a_cache_from_before_champion_win_rates_gives_way_to_a_starter_with_them() {
+        let dir = temp_dir("refresh-load-champion-rates");
+        let mut cache = sample_pack();
+        cache.aramhex_seq = 25;
+        cache.champion_rates.clear();
+        std::fs::write(dir.join(CACHE_FILE), cache.to_json()).unwrap();
+        assert_eq!(load(&dir, &sample_pack()), sample_pack());
+        let mut plain_starter = sample_pack();
+        plain_starter.champion_rates.clear();
+        assert_eq!(load(&dir, &plain_starter), cache, "unless the starter has none either");
+    }
+
+    #[test]
     fn a_newer_cache_takes_its_tags_from_the_starter() {
         let dir = temp_dir("refresh-load-tags");
         let starter = sample_pack();
@@ -1002,6 +1104,7 @@ pub(crate) mod tests {
             .with("HX/data-v19/p/hero_augments.json", total)
             .with("HX/data-v19/p/bands/casual/hero_augments.json", CASUAL)
             .with("HX/data-v19/p/bands/casual/hero_spells.json", SPELLS)
+            .with("HX/data-v19/p/bands/casual/heroes.json", HEROES)
             .with("CD/cherry-augments.json", CHERRY_SAMPLE)
             .with("CD/augment-lists.json", LISTS_SAMPLE)
             .with("CD/champion-summary.json", CHAMPIONS_SAMPLE);

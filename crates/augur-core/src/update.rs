@@ -477,6 +477,7 @@ mod tests {
             ("HX/data-v19/p/hero_augments.json", 24 * MIB),
             ("HX/data-v19/p/bands/casual/hero_augments.json", 24 * MIB),
             ("HX/data-v19/p/bands/casual/hero_spells.json", 4 * MIB),
+            ("HX/data-v19/p/bands/casual/heroes.json", MIB),
             ("CD/cherry-augments.json", 4 * MIB),
             ("CD/augment-lists.json", 4 * MIB),
             ("CD/champion-summary.json", 4 * MIB),
