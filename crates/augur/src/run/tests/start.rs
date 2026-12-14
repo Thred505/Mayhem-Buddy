@@ -1022,8 +1022,11 @@ fn with_the_destiny_start_another_buy_ends_it() {
     let (mut r, mut env, dir, t0) = destiny_game("start-destiny-buy", &ocr, start_styles());
     let at = pick_first_and_close(&mut r, &mut env, t0, 6_000);
     assert_eq!(start_left(&r), left(&[("Needlessly Large Rod", 1)]));
+    // Passes with the Start showing and nothing changed: the `Start:` line already said the part.
+    tick_until(&mut r, &mut env, t0, at, at + 1_000);
+    assert!(!read_log(&dir, "game-").contains("Start now:"), "{}", read_log(&dir, "game-"));
     env.build_with(3, false, &[(1056, 1)]);
-    tick_until(&mut r, &mut env, t0, at, at + 2_500);
+    tick_until(&mut r, &mut env, t0, at + 1_000, at + 3_500);
     assert_eq!(r.overlay().combo.filter(|c| c.title == "Start"), None);
     let game = read_log(&dir, "game-");
     assert_eq!(game.matches("Start gone: bought Doran's Ring").count(), 1, "{game}");
@@ -1116,9 +1119,12 @@ fn with_two_sets_and_destiny_the_start_judges_only_destiny_s_part() {
     let combo = r.overlay().combo.expect("the Start");
     assert_eq!((combo.title.as_str(), combo.destiny, combo.rows.len() <= 1), ("Start", true, true));
     assert_eq!(start_left(&r), left(&[("Needlessly Large Rod", 1)]));
+    tick_until(&mut r, &mut env, t0, at, at + 1_000);
+    assert!(!read_log(&dir, "game-").contains("Start now:"), "{}", read_log(&dir, "game-"));
     env.build_with(3, false, &[(1036, 1)]);
-    tick_until(&mut r, &mut env, t0, at, at + 2_500);
+    tick_until(&mut r, &mut env, t0, at + 1_000, at + 3_500);
     let game = read_log(&dir, "game-");
+    assert!(!game.contains("Start now:"), "{game}");
     assert_eq!(game.matches("Start gone: bought Long Sword").count(), 1, "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
