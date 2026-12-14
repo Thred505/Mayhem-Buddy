@@ -217,7 +217,6 @@ else
   not_ok "the FAIL names the list's champions" "$(files)"
 fi
 # The edge, from the list's own count: keeping k of n (a fall of a tenth at most) passes, k - 1 FAILs.
-fresh
 n=$(jq '.champions | length' "$tmp/before/styles.json")
 k=$(((n * 90 + 99) / 100))
 for keep in "$k" "$((k - 1))"; do
@@ -249,9 +248,10 @@ fresh
 jqb styles.json '.styles |= .[:100]'
 expect_fail "the play styles more than doubling" 7 files
 fresh
-jqb styles.json '.champions |= (to_entries | .[:80] | from_entries)'
+# Just under half of the list's own count before, all of it after.
+jqb styles.json '.champions |= (to_entries | .[: (length / 2 | floor) - 1] | from_entries)'
 expect_fail "the list's champions more than doubling" 7 files
-if grep -q '^FAIL 7 counts: styles.json .champions | length rose from 80 to ' <<<"$(files)"; then
+if grep -q '^FAIL 7 counts: styles.json .champions | length rose from ' <<<"$(files)"; then
   ok
 else
   not_ok "the doubling FAIL names the list's champions" "$(files)"

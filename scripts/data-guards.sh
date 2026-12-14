@@ -75,12 +75,13 @@
 #      refresh's build; leave out one that caused the bad data). A file the bad push added stays:
 #      git rm it. Except sources/card-text.json: a <good-commit> from before the record has none,
 #      so keep main's (the build and the tests need it) and cp it into "$good/data" before step 4.
-#      Augur refuses a play-style list or card reasons that keep under a quarter of the styles,
-#      champions or lines it holds. Guard 7 FAILs a publish that more than doubles them, so a
-#      rollback over one or two publishes stays inside that (each publish at most doubles, so two
-#      give exactly a quarter). A change that would more than double the styles, champions or card
-#      lines goes out in two publishes. A deliberate rebuild that cuts more than three quarters
-#      reaches players only with a new app (its built-in list).
+#      Augur refuses a play-style list or card reasons that keep under a quarter of the styles or
+#      lines it holds, and newer Augurs a list under a quarter of its champions. Guard 7 FAILs a
+#      publish that more than doubles them, so a rollback over one or two publishes stays inside
+#      that (each publish at most doubles, so two give exactly a quarter). A change that would more
+#      than double the styles, champions or card lines goes out in two publishes. A deliberate
+#      rebuild that cuts more than three quarters reaches players only with a new app (its built-in
+#      list).
 #   3. Raise the versions above what main published, once (a second run raises them again):
 #        cargo run --release -p augur-data -- bump
 #   4. Guards against the good copy, so only the versions differ (the bad copy's patch and AramHex
