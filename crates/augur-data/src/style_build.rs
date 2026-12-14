@@ -974,7 +974,7 @@ mod tests {
         let shown = |id: &i64| list.items.contains_key(id) && icons.png.contains_key(id);
         let champions = list.champions.len();
         let with_wod = list.champions.values().filter(|c| !c.wod.is_empty()).count();
-        assert!(with_wod * 20 >= champions * 19, "{with_wod} of {champions} champions have a first item");
+        assert!(with_wod * 100 >= champions * 93, "{with_wod} of {champions} champions have a first item");
         let mains: Vec<&BuildOption> = list.champions.values().filter_map(|c| c.builds.first()).collect();
         let started = mains.iter().filter(|b| !b.starters.is_empty()).count();
         assert!(

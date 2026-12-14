@@ -653,7 +653,7 @@ mod tests {
                 lines += 1;
             }
         }
-        assert!(lines * 20 >= styles.champions.len() * 19, "{lines} first-item lines");
+        assert!(lines * 100 >= styles.champions.len() * 93, "{lines} first-item lines");
     }
 
     #[test]

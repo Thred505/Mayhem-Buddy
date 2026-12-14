@@ -76,7 +76,7 @@ const CRIT_CULLING: &str = "lucian-crit-culling";
 
 /// (champion, cards): no auto chain on the champion holds two or more of the cards. Each is a route
 /// a hand style took over, checked by members because a chain's id can change when chains merge.
-const REPLACED: [(&str, &[&str]); 20] = [
+const REPLACED: [(&str, &[&str]); 22] = [
     ("Lucian", &["Jeweled Gauntlet", "Big Shot", "Vulnerability", "Jeweled Bracelet"]),
     ("Tahm Kench", &["Steel Your Heart", "Tank Engine"]),
     ("Zoe", &["Biggest Snowball Ever", "Holy Snowball"]),
@@ -97,6 +97,8 @@ const REPLACED: [(&str, &[&str]); 20] = [
     ("Cassiopeia", &["Overflow", "Blue Barrier"]),
     ("Taric", &["Protein Shake", "Enchanting Butterflies"]),
     ("Taliyah", &["Eureka", "One Hit Wonder"]),
+    ("Aurora", &["Don't Blink", "Shadow Runner"]),
+    ("Hwei", &["Giant Slayer", "Shrink Engine"]),
 ];
 
 /// (style, roles, champions named, champions skipped).
