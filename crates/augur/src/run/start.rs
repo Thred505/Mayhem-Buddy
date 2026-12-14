@@ -74,7 +74,8 @@ impl<'a> Runner<'a> {
 
     /// The items `held` the starting items count, and the others by base id with why: an item the
     /// game gives free (its price is 0) isn't a buy, nor one without a price that the list doesn't
-    /// name. An item in the sets the Start judges, a potion and the `NOT_A_BUY` items are never left out here.
+    /// name. An item in the sets the Start judges, a potion and the `NOT_A_BUY` items are never left out
+    /// here.
     fn buys_counted(
         &self,
         held: &[i64],
@@ -146,8 +147,9 @@ impl<'a> Runner<'a> {
         if let Some(end) = self.start.capped(now) {
             self.say_end(end);
         }
-        // The sets change between answers only when a Weapon of Destiny pick lands, so a game without
-        // one leaves the passes below as they were: no sets to build, no tracker to read.
+        // Between answers the sets change only with a Weapon of Destiny pick (one landing; one undone, or a
+        // list swap, waits for the next answer). Without one known, skip the judge and the `Start now:`
+        // check.
         let picked = (self.tracker.picks().iter())
             .any(|p| matches!(p, Pick::Known(id) if *id == augur_core::styles::WEAPON_OF_DESTINY));
         // Judge what you hold against them now, so a buy off Destiny's part ends the Start on that pass.
@@ -288,13 +290,12 @@ fn rows_text(rows: &[PathRow], item: impl Fn(usize, &RowItem) -> String) -> Stri
     rows.join("; or ")
 }
 
-/// The Start tracker's items (Weapon of Destiny's part marked), a repeated one with how many are left: "Doran's Ring, Dagger ×2"; or,
-/// with two sets, its rows (`rows_text`).
+/// The Start tracker's items (Weapon of Destiny's part marked), a repeated one with how many are left:
+/// "Doran's Ring, Dagger ×2"; or, with two sets, its rows (`rows_text`).
 fn start_items(start: &Combo) -> String {
     if !start.rows.is_empty() {
         return rows_text(&start.rows, |_, i| i.item.name.clone());
     }
-    // Weapon of Destiny's part is marked as the dead line marks its item.
     let mark =
         |k: usize, name: String| if k == 0 && start.destiny { format!("{name} (Destiny)") } else { name };
     let names: Vec<String> = start

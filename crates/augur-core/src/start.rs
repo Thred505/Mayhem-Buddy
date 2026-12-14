@@ -456,11 +456,12 @@ mod tests {
         let (mut w, usual) = due_with_ring(t);
         assert_eq!(w.judge(&usual), None);
         assert!(w.open());
-        // Waiting and Over: nothing, and the phase doesn't move.
+        // Waiting: nothing, and the phase doesn't move (without the guard, no sets would end it).
         let mut w = StartWindow::default();
-        assert_eq!(w.judge(&[vec![1058]]), None);
-        assert!(!w.open());
+        assert_eq!(w.judge(&[]), None);
+        assert_eq!(w, StartWindow::default());
         assert_eq!(w.answer(&[], &[vec![1056]], ms(1), LISTED, at(t, 0)), None, "still waiting, not over");
+        // Over: this only documents it, as `end_by` never moves an Over window.
         let (mut over, _) = due_with_ring(t);
         over.judge(&[vec![1058]]);
         let before = format!("{over:?}");

@@ -1117,7 +1117,7 @@ fn with_two_sets_and_destiny_the_start_judges_only_destiny_s_part() {
     let (mut r, mut env, dir, t0) = destiny_game("start-destiny-two", &ocr, two_start_styles());
     let at = pick_first_and_close(&mut r, &mut env, t0, 6_000);
     let combo = r.overlay().combo.expect("the Start");
-    assert_eq!((combo.title.as_str(), combo.destiny, combo.rows.len() <= 1), ("Start", true, true));
+    assert_eq!((combo.title.as_str(), combo.destiny, combo.rows.is_empty()), ("Start", true, true));
     assert_eq!(start_left(&r), left(&[("Needlessly Large Rod", 1)]));
     tick_until(&mut r, &mut env, t0, at, at + 1_000);
     assert!(!read_log(&dir, "game-").contains("Start now:"), "{}", read_log(&dir, "game-"));
