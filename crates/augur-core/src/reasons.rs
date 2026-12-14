@@ -240,12 +240,14 @@ impl Newer {
     }
 }
 
-/// Why `find_newer` didn't take a file, and whether its bench switch is taken all the same.
+/// Why `find_newer` didn't take a file (it didn't arrive, or it was refused), and whether its
+/// bench switch is taken all the same.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Refused {
     pub why: String,
     /// A newer file refused for its bad lines alone that turns the bench labels off: the switch
-    /// holds (off only, never on). In an emergency the likeliest bad file is a hand edit.
+    /// holds (off only, never on). In an emergency the likeliest bad file is a hand edit. For this
+    /// run only: the file isn't cached, so a start that can't fetch it keeps the cached setting.
     pub labels_off: bool,
 }
 
@@ -257,10 +259,13 @@ impl From<String> for Refused {
 
 impl Refused {
     /// `why` the noted parse refused `json`. Its switch holds when only its lines were bad (its
-    /// structure reads), it is newer than `current`, and it turns the labels off.
+    /// structure reads), it is newer than `current` but not too far above it (as for a file that
+    /// loads), and it turns the labels off.
     fn reading(why: String, json: &str, current: &Reasons) -> Refused {
+        let most = current.version.saturating_add(crate::styles::MAX_VERSION_JUMP);
+        let newer = |v: u64| v > current.version && v <= most;
         let labels_off =
-            Reasons::from_json_as_is(json).is_ok_and(|r| r.version > current.version && !r.bench_labels_on());
+            Reasons::from_json_as_is(json).is_ok_and(|r| newer(r.version) && !r.bench_labels_on());
         let why = if labels_off { format!("{why}; only its bench switch is taken: labels off") } else { why };
         Refused { why, labels_off }
     }
@@ -434,6 +439,7 @@ mod tests {
             ("Zero\u{200B}width".into(), unshowable),
             ("Back\u{202E}wards".into(), unshowable),
             ("Letter\u{061C}mark".into(), unshowable),
+            ("Old\u{206A}mark".into(), unshowable),
             ("\u{FEFF}Marked".into(), unshowable),
             ("y".repeat(MAX_LINE_CHARS + 1), "is over 38 characters"),
             ("Gains 20% more".into(), "contains '%'"),
@@ -823,9 +829,16 @@ mod tests {
             assert!(!refused.labels_off, "{flag:?}");
             assert_eq!(refused.keep(&off_now), off_now, "{flag:?}: still off");
         }
-        // Only a newer file counts, as for a file that loads.
-        let refused = find_newer(&at(&Reasons { version: 4, ..file.clone() }), "GH", &current).unwrap_err();
-        assert!(!refused.labels_off, "{refused:?}");
+        // Only a newer file counts, and not one too far above ours, as for a file that loads.
+        let far = 4 + MAX_VERSION_JUMP + 1;
+        for version in [4, far] {
+            let refused = find_newer(&at(&Reasons { version, ..file.clone() }), "GH", &current).unwrap_err();
+            assert!(!refused.labels_off, "v{version}: {refused:?}");
+        }
+        // A clean file the guards refuse (too far above ours) takes nothing, its switch included.
+        let clean = Reasons { version: far, bench_labels: Some(false), ..sample_reasons(5) };
+        let refused = find_newer(&at(&clean), "GH", &current).unwrap_err();
+        assert!(!refused.labels_off && refused.why.contains("versions above ours"), "{refused:?}");
         // And only one whose structure reads: a line past the table says nothing to trust.
         let mut broken = file.clone();
         broken.feeds.insert(1001, vec![[1002, 99]]);

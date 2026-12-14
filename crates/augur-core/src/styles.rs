@@ -584,8 +584,9 @@ impl Warnings {
 /// A character data text must not hold: a control character (line breaks and tabs among them),
 /// the line and paragraph separators, or an invisible format character (zero-width spaces and
 /// joiners, direction marks (the Arabic letter mark among them), embeddings, overrides and
-/// isolates, the word joiner, the byte-order mark). On the overlay each breaks the line, draws a box or nothing, or turns the text around;
-/// quoted in augur.log, a line break would start a line of its own.
+/// isolates, the word joiner and the old shaping marks after it, the byte-order mark). On the
+/// overlay each breaks the line, draws a box or nothing, or turns the text around; quoted in
+/// augur.log, a line break would start a line of its own.
 pub(crate) fn unshowable(c: char) -> bool {
     c.is_control()
         || matches!(
@@ -595,7 +596,7 @@ pub(crate) fn unshowable(c: char) -> bool {
                 | '\u{061C}'
                 | '\u{200B}'..='\u{200F}'
                 | '\u{202A}'..='\u{202E}'
-                | '\u{2060}'..='\u{2069}'
+                | '\u{2060}'..='\u{206F}'
                 | '\u{FEFF}'
         )
 }
