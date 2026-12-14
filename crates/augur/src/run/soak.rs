@@ -1583,6 +1583,7 @@ fn fifty_games_moving_fullscreen_and_swapping() {
                 styles,
                 reasons: reasons(g + 1),
                 reasons_outcome,
+                reasons_note: None,
                 offline: false,
                 timed_out: false,
             }));

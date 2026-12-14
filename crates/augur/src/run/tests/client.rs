@@ -121,6 +121,9 @@ fn the_rest_of_the_update_swaps_the_play_styles_and_the_card_reasons() {
         styles: refreshed,
         reasons,
         reasons_outcome: Outcome::Updated,
+        reasons_note: Some(
+            "reasons: dropped a line that is blank, and the 1 of 9 entries that show it".into(),
+        ),
         offline: false,
         timed_out: false,
     }));
@@ -128,7 +131,10 @@ fn the_rest_of_the_update_swaps_the_play_styles_and_the_card_reasons() {
     assert_eq!(r.reasons.version, v);
     let log = read_log(&dir, "augur.log");
     assert!(log.contains("Play styles: v4 (2 styles); refresh: Updated"), "{log}");
-    assert!(log.contains(&format!("Card reasons: v{v}; refresh: Updated")), "{log}");
+    let line = format!(
+        "Card reasons: v{v}; refresh: Updated (reasons: dropped a line that is blank, and the 1 of 9 entries that show it)"
+    );
+    assert!(log.contains(&line), "{log}");
     assert!(!log.contains("Data: patch"), "the pack came on its own: {log}");
     assert!(!log.contains("Startup update: stopped"), "an update in time says nothing: {log}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -146,6 +152,7 @@ fn an_update_that_ran_out_of_time_says_so_once() {
         styles: refreshed,
         reasons: crate::built_in_reasons(),
         reasons_outcome: Outcome::Unchanged,
+        reasons_note: None,
         offline: false,
         timed_out: true,
     }));
@@ -259,6 +266,8 @@ fn the_first_line_names_the_logs_folder_without_the_account_s_folder() {
 #[test]
 fn where_startup_data_came_from_reads_plainly() {
     assert_eq!(loaded_from(true, None), "cached");
+    let dropped = "reasons: dropped a line that is blank".to_string();
+    assert_eq!(loaded_from(true, Some(dropped)), "cached (reasons: dropped a line that is blank)");
     assert_eq!(loaded_from(false, None), "built in");
     let why = "cached styles.json refused: styles: schema 2".to_string();
     assert_eq!(loaded_from(false, Some(why)), "built in (cached styles.json refused: styles: schema 2)");

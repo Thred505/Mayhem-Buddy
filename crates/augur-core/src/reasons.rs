@@ -15,7 +15,8 @@ use std::path::Path;
 pub const SCHEMA: u32 = 1;
 pub const REASONS_FILE: &str = "reasons.json";
 pub const MAX_REASONS_BYTES: usize = 1024 * 1024;
-/// The longest line a card can show, in characters; a file with a longer one is refused.
+/// The longest line a card can show, in characters. `from_json` refuses a file with a longer one;
+/// `from_json_noted` drops the line.
 pub const MAX_LINE_CHARS: usize = 38;
 
 /// Every line, once, and where each shows. Default is empty: no lines at all.
@@ -59,18 +60,70 @@ impl Reasons {
         self.bench_labels != Some(false)
     }
 
-    /// Parse a file. A newer schema, a line over 38 characters or with a '%' in it, or a line that
-    /// points past the string table, is an error.
+    /// Parse a file, refusing any line a card can't show (see `line_problem`): for the built-in
+    /// copy and the data build's own output, which must be clean. A file from the cache or our
+    /// repo goes through `from_json_noted`. A newer schema, or a line that points past the string
+    /// table, is an error for all three parses.
     pub fn from_json(json: &str) -> Result<Reasons, String> {
+        let r = Reasons::from_json_as_is(json)?;
+        match r.strings.iter().find_map(|l| line_problem(l)) {
+            Some(problem) => Err(format!("reasons: a line {problem}")),
+            None => Ok(r),
+        }
+    }
+
+    /// `from_json`, for a file from the cache or our repo: a line a card can't show is dropped with
+    /// the entries that show it, so one stray character takes a few card notes away, not all of
+    /// them, and the note says what went. Its slot in the table is emptied, so no entry is
+    /// renumbered. More than a quarter of the lines bad, or of the entries showing one, refuses the
+    /// file: that build went wrong, and the reasons in use are the safer ones.
+    pub fn from_json_noted(json: &str) -> Result<(Reasons, Option<String>), String> {
+        let mut r = Reasons::from_json_as_is(json)?;
+        let Some(first) = r.strings.iter().find_map(|l| line_problem(l)) else {
+            return Ok((r, None));
+        };
+        let bad: Vec<bool> = r.strings.iter().map(|l| line_problem(l).is_some()).collect();
+        // `from_json_as_is` checked that every entry points into the table.
+        let shown = |i: i64| usize::try_from(i).is_ok_and(|i| !bad[i]);
+        let (entries, lines) = (r.line_count(), r.strings.len());
+        for marks in [&mut r.strong, &mut r.weak] {
+            for m in marks.values_mut() {
+                m.retain(|_, i| shown(i64::from(*i)));
+            }
+        }
+        for links in r.pairs.values_mut().flat_map(|m| m.values_mut()).chain(r.feeds.values_mut()) {
+            links.retain(|link| shown(link[1]));
+        }
+        for (line, bad) in r.strings.iter_mut().zip(&bad) {
+            if *bad {
+                *line = String::new();
+            }
+        }
+        let dropped = entries - r.line_count();
+        let bad_lines = bad.iter().filter(|b| **b).count();
+        if bad_lines * 4 > lines || dropped * 4 > entries {
+            return Err(format!(
+                "reasons: too many bad lines to drop: {bad_lines} of {lines} (the first {first}), shown by {dropped} of {entries} entries"
+            ));
+        }
+        let note = match bad_lines {
+            1 => format!(
+                "reasons: dropped a line that {first}, and the {dropped} of {entries} entries that show it"
+            ),
+            n => format!(
+                "reasons: dropped {n} of {lines} lines (the first {first}), and the {dropped} of {entries} entries that show them"
+            ),
+        };
+        Ok((r, Some(note)))
+    }
+
+    /// A file's structure only: JSON, a schema this Augur reads, and every entry pointing into the
+    /// table; its lines aren't judged. For the data build, which reads a published or previous file
+    /// only for its version and to compare it, so a bad push can be repaired.
+    pub fn from_json_as_is(json: &str) -> Result<Reasons, String> {
         let r: Reasons = serde_json::from_str(json).map_err(|e| format!("reasons: {e}"))?;
         if r.schema == 0 || r.schema > SCHEMA {
             return Err(format!("reasons: schema {} (this Augur reads up to {SCHEMA})", r.schema));
-        }
-        if r.strings.iter().any(|l| l.chars().count() > MAX_LINE_CHARS) {
-            return Err(format!("reasons: a line is over {MAX_LINE_CHARS} characters"));
-        }
-        if r.strings.iter().any(|l| l.contains('%')) {
-            return Err("reasons: a line contains '%'".into());
         }
         let n = r.strings.len() as i64;
         let in_table = |i: i64| (0..n).contains(&i);
@@ -126,13 +179,30 @@ impl Reasons {
     }
 }
 
+/// What's wrong with a line a card would show, or `None` when it's fine: blank, holding a
+/// character `styles::unshowable` names, over `MAX_LINE_CHARS`, or holding a '%'.
+fn line_problem(line: &str) -> Option<String> {
+    if line.trim().is_empty() {
+        Some("is blank".into())
+    } else if line.chars().any(crate::styles::unshowable) {
+        Some("has a line break, a control or an invisible character".into())
+    } else if line.chars().count() > MAX_LINE_CHARS {
+        Some(format!("is over {MAX_LINE_CHARS} characters"))
+    } else if line.contains('%') {
+        Some("contains '%'".into())
+    } else {
+        None
+    }
+}
+
 /// The reasons to start with: the cache when it loads and is strictly newer than `built_in`.
 pub fn load(cache_dir: &Path, built_in: &Reasons) -> Reasons {
     load_noted(cache_dir, built_in).0
 }
 
 /// `load`, and when a cache file was there but refused, a note saying why. No cache file, and a
-/// cache that is simply not newer, give no note.
+/// cache that is simply not newer, give no note. A cache used with lines dropped gives a note saying
+/// what went.
 pub fn load_noted(cache_dir: &Path, built_in: &Reasons) -> (Reasons, Option<String>) {
     let path = cache_dir.join(REASONS_FILE);
     if !path.exists() {
@@ -140,10 +210,10 @@ pub fn load_noted(cache_dir: &Path, built_in: &Reasons) -> (Reasons, Option<Stri
     }
     let cached = cache::read_capped(&path, MAX_REASONS_BYTES).and_then(|bytes| {
         let json = String::from_utf8(bytes).map_err(|_| format!("cached {REASONS_FILE} isn't text"))?;
-        Reasons::from_json(&json).map_err(|e| format!("cached {REASONS_FILE} refused: {e}"))
+        Reasons::from_json_noted(&json).map_err(|e| format!("cached {REASONS_FILE} refused: {e}"))
     });
     match cached {
-        Ok(c) if c.version > built_in.version => (c, None),
+        Ok((c, note)) if c.version > built_in.version => (c, note),
         Ok(_) => (built_in.clone(), None),
         Err(e) => (built_in.clone(), Some(e)),
     }
@@ -154,10 +224,17 @@ pub fn load_noted(cache_dir: &Path, built_in: &Reasons) -> (Reasons, Option<Stri
 pub struct Newer {
     json: String,
     reasons: Reasons,
+    /// What the file dropped as it was read (`Reasons::from_json_noted`).
+    note: Option<String>,
 }
 
 impl Newer {
     /// The startup step for it. The file came with the check; caching it is what's left.
+    /// What the file dropped as it was read, to say with the update's line.
+    pub fn note(&self) -> Option<&str> {
+        self.note.as_deref()
+    }
+
     pub fn step(&self) -> Step {
         Step::Reasons { version: self.reasons.version }
     }
@@ -167,7 +244,7 @@ impl Newer {
 pub fn find_newer(fetch: &dyn Fetch, base: &str, current: &Reasons) -> Result<Option<Newer>, String> {
     let bytes = fetch.get_capped(&format!("{base}/{REASONS_FILE}"), MAX_REASONS_BYTES as u64)?;
     let json = text(bytes)?;
-    let reasons = Reasons::from_json(&json)?;
+    let (reasons, note) = Reasons::from_json_noted(&json)?;
     if reasons.version <= current.version {
         return Ok(None);
     }
@@ -195,12 +272,12 @@ pub fn find_newer(fetch: &dyn Fetch, base: &str, current: &Reasons) -> Result<Op
             current.line_count()
         ));
     }
-    Ok(Some(Newer { json, reasons }))
+    Ok(Some(Newer { json, reasons, note }))
 }
 
 /// Cache what `find_newer` found. The new reasons are the ones to use even when saving fails.
 pub fn apply(cache_dir: &Path, newer: Newer) -> (Reasons, Outcome) {
-    let Newer { json, reasons } = newer;
+    let Newer { json, reasons, .. } = newer;
     match save_file(cache_dir, REASONS_FILE, json.as_bytes()) {
         Ok(()) => (reasons, Outcome::Updated),
         Err(e) => {
@@ -303,6 +380,124 @@ mod tests {
         assert!(Reasons::from_json(&r.to_json()).unwrap_err().contains("'%'"));
     }
 
+    /// Lines a card can't show, each with what `from_json` says of it.
+    fn bad_lines() -> Vec<(String, &'static str)> {
+        let unshowable = "has a line break, a control or an invisible character";
+        vec![
+            ("".into(), "is blank"),
+            ("   ".into(), "is blank"),
+            ("Two\nlines".into(), unshowable),
+            ("A\ttab".into(), unshowable),
+            ("A line\u{2028}break".into(), unshowable),
+            ("A bell\u{7}".into(), unshowable),
+            ("Zero\u{200B}width".into(), unshowable),
+            ("Back\u{202E}wards".into(), unshowable),
+            ("\u{FEFF}Marked".into(), unshowable),
+            ("y".repeat(MAX_LINE_CHARS + 1), "is over 38 characters"),
+            ("Gains 20% more".into(), "contains '%'"),
+        ]
+    }
+
+    #[test]
+    fn a_line_a_card_cannot_show_is_refused_by_the_strict_parse() {
+        for (bad, problem) in bad_lines() {
+            let mut r = sample_reasons(4);
+            r.strings[3] = bad.clone();
+            assert_eq!(
+                Reasons::from_json(&r.to_json()).unwrap_err(),
+                format!("reasons: a line {problem}"),
+                "{bad:?}"
+            );
+        }
+        let mut fine = sample_reasons(4);
+        fine.strings[3] = "Shield Bash feeds it, twice".into();
+        assert_eq!(Reasons::from_json(&fine.to_json()).unwrap(), fine);
+    }
+
+    /// Every entry `sample_reasons` has, in a fixed order, and the line each shows.
+    fn every_entry(r: &Reasons) -> Vec<Option<&str>> {
+        vec![
+            r.strong(1, 1001),
+            r.strong(1, 1002),
+            r.strong(62, 1002),
+            r.weak(62, 1001),
+            r.pair(62, 1001, 1002),
+            r.pair(62, 1002, 1003),
+            r.pair(62, 1003, 1002),
+            r.feed(1003, 1004),
+            r.feed(1003, 1002),
+            r.feed(1004, 1002),
+        ]
+    }
+    const EVERY_ENTRY_LINE: [usize; 10] = [2, 6, 6, 0, 4, 5, 4, 3, 1, 1];
+
+    #[test]
+    fn a_bad_line_drops_only_the_entries_that_show_it() {
+        // Lines 6, 4 and 1 are each shown by two entries: strong lines, pair lines, feed lines.
+        let sample = sample_reasons(4);
+        for ((bad, problem), line) in bad_lines().into_iter().zip([6, 4, 1].into_iter().cycle()) {
+            let mut file = sample_reasons(4);
+            file.strings[line] = bad.clone();
+            let (r, note) = Reasons::from_json_noted(&file.to_json()).unwrap();
+            let want: Vec<Option<&str>> =
+                EVERY_ENTRY_LINE.iter().map(|&i| (i != line).then_some(sample.strings[i].as_str())).collect();
+            assert_eq!(every_entry(&r), want, "{bad:?}");
+            assert_eq!(r.line_count(), 8, "{bad:?}");
+            assert_eq!(r.strings[line], "", "{bad:?}: its text is let go");
+            assert_eq!(
+                note.unwrap(),
+                format!("reasons: dropped a line that {problem}, and the 2 of 10 entries that show it"),
+                "{bad:?}"
+            );
+        }
+        let mut fine = sample_reasons(4);
+        fine.strings[4] = "Strong with Blade Waltz, twice".into();
+        assert_eq!(Reasons::from_json_noted(&fine.to_json()).unwrap(), (fine.clone(), None));
+    }
+
+    #[test]
+    fn bad_lines_past_a_quarter_of_the_lines_or_of_the_entries_refuse_the_file() {
+        // 2 of 7 lines, each shown once: past a quarter of the lines, not of the entries (2 of 10).
+        let mut lines = sample_reasons(4);
+        lines.strings[0] = "".into();
+        lines.strings[2] = "".into();
+        assert_eq!(
+            Reasons::from_json_noted(&lines.to_json()).unwrap_err(),
+            "reasons: too many bad lines to drop: 2 of 7 (the first is blank), shown by 2 of 10 entries"
+        );
+        // 1 of 7 lines, shown by 3 of 10 entries: past a quarter of the entries. (Line 0's one
+        // entry now shows line 6, so line 0 goes unused.)
+        let mut shown = sample_reasons(4);
+        shown.weak.get_mut(&62).unwrap().insert(1001, 6);
+        shown.strings[6] = "".into();
+        assert_eq!(
+            Reasons::from_json_noted(&shown.to_json()).unwrap_err(),
+            "reasons: too many bad lines to drop: 1 of 7 (the first is blank), shown by 3 of 10 entries"
+        );
+        // Exactly a quarter of both is still dropped: 2 of 8 lines, 2 of 8 entries.
+        let mut quarter = sample_reasons(4);
+        quarter.weak.clear();
+        quarter.feeds.remove(&1004);
+        quarter.strings.push("".into());
+        quarter.strings[6] = "".into();
+        let (r, note) = Reasons::from_json_noted(&quarter.to_json()).unwrap();
+        assert_eq!(r.line_count(), 6);
+        assert_eq!(
+            note.unwrap(),
+            "reasons: dropped 2 of 8 lines (the first is blank), and the 2 of 8 entries that show them"
+        );
+    }
+
+    #[test]
+    fn as_is_reads_a_file_whatever_its_lines() {
+        // For the data build, which reads a published file only for its version and to compare it.
+        let mut r = sample_reasons(4);
+        r.strings[3] = "A bell\u{7}".into();
+        assert_eq!(Reasons::from_json_as_is(&r.to_json()).unwrap(), r);
+        r.feeds.insert(1001, vec![[1002, 99]]);
+        assert!(Reasons::from_json_as_is(&r.to_json()).unwrap_err().contains("past the string table"));
+    }
+
     #[test]
     fn a_cache_over_the_size_cap_is_not_read() {
         let dir = temp_dir("reasons-load-big");
@@ -340,6 +535,37 @@ mod tests {
     }
 
     #[test]
+    fn a_cached_file_with_a_bad_line_is_used_without_it_and_says_so() {
+        let dir = temp_dir("reasons-load-bad-line");
+        let built_in = sample_reasons(3);
+        let mut cached = sample_reasons(4);
+        cached.strings[1] = "Feeds\u{2028}it".into();
+        std::fs::write(dir.join(REASONS_FILE), cached.to_json()).unwrap();
+        let (r, note) = load_noted(&dir, &built_in);
+        assert_eq!((r.version, r.feed(1003, 1002)), (4, None));
+        assert_eq!(r.feed(1003, 1004), Some("Shield Bash feeds it: shields"));
+        assert_eq!(
+            note.unwrap(),
+            "reasons: dropped a line that has a line break, a control or an invisible character, and the 2 of 10 entries that show it"
+        );
+        // An older cache isn't used, so its bad line isn't said.
+        cached.version = 2;
+        std::fs::write(dir.join(REASONS_FILE), cached.to_json()).unwrap();
+        assert_eq!(load_noted(&dir, &built_in), (built_in.clone(), None));
+        // Past a quarter: the built-in reasons, with why.
+        cached.version = 4;
+        cached.strings[4] = "".into();
+        std::fs::write(dir.join(REASONS_FILE), cached.to_json()).unwrap();
+        let (r, note) = load_noted(&dir, &built_in);
+        assert_eq!(r, built_in);
+        let note = note.unwrap();
+        assert!(
+            note.starts_with("cached reasons.json refused: reasons: too many bad lines to drop: 2 of 7"),
+            "{note}"
+        );
+    }
+
+    #[test]
     fn the_cache_is_used_only_when_strictly_newer() {
         let dir = temp_dir("reasons-load");
         let built_in = sample_reasons(3);
@@ -371,6 +597,37 @@ mod tests {
         let (r, outcome) = refresh(&net, &dir, &sample_reasons(4));
         assert_eq!((r.version, outcome), (5, Outcome::Updated));
         assert_eq!(load(&dir, &sample_reasons(4)).version, 5);
+    }
+
+    #[test]
+    fn a_newer_file_with_a_bad_line_is_taken_without_it_with_a_note_and_cached_as_it_came() {
+        let dir = temp_dir("reasons-newer-bad-line");
+        let mut file = sample_reasons(5);
+        file.strings[6] = "A bell\u{7}".into();
+        let net = FakeFetch::new().with("GH/reasons.json", &file.to_json());
+        let newer = find_newer(&net, "GH", &sample_reasons(4)).unwrap().unwrap();
+        assert_eq!(
+            newer.note(),
+            Some(
+                "reasons: dropped a line that has a line break, a control or an invisible character, and the 2 of 10 entries that show it"
+            )
+        );
+        let (r, outcome) = apply(&dir, newer);
+        assert_eq!((r.version, outcome), (5, Outcome::Updated));
+        assert_eq!((r.strong(1, 1002), r.strong(1, 1001)), (None, Some("Missiles for your spells")));
+        // The next start reads the file the same way, and says what it dropped.
+        assert_eq!(std::fs::read_to_string(dir.join(REASONS_FILE)).unwrap(), file.to_json());
+        // Past a quarter: refused, and the current reasons stay.
+        let dir = temp_dir("reasons-newer-broken-lines");
+        file.strings[4] = "".into();
+        let net = FakeFetch::new().with("GH/reasons.json", &file.to_json());
+        let (r, outcome) = refresh(&net, &dir, &sample_reasons(4));
+        assert!(
+            matches!(&outcome, Outcome::Failed(e) if e.contains("too many bad lines to drop")),
+            "{outcome:?}"
+        );
+        assert_eq!(r, sample_reasons(4));
+        assert!(!dir.join(REASONS_FILE).exists());
     }
 
     #[test]

@@ -58,6 +58,8 @@ pub struct Updated {
     /// The card reasons to use: the newer file when one came, else the ones passed in.
     pub reasons: Reasons,
     pub reasons_outcome: Outcome,
+    /// What the newer card reasons dropped as they were read, if anything: said with their line.
+    pub reasons_note: Option<String>,
     /// None of AramHex, the play-style list and the card reasons could be checked.
     pub offline: bool,
     /// The update ran into `UPDATE_TIME`: what hadn't arrived by then stays as it was.
@@ -137,15 +139,17 @@ fn run_on(
             styles::apply(fetch, &sources.styles, cache_dir, newer)
         }
     };
-    let (reasons, reasons_outcome) = match found_reasons {
-        Ok(None) => (reasons.clone(), Outcome::Unchanged),
-        Err(e) => (reasons.clone(), Outcome::Failed(e)),
+    let (reasons, reasons_outcome, reasons_note) = match found_reasons {
+        Ok(None) => (reasons.clone(), Outcome::Unchanged, None),
+        Err(e) => (reasons.clone(), Outcome::Failed(e), None),
         Ok(Some(newer)) => {
             steps.start(newer.step());
-            reasons::apply(cache_dir, newer)
+            let note = newer.note().map(String::from);
+            let (r, outcome) = reasons::apply(cache_dir, newer);
+            (r, outcome, note)
         }
     };
-    Updated { styles, reasons, reasons_outcome, offline, timed_out: fetch.ran_out() }
+    Updated { styles, reasons, reasons_outcome, reasons_note, offline, timed_out: fetch.ran_out() }
 }
 
 /// Numbers the downloads. A step the check didn't foresee (the lists, for an augment the stats
@@ -600,6 +604,25 @@ mod tests {
         assert_eq!(heard, vec![Progress::Checking, step("card reasons v3", 1, 1)]);
         assert_eq!(pack_outcome, Outcome::Unchanged);
         assert_eq!((u.reasons.version, u.reasons_outcome), (3, Outcome::Updated));
+        assert_eq!(u.reasons_note, None);
+    }
+
+    #[test]
+    fn new_card_reasons_with_a_bad_line_come_with_a_note() {
+        let dir = temp_dir("update-reasons-bad-line");
+        let mut file = sample_reasons(3);
+        file.strings[6] = "A bell\u{7}".into();
+        let net = network(18, "16.22")
+            .with("GH/styles.json", &sample_styles(4).to_json())
+            .with("GH/reasons.json", &file.to_json());
+        let (u, _, _) = heard(&net, sample_pack(), &sample_styles(4), &dir);
+        assert_eq!((u.reasons.version, u.reasons_outcome), (3, Outcome::Updated));
+        assert_eq!(
+            u.reasons_note.as_deref(),
+            Some(
+                "reasons: dropped a line that has a line break, a control or an invisible character, and the 2 of 10 entries that show it"
+            )
+        );
     }
 
     /// Fails every request, but only after waiting (up to 5 s) for the other two requests to arrive, and

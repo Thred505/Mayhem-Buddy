@@ -199,8 +199,8 @@ struct HistoryCheck {
     at: Instant,
 }
 
-/// Where the startup data came from, for augur.log: each "cached", "built in", or "built in" and
-/// why the cache that was there was refused.
+/// Where the startup data came from, for augur.log: each "cached" or "built in", with a note when
+/// there is one (why a cache that was there was refused, or what a cache in use dropped).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Loaded {
     pub pack: String,
@@ -212,17 +212,17 @@ pub struct Loaded {
 }
 
 /// Where one piece of startup data came from: the cache when it won over the built-in copy, else
-/// the built-in copy, with why a cache that was there was refused. That reason is cut to 200
-/// characters: a parse error quotes the value it refused, and a hand-edited cache can make that
-/// megabytes.
+/// the built-in copy; with a note when there is one (why a cache that was there was refused, or
+/// what a cache in use dropped). That note is cut to 200 characters: a parse error quotes the
+/// value it refused, and a hand-edited cache can make that megabytes.
 pub fn loaded_from(cached: bool, note: Option<String>) -> String {
     const MOST: usize = 200;
-    match (cached, note) {
-        (true, _) => "cached".into(),
-        (false, None) => "built in".into(),
-        (false, Some(why)) => match why.char_indices().nth(MOST) {
-            Some((at, _)) => format!("built in ({}…)", &why[..at]),
-            None => format!("built in ({why})"),
+    let from = if cached { "cached" } else { "built in" };
+    match note {
+        None => from.into(),
+        Some(why) => match why.char_indices().nth(MOST) {
+            Some((at, _)) => format!("{from} ({}…)", &why[..at]),
+            None => format!("{from} ({why})"),
         },
     }
 }
@@ -632,7 +632,11 @@ impl<'a> Runner<'a> {
                 // The list to use even when the outcome is Failed (its icons didn't arrive).
                 let outcome = format!("refresh: {:?}", u.styles.outcome);
                 self.swap_styles(u.styles.styles, &outcome, &u.styles.warnings);
-                self.swap_reasons(u.reasons, &format!("refresh: {:?}", u.reasons_outcome));
+                let outcome = match &u.reasons_note {
+                    Some(note) => format!("refresh: {:?} ({note})", u.reasons_outcome),
+                    None => format!("refresh: {:?}", u.reasons_outcome),
+                };
+                self.swap_reasons(u.reasons, &outcome);
                 if u.timed_out {
                     self.say(&format!(
                         "Startup update: stopped after {} s; what hadn't arrived stays as it was",

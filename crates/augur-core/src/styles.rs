@@ -581,13 +581,25 @@ impl Warnings {
     }
 }
 
+/// A character data text must not hold: a control character (line breaks and tabs among them),
+/// the line and paragraph separators, or an invisible format character (zero-width spaces and
+/// joiners, direction marks, embeddings, overrides and isolates, the word joiner, the byte-order
+/// mark). On the overlay each breaks the line, draws a box or nothing, or turns the text around;
+/// quoted in augur.log, a line break would start a line of its own.
+pub(crate) fn unshowable(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{2028}' | '\u{2029}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'
+        )
+}
+
 /// `text` on one line of at most `WARNING_CHARS` characters, with "…" when it was cut. A style's id
 /// is quoted as it's written, so a line break in it would start a line of its own in augur.log:
-/// control characters, and the line and paragraph separators, become spaces.
+/// the characters `unshowable` names become spaces.
 fn one_line(text: &str) -> String {
-    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
     let mut line: String =
-        text.chars().take(WARNING_CHARS).map(|c| if breaks(c) { ' ' } else { c }).collect();
+        text.chars().take(WARNING_CHARS).map(|c| if unshowable(c) { ' ' } else { c }).collect();
     if text.chars().nth(WARNING_CHARS).is_some() {
         line.push('…');
     }
@@ -615,6 +627,15 @@ fn parse_style(mut value: Value, pack: &StylePack) -> Result<(Style, Vec<String>
     if style.goal.is_none() {
         style.targets.clear();
     }
+    // A why is optional (empty while the card-text guard holds it): one that can't be shown goes,
+    // and the style stays.
+    if style.why.chars().any(unshowable) {
+        warnings.push(format!(
+            "style {}: why dropped (a line break, a control or an invisible character)",
+            style.id
+        ));
+        style.why.clear();
+    }
     check(&style, pack).map_err(|e| format!("{}: {e}", style.id))?;
     Ok((style, warnings))
 }
@@ -625,6 +646,9 @@ fn check(s: &Style, pack: &StylePack) -> Result<(), String> {
     }
     if s.play.trim().is_empty() && s.source == Source::Hand {
         return Err("play can't be blank on a hand entry".into());
+    }
+    if [&s.name, &s.play].iter().any(|text| text.chars().any(unshowable)) {
+        return Err("name and play must each be one line, without control or invisible characters".into());
     }
     if s.core.is_empty() {
         return Err("no core augments".into());
@@ -1131,6 +1155,25 @@ pub(crate) mod tests {
         data.augments.retain(|a| a.id != 1004);
         styles.retain_known(&data);
         assert!(styles.style("waltz-wukong").is_none());
+    }
+
+    #[test]
+    fn a_shown_text_that_cannot_be_shown_drops_the_style_or_its_why() {
+        // The overlay draws a style's name, play and why, each on one line.
+        for (field, bad) in [("name", "Missile\nLoop"), ("play", "Cast,\tthen"), ("play", "Cast\u{200B}it")] {
+            let (pack, warnings) = StylePack::from_json(&with_style(|s| s[field] = bad.into())).unwrap();
+            assert!(pack.style("missile-loop").is_none(), "{field}: {bad:?}");
+            assert!(pack.style("waltz-wukong").is_some(), "{field}: the other styles load");
+            assert!(warnings[0].contains("name and play must each be one line"), "{field}: {warnings:?}");
+        }
+        // A why is optional: a broken one goes, and the style stays.
+        let (pack, warnings) =
+            StylePack::from_json(&with_style(|s| s["why"] = "Refunds\u{2029}it".into())).unwrap();
+        assert_eq!(pack.style("missile-loop").map(|s| s.why.as_str()), Some(""));
+        assert_eq!(
+            warnings,
+            ["style missile-loop: why dropped (a line break, a control or an invisible character)"]
+        );
     }
 
     #[test]

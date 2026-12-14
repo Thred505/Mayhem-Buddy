@@ -47,7 +47,7 @@ pub fn bump(current: &Files, published: &Published, rev: &str) -> Result<Bumped,
         None => None,
     };
     let old_reasons = match &published.reasons {
-        Some(s) => Some(Reasons::from_json(s).map_err(|e| format!("{rev}:data/reasons.json: {e}"))?),
+        Some(s) => Some(Reasons::from_json_as_is(s).map_err(|e| format!("{rev}:data/reasons.json: {e}"))?),
         None => None,
     };
 
@@ -205,6 +205,18 @@ mod tests {
         assert_eq!(out.files.styles, STYLES);
         assert_eq!(out.files.icons, ICONS);
         assert!(out.log.iter().any(|l| l.contains("matches abc123")), "{:?}", out.log);
+    }
+
+    #[test]
+    fn a_published_file_with_a_line_no_app_can_show_is_still_bumped_over() {
+        // The rollback after a bad data push: HEAD's file is read only for its version and content.
+        let now = Reasons::from_json(REASONS).unwrap();
+        let published = Published {
+            styles: Some(STYLES.into()),
+            reasons: Some(reasons_v(now.version + 3, "A bell\u{7}")),
+        };
+        let out = bump(&shipped(), &published, "abc123").unwrap();
+        assert_eq!(Reasons::from_json(&out.files.reasons).unwrap().version, now.version + 4);
     }
 
     #[test]

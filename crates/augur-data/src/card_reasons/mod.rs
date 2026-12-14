@@ -159,7 +159,7 @@ pub fn build(input: &Inputs, previous: Option<&str>) -> Result<Built, String> {
 
     let mut next = table(&strong, &weak, &pairs, &feeds);
     if let Some(prev) = previous {
-        let prev = Reasons::from_json(prev).map_err(|e| format!("previous reasons.json: {e}"))?;
+        let prev = Reasons::from_json_as_is(prev).map_err(|e| format!("previous reasons.json: {e}"))?;
         next.version = prev.version;
         // The bench switch is set by hand in data/reasons.json, not built: a rebuild keeps it.
         next.bench_labels = prev.bench_labels;
@@ -484,6 +484,19 @@ mod tests {
             "kept, nothing else new"
         );
         assert_eq!(run(&f, Some(&first.json)).unwrap().reasons.bench_labels, None, "absent stays absent");
+    }
+
+    #[test]
+    fn a_previous_file_with_a_line_no_app_can_show_is_still_built_over() {
+        // The rebuild after a bad data push: the previous file is read only for its version and its
+        // bench switch.
+        let f = fixture();
+        let mut bad = run(&f, None).unwrap().reasons;
+        bad.version = 7;
+        bad.bench_labels = Some(false);
+        bad.strings[0] = "A bell\u{7}".into();
+        let again = run(&f, Some(&bad.to_json())).unwrap().reasons;
+        assert_eq!((again.version, again.bench_labels), (8, Some(false)));
     }
 
     #[test]

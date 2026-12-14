@@ -436,6 +436,21 @@ mod tests {
     }
 
     #[test]
+    fn a_cached_reasons_file_with_a_bad_line_is_used_and_says_what_it_dropped() {
+        let dir = std::env::temp_dir().join(format!("augur-loaded-bad-line-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cached = built_in_reasons();
+        cached.version += 1;
+        // A bad line no entry shows: no card loses its note, and it is still said.
+        cached.strings.push("A bell\u{7}".into());
+        std::fs::write(dir.join(reasons::REASONS_FILE), cached.to_json()).unwrap();
+        let ((_, _, r, _), loaded) = load_data(&dir);
+        assert_eq!(r.version, cached.version);
+        assert!(loaded.reasons.starts_with("cached (reasons: dropped a line that has "), "{loaded:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_built_in_card_reasons_load() {
         assert!(built_in_reasons().version > 0);
     }
