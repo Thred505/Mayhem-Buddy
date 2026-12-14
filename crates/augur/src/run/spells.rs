@@ -121,6 +121,7 @@ impl<'a> Runner<'a> {
             }
         }
         self.client = if self.spells.is_some() { env.client_window() } else { None };
+        self.say_client();
         self.say_lobby();
     }
 
@@ -140,10 +141,34 @@ impl<'a> Runner<'a> {
         self.bench_said = Some(bench);
     }
 
+    /// Say the client window once per champion select: where it is, its monitor's work area and
+    /// scale, then its client area. A minimized client's rect is where Windows parks it: not worth
+    /// saying.
+    fn say_client(&mut self) {
+        if self.client_said {
+            return;
+        }
+        let Some(c) = self.client.filter(|c| !c.minimized) else { return };
+        self.client_said = true;
+        let (r, w, a) = (c.rect, c.work, c.area);
+        self.say(&format!(
+            "Client window {}x{} at {},{}, work area {}x{} at {},{}, scale {:.0}%",
+            r.w,
+            r.h,
+            r.x,
+            r.y,
+            w.w,
+            w.h,
+            w.x,
+            w.y,
+            c.scale * 100.0
+        ));
+        self.say(&format!("Client area {}x{} at {},{}", a.w, a.h, a.x, a.y));
+    }
+
     /// Say a champion's spells once per champion select ("Spells: Annie — Flash + Mark 52.1% /
-    /// ...", or "few games" for a pair without a win rate), the client window once (where it is, its
-    /// monitor's work area and scale), and where the spells window goes whenever that changes, or
-    /// why it's hidden. Behind another window it keeps its place, only hidden.
+    /// ...", or "few games" for a pair without a win rate), and where the spells window goes
+    /// whenever that changes, or why it's hidden. Behind another window it keeps its place, only hidden.
     fn say_lobby(&mut self) {
         let Some(lobby) = self.lobby() else { return };
         // The pair you hold changes without a new line: only the champion's pairs are said.
@@ -157,25 +182,6 @@ impl<'a> Runner<'a> {
                 .collect();
             self.say(&format!("Spells: {} — {}", lobby.spells.champion, pairs.join(" / ")));
             self.spells_said = Some(said);
-        }
-        // A minimized client's rect is where Windows parks it: not worth saying.
-        if !self.client_said
-            && let Some(c) = lobby.client.filter(|c| !c.minimized)
-        {
-            self.client_said = true;
-            let (r, w) = (c.rect, c.work);
-            self.say(&format!(
-                "Client window {}x{} at {},{}, work area {}x{} at {},{}, scale {:.0}%",
-                r.w,
-                r.h,
-                r.x,
-                r.y,
-                w.w,
-                w.h,
-                w.x,
-                w.y,
-                c.scale * 100.0
-            ));
         }
         let place = match lobby.client {
             None => "hidden (no client window)",

@@ -219,6 +219,7 @@ fn the_fake_env_gives_the_client_window_it_was_given() {
     assert_eq!(env.client_window(), None);
     let win = ClientWindow {
         rect: Rect { x: 100, y: 50, w: 1280, h: 720 },
+        area: Rect { x: 100, y: 50, w: 1280, h: 720 },
         work: Rect { x: 0, y: 0, w: 1920, h: 1040 },
         scale: 1.5,
         minimized: false,

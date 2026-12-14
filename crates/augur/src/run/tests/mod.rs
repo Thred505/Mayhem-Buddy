@@ -492,6 +492,18 @@ pub fn spells_of(_pack: &DataPack, _styles: &StylePack, id: i64) -> Option<Lobby
 
 pub const CLIENT_WINDOW: ClientWindow = ClientWindow {
     rect: Rect { x: 500, y: 100, w: 1280, h: 720 },
+    area: Rect { x: 500, y: 100, w: 1280, h: 720 },
+    work: Rect { x: 0, y: 0, w: 1920, h: 1040 },
+    scale: 1.0,
+    minimized: false,
+    foreground: true,
+};
+
+/// A 1024x576 client (the client's smallest size) at 100 % on a 1920x1080 monitor, centred, with
+/// no frame of Windows' own: its client area is the window.
+pub const CLIENT_576: ClientWindow = ClientWindow {
+    rect: Rect { x: 448, y: 232, w: 1024, h: 576 },
+    area: Rect { x: 448, y: 232, w: 1024, h: 576 },
     work: Rect { x: 0, y: 0, w: 1920, h: 1040 },
     scale: 1.0,
     minimized: false,

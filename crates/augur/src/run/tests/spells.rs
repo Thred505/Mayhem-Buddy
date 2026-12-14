@@ -750,3 +750,32 @@ fn a_bench_line_names_each_entry_in_the_client_s_order() {
     assert_eq!(bench_line(&p, &riot::Bench::Champions(vec![0, 1])), "Bench: ? (0), Annie (1)");
     assert_eq!(bench_line(&p, &riot::Bench::Unread("x".into())), "Bench: couldn't read it (x)");
 }
+
+#[test]
+fn augur_log_says_the_client_area_after_the_client_window_once() {
+    let dir = logs_dir("lobby-log-area");
+    let ocr = FakeOcr(None);
+    let t0 = Instant::now();
+    let (mut r, mut env) = in_champ_select(&ocr, &dir, t0, 2400, 1);
+    // A client with a frame of Windows' own: its client area sits inside the window.
+    env.client = Some(ClientWindow { area: Rect { x: 508, y: 131, w: 1264, h: 681 }, ..CLIENT_WINDOW });
+    r.tick(&mut env, t0);
+    r.tick(&mut env, ms(t0, 1000));
+    let log = read_log(&dir, "augur.log");
+    let (window, area) = ("Client window 1280x720 at 500,100, ", "Client area 1264x681 at 508,131\n");
+    assert_eq!((log.matches(window).count(), log.matches(area).count()), (1, 1), "{log}");
+    assert!(log.find(window) < log.find(area), "the window, then its area: {log}");
+    // A 1024x576 client with no frame: its area is the window. The next champion select says it.
+    env.session("Lobby", 2400, 0);
+    r.tick(&mut env, ms(t0, 3000));
+    env.session("ChampSelect", 2400, 0);
+    env.client = Some(CLIENT_576);
+    r.tick(&mut env, ms(t0, 5000));
+    let log = read_log(&dir, "augur.log");
+    assert!(
+        log.contains("Client window 1024x576 at 448,232, work area 1920x1040 at 0,0, scale 100%\n"),
+        "{log}"
+    );
+    assert!(log.contains("Client area 1024x576 at 448,232\n"), "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

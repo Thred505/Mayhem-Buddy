@@ -2,14 +2,15 @@
 
 use crate::run::ClientWindow;
 use augur_core::geometry::Rect;
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GA_ROOTOWNER, GetAncestor, GetForegroundWindow, GetWindowRect, IsIconic, IsWindowVisible,
+    FindWindowExW, GA_ROOTOWNER, GetAncestor, GetClientRect, GetForegroundWindow, GetWindowRect, IsIconic,
+    IsWindowVisible,
 };
 use windows::core::w;
 
@@ -51,6 +52,17 @@ fn shown_rect(hwnd: HWND) -> Option<Rect> {
     Some(rect(r))
 }
 
+/// `hwnd`'s client area on screen: `GetClientRect`'s size at `ClientToScreen`'s corner, as the
+/// overlay window reads its own.
+fn client_area(hwnd: HWND) -> windows::core::Result<Rect> {
+    let (mut corner, mut size) = (POINT::default(), RECT::default());
+    unsafe {
+        ClientToScreen(hwnd, &raw mut corner).ok()?;
+        GetClientRect(hwnd, &raw mut size)?;
+    }
+    Ok(Rect { x: corner.x, y: corner.y, w: size.right - size.left, h: size.bottom - size.top })
+}
+
 /// The League client window, or `None` while there is none or it isn't visible. All in physical
 /// pixels: the process is per-monitor DPI aware. It is in front when the foreground window is it
 /// or one of its own popups.
@@ -77,6 +89,8 @@ pub fn client_window() -> Option<ClientWindow> {
         }
         Some(ClientWindow {
             rect: rect_shown,
+            // An area Windows doesn't give is empty: nothing is placed on it.
+            area: client_area(hwnd).unwrap_or_default(),
             work: rect(info.rcWork),
             scale: if dpi == 0 { 1.0 } else { dpi as f32 / BASE_DPI },
             minimized: IsIconic(hwnd).as_bool(),

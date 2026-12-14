@@ -248,13 +248,17 @@ pub fn overlay_steps(target: Option<Rect>, at: OverlayAt) -> Vec<OverlayStep> {
     steps
 }
 
-/// The League client window (not the game): where it is on screen, the work area and the scale of
-/// its monitor (1.5 at 150 %), and whether it is minimized or in front. All in physical pixels. The
-/// scale is the monitor's, whatever DPI awareness the client runs with: it is the one the overlay
+/// The League client window (not the game): where it is on screen and its client area, the work area
+/// and the scale of its monitor (1.5 at 150 %), and whether it is minimized or in front. All in
+/// physical pixels. The scale is the monitor's, whatever DPI awareness the client runs with: it is the one the overlay
 /// window gets there.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClientAt {
     pub rect: Rect,
+    /// Its client area: `GetClientRect`'s size at `ClientToScreen`'s corner. The bench's places are
+    /// fractions of it. The same as `rect` for a client without a frame of Windows' own; empty when
+    /// Windows doesn't say.
+    pub area: Rect,
     pub work: Rect,
     pub scale: f32,
     pub minimized: bool,
@@ -1393,7 +1397,7 @@ mod spells_place_tests {
     const TALL: Vec2 = vec2(300.0, 1100.0);
 
     fn at(rect: Rect, work: Rect, scale: f32) -> ClientAt {
-        ClientAt { rect, work, scale, minimized: false, foreground: true }
+        ClientAt { rect, area: rect, work, scale, minimized: false, foreground: true }
     }
 
     /// Where the spells go, and the window's rect there with the layout's size.
