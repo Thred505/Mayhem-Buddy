@@ -7,6 +7,7 @@
 use crate::builds::{self, ChampionBuilds};
 use crate::items::Items;
 use crate::paths;
+use crate::starts::{self, Starts};
 use augur_core::fetch::{Fetch, text};
 use augur_core::styles::{FourthItem, ItemPath};
 use serde::{Deserialize, Serialize};
@@ -31,8 +32,9 @@ pub const MIN_PAIRS_TO_JUDGE: usize = 5;
 pub const MAX_PAIRS: usize = 3;
 /// Goes up whenever the pair rule above, the build rule (`builds`) or the path rule (`paths`)
 /// changes, so a saved digest made by an older rule is read again instead of reused. 6: builds
-/// keep their starting items. 7: each champion's item paths and 4th items, with their lifts.
-pub const RULE: u32 = 7;
+/// keep their starting items. 7: each champion's item paths and 4th items, with their lifts. 8: each
+/// champion's starting sets on its first item path, with their lifts.
+pub const RULE: u32 = 8;
 const MAX_FILE: usize = 2 * 1024 * 1024;
 /// `data/versions.json` is a few hundred bytes.
 const VERSIONS_MAX_BYTES: u64 = 64 * 1024;
@@ -78,6 +80,10 @@ pub struct Digest {
     /// Champion id -> its 4th items, best lift first (`paths::aramkit_fourth`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub fourth: BTreeMap<i64, Vec<FourthItem>>,
+    /// Champion id -> its starting sets and whether they follow its first item path (`starts::choose`).
+    /// Ids and lifts only.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub starts: BTreeMap<i64, Starts>,
 }
 
 /// What a build's items add up to, judged from the items and not from ARAMKit's own build names
@@ -180,6 +186,8 @@ pub struct Judged {
     pub paths: Vec<ItemPath>,
     /// Its 4th items, best lift first; none without an average.
     pub fourth: Vec<FourthItem>,
+    /// Its starting sets; `None` when no route gives one.
+    pub starts: Option<Starts>,
 }
 
 /// The chain pairs of one champion file (`judge`); only the tests read them alone now.
@@ -191,8 +199,8 @@ pub fn synergy_pairs(details_json: &str) -> Result<Vec<[i64; 2]>, String> {
 /// The pairs in one champion file with `MIN_GAMES` or more ("judged"), measured against the
 /// median lift of the judged pairs: those that clear the chain bar and those that clear the lower
 /// row-3 bar. A champion with fewer than `MIN_PAIRS_TO_JUDGE` judged pairs gets neither. It also
-/// reads the champion's builds (`builds::read`), its main build family, and its item paths and 4th
-/// items.
+/// reads the champion's builds (`builds::read`), its main build family, its item paths and 4th
+/// items, and its starting sets.
 pub fn judge(details_json: &str, items: &Items) -> Result<Judged, String> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -240,7 +248,7 @@ pub fn judge(details_json: &str, items: &Items) -> Result<Judged, String> {
     let main_build = main_family(
         archetypes.iter().map(|a| (archetype_family(&a.key, a.sets(), items), a.sample_count)).collect(),
     );
-    let builds = builds::read(archetypes, &d.items.unfiltered, items);
+    let mut builds = builds::read(archetypes, &d.items.unfiltered, items);
     // Item paths compare each build with the champion's own average, from the same file.
     let (paths, fourth) = match d.champion.and_then(|c| c.stats).and_then(|s| s.win_rate) {
         Some(average) => (
@@ -249,6 +257,12 @@ pub fn judge(details_json: &str, items: &Items) -> Result<Judged, String> {
         ),
         None => (Vec::new(), Vec::new()),
     };
+    let main_keys = builds.as_ref().and_then(|b| b.builds.first()).map(|b| b.keys.as_slice());
+    let starts = starts::choose(&d.builds.filtered.archetypes, paths.first(), archetypes, main_keys, items);
+    // Augurs from before the starting sets read the main build's starters: give them the first set.
+    if let (Some(b), Some(s)) = (builds.as_mut().and_then(|c| c.builds.first_mut()), &starts) {
+        b.starters = s.sets[0].items.clone();
+    }
     let alone: HashMap<i64, f64> = d.augments.all.iter().map(|a| (a.id, a.win_rate)).collect();
     let mut judged: Vec<([i64; 2], f64)> = Vec::new();
     for p in d.augment_combinations.iter().filter(|p| p.sample_count >= MIN_GAMES) {
@@ -260,7 +274,7 @@ pub fn judge(details_json: &str, items: &Items) -> Result<Judged, String> {
         }
     }
     if judged.len() < MIN_PAIRS_TO_JUDGE {
-        return Ok(Judged { main_build, builds, paths, fourth, ..Judged::default() });
+        return Ok(Judged { main_build, builds, paths, fourth, starts, ..Judged::default() });
     }
     let mut lifts: Vec<f64> = judged.iter().map(|j| j.1).collect();
     lifts.sort_by(f64::total_cmp);
@@ -278,7 +292,7 @@ pub fn judge(details_json: &str, items: &Items) -> Result<Judged, String> {
         .take(MAX_PAIRS)
         .collect();
     chains.sort();
-    Ok(Judged { chains, strong, main_build, builds, paths, fourth })
+    Ok(Judged { chains, strong, main_build, builds, paths, fourth, starts })
 }
 
 /// One archetype's family from its items, not its key. `sets` are its profiles: games and item
@@ -346,6 +360,7 @@ pub fn check_against(before: &Digest, next: &Digest) -> Result<(), String> {
         ("builds", before.builds.len(), next.builds.len()),
         ("item paths", before.paths.len(), next.paths.len()),
         ("4th items", before.fourth.len(), next.fourth.len()),
+        ("starting items", before.starts.len(), next.starts.len()),
     ];
     let low: Vec<String> = parts
         .iter()
@@ -360,6 +375,24 @@ pub fn check_against(before: &Digest, next: &Digest) -> Result<(), String> {
          this little, delete data/{DIGEST_FILE} and build again to take it",
         next.data_path,
         low.join(", ")
+    ))
+}
+
+/// A champion's starts follow its first item path unless that path's routes give none. Thin data
+/// early in a patch falls back for some, so under half of the champions with ARAMKit paths taking
+/// theirs from it means the paths and the starts no longer meet (a renamed field, a changed scope):
+/// the build stops, unsaved.
+#[allow(dead_code)] // The digest build calls it next.
+pub fn check_starts(next: &Digest) -> Result<(), String> {
+    let on_path = next.starts.values().filter(|s| s.on_path).count();
+    let with_paths = next.paths.len();
+    if on_path * 2 >= with_paths {
+        return Ok(());
+    }
+    Err(format!(
+        "ARAMKit {}: starting items follow the first item path for {on_path} of {with_paths} champions with \
+         paths, under half. Its format may have changed, so the digest isn't saved",
+        next.data_path
     ))
 }
 
@@ -416,6 +449,7 @@ pub fn fetch_digest(
         builds: BTreeMap::new(),
         paths: BTreeMap::new(),
         fourth: BTreeMap::new(),
+        starts: BTreeMap::new(),
     });
     let rankings = format!("{base}/{data_path}/stats/all/champion-rankings.json");
     let ids = fetch
@@ -450,6 +484,9 @@ pub fn fetch_digest(
                 if !found.fourth.is_empty() {
                     digest.fourth.insert(id, found.fourth);
                 }
+                if let Some(s) = found.starts {
+                    digest.starts.insert(id, s);
+                }
                 digest.done.push(id);
             }
             Err(e) => {
@@ -479,6 +516,7 @@ fn read_champion(
 #[cfg(test)]
 mod tests {
     use crate::starts;
+    use augur_core::styles::StartSet;
     /// True when every number in the value is a whole number (no leaked rate).
     fn whole(v: &serde_json::Value) -> bool {
         match v {
@@ -899,7 +937,7 @@ mod tests {
             "no counts and no rates but lifts: {json}"
         );
         assert_eq!(Digest::from_json(&json).unwrap(), d);
-        assert_eq!(RULE, 7, "digests from before item paths are read again");
+        assert_eq!(RULE, 8, "digests from before the starting sets are read again");
     }
 
     #[test]
@@ -960,6 +998,62 @@ mod tests {
         assert_eq!(fetch_digest(&f, "B", Some(&stale), Duration::ZERO, &items(), "16.23.1").unwrap(), d);
     }
 
+    #[test]
+    fn a_champion_s_starts_follow_its_first_path_and_its_main_build_takes_the_first_set() {
+        // Jinx-like: one crit profile in the filtered scope (the path) whose route starts Long Sword +
+        // B. F. Sword most and Doran's Blade better; the unfiltered main build starts Lost Chapter most.
+        let starters = |sets: &[(u64, f64, &[i64])]| {
+            let list: Vec<String> = (sets.iter())
+                .map(|(n, w, ids)| {
+                    let ids: Vec<String> = ids.iter().map(|i| format!(r#"{{"id": {i}}}"#)).collect();
+                    format!(r#"{{"sampleCount": {n}, "winRate": {w}, "items": [{}]}}"#, ids.join(","))
+                })
+                .collect();
+            list.join(",")
+        };
+        let profile = |starts: &str| {
+            format!(
+                r#"{{"sampleCount": 50000, "winRate": 0.52, "itemSet": [{{"id": 3031}}, {{"id": 3032}}, {{"id": 3036}}],
+                    "routes": [{{"sampleCount": 50000, "winRate": 0.52,
+                    "purchaseOrder": [{{"id": 3032}}, {{"id": 3031}}, {{"id": 3036}}], "starters": [{starts}]}}]}}"#
+            )
+        };
+        let path = profile(&starters(&[(20_000, 0.52, &[1036, 1038]), (5_000, 0.55, &[1055])]));
+        let main = profile(&starters(&[(30_000, 0.5, &[3802])]));
+        let file = format!(
+            r#"{{"champion": {{"stats": {{"winRate": 0.5}}}}, "augments": {{"all": []}},
+                 "builds": {{"filtered": {{"archetypes": [{{"key": "crit", "sampleCount": 50000, "profiles": [{path}]}}]}},
+                            "unfiltered": {{"archetypes": [{{"key": "crit", "sampleCount": 50000, "profiles": [{main}]}}]}}}}}}"#
+        );
+        let j = judge(&file, &crate::builds::tests::items()).unwrap();
+        let s = j.starts.unwrap();
+        // 5,000 x 0.03 / 6,000 = 0.025.
+        assert_eq!(
+            (s.on_path, s.sets),
+            (
+                true,
+                vec![StartSet { items: vec![1036, 1038], lift: 0 }, StartSet { items: vec![1055], lift: 25 }]
+            )
+        );
+        assert_eq!(
+            j.builds.unwrap().builds[0].starters,
+            vec![1036, 1038],
+            "installed Augurs read the first set"
+        );
+    }
+
+    #[test]
+    fn under_half_the_champions_with_paths_on_their_path_stops_the_build() {
+        let mut d = sized(4);
+        let on = |on_path: bool| Starts { on_path, sets: vec![StartSet { items: vec![1055], lift: 0 }] };
+        d.starts = BTreeMap::from([(1, on(true)), (2, on(true)), (3, on(false))]);
+        assert_eq!(check_starts(&d), Ok(()), "2 of 4");
+        d.starts.insert(2, on(false));
+        let err = check_starts(&d).unwrap_err();
+        assert!(err.contains("follow the first item path for 1 of 4 champions"), "{err}");
+        assert_eq!(check_starts(&Digest::default()), Ok(()), "no paths, nothing to follow");
+    }
+
     /// A complete digest with `n` champions in each part.
     fn sized(n: i64) -> Digest {
         let ids = 1..=n;
@@ -970,7 +1064,8 @@ mod tests {
             strong: ids.clone().map(|i| (i, vec![[1, 2]])).collect(),
             builds: ids.clone().map(|i| (i, ChampionBuilds::default())).collect(),
             paths: ids.clone().map(|i| (i, Vec::new())).collect(),
-            fourth: ids.map(|i| (i, Vec::new())).collect(),
+            fourth: ids.clone().map(|i| (i, Vec::new())).collect(),
+            starts: ids.map(|i| (i, Starts { on_path: true, sets: Vec::new() })).collect(),
             ..Digest::default()
         }
     }
@@ -982,9 +1077,11 @@ mod tests {
         let mut thin = sized(10);
         thin.strong = sized(4).strong;
         thin.fourth.clear();
+        thin.starts.clear();
         let err = check_against(&before, &thin).unwrap_err();
         assert!(err.contains("strong pairs for 4 champions, down from 10"), "{err}");
         assert!(err.contains("4th items for 0 champions, down from 10"), "{err}");
+        assert!(err.contains("starting items for 0 champions, down from 10"), "{err}");
         assert!(!err.contains("builds") && !err.contains("item paths"), "{err}");
         assert!(err.contains("isn't saved") && err.contains("delete data/sources/aramkit.json"), "{err}");
         assert_eq!(check_against(&sized(1), &sized(0)).map_err(|e| e.contains("down from 1")), Err(true));
@@ -1015,7 +1112,7 @@ mod tests {
     #[test]
     fn the_rule_number_goes_with_the_rule_constants() {
         // Raise RULE when any of these changes, so saved digests are read again; then update both.
-        assert_eq!(RULE, 7);
+        assert_eq!(RULE, 8);
         assert_eq!(
             (MIN_GAMES, MIN_LIFT_OVER_MEDIAN, STRONG_LIFT_OVER_MEDIAN, MIN_PAIRS_TO_JUDGE, MAX_PAIRS),
             (2000, 0.03, 0.015, 5, 3)

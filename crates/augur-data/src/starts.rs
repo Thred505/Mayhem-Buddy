@@ -25,7 +25,6 @@ pub const MAX_START_ITEMS: usize = 4;
 
 /// A champion's starting sets as the digest keeps them.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[allow(dead_code)] // The digest build reads it next.
 pub struct Starts {
     /// They come from the routes of the champion's first item path; else from its main build's.
     #[serde(default)]
@@ -135,7 +134,6 @@ fn within(small: &[i64], big: &[i64]) -> bool {
 
 /// The routes of the profiles in `filtered` (the scope the item paths come from) whose three items
 /// are `path`'s, in any order, over all its archetypes.
-#[allow(dead_code)] // The digest build calls it next.
 pub fn path_routes<'a>(filtered: &'a [Archetype], path: &ItemPath) -> Vec<&'a Route> {
     let matches = |ids: Vec<i64>| same_items(&ids, &path.items);
     (filtered.iter().flat_map(|a| &a.profiles))
@@ -145,7 +143,6 @@ pub fn path_routes<'a>(filtered: &'a [Archetype], path: &ItemPath) -> Vec<&'a Ro
 }
 
 /// The routes of the archetypes in `unfiltered` whose keys are the main build's (`keys`).
-#[allow(dead_code)] // The digest build calls it next.
 pub fn build_routes<'a>(unfiltered: &'a [Archetype], keys: &[String]) -> Vec<&'a Route> {
     (unfiltered.iter().filter(|a| keys.contains(&a.key)))
         .flat_map(|a| &a.profiles)
@@ -155,7 +152,6 @@ pub fn build_routes<'a>(unfiltered: &'a [Archetype], keys: &[String]) -> Vec<&'a
 
 /// A champion's starts: from its first item path's routes (`path_routes`), else from its main
 /// build's (`build_routes`); `None` when neither gives one.
-#[allow(dead_code)] // The digest build calls it next.
 pub fn choose(
     filtered: &[Archetype],
     first: Option<&ItemPath>,
