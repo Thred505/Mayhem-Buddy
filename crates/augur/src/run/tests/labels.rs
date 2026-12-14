@@ -201,6 +201,34 @@ fn a_new_champion_select_starts_from_an_empty_bench_with_none_of_the_last_one_s_
 }
 
 #[test]
+fn a_new_champion_select_starts_before_you_hold_a_champion_even_when_its_first_read_fails() {
+    let dir = logs_dir("bench-forgotten");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let (mut r, mut env) = on_the_bench(&ocr, &dir, t0);
+    r.tick(&mut env, t0);
+    r.tick(&mut env, ms(t0, 500));
+    assert_eq!(r.overlay().bench.len(), 2);
+    assert!(r.spells_champion.is_some(), "holding a champion");
+    // The client leaves champion select; the champion held goes with it.
+    env.session("Lobby", 2400, 0);
+    r.tick(&mut env, ms(t0, 2000));
+    assert!(r.overlay().is_empty(), "out of champion select");
+    assert!(r.spells_champion.is_none(), "nothing held once champion select is over");
+    // The next champion select's first read doesn't answer.
+    env.session("ChampSelect", 2400, 0);
+    env.timed_out.push(riot::CHAMP_SELECT.into());
+    r.tick(&mut env, ms(t0, 4000));
+    assert!(r.overlay().is_empty());
+    let log = read_log(&dir, "augur.log");
+    let new = log.rfind("Bench labels: shown\n").expect("the first champion select's labels");
+    let after = &log[new..];
+    let first = after.lines().skip(1).find(|l| l.contains("Bench labels:"));
+    assert!(first.is_some_and(|l| l.ends_with("Bench labels: hidden (before you hold a champion)")), "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_client_area_that_isn_t_16_9_or_is_too_small_or_is_out_of_its_window_gets_no_labels() {
     let dir = logs_dir("bench-shape");
     let ocr = three_cards();

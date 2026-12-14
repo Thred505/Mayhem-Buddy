@@ -64,7 +64,8 @@ impl<'a> Runner<'a> {
     }
 
     /// Whether the client is in a Mayhem champion select, from a gameflow read at `now`. Going in,
-    /// the champion is read at once; going out (the game loads, a dodge, the lobby) the spells go.
+    /// the champion is read at once; going out (the game loads, a dodge, the lobby) the spells and the
+    /// champion held go.
     fn champ_select_is(&mut self, on: bool, now: Instant) {
         if on == self.champ_select {
             return;
@@ -72,7 +73,8 @@ impl<'a> Runner<'a> {
         self.champ_select = on;
         self.next_lobby = now;
         if !on {
-            (self.spells, self.client, self.spells_said, self.panel_said) = (None, None, None, None);
+            (self.spells, self.spells_champion) = (None, None);
+            (self.client, self.spells_said, self.panel_said) = (None, None, None);
             self.set = None;
             self.client_said = false;
             (self.bench_said, self.bench_lines) = (None, 0);
