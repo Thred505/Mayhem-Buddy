@@ -290,7 +290,7 @@ pub fn run(pack: &augur_core::pack::DataPack, logs: &std::path::Path) -> Result<
                             format!("Cards up but unread ({} OCR lines)", reading.lines.len())
                         };
                         if evidence {
-                            match save_band(logs, &bgra, w, h, 20) {
+                            match save_band(logs, &bgra, w, h, crate::run::BANDS_KEPT) {
                                 Ok(path) => {
                                     log.say(&format!("{what}. Saved {}", augur_core::cache::file_name(&path)))
                                 }

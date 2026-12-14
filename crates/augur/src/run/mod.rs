@@ -79,7 +79,7 @@ const HISTORY_TRIES: [Duration; 5] = [
 ];
 /// Game logs kept in the logs folder, and title bands kept as evidence.
 const GAME_LOGS: usize = 20;
-const BANDS_KEPT: usize = 20;
+pub(crate) const BANDS_KEPT: usize = 20;
 /// The Live Client field-name files kept (`live-fields-*.txt`, one a game): as many as the game logs,
 /// so each game log's line names a file that is still there.
 const LIVE_FIELDS_KEPT: usize = GAME_LOGS;

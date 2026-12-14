@@ -1,6 +1,6 @@
 //! The cheap check before any OCR: are the augment cards on screen? It reads 114 pixels of a
-//! capture and takes microseconds. Adapted from Hexsight's `cards_visible`
-//! (github.com/bard58/hexsight, MIT; see THIRD-PARTY-NOTICES.md).
+//! capture (266 when the three-card places don't find two cards) and takes microseconds. Adapted
+//! from Hexsight's `cards_visible` (github.com/bard58/hexsight, MIT; see THIRD-PARTY-NOTICES.md).
 
 use crate::geometry::{CAPTURE_HEIGHT, CAPTURE_TOP, CARD_INNER, CARD_PITCH, CARD_RIM, Layout};
 
