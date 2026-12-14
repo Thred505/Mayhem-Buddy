@@ -147,6 +147,9 @@ impl Launcher<'_> {
             let _over = Over(&status);
             // A bug in the work mustn't leave nothing running: see below.
             let work = || self.download_and_run(installed, manifest, bytes, &status);
+            // The panic hook words its line by this: a bug here doesn't stop the launcher. Held here,
+            // on whichever thread runs the work, not around `with_splash`.
+            let _in_update = crate::bug::InUpdate::enter();
             started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok();
         });
         started.unwrap_or_else(|| {
@@ -347,6 +350,9 @@ mod tests {
         splashes: Mutex<Vec<(Version, bool, Phase)>>,
         /// The clock, in Unix seconds; 0 is the real one, which the skip file's time is written by.
         now: AtomicU64,
+        /// Runs the work on a thread of its own, as Windows does while the splash shows, rather than
+        /// on the caller's, as Windows does without a thread for it.
+        threaded: bool,
     }
 
     struct FakeChild(Watch);
@@ -394,7 +400,13 @@ mod tests {
             if self.skip {
                 status.ask_skip();
             }
-            work();
+            if self.threaded {
+                std::thread::scope(|s| {
+                    s.spawn(&mut *work);
+                });
+            } else {
+                work();
+            }
             self.splashes.lock().unwrap().push((status.version, status.first_install, status.phase()));
         }
 
@@ -511,6 +523,55 @@ mod tests {
         ) -> Result<u64, String> {
             // A panic without the panic hook's message on stderr.
             std::panic::resume_unwind(Box::new("a bug in the download"));
+        }
+    }
+
+    /// GitHub whose app download hits a bug, noting where each call ran: in the update's work or
+    /// not.
+    struct NotedBug(FakeNet, Mutex<Vec<(&'static str, bool)>>);
+
+    impl Net for NotedBug {
+        fn get(&self, url: &str, cap: u64) -> Result<Vec<u8>, String> {
+            self.1.lock().unwrap().push(("get", crate::bug::in_update()));
+            self.0.get(url, cap)
+        }
+
+        fn download(
+            &self,
+            _url: &str,
+            _cap: u64,
+            _out: &mut dyn std::io::Write,
+            _progress: &mut dyn FnMut(u64) -> bool,
+        ) -> Result<u64, String> {
+            self.1.lock().unwrap().push(("download", crate::bug::in_update()));
+            // A panic without the panic hook's message on stderr.
+            std::panic::resume_unwind(Box::new("a bug in the download"));
+        }
+    }
+
+    #[test]
+    fn a_bug_in_the_update_s_work_is_one_the_panic_hook_calls_caught() {
+        // On the work's own thread, as Windows runs it while the splash shows, and on the caller's,
+        // as without a thread for it.
+        for threaded in [true, false] {
+            let w = World::new(&format!("flow-update-bug-noted-{threaded}"));
+            w.install("0.5.0", b"MZ app 0.5.0");
+            let net = NotedBug(w.github("0.6.0", b"MZ app 0.6.0"), Mutex::new(Vec::new()));
+            let system = FakeSystem { threaded, ..FakeSystem::default() };
+            let launcher =
+                Launcher { layout: &w.layout, net: &net, system: &system, keys: &w.keys, log: &w.log };
+            assert!(launcher.start());
+            let calls = net.1.lock().unwrap().clone();
+            // The update check runs before the work, on the launcher's own thread: a bug there ends
+            // the launcher.
+            let gets: Vec<bool> = calls.iter().filter(|(what, _)| *what == "get").map(|(_, c)| *c).collect();
+            assert!(!gets.is_empty() && gets.iter().all(|c| !c), "threaded {threaded}: {calls:?}");
+            let downloads: Vec<_> = calls.iter().filter(|(what, _)| *what == "download").copied().collect();
+            assert_eq!(downloads, [("download", true)], "threaded {threaded}");
+            // Inline, the mark came off this thread when update's work closure returned; threaded,
+            // this thread never had it.
+            assert!(!crate::bug::in_update());
+            assert_eq!(system.started(), vec![(b"MZ app 0.5.0".to_vec(), None)]);
         }
     }
 

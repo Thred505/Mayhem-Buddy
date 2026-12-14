@@ -4,6 +4,7 @@
 //! won't start. Everything but the Windows glue (in `main.rs`) is here, so `cargo test` runs it on
 //! Linux.
 
+pub mod bug;
 pub mod check;
 pub mod flow;
 pub mod install;

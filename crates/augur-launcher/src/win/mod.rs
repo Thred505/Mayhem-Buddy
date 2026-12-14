@@ -40,11 +40,9 @@ pub fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let layout = Layout::from_env();
     let log = Log::new(layout.log(), stamp);
-    // A panic would end the launcher without a word (it has no console), so it goes to the log.
-    let log_path = layout.log();
-    std::panic::set_hook(Box::new(move |info| {
-        Log::new(log_path.clone(), stamp).line(&format!("the launcher stopped: {info}"));
-    }));
+    // A panic goes to the log: one in the update's work is caught and the launcher goes on; any
+    // other ends it.
+    augur_launcher::bug::log_panics(layout.log(), stamp);
     let net = Http::new();
     let launcher =
         Launcher { layout: &layout, net: &net, system: &Windows, keys: augur_sign::KEYS, log: &log };
