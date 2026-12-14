@@ -1,6 +1,7 @@
 //! The build, the starting items, and the line said while dead.
 
 use super::*;
+use augur_core::builds::{PathRow, RowItem};
 
 impl<'a> Runner<'a> {
     /// A fresh build from the game, with the game's clock and what it says of your items: once a
@@ -34,9 +35,9 @@ impl<'a> Runner<'a> {
         }
         if self.watcher.game().is_some_and(|g| g.champion.is_some()) {
             let first = self.start.baseline().is_none();
-            let starters = self.starters();
-            let (items, not_buys) = self.buys_counted(&build.items, &starters, facts);
-            let end = self.start.answer(&items, &[starters.clone()], clock, game_start, now);
+            let starts = self.starts();
+            let (items, not_buys) = self.buys_counted(&build.items, &starts, facts);
+            let end = self.start.answer(&items, &starts, clock, game_start, now);
             if first {
                 // The only build log line that writes ×N: it reports what `Build.items` holds, stacks included.
                 let line = format!("Start baseline: holding {}", self.holding(&build.items));
@@ -73,17 +74,17 @@ impl<'a> Runner<'a> {
 
     /// The items `held` the starting items count, and the others by base id with why: an item the
     /// game gives free (its price is 0) isn't a buy, nor one without a price that the list doesn't
-    /// name. A starter, a potion and the `NOT_A_BUY` items are never left out here.
+    /// name. An item in either starting set, a potion and the `NOT_A_BUY` items are never left out here.
     fn buys_counted(
         &self,
         held: &[i64],
-        starters: &[i64],
+        starts: &[Vec<i64>],
         facts: &BTreeMap<i64, ItemFacts>,
     ) -> (Vec<i64>, Vec<(i64, &'static str)>) {
         let (mut kept, mut not_buys) = (Vec::new(), Vec::new());
         for &id in held {
             let base = base_item(id);
-            let known = starters.iter().any(|s| base_item(*s) == base)
+            let known = starts.iter().flatten().any(|s| base_item(*s) == base)
                 || POTIONS.contains(&base)
                 || NOT_A_BUY.contains(&base);
             let named = self.styles.as_ref().is_some_and(|s| s.items.contains_key(&base));
@@ -113,11 +114,11 @@ impl<'a> Runner<'a> {
         }
     }
 
-    /// Your champion's main build's starting items, as the list has them.
-    fn starters(&self) -> Vec<i64> {
+    /// Your champion's starting sets (`start::sets`), each as the list has it.
+    fn starts(&self) -> Vec<Vec<i64>> {
         let champion = self.watcher.game().and_then(|g| g.champion);
         let data = self.styles.as_ref().zip(champion).and_then(|(s, c)| s.champions.get(&c));
-        data.and_then(|d| d.builds.first()).map(|b| b.starters.clone()).unwrap_or_default()
+        data.map(|d| augur_core::start::sets(d).into_iter().map(|s| s.items).collect()).unwrap_or_default()
     }
 
     /// "Health Potion ×2, item 2052": item ids held once per copy, named by base id, in the order
@@ -245,8 +246,30 @@ fn game_clock(into: Duration) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-/// The Start tracker's items, a repeated one with how many are left: "Doran's Ring, Dagger ×2".
+/// Path rows as the logs write them: each row's items you don't own (`all owned` when none are left),
+/// with a measured row's ± ("(+3.4%)", or "(+0.4%, popular)" for the Start's popular row), the second
+/// row after "; or". `item` names each item, given its row.
+fn rows_text(rows: &[PathRow], item: impl Fn(usize, &RowItem) -> String) -> String {
+    let rows: Vec<String> = (rows.iter().enumerate())
+        .map(|(k, row)| {
+            let left: Vec<String> = row.items.iter().filter(|i| !i.owned).map(|i| item(k, i)).collect();
+            let items = if left.is_empty() { "all owned".to_string() } else { left.join(", ") };
+            match (row.lift, row.popular) {
+                (Some(lift), true) => format!("{items} ({}%, popular)", lift_number(lift)),
+                (Some(lift), false) => format!("{items} ({}%)", lift_number(lift)),
+                (None, _) => items,
+            }
+        })
+        .collect();
+    rows.join("; or ")
+}
+
+/// The Start tracker's items, a repeated one with how many are left: "Doran's Ring, Dagger ×2"; or,
+/// with two sets, its rows (`rows_text`).
 fn start_items(start: &Combo) -> String {
+    if !start.rows.is_empty() {
+        return rows_text(&start.rows, |_, i| i.item.name.clone());
+    }
     let names: Vec<String> = start
         .items
         .iter()
@@ -267,17 +290,8 @@ pub(super) fn dead_line(dead: &Dead, destiny: Option<i64>, name: impl Fn(i64) ->
         let buy = if items.is_empty() { String::new() } else { format!("; buy {}", items.join(", ")) };
         return format!("Dead: {}{buy}", dead.title);
     }
-    let rows: Vec<String> = (dead.rows.iter().enumerate())
-        .map(|(k, row)| {
-            let left: Vec<String> = (row.items.iter().filter(|i| !i.owned))
-                .map(|i| if k == 0 { mark(i.item.id, i.item.name.clone()) } else { i.item.name.clone() })
-                .collect();
-            let items = if left.is_empty() { "all owned".to_string() } else { left.join(", ") };
-            match row.lift {
-                Some(lift) => format!("{items} ({}%)", lift_number(lift)),
-                None => items,
-            }
-        })
-        .collect();
-    format!("Dead: {}; buy {}", dead.title, rows.join("; or "))
+    let item = |k: usize, i: &RowItem| {
+        if k == 0 { mark(i.item.id, i.item.name.clone()) } else { i.item.name.clone() }
+    };
+    format!("Dead: {}; buy {}", dead.title, rows_text(&dead.rows, item))
 }

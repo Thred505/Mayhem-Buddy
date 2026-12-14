@@ -5,7 +5,7 @@ use augur_core::geometry::{Layout, card_frames};
 use augur_core::lobby::SpellPair;
 use augur_core::overlay::{Grade, Item};
 use augur_core::pack::{Augment, Champion, Rarity};
-use augur_core::styles::{BuildOption, Family, FourthItem, ItemPath, Refreshed};
+use augur_core::styles::{BuildOption, Family, FourthItem, ItemPath, Refreshed, StartSet};
 use std::collections::HashMap;
 
 mod client;
@@ -307,6 +307,18 @@ pub fn start_styles() -> StylePack {
         (2003, "Health Potion".to_string()),
         (1001, "Boots".to_string()),
     ]);
+    styles
+}
+
+/// `start_styles` with two starting sets for Annie: her starters (+0.4) and a better-winning Long
+/// Sword and Guardian's Blade (+2.8).
+pub fn two_start_styles() -> StylePack {
+    let mut styles = start_styles();
+    styles.champions.get_mut(&1).unwrap().starts = vec![
+        StartSet { items: vec![1056, 1042, 1042, 2003], lift: 4 },
+        StartSet { items: vec![1036, 3177], lift: 28 },
+    ];
+    styles.items.extend([(1036, "Long Sword".to_string()), (3177, "Guardian's Blade".to_string())]);
     styles
 }
 

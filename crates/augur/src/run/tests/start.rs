@@ -1,16 +1,72 @@
 use super::*;
 
-/// A Mayhem game from `t0` with the start list: League in front at `CLIENT` with no cards up,
-/// the game's clock at `clock` s in its answers, holding `held`. One pass at `t0`, which reads the
-/// game's first answer.
-fn start_game(r: &mut Runner, env: &mut FakeEnv, t0: Instant, clock: f64, held: &[(i64, u32)]) {
-    r.swap_styles(start_styles(), "built in", &[]);
+/// A Mayhem game from `t0` with `styles`: League in front at `CLIENT` with no cards up, the game's
+/// clock at `clock` s in its answers, holding `held`. One pass at `t0`, which reads the game's first
+/// answer.
+fn start_game_with(
+    r: &mut Runner,
+    env: &mut FakeEnv,
+    t0: Instant,
+    clock: f64,
+    held: &[(i64, u32)],
+    styles: StylePack,
+) {
+    r.swap_styles(styles, "built in", &[]);
     in_mayhem_game(env);
     env.running(t0, clock);
     env.build_with(3, false, held);
     env.window = Some(Window { rect: CLIENT, foreground: true });
     env.screen = Some(capture_of(&screen_with_cards(false)).0);
     tick_at(r, env, t0);
+}
+
+/// `start_game_with` and the start list (`start_styles`).
+fn start_game(r: &mut Runner, env: &mut FakeEnv, t0: Instant, clock: f64, held: &[(i64, u32)]) {
+    start_game_with(r, env, t0, clock, held, start_styles());
+}
+
+#[test]
+fn two_starts_show_two_rows_and_either_set_bought_or_an_item_in_neither_ends_the_start() {
+    for (name, held, line) in [
+        ("start-two-best", &[(1036, 1), (3177, 1)][..], "Start gone: all bought"),
+        ("start-two-popular", &[(1056, 1), (1042, 1), (1042, 1)][..], "Start gone: all bought"),
+        ("start-two-off", &[(1036, 1), (1001, 1)][..], "Start gone: bought Boots"),
+    ] {
+        let dir = logs_dir(name);
+        let ocr = FakeOcr(Some(vec![]));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        start_game_with(&mut r, &mut env, t0, 0.0, &[], two_start_styles());
+        tick_until(&mut r, &mut env, t0, 0, 10_000);
+        let c = r.overlay().combo.filter(|c| c.title == "Start").expect("the Start");
+        let rows: Vec<(Vec<&str>, Option<i16>, bool)> = (c.rows.iter())
+            .map(|r| (r.items.iter().map(|i| i.item.name.as_str()).collect(), r.lift, r.popular))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (vec!["Long Sword", "Guardian's Blade"], Some(28), false),
+                (vec!["Doran's Ring", "Dagger", "Dagger"], Some(4), true),
+            ],
+            "{name}"
+        );
+        env.build_with(3, false, &[(1036, 1)]);
+        tick_until(&mut r, &mut env, t0, 10_000, 12_000);
+        assert!(r.overlay().combo.is_some_and(|c| c.title == "Start"), "{name}: Long Sword is in a set");
+        env.build_with(3, false, held);
+        tick_until(&mut r, &mut env, t0, 12_000, 14_000);
+        assert!(r.overlay().combo.is_none_or(|c| c.title != "Start"), "{name}");
+        let game = read_log(&dir, "game-");
+        assert_eq!(game.matches(line).count(), 1, "{game}");
+        assert!(
+            game.contains(
+                "Start: Long Sword, Guardian's Blade (+2.8%); or Doran's Ring, Dagger, Dagger (+0.4%, popular) (at 0:"
+            ),
+            "{game}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[test]
