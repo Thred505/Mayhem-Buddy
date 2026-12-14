@@ -58,26 +58,46 @@ pub fn phase_of(name: &str) -> Phase {
 /// The client's champion-select session.
 pub const CHAMP_SELECT: &str = "/lol-champ-select/v1/session";
 
-/// Your champion in champion select: the champion in your own cell (`localPlayerCellId` in
-/// `myTeam`). `None` before you have one (the client sends 0) or when the session doesn't read.
-pub fn champ_select_champion(json: &str) -> Option<i64> {
-    let v: Value = serde_json::from_str(json).ok()?;
-    let cell = v["localPlayerCellId"].as_i64()?;
-    let me = v["myTeam"].as_array()?.iter().find(|p| p["cellId"].as_i64() == Some(cell))?;
-    me["championId"].as_i64().filter(|&id| id > 0)
+/// One champion-select answer, parsed once: your champion, your spells and the bench all read the
+/// same parse. Empty inside when the answer isn't JSON.
+#[derive(Clone, PartialEq)]
+pub struct ChampSelect(Option<Value>);
+
+/// The session stays out of every `{:?}`: it holds the players' ids and names.
+impl std::fmt::Debug for ChampSelect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() { "ChampSelect(read)" } else { "ChampSelect(not JSON)" })
+    }
+}
+
+impl ChampSelect {
+    pub fn parse(json: &str) -> ChampSelect {
+        ChampSelect(serde_json::from_str(json).ok())
+    }
+
+    /// Your own cell: the `myTeam` entry whose `cellId` is `localPlayerCellId`.
+    fn my_cell(&self) -> Option<&Value> {
+        let v = self.0.as_ref()?;
+        let cell = v["localPlayerCellId"].as_i64()?;
+        v["myTeam"].as_array()?.iter().find(|p| p["cellId"].as_i64() == Some(cell))
+    }
+
+    /// Your champion: the one in your own cell. `None` before you have one (the client sends 0) or
+    /// when the answer doesn't read.
+    pub fn champion(&self) -> Option<i64> {
+        self.my_cell()?["championId"].as_i64().filter(|&id| id > 0)
+    }
+
+    /// Your summoner spells, D then F: the ones in your own cell. `None` without your cell, or when
+    /// an id isn't a number.
+    pub fn spells(&self) -> Option<[i64; 2]> {
+        let me = self.my_cell()?;
+        Some([me["spell1Id"].as_i64()?, me["spell2Id"].as_i64()?])
+    }
 }
 
 /// Where your summoner spells are set in champion select (PATCH, `{"spell1Id": D, "spell2Id": F}`).
 pub const MY_SELECTION: &str = "/lol-champ-select/v1/session/my-selection";
-
-/// Your summoner spells in champion select, D then F: the ones in your own cell
-/// (`localPlayerCellId` in `myTeam`). `None` without your cell, or when an id isn't a number.
-pub fn champ_select_spells(json: &str) -> Option<[i64; 2]> {
-    let v: Value = serde_json::from_str(json).ok()?;
-    let cell = v["localPlayerCellId"].as_i64()?;
-    let me = v["myTeam"].as_array()?.iter().find(|p| p["cellId"].as_i64() == Some(cell))?;
-    Some([me["spell1Id"].as_i64()?, me["spell2Id"].as_i64()?])
-}
 
 /// The most champions a bench holds.
 pub const BENCH_SLOTS: usize = 10;
@@ -124,52 +144,55 @@ fn kind(v: &Value) -> &'static str {
     }
 }
 
-/// The bench from the champion-select session.
-pub fn champ_select_bench(json: &str) -> Bench {
-    let Ok(v) = serde_json::from_str::<Value>(json) else {
-        return Bench::Unread("the session isn't JSON".into());
-    };
-    if v["benchEnabled"].as_bool() == Some(false) {
-        return Bench::Off;
-    }
-    let Some(list) = v.get("benchChampions") else {
-        // Only the names of fields that say "bench", so the log shows what it's called now.
-        let named: Vec<&str> = v
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(k, _)| k.as_str())
-            .filter(|k| k.to_ascii_lowercase().contains("bench"))
-            .collect();
-        let named = if named.is_empty() { "none".to_string() } else { named.join(", ") };
-        return Bench::Unread(cut(&format!("no benchChampions; bench fields: {named}")));
-    };
-    let Some(entries) = list.as_array() else {
-        return Bench::Unread(format!("benchChampions is {}, not a list", kind(list)));
-    };
-    if entries.len() > BENCH_SLOTS {
-        return Bench::Unread(format!("{} entries, more than the {BENCH_SLOTS} slots", entries.len()));
-    }
-    let mut ids = Vec::with_capacity(entries.len());
-    for (i, entry) in entries.iter().enumerate() {
-        let n = i + 1;
-        let Some(fields) = entry.as_object() else {
-            return Bench::Unread(format!("bench entry {n} is {}, not an object", kind(entry)));
+impl ChampSelect {
+    /// The bench in this answer.
+    pub fn bench(&self) -> Bench {
+        let Some(v) = &self.0 else {
+            return Bench::Unread("the session isn't JSON".into());
         };
-        let id = &entry["championId"];
-        match id.as_i64() {
-            Some(id) if id >= 0 => ids.push(id),
-            _ => {
-                // A number here is a champion id, not a player's: the one value said.
-                let id = if id.is_number() { id.to_string() } else { kind(id).to_string() };
-                let names: Vec<&str> = fields.keys().map(String::as_str).collect();
-                let names = names.join(", ");
-                let why = format!("bench entry {n} has no champion id: championId is {id}; fields: {names}");
-                return Bench::Unread(cut(&why));
+        if v["benchEnabled"].as_bool() == Some(false) {
+            return Bench::Off;
+        }
+        let Some(list) = v.get("benchChampions") else {
+            // Only the names of fields that say "bench", so the log shows what it's called now.
+            let named: Vec<&str> = v
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(k, _)| k.as_str())
+                .filter(|k| k.to_ascii_lowercase().contains("bench"))
+                .collect();
+            let named = if named.is_empty() { "none".to_string() } else { named.join(", ") };
+            return Bench::Unread(cut(&format!("no benchChampions; bench fields: {named}")));
+        };
+        let Some(entries) = list.as_array() else {
+            return Bench::Unread(format!("benchChampions is {}, not a list", kind(list)));
+        };
+        if entries.len() > BENCH_SLOTS {
+            return Bench::Unread(format!("{} entries, more than the {BENCH_SLOTS} slots", entries.len()));
+        }
+        let mut ids = Vec::with_capacity(entries.len());
+        for (i, entry) in entries.iter().enumerate() {
+            let n = i + 1;
+            let Some(fields) = entry.as_object() else {
+                return Bench::Unread(format!("bench entry {n} is {}, not an object", kind(entry)));
+            };
+            let id = &entry["championId"];
+            match id.as_i64() {
+                Some(id) if id >= 0 => ids.push(id),
+                _ => {
+                    // A number here is a champion id, not a player's: the one value said.
+                    let id = if id.is_number() { id.to_string() } else { kind(id).to_string() };
+                    let names: Vec<&str> = fields.keys().map(String::as_str).collect();
+                    let names = names.join(", ");
+                    let why =
+                        format!("bench entry {n} has no champion id: championId is {id}; fields: {names}");
+                    return Bench::Unread(cut(&why));
+                }
             }
         }
+        Bench::Champions(ids)
     }
-    Bench::Champions(ids)
 }
 
 /// The spells to send as [D, F] for the pair `want`, with `held` on the keys now: a spell you
@@ -428,6 +451,17 @@ mod tests {
     use super::*;
     use crate::pack::sample_pack;
 
+    // One part of a session per call: the tests below read each on its own.
+    fn champ_select_champion(json: &str) -> Option<i64> {
+        ChampSelect::parse(json).champion()
+    }
+    fn champ_select_spells(json: &str) -> Option<[i64; 2]> {
+        ChampSelect::parse(json).spells()
+    }
+    fn champ_select_bench(json: &str) -> Bench {
+        ChampSelect::parse(json).bench()
+    }
+
     #[test]
     fn reads_the_lockfile() {
         let lock = parse_lockfile("LeagueClient:21652:52314:Xy-9_zQ:https\n").unwrap();
@@ -656,6 +690,30 @@ mod tests {
         assert_eq!(champ_select_champion(&session(r#"{"cellId": 1, "championId": 99}"#)), None);
         assert_eq!(champ_select_champion("{}"), None);
         assert_eq!(champ_select_champion("not json"), None);
+    }
+
+    #[test]
+    fn one_parse_of_an_answer_gives_your_champion_your_spells_and_the_bench() {
+        let session = ChampSelect::parse(
+            r#"{"localPlayerCellId": 2, "benchEnabled": true, "benchChampions": [{"championId": 22}],
+                "myTeam": [{"cellId": 1, "championId": 99, "spell1Id": 4, "spell2Id": 7},
+                           {"cellId": 2, "championId": 157, "spell1Id": 14, "spell2Id": 4}]}"#,
+        );
+        assert_eq!((session.champion(), session.spells()), (Some(157), Some([14, 4])));
+        assert_eq!(session.bench(), Bench::Champions(vec![22]));
+        let broken = ChampSelect::parse("not json");
+        assert_eq!((broken.champion(), broken.spells()), (None, None));
+        assert_eq!(broken.bench(), Bench::Unread("the session isn't JSON".into()));
+    }
+
+    #[test]
+    fn a_session_s_debug_text_holds_none_of_its_players() {
+        let session =
+            ChampSelect::parse(r#"{"myTeam": [{"cellId": 1, "puuid": "p-123", "gameName": "Someone"}]}"#);
+        let text = format!("{session:?}");
+        assert!(!text.contains("p-123") && !text.contains("Someone"), "{text}");
+        assert_eq!(text, "ChampSelect(read)");
+        assert_eq!(format!("{:?}", ChampSelect::parse("not json")), "ChampSelect(not JSON)");
     }
 
     #[test]

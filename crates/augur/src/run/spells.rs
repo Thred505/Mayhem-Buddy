@@ -39,16 +39,19 @@ impl<'a> Runner<'a> {
             return;
         };
         let name = |id: i64| shown.names[usize::from(shown.spells[1] == id)].clone();
-        let read =
-            self.lcu(env, &lock, riot::CHAMP_SELECT).ok().filter(|r| r.status == 200).map(|r| r.text());
+        let read = self
+            .lcu(env, &lock, riot::CHAMP_SELECT)
+            .ok()
+            .filter(|r| r.status == 200)
+            .map(|r| riot::ChampSelect::parse(&r.text()));
         // The pairs shown were for the champion last read: after a swap since, they aren't yours.
-        if let Some(text) = &read
-            && riot::champ_select_champion(text).is_some_and(|id| Some(id) != self.spells_champion)
+        if let Some(session) = &read
+            && session.champion().is_some_and(|id| Some(id) != self.spells_champion)
         {
             self.say("Spell click ignored: your champion changed");
             return;
         }
-        let held = read.and_then(|text| riot::champ_select_spells(&text));
+        let held = read.and_then(|session| session.spells());
         self.set_answered = true;
         let Some(held) = held else {
             self.set = Some((pair, false, now));
@@ -95,15 +98,16 @@ impl<'a> Runner<'a> {
             match read {
                 // Your champion, or none yet (the client sends 0).
                 Some(Ok(r)) if r.status == 200 => {
-                    let text = r.text();
-                    self.got_bench(riot::champ_select_bench(&text));
-                    self.spells_champion = riot::champ_select_champion(&text);
+                    // One parse a read: the bench, your champion and your spells all read it.
+                    let session = riot::ChampSelect::parse(&r.text());
+                    self.got_bench(session.bench());
+                    self.spells_champion = session.champion();
                     let mut spells = self
                         .spells_champion
                         .zip(self.styles.as_ref())
                         .and_then(|(id, styles)| (self.spells_for)(&self.pack, styles, id));
                     if let Some(spells) = spells.as_mut() {
-                        spells.current = riot::champ_select_spells(&text);
+                        spells.current = session.spells();
                     }
                     // A mark was for the champion it was set on.
                     if spells.as_ref().map(|s| &s.champion) != self.spells.as_ref().map(|s| &s.champion) {
