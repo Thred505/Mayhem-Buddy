@@ -265,8 +265,16 @@ fn newer_pack(
         Err(_) => BTreeMap::new(),
     };
     let seq = latest.seq;
-    let mut pack =
-        DataPack { patch: latest.patch, aramhex_seq: seq, augments, champions, tiers, rates, spells };
+    let mut pack = DataPack {
+        patch: latest.patch,
+        aramhex_seq: seq,
+        augments,
+        champions,
+        tiers,
+        rates,
+        spells,
+        champion_rates: current.champion_rates.clone(),
+    };
     pack.drop_unknown_tiers();
     // A source that suddenly covers far fewer champions is broken, not news. Counted after the
     // drop, so a cut-short champion list counts as fewer champions too.

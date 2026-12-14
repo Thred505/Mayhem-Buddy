@@ -256,6 +256,7 @@ mod tests {
             tiers: Default::default(),
             rates: Default::default(),
             spells: Default::default(),
+            champion_rates: Default::default(),
         }
     }
 

@@ -134,7 +134,7 @@ STARTER_CAP=$((1024 * 1024))
 STARTER_GROWTH_PCT=150 # starter.json may grow to this share of its old size
 TAGS_CAP=$((256 * 1024))
 ARAMKIT_CAP=$((256 * 1024))
-PACK_DROP_PCT=10     # champions, champions with tiers, augments
+PACK_DROP_PCT=10     # champions, champions with tiers, augments, champion win rates
 STYLES_DROP_PCT=30   # styles in the list
 REASONS_DROP_PCT=30  # card lines
 STYLES_CHANGE_PCT=40 # share of the list's entries (styles and champions) that changes without a WARN
@@ -295,7 +295,7 @@ files_mode() {
   # count <file> <jq filter>: the filter's number, before and after.
   count() { echo "$(jq "$2" "$before/$1") $(jq "$2" "$after/$1")"; }
   local q old new
-  for q in '.champions | length' '.tiers | length' '.augments | length'; do
+  for q in '.champions | length' '.tiers | length' '.augments | length' '.champion_rates | length'; do
     read -r old new <<<"$(count starter.json "$q")"
     drop "starter.json $q" "$old" "$new" "$PACK_DROP_PCT"
   done

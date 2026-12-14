@@ -34,7 +34,7 @@ use augur_core::fetch::{Fetch, Http, text};
 use augur_core::icons::Icons;
 use augur_core::pack::{Champion, DataPack};
 use augur_core::reasons::REASONS_FILE;
-use augur_core::{aramhex, cdragon, score, spell_pairs, styles, tiers};
+use augur_core::{aramhex, cdragon, champion_rates, score, spell_pairs, styles, tiers};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -56,6 +56,18 @@ const NOTE_SPARE: f32 = 0.08;
 fn check_list_size(len: usize) -> Result<(), String> {
     if len > MAX_LIST_BYTES {
         return Err(format!("styles.json would be {len} bytes, over the {MAX_LIST_BYTES}-byte limit"));
+    }
+    Ok(())
+}
+
+/// Refuses a pack whose champion win rates cover under nine in ten of the champions with tiers.
+fn check_champion_rates(pack: &DataPack) -> Result<(), String> {
+    let with = pack.tiers.keys().filter(|id| pack.champion_rates.contains_key(id)).count();
+    if with * 10 < pack.tiers.len() * 9 {
+        return Err(format!(
+            "AramHex's champion stats give win rates for {with} of the {} champions with tiers, under nine in ten",
+            pack.tiers.len()
+        ));
     }
     Ok(())
 }
@@ -139,8 +151,10 @@ fn build(dir: &Path, patch_mix: bool) -> Result<(), String> {
     aramhex::check_rates(&total, aramhex::TOTAL_FILE)?;
     aramhex::check_rates(&casual, aramhex::CASUAL_FILE)?;
     let spell_stats = aramhex::download_spells(&net, aramhex::BASE, &latest)?;
+    let hero_stats = aramhex::download_heroes(&net, aramhex::BASE, &latest)?;
     let tiers::Table { tiers, rates } = tiers::compute(&augments, &total, &casual);
     let spells = spell_pairs::rank(&spell_stats);
+    let champion_rates = champion_rates::rates(&hero_stats);
 
     let mut pack = DataPack {
         patch: latest.patch.clone(),
@@ -150,11 +164,14 @@ fn build(dir: &Path, patch_mix: bool) -> Result<(), String> {
         tiers,
         rates,
         spells,
+        champion_rates,
     };
     let unlisted = pack.drop_unknown_tiers();
     if unlisted > 0 {
         println!("AramHex champions missing from CommunityDragon's list (tiers dropped): {unlisted}");
     }
+    // The bench shows these numbers, and a fresh install has only this copy.
+    check_champion_rates(&pack)?;
     let json = pack.to_json();
     DataPack::from_json(&json)?; // what Augur will load must load
     // The play-style stage downloads the most and fails the most; it goes first so all five files
@@ -567,6 +584,7 @@ fn texts_cmd(dir: &Path, args: &[String]) -> Result<(), String> {
         tiers: BTreeMap::new(),
         rates: BTreeMap::new(),
         spells: BTreeMap::new(),
+        champion_rates: BTreeMap::new(),
     };
     let mut styles = Vec::new();
     for e in found {
@@ -663,6 +681,8 @@ fn report(pack: &DataPack, texts: &HashMap<i64, String>, total: &aramhex::HeroAu
         with(2),
         with(1)
     );
+    let unrated = pack.tiers.keys().filter(|id| !pack.champion_rates.contains_key(id)).count();
+    println!("Champion win rates: {} champions; {unrated} with tiers have none.", pack.champion_rates.len());
     let mut counts: BTreeMap<char, usize> = BTreeMap::new();
     for t in pack.tiers.values() {
         for c in t.chars() {
@@ -823,6 +843,30 @@ mod list_size_tests {
             check_list_size(MAX_LIST_BYTES + 1),
             Err("styles.json would be 1572865 bytes, over the 1572864-byte limit".to_string())
         );
+    }
+}
+
+#[cfg(test)]
+mod champion_rates_tests {
+    use super::*;
+
+    #[test]
+    fn a_build_with_win_rates_for_under_nine_in_ten_champions_is_refused() {
+        let champion = |id| Champion { id, name: format!("C{id}"), alias: format!("C{id}") };
+        let mut pack = DataPack {
+            patch: "16.24".into(),
+            aramhex_seq: 30,
+            augments: vec![],
+            champions: (1..=10).map(champion).collect(),
+            tiers: (1..=10).map(|id| (id, String::new())).collect(),
+            rates: BTreeMap::new(),
+            spells: BTreeMap::new(),
+            champion_rates: (1..=9).map(|id| (id, 5000)).collect(),
+        };
+        assert!(check_champion_rates(&pack).is_ok(), "nine in ten");
+        pack.champion_rates.remove(&9);
+        let e = check_champion_rates(&pack).unwrap_err();
+        assert!(e.contains("8 of the 10 champions"), "{e}");
     }
 }
 

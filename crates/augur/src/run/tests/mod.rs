@@ -379,6 +379,7 @@ pub fn pack() -> DataPack {
         tiers: [(1, "SB?A".to_string())].into_iter().collect(),
         rates: Default::default(),
         spells: Default::default(),
+        champion_rates: Default::default(),
     }
 }
 

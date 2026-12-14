@@ -239,7 +239,7 @@ The tier letters, the summoner-spell pairs and the win rates beside them come fr
 
 Data credits (each line includes what `augur.exe --data` prints):
 
-- Augment and summoner-spell stats: AramHex (github.com/czgreat/aramhex-data), CC BY-NC 4.0
+- Augment, summoner-spell and champion stats: AramHex (github.com/czgreat/aramhex-data), CC BY-NC 4.0
 - Augment chains: Data: arammayhem.com (CC BY 4.0), https://arammayhem.com/data/
 - Augment pairs, build items, item paths and card-to-item links: Data: aramkit.com, https://aramkit.com
 - Card reasons, and Ashe's Archmage target: DeepARAM (MIT), https://github.com/nicothomas02/DeepARAM

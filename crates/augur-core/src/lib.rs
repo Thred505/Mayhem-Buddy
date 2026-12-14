@@ -6,6 +6,7 @@ pub mod band;
 pub mod builds;
 pub mod cache;
 pub mod cdragon;
+pub mod champion_rates;
 pub mod combo;
 pub mod credits;
 pub mod fetch;

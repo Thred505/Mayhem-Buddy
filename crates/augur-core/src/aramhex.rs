@@ -1,5 +1,5 @@
-//! AramHex (github.com/czgreat/aramhex-data, CC BY-NC 4.0): champion × augment stats per patch, and
-//! champion × summoner-spell-pair stats.
+//! AramHex (github.com/czgreat/aramhex-data, CC BY-NC 4.0): champion × augment stats per patch,
+//! champion × summoner-spell-pair stats, and each champion's own stats.
 
 use crate::fetch::{Fetch, text};
 use serde::Deserialize;
@@ -29,6 +29,10 @@ pub const SPELLS_MAX_BYTES: u64 = 4 * 1024 * 1024;
 pub const CORE_BUILDS_MAX_BYTES: u64 = 1024 * 1024;
 /// `hero_augment_items.json` is about 150 KiB.
 pub const HERO_AUGMENT_ITEMS_MAX_BYTES: u64 = 1024 * 1024;
+/// Champion id -> the champion's own stats in Mayhem, casual band (read for the bench's win rates).
+pub const HEROES_FILE: &str = "bands/casual/heroes.json";
+/// `heroes.json` is about 32 KiB.
+pub const HEROES_MAX_BYTES: u64 = 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct FileEntry {
@@ -62,6 +66,10 @@ pub type HeroAugments = HashMap<i64, HashMap<i64, Stat>>;
 /// Champion id -> spell pair -> stats. AramHex writes a pair as its two spell ids, lower first,
 /// joined by "+" ("4+32" is Flash and Mark).
 pub type HeroSpells = HashMap<i64, HashMap<String, Stat>>;
+
+/// Champion id -> its own stats. AramHex also writes its name, title, pick rate and rank, which
+/// Augur doesn't read.
+pub type Heroes = HashMap<i64, Stat>;
 
 /// The letters use AramHex's own `win_rate`. One outside 0–1, or more wins than games, means the
 /// file's format changed (a percentage, say), which would make every letter S or D. Every row with
@@ -116,6 +124,10 @@ pub fn parse_hero_spells(json: &str) -> Result<HeroSpells, String> {
     serde_json::from_str(json).map_err(|e| format!("AramHex hero_spells: {e}"))
 }
 
+pub fn parse_heroes(json: &str) -> Result<Heroes, String> {
+    serde_json::from_str(json).map_err(|e| format!("AramHex heroes: {e}"))
+}
+
 pub fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -168,6 +180,11 @@ pub fn download(fetch: &dyn Fetch, base: &str, latest: &Latest, file: &str) -> R
 /// Download the spell-pair stats of `latest`, verify them, and parse them.
 pub fn download_spells(fetch: &dyn Fetch, base: &str, latest: &Latest) -> Result<HeroSpells, String> {
     parse_hero_spells(&text(download_bytes(fetch, base, latest, SPELLS_FILE, SPELLS_MAX_BYTES)?)?)
+}
+
+/// Download the champions' own stats of `latest`, verify them, and parse them.
+pub fn download_heroes(fetch: &dyn Fetch, base: &str, latest: &Latest) -> Result<Heroes, String> {
+    parse_heroes(&text(download_bytes(fetch, base, latest, HEROES_FILE, HEROES_MAX_BYTES)?)?)
 }
 
 #[cfg(test)]
@@ -276,6 +293,31 @@ mod tests {
         let err = download_spells(&fake, "B", &latest).unwrap_err();
         assert_eq!(err, "AramHex latest.json does not list bands/casual/hero_spells.json");
         assert!(!fake.was_asked(url), "{:?}", fake.asks());
+    }
+
+    #[test]
+    fn parses_a_champion_s_own_stats_and_skips_its_other_fields() {
+        let json = r#"{"1": {"games": 371075, "low_sample": false, "name": "Annie", "pick_rate": 0.002289,
+                             "rank": 75, "title": "the Dark Child", "win_rate": 0.500255, "wins": 185632}}"#;
+        let s = parse_heroes(json).unwrap()[&1];
+        assert_eq!((s.games, s.wins, s.low_sample), (371075, 185632, false));
+        assert!(parse_heroes("[]").unwrap_err().contains("heroes"));
+    }
+
+    #[test]
+    fn downloads_the_champion_stats_of_the_same_update_within_their_cap() {
+        let json = r#"{"1": {"games": 9000, "wins": 4600, "win_rate": 0.511111, "low_sample": false}}"#;
+        let listed = format!(
+            r#"{{"patch": "16.23", "mode": "normal", "path": "patches/16.23/normal", "seq": 24,
+                 "files": {{"bands/casual/heroes.json": {{"sha256": "{}"}}}}}}"#,
+            sha256_hex(json.as_bytes())
+        );
+        let latest = parse_latest(&listed).unwrap();
+        let url = "B/data-v24/patches/16.23/normal/bands/casual/heroes.json";
+        let get = |body: &str| download_heroes(&FakeFetch::new().with(url, body), "B", &latest);
+        assert_eq!(get(json).unwrap()[&1].wins, 4600);
+        assert!(get("{}").unwrap_err().contains("SHA-256"));
+        assert!(get(&"x".repeat(1024 * 1024 + 1)).unwrap_err().contains("cap"), "1 MiB at most");
     }
 
     #[test]

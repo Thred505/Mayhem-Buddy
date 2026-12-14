@@ -211,6 +211,10 @@ fresh
 jqa starter.json '.tiers |= with_entries(select(.key | tonumber % 5 != 0))'
 expect_fail "a fifth of the tier rows gone" 7 files
 fresh
+jqb starter.json '.champion_rates = ([range(1; 11)] | map({key: tostring, value: 5000}) | from_entries)'
+jqa starter.json '.champion_rates = ([range(1; 9)] | map({key: tostring, value: 5000}) | from_entries)'
+expect_fail "a fifth of the champion win rates gone" 7 files
+fresh
 jqa styles.json '.styles |= map(select(.id != "archmage-loop")) | .version += 1'
 icons_v "$(jq .version "$tmp/after/styles.json")"
 expect_fail "a hand style missing" 7 files

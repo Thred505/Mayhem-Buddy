@@ -103,6 +103,11 @@ pub struct DataPack {
     /// from before spell pairs have none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "spell_rows")]
     pub spells: BTreeMap<i64, Vec<PairRate>>,
+    /// Champion id -> the champion's own win rate in Mayhem, in basis points (5003 = 50.03 %), for
+    /// the bench in champion select. A champion without a number has no entry. A plain map; packs
+    /// from before bench win rates have none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub champion_rates: BTreeMap<i64, u16>,
 }
 
 /// `rates` as `{"<champion id>": "5420 4980 0 …"}`: one line per champion in the pretty JSON.
@@ -226,10 +231,20 @@ impl DataPack {
                 return Err(format!("data pack: champion {id} has a bad spell row"));
             }
         }
+        for (id, rate) in &self.champion_rates {
+            if self.champions.binary_search_by_key(id, |c| c.id).is_err() {
+                return Err(format!(
+                    "data pack: a win rate for champion {id}, which isn't in the champion list"
+                ));
+            }
+            if *rate > 10_000 {
+                return Err(format!("data pack: champion {id} has a win rate over 100 %"));
+            }
+        }
         Ok(())
     }
 
-    /// Drops tier rows (and rate and spell rows) for champions the champion list doesn't have
+    /// Drops tier rows (and rate, spell and win-rate rows) for champions the champion list doesn't have
     /// (AramHex can list a champion before CommunityDragon does). Whoever builds a pack calls this,
     /// so it always loads. Returns the number of tier rows dropped.
     pub fn drop_unknown_tiers(&mut self) -> usize {
@@ -238,6 +253,7 @@ impl DataPack {
         self.tiers.retain(|id, _| champions.binary_search_by_key(id, |c| c.id).is_ok());
         self.rates.retain(|id, _| champions.binary_search_by_key(id, |c| c.id).is_ok());
         self.spells.retain(|id, _| champions.binary_search_by_key(id, |c| c.id).is_ok());
+        self.champion_rates.retain(|id, _| champions.binary_search_by_key(id, |c| c.id).is_ok());
         before - self.tiers.len()
     }
 
@@ -282,6 +298,12 @@ impl DataPack {
         let bp = *self.rates.get(&champion_id)?.get(self.augment_index(augment_id)?)?;
         (bp > 0).then(|| f32::from(bp) / 100.0)
     }
+
+    /// Champion `id`'s own win rate in percent (50.03), for the bench. `None` without a number, and
+    /// for a 0, as `win_rate` does.
+    pub fn champion_rate(&self, id: i64) -> Option<f32> {
+        self.champion_rates.get(&id).filter(|&&bp| bp > 0).map(|&bp| f32::from(bp) / 100.0)
+    }
 }
 
 #[cfg(test)]
@@ -317,6 +339,8 @@ pub(crate) fn sample_pack() -> DataPack {
                 PairRate { spells: [4, 32], rate: 4995 },
             ],
         )]),
+        // Annie's own win rate is 50.03 %, Wukong's 51.2 %.
+        champion_rates: BTreeMap::from([(1, 5003), (62, 5120)]),
     }
 }
 
@@ -409,11 +433,49 @@ mod tests {
     }
 
     #[test]
+    fn champion_rates_are_a_plain_map_and_round_trip() {
+        let pack = sample_pack();
+        let json = pack.to_json();
+        assert!(json.contains(r#""champion_rates": {"#) && json.contains(r#""62": 5120"#), "{json}");
+        assert_eq!(DataPack::from_json(&json).unwrap(), pack);
+        assert_eq!(pack.champion_rate(1), Some(50.03));
+        assert_eq!(pack.champion_rate(999), None, "no entry, no number");
+        let mut zero = sample_pack();
+        zero.champion_rates.insert(1, 0);
+        assert_eq!(zero.champion_rate(1), None, "a 0 is no number, not a 0.0 % label");
+    }
+
+    #[test]
+    fn a_pack_from_before_bench_win_rates_loads_without_them() {
+        let mut old = sample_pack();
+        old.champion_rates.clear();
+        let json = old.to_json();
+        assert!(!json.contains("champion_rates"), "an empty table isn't written");
+        assert_eq!(DataPack::from_json(&json).unwrap().champion_rate(1), None);
+    }
+
+    #[test]
+    fn rejects_champion_rates_over_100_percent_or_for_unknown_champions() {
+        let mut pack = sample_pack();
+        pack.champion_rates.insert(1, 10_001);
+        let err = DataPack::from_json(&pack.to_json()).unwrap_err();
+        assert!(err.contains("champion 1 has a win rate over 100 %"), "{err}");
+        let mut pack = sample_pack();
+        pack.champion_rates.insert(7, 5000);
+        let err = DataPack::from_json(&pack.to_json()).unwrap_err();
+        assert!(err.contains("a win rate for champion 7, which isn't"), "{err}");
+        assert_eq!(pack.drop_unknown_tiers(), 0, "no tier row to drop");
+        assert!(!pack.champion_rates.contains_key(&7), "but the win rate goes");
+        let json = sample_pack().to_json().replace(r#""62": 5120"#, r#""62": "x""#);
+        assert!(DataPack::from_json(&json).is_err());
+    }
+
+    #[test]
     fn a_pack_from_before_win_rates_loads_without_numbers() {
         let mut old = sample_pack();
         old.rates.clear();
         let json = old.to_json();
-        assert!(!json.contains("rates"), "an empty table isn't written");
+        assert!(!json.contains("\"rates\""), "an empty table isn't written");
         let loaded = DataPack::from_json(&json).unwrap();
         assert_eq!(loaded.win_rate(1, 1001), None);
         assert_eq!(loaded.tier(1, 1001), Tier::S);
