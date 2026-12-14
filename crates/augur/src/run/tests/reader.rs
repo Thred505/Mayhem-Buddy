@@ -340,6 +340,13 @@ fn a_click_on_a_card_s_edge_chooses_it() {
     close_cards(&mut r, &mut env, t0, 300);
     let game = read_log(&dir, "game-");
     assert_eq!(game.matches("Clicked card 2").count(), 2, "{game}");
+    assert!(
+        game.contains(
+            "Clicked card 2 at x 0.581, y 0.648 of the game window; card 2 was clicked 0 looks before (0 read, \
+             0 unread, 0 without cards)\n"
+        ),
+        "{game}"
+    );
     assert!(!game.contains("Click outside the cards"), "{game}");
     assert!(game.contains("Picked Sneakerhead"), "{game}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -372,6 +379,43 @@ fn card_clicks_say_where_they_landed_and_how_they_were_made() {
         game.contains("Clicked card 3 at x 0.692, y 0.417 of the game window, with the cards unread\n"),
         "{game}"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_click_on_the_shop_after_a_pick_doesnt_change_it() {
+    // Dead: card 1 clicked, the cards go, a look the pixel check passes but can't read, the HUD's
+    // gold clicked (not held, so that look came first), the shop over the cards, an item clicked
+    // where card 2 was. The game took card 1.
+    let dir = logs_dir("run-shop-after-pick");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
+    env.clicks = vec![(592, 450)];
+    tick_until(&mut r, &mut env, t0, 0, 200); // the click's look still reads them
+    ocr.0.borrow_mut().clear();
+    env.screen = Some(capture_of(&screen_with_cards(false)).0);
+    tick_until(&mut r, &mut env, t0, 200, 600); // two looks without them
+    // The shop: the pixel check passes it, and it has no augment names.
+    let (cards, w, h) = capture_of(&screen_with_cards(true));
+    env.screen = Some(retitled(&cards, w, h, 255));
+    tick_until(&mut r, &mut env, t0, 600, 800);
+    env.clicks = vec![(1200, 1053)];
+    tick_until(&mut r, &mut env, t0, 800, 1_000);
+    env.clicks = vec![(960, 450)];
+    tick_until(&mut r, &mut env, t0, 1_000, 1_200);
+    close_cards(&mut r, &mut env, t0, 1_200);
+    let game = read_log(&dir, "game-");
+    assert!(game.contains("Click outside the cards at x 0.625, y 0.975 of the game window\n"), "{game}");
+    assert!(
+        game.contains(
+            "Clicked card 2 at x 0.500, y 0.417 of the game window, with the cards unread: card 1, clicked 5 \
+             looks before (1 read, 2 unread, 2 without cards), stays chosen\n"
+        ),
+        "{game}"
+    );
+    assert!(game.contains("Picked Mystic Punch"), "{game}");
+    assert_eq!(r.tracker.picks(), &[Pick::Known(1)]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -331,9 +331,20 @@ impl<'a> Runner<'a> {
                     )
                 }
                 Event::ReadLate { slot, id } => format!("Card {} read: {}", slot + 1, self.name(*id)),
-                Event::Chose { slot, x, y, how } => {
-                    format!("Clicked card {}{}", slot + 1, self.click_place(*x, *y, *how))
+                Event::Chose { slot, x, y, how, earlier } => {
+                    let mut line = format!("Clicked card {}{}", slot + 1, self.click_place(*x, *y, *how));
+                    if let Some(e) = earlier {
+                        line += &format!("; card {} was clicked {}", e.slot + 1, looks_before(e.looks));
+                    }
+                    line
                 }
+                Event::Kept { slot, x, y, earlier } => format!(
+                    "Clicked card {}{}: card {}, clicked {}, stays chosen",
+                    slot + 1,
+                    self.click_place(*x, *y, Made::Unread),
+                    earlier.slot + 1,
+                    looks_before(earlier.looks)
+                ),
                 Event::Outside { x, y, held } => {
                     let Some(at) = self.in_window(*x, *y) else {
                         continue;
@@ -465,4 +476,11 @@ pub(super) fn after_comma(note: &Note) -> String {
         }
         Note::Goal { .. } | Note::Pair { .. } | Note::Feed { .. } | Note::Reason { .. } => note.text(),
     }
+}
+
+/// The looks between two clicks on the cards: "4 looks before (1 read, 1 unread, 2 without cards)".
+fn looks_before(l: Looks) -> String {
+    let n = l.total();
+    let s = if n == 1 { "" } else { "s" };
+    format!("{n} look{s} before ({} read, {} unread, {} without cards)", l.read, l.unread, l.gone)
 }

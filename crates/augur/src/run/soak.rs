@@ -1414,6 +1414,7 @@ fn fifty_games_moving_fullscreen_and_swapping() {
         // One click counted: none from Fullscreen.
         let game = read_log(&dir, "game-");
         assert_eq!(game.matches("Clicked card").count(), 1, "game {g}:\n{game}");
+        assert!(!game.contains("stays chosen"), "game {g}:\n{game}");
         // Dead (the next 2 s poll tells): the tracker expanded, the style's or the core build.
         e.env.build(3, true);
         run_like_app(&mut r, &mut e, t0, &mut at, 2_500);

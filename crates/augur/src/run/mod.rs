@@ -22,7 +22,7 @@ use augur_core::matcher::Matcher;
 use augur_core::notes::{Dead, Note, STAR, Scene, Why, base_item};
 use augur_core::overlay::Overlay;
 use augur_core::pack::DataPack;
-use augur_core::picks::{Check, Event, Made, Pick, Tracker, check};
+use augur_core::picks::{Check, Event, Looks, Made, Pick, Tracker, check};
 use augur_core::reader::Ocr;
 use augur_core::reasons::Reasons;
 use augur_core::refresh::Outcome;
