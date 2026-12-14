@@ -5,7 +5,9 @@
 //! copies of the text, no blur. `paint` draws an `Overlay` on the overlay window's painter.
 
 use crate::combo::{StarOutline, star};
-use crate::place::{self, GRADE_TYPE, LINE_TYPE, NOTE_ROW, NOTE_TYPE, RATE_SIZE, RATE_TYPE, Scale};
+use crate::place::{
+    self, GRADE_CELL, GRADE_TYPE, LINE_TYPE, NOTE_ROW, NOTE_TYPE, RATE_SIZE, RATE_TYPE, SANS_LINE, Scale,
+};
 use crate::theme::{FADED, FAR, INK, LOW_TIER, NEAR, OUTLINE, QUIET, REACHED, SCRIM, TEXT};
 use crate::{brand, fonts};
 use augur_core::bench::Label;
@@ -14,6 +16,7 @@ use augur_core::icons::Icons;
 use augur_core::notes;
 use augur_core::overlay::{Card, Grade, Overlay};
 use augur_core::pack::percent;
+use augur_core::settings::CardLook;
 use egui::epaint::{Mesh, RectShape, TextShape};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
@@ -57,6 +60,16 @@ const NOTE_STAR_GAP: f32 = 4.0;
 const NOTE_STAR_DY: f32 = 0.0;
 const NOTE_STAR_OUTLINE: StarOutline =
     StarOutline { grow: SANS_OUTLINE.axial, drop: SANS_OUTLINE.drop, drop_grow: 0.0 };
+
+/// Clean's letter: the sans, upright, 48 px at 1080p, from the grade cell's left; its rate starts
+/// `CLEAN_GAP` after the widest of `LETTERS`, so it sits at one place on every card.
+const CLEAN_TYPE: f32 = 48.0;
+const CLEAN_GAP: f32 = 8.0;
+const LETTERS: [char; 6] = ['S', 'A', 'B', 'C', 'D', '?'];
+/// Minimal's rate alone, as (type, row): 28 px on a 32 px row, from the grade cell's left. Its note
+/// is smaller: 14 px on 19 px rows.
+const MINIMAL_RATE: (f32, f32) = (28.0, 32.0);
+const MINIMAL_NOTE: (f32, f32) = (14.0, 19.0);
 
 impl Outline {
     /// The 8 dark copies' offsets. Outlines keep their size whatever the part's (`Scale::fixed`).
@@ -111,9 +124,19 @@ impl ItemIcons {
 }
 
 /// Paint `overlay` on `painter`, the overlay window's, which covers League's client area, at its
-/// look (`Overlay::look`): the card notes at their size with the lines above them, the tracker at
-/// its size and spot. The cards win: with card marks up, the tracker isn't drawn.
+/// look (`Overlay::look`): the card notes in their look and size with the lines above them, the
+/// tracker at its size and spot. The cards win: with card marks up, the tracker isn't drawn.
 pub fn paint(painter: &Painter, overlay: &Overlay, icons: &mut ItemIcons) {
+    paint_with(painter, overlay, icons, true);
+}
+
+/// `overlay` as `paint` draws it, but the lines above the cards without their shade: the Options
+/// window's sample, on the window's plain ground, where the shade's soft edges would read as a box.
+pub fn paint_sample(painter: &Painter, overlay: &Overlay, icons: &mut ItemIcons) {
+    paint_with(painter, overlay, icons, false);
+}
+
+fn paint_with(painter: &Painter, overlay: &Overlay, icons: &mut ItemIcons, shaded: bool) {
     let base = Scale::new(overlay.client.h, painter.pixels_per_point());
     let look = overlay.look;
     let s = base.sized(look.cards);
@@ -122,13 +145,13 @@ pub fn paint(painter: &Painter, overlay: &Overlay, icons: &mut ItemIcons) {
         paint_bench(painter, label, base);
     }
     for card in &overlay.cards {
-        paint_card(painter, card, s);
+        paint_card(painter, card, s, look.card_look);
     }
     if let Some(row) = overlay.row
         && !overlay.cards.is_empty()
         && !overlay.under.is_empty()
     {
-        paint_lines(painter, row, &overlay.under, s);
+        paint_lines(painter, row, &overlay.under, s, look.card_look, shaded);
     }
     if overlay.cards.is_empty()
         && let Some(combo) = &overlay.combo
@@ -176,14 +199,6 @@ pub(crate) fn outlined_at(
     });
 }
 
-/// `text` in Caveat at `size` points, in line boxes `row` points high: one row per line of `text`.
-/// It's never wrapped here; `cut` and `balance` decide the lines.
-fn hand(painter: &Painter, text: &str, size: f32, row: f32, color: Color32) -> Arc<Galley> {
-    let format =
-        TextFormat { font_id: fonts::hand(size), color, line_height: Some(row), ..Default::default() };
-    painter.layout_job(LayoutJob::single_section(text.to_string(), format))
-}
-
 /// How wide a text is in `font`, for `cut` and `balance`.
 pub(crate) fn measure<'a>(painter: &'a Painter, font: &'a FontId) -> impl Fn(&str) -> f32 + 'a {
     move |text| painter.layout_no_wrap(text.to_string(), font.clone(), INK).size().x
@@ -218,6 +233,27 @@ pub(crate) fn lettered_note(
 ) -> (bool, String) {
     let (text, starred) = split_star(note);
     (starred, balance(text, width - star_indent(starred, s), measure))
+}
+
+/// A few-games card's note (its ✦ taken off, `starred`) as it's drawn on its one line in a note box
+/// `width` wide: a ✦ note whose count won't fit drops it ("✦ Walking statue"); then cut to fit.
+pub(crate) fn narrow_note(
+    text: &str,
+    starred: bool,
+    width: f32,
+    s: Scale,
+    measure: impl Fn(&str) -> f32,
+) -> String {
+    let room = width - star_indent(starred, s);
+    let text =
+        if starred && measure(text) > room { notes::without_count(text).unwrap_or(text) } else { text };
+    cut(text, room, measure)
+}
+
+/// The sans a card's note is drawn in, and its rows, in `look`: Minimal's smaller.
+pub(crate) fn note_type(look: CardLook, s: Scale) -> (FontId, f32) {
+    let (size, row) = if look == CardLook::Minimal { MINIMAL_NOTE } else { (NOTE_TYPE, NOTE_ROW) };
+    (fonts::strong(s.text(size)), s.row(row, size))
 }
 
 /// `text` on one line of `max`: whole if it fits, else cut after the last whole word that fits,
@@ -260,7 +296,8 @@ pub(crate) fn balance(text: &str, max: f32, width: impl Fn(&str) -> f32) -> Stri
     }
 }
 
-fn paint_card(painter: &Painter, card: &Card, s: Scale) {
+/// One card's marks in `look`. Every look draws the same marks on every card, in the same places.
+fn paint_card(painter: &Painter, card: &Card, s: Scale, look: CardLook) {
     let m = place::card(card.frame, s);
     painter.add(Shape::mesh(scrim(m.scrim, m.corner)));
     // A lettered grade is underlined in its own color; the "?" gets no stroke.
@@ -268,13 +305,44 @@ fn paint_card(painter: &Painter, card: &Card, s: Scale) {
         Grade::Letter(l) => (l, grade_color(l), true),
         Grade::FewGames => ('?', FADED, false),
     };
-    if stroke {
-        brand::pen_stroke_in(painter, m.stroke, s.len(1.0), color);
+    // The grade cell's left, where Clean's letter and Minimal's rate start, and the rate's baseline,
+    // which they sit on.
+    let cell = m.grade.x - s.len(GRADE_CELL.x / 2.0);
+    let base = || {
+        m.rate.y + baseline(&painter.layout_job(LayoutJob::single_section("0".into(), rate_format(s, QUIET))))
+    };
+    // Minimal's mark in the rate's place: the rate, or "?" with few games.
+    let minimal = |galley: Arc<Galley>| {
+        let at = pos2(cell, base() - baseline(&galley));
+        outlined_at(painter, &galley, at, None, SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
+    };
+    let mut rate_at = m.rate;
+    match look {
+        CardLook::RedPen => {
+            if stroke {
+                brand::pen_stroke_in(painter, m.stroke, s.len(1.0), color);
+            }
+            let grade = painter.layout_no_wrap(letter.to_string(), fonts::brush(s.text(GRADE_TYPE)), color);
+            let at = m.grade - grade.size() / 2.0;
+            outlined(painter, &grade, at, color, GRADE_OUTLINE, TILT.to_radians(), s);
+        }
+        CardLook::Clean => {
+            let font = fonts::strong(s.text(CLEAN_TYPE));
+            let widest =
+                LETTERS.iter().map(|c| painter.layout_no_wrap(c.to_string(), font.clone(), color).size().x);
+            rate_at.x = cell + widest.fold(0.0, f32::max) + s.len(CLEAN_GAP);
+            let grade = painter.layout_no_wrap(letter.to_string(), font, color);
+            let at = pos2(cell, base() - baseline(&grade));
+            outlined_at(painter, &grade, at, Some(color), GRADE_OUTLINE, (0.0, Align2::LEFT_TOP), s);
+        }
+        CardLook::Minimal => match (card.grade, card.win_rate) {
+            (Grade::Letter(_), Some(_)) => {}
+            // Few games: a faded "?" in the rate's place. A pack before win rates: the letter there.
+            _ => minimal(mark_line(painter, &letter.to_string(), color, s)),
+        },
     }
-    let grade = painter.layout_no_wrap(letter.to_string(), fonts::brush(s.text(GRADE_TYPE)), color);
-    let at = m.grade - grade.size() / 2.0;
-    outlined(painter, &grade, at, color, GRADE_OUTLINE, TILT.to_radians(), s);
-    let (font, row, width) = (note_font(s), s.row(NOTE_ROW, NOTE_TYPE), m.note.width());
+    let (font, row) = note_type(look, s);
+    let width = m.note.width();
     let measure = measure(painter, &font);
     let sans = |text: String, color: Color32| {
         let format =
@@ -296,21 +364,19 @@ fn paint_card(painter: &Painter, card: &Card, s: Scale) {
                 if starred {
                     mark(m.note.top() + row);
                 }
-                // A ✦ note whose count won't fit drops it: "✦ Walking statue".
-                let indent = star_indent(starred, s);
-                let room = width - indent;
-                let text = if starred && measure(text) > room {
-                    notes::without_count(text).unwrap_or(text)
-                } else {
-                    text
-                };
-                at(m.note.min + vec2(indent, row), &sans(cut(text, room, &measure), QUIET), QUIET);
+                let text = narrow_note(text, starred, width, s, &measure);
+                at(m.note.min + vec2(star_indent(starred, s), row), &sans(text, QUIET), QUIET);
             }
         }
         Grade::Letter(letter) => {
             if let Some(rate) = card.win_rate {
-                let line = rate_line(painter, letter, rate, s);
-                outlined_at(painter, &line, m.rate, None, SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
+                if look == CardLook::Minimal {
+                    let (size, row) = MINIMAL_RATE;
+                    minimal(number_line(painter, letter, rate, s.text(size), s.row(row, size)));
+                } else {
+                    let line = rate_line(painter, letter, rate, s);
+                    outlined_at(painter, &line, rate_at, None, SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
+                }
             }
             if let Some(note) = card.note.as_deref() {
                 let (starred, text) = lettered_note(note, width, s, &measure);
@@ -325,17 +391,52 @@ fn paint_card(painter: &Painter, card: &Card, s: Scale) {
 
 /// "54.2%" in the sans on the rate's line box: the number in its tier's color, the "%" quiet.
 fn rate_line(painter: &Painter, letter: char, rate: f32, s: Scale) -> Arc<Galley> {
-    let text = percent(rate);
-    let format = |color| TextFormat {
+    number_line(painter, letter, rate, s.text(RATE_TYPE), s.row(RATE_SIZE, RATE_TYPE))
+}
+
+/// The rate's type in `color`, on its line box.
+fn rate_format(s: Scale, color: Color32) -> TextFormat {
+    TextFormat {
         font_id: fonts::strong(s.text(RATE_TYPE)),
         color,
         line_height: Some(s.row(RATE_SIZE, RATE_TYPE)),
+        ..Default::default()
+    }
+}
+
+/// "54.2%" in the sans at `size` points on `row` point rows: the number in its tier's color, the
+/// "%" quiet.
+fn number_line(painter: &Painter, letter: char, rate: f32, size: f32, row: f32) -> Arc<Galley> {
+    let text = percent(rate);
+    let format = |color| TextFormat {
+        font_id: fonts::strong(size),
+        color,
+        line_height: Some(row),
         ..Default::default()
     };
     let mut job = LayoutJob::default();
     job.append(text.trim_end_matches('%'), 0.0, format(tier_color(letter)));
     job.append("%", 0.0, format(QUIET));
     painter.layout_job(job)
+}
+
+/// Minimal's mark when there's no rate to show: `text` ("?", or a letter) in `color`, in the
+/// rate's type there.
+fn mark_line(painter: &Painter, text: &str, color: Color32, s: Scale) -> Arc<Galley> {
+    let (size, row) = MINIMAL_RATE;
+    let format = TextFormat {
+        font_id: fonts::strong(s.text(size)),
+        color,
+        line_height: Some(s.row(row, size)),
+        ..Default::default()
+    };
+    painter.layout_job(LayoutJob::single_section(text.into(), format))
+}
+
+/// Where `galley`'s first line sits, from its top: its first glyph's baseline.
+fn baseline(galley: &Galley) -> f32 {
+    let first = galley.rows.first().and_then(|r| r.row.glyphs.first().map(|g| r.pos.y + g.pos.y));
+    first.unwrap_or(galley.size().y)
 }
 
 /// "52.6%" in the sans under a bench portrait: the number in the window text and the "%" quiet,
@@ -377,16 +478,33 @@ fn tier_color(letter: char) -> Color32 {
     }
 }
 
-/// The lines above the cards in Caveat, at `LINE_TYPE`'s sizes.
-fn paint_lines(painter: &Painter, row: geometry::Rect, lines: &[String], s: Scale) {
+/// The lines above the cards: in Caveat at `LINE_TYPE`'s sizes in Red pen, in the sans at
+/// `SANS_LINE`'s in the other looks; on their edgeless shade when `shaded`.
+fn paint_lines(
+    painter: &Painter,
+    row: geometry::Rect,
+    lines: &[String],
+    s: Scale,
+    look: CardLook,
+    shaded: bool,
+) {
     let place = place::lines(row, lines.len(), s);
-    painter.add(Shape::mesh(shade(place.shade)));
-    for ((text, (top, height)), size) in lines.iter().zip(&place.rows).zip(LINE_TYPE) {
-        let font = fonts::hand(s.text(size));
+    if shaded {
+        painter.add(Shape::mesh(shade(place.shade)));
+    }
+    for ((text, (top, height)), (hand_size, sans_size)) in
+        lines.iter().zip(&place.rows).zip(LINE_TYPE.into_iter().zip(SANS_LINE))
+    {
+        let (font, outline) = match look {
+            CardLook::RedPen => (fonts::hand(s.text(hand_size)), HAND_OUTLINE),
+            CardLook::Clean | CardLook::Minimal => (fonts::strong(s.text(sans_size)), SANS_OUTLINE),
+        };
         let text = cut(text, place.width, measure(painter, &font));
-        let line = hand(painter, &text, s.text(size), *height, INK);
+        let format =
+            TextFormat { font_id: font, color: INK, line_height: Some(*height), ..Default::default() };
+        let line = painter.layout_job(LayoutJob::single_section(text, format));
         let at = pos2(place.center - line.size().x / 2.0, *top);
-        outlined(painter, &line, at, INK, HAND_OUTLINE, 0.0, s);
+        outlined(painter, &line, at, INK, outline, 0.0, s);
     }
 }
 
@@ -483,6 +601,7 @@ mod tests {
     use augur_core::combo::Combo;
     use augur_core::geometry::{Layout, card_frames};
     use augur_core::overlay::Item;
+    use augur_core::settings::CardLook;
     use egui::{Context, FontId, RawInput, ViewportId};
 
     const CLIENT: geometry::Rect = geometry::Rect { x: 0, y: 0, w: 1920, h: 1080 };
@@ -525,6 +644,16 @@ mod tests {
     }
 
     fn painted_with(overlay: &Overlay, ppp: f32, icons: &mut ItemIcons) -> Vec<Shape> {
+        painted_by(overlay, ppp, icons, paint)
+    }
+
+    /// What `by` (`paint` or `paint_sample`) adds, at `ppp` pixels per point, on a 1920 × 1080 client.
+    fn painted_by(
+        overlay: &Overlay,
+        ppp: f32,
+        icons: &mut ItemIcons,
+        by: fn(&Painter, &Overlay, &mut ItemIcons),
+    ) -> Vec<Shape> {
         let ctx = Context::default();
         fonts::install(&ctx, UiFaces::default());
         let mut input = RawInput {
@@ -534,7 +663,7 @@ mod tests {
         input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
         let mut shapes = Vec::new();
         for _ in 0..2 {
-            let mut out = ctx.run_ui(input.clone(), |ui| paint(ui.painter(), overlay, icons));
+            let mut out = ctx.run_ui(input.clone(), |ui| by(ui.painter(), overlay, icons));
             out.textures_delta.clear();
             shapes = out.shapes.into_iter().map(|c| c.shape).collect();
         }
@@ -1441,5 +1570,417 @@ mod tests {
         let today = place::card(o.cards[0].frame, Scale::new(1080, 1.0)).scrim;
         assert_eq!((left, right), (today.left(), today.right()));
         assert!((m.scrim.height() - (111.0 * 0.65 - 4.0)).abs() < 0.01, "{:?}", m.scrim);
+    }
+
+    /// `o` with the card notes in `card_look` at `cards` percent.
+    fn looked(mut o: Overlay, card_look: CardLook, cards: u32) -> Overlay {
+        o.look = augur_core::overlay::Look { cards, card_look, ..o.look };
+        o
+    }
+
+    /// Where `t`'s first line sits on the screen: its top plus its baseline.
+    fn base_of(t: &TextShape) -> f32 {
+        t.pos.y + baseline(&t.galley)
+    }
+
+    fn font_size(t: &TextShape) -> f32 {
+        t.galley.job.sections[0].format.font_id.size
+    }
+
+    #[test]
+    fn clean_writes_the_letter_upright_in_the_sans_and_the_rate_after_the_widest_letter() {
+        let m = place::card(frames(Layout::Three)[1], Scale::new(1080, 1.0));
+        let cell = m.grade.x - GRADE_CELL.x / 2.0;
+        let mut rate_xs = Vec::new();
+        let mut widths = Vec::new();
+        for (letter, color) in [('S', INK), ('A', INK), ('B', NEAR), ('C', LOW_TIER), ('D', LOW_TIER)] {
+            let shapes =
+                painted(&looked(rated(Grade::Letter(letter), 54.2, None), CardLook::Clean, 100), 1.0);
+            let groups = outlined(&shapes);
+            let (grade, rate) = (&groups[0], &groups[1]);
+            assert_eq!(grade.ink.galley.text(), letter.to_string());
+            assert_eq!(grade.ink.galley.job.sections[0].format.font_id, fonts::strong(CLEAN_TYPE));
+            assert_eq!(
+                (grade.ink.angle, grade.ink.override_text_color),
+                (0.0, Some(color)),
+                "{letter}: upright"
+            );
+            assert!((grade.ink.pos.x - cell).abs() < 0.01, "{letter}: at the grade cell's left");
+            assert_eq!(
+                grade.drop.override_text_color,
+                Some(Color32::from_black_alpha(140)),
+                "the grade's outline"
+            );
+            assert!((grade.drop.pos - grade.ink.pos - vec2(0.0, 4.0)).length() < 1e-4);
+            assert!((base_of(grade.ink) - base_of(rate.ink)).abs() < 0.01, "{letter}: one baseline");
+            assert!((rate.ink.pos.y - m.rate.y).abs() < 0.01, "the rate's own line box");
+            assert!(rate.ink.pos.x >= grade.ink.pos.x + grade.ink.galley.size().x + CLEAN_GAP - 0.01);
+            rate_xs.push(rate.ink.pos.x);
+            widths.push(grade.ink.galley.size().x);
+        }
+        assert!(
+            rate_xs.iter().all(|x| (x - rate_xs[0]).abs() < 0.01),
+            "one place on every card: {rate_xs:?}"
+        );
+        // The widest of S A B C D ?: the "?" from a few-games card, which draws it in the same type.
+        let few = painted(&looked(one_card(Grade::FewGames, None), CardLook::Clean, 100), 1.0);
+        widths.push(outlined(&few)[0].ink.galley.size().x);
+        let widest = widths.iter().copied().fold(0.0, f32::max);
+        assert!(
+            (rate_xs[0] - (cell + widest + CLEAN_GAP)).abs() < 0.01,
+            "{} px after the widest letter: {} vs {}",
+            CLEAN_GAP,
+            rate_xs[0],
+            cell + widest + CLEAN_GAP
+        );
+    }
+
+    #[test]
+    fn clean_draws_no_pen_stroke_and_few_games_is_a_faded_question_mark_in_the_letter_s_place() {
+        let shapes = painted(&looked(rated(Grade::Letter('S'), 54.2, None), CardLook::Clean, 100), 1.0);
+        assert_eq!(shapes.iter().filter(|s| matches!(s, Shape::Mesh(_))).count(), 1, "the scrim only");
+        let few = painted(
+            &looked(one_card(Grade::FewGames, Some("Fits Back To Basics")), CardLook::Clean, 100),
+            1.0,
+        );
+        let lines = inked(&few);
+        assert_eq!(
+            lines.iter().map(|(t, c)| (t.as_str(), *c)).collect::<Vec<_>>()[..2],
+            [("?", FADED), ("few games", FADED)]
+        );
+        assert!(lines.iter().all(|(t, _)| !t.contains('%')), "no number");
+        let m = place::card(frames(Layout::Three)[1], Scale::new(1080, 1.0));
+        let mark = outlined(&few)[0].ink;
+        assert!(
+            (mark.pos.x - (m.grade.x - GRADE_CELL.x / 2.0)).abs() < 0.01 && font_size(mark) == CLEAN_TYPE
+        );
+    }
+
+    #[test]
+    fn minimal_writes_the_rate_alone_at_the_grade_cell_on_the_rate_s_baseline() {
+        let note = "Fits Back To Basics";
+        let red = painted(&rated(Grade::Letter('B'), 50.1, Some(note)), 1.0);
+        let shapes =
+            painted(&looked(rated(Grade::Letter('B'), 50.1, Some(note)), CardLook::Minimal, 100), 1.0);
+        assert_eq!(inked(&shapes), vec![("50.1%".into(), NEAR), (note.into(), QUIET)], "no letter");
+        assert_eq!(
+            shapes.iter().filter(|s| matches!(s, Shape::Mesh(_))).count(),
+            1,
+            "the scrim only: no stroke"
+        );
+        let groups = outlined(&shapes);
+        let (rate, text) = (groups[0].ink, groups[1].ink);
+        let format = &rate.galley.job.sections[0].format;
+        assert_eq!((format.font_id.clone(), format.line_height), (fonts::strong(28.0), Some(32.0)));
+        let m = place::card(frames(Layout::Three)[1], Scale::new(1080, 1.0));
+        assert!((rate.pos.x - (m.grade.x - GRADE_CELL.x / 2.0)).abs() < 0.01);
+        assert!(
+            (base_of(rate) - base_of(outlined(&red)[1].ink)).abs() < 0.01,
+            "on Red pen's rate's baseline"
+        );
+        let format = &text.galley.job.sections[0].format;
+        assert_eq!(
+            (format.font_id.clone(), format.line_height),
+            (fonts::strong(14.0), Some(19.0)),
+            "the note smaller"
+        );
+        assert!((text.pos - m.note.min).length() < 0.01);
+    }
+
+    #[test]
+    fn minimal_marks_few_games_with_a_faded_question_mark_in_the_rate_s_place() {
+        let few = looked(one_card(Grade::FewGames, Some("✦ Durand shield (2 of 3)")), CardLook::Minimal, 100);
+        let shapes = painted(&few, 1.0);
+        let lines = inked(&shapes);
+        let shown: Vec<(&str, Color32)> = lines.iter().map(|(t, c)| (t.as_str(), *c)).collect();
+        assert_eq!(shown, [("?", FADED), ("few games", FADED), ("Durand shield (2 of 3)", QUIET)]);
+        let lettered = painted(&looked(rated(Grade::Letter('B'), 50.1, None), CardLook::Minimal, 100), 1.0);
+        let (mark, rate) = (outlined(&shapes)[0].ink, outlined(&lettered)[0].ink);
+        assert!(
+            (mark.pos.x - rate.pos.x).abs() < 0.01 && (base_of(mark) - base_of(rate)).abs() < 0.01,
+            "the rate's place"
+        );
+        assert_eq!(font_size(mark), font_size(rate));
+        let m = place::card(frames(Layout::Three)[1], Scale::new(1080, 1.0));
+        assert!(
+            (outlined(&shapes)[1].ink.pos - m.note.min).length() < 0.01,
+            "few games on the note's line 1"
+        );
+        // A pack from before win rates: the letter takes the rate's place, so no card goes bare.
+        let old = painted(&looked(one_card(Grade::Letter('A'), None), CardLook::Minimal, 100), 1.0);
+        assert_eq!(inked(&old), vec![("A".into(), INK)]);
+        assert!((outlined(&old)[0].ink.pos.x - mark.pos.x).abs() < 0.01);
+    }
+
+    #[test]
+    fn every_card_gets_the_same_marks_in_the_same_places_in_every_look() {
+        let f = frames(Layout::Three);
+        let card = |i: usize, grade, win_rate| Card {
+            frame: f[i],
+            grade,
+            win_rate,
+            note: Some("✦ Unlocks Kamikaze".into()),
+        };
+        let o = Overlay {
+            client: CLIENT,
+            cards: vec![
+                card(0, Grade::Letter('S'), Some(54.2)),
+                card(1, Grade::FewGames, None),
+                card(2, Grade::Letter('D'), Some(46.0)),
+            ],
+            ..Overlay::default()
+        };
+        for look in CardLook::ALL {
+            for size in [65, 100] {
+                let shapes = painted(&looked(o.clone(), look, size), 1.0);
+                let s = Scale::new(1080, 1.0).sized(size);
+                let groups = outlined(&shapes);
+                // Each card: its mark in the rate's place (Red pen: the brush letter), more marks, its note last.
+                let mut at = 0;
+                for (i, c) in o.cards.iter().enumerate() {
+                    let n = match (look, c.grade) {
+                        (CardLook::Minimal, Grade::Letter(_)) => 2,
+                        _ => 3,
+                    };
+                    let (first, note) = (groups[at].ink, groups[at + n - 1].ink);
+                    at += n;
+                    let m = place::card(f[i], s);
+                    let into = |x: f32| x - f[i].x as f32;
+                    match look {
+                        CardLook::RedPen => {
+                            let center = first.pos
+                                + egui::emath::Rot2::from_angle(first.angle)
+                                    * first.galley.rect.center().to_vec2();
+                            assert!((center - m.grade).length() < 0.01, "{look:?} {size} card {i}");
+                        }
+                        _ => assert!(
+                            (into(first.pos.x) - into(m.grade.x - s.len(GRADE_CELL.x / 2.0))).abs() < 0.01,
+                            "{look:?} {size} card {i}"
+                        ),
+                    }
+                    assert!(
+                        (note.pos.x - (m.note.left() + s.len(NOTE_STAR + NOTE_STAR_GAP))).abs() < 0.01,
+                        "{look:?} {size} card {i}: its note"
+                    );
+                }
+                assert_eq!(at, groups.len(), "{look:?} {size}: nothing else");
+                assert_eq!(star_fans(&shapes).len(), 9, "{look:?} {size}: a ✦ on every card");
+            }
+        }
+    }
+
+    #[test]
+    fn the_sans_looks_set_the_lines_above_in_the_sans_at_sans_line() {
+        let mut o = one_card(Grade::Letter('A'), None);
+        o.under = vec!["Durand shield".into(), WIDEST_WHY.into()];
+        for look in [CardLook::Clean, CardLook::Minimal] {
+            for size in [65, 100] {
+                let shapes = painted(&looked(o.clone(), look, size), 1.0);
+                let groups = outlined(&shapes);
+                let (one, two) = (&groups[groups.len() - 2], &groups[groups.len() - 1]);
+                for (line, px) in [(one, SANS_LINE[0]), (two, SANS_LINE[1])] {
+                    let format = &line.ink.galley.job.sections[0].format;
+                    let s = Scale::new(1080, 1.0).sized(size);
+                    assert_eq!(format.font_id, fonts::strong(s.text(px)), "{look:?} {size}");
+                    assert_eq!(line.ink.override_text_color, Some(INK));
+                    assert_eq!(
+                        line.drop.override_text_color,
+                        Some(Color32::from_black_alpha(128)),
+                        "the sans outline"
+                    );
+                    assert!((line.drop.pos - line.ink.pos - vec2(0.0, 2.0)).length() < 1e-4);
+                    assert!(
+                        (line.ink.pos.x + line.ink.galley.size().x / 2.0 - 960.0).abs() < 0.01,
+                        "centred"
+                    );
+                }
+                assert_eq!(shown(&two.ink.galley), [WIDEST_WHY], "{look:?} {size}: the widest why whole");
+            }
+        }
+        assert!((SANS_LINE[0] - SANS_LINE[1] * 26.0 / 24.0).abs() < 1e-4, "a step up, as Caveat's 26 to 24");
+    }
+
+    #[test]
+    fn sans_line_is_the_largest_half_pixel_where_every_why_fits_the_row_with_8_percent_spare() {
+        let (list, _) = augur_core::styles::StylePack::from_json(include_str!("../../../data/styles.json"))
+            .expect("the shipped list loads");
+        let mut whys: Vec<&str> =
+            list.styles.iter().map(|s| s.why.as_str()).filter(|w| !w.is_empty()).collect();
+        whys.push(WIDEST_WHY);
+        let f = frames(Layout::Three);
+        let row = geometry::Rect { w: f[2].x + f[2].w - f[0].x, ..f[0] };
+        // The row less 8 %: the spare NOTE_SPARE keeps for Segoe UI Semibold, wider than egui's sans.
+        let room = place::lines(row, 2, Scale::new(1080, 1.0)).width * 0.92;
+        let ctx = Context::default();
+        fonts::install(&ctx, UiFaces::default());
+        let (mut fits_at, mut fits_above, mut too_long) = (false, true, true);
+        for frame in 0..2 {
+            let mut out = ctx.run_ui(RawInput::default(), |ui| {
+                if frame == 1 {
+                    let fits = |px: f32| {
+                        let font = fonts::strong(px);
+                        let w = measure(ui.painter(), &font);
+                        whys.iter().all(|why| w(why) <= room)
+                    };
+                    (fits_at, fits_above) = (fits(SANS_LINE[1]), fits(SANS_LINE[1] + 0.5));
+                    let font = fonts::strong(SANS_LINE[1]);
+                    too_long = measure(ui.painter(), &font)(TOO_LONG_WHY) > room;
+                }
+            });
+            out.textures_delta.clear();
+        }
+        assert!(fits_at, "every why fits at {} px with 8 % spare", SANS_LINE[1]);
+        assert!(!fits_above, "and not half a pixel up: {} is the largest", SANS_LINE[1]);
+        assert!(too_long, "a why a few words longer doesn't: the check is seen to fail");
+        assert_eq!(SANS_LINE[1] * 2.0, (SANS_LINE[1] * 2.0).round(), "a half pixel");
+    }
+
+    #[test]
+    fn every_look_at_every_size_shows_whole_every_note_red_pen_shows_whole_at_100() {
+        let (list, _) = augur_core::styles::StylePack::from_json(include_str!("../../../data/styles.json"))
+            .expect("the shipped list loads");
+        // Every note a style gives, on a lettered card and, for a ✦ style, on a few-games card.
+        let mut notes: Vec<(Grade, String)> = Vec::new();
+        let names = list.styles.iter().map(|s| (s.name.clone(), s.full, s.fun)).chain([
+            (WIDEST_STYLE.0.into(), WIDEST_STYLE.1, true),
+            ("Ultimate Awakening chain".into(), 3, false),
+        ]);
+        for (name, full, star) in names {
+            let unlocks = notes::Note::Unlocks { style: name.clone(), star };
+            let builds = |n| notes::Note::Builds { style: name.clone(), n, full, star };
+            for note in std::iter::once(unlocks).chain((2..=full + 1).map(builds)) {
+                notes.push((Grade::Letter('B'), note.text()));
+                if star {
+                    notes.push((Grade::FewGames, note.narrow_text()));
+                }
+            }
+        }
+        let frame = frames(Layout::Three)[1];
+        let ctx = Context::default();
+        fonts::install(&ctx, UiFaces::default());
+        // The notes cut in `look` at `size`, laid out as `paint_card` lays them out.
+        let mut cut_at = BTreeMap::new();
+        for pass in 0..2 {
+            let mut out = ctx.run_ui(RawInput::default(), |ui| {
+                for look in CardLook::ALL.into_iter().filter(|_| pass == 1) {
+                    for size in (65..=100).step_by(5) {
+                        let s = Scale::new(1080, 1.0).sized(size);
+                        let (font, _) = note_type(look, s);
+                        let (width, measure) =
+                            (place::card(frame, s).note.width(), measure(ui.painter(), &font));
+                        let cut: Vec<&str> = notes
+                            .iter()
+                            .filter(|(grade, note)| {
+                                let shown = match grade {
+                                    Grade::FewGames => {
+                                        let (text, starred) = split_star(note);
+                                        narrow_note(text, starred, width, s, &measure)
+                                    }
+                                    Grade::Letter(_) => lettered_note(note, width, s, &measure).1,
+                                };
+                                shown.contains('…')
+                            })
+                            .map(|(_, note)| note.as_str())
+                            .collect();
+                        cut_at.insert((look.key(), size), cut);
+                    }
+                }
+            });
+            out.textures_delta.clear();
+        }
+        let today = cut_at[&("red-pen", 100)].clone();
+        assert!(!today.is_empty(), "the long chain name is cut: the check is seen to work");
+        for ((look, size), cut) in &cut_at {
+            let more: Vec<&&str> = cut.iter().filter(|n| !today.contains(n)).collect();
+            assert!(more.is_empty(), "{look} at {size} %: cut where Red pen at 100 % isn't: {more:?}");
+        }
+        // The painter draws what's measured here: a lettered and a few-games note, each look at 65 %.
+        let o = Overlay {
+            client: CLIENT,
+            cards: vec![
+                Card {
+                    frame,
+                    grade: Grade::Letter('B'),
+                    win_rate: Some(50.1),
+                    note: Some("Builds Ultimate Awakening chain (2 of 3)".into()),
+                },
+                Card {
+                    frame,
+                    grade: Grade::FewGames,
+                    win_rate: None,
+                    note: Some("✦ Walking statue (2 of 3)".into()),
+                },
+            ],
+            ..Overlay::default()
+        };
+        for look in CardLook::ALL {
+            let shapes = painted(&looked(o.clone(), look, 65), 1.0);
+            let groups = outlined(&shapes);
+            let n = if look == CardLook::Minimal { 2 } else { 3 };
+            let (lettered, few) = (groups[n - 1].ink.galley.text(), groups[n + 2].ink.galley.text());
+            let s = Scale::new(1080, 1.0).sized(65);
+            let (font, _) = note_type(look, s);
+            let width = place::card(frame, s).note.width();
+            let mut want = (String::new(), String::new());
+            let mut out = ctx.run_ui(RawInput::default(), |ui| {
+                let measure = measure(ui.painter(), &font);
+                want = (
+                    lettered_note(o.cards[0].note.as_deref().unwrap(), width, s, &measure).1,
+                    narrow_note("Walking statue (2 of 3)", true, width, s, &measure),
+                );
+            });
+            out.textures_delta.clear();
+            assert_eq!((lettered, few), (want.0.as_str(), want.1.as_str()), "{look:?}");
+        }
+    }
+
+    #[test]
+    fn no_text_is_under_10_px_at_1080p_in_any_look_at_any_size() {
+        let f = frames(Layout::Three);
+        let card = |i: usize, grade, win_rate, note: &str| Card {
+            frame: f[i],
+            grade,
+            win_rate,
+            note: Some(note.into()),
+        };
+        let cards = Overlay {
+            client: CLIENT,
+            cards: vec![
+                card(0, Grade::Letter('S'), Some(54.2), "✦ Builds Bloodlust medic (2 of 3)"),
+                card(1, Grade::FewGames, None, "✦ Durand shield (2 of 3)"),
+                card(2, Grade::Letter('D'), None, "Wants autos; you cast spells"),
+            ],
+            row: Some(geometry::Rect { x: f[0].x, w: f[2].x + f[2].w - f[0].x, ..f[0] }),
+            under: vec!["Durand shield".into(), WIDEST_WHY.into()],
+            ..Overlay::default()
+        };
+        let mut smallest = f32::MAX;
+        for look in CardLook::ALL {
+            for size in (65..=100).step_by(5) {
+                for t in texts(&painted(&looked(cards.clone(), look, size), 1.0)) {
+                    smallest = smallest.min(
+                        t.galley.job.sections.iter().map(|s| s.format.font_id.size).fold(f32::MAX, f32::min),
+                    );
+                }
+            }
+        }
+        assert_eq!(smallest, 10.0, "Minimal's note at 65 %, floored");
+    }
+
+    #[test]
+    fn the_sample_is_the_overlay_without_the_lines_shade() {
+        let mut o = rated(Grade::Letter('A'), 52.6, Some("✦ Builds Durand shield (2 of 3)"));
+        o.under = vec!["Durand shield".into()];
+        for look in CardLook::ALL {
+            let o = looked(o.clone(), look, 80);
+            let mut full = painted(&o, 1.0);
+            let sample = painted_by(&o, 1.0, &mut icons(), paint_sample);
+            // The lines' shade: the 3 × 3 mesh, darkest in its middle.
+            let at = full.iter().position(
+                |s| matches!(s, Shape::Mesh(m) if m.vertices.len() == 9 && m.vertices[4].color.a() == 140),
+            );
+            let _shade = full.remove(at.expect("paint shades the lines"));
+            assert_eq!(full, sample, "{look:?}: the same shapes, less the shade");
+        }
     }
 }

@@ -30,6 +30,11 @@ const LINES_SHADE: Vec2 = vec2(86.0, 112.0);
 pub const LINE_TYPE: [f32; 2] = [26.0, 24.0];
 /// Their line boxes: `LINE_TYPE` at line height 1.15.
 pub const LINE_ROWS: [f32; 2] = [LINE_TYPE[0] * 1.15, LINE_TYPE[1] * 1.15];
+/// The same lines in the sans looks (Clean, Minimal), in Segoe UI Semibold: line 2 at the largest
+/// half pixel where every why in the list fits the three-card row whole with 8 % spare (the egui
+/// sans the tests measure is narrower than Segoe UI Semibold); line 1 a step up, as Caveat's 26 is
+/// to its 24. A test pins it.
+pub const SANS_LINE: [f32; 2] = [17.0 * 26.0 / 24.0, 17.0];
 /// A note's line box at 1080p: `NOTE_TYPE` px sans on 21 px rows, two rows.
 pub const NOTE_ROW: f32 = 21.0;
 /// A note's type size at 1080p: Segoe UI Semibold, the tracker's sans.
