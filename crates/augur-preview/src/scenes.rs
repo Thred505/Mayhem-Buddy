@@ -615,8 +615,9 @@ pub fn stars(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
 /// The bench's win rates over a stand-in League client in champion select: at 1024x576 (the
 /// client's smallest size), 1280x720, 1920x1080, and 2560x1440 at 150 %. Eight of the ten portraits
 /// have a number; the 3rd and the 8th have none and get no label. With `AUGUR_PREVIEW_CLIENT`
-/// naming a full-screen PNG of a champion select and `AUGUR_PREVIEW_CLIENT_AREA` its client area
-/// ("x,y,w,h" in the PNG's pixels, as augur.log's "Client window" line gives it at 100 %), one more:
+/// naming a full-screen PNG of a champion select, taken at 100 % scaling, and
+/// `AUGUR_PREVIEW_CLIENT_AREA` its client area ("x,y,w,h" in the PNG's pixels, from augur.log's
+/// "Client area WxH at X,Y" line: "Client area 1024x576 at 448,232" is `448,232,1024,576`), one more:
 /// the labels over that client area. Returns how many.
 pub fn bench_rates(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
     const RATES: [Option<f32>; 10] = [
@@ -653,11 +654,10 @@ pub fn bench_rates(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
     }
     let Some(path) = std::env::var_os("AUGUR_PREVIEW_CLIENT").map(PathBuf::from) else { return sizes.len() };
     let area = std::env::var("AUGUR_PREVIEW_CLIENT_AREA")
-        .expect("AUGUR_PREVIEW_CLIENT_AREA: x,y,w,h of the client area");
-    let n: Vec<u32> = area.split(',').map(|v| v.trim().parse().expect("x,y,w,h in whole pixels")).collect();
-    let &[x, y, w, h] = n.as_slice() else { panic!("AUGUR_PREVIEW_CLIENT_AREA is x,y,w,h, not {area}") };
+        .expect("AUGUR_PREVIEW_CLIENT_AREA: x,y,w,h, from augur.log's \"Client area WxH at X,Y\" line");
     let screen = image::open(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())).to_rgba8();
-    assert!(x + w <= screen.width() && y + h <= screen.height(), "the client area is inside the shot");
+    let (x, y, w, h) =
+        client_area(&area, (screen.width(), screen.height())).unwrap_or_else(|e| panic!("{e}"));
     let crop = image::imageops::crop_imm(&screen, x, y, w, h).to_image();
     let client = geometry::Rect { x: 0, y: 0, w: w as i32, h: h as i32 };
     let o = Overlay { client, bench: labels(client), ..Overlay::default() };
@@ -674,4 +674,73 @@ pub fn bench_rates(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
     });
     img.save(out.join("bench-shot.png")).expect("save the PNG");
     sizes.len() + 1
+}
+
+/// The client area out of `AUGUR_PREVIEW_CLIENT_AREA`'s "x,y,w,h", checked against the shot's size.
+fn client_area(area: &str, shot: (u32, u32)) -> Result<(u32, u32, u32, u32), String> {
+    let mut n = Vec::new();
+    for v in area.split(',') {
+        let v = v.trim();
+        let Ok(v) = v.parse::<u32>() else {
+            return Err(format!(
+                "AUGUR_PREVIEW_CLIENT_AREA: {v:?} is not a whole number of pixels (x,y,w,h)"
+            ));
+        };
+        n.push(v);
+    }
+    let &[x, y, w, h] = n.as_slice() else {
+        return Err(format!("AUGUR_PREVIEW_CLIENT_AREA is x,y,w,h, not {area}"));
+    };
+    if w == 0 || h == 0 {
+        return Err(format!("AUGUR_PREVIEW_CLIENT_AREA {area}: the client area has no size"));
+    }
+    let inside =
+        x.checked_add(w).is_some_and(|r| r <= shot.0) && y.checked_add(h).is_some_and(|b| b <= shot.1);
+    if !inside {
+        return Err(format!("the client area {x},{y} {w}x{h} isn't inside the {}x{} shot", shot.0, shot.1));
+    }
+    Ok((x, y, w, h))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::client_area;
+
+    const SHOT: (u32, u32) = (1920, 1080);
+
+    #[test]
+    fn the_client_area_line_numbers_are_taken_as_they_are() {
+        assert_eq!(client_area("448,232,1024,576", SHOT), Ok((448, 232, 1024, 576)));
+    }
+
+    #[test]
+    fn an_area_past_the_shot_gives_the_numbers() {
+        let e = client_area("1000,600,1024,576", SHOT).unwrap_err();
+        assert!(e.contains("the client area 1000,600 1024x576 isn't inside the 1920x1080 shot"), "{e}");
+    }
+
+    #[test]
+    fn an_area_that_would_overflow_is_outside_not_a_panic() {
+        let e = client_area("4294967295,0,2,2", SHOT).unwrap_err();
+        assert!(e.contains("isn't inside the 1920x1080 shot"), "{e}");
+    }
+
+    #[test]
+    fn an_area_with_no_size_is_refused() {
+        let e = client_area("0,0,0,576", SHOT).unwrap_err();
+        assert!(e.contains("has no size") && e.contains("0,0,0,576"), "{e}");
+    }
+
+    #[test]
+    fn a_value_that_is_not_a_number_is_named() {
+        let e = client_area("448,a,1024,576", SHOT).unwrap_err();
+        assert!(e.contains("\"a\" is not a whole number of pixels"), "{e}");
+        assert!(e.contains("AUGUR_PREVIEW_CLIENT_AREA"), "{e}");
+    }
+
+    #[test]
+    fn three_numbers_are_not_an_area() {
+        let e = client_area("448,232,1024", SHOT).unwrap_err();
+        assert!(e.contains("is x,y,w,h, not 448,232,1024"), "{e}");
+    }
 }
