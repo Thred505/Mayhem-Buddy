@@ -75,12 +75,12 @@
 #      refresh's build; leave out one that caused the bad data). A file the bad push added stays:
 #      git rm it. Except sources/card-text.json: a <good-commit> from before the record has none,
 #      so keep main's (the build and the tests need it) and cp it into "$good/data" before step 4.
-#      Augur refuses a play-style list or card reasons that keep under a quarter of the styles or
-#      lines it holds. Guard 7 FAILs a publish that more than doubles them, so a rollback over one
-#      or two publishes stays inside that (each publish at most doubles, so two give exactly a
-#      quarter). A change that would more than double the styles or card lines goes out in two
-#      publishes. A deliberate rebuild that cuts more than three quarters reaches players only
-#      with a new app (its built-in list).
+#      Augur refuses a play-style list or card reasons that keep under a quarter of the styles,
+#      champions or lines it holds. Guard 7 FAILs a publish that more than doubles them, so a
+#      rollback over one or two publishes stays inside that (each publish at most doubles, so two
+#      give exactly a quarter). A change that would more than double the styles, champions or card
+#      lines goes out in two publishes. A deliberate rebuild that cuts more than three quarters
+#      reaches players only with a new app (its built-in list).
 #   3. Raise the versions above what main published, once (a second run raises them again):
 #        cargo run --release -p augur-data -- bump
 #   4. Guards against the good copy, so only the versions differ (the bad copy's patch and AramHex
@@ -137,7 +137,7 @@ STARTER_CAP=$((1024 * 1024))
 STARTER_GROWTH_PCT=150 # starter.json may grow to this share of its old size
 TAGS_CAP=$((256 * 1024))
 ARAMKIT_CAP=$((256 * 1024))
-PACK_DROP_PCT=10     # champions, champions with tiers, augments, champion win rates
+PACK_DROP_PCT=10     # champions (the pack's and the list's), champions with tiers, augments, champion win rates
 STYLES_DROP_PCT=30   # styles in the list
 REASONS_DROP_PCT=30  # card lines
 STYLES_CHANGE_PCT=40 # share of the list's entries (styles and champions) that changes without a WARN
@@ -305,6 +305,12 @@ files_mode() {
   read -r old new <<<"$(count styles.json '.styles | length')"
   drop "styles.json .styles | length" "$old" "$new" "$STYLES_DROP_PCT"
   grow "styles.json .styles | length" "$old" "$new"
+  # Augur refuses a newer list with under a quarter of its champions (styles::find_newer).
+  # A fall of more than a tenth FAILs here, far inside that, and grow keeps a rollback over
+  # two publishes inside it.
+  read -r old new <<<"$(count styles.json '.champions | length')"
+  drop "styles.json .champions | length" "$old" "$new" "$PACK_DROP_PCT"
+  grow "styles.json .champions | length" "$old" "$new"
   read -r old new <<<"$(count reasons.json "$REASON_LINES")"
   drop "reasons.json card lines" "$old" "$new" "$REASONS_DROP_PCT"
   grow "reasons.json card lines" "$old" "$new"

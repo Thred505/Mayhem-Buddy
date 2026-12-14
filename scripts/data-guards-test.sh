@@ -208,6 +208,29 @@ fresh
 jqa starter.json '.champions |= .[: (length * 8 / 10 | floor)]'
 expect_fail "a fifth of the champions gone" 7 files
 fresh
+jqa styles.json '.champions |= (to_entries | .[: (length * 8 / 10 | floor)] | from_entries) | .version += 1'
+icons_v "$(jq .version "$tmp/after/styles.json")"
+expect_fail "a fifth of the list's champions gone" 7 files
+if grep -q '^FAIL 7 counts: styles.json .champions | length fell from ' <<<"$(files)"; then
+  ok
+else
+  not_ok "the FAIL names the list's champions" "$(files)"
+fi
+# The edge, from the list's own count: keeping k of n (a fall of a tenth at most) passes, k - 1 FAILs.
+fresh
+n=$(jq '.champions | length' "$tmp/before/styles.json")
+k=$(((n * 90 + 99) / 100))
+for keep in "$k" "$((k - 1))"; do
+  fresh
+  jqa styles.json ".champions |= (to_entries | .[:$keep] | from_entries) | .version += 1"
+  icons_v "$(jq .version "$tmp/after/styles.json")"
+  if ((keep == k)); then
+    expect_pass "the list's champions down to $keep of $n" files
+  else
+    expect_fail "the list's champions down to $keep of $n" 7 files
+  fi
+done
+fresh
 jqa starter.json '.tiers |= with_entries(select(.key | tonumber % 5 != 0))'
 expect_fail "a fifth of the tier rows gone" 7 files
 fresh
@@ -225,6 +248,14 @@ expect_fail "most card lines gone" 7 files
 fresh
 jqb styles.json '.styles |= .[:100]'
 expect_fail "the play styles more than doubling" 7 files
+fresh
+jqb styles.json '.champions |= (to_entries | .[:80] | from_entries)'
+expect_fail "the list's champions more than doubling" 7 files
+if grep -q '^FAIL 7 counts: styles.json .champions | length rose from 80 to ' <<<"$(files)"; then
+  ok
+else
+  not_ok "the doubling FAIL names the list's champions" "$(files)"
+fi
 fresh
 jqb reasons.json '.strong = {} | .weak = {}'
 expect_fail "the card lines more than doubling" 7 files
