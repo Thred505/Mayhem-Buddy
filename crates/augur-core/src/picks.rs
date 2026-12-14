@@ -258,6 +258,13 @@ impl Tracker {
         self.screen.as_ref().filter(|s| !s.hidden).map(|s| s.slots.clone())
     }
 
+    /// The augment on the card chosen on the cards in view, while they haven't closed: its pick lands at
+    /// the close. `None` with no card chosen, or one whose name wasn't read.
+    pub fn choosing(&self) -> Option<i64> {
+        let s = self.screen.as_ref().filter(|s| !s.hidden)?;
+        s.slots.get(s.chosen?).copied().flatten()
+    }
+
     /// A look that read the cards: the augment read in each slot, and each card's click area on
     /// screen (one per slot).
     pub fn seen(&mut self, slots: &[Option<i64>], frames: Vec<Rect>) -> Vec<Event> {
@@ -837,6 +844,70 @@ mod tests {
         assert_eq!(t.picks(), &[Pick::Known(2)]);
         assert_eq!(t.known(), vec![2]);
         assert!(!t.cards_up());
+    }
+
+    #[test]
+    fn the_chosen_card_s_augment_shows_until_its_screen_closes_and_nothing_else_holds_it() {
+        let mut t = Tracker::default();
+        assert_eq!(t.choosing(), None, "no cards");
+        t.seen(&ABC, frames());
+        assert_eq!(t.choosing(), None, "no card chosen");
+        t.click(LEFT.0, LEFT.1);
+        assert_eq!(t.choosing(), Some(1));
+        for _ in 1..MISSES_TO_CLOSE {
+            t.missed();
+            assert_eq!(t.choosing(), Some(1), "the looks without cards below the close");
+        }
+        t.missed();
+        assert_eq!((t.choosing(), t.known()), (None, vec![1]), "the close: the pick lands");
+
+        // A reroll of the chosen card's slot clears the click.
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.click(MIDDLE.0, MIDDLE.1);
+        t.seen(&[Some(1), Some(9), Some(3)], frames());
+        assert_eq!(t.choosing(), None, "ChoiceCleared");
+
+        // A tentative click the cards outlast.
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.unread();
+        t.click(LEFT.0, LEFT.1);
+        assert_eq!(t.choosing(), Some(1));
+        for _ in 0..3 {
+            t.seen(&ABC, frames());
+        }
+        assert_eq!(t.choosing(), None, "ChoiceDropped");
+
+        // A change in slot count starts the slots again.
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.click(LEFT.0, LEFT.1);
+        t.seen(&[Some(1), Some(2), Some(3), Some(4)], card_frames(GAME, Layout::Four));
+        assert_eq!(t.choosing(), None, "slot count");
+
+        // A click outside the cards.
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.click(REROLL_BUTTON.0, REROLL_BUTTON.1);
+        assert_eq!(t.choosing(), None, "outside");
+
+        // A click as the cards went: `went` is set, and nothing is chosen.
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.missed();
+        t.click(LEFT.0, LEFT.1);
+        assert_eq!(t.choosing(), None, "went, not chosen");
+        for _ in 2..MISSES_TO_CLOSE {
+            t.missed();
+            assert_eq!(t.choosing(), None);
+        }
+
+        // Cards hidden with no choice.
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        close_cards(&mut t);
+        assert_eq!(t.choosing(), None, "hidden");
     }
 
     #[test]

@@ -146,8 +146,11 @@ impl<'a> Runner<'a> {
         if let Some(end) = self.start.capped(now) {
             self.say_end(end);
         }
-        let cards = self.cards_drawn();
-        self.start.show(now, cards);
+        // Weapon of Destiny changes the Start, and its pick lands at the close, four looks after the
+        // first without cards: the first show waits for it. Every other pick shows the Start as before.
+        let held_off =
+            self.cards_drawn() || self.tracker.choosing() == Some(augur_core::styles::WEAPON_OF_DESTINY);
+        self.start.show(now, held_off);
         if self.start_said || !self.start.showing(now) {
             return;
         }

@@ -912,3 +912,82 @@ fn a_start_due_but_held_by_cards_to_the_game_s_end_says_it_was_due() {
     assert_eq!(game.matches("; GameStart 0.00; due at game 10.00\n").count(), 1, "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The cards of a first screen with Weapon of Destiny on the left, as the OCR reads them.
+fn destiny_cards() -> Vec<augur_core::matcher::Line> {
+    vec![line("Weapon of Destiny", 0.26), line("Sneakerhead", 0.5), line("Symphony of War", 0.74)]
+}
+
+/// `styles` with Weapon of Destiny's item for Annie (Shadowflame) and its part, Needlessly Large
+/// Rod (1,200), the one `start::destiny_set` picks.
+fn with_destiny_part(mut styles: StylePack) -> StylePack {
+    styles.champions.get_mut(&1).unwrap().wod = vec![4645];
+    styles.items.extend([(4645, "Shadowflame".to_string()), (1058, "Needlessly Large Rod".to_string())]);
+    styles.item_gold.extend([(4645, 3200), (1058, 1200)]);
+    styles.parts.insert(1058, vec![4645]);
+    styles
+}
+
+/// A game whose first cards, with Weapon of Destiny on the left, are up when the Start is due: the
+/// first answer 9 s into the game, so due at the 2 s answer, and the cards up until 6 s. `styles`
+/// gets the Destiny entries (`with_destiny_part`). Ticked to 6 s with the cards still up; the
+/// click and the looks that close them are the test's. The runner, its env, its logs dir (the test
+/// removes it) and its start time. `ocr` is the test's, holding `destiny_cards()`.
+fn destiny_game<'a>(
+    name: &str,
+    ocr: &'a Script,
+    styles: StylePack,
+) -> (Runner<'a>, FakeEnv, std::path::PathBuf, Instant) {
+    let dir = logs_dir(name);
+    let t0 = Instant::now();
+    let mut pack = pack();
+    pack.augments.push(Augment {
+        id: augur_core::styles::WEAPON_OF_DESTINY,
+        name: "Weapon of Destiny".into(),
+        rarity: Rarity::Gold,
+        tags: vec![],
+    });
+    let mut r = Runner::new(ocr, pack, &dir, t0);
+    let mut env = FakeEnv::default();
+    env.running(t0, 9.0);
+    r.swap_styles(with_destiny_part(styles), "built in", &[]);
+    in_mayhem_game(&mut env);
+    env.build(3, false);
+    env.window = Some(Window { rect: CLIENT, foreground: true });
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    tick_until(&mut r, &mut env, t0, 0, 6_000);
+    (r, env, dir, t0)
+}
+
+#[test]
+fn a_weapon_of_destiny_pick_on_the_first_cards_starts_with_its_part_once_the_pick_lands() {
+    let ocr = Script(std::cell::RefCell::new(destiny_cards()));
+    let (mut r, mut env, dir, t0) = destiny_game("start-destiny", &ocr, start_styles());
+    let o = r.overlay();
+    assert_eq!((o.cards.len(), o.combo), (3, None), "due, but the cards are drawn");
+    env.clicks = vec![(CLIENT.x + 592, CLIENT.y + 450)];
+    tick_until(&mut r, &mut env, t0, 6_000, 6_200);
+    // The first look without cards: the pick hasn't landed, so the Start waits for it.
+    env.screen = Some(capture_of(&screen_with_cards(false)).0);
+    tick_at(&mut r, &mut env, ms(t0, 6_400));
+    assert_eq!((r.overlay().cards.len(), r.overlay().combo), (0, None), "no Start before the pick");
+    assert!(!read_log(&dir, "game-").contains("Start:"), "no Start line yet");
+    for at in [6_600, 6_800, 7_000, 7_200] {
+        tick_at(&mut r, &mut env, ms(t0, at));
+    }
+    assert_eq!(r.tracker.known(), vec![augur_core::styles::WEAPON_OF_DESTINY]);
+    let combo = r.overlay().combo.expect("the Start once the pick lands");
+    assert_eq!((combo.title.as_str(), combo.destiny), ("Start", true));
+    assert_eq!(start_left(&r), left(&[("Needlessly Large Rod", 1)]));
+    let game = read_log(&dir, "game-");
+    let picked = game.find("Picked Weapon of Destiny").expect(&game);
+    // The log line's "(Destiny)" mark comes with the loop's re-judge and logs, a later change.
+    let said = game.find("Start: Needlessly Large Rod (at 0:16 of the game)").expect(&game);
+    assert!(picked < said, "the pick, then the Start: {game}");
+    env.build_with(3, false, &[(1058, 1)]);
+    tick_at(&mut r, &mut env, ms(t0, 9_000));
+    assert_eq!(r.overlay(), Overlay::default());
+    let game = read_log(&dir, "game-");
+    assert_eq!(game.matches("Start gone: all bought").count(), 1, "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
