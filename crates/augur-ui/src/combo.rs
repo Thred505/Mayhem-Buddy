@@ -25,10 +25,10 @@ const TILT: f32 = -2.0;
 /// Type sizes at 1080p: the title, the body lines, the progress number and the smallest labels
 /// (the ±, the "or", "Destiny"). 70 % of the earlier 28, 18, 23 and 16, rounded; the labels stop
 /// at 12 px, the smallest tracker text at 1080p (70 % would be 11.2).
-const TITLE: f32 = 20.0;
-const BODY: f32 = 13.0;
-const NUMBER: f32 = 16.0;
-const LABEL: f32 = 12.0;
+pub(crate) const TITLE: f32 = 20.0;
+pub(crate) const BODY: f32 = 13.0;
+pub(crate) const NUMBER: f32 = 16.0;
+pub(crate) const LABEL: f32 = 12.0;
 /// The shade's alpha from its middle to its rim: (fraction of the radius, alpha), and its segments.
 const SHADE_RAMP: [(f32, f32); 4] = [(0.0, 0.82), (0.5, 0.76), (0.8, 0.42), (1.0, 0.0)];
 const SHADE_SEGMENTS: usize = 32;

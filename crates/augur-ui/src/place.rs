@@ -10,6 +10,7 @@
 //! The card lines sit above the cards, placed from the cards' top edge as measured on a still of the
 //! pick screen (`geometry::CARD_TOP_EDGE`), not from the mocks.
 
+use crate::combo::{BODY, LABEL, NUMBER, TITLE};
 use augur_core::bench::LABEL_GAP;
 use augur_core::combo::Combo;
 use augur_core::geometry;
@@ -96,23 +97,50 @@ pub fn bench(slot: geometry::Rect, s: Scale) -> BenchMark {
         scale: Scale { unit: grown.unit.max(1.0), ..s },
     }
 }
-/// From game pixels to window points: `unit` game pixels per 1080p pixel, and the window's
-/// pixels per point.
+/// No overlay text is drawn under this many pixels at 1080p, at any part size.
+pub const TYPE_FLOOR: f32 = 10.0;
+
+/// From game pixels to window points: `unit` game pixels per 1080p pixel, the window's pixels per
+/// point, and the part's size (`part`: the card notes' or the tracker's, 1.0 being today's).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Scale {
     pub unit: f32,
     pub ppp: f32,
+    pub part: f32,
 }
 
 impl Scale {
-    /// For a game `client_h` pixels high in a window of `ppp` pixels per point.
+    /// For a game `client_h` pixels high in a window of `ppp` pixels per point, at today's size.
     pub fn new(client_h: i32, ppp: f32) -> Scale {
-        Scale { unit: client_h as f32 / 1080.0, ppp: ppp.max(0.1) }
+        Scale { unit: client_h as f32 / 1080.0, ppp: ppp.max(0.1), part: 1.0 }
     }
 
-    /// A 1080p length, in points.
+    /// The same, for a part drawn at `percent` of its size.
+    pub fn sized(self, percent: u32) -> Scale {
+        Scale { part: percent as f32 / 100.0, ..self }
+    }
+
+    /// A 1080p length of the part, in points: it follows the part's size. At today's size
+    /// (`part` 1.0) it's exactly today's length.
     pub fn len(self, px: f32) -> f32 {
+        px * self.part * self.unit / self.ppp
+    }
+
+    /// A 1080p length that keeps its size whatever the part's: outlines, drops, the icons' ring,
+    /// the ink margins and today's spots.
+    pub fn fixed(self, px: f32) -> f32 {
         px * self.unit / self.ppp
+    }
+
+    /// A type size of `px` at 1080p, in points: as `len`, but never under `TYPE_FLOOR`.
+    pub fn text(self, px: f32) -> f32 {
+        if px * self.part >= TYPE_FLOOR { self.len(px) } else { self.fixed(TYPE_FLOOR) }
+    }
+
+    /// A line box `row` px high for type of `px`: as `len`, or for floored type, `row` to `px` as
+    /// at today's size, so the box still holds its glyphs.
+    pub fn row(self, row: f32, px: f32) -> f32 {
+        if px * self.part >= TYPE_FLOOR { self.len(row) } else { self.fixed(TYPE_FLOOR * row / px) }
     }
 
     /// A game pixel, in points.
@@ -138,15 +166,21 @@ pub struct CardMarks {
     pub note: Rect,
 }
 
-/// The marks on the card whose frame is `frame` (client pixels).
+/// The marks on the card whose frame is `frame` (client pixels), at the card notes' size `s`
+/// carries. They shrink about the frame's bottom-left corner, as on a smaller screen: the right
+/// edge the note is measured from moves in with them. The scrim keeps the card's width; only its
+/// top comes down.
 pub fn card(frame: geometry::Rect, s: Scale) -> CardMarks {
     let (left, right, bottom) = (frame.x as f32, (frame.x + frame.w) as f32, (frame.y + frame.h) as f32);
-    let u = s.unit;
-    let mark = bottom - MARK_UP * u;
-    let from = |at: Vec2| s.at(left + at.x * u, mark + at.y * u);
+    let (u, k) = (s.unit, s.part);
+    let uk = u * k;
+    // Today's right edge exactly at today's size.
+    let edge = if k == 1.0 { right } else { left + (right - left) * k };
+    let mark = bottom - MARK_UP * uk;
+    let from = |at: Vec2| s.at(left + at.x * uk, mark + at.y * uk);
     CardMarks {
         scrim: Rect::from_min_max(
-            s.at(left + SCRIM_INSET * u, bottom - SCRIM_TOP * u),
+            s.at(left + SCRIM_INSET * u, bottom - SCRIM_TOP * uk),
             s.at(right - SCRIM_INSET * u, bottom - SCRIM_INSET * u),
         ),
         corner: s.len(SCRIM_CORNER),
@@ -155,7 +189,7 @@ pub fn card(frame: geometry::Rect, s: Scale) -> CardMarks {
         rate: from(RATE_AT),
         note: Rect::from_min_max(
             from(NOTE_AT),
-            s.at(right - NOTE_RIGHT * u, mark + (NOTE_AT.y + 2.0 * NOTE_ROW) * u),
+            s.at(edge - NOTE_RIGHT * uk, mark + (NOTE_AT.y + 2.0 * NOTE_ROW) * uk),
         ),
     }
 }
@@ -178,7 +212,8 @@ pub struct CardLines {
 pub fn lines(row: geometry::Rect, lines: usize, s: Scale) -> CardLines {
     let (left, right) = (row.x as f32, (row.x + row.w) as f32);
     let heights = &LINE_ROWS[..lines.clamp(1, 2)];
-    let mut top = s.len(CARD_TOP_EDGE - LINES_GAP - heights.iter().sum::<f32>());
+    // The last line keeps its bottom `LINES_GAP` above the cards at any size: the lines grow up.
+    let mut top = s.fixed(CARD_TOP_EDGE - LINES_GAP - heights.iter().sum::<f32>() * s.part);
     let rows: Vec<(f32, f32)> = heights
         .iter()
         .map(|h| {
@@ -189,7 +224,7 @@ pub fn lines(row: geometry::Rect, lines: usize, s: Scale) -> CardLines {
         .collect();
     let center = (left + right) / 2.0 / s.ppp;
     let width = (right - left) / s.ppp;
-    let edge = s.len(CARD_TOP_EDGE);
+    let edge = s.fixed(CARD_TOP_EDGE);
     let shade = Rect::from_min_max(
         pos2(center - (width + s.len(LINES_SHADE.x)) / 2.0, edge - s.len(LINES_SHADE.y)),
         pos2(center + (width + s.len(LINES_SHADE.x)) / 2.0, edge),
@@ -214,8 +249,9 @@ pub const COMBO_LINE: f32 = 17.0;
 pub const COMBO_ICON: f32 = 28.0;
 /// Space above the condition, the compact icon row and each expanded item row.
 const COMBO_GAPS: [f32; 3] = [1.0, 7.0, 6.0];
-/// The icons sit 2 px inside the column (their 2 px outline, which doesn't scale, reaches its
-/// edge); icons 6 px apart in the compact row; a name 8 px after its icon.
+/// The icons sit 2 px inside the column, at 100 % (their 2 px outline reaches its edge; the inset
+/// scales with the tracker and the outline doesn't, and the ink margin holds the difference); icons
+/// 6 px apart in the compact row; a name 8 px after its icon.
 const COMBO_INSET: f32 = 2.0;
 const COMBO_ICON_GAP: f32 = 6.0;
 const COMBO_NAME_GAP: f32 = 8.0;
@@ -278,28 +314,38 @@ pub struct RowPlace {
     pub or: Option<Rect>,
 }
 
-/// The tracker `combo`, with its tip in `tip_lines` lines (0 without a tip).
+/// The tracker `combo`, with its tip in `tip_lines` lines (0 without a tip), at today's spot.
 pub fn combo(c: &Combo, tip_lines: usize, s: Scale) -> ComboPlace {
-    let left = s.len(COMBO_LEFT);
+    combo_at(c, tip_lines, s, None)
+}
+
+/// The tracker `combo` with its column's top-left at `at` (client pixels; `None` is today's spot,
+/// `COMBO_LEFT`, `COMBO_TOP` scaled by the height), at the tracker's size `s` carries. It grows
+/// from that corner; only the ink margin keeps its size.
+pub fn combo_at(c: &Combo, tip_lines: usize, s: Scale, at: Option<(i32, i32)>) -> ComboPlace {
+    let (left, mut y) = match at {
+        Some((x, y)) => (x as f32 / s.ppp, y as f32 / s.ppp),
+        None => (s.fixed(COMBO_LEFT), s.fixed(COMBO_TOP)),
+    };
     let width = s.len(COMBO_WIDTH);
-    let row = |top: f32, h: f32| Rect::from_min_size(pos2(left, top), vec2(width, s.len(h)));
-    let mut y = s.len(COMBO_TOP);
+    // `h` in points: each row's height is given already scaled (and floored, `Scale::row`).
     let mut next = |h: f32, gap: f32| {
         y += s.len(gap);
-        let r = row(y, h);
+        let r = Rect::from_min_size(pos2(left, y), vec2(width, h));
         y = r.bottom();
         r
     };
-    let title = next(COMBO_TITLE, 0.0);
-    let track = c.track.is_some().then(|| next(COMBO_TRACK, 0.0));
-    let condition = c.condition.is_some().then(|| next(COMBO_LINE, COMBO_GAPS[0]));
-    let tip = (c.tip.is_some() && tip_lines > 0).then(|| next(COMBO_LINE * tip_lines as f32, 0.0));
+    let title = next(s.row(COMBO_TITLE, TITLE), 0.0);
+    let track = c.track.is_some().then(|| next(s.row(COMBO_TRACK, NUMBER), 0.0));
+    let condition = c.condition.is_some().then(|| next(s.row(COMBO_LINE, BODY), COMBO_GAPS[0]));
+    let tip =
+        (c.tip.is_some() && tip_lines > 0).then(|| next(s.row(COMBO_LINE * tip_lines as f32, BODY), 0.0));
     let inset = left + s.len(COMBO_INSET);
     let (mut icons, mut names, mut destiny, mut rows) = (Vec::new(), Vec::new(), None, Vec::new());
     if c.expanded && !c.rows.is_empty() {
         let mut gap = COMBO_GAPS[2] + COMBO_ROW_FIRST;
         for (k, path) in c.rows.iter().enumerate() {
-            let r = next(COMBO_ICON, gap);
+            let r = next(s.len(COMBO_ICON), gap);
             gap = COMBO_ROW_GAP;
             let side = s.len(COMBO_ICON);
             let mut x = inset;
@@ -313,35 +359,35 @@ pub fn combo(c: &Combo, tip_lines: usize, s: Scale) -> ComboPlace {
                 row_icons.push(Rect::from_min_size(pos2(x, r.top()), Vec2::splat(side)));
                 x += side;
             }
-            let line = s.len(COMBO_LIFT_LINE);
+            let line = s.row(COMBO_LIFT_LINE, LABEL);
             let top = r.center().y - line / 2.0;
             let lift = Rect::from_min_max(pos2(x + s.len(COMBO_LIFT_GAP), top), pos2(r.right(), top + line));
             let or = (k == 1).then(|| {
                 let (gap, w) = COMBO_OR;
                 let right = inset - s.len(gap);
-                Rect::from_min_max(pos2(right - s.len(w), top), pos2(right, top + line))
+                Rect::from_min_max(pos2(right - s.row(w, LABEL), top), pos2(right, top + line))
             });
             rows.push(RowPlace { icons: row_icons, lift, or });
             if k == 0 && c.destiny {
                 let (gap, h) = COMBO_DESTINY;
-                let r = next(h, gap);
+                let r = next(s.row(h, LABEL), gap);
                 destiny = Some(Rect::from_min_max(pos2(inset, r.top()), r.max));
             }
         }
     } else if c.expanded {
         for k in 0..c.items.len() {
-            let r = next(COMBO_ICON, COMBO_GAPS[2]);
+            let r = next(s.len(COMBO_ICON), COMBO_GAPS[2]);
             let icon = Rect::from_min_size(pos2(inset, r.top()), Vec2::splat(s.len(COMBO_ICON)));
             names.push(Rect::from_min_max(pos2(icon.right() + s.len(COMBO_NAME_GAP), r.top()), r.max));
             icons.push(icon);
             if k == 0 && c.destiny {
                 let (gap, h) = COMBO_DESTINY;
-                let r = next(h, gap);
+                let r = next(s.row(h, LABEL), gap);
                 destiny = Some(Rect::from_min_max(pos2(inset, r.top()), r.max));
             }
         }
     } else if !c.items.is_empty() {
-        let r = next(COMBO_ICON, COMBO_GAPS[1]);
+        let r = next(s.len(COMBO_ICON), COMBO_GAPS[1]);
         let step = s.len(COMBO_ICON + COMBO_ICON_GAP);
         icons = (0..c.items.len())
             .map(|k| {
@@ -377,17 +423,27 @@ pub fn combo(c: &Combo, tip_lines: usize, s: Scale) -> ComboPlace {
         destiny,
         rows,
         shade,
-        ink: ink.expand(s.len(COMBO_INK_MARGIN)),
+        ink: ink.expand(s.fixed(COMBO_INK_MARGIN)),
     }
 }
 
-/// Everything the tracker `combo` changes on screen, its shade included, for masking it out of
-/// captures: the bounds with a two-line tip, never smaller than what's drawn. The -2° title can lift
-/// its right end about 1 px above `ink` (measured at 720p); the margin and the shade hold it.
+/// Everything the tracker `combo` changes on screen at today's spot, its shade included.
 pub fn combo_bounds(c: &Combo, s: Scale) -> Rect {
-    let p = combo(c, if c.tip.is_some() { 2 } else { 0 }, s);
+    combo_bounds_at(c, s, None)
+}
+
+/// Everything the tracker `combo` changes on screen with its column at `at`, its shade included,
+/// for masking it out of captures: the bounds with a two-line tip, never smaller than what's
+/// drawn. The -2° title can lift its right end about 1 px above `ink` (measured at 720p); the margin
+/// and the shade hold it.
+pub fn combo_bounds_at(c: &Combo, s: Scale, at: Option<(i32, i32)>) -> Rect {
+    let p = combo_at(c, if c.tip.is_some() { 2 } else { 0 }, s, at);
     p.ink.union(p.shade)
 }
+
+#[cfg(test)]
+#[path = "place_today.rs"]
+mod today;
 
 #[cfg(test)]
 mod tests {
@@ -860,5 +916,161 @@ mod tests {
             .map(|slot| bench(slot, s576).line)
             .collect();
         assert!(boxes.windows(2).all(|w| w[0].right() <= w[1].left()), "line boxes overlap: {boxes:?}");
+    }
+
+    /// Every shape of tracker the tests know: compact, expanded, with a tip, Destiny, path rows.
+    fn every_combo() -> Vec<Combo> {
+        let mut all = vec![ashe(false), ashe(true), ashe_paths()];
+        let mut tip = ashe(true);
+        tip.tip = Some("Grow huge; with AP, Q reaches from far".into());
+        let mut destiny = tip.clone();
+        destiny.destiny = true;
+        let mut paths = ashe_paths();
+        (paths.tip, paths.destiny) = (Some("A tip".into()), true);
+        let mut bare = ashe(false);
+        (bare.track, bare.condition, bare.items) = (None, None, vec![]);
+        all.extend([tip, destiny, paths, bare]);
+        all
+    }
+
+    #[test]
+    fn at_today_s_sizes_and_spot_every_place_is_today_s_to_the_bit() {
+        let screens = SCREENS.into_iter().chain([(1920, 1200), (1440, 1080), (1280, 720), (1366, 768)]);
+        for (w, h) in screens {
+            for ppp in [1.0, 1.25, 1.5, 2.0] {
+                let (s, sized) = (Scale::new(h, ppp), Scale::new(h, ppp).sized(100));
+                assert_eq!(sized, s, "sized(100) is today's scale");
+                for layout in [Layout::Three, Layout::Four] {
+                    let f = frames(w, h, layout);
+                    for frame in &f {
+                        assert_eq!(card(*frame, sized), today::card(*frame, s), "{w}x{h} @{ppp}");
+                    }
+                    for n in [1, 2] {
+                        assert_eq!(lines(row(&f), n, sized), today::lines(row(&f), n, s), "{w}x{h} @{ppp}");
+                    }
+                }
+                for c in every_combo() {
+                    for tip in [0, 1, 2] {
+                        assert_eq!(combo(&c, tip, sized), today::combo(&c, tip, s), "{w}x{h} @{ppp}");
+                        assert_eq!(combo_at(&c, tip, sized, None), today::combo(&c, tip, s));
+                    }
+                    assert_eq!(combo_bounds(&c, sized), today::combo_bounds(&c, s));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_part_s_lengths_follow_its_size_and_its_outlines_don_t() {
+        let s = Scale::new(1440, 1.5).sized(65);
+        let u = 1440.0 / 1080.0 / 1.5;
+        assert!(near(s.len(100.0), 65.0 * u) && near(s.fixed(100.0), 100.0 * u));
+        assert_eq!(Scale::new(1080, 1.0).sized(145).part, 1.45);
+    }
+
+    #[test]
+    fn no_text_goes_under_ten_pixels_and_its_row_keeps_its_ratio() {
+        let s = Scale::new(1080, 1.0);
+        assert_eq!(s.sized(65).text(16.0), 16.0 * 0.65, "10.4 isn't floored");
+        assert_eq!(s.sized(65).text(14.0), 10.0, "9.1 is");
+        assert_eq!(s.sized(75).text(13.0), 10.0);
+        assert_eq!(s.sized(75).text(12.0), 10.0);
+        assert_eq!(s.sized(85).text(12.0), 12.0 * 0.85);
+        assert!(near(s.sized(75).row(15.0, 12.0), 12.5), "Destiny's row: 15 to 12, at 10");
+        assert!(near(s.sized(75).row(17.0, 13.0), 170.0 / 13.0));
+        assert_eq!(s.sized(75).row(20.0, 16.0), 15.0, "12 px isn't floored: its row just scales");
+        assert_eq!(Scale::new(2160, 1.0).sized(65).text(14.0), 20.0, "the floor is at 1080p");
+    }
+
+    #[test]
+    fn the_card_marks_shrink_about_the_frame_s_bottom_left_and_the_scrim_keeps_the_card_width() {
+        for (w, h) in SCREENS {
+            let u = h as f32 / 1080.0;
+            for f in frames(w, h, Layout::Three) {
+                let (left, bottom) = (f.x as f32, (f.y + f.h) as f32);
+                let today = card(f, Scale::new(h, 1.0));
+                let m = card(f, Scale::new(h, 1.0).sized(65));
+                let k = 0.65;
+                assert!(
+                    near(m.grade.x - left, 67.0 * u * k) && near(bottom - m.grade.y, 64.0 * u * k),
+                    "{w}x{h}"
+                );
+                assert!(near(m.rate.x - left, 112.0 * u * k) && near(bottom - m.rate.y, 42.0 * u * k));
+                // Today's width (the frame's whole pixels less 128) times k: 110.5 px at 1080p. Not 170 × u × k:
+                // the frame is whole pixels (398 at 1440p, not 397.33), so today's note box there is 227.33 px.
+                assert!(
+                    near(m.note.width(), today.note.width() * k) && near(m.note.height(), 42.0 * u * k),
+                    "{:?}",
+                    m.note
+                );
+                assert_eq!(
+                    (m.scrim.left(), m.scrim.right(), m.scrim.bottom()),
+                    (today.scrim.left(), today.scrim.right(), today.scrim.bottom())
+                );
+                assert!(near(bottom - m.scrim.top(), 111.0 * u * k), "only the scrim's top moves");
+                assert!(near(m.corner, 8.0 * u * k));
+                assert!(m.scrim.top() > today.scrim.top(), "nothing climbs toward the description");
+            }
+        }
+    }
+
+    #[test]
+    fn the_lines_above_keep_their_bottom_and_shrink_upward() {
+        for (w, h) in SCREENS {
+            let u = h as f32 / 1080.0;
+            let f = frames(w, h, Layout::Three);
+            let today = lines(row(&f), 2, Scale::new(h, 1.0));
+            let l = lines(row(&f), 2, Scale::new(h, 1.0).sized(65));
+            let last = l.rows[1];
+            assert!(near(last.0 + last.1, 151.0 * u), "{w}x{h}: 29 px above the cards, at any size");
+            assert!(near(l.rows[0].1, LINE_ROWS[0] * u * 0.65) && near(l.rows[1].1, LINE_ROWS[1] * u * 0.65));
+            assert!(near(l.shade.bottom(), 180.0 * u) && near(l.shade.height(), 112.0 * u * 0.65));
+            assert_eq!((l.center, l.width), (today.center, today.width));
+            assert!(l.rows[0].0 > today.rows[0].0, "they never come nearer a card or the title band");
+        }
+    }
+
+    #[test]
+    fn the_tracker_grows_from_its_spot_and_its_ink_margin_keeps_its_size() {
+        for (w, h) in SCREENS {
+            let u = h as f32 / 1080.0;
+            let mut c = ashe(true);
+            c.tip = Some("Grow huge; with AP, Q reaches from far".into());
+            let today = combo(&c, 2, Scale::new(h, 1.0));
+            let at = (1600, 300);
+            let p = combo_at(&c, 2, Scale::new(h, 1.0).sized(145), Some(at));
+            assert_eq!(p.title.min, pos2(1600.0, 300.0), "{w}x{h}: the column's top-left is the spot");
+            assert!(
+                near(p.title.width(), today.title.width() * 1.45)
+                    && near(p.title.height(), today.title.height() * 1.45)
+            );
+            assert!(near(
+                p.icons[3].bottom() - p.title.top(),
+                (today.icons[3].bottom() - today.title.top()) * 1.45
+            ));
+            let inked = p
+                .rule
+                .unwrap()
+                .union(Rect::from_min_max(p.title.min, pos2(p.title.right(), p.icons[3].bottom())));
+            assert!(
+                near(p.ink.left(), inked.left() - 5.0 * u) && near(p.ink.bottom(), inked.bottom() + 5.0 * u),
+                "{:?}",
+                p.ink
+            );
+            let bounds = combo_bounds_at(&c, Scale::new(h, 1.0).sized(145), Some(at));
+            assert_eq!(bounds, p.ink.union(p.shade));
+        }
+    }
+
+    #[test]
+    fn at_75_percent_the_floored_tracker_rows_keep_their_ratio() {
+        let s = Scale::new(1080, 1.0).sized(75);
+        let mut c = ashe(true);
+        (c.tip, c.destiny) = (Some("A tip".into()), true);
+        let p = combo(&c, 1, s);
+        assert!(near(p.condition.unwrap().height(), 170.0 / 13.0), "a 13 px body line, floored at 10");
+        assert!(near(p.tip.unwrap().height(), 170.0 / 13.0));
+        assert!(near(p.destiny.unwrap().height(), 12.5));
+        assert!(near(p.title.height(), 25.0 * 0.75) && near(p.icons[0].height(), 28.0 * 0.75), "not floored");
     }
 }
