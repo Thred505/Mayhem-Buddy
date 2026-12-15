@@ -408,6 +408,7 @@ impl<'a> Runner<'a> {
                     if let Some(line) = self.plan_said() {
                         self.say(&line);
                     }
+                    self.pick_was = Some(self.pick_mode());
                 }
                 // A reroll, or a card read late, can bring a why while none shows.
                 Event::Rerolled { .. } | Event::ReadLate { .. } if self.why_now.is_none() => {
@@ -420,9 +421,9 @@ impl<'a> Runner<'a> {
         }
     }
 
-    /// What a screen's first look says of the plan: "Plan on the left: <lines>; why <name>" where
-    /// the pick block fits, else "Above the cards: <lines>", the why among them where it has room.
-    /// `None` with nothing to say.
+    /// What a screen's first look says of the plan, and a flip says again: "Plan on the left:
+    /// <lines>; why <name>" where the pick block fits, else "Above the cards: <lines>", the why among
+    /// them where it has room. `None` with nothing to say.
     fn plan_said(&self) -> Option<String> {
         let mut under = self.with_scene(|s| s.under()).unwrap_or_default();
         if self.pick_mode().is_none() {
@@ -437,19 +438,34 @@ impl<'a> Runner<'a> {
         (!said.is_empty()).then(|| format!("Plan on the left: {}", said.join("; ")))
     }
 
-    /// The pick block's place, followed once a pass: when it changes while no why is up (League
-    /// resized, or the look changed), the next style's why can come where the lines above the cards
-    /// had no room for it.
+    /// The pick block's place, followed once a pass while the cards are drawn: when it changes
+    /// (League resized, or the look changed), the next style's why can come where the lines above
+    /// the cards had no room for it, when none is up; and a flip between the block and the lines says
+    /// the plan's place again. While the cards are hidden or their marks are off for a look, nothing
+    /// is drawn, so nothing is said or spent; the change lands once they're drawn again.
     pub(super) fn follow_pick(&mut self) {
-        let pick = self.pick_mode();
-        if pick == self.pick_was {
+        if !self.tracker.cards_up() && !self.tracker.hidden() {
+            // No screen: the next one's place is said with its cards.
+            self.pick_was = None;
             return;
         }
-        self.pick_was = pick;
+        if !self.cards_drawn() {
+            return;
+        }
+        let pick = self.pick_mode();
+        let Some(was) = self.pick_was.replace(pick) else { return };
+        if pick == was {
+            return;
+        }
         if self.why_now.is_none()
             && let Some(slots) = self.tracker.slots()
         {
             self.show_why(&slots);
+        }
+        if pick.is_some() != was.is_some()
+            && let Some(line) = self.plan_said()
+        {
+            self.say(&line);
         }
     }
 

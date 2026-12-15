@@ -847,6 +847,7 @@ fn the_overlay_with_cards_up_takes_at_most_50_us() {
     tick_until(&mut r, &mut env, t0, level7, level7 + 1_000);
     let o = r.overlay();
     assert!(r.tracker.cards_up() && o.cards.len() == 2, "{o:?}");
+    assert!(o.pick.is_some(), "the pick block's path is timed: {o:?}");
     let mut took: Vec<Duration> = (0..1_000)
         .map(|_| {
             let started = std::time::Instant::now();

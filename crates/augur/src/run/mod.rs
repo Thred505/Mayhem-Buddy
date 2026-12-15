@@ -339,9 +339,9 @@ pub struct Runner<'a> {
     why_now: Option<Why>,
     /// The why of the cards that closed or hid last, back if the same cards come back.
     why_closed: Option<Why>,
-    /// Where the pick block went at the last pass (`pick_mode`): a change brings a why the lines
-    /// above the cards had no room for.
-    pick_was: Option<PickAt>,
+    /// Where the pick block went for the screen up (`pick_mode`): set as its cards are shown, then
+    /// followed while they're drawn (`follow_pick`); `None` with no screen up.
+    pick_was: Option<Option<PickAt>>,
     /// The Mayhem games started this run: the main window minimizes once for each.
     games: u64,
     /// The last `Resources` line's numbers this run, for the next line's changes.

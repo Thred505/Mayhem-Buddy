@@ -626,7 +626,15 @@ fn a_flip_to_the_block_brings_the_why_the_lines_held_back_and_a_flip_back_drops_
     tick_at(&mut r, &mut env, between);
     assert_eq!(looks(&env), looked, "a pass without a look");
     assert_eq!(in_block(&r), Some(why_of(Some("Waltz"), WALTZ)));
-    assert_eq!(read_log(&dir, "game-").matches("Why: Waltz").count(), 1);
+    let log = read_log(&dir, "game-");
+    assert_eq!(log.matches("Why: Waltz").count(), 1);
+    // The log says where the plan went now, after the why, as with the cards' first look.
+    let lines = format!("{} / {}", plan[0], plan[1]);
+    let left = format!("Plan on the left: {lines}; why Waltz");
+    let above = format!("Above the cards: {lines}");
+    let (why, said) = (log.find("Why: Waltz").unwrap(), log.find(&left));
+    assert!(said.is_some_and(|said| why < said), "{left:?} after the why in\n{log}");
+    assert_eq!(log.matches(&above).count(), 1, "the cards' first look: {log}");
     // Back to 4:3 between two looks: the lines again, two of them, so the why shown in the block
     // has no room there.
     let looked = looks(&env);
@@ -640,5 +648,73 @@ fn a_flip_to_the_block_brings_the_why_the_lines_held_back_and_a_flip_back_drops_
     assert!(r.why_now.is_some(), "still the screen's, with no room to show");
     let log = read_log(&dir, "game-");
     assert_eq!(log.matches("Why: ").count(), 2, "{log}");
+    assert_eq!((log.matches(&left).count(), log.matches(&above).count()), (1, 2), "{log}");
+    assert!(log.rfind(&above) > log.find(&left), "the lines again, said last: {log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_flip_while_the_marks_are_off_spends_no_why_until_the_cards_are_drawn_again() {
+    let dir = logs_dir("why-flip-gone");
+    let ocr = Script(std::cell::RefCell::new(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    r.swap_styles(why_styles(true, true), "built in", &[]);
+    let mut env = FakeEnv::default();
+    in_mayhem_game(&mut env);
+    env.build(3, false);
+    // Level 7's cards on 4:3: two lines, so Waltz's why waits.
+    to_level7(&mut r, &mut env, &ocr, t0, LINES_CLIENT);
+    assert!(r.why_now.is_none());
+    // A look without the cards: the marks go while the pick waits.
+    env.screen = Some(screen_of(&env, false));
+    let look = r.next_scan.expect("a look due");
+    tick_at(&mut r, &mut env, look);
+    assert!(r.cards_gone && r.tracker.cards_up() && r.overlay().cards.is_empty());
+    // League goes 16:9 meanwhile, between two looks: nothing is drawn, so no why is spent.
+    *ocr.0.borrow_mut() = read_on(CLIENT, vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5)]);
+    at_client(&mut env, CLIENT, true);
+    let looked = looks(&env);
+    let between = r.next_scan.expect("a look due") - Duration::from_millis(1);
+    tick_at(&mut r, &mut env, between);
+    assert_eq!(looks(&env), looked, "a pass without a look");
+    assert!(r.why_now.is_none() && !r.whys_shown.contains("waltz"));
+    assert!(!read_log(&dir, "game-").contains("Why: Waltz"));
+    // The cards drawn again, at 16:9: the block, and the why it has room for.
+    let look = r.next_scan.expect("a look due");
+    tick_at(&mut r, &mut env, look);
+    assert!(!r.cards_gone && r.tracker.cards_up());
+    assert_eq!(in_block(&r), Some(why_of(Some("Waltz"), WALTZ)));
+    let log = read_log(&dir, "game-");
+    assert_eq!(log.matches("Why: Waltz").count(), 1, "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_flip_with_a_why_up_keeps_it_and_brings_no_other() {
+    let dir = logs_dir("why-flip-up");
+    // Mystic Punch unlocks Punch loop and Blade Waltz unlocks Waltz, each with a why.
+    let three = vec![line("Mystic Punch", 0.26), line("Sneakerhead", 0.5), line("Blade Waltz", 0.74)];
+    let ocr = Script(std::cell::RefCell::new(read_on(LINES_CLIENT, three.clone())));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    r.swap_styles(why_styles(true, true), "built in", &[]);
+    let mut env = FakeEnv::default();
+    in_mayhem_game(&mut env);
+    env.build(3, false);
+    at_client(&mut env, LINES_CLIENT, true);
+    r.tick(&mut env, t0);
+    // On 4:3, Punch loop's name and its why above the cards; Waltz's could come next.
+    assert_eq!(r.overlay().under, ["Punch loop", "Each spell's punch refunds the loop."]);
+    // League goes 16:9 between two looks: the why that's up moves into the block, and no other comes.
+    *ocr.0.borrow_mut() = read_on(CLIENT, three);
+    at_client(&mut env, CLIENT, true);
+    let between = r.next_scan.expect("a look due") - Duration::from_millis(1);
+    tick_at(&mut r, &mut env, between);
+    assert_eq!(r.why_now.as_ref().map(|w| w.name.as_str()), Some("Punch loop"));
+    assert_eq!(in_block(&r), Some(why_of(Some("Punch loop"), PUNCH)));
+    let log = read_log(&dir, "game-");
+    assert!(!r.whys_shown.contains("waltz") && !log.contains("Why: Waltz"), "{log}");
+    assert_eq!(log.matches("Plan on the left: why Punch loop").count(), 1, "{log}");
     let _ = std::fs::remove_dir_all(&dir);
 }
