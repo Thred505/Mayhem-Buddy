@@ -49,7 +49,13 @@ fn sample_rate(grade: Grade) -> Option<f32> {
 
 /// An overlay on a client `w` × `h` with these marks on the cards of `layout`, and these lines
 /// above them.
-fn on_cards(w: i32, h: i32, layout: Layout, marks: &[(Grade, Option<&str>)], under: &[&str]) -> Overlay {
+pub(crate) fn on_cards(
+    w: i32,
+    h: i32,
+    layout: Layout,
+    marks: &[(Grade, Option<&str>)],
+    under: &[&str],
+) -> Overlay {
     let client = geometry::Rect { x: 0, y: 0, w, h };
     let frames = card_frames(client, layout);
     let last = frames[frames.len() - 1];
