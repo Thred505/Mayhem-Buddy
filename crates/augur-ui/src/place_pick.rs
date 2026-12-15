@@ -349,20 +349,19 @@ fn the_tracker_s_size_decides_the_fit_on_every_screen() {
 }
 
 /// The spots the Options window gives at 1080p and 100 %: the fight's clear areas (`keep_clear`),
-/// left and right of the cards at T 400 and below them at L 900, and the left area at several T.
+/// left and right of the cards at T 400 and below them at L 900, and the left area at L 34.
 ///
 /// | spots | outcome | why |
 /// |---|---|---|
 /// | left, T 400, L 27–143 | Block | the column ends 432 − (L + 240) ≥ 49 from card 1 |
 /// | left, T 400, L 144–156 | Lines | rule 1: L 144 leaves 48 |
 /// | right, T 400, L 1610–1620 | Block, col = tc | col = room (1886 − L: 276 … 266) grows the shade left onto card 3 (mask left 1473 at L 1610, the card's right edge 1488); retried with col 240, it's at L − 121 ≥ 1489 |
-/// | right, T 400, L 1621 | Block | col = room 265: the mask's left 1489.06 → 1489, 0.06 px from needing the retry, so only the fit is asserted |
-/// | right, T 400, L 1622–1645 | Block, col = 1886 − L | room to the client's edge less 34 |
+/// | right, T 400, L 1621–1645 | Block, col = 1886 − L | room to the client's edge less 34; at L 1621, col 265 puts the mask's left at 1.4375 × 1621 − 841.125 = 1489.06 → 1489, a pixel off card 3 |
 /// | right, T 400, L 1646–1675 | Block, col = tc | room ≤ 240 |
 /// | below, L 900, T 787–788 | Block | the block's ink ends at T + 292 ≤ 1080 |
 /// | below, L 900, T 789–824 | Lines | rule 3: T + 292 > 1080 |
-/// | left, L 34, T 5, 100, 238, 360, 600, 788 | Block | T + 292 ≤ 1080; ink top T − 5 ≥ 0 |
-/// | left, L 34, T 789, 800, 824 | Lines | rule 3 |
+/// | left, L 34, T 5–788 | Block | T + 292 ≤ 1080; ink top T − 5 ≥ 0 |
+/// | left, L 34, T 789–824 | Lines | rule 3: T + 292 > 1080 |
 #[test]
 fn at_1080p_options_spots_fit_left_right_and_just_below_the_cards() {
     let clear = |at: (i32, i32)| keep_clear(1920, 1080, 100, at) == Clear { at, clear: true };
@@ -376,21 +375,19 @@ fn at_1080p_options_spots_fit_left_right_and_just_below_the_cards() {
         let p = at(l, 400).unwrap_or_else(|| panic!("right L {l} falls back"));
         match l {
             1610..=1620 | 1646..=1675 => assert_eq!(p.col, 240.0, "L {l}: the tracker's column"),
-            1622..=1645 => assert_eq!(p.col, (1920 - 34 - l) as f32, "L {l}: to the client's edge"),
-            _ => {}
+            1621..=1645 => assert_eq!(p.col, (1920 - 34 - l) as f32, "L {l}: to the client's edge"),
+            _ => unreachable!(),
         }
     }
     for t in 787..=824 {
         assert!(clear((900, t)), "T {t}: the fight's spot");
         assert_eq!(fit(at(900, t)), if t <= 788 { Block } else { Lines }, "below T {t}");
     }
-    for (t, want) in [(5, Block), (100, Block), (238, Block), (360, Block), (600, Block), (788, Block)]
-        .into_iter()
-        .chain([(789, Lines), (800, Lines), (824, Lines)])
-    {
+    for t in 5..=824 {
         assert!(clear((34, t)), "T {t}: the fight's spot");
-        assert_eq!(fit(at(34, t)), want, "left T {t}");
+        assert_eq!(fit(at(34, t)), if t <= 788 { Block } else { Lines }, "left T {t}");
     }
+    assert_eq!(at(1621, 400).map(|p| p.col), Some(265.0), "the retry isn't needed at L 1621");
     // The same at any Windows scale, and drawn at the spot in points.
     for (l, t) in [(34, 400), (143, 400), (1610, 400), (1640, 400), (1675, 400), (900, 787)] {
         let px = at(l, t).expect("fits");
@@ -438,7 +435,8 @@ fn the_mask_is_in_client_pixels_wherever_the_client_is() {
     }
 }
 
-/// Every screen, size and layout the matrix runs, with the look `look_for` resolves.
+/// Every screen, size and layout the matrix runs, with the look `look_for` resolves, and the moved
+/// spots at 1080p where the plan's column isn't the tracker's or its shade grows toward card 3.
 fn every_pick() -> Vec<(i32, i32, Layout, Look)> {
     let screens = [(1024, 576), (1280, 720), (1366, 768), (1920, 1080), (2560, 1440), (3840, 2160)]
         .into_iter()
@@ -451,6 +449,9 @@ fn every_pick() -> Vec<(i32, i32, Layout, Look)> {
             }
         }
     }
+    let spots =
+        [(1610, 400), (1620, 400), (1621, 400), (1640, 400), (1675, 400), (900, 788), (34, 788), (143, 400)];
+    out.extend(spots.map(|at| (1920, 1080, Three, moved(at))));
     out
 }
 
@@ -653,4 +654,12 @@ fn pick_fits_never_panics_and_any_block_it_gives_is_clear_and_on_the_client() {
             }
         }
     }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "wider than the block's column")]
+fn rows_on_a_scale_larger_than_the_tracker_s_are_caught() {
+    let at = fits(1920, 1080, Three, &Look::default()).expect("fits");
+    let _ = pick_rows(at, Some(&archmage()), 2, false, 0, Scale::new(1080, 1.0).sized(145));
 }

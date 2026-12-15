@@ -669,15 +669,17 @@ pub const PLAN_GAP: f32 = 64.0;
 pub const PLAN_COLUMN: f32 = 300.0;
 /// The pick block's shade reaches this far below its last row, at the tracker's size.
 pub const PLAN_DROP: f32 = 63.0;
-/// The plan's type at 1080p (sans, window text) and its line box; at most `PLAN_ROWS` rows,
-/// `PLAN_ABOVE` under the tracker's icons.
+/// The plan's type at 1080p: sans, in window text.
 pub const PLAN_TYPE: f32 = 16.0;
+/// The plan's line box at 1080p.
 pub const PLAN_ROW: f32 = 21.0;
+/// The most rows the plan takes; a longer one is cut at a word.
 pub const PLAN_ROWS: usize = 4;
+/// The space between the tracker's icons (its last row without them) and the plan, at 1080p.
 const PLAN_ABOVE: f32 = 12.0;
-/// The why's rows: the tracker's quiet body (`BODY` on `COMBO_LINE`), at most `WHY_ROWS`,
-/// `WHY_ABOVE` under the plan or the tracker.
+/// The most rows the why takes: the tracker's quiet body (`BODY` on `COMBO_LINE`).
 pub const WHY_ROWS: usize = 4;
+/// The space between the plan (the tracker without one) and the why, at 1080p.
 const WHY_ABOVE: f32 = 8.0;
 
 /// Where the pick block's marks go, in points (`pick_rows`). Every rect is a line box.
@@ -775,6 +777,15 @@ pub fn pick_rows(
     why_rows: usize,
     s: Scale,
 ) -> PickPlace {
+    // `at.col` is never under the tracker's column at the size `pick_fits` worked with: a larger
+    // scale here would draw the tracker past the block it measured.
+    debug_assert!(
+        at.col / s.ppp + 1e-3 >= s.len(COMBO_WIDTH),
+        "pick_rows: the tracker's column ({} points) is wider than the block's column ({} points): \
+         size the scale as `pick_fits` did (`look.tracker`)",
+        s.len(COMBO_WIDTH),
+        at.col / s.ppp
+    );
     let rows = (plan_rows, cooldown_row, why_rows);
     stack_pick(combo, s.at(at.left, at.top), at.col / s.ppp, rows, s)
 }
