@@ -86,6 +86,7 @@ fn cards_scene(rate: f32, last_note: &str) -> Overlay {
         combo: None,
         bench: Vec::new(),
         look: Look::default(),
+        pick: None,
     }
 }
 

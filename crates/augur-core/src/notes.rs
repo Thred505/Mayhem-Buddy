@@ -6,8 +6,10 @@ use crate::builds::{self, PathRow, RowItem};
 /// The boots list and base ids live with the builds; the app, the game reader, the combo tracker
 /// and the data tool read them here.
 pub use crate::builds::{BOOTS, base_item};
+use crate::combo::Combo;
+use crate::geometry::PickAt;
 use crate::goals::{base_at_rank, cooldown_now};
-use crate::overlay::Item;
+use crate::overlay::{Item, PickBlock, PickWhy};
 use crate::pack::{DataPack, Tier};
 use crate::reasons::Reasons;
 use crate::riot::Build;
@@ -170,6 +172,38 @@ fn keep(spells: &[String], hold: &Hold) -> String {
             format!("Keep {}", parts.join(" and "))
         }
     }
+}
+
+/// The running goal's line in its parts, so the lines above the cards and the pick block say the
+/// same: "Keep Q at rank 1 · haste 85 / 255 (510 maxed) · Q 5.4 s, W 7.6 s".
+struct GoalParts {
+    /// "Keep Q at rank 1", while the hold shows.
+    hold: Option<String>,
+    /// "haste 85 / 255".
+    progress: String,
+    /// "(510 maxed)", after a hold's target.
+    maxed: Option<String>,
+    /// "Q 5.4 s", "W 7.6 s": a spell loop's cooldowns.
+    cooldowns: Vec<String>,
+}
+
+impl GoalParts {
+    /// The hold, the numbers and "(… maxed)", without the cooldowns (`Scene::goal_line`).
+    fn line(&self) -> String {
+        let numbers = match &self.maxed {
+            Some(maxed) => format!("{} {maxed}", self.progress),
+            None => self.progress.clone(),
+        };
+        match &self.hold {
+            Some(hold) => format!("{hold} · {numbers}"),
+            None => numbers,
+        }
+    }
+}
+
+/// `text` as one line of words: runs of spaces and line breaks become one space.
+fn words(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn goal_stat(goal: &Goal) -> &str {
@@ -380,30 +414,65 @@ impl Scene<'_> {
         s.fun || (s.champions.contains(&c) && s.source == Source::Hand) || self.pack.tier(c, offer) != Tier::D
     }
 
-    /// The lines above the cards: "<style>: <play>", then the running goal's numbers (`goal_line`)
-    /// when there's a goal.
+    /// The lines above the cards: "<style>: <play>" (`plan_line`), then the running goal's numbers
+    /// (`goal_line`) and a loop's cooldowns when there's a goal.
     /// With no play line yet: "<style>: <members not picked yet>", or just the name once all are.
     pub fn under(&self) -> Vec<String> {
         let Some(style) = self.active() else { return Vec::new() };
-        let first = if style.play.trim().is_empty() {
-            let left = self.left(style);
-            if left.is_empty() { style.name.clone() } else { format!("{}: {}", style.name, left.join(", ")) }
-        } else {
-            format!("{}: {}", style.name, style.play)
+        let first = match self.plan_line(style) {
+            Some(play) => format!("{}: {play}", style.name),
+            None => {
+                let left = self.left(style);
+                if left.is_empty() {
+                    style.name.clone()
+                } else {
+                    format!("{}: {}", style.name, left.join(", "))
+                }
+            }
         };
         let mut lines = vec![first];
         // The goal's own style: the active one, or the loop held under a chain.
-        if let Some((style, stat, now, target)) = self.goal() {
-            let mut line = self.goal_text(style, stat, now, target);
-            if matches!(style.goal, Some(Goal::SpellLoop { .. })) {
-                let spells = self.loop_cooldowns(style, now);
-                if !spells.is_empty() {
-                    line = format!("{line} · {}", spells.join(", "));
-                }
-            }
-            lines.push(line);
+        if let Some(goal) = self.goal_parts() {
+            let line = goal.line();
+            lines.push(if goal.cooldowns.is_empty() {
+                line
+            } else {
+                format!("{line} · {}", goal.cooldowns.join(", "))
+            });
         }
         lines
+    }
+
+    /// `style`'s play line, as written; `None` when it has none (an auto chain's, until a reviewed
+    /// line replaces it). The lines above the cards and the pick block's plan both say it.
+    pub fn plan_line<'s>(&self, style: &'s Style) -> Option<&'s str> {
+        Some(style.play.as_str()).filter(|play| !play.trim().is_empty())
+    }
+
+    /// The pick block at `at`: the compact tracker (`Combo::at_pick`), the active style's plan
+    /// (`plan_line`, as one line of words), the goal's parts that go on the progress row, and `why`.
+    /// `fresh`: the build is a fresh answer from the game; on the one kept from earlier this game the
+    /// progress numbers, "(… maxed)" and the cooldowns go. The why is named when its style isn't the
+    /// tracker's (by id, since auto names repeat), and whenever no tracker is drawn.
+    pub fn pick_block(&self, at: PickAt, why: Option<&Why>, fresh: bool) -> PickBlock {
+        let combo = Combo::at_pick(self, fresh);
+        // The tracker's style: none when no tracker is drawn.
+        let style = combo.as_ref().and_then(|_| self.active());
+        let goal = style.filter(|_| fresh).and_then(|_| self.goal_parts());
+        let (maxed, cooldowns) = goal.map_or((None, Vec::new()), |g| (g.maxed, g.cooldowns));
+        let why = why.map(|w| PickWhy {
+            named: (style.map(|s| s.id.as_str()) != Some(w.id.as_str())).then(|| w.name.clone()),
+            text: w.why.clone(),
+        });
+        PickBlock {
+            at,
+            combo,
+            plan: style.and_then(|s| self.plan_line(s)).map(words),
+            maxed,
+            cooldowns,
+            fresh,
+            why,
+        }
     }
 
     /// The names of `style`'s members you haven't picked yet, in list order, traps on your
@@ -444,18 +513,24 @@ impl Scene<'_> {
     /// a goal or without fresh stats. With a hold that shows, the hold leads and the max-rank
     /// target follows: "Keep Q at rank 1 · haste 85 / 255 (510 maxed)".
     pub fn goal_line(&self) -> Option<String> {
-        self.goal().map(|(style, stat, now, target)| self.goal_text(style, stat, now, target))
+        self.goal_parts().map(|goal| goal.line())
     }
 
-    fn goal_text(&self, style: &Style, stat: &str, now: f64, target: f64) -> String {
-        let line = progress(stat, now, target);
+    /// The running goal's line in its parts; `None` without a goal or without fresh stats.
+    fn goal_parts(&self) -> Option<GoalParts> {
+        let (style, stat, now, target) = self.goal()?;
         let held = self.champion.and_then(|c| style.targets.get(&c)).and_then(|t| Some((t, self.hold(t)?)));
-        match held {
-            Some((t, hold)) => {
-                format!("{} · {line} ({} maxed)", keep(&t.spells, hold), amount(stat, t.value))
-            }
-            None => line,
-        }
+        let cooldowns = if matches!(style.goal, Some(Goal::SpellLoop { .. })) {
+            self.loop_cooldowns(style, now)
+        } else {
+            Vec::new()
+        };
+        Some(GoalParts {
+            hold: held.map(|(t, hold)| keep(&t.spells, hold)),
+            progress: progress(stat, now, target),
+            maxed: held.map(|(t, _)| format!("({} maxed)", amount(stat, t.value))),
+            cooldowns,
+        })
     }
 
     /// Your champion's data in the list.
@@ -652,6 +727,9 @@ mod tests {
 
     use super::*;
     use crate::builds::fixtures;
+    use crate::combo::{Combo, Progress, Track};
+    use crate::geometry::{PickAt, Rect};
+    use crate::overlay::{PickBlock, PickWhy};
     use crate::pack::{Augment, DataPack, Rarity, sample_pack};
     use crate::reasons::{Reasons, sample_reasons};
     use crate::styles::sample_styles;
@@ -1060,6 +1138,181 @@ mod tests {
             }
         }
         assert!(!under_a_chain.is_empty());
+    }
+
+    #[test]
+    fn above_the_cards_the_shipped_archmage_loop_reads_as_it_always_has() {
+        let (styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
+        let archmage = styles.style("archmage-loop").unwrap();
+        let picks = [archmage.core[0]];
+        // Q at rank 1 and W at rank 2, 100 haste: half of each base cooldown.
+        let b = ranked(100.0, [1, 2, 0, 0]);
+        let play = "Archmage loop: Alternate your two loop spells; keep the others ready so every refund \
+                    lands on the loop.";
+        // Xin Zhao (5) holds Q at rank 1 for 185 (260 maxed); Annie (1) has no hold (260).
+        for (champion, goal) in [
+            (5, "Keep Q at rank 1 · haste 100 / 185 (260 maxed) · Q 3.5 s, W 5.5 s"),
+            (1, "haste 100 / 260 · Q 2.0 s, W 3.5 s"),
+        ] {
+            let s = scene(&pack, &styles, champion, &picks, Some(&b));
+            assert_eq!(s.under(), vec![play, goal], "champion {champion}");
+        }
+        // A style with no goal: its one line.
+        let (pack, styles) = (sample_pack(), sample_styles(1));
+        let w = scene(&pack, &styles, 62, &[1002], Some(&b));
+        assert_eq!(w.under(), vec!["Waltz Wukong: Dash in, waltz out."]);
+    }
+
+    /// The pick block's spot in the tests: the default tracker's at 1080p, and a mask under it.
+    const AT: PickAt =
+        PickAt { left: 34.0, top: 480.0, col: 300.0, mask: Rect { x: -12, y: 380, w: 387, h: 347 } };
+
+    /// The goal's line above the cards, put back together from the pick block's parts: the hold, the
+    /// progress row, "(… maxed)" and the cooldowns.
+    fn rebuilt(block: &PickBlock) -> String {
+        let c = block.combo.as_ref().expect("a tracker");
+        let Some(Track::Stat { label, now, target, .. }) = &c.track else { panic!("{:?}", c.track) };
+        let mut line = format!("{label} {now} / {target}");
+        if let Some(maxed) = &block.maxed {
+            line = format!("{line} {maxed}");
+        }
+        if let Some(hold) = &c.condition {
+            line = format!("{hold} · {line}");
+        }
+        if !block.cooldowns.is_empty() {
+            line = format!("{line} · {}", block.cooldowns.join(", "));
+        }
+        line
+    }
+
+    #[test]
+    fn the_pick_block_s_goal_parts_make_the_line_above_the_cards() {
+        let (styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
+        let archmage = styles.style("archmage-loop").unwrap();
+        let (picks, b) = ([archmage.core[0]], ranked(100.0, [1, 2, 0, 0]));
+        for (champion, maxed) in [(5, Some("(260 maxed)")), (1, None)] {
+            let s = scene(&pack, &styles, champion, &picks, Some(&b));
+            let block = s.pick_block(AT, None, true);
+            assert_eq!(block.maxed.as_deref(), maxed, "champion {champion}");
+            assert_eq!(block.cooldowns.len(), 2, "champion {champion}: Q and W, each whole");
+            assert_eq!(rebuilt(&block), s.under()[1], "champion {champion}");
+        }
+        let (pack, styles) = (sample_pack(), held(&[("W", 1)], 75.0));
+        let b = build(85.0);
+        let s = scene(&pack, &styles, 1, &[1001], Some(&b));
+        let block = s.pick_block(AT, None, true);
+        assert_eq!(block.maxed.as_deref(), Some("(135 maxed)"));
+        assert_eq!(block.cooldowns, vec!["Q 2.2 s", "W 7.6 s"]);
+        assert_eq!(rebuilt(&block), "Keep W at rank 1 · haste 85 / 75 (135 maxed) · Q 2.2 s, W 7.6 s");
+        assert_eq!(rebuilt(&block), s.under()[1]);
+        // A style with no goal has no parts.
+        let plain = sample_styles(1);
+        let block = scene(&pack, &plain, 62, &[1002], Some(&b)).pick_block(AT, None, true);
+        assert_eq!((block.maxed, block.cooldowns), (None, Vec::<String>::new()));
+    }
+
+    #[test]
+    fn the_pick_block_is_the_compact_tracker_with_the_plan_under_it() {
+        let (pack, styles) = (sample_pack(), held(&[("W", 1)], 75.0));
+        let b = build(85.0);
+        let s = scene(&pack, &styles, 1, &[1001], Some(&b));
+        let block = s.pick_block(AT, None, true);
+        assert_eq!((block.at, block.fresh, &block.why), (AT, true, &None));
+        assert_eq!(block.plan.as_deref(), Some("Alternate Q and W."));
+        assert_eq!(block.combo, Combo::at_pick(&s, true));
+        let c = block.combo.unwrap();
+        assert_eq!(
+            (c.title.as_str(), c.expanded, c.condition.as_deref()),
+            ("Missile loop", false, Some("Keep W at rank 1"))
+        );
+        let stat = Track::Stat {
+            label: "haste".into(),
+            now: "85".into(),
+            target: "75".into(),
+            progress: Progress::Reached,
+        };
+        assert_eq!(c.track, Some(stat));
+        assert_eq!(block.at.mask, Rect { x: -12, y: 380, w: 387, h: 347 }, "the decision's, as it came");
+    }
+
+    #[test]
+    fn the_plan_is_the_play_line_in_the_block_and_above_the_cards() {
+        let (pack, mut styles) = (sample_pack(), sample_styles(1));
+        let b = build(85.0);
+        let w = scene(&pack, &styles, 62, &[1002], Some(&b));
+        assert_eq!(w.plan_line(w.active().unwrap()), Some("Dash in, waltz out."));
+        assert_eq!(w.under(), vec!["Waltz Wukong: Dash in, waltz out."]);
+        // A champion's own style: its line shows once, as the plan, not as the tracker's tip too.
+        let block = w.pick_block(AT, None, true);
+        assert_eq!(block.plan.as_deref(), Some("Dash in, waltz out."));
+        assert_eq!(block.combo.unwrap().tip, None);
+        // One line of words in the block, as the tip is; above the cards as written, as before.
+        styles.styles[1].play = "Grow huge;\nwith AP,\n\n  Q reaches far".into();
+        let w = scene(&pack, &styles, 62, &[1002], Some(&b));
+        assert_eq!(w.pick_block(AT, None, true).plan.as_deref(), Some("Grow huge; with AP, Q reaches far"));
+        assert_eq!(w.under(), vec!["Waltz Wukong: Grow huge;\nwith AP,\n\n  Q reaches far"]);
+        // No play line: the tracker's "needs …" row lists what's left, so the block has no plan.
+        styles.styles[1].play = "  ".into();
+        let w = scene(&pack, &styles, 62, &[1002], Some(&b));
+        assert_eq!(w.plan_line(w.active().unwrap()), None);
+        assert_eq!(w.under(), vec!["Waltz Wukong: Shield Bash"]);
+        let block = w.pick_block(AT, None, true);
+        let needs = Track::Needs { picks: vec!["Shield Bash".into()], progress: Progress::Near };
+        assert_eq!((block.plan, block.combo.and_then(|c| c.track)), (None, Some(needs)), "the members once");
+    }
+
+    #[test]
+    fn the_why_in_the_pick_block_is_named_unless_it_is_the_tracker_s_style() {
+        let (pack, styles) = (sample_pack(), sample_styles(1));
+        let b = build(85.0);
+        let text = "Each waltz strike stacks.";
+        let why = |id: &str, name: &str| Why { id: id.into(), name: name.into(), why: text.into() };
+        let named = |name: Option<&str>| Some(PickWhy { named: name.map(String::from), text: text.into() });
+        let w = scene(&pack, &styles, 62, &[1002], Some(&b));
+        let own = why("waltz-wukong", "Waltz Wukong");
+        assert_eq!(w.pick_block(AT, Some(&own), true).why, named(None), "the block's own style");
+        let other = why("missile-loop", "Missile loop");
+        assert_eq!(w.pick_block(AT, Some(&other), true).why, named(Some("Missile loop")));
+        let alike = why("auto-wukong-waltz", "Waltz Wukong");
+        assert_eq!(
+            w.pick_block(AT, Some(&alike), true).why,
+            named(Some("Waltz Wukong")),
+            "by id, not by name"
+        );
+        // No style started: no tracker, so the why stands alone, named.
+        let none = scene(&pack, &styles, 62, &[], Some(&b)).pick_block(AT, Some(&own), true);
+        assert_eq!((none.combo, none.plan, none.why), (None, None, named(Some("Waltz Wukong"))));
+        // No answer from the game this game: no tracker either.
+        let unknown = scene(&pack, &styles, 62, &[1002], None).pick_block(AT, Some(&own), false);
+        assert_eq!((unknown.combo, unknown.plan, unknown.why), (None, None, named(Some("Waltz Wukong"))));
+    }
+
+    #[test]
+    fn on_a_kept_build_the_block_keeps_its_icons_destiny_and_hold_and_empties_the_progress_row() {
+        let (pack, mut styles) = (sample_pack(), held(&[("W", 1)], 75.0));
+        styles.items.insert(3089, "Rabadon's Deathcap".into());
+        styles.champions.get_mut(&1).unwrap().wod = vec![3089];
+        let b = build(85.0);
+        let picks = [1001, WEAPON_OF_DESTINY];
+        let s = scene(&pack, &styles, 1, &picks, Some(&b));
+        let (fresh, kept) = (s.pick_block(AT, None, true), s.pick_block(AT, None, false));
+        let (now, old) = (fresh.combo.clone().unwrap(), kept.combo.clone().unwrap());
+        let ids: Vec<i64> = old.items.iter().map(|i| i.id).collect();
+        assert_eq!(
+            (ids, old.destiny, old.condition.as_deref()),
+            (vec![3089, 3118], true, Some("Keep W at rank 1"))
+        );
+        assert_eq!((&old.items, old.destiny, &old.condition), (&now.items, now.destiny, &now.condition));
+        // The row stays where it was, with nothing on it.
+        let Some(Track::Stat { progress, .. }) = now.track else { panic!("{:?}", now.track) };
+        let empty = Track::Stat { label: String::new(), now: String::new(), target: String::new(), progress };
+        assert_eq!(old.track, Some(empty));
+        assert_eq!(Combo { track: now.track.clone(), ..old }, now, "nothing else changes");
+        assert_eq!((kept.fresh, &kept.maxed, kept.cooldowns.len()), (false, &None, 0));
+        assert_eq!((fresh.maxed.as_deref(), fresh.cooldowns.len()), (Some("(135 maxed)"), 2));
+        assert_eq!((kept.plan, kept.at), (fresh.plan, fresh.at));
     }
 
     #[test]

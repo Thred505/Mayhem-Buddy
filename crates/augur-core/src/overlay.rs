@@ -5,7 +5,7 @@
 
 use crate::bench::Label;
 use crate::combo::Combo;
-use crate::geometry::{Layout, Rect, card_frames};
+use crate::geometry::{Layout, PickAt, Rect, card_frames};
 use crate::notes::Scene;
 use crate::pack::Tier;
 use crate::settings::CardLook;
@@ -68,6 +68,40 @@ impl Default for Look {
     }
 }
 
+/// The pick block (`Scene::pick_block`): while the cards are up and it fits beside them, the tracker
+/// stays at its spot with the style's plan under it, in place of the lines above the cards.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PickBlock {
+    /// Where it goes, decided once for the pick.
+    pub at: PickAt,
+    /// The compact tracker (`Combo::at_pick`); `None` with no style started, or no answer from the
+    /// game this game.
+    pub combo: Option<Combo>,
+    /// The style's play line as one line of words (`Scene::plan_line`), under the icons. `None`
+    /// without one: then the tracker's "needs …" row says what's left.
+    pub plan: Option<String>,
+    /// "(510 maxed)": the max-rank target, after a hold's target on the progress row.
+    pub maxed: Option<String>,
+    /// "Q 5.4 s", "W 7.6 s": the loop spells' cooldowns at your ranks and haste, each kept whole.
+    pub cooldowns: Vec<String>,
+    /// The build is a fresh answer from the game. `false` on the one kept from earlier this game:
+    /// the progress row stays at its height with nothing on it, and there's no `maxed` and no
+    /// `cooldowns`.
+    pub fresh: bool,
+    /// A style's why, once a game, under the plan.
+    pub why: Option<PickWhy>,
+}
+
+/// The why in the pick block.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PickWhy {
+    /// The why's style, written before it ("Spark Veigar: "), when it isn't the tracker's style or
+    /// no tracker is drawn.
+    pub named: Option<String>,
+    /// The why.
+    pub text: String,
+}
+
 /// Everything the overlay shows. The default shows nothing.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Overlay {
@@ -88,6 +122,9 @@ pub struct Overlay {
     /// How it's drawn: the card notes' size and look, the tracker's size and spot. The game loop
     /// sets it; the default is today's overlay.
     pub look: Look,
+    /// The pick block, where it fits beside the cards; then `under` is empty. Only with card marks,
+    /// and the game loop sets it.
+    pub pick: Option<PickBlock>,
 }
 
 impl Overlay {
@@ -116,7 +153,16 @@ impl Overlay {
             })
             .collect();
         let under = if cards.is_empty() { Vec::new() } else { scene.under() };
-        Overlay { client, cards, row, under, combo: None, bench: Vec::new(), look: Look::default() }
+        Overlay {
+            client,
+            cards,
+            row,
+            under,
+            combo: None,
+            bench: Vec::new(),
+            look: Look::default(),
+            pick: None,
+        }
     }
 
     /// Nothing to draw: the overlay window can hide.
@@ -258,6 +304,7 @@ mod tests {
         let o = Overlay::new(&s, Some(&[Some(1002), Some(1003), Some(1004)]), CLIENT, false);
         assert_eq!(o.cards[1].note.as_deref(), Some("+60 haste → 145 / 135"));
         assert_eq!(o.under, vec!["Missile loop: Alternate Q and W.", "haste 85 / 135 · Q 2.2 s, W 7.6 s"]);
+        assert_eq!(o.pick, None, "the game loop puts the pick block in, where it fits");
         let unread = Overlay::new(&s, Some(&[None, None, None]), CLIENT, false);
         assert!(unread.cards.is_empty() && unread.under.is_empty(), "no marks, no lines");
         assert!(unread.is_empty() && unread.row.is_some());

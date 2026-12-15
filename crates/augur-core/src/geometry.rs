@@ -26,6 +26,22 @@ impl Rect {
     }
 }
 
+/// Where the pick block goes, decided once for a pick when it fits beside the cards
+/// (`augur_ui::place::pick_fits`): the tracker's spot and the plan's column, and the rect the card
+/// reader blanks for it. All in client pixels; the painter divides by its pixels per point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PickAt {
+    /// The tracker column's left edge.
+    pub left: f32,
+    /// The tracker column's top edge.
+    pub top: f32,
+    /// The plan's column width: the tracker's, or wider toward the cards.
+    pub col: f32,
+    /// The largest pick block's ink and shade with the painter's margin, in client pixels: the same
+    /// for the whole pick, so the captures don't change.
+    pub mask: Rect,
+}
+
 /// Distance between the centers of two cards.
 pub const CARD_PITCH: f32 = 368.0;
 /// From the center of a card to the middle of its light frame, and to a point just inside the dark

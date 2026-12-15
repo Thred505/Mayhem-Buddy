@@ -122,6 +122,25 @@ impl Combo {
         })
     }
 
+    /// The tracker in the pick block (`Scene::pick_block`): the compact one, also while you're dead,
+    /// and kept with nothing to track (its title, hold and icons), without the tip (the plan rows
+    /// under the icons say it). `fresh`: the build is a fresh answer from the game; on the one kept
+    /// from earlier this game the goal's numbers go and its row stays, empty. A chain's picks left
+    /// stay: they come from your picks. `None` with no style started, and without any answer from
+    /// the game this game.
+    pub fn at_pick(scene: &Scene, fresh: bool) -> Option<Combo> {
+        scene.active()?;
+        // The expanded tracker never drops for nothing to track; at the pick it's drawn compact.
+        let c = Combo::new(scene, true)?;
+        let track = c.track.map(|track| match track {
+            Track::Stat { progress, .. } if !fresh => {
+                Track::Stat { label: String::new(), now: String::new(), target: String::new(), progress }
+            }
+            track => track,
+        });
+        Some(Combo { track, tip: None, rows: vec![], expanded: false, ..c })
+    }
+
     /// How many of item `k` to buy: one unless `counts` says more.
     pub fn count(&self, k: usize) -> u8 {
         self.counts.get(k).copied().unwrap_or(1)
@@ -444,6 +463,84 @@ mod tests {
         let wukong = scene(&pack, &styles, 62, &[1002], Some(&b));
         assert_eq!(wukong.active().map(|s| s.name.as_str()), Some("Waltz Wukong"));
         assert_eq!(Combo::new(&wukong, true).and_then(|c| c.tip).as_deref(), Some("Dash in, waltz out."));
+    }
+
+    #[test]
+    fn at_the_pick_the_tracker_is_the_fight_s_compact_one_also_while_dead() {
+        let pack = sample_pack();
+        let mut styles = crate::builds::fixtures::styles();
+        let jinx = styles.champions[&222].clone();
+        let wukong = styles.champions.get_mut(&62).unwrap();
+        (wukong.paths, wukong.fourth) = (jinx.paths, jinx.fourth);
+        let alive = build(0.0, false);
+        let fight = Combo::new(&scene(&pack, &styles, 62, &[1002], Some(&alive)), false).unwrap();
+        for b in [build(0.0, false), build(0.0, true)] {
+            let c = Combo::at_pick(&scene(&pack, &styles, 62, &[1002], Some(&b)), true).unwrap();
+            assert_eq!((c.expanded, c.rows.len(), ids(&c.items)), (false, 0, vec![4629]), "dead {}", b.dead);
+            assert_eq!(
+                Combo { tip: fight.tip.clone(), ..c },
+                fight,
+                "dead {}: the fight's, but its tip",
+                b.dead
+            );
+        }
+        let b = build(85.0, true);
+        let s = scene(&pack, &styles, 1, &[1001], Some(&b));
+        let c = Combo::at_pick(&s, true).unwrap();
+        assert_eq!((c.expanded, c.track), (false, Combo::new(&s, false).unwrap().track), "the goal too");
+    }
+
+    #[test]
+    fn at_the_pick_the_tip_goes_for_the_plan_rows_under_the_icons() {
+        let (pack, styles) = (sample_pack(), sample_styles(1));
+        let b = build(0.0, false);
+        let s = scene(&pack, &styles, 62, &[1002], Some(&b));
+        assert_eq!(
+            Combo::new(&s, false).unwrap().tip.as_deref(),
+            Some("Dash in, waltz out."),
+            "in the fight"
+        );
+        assert_eq!(Combo::at_pick(&s, true).unwrap().tip, None);
+    }
+
+    #[test]
+    fn at_the_pick_a_style_with_nothing_to_track_keeps_its_tracker() {
+        let (pack, styles) = (sample_pack(), sample_styles(1));
+        let b = build(0.0, false);
+        let done = scene(&pack, &styles, 62, &[1002, 1004], Some(&b));
+        assert_eq!(Combo::new(&done, false), None, "the fight drops it");
+        let c = Combo::at_pick(&done, true).unwrap();
+        assert_eq!(
+            (c.title.as_str(), c.track, c.condition, ids(&c.items)),
+            ("Waltz Wukong", None, None, vec![4629])
+        );
+        // A goal without numbers (the loop on Wukong, who has no target): its title and icons.
+        let c = Combo::at_pick(&scene(&pack, &styles, 62, &[1001], Some(&b)), true).unwrap();
+        assert_eq!((c.title.as_str(), c.track), ("Missile loop", None));
+        // No style started, or no answer from the game this game: no tracker.
+        assert_eq!(Combo::at_pick(&scene(&pack, &styles, 62, &[], Some(&b)), true), None);
+        assert_eq!(Combo::at_pick(&scene(&pack, &styles, 62, &[1002], None), false), None);
+    }
+
+    #[test]
+    fn at_the_pick_a_kept_build_empties_the_goal_s_numbers_and_keeps_a_chain_s_picks() {
+        let (pack, styles) = (sample_pack(), sample_styles(1));
+        let b = build(85.0, false);
+        let s = scene(&pack, &styles, 1, &[1001], Some(&b));
+        let (fresh, kept) = (Combo::at_pick(&s, true).unwrap(), Combo::at_pick(&s, false).unwrap());
+        assert_eq!(fresh.track, stat("85", "135", Progress::Near));
+        let empty = Track::Stat {
+            label: String::new(),
+            now: String::new(),
+            target: String::new(),
+            progress: Progress::Near,
+        };
+        assert_eq!(kept.track, Some(empty), "the row stays, with nothing on it");
+        assert_eq!(Combo { track: fresh.track.clone(), ..kept }, fresh);
+        // A chain's picks left come from your picks, not from the game: they stay.
+        let w = scene(&pack, &styles, 62, &[1002], Some(&b));
+        let needs = Track::Needs { picks: vec!["Shield Bash".into()], progress: Progress::Near };
+        assert_eq!(Combo::at_pick(&w, false).unwrap().track, Some(needs));
     }
 
     #[test]

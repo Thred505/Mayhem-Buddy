@@ -64,7 +64,16 @@ fn on_cards(w: i32, h: i32, layout: Layout, marks: &[(Grade, Option<&str>)], und
         })
         .collect();
     let under = under.iter().map(|l| l.to_string()).collect();
-    Overlay { client, cards, row: Some(row), under, combo: None, bench: Vec::new(), look: Look::default() }
+    Overlay {
+        client,
+        cards,
+        row: Some(row),
+        under,
+        combo: None,
+        bench: Vec::new(),
+        look: Look::default(),
+        pick: None,
+    }
 }
 
 /// Render every overlay preview into `out`; `faces` gives the UI fonts. Returns how many.

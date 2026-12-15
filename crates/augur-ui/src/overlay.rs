@@ -1431,6 +1431,7 @@ mod tests {
             }),
             bench: Vec::new(),
             look: augur_core::overlay::Look::default(),
+            pick: None,
         };
         // The tracker waits while cards are up, so it's painted on its own as well.
         let tracker = Overlay { cards: vec![], ..overlay.clone() };

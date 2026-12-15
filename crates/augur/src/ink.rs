@@ -8,7 +8,7 @@
 use augur_core::bench::Label;
 use augur_core::combo::Combo;
 use augur_core::geometry::Rect;
-use augur_core::overlay::{Card, Look, Overlay};
+use augur_core::overlay::{Card, Look, Overlay, PickBlock};
 use augur_ui::place::{self, GRADE_CELL, RATE_SIZE, RATE_WIDTH, STROKE_BOX, Scale};
 use egui::{pos2, vec2};
 use std::time::{Duration, Instant};
@@ -20,11 +20,11 @@ pub const CARRY: Duration = Duration::from_secs(1);
 /// Every rect `overlay` paints in, in screen pixels, each grown by `place::MARGIN` and out to whole
 /// pixels (`place::mask_rect`). It goes by the same rules as the painter
 /// (`augur_ui::overlay::paint`): a strip per card, the lines above the cards with cards, the combo
-/// tracker without them, each at its size; the tracker at its spot; and in champion select each
-/// bench label's line box, at its own size.
+/// tracker without them, each at its size; the tracker at its spot; the pick block's mask as it
+/// comes; and in champion select each bench label's line box, at its own size.
 pub fn of(overlay: &Overlay) -> Vec<Rect> {
     // Every part of the model, named: a part added to `Overlay` doesn't build until its ink is here.
-    let Overlay { client, cards, row, under, combo, bench, look } = overlay;
+    let Overlay { client, cards, row, under, combo, bench, look, pick } = overlay;
     // Every look draws inside the same rects, so only the sizes and the spot count here.
     let Look { cards: card_size, card_look: _, tracker: tracker_size, tracker_at } = *look;
     let base = Scale::new(client.h, 1.0);
@@ -70,6 +70,13 @@ pub fn of(overlay: &Overlay) -> Vec<Rect> {
         } = tracker;
         // Its shade too, which runs off the screen's left edge; `in_capture` cuts it.
         ink.push(at(place::combo_bounds_at(tracker, base.sized(tracker_size), tracker_at)));
+    }
+    if let Some(block) = pick {
+        // Every part of the block, named: its mask is the largest block's, which has to hold them.
+        let PickBlock { at, combo: _, plan: _, maxed: _, cooldowns: _, fresh: _, why: _ } = block;
+        // Already grown and whole, in client pixels: only moved onto the screen.
+        let Rect { x, y, .. } = at.mask;
+        ink.push(Rect { x: client.x.saturating_add(x), y: client.y.saturating_add(y), ..at.mask });
     }
     // The bench's win rates, over the League client in champion select: each label's line box.
     for label in bench {
@@ -149,7 +156,7 @@ mod tests {
     use super::*;
     use augur_core::builds::{PathRow, RowItem};
     use augur_core::combo::{Progress, Track};
-    use augur_core::geometry::{Layout, band_rows, capture_rect, card_frames};
+    use augur_core::geometry::{Layout, PickAt, band_rows, capture_rect, card_frames};
     use augur_core::icons::Icons;
     use augur_core::overlay::{Grade, Item};
     use augur_core::presence::RIM_ROWS;
@@ -194,6 +201,7 @@ mod tests {
             combo: None,
             bench: Vec::new(),
             look: Look::default(),
+            pick: None,
         }
     }
 
@@ -445,7 +453,7 @@ mod tests {
 
     /// `of` as it was before the sizes and looks came, to pin today's rects to the pixel.
     fn today_of(overlay: &Overlay) -> Vec<Rect> {
-        let Overlay { client, cards, row, under, combo, bench, look: _ } = overlay;
+        let Overlay { client, cards, row, under, combo, bench, look: _, pick: _ } = overlay;
         let s = Scale::new(client.h, 1.0);
         let screen = |r: egui::Rect| {
             let r = r.expand(s.len(16.0));
@@ -550,6 +558,20 @@ mod tests {
     fn nothing_to_draw_has_no_ink() {
         assert!(of(&Overlay::default()).is_empty());
         assert!(of(&Overlay { client: client(1920, 1080), ..Overlay::default() }).is_empty());
+    }
+
+    #[test]
+    fn the_pick_block_s_mask_is_blanked_as_it_is() {
+        // A game window away from the screen's corner: the mask is in its client pixels.
+        let c = Rect { x: 448, y: 232, w: 1920, h: 1080 };
+        let mask = Rect { x: -12, y: 380, w: 387, h: 347 };
+        let at = PickAt { left: 34.0, top: 480.0, col: 300.0, mask };
+        let pick =
+            PickBlock { at, combo: None, plan: None, maxed: None, cooldowns: vec![], fresh: true, why: None };
+        let cards = Overlay { under: vec![], ..with_cards(c, Layout::Three) };
+        let ink = of(&Overlay { pick: Some(pick), ..cards.clone() });
+        assert!(ink.contains(&Rect { x: c.x - 12, y: c.y + 380, ..mask }), "{ink:?}");
+        assert_eq!(ink.len(), of(&cards).len() + 1, "one rect more, the mask's");
     }
 
     #[test]
