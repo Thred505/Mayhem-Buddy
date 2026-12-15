@@ -13,7 +13,7 @@
 use crate::combo::{BODY, LABEL, NUMBER, TITLE};
 use augur_core::bench::LABEL_GAP;
 use augur_core::combo::Combo;
-use augur_core::geometry;
+use augur_core::geometry::{self, PickAt};
 use augur_core::notes::ITEMS;
 use augur_core::overlay::Look;
 use augur_core::settings::{CARD_SIZES, Choice, STEP, TRACKER_SIZES};
@@ -108,25 +108,36 @@ pub fn bench(slot: geometry::Rect, s: Scale) -> BenchMark {
 }
 /// No overlay text is drawn under this many pixels at 1080p, at any part size.
 pub const TYPE_FLOOR: f32 = 10.0;
+/// The pick block's rows are never under this many pixels, at any client size (`Scale::glanced`):
+/// read at a glance while the cards are up.
+pub const GLANCE_FLOOR: f32 = 12.0;
 
 /// From game pixels to window points: `unit` game pixels per 1080p pixel, the window's pixels per
-/// point, and the part's size (`part`: the card notes' or the tracker's, 1.0 being today's).
+/// point, the part's size (`part`: the card notes' or the tracker's, 1.0 being today's), and
+/// whether its type also keeps to `GLANCE_FLOOR` (`glance`, the pick block's).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Scale {
     pub unit: f32,
     pub ppp: f32,
     pub part: f32,
+    pub glance: bool,
 }
 
 impl Scale {
     /// For a game `client_h` pixels high in a window of `ppp` pixels per point, at today's size.
     pub fn new(client_h: i32, ppp: f32) -> Scale {
-        Scale { unit: client_h as f32 / 1080.0, ppp: ppp.max(0.1), part: 1.0 }
+        Scale { unit: client_h as f32 / 1080.0, ppp: ppp.max(0.1), part: 1.0, glance: false }
     }
 
     /// The same, for a part drawn at `percent` of its size.
     pub fn sized(self, percent: u32) -> Scale {
         Scale { part: percent as f32 / 100.0, ..self }
+    }
+
+    /// The same, with its type never under `GLANCE_FLOOR` pixels either: the pick block's rows.
+    /// The larger floor wins.
+    pub fn glanced(self) -> Scale {
+        Scale { glance: true, ..self }
     }
 
     /// A 1080p length of the part, in points: it follows the part's size. At today's size
@@ -141,21 +152,34 @@ impl Scale {
         px * self.unit / self.ppp
     }
 
-    /// A type size of `px` at 1080p, in points: as `len`, but never under `TYPE_FLOOR`.
+    /// A type size of `px` at 1080p, in points: as `len`, but never under `TYPE_FLOOR` (glanced,
+    /// nor under `GLANCE_FLOOR`).
     pub fn text(self, px: f32) -> f32 {
-        if self.floored(px) { self.fixed(TYPE_FLOOR) } else { self.len(px) }
+        match self.floored(px) {
+            Some(floor) => self.fixed(floor),
+            None => self.len(px),
+        }
     }
 
     /// A line box `row` px high for type of `px`: as `len`, or for floored type, `row` to `px` as
     /// at today's size, so the box still holds its glyphs.
     pub fn row(self, row: f32, px: f32) -> f32 {
-        if self.floored(px) { self.fixed(TYPE_FLOOR * row / px) } else { self.len(row) }
+        match self.floored(px) {
+            Some(floor) => self.fixed(floor * row / px),
+            None => self.len(row),
+        }
     }
 
-    /// Type of `px` at 1080p is drawn at the floor, not at its own size: the one place that
-    /// decides, for `text` and `row` alike.
-    fn floored(self, px: f32) -> bool {
-        px * self.part < TYPE_FLOOR
+    /// The floor type of `px` at 1080p is drawn at, as a 1080p size (for `fixed`), or `None` at
+    /// its own size: the one place that decides, for `text` and `row` alike. Glanced, the floor
+    /// is `GLANCE_FLOOR` pixels where that's more than `TYPE_FLOOR`.
+    fn floored(self, px: f32) -> Option<f32> {
+        let floor = if self.glance && self.unit > 0.0 {
+            TYPE_FLOOR.max(GLANCE_FLOOR / self.unit)
+        } else {
+            TYPE_FLOOR
+        };
+        (px * self.part < floor).then_some(floor)
     }
 
     /// A game pixel, in points.
@@ -347,7 +371,12 @@ pub fn spot(s: Scale, at: Option<(i32, i32)>) -> Pos2 {
 /// `COMBO_LEFT`, `COMBO_TOP` scaled by the height), at the tracker's size `s` carries. It grows
 /// from that corner; only the ink margin keeps its size.
 pub fn combo_at(c: &Combo, tip_lines: usize, s: Scale, at: Option<(i32, i32)>) -> ComboPlace {
-    let spot = spot(s, at);
+    stack_combo(c, tip_lines, s, spot(s, at), 0.0)
+}
+
+/// `combo_at` with the column's top-left at `spot` (points), and `free` points left empty under
+/// the progress row (under the title without one): the pick block's cooldowns row.
+fn stack_combo(c: &Combo, tip_lines: usize, s: Scale, spot: Pos2, free: f32) -> ComboPlace {
     let (left, mut y) = (spot.x, spot.y);
     let width = s.len(COMBO_WIDTH);
     // `h` in points: each row's height is given already scaled (and floored, `Scale::row`).
@@ -359,6 +388,9 @@ pub fn combo_at(c: &Combo, tip_lines: usize, s: Scale, at: Option<(i32, i32)>) -
     };
     let title = next(s.row(COMBO_TITLE, TITLE), 0.0);
     let track = c.track.is_some().then(|| next(s.row(COMBO_TRACK, NUMBER), 0.0));
+    if free > 0.0 {
+        next(free, 0.0);
+    }
     let condition = c.condition.is_some().then(|| next(s.row(COMBO_LINE, BODY), COMBO_GAPS[0]));
     let tip =
         (c.tip.is_some() && tip_lines > 0).then(|| next(s.row(COMBO_LINE * tip_lines as f32, BODY), 0.0));
@@ -628,9 +660,218 @@ pub fn look_for(w: i32, h: i32, choice: &Choice) -> Look {
     Look { cards, card_look: choice.card_look, tracker, tracker_at }
 }
 
+/// The tracker's column keeps at least this from every whole card at a pick: more than the 48 px
+/// between two cards. It follows the screen, as the cards do.
+pub const CARD_GAP_CLEAR: f32 = 49.0;
+/// The plan's column keeps this from the nearest whole card to its right. It follows the screen.
+pub const PLAN_GAP: f32 = 64.0;
+/// The plan's column at 1080p, at the tracker's size: wider than the tracker's where it has room.
+pub const PLAN_COLUMN: f32 = 300.0;
+/// The pick block's shade reaches this far below its last row, at the tracker's size.
+pub const PLAN_DROP: f32 = 63.0;
+/// The plan's type at 1080p (sans, window text) and its line box; at most `PLAN_ROWS` rows,
+/// `PLAN_ABOVE` under the tracker's icons.
+pub const PLAN_TYPE: f32 = 16.0;
+pub const PLAN_ROW: f32 = 21.0;
+pub const PLAN_ROWS: usize = 4;
+const PLAN_ABOVE: f32 = 12.0;
+/// The why's rows: the tracker's quiet body (`BODY` on `COMBO_LINE`), at most `WHY_ROWS`,
+/// `WHY_ABOVE` under the plan or the tracker.
+pub const WHY_ROWS: usize = 4;
+const WHY_ABOVE: f32 = 8.0;
+
+/// Where the pick block's marks go, in points (`pick_rows`). Every rect is a line box.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PickPlace {
+    /// The tracker, on the glanced scale; with a cooldowns row, its rows under the progress row
+    /// sit that row lower. `None` with no tracker drawn.
+    pub combo: Option<ComboPlace>,
+    /// The cooldowns' own quiet row, right under the progress row, as wide as the plan's column.
+    pub cooldowns: Option<Rect>,
+    /// The plan's rows, `PLAN_ABOVE` under the tracker's icons (its last row without them), the
+    /// plan's column wide.
+    pub plan: Option<Rect>,
+    /// The why's rows, `WHY_ABOVE` under the plan or the tracker; at the tracker's spot with
+    /// neither.
+    pub why: Option<Rect>,
+    /// The shade to paint: the tracker's own with no row added, else one ellipse over what's drawn.
+    pub shade: Rect,
+    /// Everything inked, outlines and drops included (not the shade).
+    pub ink: Rect,
+}
+
+/// Where the pick block goes on `client` (client pixels) with `layout`'s cards up, drawn as `look`
+/// says: `Some` when it fits beside the cards, `None` for today's lines above them. `s` is the
+/// client's scale (`Scale::new(client.h, 1.0)`); the look's tracker size and spot are applied here,
+/// as the tracker's own placement does. Worked out once for the pick, from the largest block, in
+/// client pixels at 1 pixel per point: no text is measured.
+pub fn pick_fits(client: geometry::Rect, layout: geometry::Layout, look: &Look, s: Scale) -> Option<PickAt> {
+    client.pixel_size()?;
+    let (w, h) = (client.w as f32, client.h as f32);
+    // Client pixels from the client's corner: `ink::of` adds the corner itself.
+    let zero = geometry::Rect { x: 0, y: 0, ..client };
+    let s = Scale { ppp: 1.0, glance: false, ..s }.sized(look.tracker);
+    let at = spot(s, look.tracker_at);
+    let tc = s.len(COMBO_WIDTH);
+    let whole = geometry::click_areas(zero, layout);
+    let cards: Vec<Rect> = whole.iter().map(area).collect();
+    // The block's rows run from its top to here, whatever the plan's column.
+    let bottom = largest_pick(s, at, tc).why.map_or(at.y, |r| r.bottom());
+    let level = |c: &Rect| c.top() < bottom && at.y < c.bottom();
+    // 1: the tracker's column keeps `CARD_GAP_CLEAR` from every whole card.
+    let gap = s.fixed(CARD_GAP_CLEAR);
+    let column = Rect::from_min_max(pos2(at.x - gap, at.y), pos2(at.x + tc + gap, bottom));
+    if cards.iter().any(|c| overlaps(*c, column)) {
+        return None;
+    }
+    // The plan's column: wider toward `PLAN_COLUMN` (grown as the glance floor grows its type)
+    // while it keeps `PLAN_GAP` to the nearest card to its right, never under the tracker's.
+    let g = (GLANCE_FLOOR / s.text(PLAN_TYPE)).max(1.0);
+    let edge = cards
+        .iter()
+        .filter(|c| level(c) && c.left() > at.x)
+        .map(|c| c.left() - s.fixed(PLAN_GAP))
+        .reduce(f32::min)
+        .unwrap_or(w - s.fixed(COMBO_LEFT));
+    let col = tc.max((s.len(PLAN_COLUMN) * g).min(edge - at.x));
+    // 2: the largest block's mask a pixel off every whole card, at the spot it's drawn; on a right
+    // spot its shade grows left toward the cards, so the tracker's column is tried once too.
+    let clear = |col: f32| {
+        let p = largest_pick(s, at, col);
+        let mask = mask_rect(p.ink.union(p.shade), s, zero);
+        let m = [mask.x, mask.y, mask.w, mask.h].map(i64::from);
+        let off = |c: &geometry::Rect| {
+            let c = [c.x, c.y, c.w, c.h].map(i64::from);
+            m[0] + m[2] < c[0] || c[0] + c[2] < m[0] || m[1] + m[3] < c[1] || c[1] + c[3] < m[1]
+        };
+        whole.iter().all(off).then_some((col, p.ink, mask))
+    };
+    let (col, ink, mask) = clear(col).or_else(|| if col > tc { clear(tc) } else { None })?;
+    // 3: its ink on the client.
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(w, h));
+    screen.contains_rect(ink).then_some(PickAt { left: at.x, top: at.y, col, mask })
+}
+
+/// `a` and `b` share some area: touching edges don't count.
+fn overlaps(a: Rect, b: Rect) -> bool {
+    a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y
+}
+
+/// A whole-pixel rect as a float one.
+fn area(r: &geometry::Rect) -> Rect {
+    Rect::from_min_size(pos2(r.x as f32, r.y as f32), vec2(r.w as f32, r.h as f32))
+}
+
+/// The pick block's rows at `at`, stacked down the tracker's column (`at` is `pick_fits`'s, `s`
+/// the tracker's scale at the window's pixels per point, glanced here): the tracker `combo`, a
+/// cooldowns row under its progress row when `cooldown_row`, `plan_rows` plan rows and `why_rows`
+/// why rows (each at most 4), and the shade. It decides nothing: the painter's word cut gives the
+/// counts.
+pub fn pick_rows(
+    at: PickAt,
+    combo: Option<&Combo>,
+    plan_rows: usize,
+    cooldown_row: bool,
+    why_rows: usize,
+    s: Scale,
+) -> PickPlace {
+    let rows = (plan_rows, cooldown_row, why_rows);
+    stack_pick(combo, s.at(at.left, at.top), at.col / s.ppp, rows, s)
+}
+
+/// The pick block `pick_rows` stacks, its column's top-left at `spot` and the plan's column `col`
+/// wide (points).
+fn stack_pick(c: Option<&Combo>, spot: Pos2, col: f32, rows: (usize, bool, usize), s: Scale) -> PickPlace {
+    let s = s.glanced();
+    let (plan_rows, cooldown_row, why_rows) = (rows.0.min(PLAN_ROWS), rows.1, rows.2.min(WHY_ROWS));
+    let line = s.row(COMBO_LINE, BODY);
+    let combo = c.map(|c| stack_combo(c, 0, s, spot, if cooldown_row { line } else { 0.0 }));
+    // Right under the progress row (the title without one), where the tracker left it room.
+    let cooldowns = cooldown_row.then(|| {
+        let top = combo.as_ref().map_or(spot.y, |p| p.track.unwrap_or(p.title).bottom());
+        Rect::from_min_size(pos2(spot.x, top), vec2(col, line))
+    });
+    let mut end =
+        combo.as_ref().map(rows_end).into_iter().chain(cooldowns.map(|r| r.bottom())).reduce(f32::max);
+    let mut add = |n: usize, row: f32, px: f32, gap: f32| {
+        (n > 0).then(|| {
+            let top = end.map_or(spot.y, |y| y + s.len(gap));
+            let r = Rect::from_min_size(pos2(spot.x, top), vec2(col, s.row(row * n as f32, px)));
+            end = Some(r.bottom());
+            r
+        })
+    };
+    let plan = add(plan_rows, PLAN_ROW, PLAN_TYPE, PLAN_ABOVE);
+    let why = add(why_rows, COMBO_LINE, BODY, WHY_ABOVE);
+    let added = cooldowns.is_some() || plan.is_some() || why.is_some();
+    let (dx, rx, ry) = COMBO_SHADE;
+    let shade = match (&combo, end) {
+        (Some(p), _) if !added => p.shade,
+        (_, Some(bottom)) if added => {
+            // The tracker's own proportions at the plan's column.
+            let top = combo.as_ref().map_or(spot.y - s.len(ry), |p| p.shade.top());
+            let (middle, half) = (spot.x + col * dx / COMBO_WIDTH, col * rx / COMBO_WIDTH);
+            Rect::from_min_max(pos2(middle - half, top), pos2(middle + half, bottom + s.len(PLAN_DROP)))
+        }
+        _ => Rect::NOTHING,
+    };
+    let margin = s.fixed(COMBO_INK_MARGIN);
+    let ink = [cooldowns, plan, why]
+        .into_iter()
+        .flatten()
+        .fold(combo.as_ref().map_or(Rect::NOTHING, |p| p.ink), |ink, r| ink.union(r.expand(margin)));
+    PickPlace { combo, cooldowns, plan, why, shade, ink }
+}
+
+/// The bottom of the tracker's last row.
+fn rows_end(p: &ComboPlace) -> f32 {
+    let rows = [p.track, p.condition, p.tip, p.destiny].into_iter().flatten();
+    let rows = rows.chain(p.icons.iter().copied()).chain(p.names.iter().copied());
+    rows.chain(p.rows.iter().flat_map(|r| r.icons.iter().copied()))
+        .fold(p.title.bottom(), |y, r| y.max(r.bottom()))
+}
+
+/// The largest tracker at a pick (`Combo::at_pick`, compact): a ✦ title, a goal, the rank to hold
+/// and `ITEMS` items. Its Destiny label isn't drawn in the compact.
+static PICK_LARGEST: LazyLock<Combo> = LazyLock::new(|| {
+    use augur_core::combo::{Progress, Track};
+    use augur_core::overlay::Item;
+    Combo {
+        title: String::new(),
+        star: true,
+        track: Some(Track::Needs { picks: vec![], progress: Progress::Far }),
+        condition: Some(String::new()),
+        tip: None,
+        items: (0..ITEMS as i64).map(|id| Item { id, name: String::new() }).collect(),
+        rows: vec![],
+        expanded: false,
+        destiny: true,
+        counts: vec![],
+    }
+});
+
+/// The largest pick block's place: `PICK_LARGEST` with a cooldowns row, four plan rows and four
+/// why rows.
+fn largest_pick(s: Scale, spot: Pos2, col: f32) -> PickPlace {
+    stack_pick(Some(&PICK_LARGEST), spot, col, (PLAN_ROWS, true, WHY_ROWS), s)
+}
+
+/// The largest pick block at the size `s` carries (glanced here), its column's top-left at `spot`
+/// (points) and the plan's column `col` wide: the tracker's title, progress, cooldowns, hold and
+/// icons, four plan rows and four why rows. Its ink (outlines in, no shade) and its bounds (the
+/// shade in). A block that keeps these clear keeps every pick block clear.
+pub fn pick_largest(s: Scale, spot: Pos2, col: f32) -> (Rect, Rect) {
+    let p = largest_pick(s, spot, col);
+    (p.ink, p.ink.union(p.shade))
+}
+
 #[cfg(test)]
 #[path = "place_today.rs"]
 mod today;
+
+#[cfg(test)]
+#[path = "place_pick.rs"]
+mod pick;
 
 #[cfg(test)]
 mod tests {
