@@ -71,6 +71,20 @@ pub enum Track {
     Needs { picks: Vec<String>, progress: Progress },
 }
 
+impl Track {
+    /// A progress row with nothing on it, its colour kept: a kept build's goal at a pick, whose
+    /// numbers aren't fresh. The painter keeps its row's height, so nothing under it moves.
+    pub fn blank(progress: Progress) -> Track {
+        Track::Stat { label: String::new(), now: String::new(), target: String::new(), progress }
+    }
+
+    /// The row `blank` makes: a stat with no label, number or target.
+    pub fn is_blank(&self) -> bool {
+        matches!(self, Track::Stat { label, now, target, .. }
+            if label.is_empty() && now.is_empty() && target.is_empty())
+    }
+}
+
 /// What the tracker shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Combo {
@@ -156,12 +170,7 @@ impl Combo {
         // The expanded tracker never drops for nothing to track; at the pick it's drawn compact.
         let c = Combo::new(scene, true)?;
         let track = c.track.and_then(|track| match track {
-            Track::Stat { progress, .. } if !fresh => Some(Track::Stat {
-                label: String::new(),
-                now: String::new(),
-                target: String::new(),
-                progress,
-            }),
+            Track::Stat { progress, .. } if !fresh => Some(Track::blank(progress)),
             Track::Needs { picks, .. } => {
                 (count.picked < count.full).then(|| Track::Needs { picks, progress: count.progress() })
             }
@@ -570,6 +579,37 @@ mod tests {
         let w = scene(&pack, &styles, 62, &[1002], Some(&b));
         let needs = Track::Needs { picks: vec!["Shield Bash".into()], progress: Progress::Near };
         assert_eq!(Combo::at_pick(&w, false).unwrap().track, Some(needs));
+    }
+
+    #[test]
+    fn a_blank_progress_row_is_a_stat_with_nothing_on_it_and_a_kept_build_s_goal_is_one() {
+        for progress in [Progress::Far, Progress::Near, Progress::Reached] {
+            let blank = Track::blank(progress);
+            assert!(blank.is_blank(), "{progress:?}");
+            let empty =
+                Track::Stat { label: String::new(), now: String::new(), target: String::new(), progress };
+            assert_eq!(blank, empty, "the same row the painter keeps the height of");
+        }
+        // Any word on it, or a chain's row, isn't blank; nor is a chain's row with no picks.
+        let words = [("haste", "", ""), ("", "85", ""), ("", "", "135")];
+        for (label, now, target) in words {
+            let t = Track::Stat {
+                label: label.into(),
+                now: now.into(),
+                target: target.into(),
+                progress: Progress::Far,
+            };
+            assert!(!t.is_blank(), "{t:?}");
+        }
+        assert!(!Track::Needs { picks: vec![], progress: Progress::Far }.is_blank());
+        assert!(!stat("85", "135", Progress::Near).unwrap().is_blank());
+        // A kept build's goal at the pick is the blank row, its colour kept.
+        let (pack, styles) = (sample_pack(), sample_styles(1));
+        let b = build(85.0, false);
+        let s = scene(&pack, &styles, 1, &[1001], Some(&b));
+        assert_eq!(Combo::at_pick(&s, false).unwrap().track, Some(Track::blank(Progress::Near)));
+        assert!(Combo::at_pick(&s, false).unwrap().track.is_some_and(|t| t.is_blank()));
+        assert!(Combo::at_pick(&s, true).unwrap().track.is_some_and(|t| !t.is_blank()), "fresh: its numbers");
     }
 
     #[test]

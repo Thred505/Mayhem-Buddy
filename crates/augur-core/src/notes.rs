@@ -201,7 +201,8 @@ impl GoalParts {
     }
 }
 
-/// `text` as one line of words: runs of spaces and line breaks become one space.
+/// `text` as one line of words: runs of spaces and line breaks become one space, the rule the
+/// tracker's tip follows (`Combo::new`).
 fn words(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
