@@ -33,7 +33,9 @@ pub const MAX_PAIRS: usize = 3;
 /// Goes up whenever the pair rule above, the build rule (`builds`), the path rule (`paths`) or the
 /// start rule (`starts`) changes, so a saved digest made by an older rule is read again instead of
 /// reused. 6: builds keep their starting items. 7: each champion's item paths and 4th items, with their
-/// lifts. 8: each champion's starting sets on its first item path, with their lifts.
+/// lifts. 8: each champion's starting sets on its first item path, with their lifts. A rule that keeps
+/// under half the augments measured with builds stops the build at `check_against` like a format
+/// change: delete the saved digest to take it.
 pub const RULE: u32 = 8;
 const MAX_FILE: usize = 2 * 1024 * 1024;
 /// `data/versions.json` is a few hundred bytes.
@@ -353,19 +355,29 @@ fn main_family(archetypes: Vec<(Family, u64)>) -> Option<Family> {
 
 /// A renamed field at ARAMKit reads as "none" for every champion (every part but `augments`
 /// defaults to empty), and the empty digest would then be saved and reused. So a part that falls
-/// under half of `before`'s champions, or to none where it had some, stops the build unsaved.
+/// under half of `before`'s champions, or to none where it had some, stops the build unsaved. The
+/// augments measured with builds are counted one by one, not by champion: a format change can keep
+/// every champion's builds and drop most of them (ARAMKit's set of 2026-12-15 kept a fifth).
 pub fn check_against(before: &Digest, next: &Digest) -> Result<(), String> {
-    let parts = [
+    let champions = [
         ("strong pairs", before.strong.len(), next.strong.len()),
         ("builds", before.builds.len(), next.builds.len()),
         ("item paths", before.paths.len(), next.paths.len()),
         ("4th items", before.fourth.len(), next.fourth.len()),
         ("starting items", before.starts.len(), next.starts.len()),
     ];
-    let low: Vec<String> = parts
-        .iter()
-        .filter(|(_, was, now)| now * 2 < *was)
+    let entries = [
+        ("augments measured with builds", measured_with_builds(before), measured_with_builds(next)),
+        (
+            "augments measured with build families",
+            measured_with_families(before),
+            measured_with_families(next),
+        ),
+    ];
+    let low = |(_, was, now): &&(&str, usize, usize)| now * 2 < *was;
+    let low: Vec<String> = (champions.iter().filter(low))
         .map(|(what, was, now)| format!("{what} for {now} champions, down from {was}"))
+        .chain(entries.iter().filter(low).map(|(what, was, now)| format!("{now} {what}, down from {was}")))
         .collect();
     if low.is_empty() {
         return Ok(());
@@ -376,6 +388,16 @@ pub fn check_against(before: &Digest, next: &Digest) -> Result<(), String> {
         next.data_path,
         low.join(", ")
     ))
+}
+
+/// Every champion's augments measured with one of its builds, or with two alike (`linked`, `split`).
+fn measured_with_builds(d: &Digest) -> usize {
+    (d.builds.values()).map(|c| c.split.len() + c.builds.iter().map(|b| b.linked.len()).sum::<usize>()).sum()
+}
+
+/// Every champion's augments measured with each of its build families (`links`).
+fn measured_with_families(d: &Digest) -> usize {
+    d.builds.values().flat_map(|c| c.links.values()).map(Vec::len).sum()
 }
 
 /// A champion's starts follow its first item path unless that path's routes give none. Thin data
@@ -1091,6 +1113,52 @@ mod tests {
         assert!(err.contains("isn't saved") && err.contains("delete data/sources/aramkit.json"), "{err}");
         assert_eq!(check_against(&sized(1), &sized(0)).map_err(|e| e.contains("down from 1")), Err(true));
         assert_eq!(check_against(&Digest::default(), &sized(0)), Ok(()), "nothing to compare with");
+    }
+
+    /// `sized(2)` with champion 1's one build holding `linked` augments measured with it and `split`
+    /// with two builds alike, and `links` measured with its build family.
+    fn measured(linked: i64, split: i64, links: i64) -> Digest {
+        use augur_core::styles::Family as Kind;
+        let mut d = sized(2);
+        let build = builds::Build {
+            family: Kind::Ad,
+            keys: vec![],
+            items: vec![3031],
+            next: vec![],
+            sets: vec![],
+            linked: (1..=linked).collect(),
+            starters: vec![],
+        };
+        let c = ChampionBuilds {
+            builds: vec![build],
+            split: (100..100 + split).collect(),
+            links: BTreeMap::from([(Kind::Ad, (1..=links).collect())]),
+        };
+        d.builds.insert(1, c);
+        d
+    }
+
+    #[test]
+    fn a_digest_that_keeps_its_champions_but_loses_most_augments_measured_with_builds_is_refused() {
+        // ARAMKit's set of 2026-12-15 kept every champion's builds and cut the augments measured with
+        // them to a fifth (361 to 74, and 637 to 126): the champion counts alone couldn't see it.
+        let before = measured(8, 2, 20);
+        assert_eq!(check_against(&before, &measured(4, 1, 10)), Ok(()), "half is still taken");
+        let err = check_against(&before, &measured(3, 1, 20)).unwrap_err();
+        assert!(err.contains("4 augments measured with builds, down from 10"), "{err}");
+        assert!(!err.contains("build families"), "{err}");
+        // The split one counts with the linked ones: 4 + 1 is half of 10, 4 alone isn't.
+        assert_eq!(check_against(&before, &measured(4, 1, 20)), Ok(()));
+        assert_eq!(
+            check_against(&before, &measured(4, 0, 20)).map_err(|e| e.contains("4 augments")),
+            Err(true)
+        );
+        let err = check_against(&before, &measured(8, 2, 9)).unwrap_err();
+        assert!(err.contains("9 augments measured with build families, down from 20"), "{err}");
+        assert!(!err.contains("measured with builds,"), "{err}");
+        assert!(err.contains("isn't saved") && err.contains("delete data/sources/aramkit.json"), "{err}");
+        // Every champion still there: no champion count is named.
+        assert!(!err.contains("champions"), "{err}");
     }
 
     #[test]
