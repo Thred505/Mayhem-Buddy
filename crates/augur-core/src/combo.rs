@@ -990,6 +990,16 @@ mod tests {
                     assert!(styles.parts[&set.items[0]].contains(&item));
                     assert!(styles.item_gold[&set.items[0]] <= crate::start::START_GOLD);
                     assert!(crate::builds::named(&styles, set.items[0]));
+                    // The costliest part starting gold buys, named or not: a part left unnamed would
+                    // make the start a cheaper one.
+                    let costliest = styles
+                        .parts
+                        .iter()
+                        .filter(|(_, into)| into.contains(&item))
+                        .filter_map(|(part, _)| styles.item_gold.get(part))
+                        .filter(|gold| **gold <= crate::start::START_GOLD)
+                        .max();
+                    assert_eq!(costliest, Some(&styles.item_gold[&set.items[0]]), "champion {champion}");
                     destined += 1;
                 }
                 None => {
@@ -998,7 +1008,8 @@ mod tests {
                 }
             }
         }
-        // Today 167 Destiny starts and 5 usual; a later list may move these, never to none.
+        // On 16.24's list: 162 Destiny starts and none usual; a later list may move these, never to
+        // no Destiny start at all.
         assert!(destined > 0, "{destined} Destiny starts, {usual} usual");
     }
 }

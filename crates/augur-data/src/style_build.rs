@@ -1101,6 +1101,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_shipped_list_names_every_item_part_with_its_icon_and_gold() {
+        use augur_core::icons::Icons;
+        let (list, warnings) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let icons = Icons::decode(include_bytes!("../../../data/icons.bin")).unwrap();
+        assert!(!list.parts.is_empty(), "the list carries the items' parts");
+        // A Weapon of Destiny start shows a part by its name and icon, priced against starting gold.
+        let unshown: Vec<&i64> = list
+            .parts
+            .keys()
+            .filter(|id| {
+                !list.items.contains_key(id)
+                    || !icons.png.contains_key(id)
+                    || !list.item_gold.contains_key(id)
+            })
+            .collect();
+        assert!(unshown.is_empty(), "parts without a name, an icon or gold: {unshown:?}");
+    }
+
     const PACK: &str = r#"{"patch": "16.23", "aramhex_seq": 24,
       "augments": [{"id": 1068, "name": "Recursion", "rarity": "gold"},
                    {"id": 1388, "name": "Infinite Recursion", "rarity": "prismatic"},
