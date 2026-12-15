@@ -626,7 +626,7 @@ impl Shell {
 /// Whether a window's inner size `inner` is the `want` it asked for, in points: within half a pixel
 /// on each axis, since the size asked for is rounded to whole pixels (`ppp` pixels a point), and a
 /// thousandth of a pixel more for the f32 sums that read the size back from the window's corners.
-fn fits(inner: Vec2, want: Vec2, ppp: f32) -> bool {
+pub(crate) fn fits(inner: Vec2, want: Vec2, ppp: f32) -> bool {
     ((inner - want) * ppp).abs().max_elem() <= 0.5 + 1e-3
 }
 

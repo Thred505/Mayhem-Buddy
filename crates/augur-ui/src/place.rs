@@ -590,7 +590,7 @@ pub fn mask_rect(r: Rect, s: Scale, client: geometry::Rect) -> geometry::Rect {
 /// The tracker's two largest shapes, which hold every other: expanded with a ✦ title, a goal, the
 /// rank to hold, a two-line tip, the Weapon of Destiny's label and four items (the tallest); and
 /// the same with two path rows, whose "or" hangs furthest left.
-static LARGEST: LazyLock<[Combo; 2]> = LazyLock::new(|| {
+pub(crate) static LARGEST: LazyLock<[Combo; 2]> = LazyLock::new(|| {
     use augur_core::builds::{PathRow, RowItem};
     use augur_core::combo::{Progress, Track};
     use augur_core::overlay::Item;

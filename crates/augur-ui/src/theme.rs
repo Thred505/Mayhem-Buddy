@@ -1,7 +1,11 @@
 //! The windows' and the overlay's colors and sizes, from the design mocks.
 
+use crate::fonts;
 use egui::text::{LayoutJob, TextWrapping};
-use egui::{Color32, FontId, Galley, Ui};
+use egui::{
+    Color32, Context, Event, FontId, Galley, Id, Key, Pos2, Rect, Response, RichText, Stroke, StrokeKind, Ui,
+    Vec2, vec2,
+};
 use std::sync::Arc;
 
 /// The red brush ink, the same as the overlay's.
@@ -46,9 +50,22 @@ pub const FAILED_GROUND: Color32 = Color32::from_rgba_premultiplied(46, 13, 11, 
 /// "Set" in the spells window after a click: the tracker's reached teal, done.
 pub const SET: Color32 = REACHED;
 
+/// The game's card ground: the Options window's sample card body.
+pub const CARD: Color32 = Color32::from_rgb(0x0a, 0x18, 0x22);
+
 /// Window widths in points.
 pub const STARTUP_WIDTH: f32 = 340.0;
 pub const MAIN_WIDTH: f32 = 400.0;
+
+/// A button: 12 points each side of its label and 4 above and below, its row's 30 points, its
+/// corners, and the space between two buttons in a row.
+pub const BUTTON_PAD: Vec2 = vec2(12.0, 4.0);
+pub const BUTTON_ROW: f32 = 30.0;
+pub const BUTTON_CORNER: f32 = 6.0;
+pub const BUTTON_GAP: f32 = 6.0;
+/// The keyboard's focus ring: its width, and how far outside its control it sits.
+pub const FOCUS_WIDTH: f32 = 1.5;
+pub const FOCUS_GAP: f32 = 3.0;
 
 /// `text` laid out in at most `rows` lines of `width`, cut with "…" after the last. Status and
 /// detail lines never grow the window: every state keeps the same height.
@@ -85,6 +102,102 @@ pub(crate) fn button_look(ui: &mut Ui, ground: Color32, label: Color32) -> &mut 
         (state.weak_bg_fill, state.bg_fill, state.fg_stroke.color) = (ground, ground, label);
     }
     ui
+}
+
+/// A button's width for `label`: its text in the windows' 13-point face, and its padding.
+pub(crate) fn button_width(ui: &Ui, label: &str) -> f32 {
+    ui.painter().layout_no_wrap(label.into(), fonts::ui(13.0), SUB).size().x + 2.0 * BUTTON_PAD.x
+}
+
+/// A quiet button, text only, like Quit: its label in `SUB`, bright under the pointer, pressed or
+/// focused.
+pub(crate) fn quiet(ui: &mut Ui, label: &str) -> Response {
+    button(ui, label, Color32::TRANSPARENT, SUB)
+}
+
+/// A filled button, like Open logs: its label on the button ground.
+pub(crate) fn filled(ui: &mut Ui, label: &str) -> Response {
+    button(ui, label, BUTTON, BUTTON_TEXT)
+}
+
+/// A `BUTTON_ROW`-high button with `BUTTON_PAD` round its label, its look in a scope of its own
+/// (`button_look`), and the keyboard's ring when it has the focus (`focus_mark`).
+fn button(ui: &mut Ui, label: &str, ground: Color32, text: Color32) -> Response {
+    let response = ui
+        .scope(|ui| {
+            ui.spacing_mut().button_padding = BUTTON_PAD;
+            let b = egui::Button::new(RichText::new(label).font(fonts::ui(13.0)))
+                .corner_radius(BUTTON_CORNER)
+                .min_size(vec2(0.0, BUTTON_ROW));
+            button_look(ui, ground, text).add(b)
+        })
+        .inner;
+    focus_mark(ui, &response, Around::Rect(response.rect, BUTTON_CORNER));
+    response
+}
+
+/// Where in the context's data a window keeps whether the keyboard moved last.
+fn keyboard_id(ctx: &Context) -> Id {
+    Id::unique("augur-keyboard").with(ctx.viewport_id())
+}
+
+/// Note what moved last in this window: the keyboard (Tab, an arrow, Enter or Space) or the
+/// pointer (a press). Call it first in each pass of a window that draws `focus_mark`. The windows
+/// share one context, so each keeps its own.
+pub(crate) fn note_keyboard(ctx: &Context) {
+    let last = ctx.input(|i| {
+        i.events.iter().fold(None, |last, e| match e {
+            Event::Key {
+                key:
+                    Key::Tab
+                    | Key::ArrowUp
+                    | Key::ArrowDown
+                    | Key::ArrowLeft
+                    | Key::ArrowRight
+                    | Key::Enter
+                    | Key::Space,
+                pressed: true,
+                ..
+            } => Some(true),
+            Event::PointerButton { pressed: true, .. } => Some(false),
+            _ => last,
+        })
+    });
+    if let Some(keyboard) = last {
+        // The id first: the context's lock isn't taken twice.
+        let id = keyboard_id(ctx);
+        ctx.data_mut(|d| d.insert_temp(id, keyboard));
+    }
+}
+
+/// What the keyboard's ring goes round.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Around {
+    /// A control's hit rect, and its corners.
+    Rect(Rect, f32),
+    /// A round control's middle and radius: a slider's knob, the gear.
+    Circle(Pos2, f32),
+}
+
+/// The keyboard's focus on the control `response` is: a `FOCUS_WIDTH` ring in `TEXT`, `FOCUS_GAP`
+/// outside `around`, while the keyboard moved last (`note_keyboard`). Never for the pointer. It's
+/// the one place the focus is drawn, so another mark (a bar under the control, or the colour
+/// alone) is a change here only.
+pub(crate) fn focus_mark(ui: &Ui, response: &Response, around: Around) {
+    let id = keyboard_id(ui.ctx());
+    let keyboard = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(false);
+    if !response.has_focus() || !keyboard {
+        return;
+    }
+    let stroke = Stroke::new(FOCUS_WIDTH, TEXT);
+    match around {
+        Around::Rect(r, corner) => {
+            ui.painter().rect_stroke(r.expand(FOCUS_GAP), corner + FOCUS_GAP, stroke, StrokeKind::Middle);
+        }
+        Around::Circle(c, radius) => {
+            ui.painter().circle_stroke(c, radius + FOCUS_GAP, stroke);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -151,5 +264,70 @@ mod contrast_tests {
             "pressed is pushed in: darker than hover"
         );
         assert!(contrast(ROW_PRESSED, BG) > 1.2, "and still visible");
+    }
+
+    #[test]
+    fn the_options_controls_show_on_the_window_ground() {
+        // Marks that aren't text need 3:1: the rail, its fill, the knob and the keyboard's ring.
+        for (name, color) in
+            [("the rail (DATA)", DATA), ("its fill (INK)", INK), ("the knob and the ring (TEXT)", TEXT)]
+        {
+            let ratio = contrast(color, BG);
+            assert!(ratio >= 3.0, "{name} is {ratio:.2}:1 on the window ground");
+        }
+        assert!(contrast(TEXT, BUTTON) >= 3.0, "the ring beside a filled button");
+    }
+}
+
+#[cfg(test)]
+mod focus_tests {
+    use super::*;
+    use egui::{Modifiers, PointerButton, RawInput, Shape};
+
+    /// One pass of two quiet buttons side by side with `events`: the keyboard's ring, if one is
+    /// drawn. (In a column the rings, 3 points out, would overlap across egui's 4-point row gap.)
+    fn ring(ctx: &Context, events: Vec<Event>) -> Option<Rect> {
+        let mut out = ctx.run_ui(RawInput { events, ..Default::default() }, |ui| {
+            note_keyboard(ui.ctx());
+            ui.horizontal(|ui| {
+                quiet(ui, "One");
+                quiet(ui, "Two");
+            });
+        });
+        out.textures_delta.clear();
+        out.shapes.iter().find_map(|c| match &c.shape {
+            Shape::Rect(r) if r.stroke.width == FOCUS_WIDTH => Some(r.rect),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn the_focus_ring_shows_for_the_keyboard_only() {
+        let ctx = Context::default();
+        fonts::install(&ctx, fonts::UiFaces::default());
+        let tab = Event::Key {
+            key: Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        assert_eq!(ring(&ctx, Vec::new()), None, "nothing has the focus");
+        ring(&ctx, vec![tab.clone()]);
+        let first = ring(&ctx, Vec::new()).expect("Tab gave the first the focus, and it shows");
+        // A press on the focused button keeps its focus, but the ring goes.
+        let press = |pressed| Event::PointerButton {
+            pos: first.center(),
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        ring(&ctx, vec![Event::PointerMoved(first.center()), press(true)]);
+        assert_eq!(ring(&ctx, vec![press(false)]), None);
+        assert!(ctx.memory(|m| m.focused().is_some()), "it kept the focus");
+        // The keyboard again: the ring is back, on the next one, to the right.
+        ring(&ctx, vec![tab]);
+        let second = ring(&ctx, Vec::new()).expect("on the second");
+        assert!(second.left() > first.right(), "{first:?} then {second:?}");
     }
 }

@@ -1,0 +1,1826 @@
+//! The Options window: where the tracker sits and how big it is, the card notes' size and look, and
+//! the logs. Three groups set apart by space alone: no frames, headings or help. Every change shows
+//! at once in the window's screen and sample, and goes out in the pass's `changed`, for the app to
+//! draw with and save.
+
+use crate::overlay::{self, ItemIcons};
+use crate::place::{self, COMBO_LEFT, COMBO_TOP, Scale};
+use crate::status::{Action, View};
+use crate::theme::{self, Around, BG, BUTTON, CARD, CONDITION, DATA, INK, MAIN_WIDTH, QUIET, SUB, TEXT};
+use crate::{brand, combo, fonts};
+use augur_core::geometry::{self, Layout};
+use augur_core::overlay::{Card, Grade, Look, Overlay};
+use augur_core::settings::{CARD_SIZES, CardLook, Choice, STEP, TRACKER_SIZES};
+use egui::emath::TSTransform;
+use egui::{
+    Align, Align2, Color32, Context, CornerRadius, CursorIcon, Event, EventFilter, Id, Key, LayerId, Mesh,
+    Modifiers, Order, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
+    ViewportCommand, pos2, vec2,
+};
+use std::time::{Duration, Instant};
+
+/// How long "Delete all logs?" asks before the buttons come back.
+pub const ASK_FOR: Duration = Duration::from_secs(5);
+/// How long the row says "Logs cleared" once the game loop has cleared them.
+pub const CLEARED_FOR: Duration = Duration::from_secs(2);
+/// How long the logs row ignores clicks, Enter and Space after it changes. The question has two
+/// slots where the buttons had two, so the second click of a double click on Clear logs would land
+/// on Yes. Longer than a double click's gap.
+pub const SETTLE_FOR: Duration = Duration::from_millis(500);
+/// At the logs row's left after a save failed; the reason is in augur.log.
+pub const SAVE_FAILED: &str = "Couldn't save";
+
+/// The side padding and the column (the main window's 400 points), and the padding above and below.
+const PAD_X: f32 = 28.0;
+const COLUMN: f32 = MAIN_WIDTH - 2.0 * PAD_X;
+const PAD_Y: f32 = 24.0;
+/// Space inside a group and between groups; from the sample's line to its card; from the looks to
+/// the Card notes row, a pair.
+const INSIDE: f32 = 12.0;
+const BETWEEN: f32 = 32.0;
+const LINE_TO_CARD: f32 = 16.0;
+const LOOKS_TO_SIZE: f32 = 6.0;
+/// Every control row: the sliders, the looks, the logs.
+const ROW: f32 = theme::BUTTON_ROW;
+
+/// The screen: a 1920 × 1080 game, 16:9, at `PER_PX` points a pixel, on the button ground with 6 pt
+/// corners. The card spots: 1 pt outlines with 3 pt corners.
+const SCREEN: Vec2 = vec2(344.0, 193.5);
+const GAME: (i32, i32) = (1920, 1080);
+const PER_PX: f32 = 344.0 / 1920.0;
+const SCREEN_CORNER: f32 = 6.0;
+const SPOT: f32 = 1.0;
+const SPOT_CORNER: f32 = 3.0;
+/// Today's spot: the tracker column's top-left at 1080p.
+const TODAY: (i32, i32) = (COMBO_LEFT as i32, COMBO_TOP as i32);
+/// An arrow key moves the tracker 1 % of the screen: 19.2 by 10.8 pixels, in whole pixels.
+const NUDGE: (i32, i32) = (19, 11);
+/// A press on the screen this soon after the window came to the front is the one that brought it.
+const ACTIVATING: Duration = Duration::from_millis(100);
+/// The schematic: its dashes' width at 100 %, its items' grey squares and their corners, and the
+/// title's pen stroke as a part of the column's width.
+const DASH: f32 = 1.5;
+const ITEM: Color32 = Color32::from_rgb(0x5a, 0x6b, 0x70);
+const ITEM_CORNER: f32 = 1.0;
+const TITLE_STROKE: f32 = 0.6;
+
+/// A slider row: the name, then the rail from `RAIL_LEFT` into the column to `RAIL_END` before the
+/// value's cell (sized for `WIDEST`), then Reset. The rail is `RAIL` points; the knob `KNOB` in
+/// radius.
+const RAIL_LEFT: f32 = 92.0;
+const RAIL_END: f32 = 16.0;
+const RAIL: f32 = 2.0;
+const KNOB: f32 = 7.0;
+const WIDEST: &str = "145%";
+const RESET: &str = "Reset";
+
+/// The looks row: names `LOOK_GAP` apart, each with a hit rect `LOOK_PAD` past it each side, the
+/// row's height. The names sit `LOOK_LIFT` above the row's middle, with the chosen one's pen stroke
+/// `STROKE_DROP` under its top.
+const LOOK_GAP: f32 = 24.0;
+const LOOK_PAD: f32 = 8.0;
+const LOOK_CORNER: f32 = 6.0;
+const LOOK_LIFT: f32 = 3.0;
+const STROKE_DROP: f32 = 13.0;
+
+/// The sample: the line's box (the one-line row at 100 %) and the card body's (the scrim at 100 %);
+/// how far the line's ink reaches past its box (its outline above, its drop copy below), and the
+/// card's past its sides and foot; the fade at the body's top (under the marks: the scrim is clear
+/// there) and at its sides (over the scrim's edges, short of the note's box, which ends 14 points
+/// in at 100 %).
+const LINE_BOX: f32 = place::LINE_ROWS[0];
+const BODY: f32 = 107.0;
+const LINE_ABOVE: f32 = 4.0;
+const LINE_BELOW: f32 = 6.0;
+const CARD_EDGE: f32 = 2.0;
+const FADE: f32 = 16.0;
+const SIDE_FADE: f32 = 10.0;
+const SAMPLE_LINE: &str = "Durand shield";
+const SAMPLE_NOTE: &str = "✦ Builds Durand shield (2 of 3)";
+const SAMPLE_RATE: f32 = 52.6;
+const SAMPLE_LAYERS: [&str; 2] = ["augur-options-sample-line", "augur-options-sample-card"];
+
+/// The logs row's words.
+const CLEAR: &str = "Clear logs";
+const OPEN: &str = "Open logs";
+const ASK: &str = "Delete all logs?";
+const CLEARED: &str = "Logs cleared";
+
+/// One pass's result.
+#[derive(Debug, PartialEq)]
+pub struct Pass {
+    /// `OpenLogs` (Open logs) or `ClearYes` (the Yes to "Delete all logs?"), for the app; else `None`.
+    pub action: Action,
+    /// The player's options, when this pass changed them: to draw with and to save.
+    pub changed: Option<Choice>,
+    /// `InnerSize` until the window's height fits its content, as `Shell::frame` asks; none once it
+    /// fits.
+    pub commands: Vec<ViewportCommand>,
+    /// Draw again after this long without input: the logs row's next change by itself.
+    pub repaint_after: Option<Duration>,
+}
+
+/// The Options window's content, made at each opening.
+pub struct Options {
+    choice: Choice,
+    /// While a drag on the screen moves the tracker: where in the block it was taken, in 1080p
+    /// pixels from the column's top-left.
+    grab: Option<Vec2>,
+    /// The last press on the screen came while the window was in front: it may move the tracker.
+    live: bool,
+    /// Whether the window had the focus at the last pass, and when it last came to the front.
+    focused: bool,
+    came: Option<Instant>,
+    /// The sample: a 1080p screen's overlay, made for the window's pixels per point.
+    sample: Option<(f32, Overlay)>,
+    /// Never filled: the sample has no tracker.
+    icons: ItemIcons,
+    logs: LogsRow,
+}
+
+impl Options {
+    /// The window for the player's `choice`, its logs row from the clear count in `view`.
+    pub fn new(choice: Choice, view: &View) -> Options {
+        Options {
+            choice,
+            grab: None,
+            live: false,
+            focused: true,
+            came: None,
+            sample: None,
+            icons: ItemIcons::default(),
+            logs: LogsRow::new(view),
+        }
+    }
+
+    /// The options as the window shows them.
+    pub fn choice(&self) -> Choice {
+        self.choice
+    }
+
+    /// The logs row.
+    pub fn logs(&mut self) -> &mut LogsRow {
+        &mut self.logs
+    }
+
+    /// Draw the window in `ui` at `now`, for the main window's `view` (the logs' state) and the last
+    /// save's outcome (`save_failed`: "Couldn't save" at the logs row's left). The window's ground
+    /// is the caller's. One height in every state.
+    pub fn pass(&mut self, ui: &mut Ui, view: &View, save_failed: bool, now: Instant) -> Pass {
+        theme::note_keyboard(ui.ctx());
+        let before = self.choice;
+        let awake = self.awake(ui, now);
+        let mut action = Action::None;
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        let margin =
+            egui::Margin { left: PAD_X as i8, right: PAD_X as i8, top: PAD_Y as i8, bottom: PAD_Y as i8 };
+        egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
+            ui.set_width(COLUMN);
+            let (screen, on_screen) = ui.allocate_exact_size(SCREEN, Sense::click_and_drag());
+            self.move_tracker(ui, screen, &on_screen, awake);
+            ui.add_space(INSIDE);
+            let (size, reset) = slider(ui, "Tracker", self.choice.tracker_size, TRACKER_SIZES);
+            self.choice.tracker_size = size;
+            if reset {
+                self.choice = self.choice.reset_tracker();
+            }
+            ui.add_space(BETWEEN);
+            // The sample's room: its line, the gap and the card body, at 100 %.
+            let (room, _) =
+                ui.allocate_exact_size(vec2(COLUMN, LINE_BOX + LINE_TO_CARD + BODY), Sense::hover());
+            ui.add_space(INSIDE);
+            self.choice.card_look = looks(ui, self.choice.card_look);
+            ui.add_space(LOOKS_TO_SIZE);
+            let (size, reset) = slider(ui, "Card notes", self.choice.card_size, CARD_SIZES);
+            self.choice.card_size = size;
+            if reset {
+                self.choice = self.choice.reset_cards();
+            }
+            ui.add_space(BETWEEN);
+            action = self.logs.draw(ui, view, save_failed, now);
+            // Painted last, so they show this pass's changes.
+            self.paint_screen(ui, screen, &on_screen);
+            self.paint_sample(ui.ctx(), room);
+        });
+        Pass {
+            action,
+            changed: (self.choice != before).then_some(self.choice),
+            commands: fit(ui),
+            repaint_after: self.logs.next_change(now),
+        }
+    }
+
+    /// Whether a press on the screen this pass may move the tracker: the window had the focus at the
+    /// last pass and has it now, and didn't come to the front this pass or `ACTIVATING` before it.
+    /// So the click that brings the window forward places nothing.
+    fn awake(&mut self, ui: &Ui, now: Instant) -> bool {
+        let (focused, came) =
+            ui.input(|i| (i.focused, i.events.iter().any(|e| matches!(e, Event::WindowFocused(true)))));
+        let came = came || (focused && !self.focused);
+        let awake = self.focused
+            && focused
+            && !came
+            && self.came.is_none_or(|at| now.saturating_duration_since(at) >= ACTIVATING);
+        if came {
+            self.came = Some(now);
+        }
+        self.focused = focused;
+        awake
+    }
+
+    /// The screen's input. A drag on the block moves it from where it was taken; a click elsewhere
+    /// puts the block's middle there; with the keyboard's focus, the arrows move it 1 %. Each lands at
+    /// the nearest clear spot (`place::keep_clear`), saved as fractions of the screen. A press that
+    /// wasn't `awake` moves nothing until the next press.
+    fn move_tracker(&mut self, ui: &Ui, screen: Rect, r: &Response, awake: bool) {
+        let look = place::look_for(GAME.0, GAME.1, &self.choice);
+        let drawn = look.tracker_at.unwrap_or(TODAY);
+        let corner = pos2(drawn.0 as f32, drawn.1 as f32);
+        let ink = place::largest(Scale::new(GAME.1, 1.0).sized(look.tracker), Some(drawn)).0;
+        let px = |p: Pos2| Pos2::ZERO + (p - screen.min) / PER_PX;
+        if r.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
+            (self.live, self.grab) = (awake, None);
+        }
+        let mut want = None;
+        if self.live {
+            if r.drag_started() {
+                let at = ui.input(|i| i.pointer.press_origin()).map_or(ink.center(), px);
+                self.grab = Some(if ink.contains(at) { at - corner } else { ink.center() - corner });
+            }
+            if r.dragged()
+                && let (Some(grab), Some(p)) = (self.grab, r.interact_pointer_pos())
+            {
+                want = Some(px(p) - grab);
+            }
+            // A click's pointer: Enter or Space on the focused screen has none, and places nothing.
+            if r.clicked()
+                && let Some(p) = r.interact_pointer_pos()
+                && !ink.contains(px(p))
+            {
+                want = Some(px(p) - (ink.center() - corner));
+            }
+        }
+        if r.drag_stopped() {
+            self.grab = None;
+        }
+        if r.has_focus() {
+            let arrows =
+                EventFilter { horizontal_arrows: true, vertical_arrows: true, ..EventFilter::default() };
+            ui.memory_mut(|m| m.set_focus_lock_filter(r.id, arrows));
+            let n = |key: Key| ui.input(|i| i.num_presses(key)) as i32;
+            let (dx, dy) = (n(Key::ArrowRight) - n(Key::ArrowLeft), n(Key::ArrowDown) - n(Key::ArrowUp));
+            if (dx, dy) != (0, 0) {
+                want = Some(corner + vec2((dx * NUDGE.0) as f32, (dy * NUDGE.1) as f32));
+            }
+        }
+        // The pointer: Grabbing while it holds the block, Grab over it, a crosshair elsewhere on the
+        // screen.
+        let over = r.hover_pos().is_some_and(|p| ink.contains(px(p)));
+        if self.live && r.is_pointer_button_down_on() && (self.grab.is_some() || over) {
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        } else if r.hovered() {
+            ui.ctx().set_cursor_icon(if over { CursorIcon::Grab } else { CursorIcon::Crosshair });
+        }
+        if let Some(want) = want {
+            let want = (want.x.round() as i32, want.y.round() as i32);
+            let at = place::keep_clear(GAME.0, GAME.1, look.tracker, want).at;
+            if at != drawn {
+                self.choice.tracker_at = Some([at.0 as f32 / GAME.0 as f32, at.1 as f32 / GAME.1 as f32]);
+            }
+        }
+    }
+
+    /// The screen: its ground, the three card spots (the whole cards of a 1080p pick screen), and the
+    /// tracker's largest shape where and as big as it's drawn now, in its own colours: a pen stroke
+    /// for its title, dashes for its lines, grey squares for its items, and its shade. Clipped to the
+    /// screen; the shade may run off it, as in game.
+    fn paint_screen(&self, ui: &Ui, screen: Rect, r: &Response) {
+        let look = place::look_for(GAME.0, GAME.1, &self.choice);
+        let to = |p: Pos2| screen.min + p.to_vec2() * PER_PX;
+        let on = |r: Rect| Rect::from_min_max(to(r.min), to(r.max));
+        let painter = ui.painter_at(screen);
+        painter.rect_filled(screen, SCREEN_CORNER, BUTTON);
+        for c in geometry::click_areas(geometry::Rect { x: 0, y: 0, w: GAME.0, h: GAME.1 }, Layout::Three) {
+            let spot = Rect::from_min_size(pos2(c.x as f32, c.y as f32), vec2(c.w as f32, c.h as f32));
+            painter.rect_stroke(on(spot), SPOT_CORNER, Stroke::new(SPOT, DATA), StrokeKind::Inside);
+        }
+        let s = Scale::new(GAME.1, 1.0).sized(look.tracker);
+        let p = place::combo_at(&place::LARGEST[0], 2, s, look.tracker_at);
+        painter.add(Shape::mesh(combo::shade(on(p.shade))));
+        let width = DASH * (look.tracker as f32 / 100.0).max(0.8);
+        let dash = |r: Rect, along: f32, color: Color32| {
+            let r = on(r);
+            painter.line_segment(
+                [r.left_center(), pos2(r.left() + along * r.width(), r.center().y)],
+                Stroke::new(width, color),
+            );
+        };
+        let title = on(p.title);
+        let scale = TITLE_STROKE * title.width() / place::STROKE_BOX.x;
+        let stroke_at = pos2(title.left(), title.center().y - place::STROKE_BOX.y * scale / 2.0);
+        brand::pen_stroke_in(&painter, stroke_at, scale, INK);
+        if let Some(r) = p.track {
+            dash(r, 0.62, QUIET);
+        }
+        if let Some(r) = p.condition {
+            dash(r, 0.55, CONDITION);
+        }
+        if let Some(r) = p.tip {
+            dash(Rect::from_min_max(r.min, pos2(r.right(), r.center().y)), 0.92, TEXT);
+            dash(Rect::from_min_max(pos2(r.left(), r.center().y), r.max), 0.70, TEXT);
+        }
+        for (icon, name) in p.icons.iter().zip(&p.names) {
+            painter.rect_filled(on(*icon), ITEM_CORNER, ITEM);
+            dash(*name, 0.6, TEXT);
+        }
+        if let Some(r) = p.destiny {
+            dash(r, 0.3, QUIET);
+        }
+        theme::focus_mark(ui, r, Around::Rect(screen, SCREEN_CORNER));
+    }
+
+    /// The sample: the overlay's own paint (`overlay::paint_sample`, its line without the shade) of a
+    /// 1080p screen at one point a pixel, in the chosen look and size. Two cut-outs of it, each moved
+    /// into place by its layer's transform: the middle card's lower strip, its foot on `room`'s foot,
+    /// on a plain card body that fades into the window's ground at its top and sides; and the line,
+    /// its bottom `LINE_TO_CARD` above that body's top. So the sample stays by the looks under it,
+    /// and the room a smaller card frees is above its line.
+    fn paint_sample(&mut self, ctx: &Context, room: Rect) {
+        let ppp = ctx.pixels_per_point();
+        if self.sample.as_ref().is_none_or(|(made, _)| *made != ppp) {
+            self.sample = Some((ppp, sample(ppp)));
+        }
+        let Some((_, game)) = &mut self.sample else { return };
+        game.look =
+            Look { cards: self.choice.card_size, card_look: self.choice.card_look, ..Look::default() };
+        let (Some(row), Some(card)) = (game.row, game.cards.first()) else { return };
+        let s = Scale::new(game.client.h, ppp).sized(self.choice.card_size);
+        let m = place::card(card.frame, s);
+        let cut_card = Rect::from_min_max(
+            pos2(m.scrim.left() - CARD_EDGE, m.scrim.top()),
+            m.scrim.max + Vec2::splat(CARD_EDGE),
+        );
+        let to_card = vec2(room.center().x - m.scrim.center().x, room.bottom() - m.scrim.bottom());
+        let lines = place::lines(row, 1, s);
+        let (top, height) = lines.rows[0];
+        let cut_line = Rect::from_min_max(
+            pos2(lines.center - COLUMN / 2.0, top - LINE_ABOVE),
+            pos2(lines.center + COLUMN / 2.0, top + height + LINE_BELOW),
+        );
+        let line_bottom = room.bottom() - m.scrim.height() - LINE_TO_CARD;
+        let to_line = vec2(room.center().x - lines.center, line_bottom - (top + height));
+        for (name, cut, by, marks) in
+            [(SAMPLE_LAYERS[0], cut_line, to_line, None), (SAMPLE_LAYERS[1], cut_card, to_card, Some(m))]
+        {
+            let layer = LayerId::new(Order::Middle, Id::unique(name));
+            let mut painter = ctx.layer_painter(layer);
+            // Its own clip, not the window's: the overlay paints at the screen's coordinates, and the
+            // transform brings the cut-out into the window.
+            painter.set_clip_rect(cut);
+            if let Some(m) = marks {
+                let corner = m.corner.round().clamp(0.0, 255.0) as u8;
+                let corners = CornerRadius { nw: 0, ne: 0, sw: corner, se: corner };
+                painter.rect_filled(m.scrim, corners, CARD);
+                // The top's fade under the marks: the overlay's scrim is clear there.
+                painter.add(Shape::mesh(fade(m.scrim, FADE, 0.0)));
+            }
+            overlay::paint_sample(&painter, game, &mut self.icons);
+            if let Some(m) = marks {
+                // The sides' over the scrim's edges, short of the marks.
+                painter.add(Shape::mesh(fade(m.scrim, 0.0, SIDE_FADE)));
+            }
+            ctx.set_transform_layer(layer, TSTransform::from_translation(by));
+        }
+    }
+}
+
+/// `InnerSize` for the content's height until the window has it, as `Shell::frame` asks. Nothing
+/// while minimized: the OS ignores the ask, so every pass would ask again.
+fn fit(ui: &Ui) -> Vec<ViewportCommand> {
+    let want = vec2(MAIN_WIDTH, ui.min_rect().max.y.ceil());
+    let (inner, minimized) =
+        ui.ctx().input(|i| (i.viewport().inner_rect, i.viewport().minimized == Some(true)));
+    match inner {
+        _ if minimized => Vec::new(),
+        Some(inner) if crate::shell::fits(inner.size(), want, ui.ctx().pixels_per_point()) => Vec::new(),
+        _ => vec![ViewportCommand::InnerSize(want)],
+    }
+}
+
+/// The sample's overlay: a 1080p screen's three-card row at `ppp` pixels a point (so one point a
+/// 1080p pixel), an A with its rate and a ✦ note on the middle card, and one line above.
+fn sample(ppp: f32) -> Overlay {
+    let client = geometry::Rect {
+        x: 0,
+        y: 0,
+        w: (GAME.0 as f32 * ppp).round() as i32,
+        h: (GAME.1 as f32 * ppp).round() as i32,
+    };
+    let frames = geometry::card_frames(client, Layout::Three);
+    let (first, last) = (frames[0], frames[frames.len() - 1]);
+    let card = Card {
+        frame: frames[1],
+        grade: Grade::Letter('A'),
+        win_rate: Some(SAMPLE_RATE),
+        note: Some(SAMPLE_NOTE.into()),
+        destiny: vec![],
+    };
+    Overlay {
+        client,
+        cards: vec![card],
+        row: Some(geometry::Rect { w: last.x + last.w - first.x, ..first }),
+        under: vec![SAMPLE_LINE.into()],
+        ..Overlay::default()
+    }
+}
+
+/// The card body's fade into the window's ground: `BG` at its top edge and clear `top` inside it,
+/// and likewise `side` inside its side edges, in vertex colours. Its foot stays. A band 0 wide has
+/// no area: `paint_sample` paints the top's alone under the marks and the sides' alone over them.
+fn fade(body: Rect, top: f32, side: f32) -> Mesh {
+    let inner = Rect::from_min_max(
+        pos2(body.left() + side, body.top() + top),
+        pos2(body.right() - side, body.bottom()),
+    );
+    let mut mesh = Mesh::default();
+    for p in [body.left_top(), body.right_top(), body.right_bottom(), body.left_bottom()] {
+        mesh.colored_vertex(p, BG);
+    }
+    for p in [inner.left_top(), inner.right_top(), inner.right_bottom(), inner.left_bottom()] {
+        mesh.colored_vertex(p, Color32::TRANSPARENT);
+    }
+    // The top band, the left band and the right band.
+    for [a, b, c] in [[0, 1, 5], [0, 5, 4], [0, 4, 7], [0, 7, 3], [1, 2, 6], [1, 6, 5]] {
+        mesh.add_triangle(a, b, c);
+    }
+    mesh
+}
+
+/// A slider row for `value` in `range`, named `name`: the rail takes the pointer over the row's whole
+/// height, in `STEP`s, and with the keyboard's focus the arrows step it (Right and Up up, Left and
+/// Down down). The value is written "100%", right-aligned in a cell sized for `WIDEST`; Reset is a
+/// quiet button at the row's right. The new value, and whether Reset was clicked.
+fn slider(ui: &mut Ui, name: &str, value: u32, (lo, hi): (u32, u32)) -> (u32, bool) {
+    let (row, _) = ui.allocate_exact_size(vec2(COLUMN, ROW), Sense::hover());
+    let font = fonts::ui(13.0);
+    let reset_w = theme::button_width(ui, RESET);
+    let cell = ui.painter().layout_no_wrap(WIDEST.into(), font.clone(), SUB).size().x;
+    let value_right = row.right() - reset_w - theme::BUTTON_GAP;
+    let (x0, x1) = (row.left() + RAIL_LEFT, value_right - cell - RAIL_END);
+    let hit = Rect::from_min_max(pos2(x0 - KNOB, row.top()), pos2(x1 + KNOB, row.bottom()));
+    let response = ui.interact(hit, ui.scope_id().with(name), Sense::click_and_drag());
+    let steps = (hi - lo) / STEP;
+    let mut value = value.clamp(lo, hi);
+    if response.is_pointer_button_down_on()
+        && let Some(p) = response.interact_pointer_pos()
+    {
+        let f = ((p.x - x0) / (x1 - x0)).clamp(0.0, 1.0);
+        value = lo + (f * steps as f32).round() as u32 * STEP;
+    }
+    if response.has_focus() {
+        let arrows = EventFilter { horizontal_arrows: true, vertical_arrows: true, ..EventFilter::default() };
+        ui.memory_mut(|m| m.set_focus_lock_filter(response.id, arrows));
+        let n = |key: Key| ui.input(|i| i.num_presses(key)) as i64;
+        let by = n(Key::ArrowRight) + n(Key::ArrowUp) - n(Key::ArrowLeft) - n(Key::ArrowDown);
+        value = (i64::from(value) + by * i64::from(STEP)).clamp(i64::from(lo), i64::from(hi)) as u32;
+    }
+    let mut reset_ui = ui.new_child(
+        UiBuilder::new()
+            .id_salt(("reset", name))
+            .max_rect(Rect::from_min_max(pos2(row.right() - reset_w, row.top()), row.max))
+            .layout(egui::Layout::left_to_right(Align::Center)),
+    );
+    let reset = theme::quiet(&mut reset_ui, RESET).clicked();
+    let painter = ui.painter();
+    let mid = row.center().y;
+    painter.text(pos2(row.left(), mid), Align2::LEFT_CENTER, name, font.clone(), TEXT);
+    let knob = pos2(x0 + (x1 - x0) * (value - lo) as f32 / (hi - lo) as f32, mid);
+    painter.line_segment([pos2(x0, mid), pos2(x1, mid)], Stroke::new(RAIL, DATA));
+    painter.line_segment([pos2(x0, mid), knob], Stroke::new(RAIL, INK));
+    painter.circle_filled(knob, KNOB, TEXT);
+    theme::focus_mark(ui, &response, Around::Circle(knob, KNOB));
+    painter.text(pos2(value_right, mid), Align2::RIGHT_CENTER, format!("{value}%"), font, SUB);
+    (value, reset)
+}
+
+/// The looks row: "Red pen", "Clean", "Minimal". A click on a name, or in its 8 points either side,
+/// picks it; with the keyboard's focus (one stop for the row) the arrows move the pick, Right or
+/// Down to the next, Left or Up back, stopping at the ends. The chosen name is in `TEXT` with the
+/// overlay's pen stroke under it; the others in `SUB`, `TEXT` under the pointer. The look picked.
+fn looks(ui: &mut Ui, chosen: CardLook) -> CardLook {
+    let (row, _) = ui.allocate_exact_size(vec2(COLUMN, ROW), Sense::hover());
+    let font = fonts::ui(13.0);
+    let id = ui.scope_id().with("looks");
+    let mut x = row.left();
+    let names: Vec<_> = CardLook::ALL
+        .iter()
+        .map(|look| {
+            let galley = ui.painter().layout_no_wrap(look.name().into(), font.clone(), SUB);
+            let wide = galley.size().x;
+            let hit =
+                Rect::from_min_max(pos2(x - LOOK_PAD, row.top()), pos2(x + wide + LOOK_PAD, row.bottom()));
+            let at = pos2(x, row.center().y - galley.size().y / 2.0 - LOOK_LIFT);
+            x += wide + LOOK_GAP;
+            (*look, galley, at, hit)
+        })
+        .collect();
+    let all = names.iter().fold(Rect::NOTHING, |r, n| r.union(n.3));
+    let row_focus = ui.interact(all, id, Sense::FOCUSABLE);
+    let (mut picked, mut hovered) = (chosen, None);
+    for (look, _, _, hit) in &names {
+        let r = ui.interact(*hit, id.with(look.key()), Sense::CLICK);
+        if r.clicked() {
+            picked = *look;
+        }
+        if r.hovered() {
+            hovered = Some(*look);
+        }
+    }
+    if row_focus.has_focus() {
+        let arrows = EventFilter { horizontal_arrows: true, vertical_arrows: true, ..EventFilter::default() };
+        ui.memory_mut(|m| m.set_focus_lock_filter(id, arrows));
+        let n = |key: Key| ui.input(|i| i.num_presses(key)) as i64;
+        let at = CardLook::ALL.iter().position(|l| *l == picked).unwrap_or(0) as i64;
+        let at = at + n(Key::ArrowRight) + n(Key::ArrowDown) - n(Key::ArrowLeft) - n(Key::ArrowUp);
+        picked = CardLook::ALL[at.clamp(0, CardLook::ALL.len() as i64 - 1) as usize];
+    }
+    for (look, galley, at, hit) in names {
+        let wide = galley.size().x;
+        let lit = look == picked || hovered == Some(look);
+        ui.painter().galley_with_override_text_color(at, galley, if lit { TEXT } else { SUB });
+        if look == picked {
+            let stroke_at = pos2(at.x - 2.0, at.y + STROKE_DROP);
+            brand::pen_stroke_in(ui.painter(), stroke_at, (wide + 4.0) / place::STROKE_BOX.x, INK);
+            theme::focus_mark(ui, &row_focus, Around::Rect(hit, LOOK_CORNER));
+        }
+    }
+    picked
+}
+
+/// What the logs row shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Logs {
+    /// Clear logs (while the logs are on) and Open logs.
+    #[default]
+    Buttons,
+    /// "Delete all logs?" Yes / No, after Clear logs.
+    Asking,
+    /// "Logs cleared", for a moment after the game loop cleared them.
+    Cleared,
+}
+
+/// The logs row, moved here from the main window, across passes.
+#[derive(Debug)]
+pub struct LogsRow {
+    /// Since when it asks "Delete all logs?".
+    asking: Option<Instant>,
+    /// The game loop's clear count at the last pass (`View::cleared`), and when it last went up.
+    cleared: (u32, Option<Instant>),
+    /// What the row showed at the last pass, and since when.
+    shown: (Logs, Option<Instant>),
+    /// Where the keyboard's focus goes at the next pass: No when the question shows, the row's first
+    /// button when it ends.
+    focus: Option<Logs>,
+    /// One of the row's controls had the keyboard's focus at the last pass.
+    held: bool,
+}
+
+impl LogsRow {
+    /// The row for the game loop's clear count in `view`: a clear before the window opened isn't
+    /// news.
+    pub fn new(view: &View) -> LogsRow {
+        LogsRow {
+            asking: None,
+            cleared: (view.cleared, None),
+            shown: (Logs::Buttons, None),
+            focus: None,
+            held: false,
+        }
+    }
+
+    /// Ask "Delete all logs?" from `now`, as Clear logs does.
+    pub fn ask(&mut self, now: Instant) {
+        self.asking = Some(now);
+    }
+
+    /// What the row shows at `now`:
+    /// - asking, for up to `ASK_FOR` after Clear logs, and never while the logs are off;
+    /// - "Logs cleared", for `CLEARED_FOR` after the game loop's count goes up;
+    /// - otherwise the buttons.
+    ///
+    /// A change is stamped `now`, and the row settles from then.
+    fn row(&mut self, view: &View, now: Instant) -> Logs {
+        if view.cleared != self.cleared.0 {
+            self.cleared = (view.cleared, Some(now));
+        }
+        let over = self.asking.is_some_and(|at| now.saturating_duration_since(at) >= ASK_FOR);
+        if over || !view.logs_on {
+            self.asking = None;
+        }
+        let row = if self.asking.is_some() {
+            Logs::Asking
+        } else if self.cleared.1.is_some_and(|at| now.saturating_duration_since(at) < CLEARED_FOR) {
+            Logs::Cleared
+        } else {
+            Logs::Buttons
+        };
+        if row != self.shown.0 {
+            self.focus = match row {
+                Logs::Asking => Some(Logs::Asking),
+                Logs::Buttons if self.held => Some(Logs::Buttons),
+                _ => None,
+            };
+            self.shown = (row, Some(now));
+        }
+        row
+    }
+
+    /// Whether the row has settled at `now`: `SETTLE_FOR` since it last changed.
+    fn settled(&self, now: Instant) -> bool {
+        self.shown.1.is_none_or(|at| now.saturating_duration_since(at) >= SETTLE_FOR)
+    }
+
+    /// How long until the row changes by itself: the question's end, or "Logs cleared"'s.
+    fn next_change(&self, now: Instant) -> Option<Duration> {
+        [self.asking.map(|at| at + ASK_FOR), self.cleared.1.map(|at| at + CLEARED_FOR)]
+            .into_iter()
+            .flatten()
+            .filter(|end| *end > now)
+            .min()
+            .map(|end| end - now)
+    }
+
+    /// Give `r` the keyboard's focus if it's where the focus goes (`to`); whether it has it.
+    fn take_focus(&mut self, r: &Response, to: Logs) -> bool {
+        if self.focus == Some(to) {
+            r.request_focus();
+            self.focus = None;
+            // Its ring shows from the next pass.
+            r.ctx.request_repaint();
+        }
+        r.has_focus()
+    }
+
+    /// The row in `ui` at `now`, right-aligned on the column, with "Couldn't save" at its left after
+    /// a failed save. Its controls ignore clicks, Enter and Space until it has settled. Esc while it
+    /// asks is its No, and is taken, so it never closes the window.
+    fn draw(&mut self, ui: &mut Ui, view: &View, save_failed: bool, now: Instant) -> Action {
+        let row = self.row(view, now);
+        let (rect, _) = ui.allocate_exact_size(vec2(COLUMN, ROW), Sense::hover());
+        let font = fonts::ui(13.0);
+        if save_failed {
+            ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, SAVE_FAILED, font.clone(), INK);
+        }
+        let settled = self.settled(now);
+        let mut ui = ui.new_child(
+            UiBuilder::new()
+                .id_salt("logs")
+                .max_rect(rect)
+                .layout(egui::Layout::left_to_right(Align::Center)),
+        );
+        ui.spacing_mut().item_spacing = vec2(theme::BUTTON_GAP, 0.0);
+        let words = |ui: &mut Ui, text: &str, color: Color32| {
+            ui.add(
+                egui::Label::new(RichText::new(text).font(fonts::ui(13.0)).color(color)).selectable(false),
+            );
+        };
+        let wide =
+            |ui: &Ui, text: &str| ui.painter().layout_no_wrap(text.into(), fonts::ui(13.0), SUB).size().x;
+        let (mut action, mut answer, mut held) = (Action::None, None, false);
+        match row {
+            Logs::Buttons => {
+                let clear = view.logs_on;
+                let room = theme::button_width(&ui, OPEN)
+                    + if clear { theme::button_width(&ui, CLEAR) + theme::BUTTON_GAP } else { 0.0 };
+                ui.add_space((rect.width() - room).max(0.0));
+                if clear {
+                    let r = theme::quiet(&mut ui, CLEAR);
+                    held |= self.take_focus(&r, Logs::Buttons);
+                    if r.clicked() && settled {
+                        self.asking = Some(now);
+                    }
+                }
+                let r = theme::filled(&mut ui, OPEN);
+                held |= if clear { r.has_focus() } else { self.take_focus(&r, Logs::Buttons) };
+                if r.clicked() && settled {
+                    action = Action::OpenLogs;
+                }
+            }
+            Logs::Asking => {
+                if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                    (answer, held) = (Some(false), true);
+                }
+                let room = wide(&ui, ASK)
+                    + theme::button_width(&ui, "Yes")
+                    + theme::button_width(&ui, "No")
+                    + 2.0 * theme::BUTTON_GAP;
+                ui.add_space((rect.width() - room).max(0.0));
+                // Under ids of their own, so a press, or the keyboard's focus, never carries from a
+                // button of the other row.
+                ui.push_id("asking", |ui| {
+                    words(ui, ASK, TEXT);
+                    let yes = theme::filled(ui, "Yes");
+                    let no = theme::quiet(ui, "No");
+                    held |= yes.has_focus() | self.take_focus(&no, Logs::Asking);
+                    if settled && yes.clicked() {
+                        answer = Some(true);
+                    }
+                    if settled && no.clicked() {
+                        answer = Some(false);
+                    }
+                });
+            }
+            Logs::Cleared => {
+                ui.add_space((rect.width() - wide(&ui, CLEARED) - theme::BUTTON_PAD.x).max(0.0));
+                words(&mut ui, CLEARED, SUB);
+                // The focus comes back to the buttons only if nothing else took it meanwhile. egui
+                // drops a vanished control's focus at the end of the pass, so on this row's first
+                // pass the button that left still holds it.
+                held = self.held && ui.memory(|m| m.focused().is_none_or(|id| m.had_focus_last_frame(id)));
+            }
+        }
+        match answer {
+            Some(true) => (self.asking, action) = (None, Action::ClearYes),
+            Some(false) => self.asking = None,
+            None => {}
+        }
+        self.held = held;
+        // A change made here is stamped now: the row settles from this pass.
+        self.row(view, now);
+        action
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fonts::UiFaces;
+    use augur_core::game::Status;
+    use egui::epaint::TextShape;
+    use egui::{PointerButton, RawInput, ViewportId};
+
+    fn view() -> View {
+        View {
+            status: Status::LeagueOpen,
+            champion: None,
+            data: "Patch 16.24 · 255 play styles".into(),
+            logs_on: true,
+            cleared: 0,
+            reading_off: false,
+        }
+    }
+
+    /// A 1080p pixel of the screen picture, in the window.
+    fn on_screen(x: f32, y: f32) -> Pos2 {
+        pos2(PAD_X, PAD_Y) + vec2(x, y) * PER_PX
+    }
+
+    fn moved(at: Pos2) -> Event {
+        Event::PointerMoved(at)
+    }
+
+    fn button(at: Pos2, pressed: bool) -> Event {
+        Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+    }
+
+    fn key(key: Key) -> Event {
+        Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }
+    }
+
+    /// The colour a text shape is drawn in.
+    fn color_of(t: &TextShape) -> Color32 {
+        t.override_text_color.unwrap_or_else(|| match t.galley.job.sections.first().map(|s| s.format.color) {
+            Some(c) if c != Color32::PLACEHOLDER => c,
+            _ => t.fallback_color,
+        })
+    }
+
+    fn flatten(shape: &Shape, out: &mut Vec<Shape>) {
+        match shape {
+            Shape::Vec(shapes) => shapes.iter().for_each(|s| flatten(s, out)),
+            s => out.push(s.clone()),
+        }
+    }
+
+    /// What one pass gave.
+    struct Painted {
+        pass: Pass,
+        /// Every shape it painted, its layer's transform applied.
+        shapes: Vec<Shape>,
+        cursor: CursorIcon,
+        /// How many textures it made.
+        textures: usize,
+    }
+
+    impl Painted {
+        /// Every text: its string, where its glyphs are, and its colour.
+        fn texts(&self) -> Vec<(String, Rect, Color32)> {
+            self.shapes
+                .iter()
+                .filter_map(|s| match s {
+                    Shape::Text(t) => Some((
+                        t.galley.text().to_string(),
+                        t.galley.rect.translate(t.pos.to_vec2()),
+                        color_of(t),
+                    )),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn has(&self, text: &str) -> bool {
+            self.texts().iter().any(|(t, ..)| t == text)
+        }
+
+        /// Where `text` is: its first copy.
+        fn text(&self, text: &str) -> Rect {
+            self.texts().into_iter().find(|(t, ..)| t == text).unwrap_or_else(|| panic!("{text} is drawn")).1
+        }
+
+        /// Every copy of `text`, top to bottom.
+        fn all(&self, text: &str) -> Vec<Rect> {
+            let mut all: Vec<Rect> =
+                self.texts().into_iter().filter(|(t, ..)| t == text).map(|(_, r, _)| r).collect();
+            all.sort_by(|a, b| a.top().total_cmp(&b.top()));
+            all
+        }
+
+        /// The keyboard's ring: its rect, or its circle's bounds.
+        fn ring(&self) -> Option<Rect> {
+            self.shapes.iter().find_map(|s| match s {
+                Shape::Rect(r) if r.stroke.width == theme::FOCUS_WIDTH && r.stroke.color == TEXT => {
+                    Some(r.rect)
+                }
+                Shape::Circle(c) if c.stroke.width == theme::FOCUS_WIDTH && c.stroke.color == TEXT => {
+                    Some(Rect::from_center_size(c.center, Vec2::splat(2.0 * c.radius)))
+                }
+                _ => None,
+            })
+        }
+
+        /// The sliders' rails, top to bottom: their left end, their right end and their height.
+        fn rails(&self) -> Vec<(f32, f32, f32)> {
+            let mut rails: Vec<(f32, f32, f32)> = self
+                .shapes
+                .iter()
+                .filter_map(|s| match s {
+                    Shape::LineSegment { points, stroke } if stroke.color == DATA && stroke.width == RAIL => {
+                        Some((points[0].x, points[1].x, points[0].y))
+                    }
+                    _ => None,
+                })
+                .collect();
+            rails.sort_by(|a, b| a.2.total_cmp(&b.2));
+            rails
+        }
+
+        /// The sliders' knobs, top to bottom.
+        fn knobs(&self) -> Vec<Pos2> {
+            let mut knobs: Vec<Pos2> = self
+                .shapes
+                .iter()
+                .filter_map(|s| match s {
+                    Shape::Circle(c) if c.fill == TEXT && c.radius == KNOB => Some(c.center),
+                    _ => None,
+                })
+                .collect();
+            knobs.sort_by(|a, b| a.y.total_cmp(&b.y));
+            knobs
+        }
+
+        /// Every rect filled in `color`.
+        fn fills(&self, color: Color32) -> Vec<Rect> {
+            self.shapes
+                .iter()
+                .filter_map(|s| match s {
+                    Shape::Rect(r) if r.fill == color => Some(r.rect),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        /// Every mesh: its bounds, and whether a vertex of it is in the red ink.
+        fn meshes(&self) -> Vec<(Rect, bool)> {
+            self.shapes
+                .iter()
+                .filter_map(|s| match s {
+                    Shape::Mesh(m) => Some((m.calc_bounds(), m.vertices.iter().any(|v| v.color == INK))),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        /// The size the pass asked the window for.
+        fn asked(&self) -> Option<Vec2> {
+            self.pass.commands.iter().find_map(|c| match c {
+                ViewportCommand::InnerSize(s) => Some(*s),
+                _ => None,
+            })
+        }
+    }
+
+    /// The Options window on a headless context, with Augur's fonts (egui's own in place of Segoe
+    /// UI). Each pass is given its time, in ms from `start`.
+    struct Window {
+        ctx: Context,
+        options: Options,
+        view: View,
+        save_failed: bool,
+        ppp: f32,
+        /// The window has the focus (`RawInput::focused`).
+        focused: bool,
+        /// The window's inner rect, as Windows says it.
+        inner: Option<Rect>,
+        /// Windows says the window is minimized.
+        minimized: bool,
+        start: Instant,
+    }
+
+    impl Window {
+        fn new(choice: Choice) -> Window {
+            let ctx = Context::default();
+            fonts::install(&ctx, UiFaces::default());
+            let view = view();
+            Window {
+                ctx,
+                options: Options::new(choice, &view),
+                view,
+                save_failed: false,
+                ppp: 1.0,
+                focused: true,
+                inner: None,
+                minimized: false,
+                start: Instant::now(),
+            }
+        }
+
+        fn run(&mut self, ms: u64, events: Vec<Event>) -> Painted {
+            let mut input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(MAIN_WIDTH, 700.0))),
+                focused: self.focused,
+                events,
+                ..Default::default()
+            };
+            let vp = input.viewports.entry(ViewportId::ROOT).or_default();
+            vp.native_pixels_per_point = Some(self.ppp);
+            vp.inner_rect = self.inner;
+            vp.minimized = Some(self.minimized);
+            let now = self.start + Duration::from_millis(ms);
+            let (options, view, save_failed) = (&mut self.options, &self.view, self.save_failed);
+            let mut pass = None;
+            let mut out = self.ctx.run_ui(input, |ui| pass = Some(options.pass(ui, view, save_failed, now)));
+            let textures = out.textures_delta.set.len();
+            out.textures_delta.clear();
+            // What shows: a shape outside its clip rect is cut away when it's drawn. Each of the
+            // sample's two paints holds the other cut-out's marks too, moved off the window.
+            let mut shapes = Vec::new();
+            out.shapes
+                .iter()
+                .filter(|c| c.clip_rect.intersects(c.shape.visual_bounding_rect()))
+                .for_each(|c| flatten(&c.shape, &mut shapes));
+            Painted {
+                pass: pass.expect("the pass ran"),
+                shapes,
+                cursor: out.platform_output.cursor_icon,
+                textures,
+            }
+        }
+
+        fn idle(&mut self, ms: u64) -> Painted {
+            self.run(ms, Vec::new())
+        }
+
+        /// The pointer arriving at `at`, a press there and its release, each in a pass of its own
+        /// at `ms`: the release's pass. egui hits a press against the widgets of the pass before
+        /// it, so on a fresh window the first pass lays them out.
+        fn click(&mut self, ms: u64, at: Pos2) -> Painted {
+            self.run(ms, vec![moved(at)]);
+            self.run(ms, vec![button(at, true)]);
+            self.run(ms, vec![button(at, false)])
+        }
+
+        /// A click on the text `label`, where a pass at `ms` draws it.
+        fn click_on(&mut self, ms: u64, label: &str) -> Painted {
+            let at = self.idle(ms).text(label).center();
+            self.click(ms, at)
+        }
+
+        /// The pointer arriving at the first of `path` and a press there (each in a pass of its own,
+        /// as `click`), a pass at each of the rest, then the release at the last: the release's pass.
+        fn drag(&mut self, ms: u64, path: &[Pos2]) -> Painted {
+            self.run(ms, vec![moved(path[0])]);
+            self.run(ms, vec![button(path[0], true)]);
+            for p in &path[1..] {
+                self.run(ms, vec![moved(*p)]);
+            }
+            self.run(ms, vec![button(path[path.len() - 1], false)])
+        }
+
+        /// `k` pressed at `ms`, then a pass with nothing, so a control the key focused takes its
+        /// arrows from then on: both passes.
+        fn key(&mut self, ms: u64, k: Key) -> (Painted, Painted) {
+            let pressed = self.run(ms, vec![key(k)]);
+            (pressed, self.idle(ms))
+        }
+
+        /// The tracker's spot as drawn: `place::look_for` at 1920 × 1080.
+        fn drawn(&self) -> (i32, i32) {
+            place::look_for(GAME.0, GAME.1, &self.options.choice()).tracker_at.unwrap_or(TODAY)
+        }
+    }
+
+    #[test]
+    fn the_window_is_one_column_and_every_right_edge_ends_at_360() {
+        let mut w = Window::new(Choice::default());
+        let p = w.idle(0);
+        let grounds = p.fills(BUTTON);
+        assert!(
+            grounds.contains(&Rect::from_min_size(pos2(PAD_X, PAD_Y), SCREEN)),
+            "the screen: {grounds:?}"
+        );
+        for name in ["Tracker", "Card notes"] {
+            assert!((p.text(name).left() - PAD_X).abs() <= 0.5, "{name} at the column's left");
+        }
+        let ends = |p: &Painted, label: &str| p.all(label).iter().map(|r| r.right()).collect::<Vec<f32>>();
+        for (label, n) in [("Reset", 2), (OPEN, 1)] {
+            let rights = ends(&p, label);
+            assert_eq!(rights.len(), n, "{label}");
+            assert!(rights.iter().all(|r| (r - 360.0).abs() <= 1.0), "{label} ends at 360: {rights:?}");
+        }
+        w.click_on(0, CLEAR);
+        let asking = w.idle(0);
+        let no = ends(&asking, "No");
+        assert_eq!(no.len(), 1, "No is drawn once: {:?}", asking.texts());
+        assert!((no[0] - 360.0).abs() <= 1.0, "No ends at 360 too: {no:?}");
+    }
+
+    #[test]
+    fn it_keeps_one_height_in_every_state_and_fits_a_1080p_screen_at_150_percent() {
+        let moved = Choice { tracker_at: Some([0.854, 0.22]), ..Choice::default() };
+        let mut heights = Vec::new();
+        let height = |w: &mut Window| w.idle(0).asked().expect("it asks for its size").y;
+        for ppp in [1.0, 1.5, 2.0] {
+            let mut choices = vec![
+                Choice::default(),
+                moved,
+                Choice { tracker_size: TRACKER_SIZES.1, ..Choice::default() },
+                Choice { card_size: CARD_SIZES.0, ..Choice::default() },
+            ];
+            choices.extend(CardLook::ALL.map(|card_look| Choice { card_look, ..Choice::default() }));
+            for choice in choices {
+                heights.push(height(&mut Window { ppp, ..Window::new(choice) }));
+            }
+            let mut w = Window { ppp, ..Window::new(Choice::default()) };
+            w.click_on(0, CLEAR);
+            assert!(w.idle(0).has(ASK));
+            heights.push(height(&mut w));
+            let mut w = Window { ppp, ..Window::new(Choice::default()) };
+            w.view.cleared = 1;
+            assert!(w.idle(0).has(CLEARED));
+            heights.push(height(&mut w));
+            heights.push(height(&mut Window { ppp, save_failed: true, ..Window::new(Choice::default()) }));
+            let mut w = Window { ppp, ..Window::new(Choice::default()) };
+            w.view.logs_on = false;
+            heights.push(height(&mut w));
+        }
+        assert!(heights.windows(2).all(|h| h[0] == h[1]), "one height: {heights:?}");
+        // With a 32-point title bar, at 150 % on a 1080p screen whose taskbar leaves 1008 pixels.
+        assert!((heights[0] + 32.0) * 1.5 <= 1008.0, "{heights:?}");
+        // Once the window has that size, the pass asks nothing.
+        let mut w = Window::new(Choice::default());
+        w.inner = Some(Rect::from_min_size(pos2(760.0, 200.0), vec2(MAIN_WIDTH, heights[0])));
+        assert!(w.idle(0).pass.commands.is_empty());
+    }
+
+    #[test]
+    fn minimized_it_asks_no_size_and_restored_it_asks_again() {
+        // Windows ignores a size asked of a minimized window: asking would mean asking every pass.
+        let mut w = Window { minimized: true, ..Window::new(Choice::default()) };
+        assert!(w.idle(0).pass.commands.is_empty());
+        w.minimized = false;
+        assert!(w.idle(0).asked().is_some(), "restored, it asks for its size");
+    }
+
+    #[test]
+    fn a_drag_on_the_tracker_moves_it_from_where_it_was_taken() {
+        let taken = on_screen(150.0, 420.0);
+        let by = vec2(20.0, 10.0);
+        let mut w = Window::new(Choice::default());
+        assert_eq!(w.drawn(), TODAY);
+        // 20 × 10 points is 111.6 × 55.8 pixels: the column from (34, 360) to (146, 416), clear of the
+        // cards.
+        w.drag(0, &[taken, taken + by]);
+        assert_eq!(w.drawn(), (146, 416));
+        assert_eq!(w.options.choice().tracker_at, Some([146.0 / 1920.0, 416.0 / 1080.0]));
+        // The drag's first move moves it by as much, and out and back puts it where it started. (The
+        // pointer arrives first: egui hits the press against that pass's widgets.)
+        let mut w = Window::new(Choice::default());
+        w.run(0, vec![moved(taken)]);
+        w.run(0, vec![button(taken, true)]);
+        let first = w.run(0, vec![moved(taken + by)]);
+        assert_eq!(w.drawn(), (146, 416), "no jump");
+        assert!(first.pass.changed.is_some(), "said in that pass");
+        w.run(0, vec![moved(taken)]);
+        w.run(0, vec![button(taken, false)]);
+        assert_eq!(w.drawn(), TODAY);
+    }
+
+    #[test]
+    fn a_drag_into_a_card_stops_at_its_edge() {
+        let taken = on_screen(150.0, 420.0);
+        let mut w = Window::new(Choice::default());
+        // 30 points right is 167 pixels: the block would reach into the left card, so it stops where
+        // its clear room ends, on its own line (x 156 at 1080p).
+        w.drag(0, &[taken, taken + vec2(30.0, 0.0)]);
+        let at = w.drawn();
+        assert_eq!(at, place::keep_clear(GAME.0, GAME.1, 100, (TODAY.0 + 167, TODAY.1)).at);
+        assert_eq!(at.1, TODAY.1, "on its own line: {at:?}");
+        let clear = |x: i32| {
+            place::keep_clear(GAME.0, GAME.1, 100, (x, at.1)) == place::Clear { at: (x, at.1), clear: true }
+        };
+        assert!(at.0 > TODAY.0 && clear(at.0) && !clear(at.0 + 1), "at the card's edge: {at:?}");
+        assert_eq!(w.options.choice().tracker_at, Some([at.0 as f32 / 1920.0, at.1 as f32 / 1080.0]));
+    }
+
+    #[test]
+    fn a_click_off_the_tracker_puts_its_middle_there_but_never_on_a_card() {
+        let clear = |at| place::keep_clear(GAME.0, GAME.1, 100, at) == place::Clear { at, clear: true };
+        let mut w = Window::new(Choice::default());
+        // Right of the cards, which end at 1488: its column stops at the nearest clear spot.
+        w.click(0, on_screen(1700.0, 400.0));
+        let at = w.drawn();
+        assert!(at.0 >= 1488 && clear(at), "{at:?}");
+        // On the middle card: the nearest clear place, below the cards.
+        w.click(0, on_screen(960.0, 450.0));
+        let at = w.drawn();
+        assert!(at.1 >= 707 && clear(at), "{at:?}");
+        // A click on the block itself moves nothing.
+        let ink = place::largest(Scale::new(GAME.1, 1.0), Some(at)).0;
+        w.click(0, on_screen(ink.center().x, ink.center().y));
+        assert_eq!(w.drawn(), at);
+    }
+
+    #[test]
+    fn the_arrows_move_it_1_percent_and_keep_its_ink_on_the_screen() {
+        let mut w = Window::new(Choice::default());
+        let (_, focused) = w.key(0, Key::Tab);
+        let screen = Rect::from_min_size(pos2(PAD_X, PAD_Y), SCREEN);
+        assert_eq!(focused.ring(), Some(screen.expand(theme::FOCUS_GAP)), "Tab reaches the screen first");
+        w.key(0, Key::ArrowDown);
+        assert_eq!(w.drawn(), (34, 371));
+        w.key(0, Key::ArrowRight);
+        assert_eq!(w.drawn(), (53, 371));
+        for _ in 0..5 {
+            w.key(0, Key::ArrowLeft);
+        }
+        let at = w.drawn();
+        assert_eq!(at, (27, 371), "stopped at the screen's left edge");
+        let ink = place::largest(Scale::new(GAME.1, 1.0), Some(at)).0;
+        assert!((0.0..1.0).contains(&ink.left()), "{ink:?}");
+        assert_eq!(w.idle(0).ring(), Some(screen.expand(theme::FOCUS_GAP)), "the arrows kept the focus");
+    }
+
+    #[test]
+    fn the_press_that_brings_the_window_forward_moves_nothing() {
+        let off = on_screen(1700.0, 400.0);
+        let taken = on_screen(150.0, 420.0);
+        // The focus and the press in one pass: neither a click nor a drag moves it. (Not `click` or
+        // `drag`: their pointer arrives a pass before the press.)
+        let mut w = Window::new(Choice::default());
+        w.focused = false;
+        w.idle(0);
+        w.focused = true;
+        w.run(0, vec![moved(off), button(off, true)]);
+        w.run(0, vec![button(off, false)]);
+        assert_eq!(w.options.choice(), Choice::default(), "a click");
+        w.focused = false;
+        w.idle(1000);
+        w.focused = true;
+        let to = taken + vec2(20.0, 10.0);
+        w.run(1000, vec![moved(taken), button(taken, true)]);
+        w.run(1000, vec![moved(to)]);
+        w.run(1000, vec![button(to, false)]);
+        assert_eq!(w.options.choice(), Choice::default(), "a drag");
+        // In front, the next press does.
+        w.click(2000, off);
+        assert_ne!(w.drawn(), TODAY);
+        // The focus a pass before the press: not within 100 ms of it, but after that.
+        let mut w = Window::new(Choice::default());
+        w.focused = false;
+        w.idle(0);
+        w.focused = true;
+        w.run(0, vec![Event::WindowFocused(true)]);
+        w.click(10, off);
+        assert_eq!(w.options.choice(), Choice::default(), "10 ms after");
+        w.click(300, off);
+        assert_ne!(w.drawn(), TODAY, "300 ms after");
+        // The sliders take it, as Windows apps' controls do.
+        let mut w = Window::new(Choice::default());
+        let (_, right, y) = w.idle(0).rails()[0];
+        w.focused = false;
+        w.idle(0);
+        w.focused = true;
+        w.click(0, pos2(right, y));
+        assert_eq!(w.options.choice().tracker_size, TRACKER_SIZES.1);
+    }
+
+    #[test]
+    fn the_pointer_shows_what_a_press_on_the_screen_does() {
+        let mut w = Window::new(Choice::default());
+        let block = on_screen(150.0, 420.0);
+        // egui hits the pointer against the last pass's widgets: a pass to lay them out first.
+        w.idle(0);
+        assert_eq!(w.run(0, vec![moved(block)]).cursor, CursorIcon::Grab);
+        assert_eq!(w.run(0, vec![moved(on_screen(1700.0, 400.0))]).cursor, CursorIcon::Crosshair);
+        w.run(0, vec![moved(block), button(block, true)]);
+        let to = block + vec2(20.0, 10.0);
+        assert_eq!(w.run(0, vec![moved(to)]).cursor, CursorIcon::Grabbing);
+        w.run(0, vec![button(to, false)]);
+        // Over the sample, which takes no input.
+        assert_eq!(w.run(0, vec![moved(pos2(200.0, 400.0))]).cursor, CursorIcon::Default);
+    }
+
+    #[test]
+    fn a_size_change_never_moves_the_saved_spot() {
+        let spot = Some([0.02, 0.4]);
+        let mut w = Window::new(Choice { tracker_at: spot, ..Choice::default() });
+        let (_, right, y) = w.idle(0).rails()[0];
+        w.click(0, pos2(right, y));
+        assert_eq!(
+            w.options.choice(),
+            Choice { tracker_size: TRACKER_SIZES.1, tracker_at: spot, ..Choice::default() }
+        );
+        // Drawn kept clear at 145 %: its items left of the cards, which start at 432.
+        let items = w.idle(0).fills(ITEM);
+        assert_eq!(items.len(), 4, "{items:?}");
+        assert!(items.iter().all(|r| r.right() < on_screen(432.0, 0.0).x), "{items:?}");
+        assert!(place::keep_clear(GAME.0, GAME.1, TRACKER_SIZES.1, w.drawn()).clear);
+    }
+
+    #[test]
+    fn the_sliders_take_a_press_a_drag_and_the_arrows_in_5_percent_steps() {
+        let mut w = Window::new(Choice::default());
+        let p = w.idle(0);
+        let rails = p.rails();
+        assert_eq!(rails.len(), 2, "{rails:?}");
+        let (x0, x1, y) = rails[0];
+        // 100 % of 75–145 % is 5 steps of 14 along.
+        assert!((p.knobs()[0].x - (x0 + (x1 - x0) * 5.0 / 14.0)).abs() < 0.01);
+        let step = (x1 - x0) / 14.0;
+        let size = |w: &Window| w.options.choice().tracker_size;
+        // A press anywhere in the row's 30 points takes the nearest step.
+        w.click(0, pos2(x1 - step / 4.0, y + 12.0));
+        assert_eq!(size(&w), 145);
+        w.click(0, pos2(x0, y - 12.0));
+        assert_eq!(size(&w), 75);
+        w.drag(0, &[pos2(x0, y), pos2(x0 + 4.0 * step, y), pos2(x0 + 7.0 * step, y)]);
+        assert_eq!(size(&w), 110);
+        // The arrows, once Tab has it: Right and Up step up, Left and Down down; the ends stop it.
+        w.key(0, Key::Tab);
+        w.key(0, Key::Tab);
+        for (k, want) in
+            [(Key::ArrowRight, 115), (Key::ArrowUp, 120), (Key::ArrowLeft, 115), (Key::ArrowDown, 110)]
+        {
+            w.key(0, k);
+            assert_eq!(size(&w), want, "{k:?}");
+        }
+        for _ in 0..10 {
+            w.key(0, Key::ArrowLeft);
+        }
+        assert_eq!(size(&w), 75);
+        // The card notes': 65–100 %, 7 steps.
+        let (c0, c1, cy) = rails[1];
+        w.click(0, pos2(c0, cy));
+        assert_eq!(w.options.choice().card_size, 65);
+        w.click(0, pos2(c0 + (c1 - c0) * 3.0 / 7.0, cy));
+        assert_eq!(w.options.choice().card_size, 80);
+    }
+
+    #[test]
+    fn the_value_is_written_100_percent_right_aligned_in_one_cell() {
+        let p = Window::new(Choice::default()).idle(0);
+        let values = p.all("100%");
+        assert_eq!(values.len(), 2, "no space before the %: {:?}", p.texts());
+        assert!((values[0].right() - values[1].right()).abs() <= 0.5);
+        let p = Window::new(Choice { tracker_size: 75, ..Choice::default() }).idle(0);
+        assert!((p.text("75%").right() - p.text("100%").right()).abs() <= 0.5, "right-aligned");
+        // The cell is the widest value's, so both rails end alike.
+        let rails = p.rails();
+        assert_eq!(rails[0].1, rails[1].1);
+    }
+
+    #[test]
+    fn each_reset_resets_its_own_group() {
+        let set = Choice {
+            tracker_size: 120,
+            tracker_at: Some([0.5, 0.8]),
+            card_size: 80,
+            card_look: CardLook::Clean,
+        };
+        let mut w = Window::new(set);
+        let resets = w.idle(0).all("Reset");
+        let p = w.click(0, resets[0].center());
+        assert_eq!(w.options.choice(), Choice { tracker_size: 100, tracker_at: None, ..set });
+        assert_eq!(p.pass.changed, Some(w.options.choice()));
+        let mut w = Window::new(set);
+        w.click(0, resets[1].center());
+        assert_eq!(w.options.choice(), Choice { card_size: 100, card_look: CardLook::RedPen, ..set });
+    }
+
+    #[test]
+    fn the_chosen_look_is_bright_with_the_pen_stroke_under_it() {
+        for chosen in CardLook::ALL {
+            let p = Window::new(Choice { card_look: chosen, ..Choice::default() }).idle(0);
+            let names: Vec<(String, Rect, Color32)> =
+                p.texts().into_iter().filter(|(t, ..)| CardLook::ALL.iter().any(|l| l.name() == t)).collect();
+            assert_eq!(names.len(), 3, "{names:?}");
+            for (name, _, color) in &names {
+                let want = if name == chosen.name() { TEXT } else { SUB };
+                assert_eq!(*color, want, "{name}, with {chosen:?} chosen");
+            }
+            let row = names.iter().fold(Rect::NOTHING, |r, n| r.union(n.1));
+            let strokes: Vec<Rect> = p
+                .meshes()
+                .into_iter()
+                .filter(|(b, ink)| *ink && b.top() >= row.top() && b.top() <= row.bottom() + 12.0)
+                .map(|(b, _)| b)
+                .collect();
+            assert_eq!(strokes.len(), 1, "{chosen:?}: {strokes:?}");
+            let under = p.text(chosen.name());
+            assert!(
+                strokes[0].center().x > under.left() && strokes[0].center().x < under.right(),
+                "under {chosen:?}: {strokes:?}, {under:?}"
+            );
+            assert!(strokes[0].top() > under.center().y, "below its middle");
+        }
+    }
+
+    #[test]
+    fn a_click_or_the_arrows_pick_a_look() {
+        let mut w = Window::new(Choice::default());
+        let p = w.click_on(0, "Minimal");
+        assert_eq!(p.pass.changed.map(|c| c.card_look), Some(CardLook::Minimal));
+        // The 8 points beside a name are that name's.
+        let red = w.idle(0).text("Red pen");
+        w.click(0, pos2(red.left() - 6.0, red.center().y));
+        assert_eq!(w.options.choice().card_look, CardLook::RedPen);
+        for _ in 0..4 {
+            w.key(0, Key::Tab);
+        }
+        let ring = w.idle(0).ring().expect("the looks' ring");
+        assert!(ring.contains(red.center()), "around the chosen: {ring:?}");
+        for (k, want) in [
+            (Key::ArrowRight, CardLook::Clean),
+            (Key::ArrowRight, CardLook::Minimal),
+            (Key::ArrowRight, CardLook::Minimal),
+            (Key::ArrowLeft, CardLook::Clean),
+        ] {
+            w.key(0, k);
+            assert_eq!(w.options.choice().card_look, want, "{k:?}");
+        }
+    }
+
+    #[test]
+    fn the_sample_is_the_overlay_s_own_paint_its_line_without_its_shade() {
+        let line_top = PAD_Y + SCREEN.y + INSIDE + ROW + BETWEEN;
+        let line = Rect::from_min_size(pos2(PAD_X, line_top), vec2(COLUMN, LINE_BOX));
+        let body = Rect::from_min_size(pos2(PAD_X, line.bottom() + LINE_TO_CARD), vec2(COLUMN, BODY));
+        // The body is the scrim's own rect at 100 %.
+        let frames = geometry::card_frames(geometry::Rect { x: 0, y: 0, w: 1920, h: 1080 }, Layout::Three);
+        let scrim = place::card(frames[1], Scale::new(1080, 1.0)).scrim;
+        assert_eq!(scrim.height(), BODY);
+        for ppp in [1.0, 1.5, 2.0] {
+            let p = Window { ppp, ..Window::new(Choice::default()) }.idle(0);
+            let copies = p.all(SAMPLE_LINE);
+            assert!(!copies.is_empty(), "at {ppp}: the line");
+            for r in &copies {
+                assert!(line.expand2(vec2(0.0, LINE_BELOW)).contains_rect(*r), "at {ppp}: {r:?} in {line:?}");
+                assert!((r.center().x - line.center().x).abs() <= 3.0, "at {ppp}: centred");
+            }
+            let meshes = p.meshes();
+            assert!(meshes.iter().all(|(m, _)| !m.intersects(line)), "at {ppp}: no shade behind the line");
+            let card = p.fills(CARD);
+            assert_eq!(card.len(), 1, "at {ppp}: {card:?}");
+            let card = card[0];
+            assert!(
+                (card.width() - scrim.width()).abs() <= 1.0
+                    && (card.center().x - body.center().x).abs() <= 0.5,
+                "at {ppp}: one point a 1080p pixel, centred: {card:?}"
+            );
+            assert!(
+                (card.bottom() - body.bottom()).abs() <= 0.5 && (card.height() - BODY).abs() <= 1.0,
+                "at {ppp}: on the body's foot: {card:?}"
+            );
+            assert!(body.contains_rect(p.text("52.6%")), "at {ppp}: the rate on the card");
+        }
+    }
+
+    #[test]
+    fn the_sample_follows_the_card_notes_size_and_look() {
+        let sample = |choice: Choice| {
+            let p = Window::new(choice).idle(0);
+            (p.text("52.6%"), p.fills(CARD)[0], p.text(SAMPLE_LINE))
+        };
+        let (big, card, line) = sample(Choice::default());
+        let (small, small_card, small_line) = sample(Choice { card_size: 65, ..Choice::default() });
+        let k = small.height() / big.height();
+        assert!((0.6..0.7).contains(&k), "at 65 %: {k}");
+        // By the looks under it: the body keeps its foot, and the line comes down with the body's
+        // top, so the room a smaller card frees is above the line.
+        assert!(
+            (small_card.bottom() - card.bottom()).abs() < 1e-3,
+            "the body keeps its foot: {small_card:?}"
+        );
+        assert!(small_card.height() < card.height());
+        assert!(
+            small_line.top() > line.top() && small_line.bottom() < small_card.top(),
+            "the line over the body's top: {small_line:?}, {small_card:?}"
+        );
+        // Each look paints its own sample.
+        let marks = |card_look| {
+            let p = Window::new(Choice { card_look, ..Choice::default() }).idle(0);
+            p.texts()
+                .into_iter()
+                .filter(|(_, r, _)| card.contains(r.center()))
+                .map(|(t, r, _)| (t, (r.height() * 10.0).round() as i32))
+                .collect::<Vec<_>>()
+        };
+        let [red, clean, minimal] = CardLook::ALL.map(marks);
+        assert!(red != clean && clean != minimal && red != minimal, "{red:?} / {clean:?} / {minimal:?}");
+    }
+
+    #[test]
+    fn the_sample_s_fade_never_covers_its_marks() {
+        // The fade at the body's top goes under the overlay's marks (its scrim is clear there); the
+        // fade at its sides goes over the scrim's edges and stops short of every mark.
+        let is_fade = |s: &Shape| match s {
+            Shape::Mesh(m) => {
+                m.vertices.iter().any(|v| v.color == BG)
+                    && m.vertices.iter().all(|v| v.color == BG || v.color == Color32::TRANSPARENT)
+            }
+            _ => false,
+        };
+        for card_look in CardLook::ALL {
+            for card_size in [CARD_SIZES.0, CARD_SIZES.1] {
+                let at = format!("{card_look:?} at {card_size} %");
+                let p = Window::new(Choice { card_size, card_look, ..Choice::default() }).idle(0);
+                let card = p.fills(CARD)[0];
+                let fades: Vec<usize> = (0..p.shapes.len()).filter(|i| is_fade(&p.shapes[*i])).collect();
+                assert_eq!(fades.len(), 2, "{at}: the top's and the sides'");
+                let sides = [
+                    Rect::from_min_max(card.left_top(), pos2(card.left() + SIDE_FADE, card.bottom())),
+                    Rect::from_min_max(pos2(card.right() - SIDE_FADE, card.top()), card.right_bottom()),
+                ];
+                // The marks on the card: every text, and the pen stroke's ink.
+                let marks: Vec<(usize, Rect)> = p
+                    .shapes
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, s)| match s {
+                        Shape::Text(t) => Some((i, t.galley.rect.translate(t.pos.to_vec2()))),
+                        Shape::Mesh(m) if m.vertices.iter().any(|v| v.color == INK) => {
+                            Some((i, m.calc_bounds()))
+                        }
+                        _ => None,
+                    })
+                    .filter(|(_, r)| card.intersects(*r))
+                    .collect();
+                assert!(marks.len() > 1, "{at}: {marks:?}");
+                for (i, r) in marks {
+                    assert!(
+                        fades[0] < i && i < fades[1],
+                        "{at}: the top's fade under {r:?}, the sides' over it"
+                    );
+                    assert!(sides.iter().all(|s| !s.intersects(r)), "{at}: {r:?} meets the sides' fade");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tab_goes_from_the_screen_to_open_logs_with_a_ring_for_the_keyboard_only() {
+        let mut w = Window::new(Choice::default());
+        let p = w.idle(0);
+        assert!(p.ring().is_none(), "no ring before a key");
+        let (knobs, resets) = (p.knobs(), p.all("Reset"));
+        let rings: Vec<Rect> =
+            (0..9).map(|_| w.key(0, Key::Tab).1.ring().expect("a ring after each Tab")).collect();
+        let screen = Rect::from_min_size(pos2(PAD_X, PAD_Y), SCREEN);
+        assert_eq!(rings[0], screen.expand(theme::FOCUS_GAP), "the screen");
+        assert!(rings[1].center().distance(knobs[0]) < 0.01, "the tracker's knob");
+        assert!(rings[2].contains(resets[0].center()), "its Reset");
+        assert!(rings[3].contains(p.text("Red pen").center()), "the looks, at the chosen one");
+        assert!(rings[4].center().distance(knobs[1]) < 0.01, "the card notes' knob");
+        assert!(rings[5].contains(resets[1].center()), "its Reset");
+        assert!(rings[6].contains(p.text(CLEAR).center()), "Clear logs");
+        assert!(rings[7].contains(p.text(OPEN).center()), "Open logs");
+        assert_eq!(rings[8], rings[0], "and round again");
+        // A press of the pointer takes the ring away.
+        w.click(0, pos2(4.0, 4.0));
+        assert!(w.idle(0).ring().is_none());
+    }
+
+    #[test]
+    fn clear_logs_asks_first_and_the_buttons_come_back_after_five_seconds() {
+        let mut w = Window::new(Choice::default());
+        let rest = w.idle(0).asked();
+        let p = w.click_on(0, CLEAR);
+        assert_eq!(p.pass.action, Action::None);
+        assert_eq!(p.pass.repaint_after, Some(ASK_FOR), "drawn again when the asking ends");
+        let asking = w.idle(0);
+        assert!(asking.has(ASK) && asking.has("Yes") && asking.has("No") && !asking.has(CLEAR));
+        assert_eq!(asking.asked(), rest, "the window keeps its size");
+        assert_eq!(w.idle(1000).pass.repaint_after, Some(Duration::from_secs(4)));
+        assert!(w.idle(4999).has("Yes"));
+        let back = w.idle(5000);
+        assert!(back.has(CLEAR) && !back.has(ASK), "back after 5 s");
+        assert_eq!(back.pass.repaint_after, None);
+    }
+
+    #[test]
+    fn no_or_esc_answers_no_and_only_an_esc_while_it_asks_is_taken() {
+        let mut w = Window::new(Choice::default());
+        w.click_on(0, CLEAR);
+        assert_eq!(w.click_on(1000, "No").pass.action, Action::None);
+        assert!(w.idle(1000).has(CLEAR));
+        w.click_on(2000, CLEAR);
+        w.run(3000, vec![key(Key::Escape)]);
+        assert!(!w.ctx.input(|i| i.key_pressed(Key::Escape)), "taken as the No");
+        assert!(w.idle(3000).has(CLEAR));
+        // With nothing asked, the Esc is left for the window's life: it closes, as its × does.
+        w.run(4000, vec![key(Key::Escape)]);
+        assert!(w.ctx.input(|i| i.key_pressed(Key::Escape)));
+        assert_eq!(w.options.choice(), Choice::default());
+    }
+
+    #[test]
+    fn esc_answers_no_at_once_before_the_row_settles() {
+        let mut w = Window::new(Choice::default());
+        w.click_on(0, CLEAR);
+        // 100 ms after the question came, a click or Enter waits for the settle; Esc, the safe answer,
+        // doesn't.
+        assert_eq!(w.run(100, vec![key(Key::Escape)]).pass.action, Action::None);
+        assert!(!w.ctx.input(|i| i.key_pressed(Key::Escape)), "taken as the No");
+        let back = w.idle(100);
+        assert!(back.has(CLEAR) && !back.has(ASK), "the buttons are back");
+    }
+
+    #[test]
+    fn yes_is_the_pass_s_action_and_logs_cleared_shows_once_the_count_goes_up() {
+        let mut w = Window::new(Choice::default());
+        let rest = w.idle(0).asked();
+        w.click_on(0, CLEAR);
+        assert_eq!(w.click_on(1000, "Yes").pass.action, Action::ClearYes);
+        // Until the game loop has cleared them, the buttons.
+        assert!(w.idle(1100).has(CLEAR));
+        w.view.cleared = 1;
+        let cleared = w.idle(1300);
+        assert!(cleared.has(CLEARED) && !cleared.has(CLEAR), "{:?}", cleared.texts());
+        assert_eq!(cleared.asked(), rest, "the window keeps its size");
+        assert_eq!(w.idle(2300).pass.repaint_after, Some(Duration::from_secs(1)), "drawn again when it ends");
+        assert!(w.idle(3300).has(CLEAR));
+    }
+
+    #[test]
+    fn a_double_click_never_says_yes_and_the_row_settles_after_every_change() {
+        for ppp in [1.0, 1.5, 2.0] {
+            let mut w = Window { ppp, ..Window::new(Choice::default()) };
+            let at = w.idle(0).text(CLEAR).center();
+            w.click(0, at);
+            // The double click's second click, on whatever came under it.
+            assert_eq!(w.click(200, at).pass.action, Action::None, "at {ppp}");
+            assert!(w.idle(200).has(ASK), "at {ppp}: still asking");
+            let yes = w.idle(300).text("Yes").center();
+            assert_eq!(w.click(300, yes).pass.action, Action::None, "at {ppp}: Yes waits for the settle");
+            assert_eq!(w.click(600, yes).pass.action, Action::ClearYes, "at {ppp}");
+            // The buttons came back at 600: a click there at 700 does nothing.
+            assert_eq!(w.click(700, yes).pass.action, Action::None, "at {ppp}");
+            assert!(!w.idle(700).has(ASK), "at {ppp}");
+        }
+    }
+
+    #[test]
+    fn enter_and_space_wait_for_the_settle_and_the_focus_follows_the_question() {
+        let mut w = Window::new(Choice::default());
+        let clear = w.idle(0).text(CLEAR);
+        for _ in 0..7 {
+            w.key(0, Key::Tab);
+        }
+        assert!(w.idle(0).ring().is_some_and(|r| r.contains(clear.center())), "Tab reaches Clear logs");
+        w.key(0, Key::Enter);
+        let asking = w.idle(0);
+        assert!(asking.has(ASK));
+        assert!(
+            asking.ring().is_some_and(|r| r.contains(asking.text("No").center())),
+            "the focus went to No"
+        );
+        for (ms, k) in [(100, Key::Enter), (200, Key::Space)] {
+            w.key(ms, k);
+            assert!(w.idle(ms).has(ASK), "{k:?} at {ms} ms waits for the settle");
+        }
+        w.key(600, Key::Enter);
+        let back = w.idle(600);
+        assert!(back.has(CLEAR) && !back.has(ASK), "No");
+        assert!(back.ring().is_some_and(|r| r.contains(clear.center())), "the focus is back on Clear logs");
+        w.key(700, Key::Enter);
+        assert!(!w.idle(700).has(ASK), "the buttons settle too");
+        w.key(1200, Key::Enter);
+        assert!(w.idle(1200).has(ASK));
+        // After the pointer's click the focus moves to No too, but no ring shows.
+        let mut w = Window::new(Choice::default());
+        w.click_on(0, CLEAR);
+        let p = w.idle(0);
+        assert!(p.ring().is_none() && w.ctx.memory(|m| m.focused().is_some()));
+    }
+
+    #[test]
+    fn after_logs_cleared_the_focus_comes_back_to_clear_logs_unless_it_moved() {
+        let shift_tab = Event::Key {
+            key: Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::SHIFT,
+        };
+        // From Clear logs, with the keyboard: Enter asks (the focus goes to No), Shift+Tab goes back
+        // to Yes, Enter once the row has settled says it, and the game loop clears the logs.
+        let clear_with_the_keyboard = |w: &mut Window, ms: u64, cleared: u32| {
+            w.key(ms, Key::Enter);
+            w.run(ms + 600, vec![shift_tab.clone()]);
+            w.idle(ms + 600);
+            assert_eq!(w.key(ms + 600, Key::Enter).0.pass.action, Action::ClearYes, "from {ms}");
+            w.view.cleared = cleared;
+            assert!(w.idle(ms + 700).has(CLEARED), "from {ms}");
+        };
+        let mut w = Window::new(Choice::default());
+        let clear = w.idle(0).text(CLEAR);
+        for _ in 0..7 {
+            w.key(0, Key::Tab);
+        }
+        clear_with_the_keyboard(&mut w, 0, 1);
+        w.idle(1700);
+        assert!(w.idle(2700).has(CLEAR), "the buttons are back");
+        let back = w.idle(2700);
+        assert!(back.ring().is_some_and(|r| r.contains(clear.center())), "the focus is back on Clear logs");
+        // A Tab while it says "Logs cleared" moves the focus, and the buttons' return leaves it there.
+        clear_with_the_keyboard(&mut w, 3300, 2);
+        w.key(4500, Key::Tab);
+        w.idle(6000);
+        let screen = Rect::from_min_size(pos2(PAD_X, PAD_Y), SCREEN);
+        assert_eq!(w.idle(6000).ring(), Some(screen.expand(theme::FOCUS_GAP)), "the Tab's screen keeps it");
+    }
+
+    #[test]
+    fn with_the_logs_off_there_is_nothing_to_clear_or_ask() {
+        let mut w = Window::new(Choice::default());
+        w.view.logs_on = false;
+        let p = w.idle(0);
+        assert!(!p.has(CLEAR) && p.has(OPEN));
+        assert!((p.text(OPEN).right() - 360.0).abs() <= 1.0);
+        let mut w = Window::new(Choice::default());
+        w.click_on(0, CLEAR);
+        w.view.logs_on = false;
+        let p = w.idle(100);
+        assert!(!p.has(ASK) && !p.has(CLEAR), "the asking ends");
+    }
+
+    #[test]
+    fn a_clear_before_the_window_opened_isn_t_news() {
+        let mut view = view();
+        view.cleared = 3;
+        let mut w = Window {
+            options: Options::new(Choice::default(), &view),
+            view,
+            ..Window::new(Choice::default())
+        };
+        assert!(!w.idle(0).has(CLEARED));
+        w.view.cleared = 4;
+        assert!(w.idle(100).has(CLEARED));
+    }
+
+    #[test]
+    fn couldn_t_save_sits_at_the_row_s_left_only_after_a_failed_save() {
+        let words = [CLEAR, OPEN, ASK, "Yes", "No", CLEARED];
+        for ppp in [1.0, 1.5, 2.0] {
+            let mut w = Window { ppp, ..Window::new(Choice::default()) };
+            assert!(!w.idle(0).has(SAVE_FAILED), "at {ppp}: not before a save fails");
+            w.save_failed = true;
+            let mut rows = vec![w.idle(0)];
+            w.click_on(0, CLEAR);
+            rows.push(w.idle(0));
+            let mut cleared = Window { ppp, save_failed: true, ..Window::new(Choice::default()) };
+            cleared.view.cleared = 1;
+            rows.push(cleared.idle(0));
+            for (p, row) in rows.iter().zip(["the buttons", "asking", "cleared"]) {
+                let at = format!("at {ppp}, {row}");
+                let (_, line, color) = p
+                    .texts()
+                    .into_iter()
+                    .find(|(t, ..)| t == SAVE_FAILED)
+                    .unwrap_or_else(|| panic!("{at}: the line"));
+                assert_eq!(color, INK, "{at}");
+                assert!((line.left() - PAD_X).abs() <= 0.5, "{at}: at the column's left");
+                let controls = p
+                    .texts()
+                    .into_iter()
+                    .filter(|(t, ..)| words.contains(&t.as_str()))
+                    .fold(Rect::NOTHING, |r, (_, t, _)| r.union(t));
+                assert!((line.center().y - controls.center().y).abs() <= 1.0, "{at}: on the row's line");
+                assert!(
+                    line.right() + theme::BUTTON_PAD.x <= controls.left() - theme::BUTTON_PAD.x,
+                    "{at}: {line:?} reaches {controls:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn open_logs_is_the_pass_s_action() {
+        let mut w = Window::new(Choice::default());
+        assert_eq!(w.click_on(0, OPEN).pass.action, Action::OpenLogs);
+        assert_eq!(w.idle(0).pass.action, Action::None);
+    }
+
+    #[test]
+    fn a_thousand_passes_stay_flat() {
+        fn send<T: Send>(_: &T) {}
+        let mut w = Window::new(Choice::default());
+        // The app keeps it behind a lock the window's pass takes.
+        send(&w.options);
+        let first = w.idle(0);
+        let rails = first.rails();
+        let points = [
+            on_screen(150.0, 420.0),
+            on_screen(1700.0, 300.0),
+            pos2(rails[0].0, rails[0].2),
+            pos2(rails[1].1, rails[1].2),
+            first.text(OPEN).center(),
+            first.text("Reset").center(),
+        ];
+        let names = CardLook::ALL.map(|l| first.text(l.name()).center());
+        let pass = |w: &mut Window, i: usize| {
+            let ms = i as u64 * 7;
+            if i.is_multiple_of(25) {
+                w.click(ms, names[(i / 25) % 3]).textures
+            } else {
+                w.run(ms, vec![moved(points[i % points.len()])]).textures
+            }
+        };
+        for i in 0..100 {
+            pass(&mut w, i);
+        }
+        let memory = w.ctx.memory(|m| m.data.len());
+        let galleys = w.ctx.fonts(|f| f.num_galleys_in_cache());
+        let textures: usize = (100..1100).map(|i| pass(&mut w, i)).sum();
+        assert_eq!(textures, 0);
+        assert_eq!(w.ctx.memory(|m| m.data.len()), memory);
+        assert!(w.ctx.fonts(|f| f.num_galleys_in_cache()) <= galleys * 2 + 10);
+    }
+
+    #[test]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "a timing, for a release build: cargo test -p augur-ui --release options::tests::a_drag_pass"
+    )]
+    fn a_drag_pass_takes_under_4_ms_in_a_release_build() {
+        // The busiest pass: a moved tracker at 145 % (each pass keeps it clear) under a drag (each
+        // pass moves it), and the sample in Minimal at 65 %. Painted and tessellated, as a frame is.
+        let choice = Choice {
+            tracker_size: 145,
+            tracker_at: Some([0.02, 0.4]),
+            card_size: 65,
+            card_look: CardLook::Minimal,
+        };
+        let mut w = Window::new(choice);
+        let input = |events: Vec<Event>| RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(MAIN_WIDTH, 700.0))),
+            events,
+            ..Default::default()
+        };
+        let pass = |w: &mut Window, events: Vec<Event>| {
+            let (options, view, now) = (&mut w.options, &w.view, w.start);
+            let t = Instant::now();
+            let mut out = w.ctx.run_ui(input(events), |ui| {
+                options.pass(ui, view, false, now);
+            });
+            let painted = w.ctx.tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point);
+            let took = t.elapsed();
+            out.textures_delta.clear();
+            assert!(!painted.is_empty());
+            took
+        };
+        let taken = on_screen(100.0, 500.0);
+        let along = |i: usize| taken + vec2((i % 10) as f32, (i % 5) as f32);
+        // A pass to lay the widgets out: egui hits the press against them. The drag starts once the
+        // pointer is more than 6 points from the press (`along(6)`), in the 20 passes before the timed.
+        pass(&mut w, Vec::new());
+        pass(&mut w, vec![moved(taken), button(taken, true)]);
+        for i in 0..20 {
+            pass(&mut w, vec![moved(along(i))]);
+        }
+        let mut times: Vec<Duration> = (0..50).map(|i| pass(&mut w, vec![moved(along(i))])).collect();
+        times.sort();
+        println!("a drag pass: {:?}", times[25]);
+        assert!(times[25] < Duration::from_millis(4), "a drag pass takes {:?}", times[25]);
+    }
+}
