@@ -14,8 +14,8 @@ use augur_core::settings::{CARD_SIZES, CardLook, Choice, STEP, TRACKER_SIZES};
 use egui::emath::TSTransform;
 use egui::{
     Align, Align2, Color32, Context, CornerRadius, CursorIcon, Event, EventFilter, IconData, Id, Key,
-    LayerId, Mesh, Modifiers, Order, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind,
-    SystemTheme, Ui, UiBuilder, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2,
+    LayerId, Mesh, Modifiers, Order, PointerButton, Pos2, Rect, Response, RichText, Sense, Shape, Stroke,
+    StrokeKind, SystemTheme, Ui, UiBuilder, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -230,25 +230,26 @@ impl Options {
     }
 
     /// The screen's input. A drag on the block moves it from where it was taken; a click elsewhere
-    /// puts the block's middle there; with the keyboard's focus, the arrows move it 1 %. Each lands at
-    /// the nearest clear spot (`place::keep_clear`), saved as fractions of the screen. A press that
-    /// wasn't `awake` moves nothing until the next press.
+    /// puts the block's middle there; both with the left button only. With the keyboard's focus,
+    /// the arrows move it 1 %. Each lands at the nearest clear spot (`place::keep_clear`), saved as
+    /// fractions of the screen. A press of any button that wasn't `awake` moves nothing until the
+    /// next press.
     fn move_tracker(&mut self, ui: &Ui, screen: Rect, r: &Response, awake: bool) {
         let look = place::look_for(GAME.0, GAME.1, &self.choice);
         let drawn = look.tracker_at.unwrap_or(TODAY);
         let corner = pos2(drawn.0 as f32, drawn.1 as f32);
         let ink = place::largest(Scale::new(GAME.1, 1.0).sized(look.tracker), Some(drawn)).0;
         let px = |p: Pos2| Pos2::ZERO + (p - screen.min) / PER_PX;
-        if r.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
+        if r.is_pointer_button_down_on() && ui.input(|i| i.pointer.any_pressed()) {
             (self.live, self.grab) = (awake, None);
         }
         let mut want = None;
         if self.live {
-            if r.drag_started() {
+            if r.drag_started_by(PointerButton::Primary) {
                 let at = ui.input(|i| i.pointer.press_origin()).map_or(ink.center(), px);
                 self.grab = Some(if ink.contains(at) { at - corner } else { ink.center() - corner });
             }
-            if r.dragged()
+            if r.dragged_by(PointerButton::Primary)
                 && let (Some(grab), Some(p)) = (self.grab, r.interact_pointer_pos())
             {
                 want = Some(px(p) - grab);
@@ -457,9 +458,9 @@ fn fade(body: Rect, top: f32, side: f32) -> Mesh {
     mesh
 }
 
-/// A slider row for `value` in `range`, named `name`: the rail takes the pointer over the row's whole
-/// height, in `STEP`s, and with the keyboard's focus the arrows step it (Right and Up up, Left and
-/// Down down). The value is written "100%", right-aligned in a cell sized for `WIDEST`; Reset is a
+/// A slider row for `value` in `range`, named `name`: the rail takes the left button over the row's
+/// whole height, in `STEP`s, and with the keyboard's focus the arrows step it (Right and Up up, Left
+/// and Down down). The value is written "100%", right-aligned in a cell sized for `WIDEST`; Reset is a
 /// quiet button at the row's right. The new value, and whether Reset was clicked.
 fn slider(ui: &mut Ui, name: &str, value: u32, (lo, hi): (u32, u32)) -> (u32, bool) {
     let (row, _) = ui.allocate_exact_size(vec2(COLUMN, ROW), Sense::hover());
@@ -473,6 +474,7 @@ fn slider(ui: &mut Ui, name: &str, value: u32, (lo, hi): (u32, u32)) -> (u32, bo
     let steps = (hi - lo) / STEP;
     let mut value = value.clamp(lo, hi);
     if response.is_pointer_button_down_on()
+        && ui.input(|i| i.pointer.primary_down())
         && let Some(p) = response.interact_pointer_pos()
     {
         let f = ((p.x - x0) / (x1 - x0)).clamp(0.0, 1.0);
@@ -781,7 +783,11 @@ mod tests {
     }
 
     fn button(at: Pos2, pressed: bool) -> Event {
-        Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+        button_of(PointerButton::Primary, at, pressed)
+    }
+
+    fn button_of(button: PointerButton, at: Pos2, pressed: bool) -> Event {
+        Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::NONE }
     }
 
     fn key(key: Key) -> Event {
@@ -995,9 +1001,14 @@ mod tests {
         /// at `ms`: the release's pass. egui hits a press against the widgets of the pass before
         /// it, so on a fresh window the first pass lays them out.
         fn click(&mut self, ms: u64, at: Pos2) -> Painted {
+            self.click_with(PointerButton::Primary, ms, at)
+        }
+
+        /// `click` with the mouse's `b` button.
+        fn click_with(&mut self, b: PointerButton, ms: u64, at: Pos2) -> Painted {
             self.run(ms, vec![moved(at)]);
-            self.run(ms, vec![button(at, true)]);
-            self.run(ms, vec![button(at, false)])
+            self.run(ms, vec![button_of(b, at, true)]);
+            self.run(ms, vec![button_of(b, at, false)])
         }
 
         /// A click on the text `label`, where a pass at `ms` draws it.
@@ -1009,12 +1020,17 @@ mod tests {
         /// The pointer arriving at the first of `path` and a press there (each in a pass of its own,
         /// as `click`), a pass at each of the rest, then the release at the last: the release's pass.
         fn drag(&mut self, ms: u64, path: &[Pos2]) -> Painted {
+            self.drag_with(PointerButton::Primary, ms, path)
+        }
+
+        /// `drag` with the mouse's `b` button.
+        fn drag_with(&mut self, b: PointerButton, ms: u64, path: &[Pos2]) -> Painted {
             self.run(ms, vec![moved(path[0])]);
-            self.run(ms, vec![button(path[0], true)]);
+            self.run(ms, vec![button_of(b, path[0], true)]);
             for p in &path[1..] {
                 self.run(ms, vec![moved(*p)]);
             }
-            self.run(ms, vec![button(path[path.len() - 1], false)])
+            self.run(ms, vec![button_of(b, path[path.len() - 1], false)])
         }
 
         /// `k` pressed at `ms`, then a pass with nothing, so a control the key focused takes its
@@ -1162,6 +1178,34 @@ mod tests {
     }
 
     #[test]
+    fn a_click_in_clear_room_puts_the_block_s_middle_at_the_pointer() {
+        let mut w = Window::new(Choice::default());
+        // Left of the cards and below the block, with room for all of it.
+        let at = pos2(240.0, 800.0);
+        w.click(0, on_screen(at.x, at.y));
+        assert!(place::keep_clear(GAME.0, GAME.1, 100, w.drawn()).clear, "{:?}", w.drawn());
+        let middle = place::largest(Scale::new(GAME.1, 1.0), Some(w.drawn())).0.center();
+        assert!((middle - at).abs().max_elem() <= 1.0, "its middle {middle:?}, the pointer {at:?}");
+    }
+
+    #[test]
+    fn a_drag_that_starts_off_the_block_puts_its_middle_under_the_pointer_and_follows_it() {
+        let start = pos2(240.0, 950.0);
+        let ink = place::largest(Scale::new(GAME.1, 1.0), Some(TODAY)).0;
+        assert!(!ink.contains(start), "off the block: {ink:?}");
+        let mut w = Window::new(Choice::default());
+        w.run(0, vec![moved(on_screen(start.x, start.y))]);
+        w.run(0, vec![button(on_screen(start.x, start.y), true)]);
+        for at in [pos2(250.0, 820.0), pos2(200.0, 740.0)] {
+            w.run(0, vec![moved(on_screen(at.x, at.y))]);
+            let middle = place::largest(Scale::new(GAME.1, 1.0), Some(w.drawn())).0.center();
+            assert!((middle - at).abs().max_elem() <= 1.0, "its middle {middle:?}, the pointer {at:?}");
+        }
+        w.run(0, vec![button(on_screen(200.0, 740.0), false)]);
+        assert!(place::keep_clear(GAME.0, GAME.1, 100, w.drawn()).clear, "{:?}", w.drawn());
+    }
+
+    #[test]
     fn the_arrows_move_it_1_percent_and_keep_its_ink_on_the_screen() {
         let mut w = Window::new(Choice::default());
         let (_, focused) = w.key(0, Key::Tab);
@@ -1223,6 +1267,68 @@ mod tests {
         w.focused = true;
         w.click(0, pos2(right, y));
         assert_eq!(w.options.choice().tracker_size, TRACKER_SIZES.1);
+    }
+
+    #[test]
+    fn the_right_or_middle_button_never_moves_the_tracker() {
+        let block = on_screen(150.0, 420.0);
+        for b in [PointerButton::Secondary, PointerButton::Middle] {
+            let mut w = Window::new(Choice::default());
+            // A left click on the block, in front: it moves nothing, and the screen's last press
+            // was live.
+            w.click(0, block);
+            assert_eq!(w.options.choice(), Choice::default());
+            w.drag_with(b, 0, &[block, block + vec2(20.0, 10.0)]);
+            assert_eq!(w.options.choice(), Choice::default(), "{b:?}: a drag on the block");
+            w.click_with(b, 0, on_screen(1700.0, 400.0));
+            assert_eq!(w.options.choice(), Choice::default(), "{b:?}: a click off it");
+        }
+    }
+
+    #[test]
+    fn the_right_or_middle_button_sets_no_slider() {
+        for b in [PointerButton::Secondary, PointerButton::Middle] {
+            let mut w = Window::new(Choice::default());
+            let rails = w.idle(0).rails();
+            assert_eq!(rails.len(), 2, "{rails:?}");
+            for (x0, x1, y) in rails {
+                w.click_with(b, 0, pos2(x1, y));
+                w.click_with(b, 0, pos2(x0, y));
+                w.drag_with(b, 0, &[pos2(x0, y), pos2(x1, y)]);
+            }
+            assert_eq!(w.options.choice(), Choice::default(), "{b:?}");
+        }
+    }
+
+    #[test]
+    fn a_right_or_middle_press_that_brings_the_window_forward_lets_no_drag_move_it() {
+        let block = on_screen(150.0, 420.0);
+        let to = block + vec2(20.0, 10.0);
+        for b in [PointerButton::Secondary, PointerButton::Middle] {
+            // After a live left click, the window goes behind; the press that brings it back, then
+            // a drag in that press.
+            let mut w = Window::new(Choice::default());
+            w.click(0, block);
+            w.focused = false;
+            w.idle(1000);
+            w.focused = true;
+            w.run(1000, vec![moved(block), button_of(b, block, true)]);
+            w.run(1000, vec![moved(to)]);
+            w.run(1000, vec![button_of(b, to, false)]);
+            assert_eq!(w.options.choice(), Choice::default(), "{b:?}: its own drag");
+            // A live left press, still held as the window goes behind: the press that brings it
+            // back ends it, so the left's drag moves nothing.
+            let mut w = Window::new(Choice::default());
+            w.run(0, vec![moved(block)]);
+            w.run(0, vec![button(block, true)]);
+            w.focused = false;
+            w.idle(1000);
+            w.focused = true;
+            w.run(1000, vec![button_of(b, block, true)]);
+            w.run(1000, vec![moved(to)]);
+            w.run(1000, vec![button_of(b, to, false), button(to, false)]);
+            assert_eq!(w.options.choice(), Choice::default(), "{b:?}: the left's drag");
+        }
     }
 
     #[test]
@@ -1869,7 +1975,7 @@ fn keep_in(at: egui::Pos2, size: egui::Vec2, work: egui::Rect) -> egui::Pos2 {
 /// - its first pass gives it the dark title bar; its size is asked once (`resize`), and once it has
 ///   settled it moves once, onto the main window's centre, kept in its monitor's work area;
 /// - its × or Esc closes it, and asks the main window for the pass that leaves it out;
-/// - an opening with no pass in `WATCHDOG` is said once a run.
+/// - an opening with no pass in `WATCHDOG` is given up, each time, and said once a run.
 #[derive(Debug, Default)]
 pub struct Life {
     /// The app's icon, the main window's own.
@@ -2003,17 +2109,19 @@ impl Life {
     }
 
     /// In the main window's `logic` at `now`, with the window `open` or not: while an opening has
-    /// had no pass, the main window looks again when the wait ends; past `WATCHDOG`, `UNDRAWN` for
-    /// augur.log, once a run.
-    pub fn watch(&mut self, ctx: &Context, open: bool, now: Instant) -> Option<&'static str> {
-        let opened = self.opened.filter(|_| open && !self.drawn && !self.said)?;
+    /// had no pass, the main window looks again when the wait ends. Past `WATCHDOG` the opening is
+    /// given up: `Some`, for the main window to leave the window out, so the gear can try again,
+    /// holding `UNDRAWN` for augur.log the first time a run and `None` after.
+    pub fn watch(&mut self, ctx: &Context, open: bool, now: Instant) -> Option<Option<&'static str>> {
+        let opened = self.opened.filter(|_| open && !self.drawn)?;
         let waited = now.saturating_duration_since(opened);
         if waited < WATCHDOG {
             ctx.request_repaint_after_for(WATCHDOG - waited, ViewportId::ROOT);
             return None;
         }
-        self.said = true;
-        Some(UNDRAWN)
+        self.opened = None;
+        let first = !std::mem::replace(&mut self.said, true);
+        Some(first.then_some(UNDRAWN))
     }
 }
 
@@ -2233,12 +2341,14 @@ mod life_tests {
     }
 
     /// One pass of the Options window as the app runs it (its content, then `resize` and `settle`)
-    /// at `now`, Windows holding it at `inner`: what it sent, and when it asked to pass again.
+    /// at `now`, Windows holding it at `inner` in the work area `work`: what it sent, and when it
+    /// asked to pass again.
     fn window_pass(
         ctx: &Context,
         life: &mut Life,
         options: &mut Options,
         inner: egui::Rect,
+        work: Option<geometry::Rect>,
         now: Instant,
     ) -> (Vec<ViewportCommand>, Duration) {
         let view = view();
@@ -2247,7 +2357,7 @@ mod life_tests {
         let mut out = ctx.run_ui(input, |ui| {
             let pass = options.pass(ui, &view, false, now);
             let asked = life.resize(ui.ctx(), &pass.commands);
-            life.settle(ui.ctx(), asked, || None);
+            life.settle(ui.ctx(), asked, || work);
         });
         out.textures_delta.clear();
         (sent(&out, ViewportId::ROOT), main_due(&out))
@@ -2265,12 +2375,15 @@ mod life_tests {
             });
             Options::new(Choice::default(), &view())
         };
-        // Windows holds the window 40 points short of its content (as at 175 % on a 1080p screen).
+        // Windows holds the window 40 points short of its content (as at 175 % on a 1080p screen),
+        // and taller than its work area: 500 pixels from 50 down.
         let short = egui::Rect::from_min_size(pos2(100.0, 100.0), FIRST_SIZE - vec2(0.0, 40.0));
+        let work = geometry::Rect { x: 0, y: 50, w: 1920, h: 500 };
         let ask = ViewportCommand::InnerSize(FIRST_SIZE);
-        let placed = ViewportCommand::OuterPosition(MAIN.center() - short.size() / 2.0);
+        let placed = ViewportCommand::OuterPosition(pos2(MAIN.center().x - short.width() / 2.0, 50.0));
         let mut options = opening(&mut life, &mut open);
-        let passes: Vec<_> = (0..5).map(|_| window_pass(&ctx, &mut life, &mut options, short, t)).collect();
+        let passes: Vec<_> =
+            (0..5).map(|_| window_pass(&ctx, &mut life, &mut options, short, Some(work), t)).collect();
         assert_eq!(passes[0].0, vec![ask.clone()], "asked once");
         assert_eq!(passes[1].0, vec![placed], "unanswered, so settled: placed, top edge first");
         // Nothing more. Each command asks for a pass (egui gives each request two), and then none.
@@ -2279,12 +2392,13 @@ mod life_tests {
         // Its inner size changes (a move to a monitor of another scale): asked once more.
         let shorter = egui::Rect::from_min_size(short.min, short.size() - vec2(0.0, 20.0));
         let again: Vec<_> =
-            (0..3).map(|_| window_pass(&ctx, &mut life, &mut options, shorter, t).0).collect();
+            (0..3).map(|_| window_pass(&ctx, &mut life, &mut options, shorter, None, t).0).collect();
         assert_eq!(again, [vec![ask.clone()], vec![], vec![]]);
         // The next opening asks again, even at the inner size the last ask was refused at, and is
         // placed again.
         let mut options = opening(&mut life, &mut open);
-        let next: Vec<_> = (0..3).map(|_| window_pass(&ctx, &mut life, &mut options, shorter, t).0).collect();
+        let next: Vec<_> =
+            (0..3).map(|_| window_pass(&ctx, &mut life, &mut options, shorter, None, t).0).collect();
         let placed = ViewportCommand::OuterPosition(MAIN.center() - shorter.size() / 2.0);
         assert_eq!(next, [vec![ask], vec![placed], vec![]]);
     }
@@ -2299,11 +2413,12 @@ mod life_tests {
         });
         let mut options = Options::new(Choice::default(), &view());
         let short = egui::Rect::from_min_size(pos2(100.0, 100.0), FIRST_SIZE - vec2(0.0, 40.0));
-        let asked = window_pass(&ctx, &mut life, &mut options, short, t).0;
+        let asked = window_pass(&ctx, &mut life, &mut options, short, None, t).0;
         assert_eq!(asked, [ViewportCommand::InnerSize(FIRST_SIZE)]);
         // It took the size.
         let fitted = egui::Rect::from_min_size(short.min, FIRST_SIZE);
-        let passes: Vec<_> = (0..4).map(|_| window_pass(&ctx, &mut life, &mut options, fitted, t)).collect();
+        let passes: Vec<_> =
+            (0..4).map(|_| window_pass(&ctx, &mut life, &mut options, fitted, None, t)).collect();
         assert_eq!(passes[0].0, [ViewportCommand::OuterPosition(MAIN.center() - FIRST_SIZE / 2.0)]);
         assert!(passes[1..].iter().all(|(sent, _)| sent.is_empty()), "{passes:?}");
         assert!(passes[2..].iter().all(|(_, due)| *due == Duration::MAX), "no pass of its own: {passes:?}");
@@ -2358,14 +2473,15 @@ mod life_tests {
     }
 
     #[test]
-    fn an_options_window_with_no_pass_in_five_seconds_is_said_once_a_run() {
+    fn an_opening_with_no_pass_in_five_seconds_is_given_up_each_time_and_said_once_a_run() {
         let (ctx, t) = (ctx(), Instant::now());
         let s = Duration::from_secs;
-        // As the main window's `logic` at `now`: the line, and when the main window looks again.
+        // As the main window's `logic` at `now`: whether the opening is given up and with what line,
+        // and when the main window looks again.
         let logic = |life: &mut Life, open: bool, now: Instant| {
-            let mut said = None;
-            let out = pass(&ctx, input(Some(MAIN)), |ctx| said = life.watch(ctx, open, now));
-            (said, main_due(&out))
+            let mut gave_up = None;
+            let out = pass(&ctx, input(Some(MAIN)), |ctx| gave_up = life.watch(ctx, open, now));
+            (gave_up, main_due(&out))
         };
         let mut life = Life::new(None);
         let mut open = false;
@@ -2373,13 +2489,16 @@ mod life_tests {
             life.gear(ctx, &mut open, t);
         });
         assert_eq!(logic(&mut life, true, t + s(1)), (None, s(4)), "it looks again when the wait ends");
-        assert_eq!(logic(&mut life, true, t + s(5)), (Some(UNDRAWN), Duration::MAX));
-        assert_eq!(logic(&mut life, true, t + s(9)), (None, Duration::MAX), "said once");
-        // A later opening that doesn't come either: once a run, so nothing more.
+        assert_eq!(logic(&mut life, true, t + s(5)), (Some(Some(UNDRAWN)), Duration::MAX), "said");
+        assert_eq!(logic(&mut life, true, t + s(9)), (None, Duration::MAX), "given up once an opening");
+        // A later opening that doesn't come either: given up too, so the gear can try again, and
+        // not said again.
         open = false;
         pass(&ctx, input(Some(MAIN)), |ctx| {
             life.gear(ctx, &mut open, t + s(20));
         });
+        assert_eq!(logic(&mut life, true, t + s(21)), (None, s(4)), "watched");
+        assert_eq!(logic(&mut life, true, t + s(25)), (Some(None), Duration::MAX), "given up, unsaid");
         assert_eq!(logic(&mut life, true, t + s(30)), (None, Duration::MAX));
         // A window that drew, or one that closed, isn't watched.
         let mut drawn = Life::new(None);

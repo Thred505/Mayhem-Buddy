@@ -449,8 +449,9 @@ pub struct Shared {
     /// The last save of the options failed: the Options window says so ("Couldn't save") until one
     /// works. The saver's outcomes set it, and so does a change the saver couldn't take.
     pub save_failed: bool,
-    /// The Options window is open: the gear sets it, its × or Esc clears it, and the main window's
-    /// pass keeps the window while it's set.
+    /// The Options window is open: the gear sets it; its × or Esc clears it, and so does the main
+    /// window's watchdog for an opening that's never drawn (`Life::watch`); the main window's pass
+    /// keeps the window while it's set.
     pub options_open: bool,
 }
 

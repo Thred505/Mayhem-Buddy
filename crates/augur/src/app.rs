@@ -221,10 +221,13 @@ impl eframe::App for App {
         if lobby != self.spells_shown || options_open != self.options_shown {
             main_window::ask_for_a_pass(ctx);
         }
-        // An Options window that never came is said, once, and left out, so the gear can try again.
+        // An Options window that never came is left out, so the gear can try again; augur.log hears
+        // of it once a run.
         let mut options = lock(&self.options);
-        if let Some(line) = options.life.watch(ctx, options_open, Instant::now()) {
-            let _ = self.log.send(line.into());
+        if let Some(said) = options.life.watch(ctx, options_open, Instant::now()) {
+            if let Some(line) = said {
+                let _ = self.log.send(line.into());
+            }
             options.content = None;
             Shared::lock(&self.shared).options_open = false;
             main_window::ask_for_a_pass(ctx);

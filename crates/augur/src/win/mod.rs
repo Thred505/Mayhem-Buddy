@@ -67,8 +67,7 @@ pub fn work_area(title: &str) -> Option<augur_core::geometry::Rect> {
     let (class, title) = (HSTRING::from(augur_sign::contract::MAIN_CLASS), HSTRING::from(title));
     let pid = unsafe { GetCurrentProcessId() };
     let mut after = None;
-    // Another process's window by the same name can come first: a few are looked through, as
-    // `OverlayWindow::find` does.
+    // Another process's window by the same name can come first: the first 8 are looked through.
     for _ in 0..8 {
         let hwnd = unsafe { FindWindowExW(None, after, &class, &title) }.ok()?;
         if hwnd.is_invalid() {

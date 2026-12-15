@@ -646,8 +646,8 @@ mod tests {
                 );
                 assert_eq!(notice.left(), 28.0, "{at}: at the text column's left");
                 assert!(notice.width() <= SUB_WIDTH, "{at}: {notice:?}");
-                // Under the status lines, and clear of the bottom row (the Open logs ground and the
-                // data line).
+                // Under the status lines, and clear of the bottom row (Quit's button and the data
+                // line).
                 let sub = lines(status, view.champion.as_deref(), true).sub;
                 let sub =
                     p.all.iter().find(|(t, _)| *t == sub).unwrap_or_else(|| panic!("{at}: the sub-line")).1;
