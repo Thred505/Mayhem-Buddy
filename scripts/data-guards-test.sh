@@ -229,6 +229,51 @@ for keep in "$k" "$((k - 1))"; do
     expect_fail "the list's champions down to $keep of $n" 7 files
   fi
 done
+# Every entry stays but most go blank: guard 7 counts each part's champions, not just the entries.
+# Cooldowns blank as the build writes them: every ability key there, each with no ranks.
+fresh
+jqa styles.json '.champions |= map_values(.paths = [] | .starts = [] | .builds = [] | .roles = []
+  | .core_items = [] | .cooldowns = {"q": [], "w": [], "e": [], "r": []} | .wod = [] | .fourth = [])
+  | .version += 1'
+icons_v "$(jq .version "$tmp/after/styles.json")"
+expect_fail "every champion's parts blank" 7 files
+out=$(files || true)
+for part in roles core_items cooldowns builds wod paths fourth starts; do
+  n=$(jq "[.champions[] | select((.$part // []) | if type == \"object\" then [.[] | arrays[]] else . end
+    | length > 0)] | length" "$tmp/before/styles.json")
+  # A part no champion has yet (a list from before it) stays at 0, a PASS.
+  if ((n == 0)); then
+    want="PASS 7 counts: styles.json champions with $part 0 -> 0"
+  else
+    want="FAIL 7 counts: styles.json champions with $part fell from $n to 0 (more than 25%)"
+  fi
+  if grep -qxF "$want" <<<"$out"; then ok; else not_ok "the line names $part" "$out"; fi
+done
+# The edge, from the list's own count: paths kept by k of the n champions with paths (a fall of a
+# quarter at most) passes, k - 1 FAILs. Only champions with paths count toward the k kept.
+n=$(jq '[.champions[] | select((.paths // []) | length > 0)] | length' "$repo/data/styles.json")
+k=$(((n * 75 + 99) / 100))
+for keep in "$k" "$((k - 1))"; do
+  fresh
+  jqa styles.json ".champions |= (to_entries | [foreach .[] as \$e (0;
+    . + (if ((\$e.value.paths // []) | length) > 0 then 1 else 0 end);
+    if . <= $keep then \$e else (\$e | .value.paths = []) end)] | from_entries) | .version += 1"
+  icons_v "$(jq .version "$tmp/after/styles.json")"
+  if ((keep == k)); then
+    expect_pass "paths kept by $keep of $n champions" files
+  else
+    expect_fail "paths kept by $keep of $n champions" 7 files
+  fi
+done
+# A part the list before didn't have (starts, before 16.24) is new, not a fall. One version down
+# before, so guard 3 sees the after side go up.
+fresh
+jqb styles.json '.champions |= map_values(del(.starts)) | .version -= 1'
+expect_pass "starts new in this list" files
+n=$(jq '[.champions[] | select((.starts // []) | length > 0)] | length' "$tmp/after/styles.json")
+want="PASS 7 counts: styles.json champions with starts 0 -> $n"
+out=$(files || true)
+if grep -qxF "$want" <<<"$out"; then ok; else not_ok "a new part counts from 0" "$out"; fi
 # A count that isn't a whole number FAILs, naming its side; a bad before side doesn't shift the after one.
 fresh
 n=$(jq '.champions | length' "$tmp/before/styles.json")
@@ -240,6 +285,11 @@ if grep -qxF "$want" <<<"$(files)"; then ok; else not_ok "the FAIL names the aft
 # The run goes on past it: a line guard 7 prints after the champions' count.
 want="PASS 7 counts: every hand style is in styles.json"
 if grep -qxF "$want" <<<"$(files)"; then ok; else not_ok "the run goes on past a count that isn't a number" "$(files)"; fi
+# Each part's line names the after side too, with no count shifted into another part's place.
+n=$(jq '[.champions[] | select((.paths // []) | length > 0)] | length' "$tmp/before/styles.json")
+want="FAIL 7 counts: styles.json champions with paths isn't a whole number ($n -> none)"
+out=$(files || true)
+if grep -qxF "$want" <<<"$out"; then ok; else not_ok "the parts' FAIL names the after side" "$out"; fi
 fresh
 t=$(jq '.tiers | length' "$tmp/after/starter.json")
 jqb starter.json '.tiers = true'
@@ -298,7 +348,7 @@ styles=$(jq '.styles | length' "$repo/data/styles.json")
 # A third of the styles keeps it over 40% of the entries while there are under 9 styles a champion.
 fresh
 k=$((styles / 3))
-jqa styles.json ".champions |= with_entries(.value.core_items = []) | .styles |= (.[:$k] | map(.play = \"x\")) + .[$k:]"
+jqa styles.json ".champions |= with_entries(.value.note = \"x\") | .styles |= (.[:$k] | map(.play = \"x\")) + .[$k:]"
 jqa styles.json '.version += 1'
 icons_v "$(jq .version "$tmp/after/styles.json")"
 expect_warn "every champion and a third of the styles changed at once" 12 files

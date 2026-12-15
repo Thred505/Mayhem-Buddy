@@ -42,7 +42,8 @@
 #      A FAIL stops the refresh: find the cause and fix it in a reviewed commit of its own, then
 #      rebuild. A WARN goes to the reviewer with the summary. The reviewer reads every WARN. A
 #      "14 held tips" WARN names styles shipping without their tip: step 3 was missed, so the
-#      refresh goes back to step 3.
+#      refresh goes back to step 3. Guard 7 also FAILs when the champions with any one part (paths,
+#      starts, builds...) fall by more than a quarter, though every entry stays.
 #   5. Tests:  cargo test --workspace
 #      Some of them read the shipped data/: every build, first item, starting item, item path and
 #      4th item has a name and an icon (first items, paths and 4th items also finished-item gold);
@@ -141,6 +142,12 @@ ARAMKIT_CAP=$((256 * 1024))
 PACK_DROP_PCT=10     # champions (the pack's and the list's), champions with tiers, augments, champion win rates
 STYLES_DROP_PCT=30   # styles in the list
 REASONS_DROP_PCT=30  # card lines
+# The list keeps an entry for every champion even when its parts go blank, so guard 7 also counts, per
+# part, the champions that have it: a fall of more than CONTENT_DROP_PCT FAILs (the largest so far:
+# wod's 6%). A real fall past it means raising it in a reviewed commit on main first: the paths guard
+# FAILs a refresh branch that changes scripts/.
+CONTENT_DROP_PCT=25
+CONTENT_PARTS=(roles core_items cooldowns builds wod paths fourth starts)
 STYLES_CHANGE_PCT=40 # share of the list's entries (styles and champions) that changes without a WARN
 STYLES_FAIL_PCT=50   # share of the old styles removed or changed before a FAIL (refreshes: under 3%)
 VERSION_FAIL_JUMP=100 # a version this far above the old one is a typo: FAIL (more than one up WARNs)
@@ -312,6 +319,22 @@ files_mode() {
     if is_number "$n"; then echo "$n"; else echo none; fi
   }
   count() { echo "$(count_in "$1" "$2" "$before") $(count_in "$1" "$2" "$after")"; }
+  # parts_in <dir>: for each of CONTENT_PARTS, how many of the list's champions have it, one jq run.
+  # A map part (cooldowns) counts when any of its lists has something: the build writes every key.
+  # "none" for every part when jq fails or doesn't give one whole number each.
+  parts_in() {
+    local out n
+    out=$(jq -r --args '[$ARGS.positional[] as $p | [.champions[] | select((.[$p] // [])
+      | if type == "object" then [.[] | arrays[]] else . end | length > 0)] | length] | join(" ")' \
+      "${CONTENT_PARTS[@]}" <"$1/styles.json" 2>/dev/null) || out=
+    # Not "${n[@]}": an empty array is unbound under set -u in bash before 4.4.
+    read -ra n <<<"$out"
+    if ((${#n[@]} == ${#CONTENT_PARTS[@]})) && is_number "${out// /}"; then
+      echo "$out"
+    else
+      printf 'none %.0s' "${CONTENT_PARTS[@]}"
+    fi
+  }
   local q old new
   for q in '.champions | length' '.tiers | length' '.augments | length' '.champion_rates | length'; do
     read -r old new <<<"$(count starter.json "$q")"
@@ -326,6 +349,13 @@ files_mode() {
   read -r old new <<<"$(count styles.json '.champions | length')"
   drop "styles.json .champions | length" "$old" "$new" "$PACK_DROP_PCT"
   grow "styles.json .champions | length" "$old" "$new"
+  local -a had has
+  local k
+  read -ra had <<<"$(parts_in "$before")"
+  read -ra has <<<"$(parts_in "$after")"
+  for k in "${!CONTENT_PARTS[@]}"; do
+    drop "styles.json champions with ${CONTENT_PARTS[k]}" "${had[k]}" "${has[k]}" "$CONTENT_DROP_PCT"
+  done
   read -r old new <<<"$(count reasons.json "$REASON_LINES")"
   drop "reasons.json card lines" "$old" "$new" "$REASONS_DROP_PCT"
   grow "reasons.json card lines" "$old" "$new"
