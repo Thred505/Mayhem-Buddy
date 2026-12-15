@@ -13,10 +13,11 @@ use augur_core::overlay::{Card, Grade, Look, Overlay};
 use augur_core::settings::{CARD_SIZES, CardLook, Choice, STEP, TRACKER_SIZES};
 use egui::emath::TSTransform;
 use egui::{
-    Align, Align2, Color32, Context, CornerRadius, CursorIcon, Event, EventFilter, Id, Key, LayerId, Mesh,
-    Modifiers, Order, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
-    ViewportCommand, pos2, vec2,
+    Align, Align2, Color32, Context, CornerRadius, CursorIcon, Event, EventFilter, IconData, Id, Key,
+    LayerId, Mesh, Modifiers, Order, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind,
+    SystemTheme, Ui, UiBuilder, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2,
 };
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How long "Delete all logs?" asks before the buttons come back.
@@ -1822,5 +1823,516 @@ mod tests {
         times.sort();
         println!("a drag pass: {:?}", times[25]);
         assert!(times[25] < Duration::from_millis(4), "a drag pass takes {:?}", times[25]);
+    }
+}
+
+/// The Options window's title. Not "Augur": the one-Augur guard raises the window it finds by that
+/// title, and that has to be the main one.
+pub const OPTIONS_TITLE: &str = "Augur options";
+
+/// The Options window's viewport id.
+pub fn options_id() -> ViewportId {
+    ViewportId::from_hash_of("augur-options")
+}
+
+/// The size the window is made at: the main window's width, and its content's height (608.4
+/// points, asked as 609), so its first pass asks no resize.
+pub const FIRST_SIZE: egui::Vec2 = egui::vec2(crate::theme::MAIN_WIDTH, 609.0);
+
+/// An opening with no pass of the window this long after the gear: it can't be drawn.
+pub const WATCHDOG: Duration = Duration::from_secs(5);
+
+/// augur.log's line for that, once a run.
+pub const UNDRAWN: &str = "The Options window couldn't be drawn";
+
+/// Whether the Options window redraws for the game loop's `new` view after `shown`: for what its
+/// logs row shows, the clear count ("Logs cleared") and whether the logs are on.
+pub fn redraws(shown: &View, new: &View) -> bool {
+    shown.cleared != new.cleared || shown.logs_on != new.logs_on
+}
+
+/// `at`, the top-left of a window `size` big, moved into `work` as far as it fits; the top and left
+/// edges win when it's bigger.
+fn keep_in(at: egui::Pos2, size: egui::Vec2, work: egui::Rect) -> egui::Pos2 {
+    egui::pos2(
+        at.x.min(work.right() - size.x).max(work.left()),
+        at.y.min(work.bottom() - size.y).max(work.top()),
+    )
+}
+
+/// The Options window's life across passes, on the UI thread. Whether it's open is
+/// `Shared.options_open`, which both the main window's pass and the window's own reach; the rest is
+/// here:
+/// - the gear opens it on the main window, or brings it to the front;
+/// - each opening has one `ViewportBuilder`, the same value every pass, so egui never sends the
+///   window a change;
+/// - its first pass gives it the dark title bar; once its size has settled it moves once, onto the
+///   main window's centre, kept in its monitor's work area;
+/// - its × or Esc closes it, and asks the main window for the pass that leaves it out;
+/// - an opening with no pass in `WATCHDOG` is said once a run.
+#[derive(Debug, Default)]
+pub struct Life {
+    /// The app's icon, the main window's own.
+    icon: Option<Arc<IconData>>,
+    /// This opening's builder.
+    builder: Option<ViewportBuilder>,
+    /// The main window's centre at the gear's click, where the window goes once its size settles.
+    centre: Option<egui::Pos2>,
+    centred: bool,
+    /// When this opening began; whether the window has had a pass since; said this run that one
+    /// never came.
+    opened: Option<Instant>,
+    drawn: bool,
+    said: bool,
+}
+
+impl Life {
+    /// The window's life, each opening's builder carrying the app's `icon`.
+    pub fn new(icon: Option<Arc<IconData>>) -> Life {
+        Life { icon, ..Life::default() }
+    }
+
+    /// The gear, in the main window's pass at `now`, with the window `open` or not. A closed one
+    /// opens: `open` is set, this opening's builder is made, placed on the main window's centre as
+    /// this pass's input has it, and the main window is asked for a pass `WATCHDOG` on, to check the
+    /// window came. An open one is restored if minimized and brought to the front. Whether it
+    /// opened.
+    pub fn gear(&mut self, ctx: &Context, open: &mut bool, now: Instant) -> bool {
+        if *open {
+            ctx.send_viewport_cmd_to(options_id(), ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd_to(options_id(), ViewportCommand::Focus);
+            return false;
+        }
+        *open = true;
+        self.centre = ctx.input(|i| i.viewport().outer_rect).map(|r| r.center());
+        let mut builder = ViewportBuilder::default()
+            .with_title(OPTIONS_TITLE)
+            .with_inner_size(FIRST_SIZE)
+            .with_resizable(false)
+            .with_maximize_button(false)
+            .with_drag_and_drop(false);
+        if let Some(centre) = self.centre {
+            builder = builder.with_position(centre - FIRST_SIZE / 2.0);
+        }
+        if let Some(icon) = &self.icon {
+            builder = builder.with_icon(icon.clone());
+        }
+        self.builder = Some(builder);
+        (self.centred, self.opened, self.drawn) = (false, Some(now), false);
+        ctx.request_repaint_after_for(WATCHDOG, ViewportId::ROOT);
+        true
+    }
+
+    /// This opening's builder: the same value every pass of it.
+    pub fn builder(&self) -> ViewportBuilder {
+        self.builder.clone().unwrap_or_default()
+    }
+
+    /// Opened, and no pass of the window yet: the main window asks for its first.
+    pub fn awaited(&self) -> bool {
+        self.opened.is_some() && !self.drawn
+    }
+
+    /// At the start of each of the window's own passes: it's drawn. The first of an opening also
+    /// gives it the main window's dark title bar.
+    pub fn began(&mut self, ctx: &Context) {
+        if !self.drawn {
+            self.drawn = true;
+            ctx.send_viewport_cmd(ViewportCommand::SetTheme(SystemTheme::Dark));
+        }
+    }
+
+    /// After a pass of the window whose content asked for its size (`asked`) or didn't: the first
+    /// pass of an opening whose size has settled moves the window once, onto the main window's
+    /// centre at the gear's click, kept inside `work` (its monitor's work area, in physical pixels;
+    /// `None` when Windows doesn't say), the top edge first, so its title bar is on the screen.
+    /// `work` is asked only then.
+    pub fn settle(&mut self, ctx: &Context, asked: bool, work: impl FnOnce() -> Option<geometry::Rect>) {
+        if asked || self.centred {
+            return;
+        }
+        let Some(outer) = ctx.input(|i| i.viewport().outer_rect) else { return };
+        self.centred = true;
+        let Some(centre) = self.centre else { return };
+        let mut at = centre - outer.size() / 2.0;
+        if let Some(w) = work() {
+            let ppp = ctx.pixels_per_point();
+            let area = egui::Rect::from_min_size(
+                egui::pos2(w.x as f32, w.y as f32) / ppp,
+                egui::vec2(w.w as f32, w.h as f32) / ppp,
+            );
+            at = keep_in(at, outer.size(), area);
+        }
+        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(at));
+    }
+
+    /// In the window's own pass, after its content's: its × or Esc closes it. `open` is cleared and
+    /// the main window asked for a pass, which leaves the window out, so egui closes it; while the
+    /// main window is minimized its `logic` asks for that pass, as the flag changed. An Esc the
+    /// content took (its No while "Delete all logs?" asks) doesn't count. Whether it closed.
+    pub fn closing(&mut self, ctx: &Context, open: &mut bool) -> bool {
+        if !ctx.input(|i| i.viewport().close_requested() || i.key_pressed(Key::Escape)) {
+            return false;
+        }
+        *open = false;
+        self.opened = None;
+        ctx.request_repaint_of(ViewportId::ROOT);
+        true
+    }
+
+    /// In the main window's `logic` at `now`, with the window `open` or not: while an opening has
+    /// had no pass, the main window looks again when the wait ends; past `WATCHDOG`, `UNDRAWN` for
+    /// augur.log, once a run.
+    pub fn watch(&mut self, ctx: &Context, open: bool, now: Instant) -> Option<&'static str> {
+        let opened = self.opened.filter(|_| open && !self.drawn && !self.said)?;
+        let waited = now.saturating_duration_since(opened);
+        if waited < WATCHDOG {
+            ctx.request_repaint_after_for(WATCHDOG - waited, ViewportId::ROOT);
+            return None;
+        }
+        self.said = true;
+        Some(UNDRAWN)
+    }
+}
+
+#[cfg(test)]
+mod life_tests {
+    use super::*;
+    use augur_core::game::Status;
+    use egui::{Event, Modifiers, RawInput, ViewportEvent, pos2, vec2};
+
+    /// The main window's outer rect in these tests: 400 x 300 points at (800, 400).
+    const MAIN: egui::Rect = egui::Rect { min: pos2(800.0, 400.0), max: pos2(1200.0, 700.0) };
+
+    /// The input of a pass of a window whose outer rect is `outer`, at one pixel a point.
+    fn input(outer: Option<egui::Rect>) -> RawInput {
+        let mut input = RawInput::default();
+        let vp = input.viewports.entry(ViewportId::ROOT).or_default();
+        (vp.outer_rect, vp.inner_rect, vp.native_pixels_per_point) = (outer, outer, Some(1.0));
+        input
+    }
+
+    /// One pass of `input`, running `f` on its context; its output.
+    fn pass(ctx: &Context, input: RawInput, mut f: impl FnMut(&Context)) -> egui::FullOutput {
+        let mut out = ctx.run_ui(input, |ui| f(ui.ctx()));
+        out.textures_delta.clear();
+        out
+    }
+
+    /// The commands a pass sent the viewport `id`, egui's own theme sync left out.
+    fn sent(out: &egui::FullOutput, id: ViewportId) -> Vec<ViewportCommand> {
+        let all = out.viewport_output.get(&id).map(|v| v.commands.clone()).unwrap_or_default();
+        all.into_iter().filter(|c| *c != ViewportCommand::SetTheme(SystemTheme::SystemDefault)).collect()
+    }
+
+    /// How long until the main window's next pass, as a pass left it.
+    fn main_due(out: &egui::FullOutput) -> Duration {
+        out.viewport_output[&ViewportId::ROOT].repaint_delay
+    }
+
+    /// A context past its first passes, which ask for passes of their own.
+    fn ctx() -> Context {
+        let ctx = Context::default();
+        for _ in 0..2 {
+            pass(&ctx, input(Some(MAIN)), |_| {});
+        }
+        ctx
+    }
+
+    fn icon() -> Arc<IconData> {
+        Arc::new(IconData { rgba: vec![255; 4], width: 1, height: 1 })
+    }
+
+    #[test]
+    fn the_gear_opens_it_on_the_main_window_with_the_app_s_icon_and_checks_it_came() {
+        let (ctx, icon, t) = (ctx(), icon(), Instant::now());
+        let mut life = Life::new(Some(icon.clone()));
+        let (mut open, mut opened) = (false, false);
+        let out = pass(&ctx, input(Some(MAIN)), |ctx| opened = life.gear(ctx, &mut open, t));
+        assert!(opened && open);
+        let b = life.builder();
+        assert_eq!(b.title.as_deref(), Some("Augur options"));
+        assert_ne!(b.title.as_deref(), Some("Augur"), "the one-Augur guard raises the window titled Augur");
+        assert_eq!(
+            (b.inner_size, b.resizable, b.maximize_button),
+            (Some(FIRST_SIZE), Some(false), Some(false))
+        );
+        assert_eq!(b.position, Some(MAIN.center() - FIRST_SIZE / 2.0), "on the main window's centre");
+        assert!(b.icon.as_ref().is_some_and(|i| Arc::ptr_eq(i, &icon)), "the main window's own icon");
+        assert_eq!(main_due(&out), WATCHDOG, "the main window looks again in 5 s");
+        assert!(life.awaited());
+        assert_eq!(options_id(), ViewportId::from_hash_of("augur-options"));
+        assert_ne!(options_id(), ViewportId::ROOT);
+    }
+
+    #[test]
+    fn the_gear_makes_one_window_however_often_it_s_clicked_and_brings_it_to_the_front() {
+        let (ctx, t) = (ctx(), Instant::now());
+        // As eframe: each viewport a window of its own.
+        ctx.set_embed_viewports(false);
+        let mut life = Life::new(None);
+        let mut open = false;
+        let mut builders = Vec::new();
+        for click in 0..5 {
+            let out = pass(&ctx, input(Some(MAIN)), |ctx| {
+                life.gear(ctx, &mut open, t);
+                // As the main window's pass keeps it while it's open.
+                ctx.show_viewport_deferred(options_id(), life.builder(), |_, _| {});
+            });
+            let others: Vec<&ViewportId> =
+                out.viewport_output.keys().filter(|id| **id != ViewportId::ROOT).collect();
+            assert_eq!(others, [&options_id()], "click {click}: one window");
+            builders.push(out.viewport_output[&options_id()].builder.clone());
+            let front = if click == 0 {
+                vec![]
+            } else {
+                vec![ViewportCommand::Minimized(false), ViewportCommand::Focus]
+            };
+            assert_eq!(sent(&out, options_id()), front, "click {click}");
+        }
+        assert!(
+            builders.windows(2).all(|w| w[0] == w[1]),
+            "the same builder every pass: egui sends it nothing"
+        );
+    }
+
+    #[test]
+    fn its_first_pass_gives_it_the_dark_title_bar_once_and_egui_leaves_it_dark() {
+        let dark = ViewportCommand::SetTheme(SystemTheme::Dark);
+        // A window's very first pass, with egui's own theme sync on or off: the theme commands it
+        // sent, and how many the next pass sent.
+        let first = |sync_off: bool| {
+            let ctx = Context::default();
+            if sync_off {
+                crate::shell::dark_title_bars(&ctx);
+            }
+            let mut life = Life::new(None);
+            let mut open = false;
+            let themes = |out: &egui::FullOutput| -> Vec<ViewportCommand> {
+                let cmds = &out.viewport_output[&ViewportId::ROOT].commands;
+                cmds.iter().filter(|c| matches!(c, ViewportCommand::SetTheme(_))).cloned().collect()
+            };
+            let out = pass(&ctx, input(Some(MAIN)), |ctx| {
+                life.gear(ctx, &mut open, Instant::now());
+                life.began(ctx);
+            });
+            let again = pass(&ctx, input(Some(MAIN)), |ctx| life.began(ctx));
+            (themes(&out), themes(&again).len())
+        };
+        assert_eq!(
+            first(false).0,
+            [dark.clone(), ViewportCommand::SetTheme(SystemTheme::SystemDefault)],
+            "egui's own sync would follow ours with the system's"
+        );
+        assert_eq!(first(true), (vec![dark], 0), "with it off ours holds, sent once an opening");
+    }
+
+    #[test]
+    fn once_its_size_has_settled_it_moves_once_onto_the_main_window_s_centre() {
+        let (ctx, t) = (ctx(), Instant::now());
+        let mut life = Life::new(None);
+        let mut open = false;
+        pass(&ctx, input(Some(MAIN)), |ctx| {
+            life.gear(ctx, &mut open, t);
+        });
+        // The window as made: somewhere else, its height not yet its content's.
+        let outer = egui::Rect::from_min_size(pos2(100.0, 100.0), vec2(402.0, 656.0));
+        let out = pass(&ctx, input(Some(outer)), |ctx| life.settle(ctx, true, || None));
+        assert!(sent(&out, ViewportId::ROOT).is_empty(), "still sizing");
+        let out = pass(&ctx, input(Some(outer)), |ctx| life.settle(ctx, false, || None));
+        assert_eq!(
+            sent(&out, ViewportId::ROOT),
+            [ViewportCommand::OuterPosition(MAIN.center() - outer.size() / 2.0)]
+        );
+        let out = pass(&ctx, input(Some(outer)), |ctx| life.settle(ctx, false, || None));
+        assert!(sent(&out, ViewportId::ROOT).is_empty(), "once an opening");
+        // The next opening is placed again.
+        open = false;
+        pass(&ctx, input(Some(MAIN)), |ctx| {
+            life.gear(ctx, &mut open, t);
+        });
+        let out = pass(&ctx, input(Some(outer)), |ctx| life.settle(ctx, false, || None));
+        assert_eq!(sent(&out, ViewportId::ROOT).len(), 1);
+    }
+
+    #[test]
+    fn at_150_percent_on_a_1080p_screen_it_fits_the_work_area_and_is_kept_inside_it_top_first() {
+        // 1920 x 1080 at 150 %, less a 72 px taskbar: 1280 x 672 points of work area.
+        let work = geometry::Rect { x: 0, y: 0, w: 1920, h: 1008 };
+        // Windows' title bar at 150 % is about 46 px: 31 points.
+        let (ppp, bar) = (1.5, 31.0);
+        let outer_size = vec2(FIRST_SIZE.x + 2.0, FIRST_SIZE.y + bar);
+        // 609 + 31 = 640 points, in 672.
+        assert!(outer_size.y <= work.h as f32 / ppp, "{outer_size:?} in {} points", work.h as f32 / ppp);
+        let scaled = |outer: egui::Rect| {
+            let mut i = input(Some(outer));
+            i.viewports.get_mut(&ViewportId::ROOT).unwrap().native_pixels_per_point = Some(ppp);
+            i
+        };
+        // Where the window goes, opened on `main` and settled at `size`.
+        let placed = |main: egui::Rect, size: egui::Vec2| {
+            let ctx = ctx();
+            let mut life = Life::new(None);
+            let mut open = false;
+            pass(&ctx, scaled(main), |ctx| {
+                life.gear(ctx, &mut open, Instant::now());
+            });
+            let out = pass(&ctx, scaled(egui::Rect::from_min_size(pos2(0.0, 0.0), size)), |ctx| {
+                life.settle(ctx, false, || Some(work))
+            });
+            match sent(&out, ViewportId::ROOT).as_slice() {
+                [ViewportCommand::OuterPosition(p)] => *p,
+                other => panic!("{other:?}"),
+            }
+        };
+        // The main window low on the screen: centred on it, the window would run under the taskbar.
+        let low = egui::Rect::from_center_size(pos2(640.0, 560.0), vec2(400.0, 250.0));
+        let p = placed(low, outer_size);
+        assert!(p.y >= 0.0 && p.y + outer_size.y <= 672.0 + 1e-3, "{p:?}");
+        assert_eq!(p.x, 640.0 - outer_size.x / 2.0, "across, still on the main window's centre");
+        // Taller than the work area: its top edge, with the title bar, stays on the screen.
+        assert_eq!(placed(low, vec2(402.0, 800.0)).y, 0.0);
+        // Past the screen's left edge: kept in.
+        assert_eq!(
+            placed(egui::Rect::from_center_size(pos2(50.0, 300.0), vec2(400.0, 250.0)), outer_size).x,
+            0.0
+        );
+    }
+
+    #[test]
+    fn its_close_button_or_esc_closes_it_and_asks_the_main_window_for_the_pass_that_leaves_it_out() {
+        let t = Instant::now();
+        let esc = Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        for how in ["the close button", "Esc"] {
+            let ctx = ctx();
+            let mut life = Life::new(None);
+            let mut open = false;
+            pass(&ctx, input(Some(MAIN)), |ctx| {
+                life.gear(ctx, &mut open, t);
+            });
+            pass(&ctx, input(Some(MAIN)), |ctx| assert!(!life.closing(ctx, &mut open), "{how}: not yet"));
+            assert!(open);
+            let mut closing = input(Some(MAIN));
+            if how == "Esc" {
+                closing.events.push(esc.clone());
+            } else {
+                closing.viewports.get_mut(&ViewportId::ROOT).unwrap().events.push(ViewportEvent::Close);
+            }
+            let mut closed = false;
+            let out = pass(&ctx, closing, |ctx| closed = life.closing(ctx, &mut open));
+            assert!(closed && !open, "{how}");
+            assert_eq!(main_due(&out), Duration::ZERO, "{how}: the main window passes at once");
+            assert!(!life.awaited());
+        }
+        // While "Delete all logs?" asks, Esc is its No: the content takes the key first.
+        let ctx = ctx();
+        let mut life = Life::new(None);
+        let mut open = false;
+        pass(&ctx, input(Some(MAIN)), |ctx| {
+            life.gear(ctx, &mut open, t);
+        });
+        let mut asking = input(Some(MAIN));
+        asking.events.push(esc);
+        let mut closed = true;
+        pass(&ctx, asking, |ctx| {
+            ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+            closed = life.closing(ctx, &mut open);
+        });
+        assert!(!closed && open);
+    }
+
+    #[test]
+    fn an_options_window_with_no_pass_in_five_seconds_is_said_once_a_run() {
+        let (ctx, t) = (ctx(), Instant::now());
+        let s = Duration::from_secs;
+        // As the main window's `logic` at `now`: the line, and when the main window looks again.
+        let logic = |life: &mut Life, open: bool, now: Instant| {
+            let mut said = None;
+            let out = pass(&ctx, input(Some(MAIN)), |ctx| said = life.watch(ctx, open, now));
+            (said, main_due(&out))
+        };
+        let mut life = Life::new(None);
+        let mut open = false;
+        pass(&ctx, input(Some(MAIN)), |ctx| {
+            life.gear(ctx, &mut open, t);
+        });
+        assert_eq!(logic(&mut life, true, t + s(1)), (None, s(4)), "it looks again when the wait ends");
+        assert_eq!(logic(&mut life, true, t + s(5)), (Some(UNDRAWN), Duration::MAX));
+        assert_eq!(logic(&mut life, true, t + s(9)), (None, Duration::MAX), "said once");
+        // A later opening that doesn't come either: once a run, so nothing more.
+        open = false;
+        pass(&ctx, input(Some(MAIN)), |ctx| {
+            life.gear(ctx, &mut open, t + s(20));
+        });
+        assert_eq!(logic(&mut life, true, t + s(30)), (None, Duration::MAX));
+        // A window that drew, or one that closed, isn't watched.
+        let mut drawn = Life::new(None);
+        let mut open = false;
+        pass(&ctx, input(Some(MAIN)), |ctx| {
+            drawn.gear(ctx, &mut open, t);
+            drawn.began(ctx);
+        });
+        // `began`'s SetTheme(Dark) asks the main window for one more pass (`send_viewport_cmd`
+        // repaints its target): let it run, so the next one shows what `watch` asks.
+        pass(&ctx, input(Some(MAIN)), |_| {});
+        assert_eq!(logic(&mut drawn, true, t + s(10)), (None, Duration::MAX));
+        let mut gone = Life::new(None);
+        let mut open = false;
+        pass(&ctx, input(Some(MAIN)), |ctx| {
+            gone.gear(ctx, &mut open, t);
+        });
+        assert_eq!(logic(&mut gone, false, t + s(10)), (None, Duration::MAX));
+        assert_eq!((UNDRAWN, WATCHDOG), ("The Options window couldn't be drawn", s(5)));
+    }
+
+    /// The main window's view, as the game loop publishes it before a game.
+    fn view() -> View {
+        View {
+            status: Status::WaitingForLeague,
+            champion: None,
+            data: "Patch 16.24".into(),
+            logs_on: true,
+            cleared: 0,
+            reading_off: false,
+        }
+    }
+
+    #[test]
+    fn it_is_made_at_its_content_s_size_so_its_first_pass_asks_no_resize() {
+        // egui's faces in place of Segoe UI, as the content's own tests: every row's height is
+        // fixed, so the faces don't change it.
+        let ctx = Context::default();
+        crate::fonts::install(&ctx, crate::fonts::UiFaces::default());
+        let view = view();
+        let mut options = Options::new(Choice::default(), &view);
+        let mut input = input(Some(egui::Rect::from_min_size(pos2(760.0, 200.0), FIRST_SIZE)));
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(FIRST_SIZE.x, 700.0)));
+        let mut asked = None;
+        ctx.run_ui(input, |ui| asked = Some(options.pass(ui, &view, false, Instant::now()).commands))
+            .textures_delta
+            .clear();
+        assert_eq!(asked, Some(vec![]), "a window made at FIRST_SIZE already fits its content");
+        assert_eq!(FIRST_SIZE.x, crate::theme::MAIN_WIDTH);
+    }
+
+    #[test]
+    fn the_window_redraws_for_what_its_logs_row_shows_and_nothing_else() {
+        let view = view();
+        assert!(!redraws(&view, &view.clone()));
+        assert!(redraws(&view, &View { cleared: 1, ..view.clone() }), "Logs cleared");
+        assert!(redraws(&view, &View { logs_on: false, ..view.clone() }), "Clear logs goes");
+        let busy = View {
+            status: Status::InGame,
+            champion: Some("Annie".into()),
+            data: "Patch 16.25".into(),
+            ..view.clone()
+        };
+        assert!(!redraws(&view, &busy));
     }
 }

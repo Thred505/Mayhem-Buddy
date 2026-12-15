@@ -21,11 +21,17 @@ use std::time::{Duration, Instant};
 pub const STARTUP_TICK: Duration = Duration::from_millis(250);
 
 /// Turn egui's Ctrl and + / = / − / 0 zoom off. Augur's windows share one context, so a zoom keyed
-/// in the main window (the others never take the keyboard) would apply to all of them: the spells
-/// window is sized from the monitor's scale alone, so its content would be cut off, or a
-/// see-through part of it would take clicks.
+/// in the main window or the Options window (the others never take the keyboard) would apply to all
+/// of them: the spells window is sized from the monitor's scale alone, so its content would be cut
+/// off, or a see-through part of it would take clicks.
 pub fn no_keyboard_zoom(ctx: &egui::Context) {
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
+}
+
+/// Keep every window's title bar as the app sets it (dark). egui would otherwise send each window
+/// the system's theme at the end of its first pass, after the app's own.
+pub fn dark_title_bars(ctx: &egui::Context) {
+    ctx.options_mut(|o| o.sync_window_theme = false);
 }
 
 /// The overlay window's title. Not "Augur": the one-Augur guard raises the window it finds by
