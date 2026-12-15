@@ -171,8 +171,8 @@ pub fn find_newer(
 
 /// Fetch what `find_newer` found, build the new pack and save it to `cache_dir`. `step` hears each
 /// download as it starts. A failed download or build keeps `current`; once the new pack is built it
-/// is returned even when spell pairs or champion win rates were kept or the cache couldn't be saved, as `Failed("updated,
-/// but …")`.
+/// is returned even when spell pairs or champion win rates were kept or the cache couldn't be saved,
+/// as `Failed("updated, but …")`.
 pub fn apply(
     fetch: &dyn Fetch,
     sources: &Sources,
@@ -328,13 +328,24 @@ fn newer_pack(
     }
     // The same for the champion win rates: never an empty map while the current pack has some, or
     // a starter with them would win at the next start and the cache would be refreshed for nothing.
+    // On the same patch, far fewer champions means a broken source, so the old ones stay. On a new
+    // patch, last patch's numbers are the wrong ones: a thin map is taken, and fewer labels show.
+    // The pack doesn't say which patch its numbers are from, so when a new patch's seq kept last
+    // patch's, the next seq is the same patch's, and last patch's stay until one covers nine tenths
+    // as many champions.
+    let new_patch = pack.patch != current.patch;
     let rates_warning = match &hero_stats {
         Err(e) => Some(format!("the champion win rates didn't come ({e}); keeping the old ones")),
-        Ok(_) if pack.champion_rates.len() * 10 < current.champion_rates.len() * 9 => Some(format!(
-            "AramHex seq {seq} has win rates for {} listed champions, down from {}; keeping the old ones",
-            pack.champion_rates.len(),
-            current.champion_rates.len()
-        )),
+        Ok(_) if pack.champion_rates.is_empty() && !current.champion_rates.is_empty() => {
+            Some(format!("AramHex seq {seq} has no champion win rates; keeping the old ones"))
+        }
+        Ok(_) if !new_patch && pack.champion_rates.len() * 10 < current.champion_rates.len() * 9 => {
+            Some(format!(
+                "AramHex seq {seq} has win rates for {} listed champions, down from {}; keeping the old ones",
+                pack.champion_rates.len(),
+                current.champion_rates.len()
+            ))
+        }
         Ok(_) => None,
     };
     if rates_warning.is_some() {
@@ -1057,6 +1068,54 @@ pub(crate) mod tests {
         assert!(why.contains("win rates for 2 listed champions, down from 22"), "{why}");
         // The kept rows are trimmed to the champion list.
         assert_eq!(pack.champion_rates, sample_pack().champion_rates);
+    }
+
+    #[test]
+    fn on_a_new_patch_thin_champion_win_rates_replace_the_old_ones() {
+        let dir = temp_dir("refresh-heroes-new-patch");
+        let mut current = sample_pack();
+        for id in 100..120 {
+            current.champion_rates.insert(id, 5000);
+        }
+        // The same thin seq as the far-fewer test, but on the next patch.
+        let (pack, outcome) = refresh(&network(19, "16.23"), &sources(), &dir, current);
+        // No warning: sample_pack's spells are one champion's, so the pairs don't warn either.
+        assert_eq!(outcome, Outcome::Updated);
+        assert_eq!(pack.patch, "16.23");
+        // The new seq's numbers (heroes.json: 0.511111 and 0.488889), not last patch's 5003 and 5120.
+        assert_eq!(pack.champion_rates, BTreeMap::from([(1, 5111), (62, 4889)]));
+    }
+
+    /// AramHex at `seq` on `patch` with a heroes.json that lists no champion: an empty map.
+    fn without_champion_rates(seq: u64, patch: &str) -> FakeFetch {
+        let latest = latest(seq, patch, &sha256_hex(TOTAL.as_bytes()))
+            .replace(&sha256_hex(HEROES.as_bytes()), &sha256_hex(b"{}"));
+        network(seq, patch)
+            .with("HX/main/latest.json", &latest)
+            .with(&format!("HX/data-v{seq}/p/bands/casual/heroes.json"), "{}")
+    }
+
+    #[test]
+    fn on_a_new_patch_a_seq_without_champion_win_rates_keeps_the_old_ones() {
+        let dir = temp_dir("refresh-heroes-new-patch-empty");
+        // An empty map, which the cache can't hold.
+        let net = without_champion_rates(19, "16.23");
+        let (pack, outcome) = refresh(&net, &sources(), &dir, sample_pack());
+        let Outcome::Failed(why) = &outcome else { panic!("{outcome:?}") };
+        assert!(why.contains("AramHex seq 19 has no champion win rates; keeping the old ones"), "{why}");
+        assert_eq!(pack.champion_rates, sample_pack().champion_rates);
+        assert_eq!(load(&dir, &sample_pack()), pack, "never an empty map in the cache");
+    }
+
+    #[test]
+    fn a_pack_without_champion_win_rates_takes_a_seq_without_them_quietly() {
+        let dir = temp_dir("refresh-heroes-none-either");
+        let mut current = sample_pack();
+        current.champion_rates.clear();
+        let (pack, outcome) = refresh(&without_champion_rates(19, "16.22"), &sources(), &dir, current);
+        // Nothing was kept, so nothing to warn about.
+        assert_eq!(outcome, Outcome::Updated);
+        assert_eq!((pack.aramhex_seq, pack.champion_rates.len()), (19, 0));
     }
 
     #[test]
