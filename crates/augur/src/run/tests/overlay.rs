@@ -1,4 +1,5 @@
 use super::*;
+use augur_core::settings::CardLook;
 
 #[test]
 fn the_game_loop_publishes_only_changes() {
@@ -1120,5 +1121,237 @@ fn the_overlay_with_cards_up_and_a_fallback_goal_takes_at_most_50_us() {
     let median = took[took.len() / 2];
     println!("overlay() with a fallback goal: median {:.1} µs of 1,000 calls", median.as_secs_f64() * 1e6);
     assert!(median <= Duration::from_micros(50), "{median:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_overlay_is_drawn_with_the_player_s_options_and_today_s_without_any() {
+    let dir = logs_dir("overlay-look");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, true, false);
+    r.tick(&mut env, t0);
+    assert_eq!(r.overlay().cards.len(), 3);
+    assert_eq!(r.overlay().look, Look::default(), "no options set: today's");
+    let chosen = Choice {
+        tracker_size: 120,
+        tracker_at: Some([0.836, 0.22]),
+        card_size: 80,
+        card_look: CardLook::Clean,
+    };
+    r.set_choice(chosen);
+    r.tick(&mut env, ms(t0, 200));
+    let look = r.overlay().look;
+    assert_eq!((look.cards, look.card_look), (80, CardLook::Clean));
+    assert_eq!(
+        look,
+        augur_ui::place::look_for(CLIENT.w, CLIENT.h, &chosen),
+        "resolved for League's client area"
+    );
+    // Nothing to draw is the empty overlay, whatever the options.
+    env.window = Some(Window { rect: CLIENT, foreground: false });
+    r.tick(&mut env, ms(t0, 400));
+    assert_eq!(r.overlay(), Overlay::default());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+thread_local! {
+    /// How many looks `counted` resolved on this test's thread.
+    static RESOLVED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// `place::look_for`, counted.
+fn counted(w: i32, h: i32, choice: &Choice) -> Look {
+    RESOLVED.with(|n| n.set(n.get() + 1));
+    augur_ui::place::look_for(w, h, choice)
+}
+
+#[test]
+fn the_look_is_resolved_once_per_change_of_screen_or_options_not_once_a_pass() {
+    let dir = logs_dir("overlay-look-once");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0).with_look_for(counted);
+    // No captures: a thousand passes stay quick.
+    r.reading_off();
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, false, true);
+    let resolved = || RESOLVED.with(|n| n.get());
+    let before = resolved();
+    let mut at = 0;
+    let mut passes = |r: &mut Runner, env: &mut FakeEnv, n: usize| {
+        for _ in 0..n {
+            r.tick(env, ms(t0, at));
+            // As the loop publishes after each pass.
+            assert!(r.overlay().combo.is_some(), "the tracker while dead, at {at} ms");
+            at += 100;
+        }
+    };
+    passes(&mut r, &mut env, 1_000);
+    assert_eq!(resolved() - before, 1, "one screen and one choice: once in 1,000 passes");
+    r.set_choice(Choice { card_size: 80, ..Choice::default() });
+    passes(&mut r, &mut env, 10);
+    assert_eq!(resolved() - before, 2, "a change of options");
+    env.window = Some(Window { rect: Rect { x: 0, y: 0, ..CLIENT }, foreground: true });
+    passes(&mut r, &mut env, 10);
+    assert_eq!(resolved() - before, 2, "League moved, not resized: the same screen");
+    env.window = Some(Window { rect: Rect { w: 2560, h: 1440, ..CLIENT }, foreground: true });
+    passes(&mut r, &mut env, 10);
+    assert_eq!(resolved() - before, 3, "another size");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_tracker_too_big_for_this_screen_is_drawn_at_a_size_that_fits_and_said_once_a_run() {
+    let dir = logs_dir("overlay-look-fits");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    r.reading_off();
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, false, true);
+    // 16:10, where the tracker has a clear spot beside the cards up to 110 %.
+    env.window = Some(Window { rect: Rect { x: 0, y: 0, w: 1920, h: 1200 }, foreground: true });
+    r.set_choice(Choice { tracker_size: 130, ..Choice::default() });
+    r.tick(&mut env, t0);
+    assert_eq!(r.overlay().look.tracker, 110);
+    let first = read_log(&dir, "augur.log");
+    assert!(
+        first.contains("Tracker: 130 % doesn't fit beside the cards on this screen; drawn at 110 %"),
+        "{first}"
+    );
+    for at in (100..3_000).step_by(100) {
+        r.tick(&mut env, ms(t0, at));
+    }
+    r.set_choice(Choice { tracker_size: 145, ..Choice::default() });
+    for at in (3_000..4_000).step_by(100) {
+        r.tick(&mut env, ms(t0, at));
+    }
+    assert_eq!(r.overlay().look.tracker, 110, "the chosen size stays; only the drawing fits");
+    // 4:3, another screen that clamps: still the one line.
+    env.window = Some(Window { rect: Rect { x: 0, y: 0, w: 1440, h: 1080 }, foreground: true });
+    for at in (4_000..5_000).step_by(100) {
+        r.tick(&mut env, ms(t0, at));
+    }
+    assert_eq!(r.overlay().look.tracker, 110);
+    let log = read_log(&dir, "augur.log");
+    assert_eq!(log.matches("doesn't fit beside the cards").count(), 1, "{log}");
+    assert!(
+        log.contains("Tracker: 130 % doesn't fit beside the cards on this screen; drawn at 110 %"),
+        "{log}"
+    );
+    // At 16:9 every size up to the cap fits: nothing to say.
+    let wide_dir = logs_dir("overlay-look-fits-wide");
+    let mut wide = Runner::new(&ocr, pack(), &wide_dir, t0);
+    wide.reading_off();
+    let mut env = FakeEnv::default();
+    overlay_game(&mut wide, &mut env, false, true);
+    wide.set_choice(Choice { tracker_size: 145, ..Choice::default() });
+    wide.tick(&mut env, t0);
+    assert_eq!(wide.overlay().look.tracker, 145);
+    assert!(!read_log(&wide_dir, "augur.log").contains("doesn't fit"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&wide_dir);
+}
+
+#[test]
+fn a_change_of_options_is_an_overlay_change_and_publishes_once() {
+    let dir = logs_dir("overlay-look-publish");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, true, false);
+    let mut shown = Some(Overlay::default());
+    let published = std::cell::RefCell::new(Vec::new());
+    let mut publish = |o: &Overlay| published.borrow_mut().push(o.clone());
+    for at in [0, 200] {
+        r.tick(&mut env, ms(t0, at));
+        publish_changed(&mut shown, r.overlay(), &mut publish);
+    }
+    r.set_choice(Choice { card_size: 80, ..Choice::default() });
+    for at in [400, 600] {
+        r.tick(&mut env, ms(t0, at));
+        publish_changed(&mut shown, r.overlay(), &mut publish);
+    }
+    let published = published.into_inner();
+    assert_eq!(published.len(), 2, "the marks, then the marks at 80 %");
+    assert_eq!((published[0].look.cards, published[1].look.cards), (100, 80));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_fit_line_waits_for_the_tracker_to_be_drawn() {
+    let dir = logs_dir("overlay-look-fits-drawn");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    r.reading_off();
+    let mut env = FakeEnv::default();
+    // Alive with no cards: no tracker yet.
+    overlay_game(&mut r, &mut env, false, false);
+    env.window = Some(Window { rect: Rect { x: 0, y: 0, w: 1920, h: 1200 }, foreground: true });
+    r.set_choice(Choice { tracker_size: 130, ..Choice::default() });
+    for at in (0..1_000).step_by(100) {
+        r.tick(&mut env, ms(t0, at));
+    }
+    assert!(r.overlay().combo.is_none(), "nothing drawn");
+    assert!(!read_log(&dir, "augur.log").contains("doesn't fit"), "said before a tracker was drawn");
+    // Dead: the tracker shows, at the size that fits.
+    env.build(3, true);
+    for at in (1_000..4_000).step_by(100) {
+        r.tick(&mut env, ms(t0, at));
+    }
+    assert!(r.overlay().combo.is_some(), "the tracker while dead");
+    let log = read_log(&dir, "augur.log");
+    assert_eq!(log.matches("doesn't fit beside the cards").count(), 1, "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_game_window_with_no_area_resolves_no_look_and_says_nothing() {
+    let dir = logs_dir("overlay-look-no-area");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0).with_look_for(counted);
+    r.reading_off();
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, false, true);
+    r.set_choice(Choice { tracker_size: 130, ..Choice::default() });
+    env.window = Some(Window { rect: Rect { x: 0, y: 0, w: 0, h: 0 }, foreground: true });
+    let before = RESOLVED.with(|n| n.get());
+    for at in (0..1_000).step_by(100) {
+        r.tick(&mut env, ms(t0, at));
+    }
+    assert_eq!(RESOLVED.with(|n| n.get()) - before, 0, "no look for a window with no area");
+    assert!(!read_log(&dir, "augur.log").contains("doesn't fit"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_bench_s_labels_keep_today_s_look_whatever_the_options() {
+    let dir = logs_dir("overlay-look-bench");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, bench_pack(), &dir, t0)
+        .with_spells(spells_of)
+        .with_bench_gate(true)
+        .with_look_for(counted);
+    r.swap_styles(styles(), "built in", &[]);
+    let mut env = FakeEnv { lock: Some(lock()), client: Some(CLIENT_576), ..FakeEnv::default() };
+    env.session("ChampSelect", 2400, 0);
+    env.benched(99, &[10, 238, 1]);
+    r.set_choice(Choice { tracker_size: 130, tracker_at: None, card_size: 65, card_look: CardLook::Minimal });
+    let before = RESOLVED.with(|n| n.get());
+    for at in [0, 500, 1_000] {
+        r.tick(&mut env, ms(t0, at));
+    }
+    let o = r.overlay();
+    assert_eq!(o.bench.len(), 2, "the labels show");
+    assert_eq!(o.look, Look::default(), "the bench's win rates aren't card notes");
+    assert_eq!(RESOLVED.with(|n| n.get()) - before, 0, "no look resolved for the League client");
+    assert!(!read_log(&dir, "augur.log").contains("doesn't fit"));
     let _ = std::fs::remove_dir_all(&dir);
 }

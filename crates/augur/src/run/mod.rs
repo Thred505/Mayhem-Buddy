@@ -28,6 +28,7 @@ use augur_core::reader::{Ocr, Ready};
 use augur_core::reasons::Reasons;
 use augur_core::refresh::Outcome;
 use augur_core::riot::{self, Build, GameStart, ItemFacts, Lockfile, Phase, Session, WindowMode};
+use augur_core::settings::Choice;
 use augur_core::start::{NOT_A_BUY, POTIONS, START_CAP, StartEnd, StartGone, StartWindow};
 use augur_core::styles::StylePack;
 use augur_core::update::{UPDATE_TIME, Updated};
@@ -35,6 +36,7 @@ use augur_ui::lobby;
 use augur_ui::place::{Scale, pick_fits};
 use augur_ui::shell::{ClientAt, Lobby, spells_where};
 use augur_ui::status::{View, data_line};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -237,6 +239,9 @@ pub fn loaded_from(cached: bool, note: Option<String>) -> String {
     }
 }
 
+/// What a look is resolved for: the game's client width and height, and the player's options.
+type LookKey = (i32, i32, Choice);
+
 pub struct Runner<'a> {
     ocr: &'a dyn Ocr,
     pack: DataPack,
@@ -427,6 +432,16 @@ pub struct Runner<'a> {
     labels_lines: u32,
     /// The spells for a champion: `LobbySpells::new`, or the tests' own.
     spells_for: fn(&DataPack, &StylePack, i64) -> Option<LobbySpells>,
+    /// The player's options, as the Options window left them (`set_choice`).
+    choice: Choice,
+    /// The last look resolved, with the screen and the options it was resolved for: `look_at`
+    /// resolves again only when either changes.
+    resolved: Cell<Option<(LookKey, Look)>>,
+    /// Resolves a look: `place::look_for`, or the tests' own.
+    look_for: fn(i32, i32, &Choice) -> Look,
+    /// Said this run: the tracker is drawn smaller than chosen, on a screen with no clear spot beside
+    /// the cards at that size.
+    shrunk_said: bool,
 }
 
 /// The lines above the cards with `why` added where there's room: with no line, the style's name
@@ -571,6 +586,10 @@ impl<'a> Runner<'a> {
             labels_said: None,
             labels_lines: 0,
             spells_for: LobbySpells::new,
+            choice: Choice::default(),
+            resolved: Cell::new(None),
+            look_for: augur_ui::place::look_for,
+            shrunk_said: false,
         };
         // Images kept from a run that didn't end its game (a crash, or Augur closed mid-game).
         runner.cleared_bands();
@@ -599,6 +618,13 @@ impl<'a> Runner<'a> {
     #[cfg(test)]
     fn with_bench_gate(mut self, on: bool) -> Runner<'a> {
         self.bench_gate = on;
+        self
+    }
+
+    /// Resolve each look with `look_for`, in place of `place::look_for`.
+    #[cfg(test)]
+    fn with_look_for(mut self, look_for: fn(i32, i32, &Choice) -> Look) -> Runner<'a> {
+        self.look_for = look_for;
         self
     }
 
@@ -749,6 +775,48 @@ impl<'a> Runner<'a> {
         self.say(READING_OFF);
     }
 
+    /// The player's options, from the Options window, before each pass: the overlay is drawn with
+    /// them from this pass on.
+    pub fn set_choice(&mut self, choice: Choice) {
+        self.choice = choice;
+    }
+
+    /// How the overlay is drawn on a game `w` x `h` pixels with the player's options: resolved
+    /// (`place::look_for`) only when the screen's size or the options change, so a pass otherwise
+    /// costs one compare. A screen with no area (a minimized window) gets today's look, uncached:
+    /// no size fits there, so it would only say a false line.
+    fn look_at(&self, w: i32, h: i32) -> Look {
+        if w <= 0 || h <= 0 {
+            return Look::default();
+        }
+        let key = (w, h, self.choice);
+        if let Some((at, look)) = self.resolved.get()
+            && at == key
+        {
+            return look;
+        }
+        let look = (self.look_for)(w, h, &self.choice);
+        self.resolved.set(Some((key, look)));
+        look
+    }
+
+    /// The first look this run that draws the tracker smaller than chosen, as this screen has no
+    /// clear spot beside the cards at that size (`place::fitting_size`): said once, on the first
+    /// pass `published` draws a tracker (or the starting items in its place), so it's true when said.
+    fn say_shrunk(&mut self, published: &Overlay) {
+        if self.shrunk_said || published.combo.is_none() {
+            return;
+        }
+        let Some(((_, _, choice), look)) = self.resolved.get() else { return };
+        if look.tracker < choice.tracker_size {
+            self.shrunk_said = true;
+            self.say(&format!(
+                "Tracker: {} % doesn't fit beside the cards on this screen; drawn at {} %",
+                choice.tracker_size, look.tracker
+            ));
+        }
+    }
+
     /// Whether the overlay's marks show in screen captures: Windows doesn't keep its window out of
     /// them (`exclude`). The reader then blanks them out of each capture before it reads it.
     pub fn set_ink_in_captures(&mut self, on: bool) {
@@ -779,6 +847,8 @@ impl<'a> Runner<'a> {
         let pick = self.pick_mode();
         self.with_scene(|s| {
             let mut o = Overlay::new(s, slots.as_deref(), w.rect, expanded);
+            // Sized and placed as the player chose, as far as this screen allows: the painter and
+            // the reader's ink both read it.
             o.look = self.look(w.rect);
             if let Some(start) = held.and_then(|held| combo::start(s, &held)) {
                 o.combo = Some(start);
@@ -808,8 +878,8 @@ impl<'a> Runner<'a> {
     /// How the overlay is drawn on a game window whose client area is `client`: the card notes'
     /// size and look, the tracker's size and spot. `overlay()` and `pick_mode()` both read it, so
     /// the pick block is decided for the look that's drawn.
-    pub(crate) fn look(&self, _client: Rect) -> Look {
-        Look::default()
+    pub(crate) fn look(&self, client: Rect) -> Look {
+        self.look_at(client.w, client.h)
     }
 
     /// Where the pick block goes while card slots are up (`place::pick_fits` on the game window,
@@ -896,6 +966,7 @@ impl<'a> Runner<'a> {
         // What the loop publishes after this pass, which the window draws until the next: a pass
         // without a look can change it too (League moved), and the next look blanks it.
         let published = self.overlay();
+        self.say_shrunk(&published);
         self.ink.at(&published, now);
         self.next_due(now)
     }
