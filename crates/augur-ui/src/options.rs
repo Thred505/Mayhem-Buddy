@@ -1866,8 +1866,8 @@ fn keep_in(at: egui::Pos2, size: egui::Vec2, work: egui::Rect) -> egui::Pos2 {
 /// - the gear opens it on the main window, or brings it to the front;
 /// - each opening has one `ViewportBuilder`, the same value every pass, so egui never sends the
 ///   window a change;
-/// - its first pass gives it the dark title bar; once its size has settled it moves once, onto the
-///   main window's centre, kept in its monitor's work area;
+/// - its first pass gives it the dark title bar; its size is asked once (`resize`), and once it has
+///   settled it moves once, onto the main window's centre, kept in its monitor's work area;
 /// - its × or Esc closes it, and asks the main window for the pass that leaves it out;
 /// - an opening with no pass in `WATCHDOG` is said once a run.
 #[derive(Debug, Default)]
@@ -1879,6 +1879,8 @@ pub struct Life {
     /// The main window's centre at the gear's click, where the window goes once its size settles.
     centre: Option<egui::Pos2>,
     centred: bool,
+    /// The size this opening last asked, and the window's inner size then.
+    size_asked: Option<(egui::Vec2, Option<egui::Vec2>)>,
     /// When this opening began; whether the window has had a pass since; said this run that one
     /// never came.
     opened: Option<Instant>,
@@ -1918,7 +1920,7 @@ impl Life {
             builder = builder.with_icon(icon.clone());
         }
         self.builder = Some(builder);
-        (self.centred, self.opened, self.drawn) = (false, Some(now), false);
+        (self.centred, self.size_asked, self.opened, self.drawn) = (false, None, Some(now), false);
         ctx.request_repaint_after_for(WATCHDOG, ViewportId::ROOT);
         true
     }
@@ -1942,11 +1944,31 @@ impl Life {
         }
     }
 
-    /// After a pass of the window whose content asked for its size (`asked`) or didn't: the first
-    /// pass of an opening whose size has settled moves the window once, onto the main window's
-    /// centre at the gear's click, kept inside `work` (its monitor's work area, in physical pixels;
-    /// `None` when Windows doesn't say), the top edge first, so its title bar is on the screen.
-    /// `work` is asked only then.
+    /// In the window's own pass, the content's commands, sent. An `InnerSize` (asked until the
+    /// window's height fits its content) goes once an opening, and again only once the window's
+    /// inner size has changed since: each ask brings another pass, so a size Windows refuses would
+    /// otherwise be asked every pass. Whether a size is being asked: an ask the window hasn't
+    /// answered by its next pass (the same inner size) is its answer, and the size has settled.
+    pub fn resize(&mut self, ctx: &Context, commands: &[ViewportCommand]) -> bool {
+        let inner = ctx.input(|i| i.viewport().inner_rect).map(|r| r.size());
+        let mut asking = false;
+        for c in commands {
+            if let ViewportCommand::InnerSize(want) = *c {
+                if self.size_asked == Some((want, inner)) {
+                    continue;
+                }
+                (self.size_asked, asking) = (Some((want, inner)), true);
+            }
+            ctx.send_viewport_cmd(c.clone());
+        }
+        asking
+    }
+
+    /// After a pass of the window that asked for its size (`asked`, as `resize` said) or didn't:
+    /// the first pass of an opening whose size has settled moves the window once, onto the main
+    /// window's centre at the gear's click, kept inside `work` (its monitor's work area, in
+    /// physical pixels; `None` when Windows doesn't say), the top edge first, so its title bar is
+    /// on the screen. `work` is asked only then.
     pub fn settle(&mut self, ctx: &Context, asked: bool, work: impl FnOnce() -> Option<geometry::Rect>) {
         if asked || self.centred {
             return;
@@ -2188,7 +2210,8 @@ mod life_tests {
         // The main window low on the screen: centred on it, the window would run under the taskbar.
         let low = egui::Rect::from_center_size(pos2(640.0, 560.0), vec2(400.0, 250.0));
         let p = placed(low, outer_size);
-        assert!(p.y >= 0.0 && p.y + outer_size.y <= 672.0 + 1e-3, "{p:?}");
+        assert_eq!(p.y, 672.0 - outer_size.y, "its bottom on the work area's: {p:?}");
+        assert_eq!(p.y, 32.0);
         assert_eq!(p.x, 640.0 - outer_size.x / 2.0, "across, still on the main window's centre");
         // Taller than the work area: its top edge, with the title bar, stays on the screen.
         assert_eq!(placed(low, vec2(402.0, 800.0)).y, 0.0);
@@ -2197,6 +2220,93 @@ mod life_tests {
             placed(egui::Rect::from_center_size(pos2(50.0, 300.0), vec2(400.0, 250.0)), outer_size).x,
             0.0
         );
+    }
+
+    /// A context with Augur's fonts (egui's faces in place of Segoe UI), past its first passes.
+    fn fonts_ctx() -> Context {
+        let ctx = Context::default();
+        crate::fonts::install(&ctx, crate::fonts::UiFaces::default());
+        for _ in 0..2 {
+            pass(&ctx, input(Some(MAIN)), |_| {});
+        }
+        ctx
+    }
+
+    /// One pass of the Options window as the app runs it (its content, then `resize` and `settle`)
+    /// at `now`, Windows holding it at `inner`: what it sent, and when it asked to pass again.
+    fn window_pass(
+        ctx: &Context,
+        life: &mut Life,
+        options: &mut Options,
+        inner: egui::Rect,
+        now: Instant,
+    ) -> (Vec<ViewportCommand>, Duration) {
+        let view = view();
+        let mut input = input(Some(inner));
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(FIRST_SIZE.x, 700.0)));
+        let mut out = ctx.run_ui(input, |ui| {
+            let pass = options.pass(ui, &view, false, now);
+            let asked = life.resize(ui.ctx(), &pass.commands);
+            life.settle(ui.ctx(), asked, || None);
+        });
+        out.textures_delta.clear();
+        (sent(&out, ViewportId::ROOT), main_due(&out))
+    }
+
+    #[test]
+    fn a_size_windows_refuses_is_asked_once_an_opening_and_then_the_window_is_placed() {
+        let (ctx, t) = (fonts_ctx(), Instant::now());
+        let mut life = Life::new(None);
+        let mut open = false;
+        let opening = |life: &mut Life, open: &mut bool| {
+            *open = false;
+            pass(&ctx, input(Some(MAIN)), |ctx| {
+                life.gear(ctx, open, t);
+            });
+            Options::new(Choice::default(), &view())
+        };
+        // Windows holds the window 40 points short of its content (as at 175 % on a 1080p screen).
+        let short = egui::Rect::from_min_size(pos2(100.0, 100.0), FIRST_SIZE - vec2(0.0, 40.0));
+        let ask = ViewportCommand::InnerSize(FIRST_SIZE);
+        let placed = ViewportCommand::OuterPosition(MAIN.center() - short.size() / 2.0);
+        let mut options = opening(&mut life, &mut open);
+        let passes: Vec<_> = (0..5).map(|_| window_pass(&ctx, &mut life, &mut options, short, t)).collect();
+        assert_eq!(passes[0].0, vec![ask.clone()], "asked once");
+        assert_eq!(passes[1].0, vec![placed], "unanswered, so settled: placed, top edge first");
+        // Nothing more. Each command asks for a pass (egui gives each request two), and then none.
+        assert!(passes[2..].iter().all(|(sent, _)| sent.is_empty()), "{passes:?}");
+        assert!(passes[3..].iter().all(|(_, due)| *due == Duration::MAX), "no pass of its own: {passes:?}");
+        // Its inner size changes (a move to a monitor of another scale): asked once more.
+        let shorter = egui::Rect::from_min_size(short.min, short.size() - vec2(0.0, 20.0));
+        let again: Vec<_> =
+            (0..3).map(|_| window_pass(&ctx, &mut life, &mut options, shorter, t).0).collect();
+        assert_eq!(again, [vec![ask.clone()], vec![], vec![]]);
+        // The next opening asks again, even at the inner size the last ask was refused at, and is
+        // placed again.
+        let mut options = opening(&mut life, &mut open);
+        let next: Vec<_> = (0..3).map(|_| window_pass(&ctx, &mut life, &mut options, shorter, t).0).collect();
+        let placed = ViewportCommand::OuterPosition(MAIN.center() - shorter.size() / 2.0);
+        assert_eq!(next, [vec![ask], vec![placed], vec![]]);
+    }
+
+    #[test]
+    fn a_window_that_takes_the_asked_size_is_placed_and_asked_nothing_more() {
+        let (ctx, t) = (fonts_ctx(), Instant::now());
+        let mut life = Life::new(None);
+        let mut open = false;
+        pass(&ctx, input(Some(MAIN)), |ctx| {
+            life.gear(ctx, &mut open, t);
+        });
+        let mut options = Options::new(Choice::default(), &view());
+        let short = egui::Rect::from_min_size(pos2(100.0, 100.0), FIRST_SIZE - vec2(0.0, 40.0));
+        let asked = window_pass(&ctx, &mut life, &mut options, short, t).0;
+        assert_eq!(asked, [ViewportCommand::InnerSize(FIRST_SIZE)]);
+        // It took the size.
+        let fitted = egui::Rect::from_min_size(short.min, FIRST_SIZE);
+        let passes: Vec<_> = (0..4).map(|_| window_pass(&ctx, &mut life, &mut options, fitted, t)).collect();
+        assert_eq!(passes[0].0, [ViewportCommand::OuterPosition(MAIN.center() - FIRST_SIZE / 2.0)]);
+        assert!(passes[1..].iter().all(|(sent, _)| sent.is_empty()), "{passes:?}");
+        assert!(passes[2..].iter().all(|(_, due)| *due == Duration::MAX), "no pass of its own: {passes:?}");
     }
 
     #[test]

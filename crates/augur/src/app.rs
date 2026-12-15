@@ -416,10 +416,8 @@ fn options_pass(
         life.began(ui.ctx());
         let Some(content) = content.as_mut() else { return };
         let pass = content.pass(ui, &view, save_failed, now);
-        let asked = pass.commands.iter().any(|c| matches!(c, ViewportCommand::InnerSize(_)));
-        for c in &pass.commands {
-            ui.ctx().send_viewport_cmd(c.clone());
-        }
+        // A size Windows refuses is asked once, then the window is placed as it is.
+        let asked = life.resize(ui.ctx(), &pass.commands);
         life.settle(ui.ctx(), asked, || crate::win::work_area(OPTIONS_TITLE));
         let closed = life.closing(ui.ctx(), &mut Shared::lock(shared).options_open);
         (pass, closed)
