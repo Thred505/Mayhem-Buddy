@@ -150,7 +150,8 @@ impl<'a> Runner<'a> {
     }
 
     /// "Start: Doran's Ring, Dagger ×2 (at 0:10 of the game)", once a game, when the starting
-    /// items first show; and their end at the cap.
+    /// items first show; and their end at the cap. Past `ITEMS` starting items, the list ends ", and N
+    /// more as you buy".
     pub(super) fn say_start(&mut self, now: Instant) {
         if let Some(end) = self.start.capped(now) {
             self.say_end(end);
@@ -177,10 +178,10 @@ impl<'a> Runner<'a> {
             return;
         }
         let held = self.start.held();
-        let Some(Some(start)) = self.with_scene(|s| combo::start(s, &held)) else {
+        let Some(Some((start, more))) = self.with_scene(|s| combo::start_with_more(s, &held)) else {
             return;
         };
-        let items = start_items(&start);
+        let items = start_items(&start, more);
         if !self.start_said {
             self.start_said = true;
             self.start_now_said = start.destiny;
@@ -300,8 +301,9 @@ fn rows_text(rows: &[PathRow], item: impl Fn(usize, &RowItem) -> String) -> Stri
 }
 
 /// The Start tracker's items (Weapon of Destiny's part marked), a repeated one with how many are left:
-/// "Doran's Ring, Dagger ×2"; or, with two sets, its rows (`rows_text`).
-fn start_items(start: &Combo) -> String {
+/// "Doran's Ring, Dagger ×2"; or, with two sets, its rows (`rows_text`). With `more` held back past
+/// `ITEMS`, it ends ", and N more as you buy".
+fn start_items(start: &Combo, more: usize) -> String {
     if !start.rows.is_empty() {
         return rows_text(&start.rows, |_, i| i.item.name.clone());
     }
@@ -313,7 +315,8 @@ fn start_items(start: &Combo) -> String {
         .enumerate()
         .map(|(k, i)| mark(k, with_count(i.name.clone(), start.count(k).into())))
         .collect();
-    names.join(", ")
+    let more = if more > 0 { format!(", and {more} more as you buy") } else { String::new() };
+    names.join(", ") + &more
 }
 
 /// The `Dead:` line: the title, then what to buy. Without rows, `dead.items`, named by `name`. With

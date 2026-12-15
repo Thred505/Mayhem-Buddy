@@ -137,14 +137,20 @@ impl Combo {
 /// ids match by `notes::base_item`. `None` without a fresh answer from the game, or with no starting
 /// item left that the list has a name for.
 pub fn start(scene: &Scene, held: &[i64]) -> Option<Combo> {
+    start_with_more(scene, held).map(|(c, _)| c)
+}
+
+/// `start`, and how many more starting items its one set holds back past `ITEMS` (0 with two rows),
+/// for the log's `Start:` line.
+pub fn start_with_more(scene: &Scene, held: &[i64]) -> Option<(Combo, usize)> {
     scene.build?;
     let (sets, destiny) = start::scene_sets(scene);
     match sets.as_slice() {
         [] => None,
-        [one] => one_start(scene, &one.items, held).map(|c| Combo { destiny, ..c }),
+        [one] => one_start(scene, &one.items, held).map(|(c, more)| (Combo { destiny, ..c }, more)),
         [popular, best, ..] => {
             match (start_row(scene, best, held, false), start_row(scene, popular, held, true)) {
-                (Some(b), Some(p)) => Some(Combo { rows: vec![b, p], ..start_combo() }),
+                (Some(b), Some(p)) => Some((Combo { rows: vec![b, p], ..start_combo() }, 0)),
                 // A set the list names nothing of (or only potions of): the other shows alone, as one set.
                 (Some(_), None) => one_start(scene, &best.items, held),
                 _ => one_start(scene, &popular.items, held),
@@ -174,8 +180,9 @@ fn start_combo() -> Combo {
     }
 }
 
-/// One set's Start: the items you don't hold yet, each once with its count, at most `ITEMS` of them.
-fn one_start(scene: &Scene, starters: &[i64], held: &[i64]) -> Option<Combo> {
+/// One set's Start: the items you don't hold yet, each once with its count, at most `ITEMS` of them;
+/// and how many more it holds back.
+fn one_start(scene: &Scene, starters: &[i64], held: &[i64]) -> Option<(Combo, usize)> {
     let (mut items, mut counts) = (Vec::<Item>::new(), Vec::<u8>::new());
     for id in starters.iter().filter(|id| !POTIONS.contains(&base_item(**id))) {
         let left = copies(starters, *id).saturating_sub(copies(held, *id));
@@ -184,12 +191,12 @@ fn one_start(scene: &Scene, starters: &[i64], held: &[i64]) -> Option<Combo> {
         let Some(name) = scene.styles.items.get(id).filter(|_| left > 0 && !listed) else { continue };
         items.push(Item { id: *id, name: name.clone() });
         counts.push(u8::try_from(left).unwrap_or(u8::MAX));
-        // At most `ITEMS` at a time, as the tracker's other lists: buying one brings the next.
-        if items.len() == ITEMS {
-            break;
-        }
     }
-    (!items.is_empty()).then(|| Combo { items, counts, ..start_combo() })
+    // At most `ITEMS` at a time, as the tracker's other lists: buying one brings the next.
+    let more = items.len().saturating_sub(ITEMS);
+    items.truncate(ITEMS);
+    counts.truncate(ITEMS);
+    (!items.is_empty()).then(|| (Combo { items, counts, ..start_combo() }, more))
 }
 
 /// One set's row: its named items without potions, once per copy, at most `notes::ITEMS`; a copy is
@@ -603,7 +610,7 @@ mod tests {
 
     /// What the Start shows for one champion with no `starts`, worked out from the list alone: the
     /// named non-potion starters, each base id once at its first place, with the copies listed, at
-    /// most `ITEMS` of them (as `one_start` stops).
+    /// most `ITEMS` of them (as `one_start` cuts).
     fn expected_start(styles: &StylePack, starters: &[i64]) -> Vec<(i64, u8)> {
         let mut out: Vec<(i64, u8)> = Vec::new();
         for &id in starters {
@@ -805,6 +812,26 @@ mod tests {
         ];
         let c = start(&scene(&pack, &two, 1, &[1003], Some(&b)), &[]).unwrap();
         assert_eq!(ids(&c.items), vec![1001, 1036, 1042, 1056], "a fallback to one set keeps the cap");
+        // What the log says is held back: one past the four, none once two are bought, one on the fallback.
+        let more = |styles: &StylePack, held: &[i64]| {
+            start_with_more(&scene(&pack, styles, 1, &[1003], Some(&b)), held).map(|(_, more)| more)
+        };
+        assert_eq!(
+            (more(&styles, &[]), more(&styles, &[1001, 1036]), more(&two, &[])),
+            (Some(1), Some(0), Some(1))
+        );
+        // Items, not copies: two Daggers held back are one more.
+        let mut pair = starting(&[1001, 1036, 1056, 1054, 1042, 1042]);
+        pair.items.insert(1054, "Doran's Shield".into());
+        assert_eq!(more(&pair, &[]), Some(1), "two Daggers held back are one item");
+        // Two rows hold nothing back, even with five in the better set: rows are cut, and say nothing.
+        let mut rows = two_starts();
+        rows.items.insert(1054, "Doran's Shield".into());
+        rows.champions.get_mut(&1).unwrap().starts = vec![
+            StartSet { items: vec![1042, 1042], lift: 4 },
+            StartSet { items: vec![1001, 1036, 1042, 1056, 1054], lift: 28 },
+        ];
+        assert_eq!(more(&rows, &[]), Some(0), "rows hold nothing back");
     }
 
     #[test]

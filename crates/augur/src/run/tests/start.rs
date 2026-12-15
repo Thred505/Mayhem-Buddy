@@ -1227,3 +1227,26 @@ fn destiny_picked_after_the_start_was_bought_changes_nothing() {
     assert!(!game.contains("Start now:") && !game.contains("Start not shown"), "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_start_past_four_items_says_how_many_more_come_as_you_buy() {
+    let dir = logs_dir("start-more");
+    let ocr = FakeOcr(Some(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let mut styles = start_styles();
+    styles.items.extend([
+        (1036, "Long Sword".to_string()),
+        (1054, "Doran's Shield".to_string()),
+        (1055, "Doran's Blade".to_string()),
+    ]);
+    styles.champions.get_mut(&1).unwrap().builds[0].starters = vec![1001, 1056, 1042, 1042, 1036, 1054, 1055];
+    start_game_with(&mut r, &mut env, t0, 0.0, &[], styles);
+    tick_until(&mut r, &mut env, t0, 0, 10_000);
+    let game = read_log(&dir, "game-");
+    let line =
+        "Start: Boots, Doran's Ring, Dagger ×2, Long Sword, and 2 more as you buy (at 0:10 of the game)\n";
+    assert!(game.contains(line), "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
