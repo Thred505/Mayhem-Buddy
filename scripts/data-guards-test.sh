@@ -229,6 +229,23 @@ for keep in "$k" "$((k - 1))"; do
     expect_fail "the list's champions down to $keep of $n" 7 files
   fi
 done
+# A count that isn't a whole number FAILs, naming its side; a bad before side doesn't shift the after one.
+fresh
+n=$(jq '.champions | length' "$tmp/before/styles.json")
+jqa styles.json '.champions = true | .version += 1'
+icons_v "$(jq .version "$tmp/after/styles.json")"
+expect_fail "the list's champions not a list" 7 files
+want="FAIL 7 counts: styles.json .champions | length isn't a whole number ($n -> none)"
+if grep -qxF "$want" <<<"$(files)"; then ok; else not_ok "the FAIL names the after side" "$(files)"; fi
+# The run goes on past it: a line guard 7 prints after the champions' count.
+want="PASS 7 counts: every hand style is in styles.json"
+if grep -qxF "$want" <<<"$(files)"; then ok; else not_ok "the run goes on past a count that isn't a number" "$(files)"; fi
+fresh
+t=$(jq '.tiers | length' "$tmp/after/starter.json")
+jqb starter.json '.tiers = true'
+expect_fail "the pack's tiers not a list before" 7 files
+want="FAIL 7 counts: starter.json .tiers | length isn't a whole number (none -> $t)"
+if grep -qxF "$want" <<<"$(files)"; then ok; else not_ok "the FAIL names the before side" "$(files)"; fi
 fresh
 jqa starter.json '.tiers |= with_entries(select(.key | tonumber % 5 != 0))'
 expect_fail "a fifth of the tier rows gone" 7 files

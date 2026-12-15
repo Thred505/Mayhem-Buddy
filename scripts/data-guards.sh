@@ -198,9 +198,12 @@ version_up() {
 # icons.bin: magic "AUGI", then the list version as 8 little-endian bytes.
 icons_version() { od -An -t u8 -j 4 -N 8 "$1" | tr -d ' '; }
 
-# drop <label> <old> <new> <pct>: fails when new is more than pct% below old.
+# drop <label> <old> <new> <pct>: fails when new is more than pct% below old, or when either count
+# isn't a whole number (`count` gives "none" when its filter gives none).
 drop() {
-  if (($3 * 100 < $2 * (100 - $4))); then
+  if ! is_number "$2" || ! is_number "$3"; then
+    fail "7 counts: $1 isn't a whole number ($2 -> $3)"
+  elif (($3 * 100 < $2 * (100 - $4))); then
     fail "7 counts: $1 fell from $2 to $3 (more than $4%)"
   else
     pass "7 counts: $1 $2 -> $3"
@@ -210,8 +213,12 @@ drop() {
 # grow <what> <old> <new>: FAIL when <new> is more than twice <old>. Augur refuses a newer list or
 # card reasons that keep under a quarter of its own, so a publish must never more than double:
 # a rollback over one or two publishes (each at most doubles; two give exactly a quarter) stays
-# inside what Augur takes. A change that would more than double goes out in two publishes.
+# inside what Augur takes. A change that would more than double goes out in two publishes. A count
+# that isn't a whole number is drop's to FAIL.
 grow() {
+  if ! is_number "$2" || ! is_number "$3"; then
+    return 0
+  fi
   if (($2 > 0 && $3 > 2 * $2)); then
     fail "7 counts: $1 rose from $2 to $3 (more than double; its rollback would fall under what Augur takes)"
   fi
@@ -296,8 +303,15 @@ files_mode() {
     pass "3 version: icons.bin matches styles.json v$lv"
   fi
 
-  # count <file> <jq filter>: the filter's number, before and after.
-  count() { echo "$(jq "$2" "$before/$1") $(jq "$2" "$after/$1")"; }
+  # count <file> <jq filter>: the filter's whole number before and after, each "none" when it gives
+  # none, so a side that fails can't shift the other into its place.
+  count_in() {
+    local n
+    # Inside $(…) bash drops -e, so a jq that fails here gives "none", not the end of the run.
+    n=$(jq "$2" "$3/$1")
+    if is_number "$n"; then echo "$n"; else echo none; fi
+  }
+  count() { echo "$(count_in "$1" "$2" "$before") $(count_in "$1" "$2" "$after")"; }
   local q old new
   for q in '.champions | length' '.tiers | length' '.augments | length' '.champion_rates | length'; do
     read -r old new <<<"$(count starter.json "$q")"
