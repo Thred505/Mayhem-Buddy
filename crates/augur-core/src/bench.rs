@@ -40,6 +40,9 @@ pub const STALE: Duration = Duration::from_millis(2500);
 
 /// How far the client area may stand out of the window DWM draws, in pixels.
 const RECTS_GIVE: i32 = 2;
+/// How much wider than its client area the window DWM draws may be, in pixels: the borders of a
+/// framed client. A client Windows scales for DPI is wider by its scale.
+const WIDTH_GIVE: i32 = 20;
 
 /// The League client window, as far as the bench goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,9 +148,10 @@ pub fn shown(client: Option<Client>) -> Result<Client, Hidden> {
     Ok(c)
 }
 
-/// The client area sits inside the window as DWM draws it, give or take `RECTS_GIVE`, and
-/// fills at least nine tenths of its height. Rects that disagree (a client Windows scales for
-/// DPI) can't place the bench.
+/// The client area sits inside the window as DWM draws it, give or take `RECTS_GIVE`, fills at
+/// least nine tenths of its height, and is at most `WIDTH_GIVE` narrower. Rects that disagree (a
+/// client Windows scales for DPI: at 125 % the height shows it, at 105–111 % only the width) can't
+/// place the bench.
 pub fn agrees(area: Rect, window: Rect) -> bool {
     let g = RECTS_GIVE;
     area.x >= window.x - g
@@ -155,6 +159,7 @@ pub fn agrees(area: Rect, window: Rect) -> bool {
         && area.x + area.w <= window.x + window.w + g
         && area.y + area.h <= window.y + window.h + g
         && area.h * 10 >= window.h * 9
+        && window.w - area.w <= WIDTH_GIVE
 }
 
 /// A client area the fractions fit: at least `MIN_AREA`, and 16:9 within `ASPECT_GIVE`.
@@ -331,6 +336,39 @@ mod tests {
         assert!(!agrees(borderless, r(448, 232, 1536, 864)), "a logical area in a physical window at 150 %");
         assert!(agrees(r(446, 230, 1028, 580), borderless), "2 px of give each way");
         assert!(!agrees(r(445, 232, 1024, 576), borderless), "3 px out");
+    }
+
+    #[test]
+    fn a_client_windows_scales_for_dpi_and_every_edge_of_agrees() {
+        let r = |x, y, w, h| Rect { x, y, w, h };
+        let window = r(448, 232, 1280, 720);
+        // Logical areas in a physical window: at 125 % the height gives it away, at 105–111 % only
+        // the width does.
+        assert!(!agrees(r(448, 232, 1164, 655), window), "110 %");
+        assert!(!agrees(r(448, 232, 1219, 686), window), "105 %");
+        assert!(!agrees(r(458, 262, 1259, 690), window), "21 px wider");
+        assert!(!agrees(r(448, 232, 1024, 576), window), "125 %");
+        // The width rule's edge: a frame up to 20 px wider passes.
+        assert!(agrees(r(458, 262, 1260, 690), window), "20 px wider");
+        // The nine-tenths rule's edge (648 of 720).
+        assert!(agrees(r(448, 304, 1280, 648), window), "nine tenths");
+        assert!(!agrees(r(448, 305, 1280, 647), window), "under nine tenths");
+        // RECTS_GIVE on the right, the bottom and the top (the left is the test above's).
+        assert!(agrees(r(450, 234, 1280, 720), window), "2 px out right and down");
+        assert!(!agrees(r(451, 232, 1280, 720), window), "3 px out right");
+        assert!(!agrees(r(448, 235, 1280, 720), window), "3 px out down");
+        assert!(agrees(r(448, 230, 1280, 720), window), "2 px out up");
+        assert!(!agrees(r(448, 229, 1280, 720), window), "3 px out up");
+    }
+
+    #[test]
+    fn the_shape_rule_s_edges() {
+        let fit = |w, h| fits(Rect { x: 0, y: 0, w, h });
+        // 16:9 is 1.7778; ASPECT_GIVE 0.02 lets 1.7578–1.7978 through.
+        assert!(fit(1024, 570), "1.7965");
+        assert!(!fit(1024, 569), "1.7996");
+        assert!(fit(1024, 582), "1.7595");
+        assert!(!fit(1024, 583), "1.7564");
     }
 
     #[test]
