@@ -639,6 +639,26 @@ fn the_marks_run_52_px_for_three_and_82_for_five_after_a_26_px_title() {
     }
 }
 
+/// One scale for every mark length, the painter's and the run's: points per 1080p pixel of a
+/// mark, from the title's pixels (`PICK_TITLE` gives 1 at one pixel a point), never under
+/// `PIP_TITLE`'s.
+#[test]
+fn the_marks_scale_with_the_title_s_pixels_never_under_a_21_px_title() {
+    for (h, ppp, f) in
+        [(1080, 1.0, 1.0), (1440, 1.0, 4.0 / 3.0), (1440, 1.5, 4.0 / 3.0), (576, 1.0, 21.0 / 26.0)]
+    {
+        let s = Scale::new(h, ppp);
+        let u = pip_scale(pick_title(s), s);
+        assert!(near(u * ppp, f), "{h} @{ppp}: {u}");
+        for full in 1..=PIPS {
+            let run = (PIP_GAP + (full - 1) as f32 * PIP_STEP + PIP) * u;
+            assert_eq!(pick_marks(full, pick_title(s), s), Some(run), "{h} @{ppp}, {full}");
+        }
+    }
+    // A mark 7 px over the title's baseline at 1080p, scaled the same.
+    assert_eq!(PIP_UP, 7.0);
+}
+
 #[test]
 fn the_head_is_the_pick_title_s_row_the_plan_s_column_wide_in_the_ink() {
     let s = Scale::new(1080, 1.0);
@@ -826,11 +846,9 @@ fn the_block_is_the_same_in_points_and_pixels_at_any_windows_scale() {
             let rows =
                 [(p.head, one.head), (p.plan, one.plan), (p.why, one.why), (p.cooldowns, one.cooldowns)];
             for (a, b) in rows {
-                let (a, b) = (pixels(a.expect("a row"), ppp), b.expect("a row"));
-                assert!((a.min - b.min).length() < 1e-3 && (a.max - b.max).length() < 1e-3, "{w}x{h} @{ppp}");
+                assert!(same(pixels(a.expect("a row"), ppp), b.expect("a row")), "{w}x{h} @{ppp}");
             }
-            let (a, b) = (pixels(p.shade, ppp), one.shade);
-            assert!((a.min - b.min).length() < 1e-3 && (a.max - b.max).length() < 1e-3, "{w}x{h} @{ppp}");
+            assert!(same(pixels(p.shade, ppp), one.shade), "{w}x{h} @{ppp}");
         }
     }
     // 576p at 150 %: the same column in pixels, its rows 12 px type.

@@ -4,15 +4,16 @@
 
 use augur_core::bench::{self, Label};
 use augur_core::builds::{PathRow, RowItem};
-use augur_core::combo::{Combo, Progress, Track};
+use augur_core::combo::{ChainCount, Combo, Progress, Track};
 use augur_core::geometry::{Layout, Rect, card_frames};
 use augur_core::icons::Icons;
 use augur_core::lobby::LobbySpells;
-use augur_core::overlay::{Card, Grade, Item, Look, Overlay};
+use augur_core::overlay::{Card, Grade, Item, Look, Overlay, PickBlock, PickWhy};
 use augur_core::pack::DataPack;
 use augur_core::styles::StylePack;
 use augur_ui::fonts::{self, UiFaces};
 use augur_ui::overlay::{ItemIcons, paint};
+use augur_ui::place::{Scale, pick_fits};
 use egui::{Context, Pos2, RawInput, UiBuilder, ViewportId, pos2, vec2};
 use std::alloc::{GlobalAlloc, Layout as AllocLayout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -87,6 +88,56 @@ fn cards_scene(rate: f32, last_note: &str) -> Overlay {
         bench: Vec::new(),
         look: Look::default(),
         pick: None,
+    }
+}
+
+/// The Archmage loop's play line, and a why for it.
+const PLAY: &str = "Alternate your two loop spells; keep the others ready so every refund lands on the loop.";
+const WHY: &str = "Recursion and Shrink Engine both cut every cooldown, so the loop spells come back before \
+                   the fight ends.";
+
+/// Three cards and, beside them, the pick block of a ✦ style five picks long, two in: its
+/// louder title and five marks, the goal with its cooldowns, the hold, four icons, the plan and the
+/// why, on one shade. Nothing above the cards.
+fn pick_scene(item_ids: &[i64]) -> Overlay {
+    let mut overlay = cards_scene(54.2, "Builds Big Archmage (3 of 5)");
+    overlay.under = Vec::new();
+    let at = pick_fits(CLIENT, Layout::Three, &Look::default(), Scale::new(CLIENT.h, 1.0))
+        .expect("the block fits");
+    let combo = tracker_scene(item_ids, 85, false).combo.map(|c| Combo {
+        title: "Big Archmage".into(),
+        star: true,
+        ..c
+    });
+    overlay.pick = Some(PickBlock {
+        at,
+        combo,
+        count: Some(ChainCount { picked: 2, full: 5 }),
+        plan: Some(PLAY.into()),
+        maxed: Some("(510 maxed)".into()),
+        cooldowns: vec!["E 4.9 s".into(), "Q 5.4 s".into()],
+        fresh: true,
+        why: Some(PickWhy { named: None, text: WHY.into() }),
+    });
+    overlay
+}
+
+/// Four cards on a 16:9 screen, where the block can't fit beside them: today's two lines above the
+/// cards, the plan and then the why.
+fn four_cards_scene() -> Overlay {
+    let f = card_frames(CLIENT, Layout::Four);
+    let card = |i: usize| Card {
+        frame: f[i],
+        grade: Grade::Letter('B'),
+        win_rate: Some(50.1),
+        note: Some("Strong with Goliath".into()),
+    };
+    Overlay {
+        client: CLIENT,
+        cards: (0..4).map(card).collect(),
+        row: Some(Rect { x: f[0].x, w: f[3].x + f[3].w - f[0].x, ..f[0] }),
+        under: vec![format!("Archmage loop: {PLAY}"), WHY.into()],
+        ..Overlay::default()
     }
 }
 
@@ -211,6 +262,14 @@ fn two_thousand_passes_keep_textures_galleys_memory_and_heap_flat() {
 
     let cards = cards_scene(54.2, "Wants autos; you cast spells, and this note runs long enough to balance");
     soak("three cards + card lines", |_, ui, icons| paint(ui.painter(), &cards, icons));
+
+    let pick = pick_scene(&item_ids);
+    soak("three cards + the pick block, a ✦ style of five with a why", |_, ui, icons| {
+        paint(ui.painter(), &pick, icons)
+    });
+
+    let four = four_cards_scene();
+    soak("four cards + card lines with a why", |_, ui, icons| paint(ui.painter(), &four, icons));
 
     let dead = tracker_scene(&item_ids, 85, true);
     soak("tracker while dead, 4 items", |_, ui, icons| paint(ui.painter(), &dead, icons));

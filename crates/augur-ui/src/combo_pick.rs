@@ -1,0 +1,946 @@
+//! Test only: the pick block's painter (`paint_pick`): one shade, the tracker on it with its louder
+//! title and the chain's marks, the goal's cooldowns, the plan and the why, and the word cut they
+//! share (`wrap`).
+
+use super::*;
+use crate::fonts::UiFaces;
+use crate::place::{
+    COMBO_TRACK, COMBO_WIDTH, PIP, PIP_GAP, PIP_STEP, PIP_UP, PLAN_ROW, PLAN_ROWS, PLAN_TYPE, PickPlace,
+    WHY_ROWS, pick_fits, pick_rows, pick_title, pip_scale,
+};
+use augur_core::combo::ChainCount;
+use augur_core::geometry::{self, Layout, PickAt};
+use augur_core::overlay::{Item, Look, Overlay, PickBlock, PickWhy};
+use augur_core::settings::Choice;
+use egui::emath::Rot2;
+use egui::epaint::{CircleShape, TextShape};
+use egui::{Context, FontFamily, RawInput, ViewportId};
+use std::collections::BTreeMap;
+
+fn client(w: i32, h: i32) -> geometry::Rect {
+    geometry::Rect { x: 0, y: 0, w, h }
+}
+
+/// The look the game loop resolves on a `w` × `h` client for a tracker at `size` percent.
+fn look(w: i32, h: i32, size: u32) -> Look {
+    place::look_for(w, h, &Choice { tracker_size: size, ..Choice::default() })
+}
+
+/// Where the block goes with three cards up, as the game loop decides it.
+fn at(w: i32, h: i32, look: &Look) -> PickAt {
+    pick_fits(client(w, h), Layout::Three, look, Scale::new(h, 1.0)).expect("the block fits")
+}
+
+fn item(id: i64) -> Item {
+    Item { id, name: format!("item {id}") }
+}
+
+/// The Archmage loop at a pick (`Combo::at_pick`): a goal, the rank to hold, four items.
+fn archmage() -> Combo {
+    Combo {
+        title: "Archmage loop".into(),
+        star: false,
+        track: Some(Track::Stat {
+            label: "haste".into(),
+            now: "85".into(),
+            target: "220".into(),
+            progress: Progress::Far,
+        }),
+        condition: Some("Keep E at rank 1".into()),
+        tip: None,
+        items: vec![item(4629), item(3118), item(4005), item(3032)],
+        rows: vec![],
+        expanded: false,
+        destiny: false,
+        counts: vec![],
+    }
+}
+
+/// A chain at a pick: its picks left and three items.
+fn chain() -> Combo {
+    Combo {
+        title: "Bruiser chain".into(),
+        track: Some(Track::Needs {
+            picks: vec!["Goliath".into(), "Tank Engine".into()],
+            progress: Progress::Far,
+        }),
+        condition: None,
+        items: vec![item(3078), item(3085), item(3153)],
+        ..archmage()
+    }
+}
+
+const PLAY: &str = "Alternate your two loop spells; keep the others ready so every refund lands on the loop.";
+const WHY: &str = "Goliath, Tank Engine and Heartsteel make you huge, size stretches Tongue Lash, and \
+                   Riftmaker turns health into AP.";
+
+/// The block at `at` with the tracker `combo` at one pick of three, nothing under it.
+fn block(at: PickAt, combo: Option<Combo>) -> PickBlock {
+    let count = combo.as_ref().map(|_| ChainCount { picked: 1, full: 3 });
+    PickBlock { at, combo, count, plan: None, maxed: None, cooldowns: vec![], fresh: true, why: None }
+}
+
+/// The overlay of a `w` × `h` client in `look` with `pick` up and nothing else.
+fn on(w: i32, h: i32, look: Look, pick: PickBlock) -> Overlay {
+    Overlay { client: client(w, h), look, pick: Some(pick), ..Overlay::default() }
+}
+
+/// A `side` × `side` PNG of one color.
+fn png(side: u32) -> Vec<u8> {
+    let img = image::RgbaImage::from_pixel(side, side, image::Rgba([200, 120, 40, 255]));
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+fn icons() -> ItemIcons {
+    let ids = [4629, 3118, 4005, 3032, 3078, 3085, 3153];
+    ItemIcons::new(augur_core::icons::Icons {
+        version: 1,
+        png: ids.iter().map(|id| (*id, png(48))).collect::<BTreeMap<_, _>>(),
+    })
+}
+
+/// What `overlay::paint` adds for `o` at `ppp` pixels per point, the second frame's (the first lays
+/// the fonts out).
+fn painted(o: &Overlay, ppp: f32) -> Vec<Shape> {
+    let ctx = Context::default();
+    fonts::install(&ctx, UiFaces::default());
+    let size = vec2(o.client.w as f32, o.client.h as f32) / ppp;
+    let mut input =
+        RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), ..Default::default() };
+    input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+    let mut icons = icons();
+    let mut shapes = Vec::new();
+    for _ in 0..2 {
+        let mut out = ctx.run_ui(input.clone(), |ui| crate::overlay::paint(ui.painter(), o, &mut icons));
+        out.textures_delta.clear();
+        shapes = out.shapes.into_iter().map(|c| c.shape).collect();
+    }
+    shapes
+}
+
+/// The block's scale on `o`'s client at `ppp`: the tracker's size, glanced.
+fn scale(o: &Overlay, ppp: f32) -> Scale {
+    Scale::new(o.client.h, ppp).sized(o.look.tracker).glanced()
+}
+
+/// Where `pick_rows` puts `o`'s block with the rows drawn in `shapes`.
+fn placed(o: &Overlay, ppp: f32, shapes: &[Shape]) -> PickPlace {
+    let b = o.pick.as_ref().expect("a block");
+    let rows =
+        |text: Option<&str>| text.and_then(|t| ink_starting(shapes, t)).map_or(0, |t| t.galley.rows.len());
+    let plan = rows(b.plan.as_deref().map(first_word));
+    let why = rows(b.why.as_ref().map(|w| first_word(w.named.as_deref().unwrap_or(&w.text))));
+    let cooldowns = !b.cooldowns.is_empty() && ink_starting(shapes, &b.cooldowns[0]).is_some();
+    pick_rows(b.at, b.combo.as_ref(), plan, cooldowns, why, scale(o, ppp))
+}
+
+fn first_word(text: &str) -> &str {
+    text.split_whitespace().next().unwrap_or_default()
+}
+
+fn texts(shapes: &[Shape]) -> Vec<&TextShape> {
+    shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Text(t) => Some(t),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Each outlined text once: its ink copy, the last of the copies that share its galley.
+fn inks(shapes: &[Shape]) -> Vec<&TextShape> {
+    let t = texts(shapes);
+    t.iter()
+        .enumerate()
+        .filter(|(i, s)| t.get(i + 1).is_none_or(|n| !Arc::ptr_eq(&n.galley, &s.galley)))
+        .map(|(_, s)| *s)
+        .collect()
+}
+
+/// The outlined text that is `text`.
+fn ink<'a>(shapes: &'a [Shape], text: &str) -> &'a TextShape {
+    let all = inks(shapes);
+    all.iter().copied().find(|t| t.galley.text() == text).unwrap_or_else(|| {
+        panic!("no {text:?} in {:?}", all.iter().map(|t| t.galley.text()).collect::<Vec<_>>())
+    })
+}
+
+/// The outlined text that starts with `start`.
+fn ink_starting<'a>(shapes: &'a [Shape], start: &str) -> Option<&'a TextShape> {
+    inks(shapes).into_iter().find(|t| t.galley.text().starts_with(start))
+}
+
+/// All copies of `t`'s text, in paint order: its drop, 8 outline copies, its ink.
+fn copies<'a>(shapes: &'a [Shape], t: &TextShape) -> Vec<&'a TextShape> {
+    texts(shapes).into_iter().filter(|s| Arc::ptr_eq(&s.galley, &t.galley)).collect()
+}
+
+/// Each section's text, colour, size and family.
+fn sections(t: &TextShape) -> Vec<(String, Color32, f32, FontFamily)> {
+    let job = &t.galley.job;
+    job.sections
+        .iter()
+        .map(|s| {
+            let range = usize::from(s.byte_range.start)..usize::from(s.byte_range.end);
+            (
+                job.text[range].to_string(),
+                s.format.color,
+                s.format.font_id.size,
+                s.format.font_id.family.clone(),
+            )
+        })
+        .collect()
+}
+
+fn circles(shapes: &[Shape]) -> Vec<&CircleShape> {
+    shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Circle(c) => Some(c),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The tracker's elliptical shades (`shade`).
+fn shades(shapes: &[Shape]) -> Vec<&Mesh> {
+    shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Mesh(m) if m.vertices.len() == 1 + 3 * SHADE_SEGMENTS => Some(&**m),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Where a turned text was set before its turn: its galley's top-left, unturned.
+fn unturned(t: &TextShape) -> Pos2 {
+    let a0 = Align2::LEFT_CENTER.pos_in_rect(&t.galley.rect).to_vec2();
+    t.pos + Rot2::from_angle(t.angle) * a0 - a0
+}
+
+/// The pick title's end and its baseline there, lifted by the −2° turn: where the marks (or the
+/// count's words) are set from.
+fn title_end(t: &TextShape) -> (f32, f32) {
+    let at = unturned(t);
+    let w = t.galley.size().x;
+    (at.x + w, at.y + crate::overlay::baseline(&t.galley) - w * 2f32.to_radians().sin())
+}
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.01
+}
+
+/// The pick title: the first brush text.
+fn title_ink(shapes: &[Shape]) -> &TextShape {
+    let brush = fonts::brush(1.0).family;
+    inks(shapes)
+        .into_iter()
+        .find(|t| t.galley.job.sections[0].format.font_id.family == brush)
+        .expect("a title")
+}
+
+#[test]
+fn the_block_paints_one_shade_the_tracker_its_plan_and_its_why_where_pick_rows_puts_them() {
+    let look = Look::default();
+    let mut b = block(at(1920, 1080, &look), Some(archmage()));
+    (b.plan, b.why) = (Some(PLAY.into()), Some(PickWhy { named: None, text: WHY.into() }));
+    let o = on(1920, 1080, look, b);
+    let shapes = painted(&o, 1.0);
+    let p = placed(&o, 1.0, &shapes);
+    let tracker = p.combo.as_ref().expect("a tracker");
+    // One shade, the block's: not the tracker's own under it.
+    let shade = shades(&shapes);
+    assert_eq!(shade.len(), 1, "one shade");
+    assert_eq!(shade[0].vertices[0].pos, p.shade.center());
+    assert!((shade[0].vertices[1 + 2 * SHADE_SEGMENTS].pos - p.shade.right_center()).length() < 1e-3);
+    assert_ne!(p.shade, tracker.shade, "rows added: one ellipse over them");
+    assert!(matches!(shapes[0], Shape::Mesh(_)), "the shade first, under everything");
+    // The tracker's rows where `pick_rows` stacks them.
+    let title = title_ink(&shapes);
+    let head = p.head.expect("a head");
+    assert_eq!(title.galley.text(), "Archmage loop");
+    assert_eq!(title.galley.job.sections[0].format.font_id, fonts::brush(26.0), "26 px at 1080p");
+    assert!(
+        near(unturned(title).x, head.left())
+            && near(unturned(title).y + title.galley.size().y / 2.0, head.center().y)
+    );
+    assert!((title.angle - TILT.to_radians()).abs() < 1e-6 && title.override_text_color == Some(INK));
+    assert_eq!(ink(&shapes, "haste 85 / 220").pos, tracker.track.expect("a goal").min);
+    assert_eq!(ink(&shapes, "Keep E at rank 1").pos, tracker.condition.expect("a hold").min);
+    let pictures: Vec<Rect> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Rect(r) if r.brush.is_some() => Some(r.rect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pictures, tracker.icons, "the icons");
+    // The plan under the icons: regular 13 px window text on 17 px rows, the sans outline and drop.
+    let plan = ink_starting(&shapes, "Alternate").expect("the plan");
+    assert_eq!(plan.pos, p.plan.expect("its rows").min);
+    assert_eq!(plan.override_text_color, Some(TEXT));
+    let format = &plan.galley.job.sections[0].format;
+    assert_eq!((format.font_id.clone(), format.line_height), (fonts::ui(PLAN_TYPE), Some(PLAN_ROW)));
+    assert!(plan.galley.size().x <= 300.0 + 0.01, "inside the plan's column");
+    let c = copies(&shapes, plan);
+    assert_eq!(c.len(), 10, "a drop, 8 outline copies, the ink");
+    assert_eq!(c[0].override_text_color, Some(Color32::from_black_alpha(128)));
+    assert!((c[0].pos - plan.pos - vec2(0.0, 2.0)).length() < 1e-4, "a drop 2 px below");
+    assert!(
+        c[1..9].iter().all(|t| t.override_text_color == Some(OUTLINE) && (t.pos - plan.pos).length() <= 1.5)
+    );
+    // The why under the plan: regular 13 px quiet.
+    let why = ink_starting(&shapes, "Goliath").expect("the why");
+    assert_eq!((why.pos, why.override_text_color), (p.why.expect("its rows").min, Some(QUIET)));
+    let format = &why.galley.job.sections[0].format;
+    assert_eq!((format.font_id.clone(), format.line_height), (fonts::ui(BODY), Some(place::COMBO_LINE)));
+    assert!(p.why.unwrap().top() > p.plan.unwrap().bottom(), "stacked as the rules say");
+}
+
+#[test]
+fn every_shape_of_a_block_lies_inside_its_mask_at_any_size_and_windows_scale() {
+    let mut five = Combo {
+        title: "Mystic Punch and the Boom and the Bass and every other chain".into(),
+        star: true,
+        ..archmage()
+    };
+    five.destiny = true;
+    let tracker = |combo: Combo, count: ChainCount| {
+        move |at: PickAt| {
+            let mut b = block(at, Some(combo.clone()));
+            (b.count, b.plan, b.maxed) =
+                (Some(count), Some(format!("{PLAY} {PLAY} {PLAY}")), Some("(510 maxed)".into()));
+            b.cooldowns = vec!["E 4.9 s".into(), "Q 5.4 s".into(), "W 7.6 s".into()];
+            b.why = Some(PickWhy {
+                named: Some("Courage of the Colossus chain".into()),
+                text: format!("{WHY} {WHY}"),
+            });
+            b
+        }
+    };
+    let alone = |at: PickAt| PickBlock {
+        why: Some(PickWhy { named: Some("Spark Veigar".into()), text: format!("{WHY} {WHY}") }),
+        ..block(at, None)
+    };
+    let blocks: Vec<Box<dyn Fn(PickAt) -> PickBlock>> = vec![
+        Box::new(tracker(archmage(), ChainCount { picked: 1, full: 3 })),
+        Box::new(tracker(five, ChainCount { picked: 2, full: 5 })),
+        Box::new(tracker(chain(), ChainCount { picked: 1, full: 6 })),
+        Box::new(alone),
+    ];
+    let mut cases = 0;
+    for (w, h, size) in [
+        (1920, 1080, 100),
+        (1024, 576, 100),
+        (1280, 720, 100),
+        (2560, 1440, 100),
+        (1920, 1200, 100),
+        (1920, 1080, 140),
+        (1024, 640, 75),
+    ] {
+        let look = look(w, h, size);
+        let at = at(w, h, &look);
+        let mask = Rect::from_min_size(
+            pos2(at.mask.x as f32, at.mask.y as f32),
+            vec2(at.mask.w as f32, at.mask.h as f32),
+        );
+        for make in &blocks {
+            for ppp in [1.0, 1.5] {
+                let shapes = painted(&on(w, h, look, make(at)), ppp);
+                assert!(shapes.len() > 10, "{w}x{h} at {size} % @{ppp}");
+                for shape in &shapes {
+                    let r = shape.visual_bounding_rect();
+                    let px = Rect::from_min_max(r.min * ppp, r.max * ppp);
+                    assert!(
+                        mask.expand(0.01).contains_rect(px),
+                        "{w}x{h} at {size} % @{ppp}: {px:?} out of {mask:?}: {shape:?}"
+                    );
+                }
+                cases += 1;
+            }
+        }
+    }
+    assert_eq!(cases, 7 * 4 * 2);
+}
+
+#[test]
+fn a_chain_with_no_rows_added_paints_the_tracker_s_own_shade_once() {
+    let look = Look::default();
+    let o = on(1920, 1080, look, block(at(1920, 1080, &look), Some(chain())));
+    let shapes = painted(&o, 1.0);
+    let p = placed(&o, 1.0, &shapes);
+    let shade = shades(&shapes);
+    assert_eq!(shade.len(), 1, "one shade");
+    assert_eq!(p.shade, p.combo.as_ref().expect("a tracker").shade, "the tracker's own");
+    assert_eq!(shade[0].vertices[0].pos, p.shade.center());
+    assert_eq!(ink(&shapes, "needs Goliath, Tank Engine").pos, p.combo.as_ref().unwrap().track.unwrap().min);
+    // Nothing at all to draw: nothing drawn (its mask stays blanked).
+    assert!(painted(&on(1920, 1080, look, block(at(1920, 1080, &look), None)), 1.0).is_empty());
+}
+
+#[test]
+fn a_kept_build_s_block_paints_no_numbers_and_its_rows_below_stay_put() {
+    let look = Look::default();
+    let mut fresh = block(at(1920, 1080, &look), Some(archmage()));
+    (fresh.plan, fresh.why) = (Some(PLAY.into()), Some(PickWhy { named: None, text: WHY.into() }));
+    let mut kept = fresh.clone();
+    kept.combo.as_mut().unwrap().track = Some(Track::blank(Progress::Far));
+    kept.fresh = false;
+    let (a, b) = (painted(&on(1920, 1080, look, fresh), 1.0), painted(&on(1920, 1080, look, kept), 1.0));
+    assert!(inks(&a).iter().any(|t| t.galley.text() == "haste 85 / 220"));
+    assert!(inks(&b).iter().all(|t| !t.galley.text().contains(" / ")), "no numbers, no \" / \"");
+    assert!(inks(&b).iter().all(|t| !t.galley.text().is_empty()), "the empty row draws nothing");
+    assert_eq!(texts(&a).len(), texts(&b).len() + 10, "only the progress row's text goes");
+    for start in ["Keep E", "Alternate", "Goliath"] {
+        let (x, y) = (ink_starting(&a, start).unwrap(), ink_starting(&b, start).unwrap());
+        assert_eq!(x.pos, y.pos, "{start}: it doesn't move");
+    }
+    let icons = |s: &[Shape]| {
+        s.iter().filter(|s| matches!(s, Shape::Rect(r) if r.brush.is_some())).cloned().collect::<Vec<_>>()
+    };
+    assert_eq!(icons(&a), icons(&b), "nor do the icons");
+}
+
+#[test]
+fn held_pips_are_filled_discs_in_the_chain_s_colour_and_needed_ones_open_quiet_rings() {
+    let look = Look::default();
+    for (picked, held) in [(1, FAR), (2, NEAR), (3, REACHED)] {
+        let mut b = block(at(1920, 1080, &look), Some(archmage()));
+        b.count = Some(ChainCount { picked, full: 3 });
+        let shapes = painted(&on(1920, 1080, look, b), 1.0);
+        let c = circles(&shapes);
+        // Each pip: its drop, its underlay, then a disc (held) or a disc with a dark centre (needed).
+        let mut at = 0;
+        let mut pips = Vec::new();
+        for k in 0..3 {
+            let n = if k < picked { 3 } else { 4 };
+            pips.push(&c[at..at + n]);
+            at += n;
+        }
+        assert_eq!(at, c.len(), "{picked} of 3: three pips and nothing else");
+        let (end, base) = title_end(title_ink(&shapes));
+        for (k, pip) in pips.iter().enumerate() {
+            let (drop, under, disc) = (pip[0], pip[1], pip[2]);
+            let r = PIP / 2.0;
+            // The shape first: a filled disc, or a ring 2.2 px thick around a dark centre.
+            assert_eq!(pip.len() == 3, (k as u32) < picked, "{picked}: pip {k}");
+            assert!(near(disc.radius, r) && pip.iter().all(|c| c.stroke.is_empty()), "{picked}: pip {k}");
+            if let Some(centre) = pip.get(3) {
+                assert!(
+                    near(centre.radius, r - 2.2) && centre.fill == OUTLINE && centre.center == disc.center
+                );
+            }
+            // Then the colour: held in the chain's state colour, needed quiet.
+            assert_eq!(disc.fill, if (k as u32) < picked { held } else { QUIET }, "{picked}: pip {k}");
+            assert_eq!((under.fill, under.center), (OUTLINE, disc.center));
+            assert!(near(under.radius, r + 1.5));
+            assert_eq!(
+                (drop.fill, drop.center),
+                (Color32::from_black_alpha(128), disc.center + vec2(0.0, 2.0))
+            );
+            assert!(near(drop.radius, r + 1.5));
+            // 11 px after the title, 15 px apart, centres 7 px over the baseline on its −2° line.
+            let x = end + PIP_GAP + k as f32 * PIP_STEP + r;
+            let y = base - (x - end) * 2f32.to_radians().tan() - PIP_UP;
+            assert!(
+                (disc.center - pos2(x, y)).length() < 0.01,
+                "{picked}: pip {k} at {:?}, not {:?}",
+                disc.center,
+                pos2(x, y)
+            );
+        }
+    }
+    // No count: no marks.
+    let mut b = block(at(1920, 1080, &look), Some(archmage()));
+    b.count = None;
+    assert!(circles(&painted(&on(1920, 1080, look, b), 1.0)).is_empty());
+}
+
+/// The pips' ink discs: each pip's third circle (held) and its quiet ring (needed).
+fn discs<'a>(c: &[&'a CircleShape]) -> Vec<&'a CircleShape> {
+    c.iter().copied().filter(|c| c.fill != OUTLINE && c.fill != Color32::from_black_alpha(128)).collect()
+}
+
+#[test]
+fn a_long_title_gives_way_to_the_marks_which_are_never_cut() {
+    let look = Look::default();
+    let long = "Upgrade Sword of Blossoming Dawn and Everything After";
+    let mut b = block(at(1920, 1080, &look), Some(Combo { title: long.into(), ..archmage() }));
+    b.count = Some(ChainCount { picked: 1, full: 4 });
+    let o = on(1920, 1080, look, b);
+    let shapes = painted(&o, 1.0);
+    let head = placed(&o, 1.0, &shapes).head.expect("a head");
+    let title = title_ink(&shapes);
+    let text = title.galley.text();
+    let kept = text.strip_suffix('…').expect("cut");
+    assert!(
+        long.starts_with(kept) && long[kept.len()..].starts_with(' ') && !kept.ends_with(' '),
+        "{text:?}: at a word"
+    );
+    let run = PIP_GAP + 3.0 * PIP_STEP + PIP;
+    assert!(title.galley.size().x <= head.width() - run + 0.01, "{text:?} leaves the marks their room");
+    // The next word wouldn't have fit.
+    let next = long[kept.len()..].trim_start().split(' ').next().unwrap();
+    let wider = painted(
+        &on(
+            1920,
+            1080,
+            look,
+            PickBlock {
+                combo: Some(Combo { title: format!("{kept} {next}"), ..archmage() }),
+                ..o.pick.clone().unwrap()
+            },
+        ),
+        1.0,
+    );
+    assert!(title_ink(&wider).galley.text().ends_with('…'), "the next word doesn't fit either");
+    // Four marks, whole, inside the head.
+    let d = discs(&circles(&shapes));
+    assert_eq!(d.len(), 4);
+    assert!(
+        d.iter().all(|c| near(c.radius, PIP / 2.0) && c.center.x + c.radius <= head.right() + 0.01),
+        "{d:?}"
+    );
+}
+
+#[test]
+fn a_chain_of_six_writes_its_count_after_the_title_in_words() {
+    let look = Look::default();
+    for title in ["Bruiser chain", "Upgrade Sword of Blossoming Dawn and Everything After"] {
+        let mut b = block(at(1920, 1080, &look), Some(Combo { title: title.into(), ..chain() }));
+        b.count = Some(ChainCount { picked: 2, full: 6 });
+        let o = on(1920, 1080, look, b);
+        let shapes = painted(&o, 1.0);
+        assert!(circles(&shapes).is_empty(), "past five: no marks");
+        let words = ink(&shapes, "2 of 6");
+        let strong = fonts::strong(1.0).family;
+        assert_eq!(
+            sections(words),
+            vec![("2".into(), FAR, NUMBER, strong.clone()), (" of 6".into(), QUIET, BODY, strong)],
+            "the number in the chain's state colour, the rest quiet"
+        );
+        assert_eq!((words.angle, words.override_text_color), (0.0, None), "not turned, each part its colour");
+        let (end, base) = title_end(title_ink(&shapes));
+        assert!(near(words.pos.x, end + 9.0), "{title}: 9 px after the title");
+        assert!(
+            near(words.pos.y + crate::overlay::baseline(&words.galley), base),
+            "{title}: on its baseline"
+        );
+        let head = placed(&o, 1.0, &shapes).head.expect("a head");
+        assert!(
+            words.pos.x + words.galley.size().x <= head.right() + 0.01,
+            "{title}: never cut, inside the head"
+        );
+        assert_eq!(copies(&shapes, words).len(), 10, "the sans outline and drop");
+    }
+}
+
+/// The title's room in the head of a ✦ chain of five on a `w` × `h` client at `size` percent,
+/// when the block fits there: its column less the ✦'s indent and the pips' run.
+fn head_room(w: i32, h: i32, size: u32) -> Option<f32> {
+    let look = look(w, h, size);
+    let at = pick_fits(client(w, h), Layout::Three, &look, Scale::new(h, 1.0))?;
+    let s = Scale::new(h, 1.0).sized(look.tracker).glanced();
+    let title = pick_title(s);
+    Some(at.col - s.len(STAR_TEXT) * title / s.len(TITLE) - place::pick_marks(5, title, s).expect("marks"))
+}
+
+#[test]
+fn the_narrowest_real_head_keeps_its_five_pips_whole_inside_the_column() {
+    // Every screen and tracker size the block fits at: the head with the least room for its title.
+    let screens = [
+        (1024, 576),
+        (1280, 720),
+        (1366, 768),
+        (1600, 900),
+        (1920, 1080),
+        (2560, 1440),
+        (3840, 2160),
+        (1024, 640),
+        (1280, 800),
+        (1440, 900),
+        (1680, 1050),
+        (1920, 1200),
+        (2560, 1600),
+        (1024, 768),
+        (1440, 1080),
+        (1280, 1024),
+        (1440, 960),
+        (2560, 1080),
+        (3440, 1440),
+        (5120, 1440),
+    ];
+    let mut fitting: Vec<(f32, i32, i32, u32)> = Vec::new();
+    for (w, h) in screens {
+        for size in (75..=145).step_by(5) {
+            fitting.extend(head_room(w, h, size).map(|room| (room, w, h, size)));
+        }
+    }
+    fitting.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (room, w, h, size) = fitting[0];
+    println!(
+        "the narrowest head of {} that fit: {w}x{h} at {size} %, {room:.1} px for the title",
+        fitting.len()
+    );
+    assert!(
+        fitting.len() > 100 && room > 40.0,
+        "{} fit; the narrowest: {w}x{h} at {size} %, {room} px",
+        fitting.len()
+    );
+    // 1024x640 at 75 %: the tracker's column grown by the floored plan type, 141 px.
+    let named = head_room(1024, 640, 75).expect("fits");
+    assert!((60.0..61.0).contains(&named), "{named}");
+    for (w, h, size) in [(w, h, size), (1024, 640, 75)] {
+        let look = look(w, h, size);
+        let at = at(w, h, &look);
+        let s = Scale::new(h, 1.0).sized(look.tracker).glanced();
+        let title = pick_title(s);
+        let r = PIP * pip_scale(title, s) / 2.0;
+        let room = head_room(w, h, size).expect("fits");
+        for name in ["Steel Your Heart chain", "Courage of the Colossus chain", "Ox"] {
+            let mut b = block(at, Some(Combo { title: name.into(), star: true, ..archmage() }));
+            b.count = Some(ChainCount { picked: 2, full: 5 });
+            let o = on(w, h, look, b);
+            let shapes = painted(&o, 1.0);
+            let head = placed(&o, 1.0, &shapes).head.expect("a head");
+            let d = discs(&circles(&shapes));
+            let case = format!("{w}x{h} at {size} %, {name}");
+            assert_eq!(d.len(), 5, "{case}: five pips");
+            assert!(d.iter().all(|c| near(c.radius, r)), "{case}: whole, {r} px");
+            let inside = |c: &&CircleShape| {
+                c.center.x - c.radius >= head.left() && c.center.x + c.radius <= head.right() + 0.01
+            };
+            assert!(d.iter().all(inside), "{case}: {d:?} in {head:?}");
+            assert!(title_ink(&shapes).galley.size().x <= room + 0.01, "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_full_width_head_s_five_pips_stay_in_the_title_row_and_its_ink_margin_at_1080p_and_1440p() {
+    // Short words, so the cut title runs to within a word of its room: the turn lifts the last pip most.
+    let title = "Oh my oh my oh my oh my oh my oh my oh my oh my oh my oh my oh my oh my";
+    for (w, h) in [(1920, 1080), (2560, 1440)] {
+        let look = Look::default();
+        let mut b = block(at(w, h, &look), Some(Combo { title: title.into(), ..archmage() }));
+        b.count = Some(ChainCount { picked: 2, full: 5 });
+        let o = on(w, h, look, b);
+        let shapes = painted(&o, 1.0);
+        let p = placed(&o, 1.0, &shapes);
+        let head = p.head.expect("a head");
+        let s = scale(&o, 1.0);
+        let run = place::pick_marks(5, pick_title(s), s).expect("marks");
+        let shown = title_ink(&shapes).galley.size().x;
+        assert!(
+            shown > head.width() - run - s.len(30.0),
+            "{w}x{h}: a full head, {shown} of {}",
+            head.width() - run
+        );
+        let margin = head.expand(s.fixed(5.0));
+        let c = circles(&shapes);
+        assert_eq!(c.len(), 2 * 3 + 3 * 4);
+        for circle in &c {
+            let r = Shape::Circle(**circle).visual_bounding_rect();
+            assert!(margin.contains_rect(r), "{w}x{h}: {r:?} out of the title row and its margin {margin:?}");
+            assert!(p.ink.contains_rect(r), "{w}x{h}: {r:?} out of the ink {:?}", p.ink);
+        }
+        for d in discs(&c) {
+            assert!(d.center.x + d.radius <= head.right() + 0.01, "{w}x{h}: inside the column");
+        }
+    }
+}
+
+#[test]
+fn the_cooldowns_ride_the_progress_row_while_it_fits_the_tracker_s_column_else_take_their_own() {
+    let look = Look::default();
+    let base = |maxed: Option<&str>, cooldowns: &[&str]| {
+        let mut b = block(at(1920, 1080, &look), Some(archmage()));
+        b.maxed = maxed.map(String::from);
+        b.cooldowns = cooldowns.iter().map(|c| c.to_string()).collect();
+        b.plan = Some(PLAY.into());
+        on(1920, 1080, look, b)
+    };
+    // "(… maxed)" after the target, then the cooldowns after " · ", in the row's quiet.
+    let o = base(Some("(510 maxed)"), &["Q 5.4 s"]);
+    let shapes = painted(&o, 1.0);
+    let row = ink(&shapes, "haste 85 / 220 (510 maxed) · Q 5.4 s");
+    let strong = fonts::strong(1.0).family;
+    assert_eq!(
+        sections(row),
+        vec![
+            ("haste ".into(), QUIET, BODY, strong.clone()),
+            ("85".into(), FAR, NUMBER, strong.clone()),
+            (" / 220 (510 maxed) · Q 5.4 s".into(), QUIET, BODY, strong.clone()),
+        ]
+    );
+    assert!(row.galley.size().x <= COMBO_WIDTH, "it fits the tracker's column");
+    let p = placed(&o, 1.0, &shapes);
+    assert_eq!(
+        (p.cooldowns, row.pos),
+        (None, p.combo.as_ref().unwrap().track.unwrap().min),
+        "no row of their own"
+    );
+    // Too long for the tracker's column: their own quiet row under it, each whole; the hold moves down.
+    let long = ["E 4.9 s", "Q 5.4 s", "W 7.6 s", "R 98.2 s"];
+    let o = base(Some("(510 maxed)"), &long);
+    let shapes = painted(&o, 1.0);
+    let row = ink(&shapes, "haste 85 / 220 (510 maxed)");
+    let own = ink(&shapes, "E 4.9 s, Q 5.4 s, W 7.6 s, R 98.2 s");
+    let p = placed(&o, 1.0, &shapes);
+    let rect = p.cooldowns.expect("their own row");
+    assert_eq!((own.pos, own.override_text_color), (rect.min, Some(QUIET)));
+    assert_eq!(sections(own)[0].3, strong, "the row's semibold");
+    assert_eq!(rect.top(), p.combo.as_ref().unwrap().track.unwrap().bottom(), "right under the progress row");
+    assert_eq!(ink(&shapes, "Keep E at rank 1").pos.y, p.combo.as_ref().unwrap().condition.unwrap().top());
+    // The joined row's width, as the painter measures it.
+    let joined = |cooldowns: &[&str]| {
+        measured(|painter| {
+            let s = Scale::new(1080, 1.0);
+            let row = Rect::from_min_size(Pos2::ZERO, vec2(COMBO_WIDTH, s.row(COMBO_TRACK, NUMBER)));
+            let suffix = format!(" (510 maxed) · {}", cooldowns.join(", "));
+            track_line(painter, &archmage().track.unwrap(), row, s, Some(&suffix)).unwrap().size().x
+        })
+    };
+    assert!(joined(&long) > COMBO_WIDTH, "the joined row is wider than the tracker's column");
+    assert!(row.galley.size().x <= COMBO_WIDTH);
+    // Judged against the tracker's column, not the plan's: a row that fits the plan's 300 px but
+    // not the tracker's 240 still gives the cooldowns their own row.
+    let mid = ["E 4.9 s", "Q 5.4 s"];
+    assert!(joined(&mid) > COMBO_WIDTH && joined(&mid) <= 300.0, "{}", joined(&mid));
+    let o = base(Some("(510 maxed)"), &mid);
+    let shapes = painted(&o, 1.0);
+    assert_eq!(
+        ink(&shapes, "E 4.9 s, Q 5.4 s").pos,
+        placed(&o, 1.0, &shapes).cooldowns.expect("own row").min
+    );
+    // A kept build has neither: the empty row, no cooldowns.
+    let mut kept = base(None, &[]);
+    kept.pick.as_mut().unwrap().combo.as_mut().unwrap().track = Some(Track::blank(Progress::Far));
+    let shapes = painted(&kept, 1.0);
+    assert!(inks(&shapes).iter().all(|t| !t.galley.text().contains("haste")));
+}
+
+/// `f` on a painter whose fonts are laid out.
+fn measured<T: Default>(f: impl Fn(&Painter) -> T) -> T {
+    let ctx = Context::default();
+    fonts::install(&ctx, UiFaces::default());
+    let mut out = T::default();
+    for frame in 0..2 {
+        let mut o = ctx.run_ui(RawInput::default(), |ui| {
+            if frame == 1 {
+                out = f(ui.painter());
+            }
+        });
+        o.textures_delta.clear();
+    }
+    out
+}
+
+#[test]
+fn with_no_tracker_the_named_why_stands_alone_at_the_tracker_s_spot() {
+    let look = Look::default();
+    let why = PickWhy { named: Some("Spark Veigar".into()), text: WHY.into() };
+    let o = on(1920, 1080, look, PickBlock { why: Some(why), ..block(at(1920, 1080, &look), None) });
+    let shapes = painted(&o, 1.0);
+    let p = placed(&o, 1.0, &shapes);
+    let text = ink_starting(&shapes, "Spark Veigar: ").expect("the named why");
+    assert_eq!(inks(&shapes).len(), 1, "no title, nothing else");
+    assert_eq!(text.pos, pos2(34.0, 360.0), "at the tracker's spot");
+    assert_eq!(text.pos, p.why.unwrap().min);
+    let s = sections(text);
+    assert_eq!(
+        (s[0].0.as_str(), s[0].1, &s[0].3),
+        ("Spark Veigar: ", TEXT, &fonts::strong(1.0).family),
+        "its style in semibold window text"
+    );
+    assert_eq!((s[1].1, &s[1].3), (QUIET, &fonts::ui(1.0).family), "the why regular and quiet");
+    assert_eq!(text.override_text_color, None, "each part its colour");
+    assert_eq!(shades(&shapes).len(), 1);
+    assert!(circles(&shapes).is_empty(), "no marks without a tracker");
+    // A why for another style under a tracker is named the same way.
+    let mut b = block(at(1920, 1080, &look), Some(archmage()));
+    b.why = Some(PickWhy { named: Some("Big Tahm".into()), text: WHY.into() });
+    let shapes = painted(&on(1920, 1080, look, b), 1.0);
+    assert_eq!(sections(ink_starting(&shapes, "Big Tahm: ").expect("named"))[0].1, TEXT);
+}
+
+#[test]
+fn every_row_of_the_block_keeps_to_the_glance_floor_and_its_title_to_its_own() {
+    let b = |w: i32, h: i32, look: Look| {
+        let mut b = block(at(w, h, &look), Some(Combo { star: true, ..archmage() }));
+        (b.plan, b.maxed) = (Some(PLAY.into()), Some("(510 maxed)".into()));
+        b.cooldowns = vec!["E 4.9 s".into(), "Q 5.4 s".into(), "W 7.6 s".into(), "R 98.2 s".into()];
+        b.why = Some(PickWhy { named: Some("Big Tahm".into()), text: WHY.into() });
+        on(w, h, look, b)
+    };
+    let brush = fonts::brush(1.0).family;
+    for (o, ppp, title) in [
+        (b(1024, 576, Look::default()), 1.0, 16.0),
+        (b(1024, 576, Look::default()), 1.5, 16.0),
+        (b(1920, 1080, look(1920, 1080, 75)), 1.0, 19.5),
+        (b(1280, 720, Look::default()), 1.25, 26.0 * 720.0 / 1080.0),
+    ] {
+        let shapes = painted(&o, ppp);
+        let all: Vec<_> = inks(&shapes).iter().flat_map(|t| sections(t)).collect();
+        assert!(all.len() > 8, "{:?}", o.client);
+        for (text, _, size, family) in &all {
+            let px = size * ppp;
+            if *family == brush {
+                assert!(near(px, title), "{:?} @{ppp}: the title {px} px", o.client);
+            } else {
+                assert!(px >= 12.0 - 1e-3, "{:?} @{ppp}: {text:?} at {px} px", o.client);
+            }
+        }
+    }
+    // The fight at 75 % keeps today's 10 px floor; the pick's rows, 12.
+    let s = Scale::new(1080, 1.0).sized(75);
+    assert_eq!((s.text(BODY), s.glanced().text(BODY)), (10.0, 12.0));
+}
+
+#[test]
+fn the_word_cut_keeps_whole_rows_balanced_and_cuts_at_a_word_past_its_rows() {
+    let col = 300.0;
+    let font = fonts::ui(13.0);
+    let too_long = format!("{WHY} {WHY} {WHY} {WHY}");
+    let (short, two, cut, narrower, next) = measured(|painter| {
+        let rows =
+            |text: &str, w: f32| painter.layout_job(sentence(None, text, &font, TEXT, None, w)).rows.len();
+        let short = wrap(painter, None, "Grow huge", &font, col, PLAN_ROWS);
+        let two = wrap(painter, None, PLAY, &font, col, PLAN_ROWS);
+        let cut = wrap(painter, None, &too_long, &font, col, PLAN_ROWS);
+        let narrower = (rows(&two.text, two.width - 0.5), rows(&cut.text, cut.width - 0.5), rows(PLAY, col));
+        // The cut keeps the most words: one more and it takes five rows.
+        let kept = cut.text.trim_end_matches('…');
+        let more = too_long[kept.len()..].trim_start().split(' ').next().unwrap_or_default();
+        let next = rows(&format!("{kept} {more}…"), col);
+        (Some(short), Some(two), Some(cut), narrower, next)
+    });
+    let short = short.unwrap();
+    assert_eq!(
+        short,
+        Wrap { text: "Grow huge".into(), width: col, rows: 1, whole: true },
+        "one row: whole, unbalanced"
+    );
+    let two = two.unwrap();
+    assert!(two.whole && two.text == PLAY && two.rows == narrower.2 && two.rows >= 2, "{two:?}");
+    assert!(
+        two.width < col && narrower.0 > two.rows,
+        "balanced: the narrowest wrap with its rows: {two:?} {narrower:?}"
+    );
+    let cut = cut.unwrap();
+    assert!(!cut.whole && cut.rows == PLAN_ROWS, "{cut:?}");
+    let kept = cut.text.strip_suffix('…').expect("dots");
+    assert!(
+        too_long.starts_with(kept) && !kept.ends_with(' ') && too_long[kept.len()..].starts_with(' '),
+        "at a word: {cut:?}"
+    );
+    assert_eq!(next, PLAN_ROWS + 1, "the most words that fit");
+    assert!(cut.width < col && narrower.1 > PLAN_ROWS, "balanced on its four rows: {cut:?}");
+    assert_eq!(WHY_ROWS, PLAN_ROWS);
+}
+
+#[test]
+fn the_cut_is_kept_in_egui_s_memory_by_sentence_width_size_and_face_and_cleared_past_64() {
+    let ctx = Context::default();
+    fonts::install(&ctx, UiFaces::default());
+    let kept = |ctx: &Context| ctx.data_mut(|d| d.get_temp::<Wraps>(wraps_id())).map_or(0, |w| w.0.len());
+    for frame in 0..2 {
+        let mut out = ctx.run_ui(RawInput::default(), |ui| {
+            let painter = ui.painter();
+            if frame == 0 {
+                return;
+            }
+            let font = fonts::ui(13.0);
+            let first = wrap(painter, None, PLAY, &font, 300.0, 4);
+            assert_eq!(kept(painter.ctx()), 1);
+            assert_eq!(wrap(painter, None, PLAY, &font, 300.0, 4), first, "the same, kept");
+            assert_eq!(kept(painter.ctx()), 1, "found, not laid out again");
+            // Each of these is another entry: the style's name, the width, the size, the face.
+            wrap(painter, Some("Big Tahm"), PLAY, &font, 300.0, 4);
+            wrap(painter, None, PLAY, &font, 299.0, 4);
+            wrap(painter, None, PLAY, &fonts::ui(12.0), 300.0, 4);
+            wrap(painter, None, PLAY, &fonts::strong(13.0), 300.0, 4);
+            assert_eq!(kept(painter.ctx()), 5);
+            for k in 5..WRAPS {
+                wrap(painter, None, &format!("{PLAY} {k}"), &font, 300.0, 4);
+            }
+            assert_eq!(kept(painter.ctx()), WRAPS, "64 kept");
+            wrap(painter, None, "one more", &font, 300.0, 4);
+            assert_eq!(kept(painter.ctx()), 1, "past 64, cleared whole");
+        });
+        out.textures_delta.clear();
+    }
+    assert_eq!(WRAPS, 64);
+}
+
+/// The fallback hold line a later list gives the champions without a hold of their own. Named
+/// here, once, until the list's own constant replaces it.
+const LOOP_TIP: &str = "Two spells, close cooldowns";
+
+/// A why far too long for four rows, so the check is seen to fail.
+const TOO_LONG: &str = "Shield of Durand charges in place like a channel, so Don't Change the Channel adds \
+                        shields; Bread And Jam brings W back, and every other augment you pick on the way \
+                        makes it longer, until no block could hold it in four rows of any column you could \
+                        give it.";
+
+#[test]
+fn every_shipped_play_line_and_why_fits_whole_in_four_rows_at_1080p_and_576p_cuts_are_counted() {
+    // Measured in the sans `UiFaces::default()` installs; Windows draws Segoe UI, which the 8 %
+    // spare (`col × 0.92`) holds, as the lines above the cards do.
+    let (list, _) = augur_core::styles::StylePack::from_json(include_str!("../../../data/styles.json"))
+        .expect("the shipped list loads");
+    let one = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let plans: Vec<String> = list.styles.iter().map(|s| one(&s.play)).filter(|p| !p.is_empty()).collect();
+    let whys: Vec<(String, String)> = list
+        .styles
+        .iter()
+        .filter(|s| !s.why.trim().is_empty())
+        .map(|s| (s.name.clone(), s.why.clone()))
+        .collect();
+    assert!(plans.len() >= 60 && whys.len() >= 60, "{} plans, {} whys", plans.len(), whys.len());
+    // Each client's cuts: plans, whys alone, whys named by their style, the hold line, the control.
+    let counts = |w: i32, h: i32| {
+        let s = Scale::new(h, 1.0).glanced();
+        let col = at(w, h, &Look::default()).col * 0.92;
+        let tc = s.len(COMBO_WIDTH) * 0.92;
+        measured(|painter| {
+            let (plan, why) = (fonts::ui(s.text(PLAN_TYPE)), fonts::ui(s.text(BODY)));
+            let cut = |name: Option<&str>, text: &str, font: &FontId| {
+                !wrap(painter, name, text, font, col, 4).whole
+            };
+            let plans: Vec<&String> = plans.iter().filter(|p| cut(None, p, &plan)).collect();
+            let alone: Vec<&String> =
+                whys.iter().filter(|(_, w)| cut(None, w, &why)).map(|(n, _)| n).collect();
+            let named: Vec<&String> =
+                whys.iter().filter(|(n, w)| cut(Some(n), w, &why)).map(|(n, _)| n).collect();
+            let (hold, _) = fonts::strong_italic(painter.ctx(), s.text(BODY));
+            let hold = crate::overlay::cut(LOOP_TIP, tc, measure(painter, &hold)) != LOOP_TIP;
+            let control = cut(None, TOO_LONG, &why);
+            Some((
+                plans.len(),
+                alone.len(),
+                named.len(),
+                hold,
+                control,
+                format!("{plans:?} {alone:?} {named:?}"),
+            ))
+        })
+        .expect("measured")
+    };
+    let (plans_cut, alone, named, hold, control, which) = counts(1920, 1080);
+    let (p, w) = (plans.len(), whys.len());
+    println!(
+        "1080p, col × 0.92: plans cut {plans_cut} of {p}, whys {alone} of {w}, named {named}; hold: {hold}"
+    );
+    assert!(control, "a why too long for four rows is cut: the check is seen to fail");
+    assert_eq!((plans_cut, alone, named, hold), (0, 0, 0, false), "at 1080p every line is whole: {which}");
+    let (plans_cut, alone, named, hold, control, _) = counts(1024, 576);
+    println!(
+        "576p, col × 0.92: plans cut {plans_cut} of {p}, whys {alone} of {w}, named {named}; hold: {hold}"
+    );
+    assert!(control);
+}

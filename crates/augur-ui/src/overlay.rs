@@ -2,7 +2,8 @@
 //! rising from its bottom edge, a pen stroke, the brush grade at −3° with its win rate at its foot
 //! and a margin note in the sans. Clean: the same scrim, an upright sans letter with its rate,
 //! and the note. Minimal: the rate alone and a smaller note. Above the cards, two lines in Caveat on an
-//! edgeless shade; without cards, the combo tracker at the left edge (`combo`); in champion select,
+//! edgeless shade, or beside them, where it fits, the pick block (`combo::paint_pick`); without
+//! cards, the combo tracker at the left edge (`combo`); in champion select,
 //! a win rate in the sans under each bench portrait. Every effect is plain egui: meshes with vertex
 //! colors, triangle strips and offset copies of the text, no blur. `paint` draws an `Overlay` on
 //! the overlay window's painter.
@@ -127,8 +128,9 @@ impl ItemIcons {
 }
 
 /// Paint `overlay` on `painter`, the overlay window's, which covers League's client area, at its
-/// look (`Overlay::look`): the card notes in their look and size with the lines above them, the
-/// tracker at its size and spot. The cards win: with card marks up, the tracker isn't drawn.
+/// look (`Overlay::look`): the card notes in their look and size with the lines above them (or the
+/// pick block beside them, `Overlay::pick`), the tracker at its size and spot. The cards win: with
+/// card marks up, the tracker isn't drawn.
 pub fn paint(painter: &Painter, overlay: &Overlay, icons: &mut ItemIcons) {
     paint_with(painter, overlay, icons, true);
 }
@@ -150,7 +152,10 @@ fn paint_with(painter: &Painter, overlay: &Overlay, icons: &mut ItemIcons, shade
     for card in &overlay.cards {
         paint_card(painter, card, s, look.card_look);
     }
-    if let Some(row) = overlay.row
+    // Where the pick block fits beside the cards, it stands in for the lines above them.
+    if let Some(block) = &overlay.pick {
+        crate::combo::paint_pick(painter, block, base.sized(look.tracker), icons);
+    } else if let Some(row) = overlay.row
         && !overlay.cards.is_empty()
         && !overlay.under.is_empty()
     {
@@ -438,7 +443,7 @@ fn mark_line(painter: &Painter, text: &str, color: Color32, s: Scale) -> Arc<Gal
 }
 
 /// Where `galley`'s first line sits, from its top: its first glyph's baseline.
-fn baseline(galley: &Galley) -> f32 {
+pub(crate) fn baseline(galley: &Galley) -> f32 {
     let first = galley.rows.first().and_then(|r| r.row.glyphs.first().map(|g| r.pos.y + g.pos.y));
     first.unwrap_or(galley.size().y)
 }
@@ -1970,6 +1975,82 @@ mod tests {
             }
         }
         assert_eq!(smallest, 10.0, "Minimal's note at 65 %, floored");
+    }
+
+    #[test]
+    fn where_the_block_fits_it_stands_in_for_the_lines_above_the_cards_and_else_they_are_today_s() {
+        use augur_core::combo::{ChainCount, Progress, Track};
+        use augur_core::overlay::{Look, PickBlock, PickWhy};
+        let f = frames(Layout::Three);
+        let cards = Overlay {
+            client: CLIENT,
+            cards: (0..3)
+                .map(|i| Card { frame: f[i], grade: Grade::Letter('B'), win_rate: Some(50.1), note: None })
+                .collect(),
+            row: Some(geometry::Rect { x: f[0].x, w: f[2].x + f[2].w - f[0].x, ..f[0] }),
+            under: vec!["Archmage loop: alternate Q and E".into(), "haste 85 / 220".into()],
+            ..Overlay::default()
+        };
+        let at =
+            place::pick_fits(CLIENT, Layout::Three, &Look::default(), Scale::new(1080, 1.0)).expect("fits");
+        let combo = tracker(false, &[(4629, "Cosmic Drive")]).combo.map(|c| Combo {
+            track: Some(Track::Stat {
+                label: "haste".into(),
+                now: "85".into(),
+                target: "220".into(),
+                progress: Progress::Far,
+            }),
+            ..c
+        });
+        let block = PickBlock {
+            at,
+            combo,
+            count: Some(ChainCount { picked: 1, full: 3 }),
+            plan: Some("Alternate your two loop spells".into()),
+            maxed: None,
+            cooldowns: vec![],
+            fresh: true,
+            why: Some(PickWhy { named: None, text: "Every refund lands on the loop".into() }),
+        };
+        // The block: the card marks, then the block as it paints alone, and nothing above the cards.
+        let with = painted(&Overlay { pick: Some(block.clone()), ..cards.clone() }, 1.0);
+        let marks = painted(&Overlay { under: vec![], row: None, ..cards.clone() }, 1.0);
+        let alone = painted(&Overlay { client: CLIENT, pick: Some(block), ..Overlay::default() }, 1.0);
+        assert!(!alone.is_empty());
+        // A text by what it says and where (its glyphs sit elsewhere in the font atlas once the
+        // cards' are in it), every other shape as it is.
+        let sketch = |shapes: &[Shape]| -> Vec<String> {
+            let one = |s: &Shape| match s {
+                Shape::Text(t) => {
+                    format!("{:?} {:?} {} {:?}", t.galley.job, t.pos, t.angle, t.override_text_color)
+                }
+                other => format!("{other:?}"),
+            };
+            shapes.iter().map(one).collect()
+        };
+        assert_eq!(sketch(&with), sketch(&[marks.clone(), alone].concat()), "the marks, then the block");
+        let hand = fonts::hand(1.0).family;
+        assert!(
+            texts(&with).iter().all(|t| t.galley.job.sections[0].format.font_id.family != hand),
+            "no line above"
+        );
+        // Without it, today's lines above the cards, three cards or four, the why on line 2.
+        let lines = painted(&cards, 1.0);
+        assert!(lines.len() > marks.len() && lines[..marks.len()] == marks[..]);
+        let four = frames(Layout::Four);
+        let o = Overlay {
+            cards: (0..4)
+                .map(|i| Card { frame: four[i], grade: Grade::Letter('B'), win_rate: None, note: None })
+                .collect(),
+            row: Some(geometry::Rect { x: four[0].x, w: four[3].x + four[3].w - four[0].x, ..four[0] }),
+            under: vec!["Archmage loop: alternate Q and E".into(), "Every refund lands on the loop".into()],
+            ..cards.clone()
+        };
+        let shown: Vec<String> = inked(&painted(&o, 1.0)).into_iter().map(|(t, _)| t).collect();
+        assert_eq!(
+            shown[shown.len() - 2..],
+            ["Archmage loop: alternate Q and E", "Every refund lands on the loop"]
+        );
     }
 
     #[test]

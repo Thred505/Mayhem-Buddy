@@ -5,18 +5,26 @@
 //! a quiet "×2" after a starting item to buy twice), or as item path rows (four icons, an owned one
 //! dimmed with a ✓, and the path's ± after them, a quiet "popular" after the Start's most-played row).
 //! On an edgeless elliptical shade; every effect is plain egui, with no blur.
+//!
+//! At a card pick, where it fits beside the cards, the tracker stays as the pick block
+//! (`paint_pick`): its title louder with the chain's picks as pips after it, and the plan and the
+//! why in regular sans under its icons, all on one shade.
 
 use crate::overlay::{
-    HAND_OUTLINE, ItemIcons, SANS_OUTLINE, balance, cut, icon, measure, outlined_at, scrim_color,
+    HAND_OUTLINE, ItemIcons, SANS_OUTLINE, balance, baseline, cut, icon, measure, outlined_at, scrim_color,
 };
 use crate::place::{self, ComboPlace, Scale};
 use crate::theme::{CONDITION, FAR, INK, NEAR, OUTLINE, QUIET, REACHED, TEXT};
 use crate::{brand, fonts};
 use augur_core::builds::{PathRow, lift_number};
-use augur_core::combo::{Combo, Progress, Track};
+use augur_core::combo::{ChainCount, Combo, Progress, Track};
+use augur_core::overlay::PickBlock;
 use egui::epaint::{Mesh, RectShape};
-use egui::text::{LayoutJob, TextFormat};
-use egui::{Align2, Color32, FontId, Galley, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2};
+use egui::text::{LayoutJob, TextFormat, TextWrapping};
+use egui::{
+    Align2, Color32, FontFamily, FontId, Galley, Id, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2,
+};
+use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_4, TAU};
 use std::sync::Arc;
 
@@ -53,6 +61,14 @@ const CHECK_POINTS: [Vec2; 3] = [vec2(0.0, 0.55), vec2(0.38, 0.92), vec2(1.0, 0.
 const CHECK_WIDTH: (f32, f32) = (4.0, 2.0);
 /// The word before row 2.
 const OR: &str = "or";
+/// A chain past `place::PIPS` picks writes its count this far after the pick title, at 1080p.
+const COUNT_GAP: f32 = 9.0;
+/// A pip's underlay reaches this far past it all round, and its drop sits this far below it
+/// (1080p px, kept at their size as the outlines are); a needed pip's ring is this thick, as the
+/// marks' lengths are scaled (`place::pip_scale`).
+const PIP_UNDER: f32 = 1.5;
+const PIP_DROP: f32 = 2.0;
+const PIP_RING: f32 = 2.2;
 /// After the Start's most-played row's ±, beside a better-winning row.
 const POPULAR: &str = " popular";
 /// The item icons' corners, and an owned item's dimming under them.
@@ -73,9 +89,43 @@ pub fn paint_at(painter: &Painter, combo: &Combo, s: Scale, at: Option<(i32, i32
     let tip = combo.tip.as_ref().map(|t| balance(t, width, measure(painter, &body)));
     let p = place::combo_at(combo, tip.as_ref().map_or(0, |t| t.lines().count()), s, at);
     painter.add(Shape::mesh(shade(p.shade)));
-    title(painter, combo, &p, s);
-    if let (Some(track), Some(rect)) = (&combo.track, p.track) {
-        let line = track_line(painter, track, rect, s);
+    paint_body_at(painter, combo, &p, Body::Fight { tip }, s, icons);
+}
+
+/// How the tracker's body is drawn: as in the fight, or in the pick block.
+pub(crate) enum Body<'a> {
+    /// The fight's: the title cut to the column, and the tip as `paint_at` balanced it.
+    Fight { tip: Option<String> },
+    /// The pick block's: the louder title across `head` (the plan's column wide) with the chain's
+    /// `count` after it (`pick_head`), and `suffix` after a stat's target on the progress row.
+    Pick { head: Rect, count: Option<ChainCount>, suffix: Option<&'a str> },
+}
+
+/// `combo` at its place `p`, all but its shade: the title's row, the progress row, the rank to
+/// hold, the tip, the items (or their path rows), each as `body` says.
+pub(crate) fn paint_body_at(
+    painter: &Painter,
+    combo: &Combo,
+    p: &ComboPlace,
+    body: Body<'_>,
+    s: Scale,
+    icons: &mut ItemIcons,
+) {
+    let (tip, suffix) = match body {
+        Body::Fight { tip } => {
+            title(painter, combo, p, s);
+            (tip, None)
+        }
+        Body::Pick { head, count, suffix } => {
+            pick_head(painter, combo, head, count, s);
+            (None, suffix)
+        }
+    };
+    let body = fonts::strong(s.text(BODY));
+    // A blank row (a kept build's goal) keeps its place and draws nothing.
+    if let (Some(track), Some(rect)) = (&combo.track, p.track)
+        && let Some(line) = track_line(painter, track, rect, s, suffix)
+    {
         outlined_at(painter, &line, rect.min, None, SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
     }
     if let (Some(text), Some(rect), Some(rule)) = (&combo.condition, p.condition, p.rule) {
@@ -209,8 +259,19 @@ fn title(painter: &Painter, combo: &Combo, p: &ComboPlace, s: Scale) {
 
 /// The progress line in `rect`: "haste 85 / 255" or "needs Tank Engine", the words quiet and the
 /// number or picks a size up in the state's color. Picks that don't fit are cut after the last
-/// whole one, with "…".
-fn track_line(painter: &Painter, track: &Track, rect: Rect, s: Scale) -> Arc<Galley> {
+/// whole one, with "…". A stat's line goes on with `suffix` after its target, quiet (the pick
+/// block's " (510 maxed)" and " · " cooldowns; the fight passes none). `None` for a blank row
+/// (`Track::is_blank`): nothing is drawn on it.
+fn track_line(
+    painter: &Painter,
+    track: &Track,
+    rect: Rect,
+    s: Scale,
+    suffix: Option<&str>,
+) -> Option<Arc<Galley>> {
+    if track.is_blank() {
+        return None;
+    }
     let row = rect.height();
     let quiet = sans(fonts::strong(s.text(BODY)), QUIET, row);
     let big = |p: Progress| sans(fonts::strong(s.text(NUMBER)), progress_color(p), row);
@@ -221,9 +282,10 @@ fn track_line(painter: &Painter, track: &Track, rect: Rect, s: Scale) -> Arc<Gal
         }
         painter.layout_job(job)
     };
-    match track {
+    let line = match track {
         Track::Stat { label, now, target, progress } => {
-            job(&[(&format!("{label} "), &quiet), (now, &big(*progress)), (&format!(" / {target}"), &quiet)])
+            let target = format!(" / {target}{}", suffix.unwrap_or_default());
+            job(&[(&format!("{label} "), &quiet), (now, &big(*progress)), (&target, &quiet)])
         }
         Track::Needs { picks, progress } => {
             let big = big(*progress);
@@ -253,7 +315,8 @@ fn track_line(painter: &Painter, track: &Track, rect: Rect, s: Scale) -> Arc<Gal
                 },
             }
         }
-    }
+    };
+    Some(line)
 }
 
 /// The condition's margin rule in its box: a short pen stroke, thick to thin, over its underlay.
@@ -318,7 +381,7 @@ pub(crate) fn star(
 
 /// The shade: an elliptical fan of vertex colors filling `rect`, darkest in the middle and clear at
 /// the rim, so it has no edge.
-fn shade(rect: Rect) -> Mesh {
+pub(crate) fn shade(rect: Rect) -> Mesh {
     let (center, radius) = (rect.center(), rect.size() / 2.0);
     let mut mesh = Mesh::default();
     mesh.colored_vertex(center, scrim_color(SHADE_RAMP[0].1));
@@ -345,6 +408,322 @@ fn shade(rect: Rect) -> Mesh {
     }
     mesh
 }
+
+/// The pick title's row `head` (the plan's column wide): the title in the brush at
+/// `place::pick_title`, turned −2° about its left middle as the fight's, the ✦ before it, both
+/// grown with it; and the chain's `count` after it: pips, or past `place::PIPS` its words. The
+/// title is cut at a word to leave the count its room; the count is never cut.
+fn pick_head(painter: &Painter, combo: &Combo, head: Rect, count: Option<ChainCount>, s: Scale) {
+    let size = place::pick_title(s);
+    let font = fonts::brush(size);
+    let grow = size / s.len(TITLE);
+    let indent = if combo.star { s.len(STAR_TEXT) * grow } else { 0.0 };
+    // The count's room after the title: the pips' run, or the words and their gap.
+    let words = count.filter(|c| c.full > place::PIPS).map(|c| count_words(painter, c, s));
+    let run = match (&count, &words) {
+        (_, Some(words)) => s.len(COUNT_GAP) + words.size().x,
+        (Some(c), None) => place::pick_marks(c.full, size, s).unwrap_or_default(),
+        (None, None) => 0.0,
+    };
+    let room = head.width() - indent - run;
+    let width = measure(painter, &font);
+    let text = cut(&combo.title, room, &width);
+    // Not even the dots fit: no title, so the count keeps to the column.
+    let text = if width(&text) <= room { text } else { String::new() };
+    let galley = painter.layout_no_wrap(text, font.clone(), INK);
+    let at = pos2(head.left() + indent, head.center().y - galley.size().y / 2.0);
+    if !galley.is_empty() {
+        outlined_at(
+            painter,
+            &galley,
+            at,
+            Some(INK),
+            HAND_OUTLINE,
+            (TILT.to_radians(), Align2::LEFT_CENTER),
+            s,
+        );
+    }
+    if combo.star {
+        let center = pos2(head.left(), head.center().y) + STAR_AT * s.len(1.0) * grow;
+        star(painter, center, STAR * grow, INK, TITLE_STAR, s);
+    }
+    // The title's end, and its baseline there: the turn lifts it.
+    let w = galley.size().x;
+    let (end, base) = (at.x + w, at.y + baseline(&galley) - w * (-TILT).to_radians().sin());
+    match (count, words) {
+        (_, Some(words)) => {
+            let pos = pos2(end + s.len(COUNT_GAP), base - baseline(&words));
+            outlined_at(painter, &words, pos, None, SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
+        }
+        (Some(c), None) => pips(painter, c, end, base, size, s),
+        (None, None) => {}
+    }
+}
+
+/// The chain's count as pips after a pick title `size` points high that ends at `end`, its
+/// baseline there at `base`: each on the title's −2° line, a held one a disc in the chain's state
+/// colour, a needed one an open quiet ring with a dark centre, every one over an outline-ink
+/// underlay and a drop. No plate, frame or motion.
+fn pips(painter: &Painter, count: ChainCount, end: f32, base: f32, size: f32, s: Scale) {
+    let u = place::pip_scale(size, s);
+    let r = place::PIP * u / 2.0;
+    let slope = (-TILT).to_radians().tan();
+    let (under, drop) = (r + s.fixed(PIP_UNDER), vec2(0.0, s.fixed(PIP_DROP)));
+    let held = progress_color(count.progress());
+    for k in 0..count.full {
+        let x = end + (place::PIP_GAP + k as f32 * place::PIP_STEP) * u + r;
+        let center = pos2(x, base - (x - end) * slope - place::PIP_UP * u);
+        painter.circle_filled(center + drop, under, Color32::from_black_alpha(128));
+        painter.circle_filled(center, under, OUTLINE);
+        if k < count.picked {
+            painter.circle_filled(center, r, held);
+        } else {
+            painter.circle_filled(center, r, QUIET);
+            painter.circle_filled(center, r - PIP_RING * u, OUTLINE);
+        }
+    }
+}
+
+/// A chain past `place::PIPS` picks in words, "2 of 6": the number a size up in the chain's state
+/// colour, " of 6" quiet, on the progress row's line box.
+fn count_words(painter: &Painter, count: ChainCount, s: Scale) -> Arc<Galley> {
+    let row = s.row(place::COMBO_TRACK, NUMBER);
+    let mut job = LayoutJob::default();
+    job.append(
+        &count.picked.to_string(),
+        0.0,
+        sans(fonts::strong(s.text(NUMBER)), progress_color(count.progress()), row),
+    );
+    job.append(&format!(" of {}", count.full), 0.0, sans(fonts::strong(s.text(BODY)), QUIET, row));
+    painter.layout_job(job)
+}
+
+/// The pick block (`Overlay.pick`) at the tracker's size `s` (the overlay's scale at
+/// `Look::tracker`, unglanced: the block's rows keep to the glance floor too): one shade over what's
+/// drawn, the tracker on it without its own (its louder title and the chain's count first), the
+/// goal's cooldowns, the plan in window text and the why quiet, as `place::pick_rows` stacks them.
+pub(crate) fn paint_pick(painter: &Painter, block: &PickBlock, s: Scale, icons: &mut ItemIcons) {
+    let g = s.glanced();
+    let col = block.at.col / g.ppp;
+    let (suffix, cooldown_row) = goal_suffix(painter, block, col, g);
+    let (plan_font, why_font) = (fonts::ui(g.text(place::PLAN_TYPE)), fonts::ui(g.text(BODY)));
+    let plan = block.plan.as_deref().map(|t| wrap(painter, None, t, &plan_font, col, place::PLAN_ROWS));
+    let why = block
+        .why
+        .as_ref()
+        .map(|w| wrap(painter, w.named.as_deref(), &w.text, &why_font, col, place::WHY_ROWS));
+    let rows = |w: &Option<Wrap>| w.as_ref().map_or(0, |w| w.rows);
+    let p = place::pick_rows(block.at, block.combo.as_ref(), rows(&plan), cooldown_row, rows(&why), g);
+    // Nothing to draw (no style started and no why): nothing, not even the shade.
+    if p.shade.is_positive() {
+        painter.add(Shape::mesh(shade(p.shade)));
+    }
+    if let (Some(combo), Some(at), Some(head)) = (&block.combo, &p.combo, p.head) {
+        let body = Body::Pick { head, count: block.count, suffix: suffix.as_deref() };
+        paint_body_at(painter, combo, at, body, g, icons);
+    }
+    if let Some(rect) = p.cooldowns {
+        let line = cooldowns_line(painter, &block.cooldowns, rect, g);
+        outlined_at(painter, &line, rect.min, Some(QUIET), SANS_OUTLINE, (0.0, Align2::LEFT_TOP), g);
+    }
+    if let (Some(plan), Some(rect)) = (plan, p.plan) {
+        let row = g.row(place::PLAN_ROW, place::PLAN_TYPE);
+        let job = sentence(None, &plan.text, &plan_font, TEXT, Some(row), plan.width);
+        outlined_at(
+            painter,
+            &painter.layout_job(job),
+            rect.min,
+            Some(TEXT),
+            SANS_OUTLINE,
+            (0.0, Align2::LEFT_TOP),
+            g,
+        );
+    }
+    if let (Some(why), Some(text), Some(rect)) = (why, &block.why, p.why) {
+        let row = g.row(place::COMBO_LINE, BODY);
+        let named = text.named.as_deref();
+        let job = sentence(named, &why.text, &why_font, QUIET, Some(row), why.width);
+        // Named, each part keeps its colour: the style's in window text.
+        let ink = named.is_none().then_some(QUIET);
+        outlined_at(
+            painter,
+            &painter.layout_job(job),
+            rect.min,
+            ink,
+            SANS_OUTLINE,
+            (0.0, Align2::LEFT_TOP),
+            g,
+        );
+    }
+}
+
+/// What a fresh goal's progress row carries after its target at a pick, and whether the cooldowns
+/// take their own row: " (510 maxed)", then " · " and the cooldowns while the row still fits the
+/// tracker's column; else the cooldowns go on their own row under it. The numbers never run past
+/// the plan's column `col`: "(… maxed)" goes first.
+fn goal_suffix(painter: &Painter, block: &PickBlock, col: f32, s: Scale) -> (Option<String>, bool) {
+    let cooldowns = (!block.cooldowns.is_empty()).then(|| block.cooldowns.join(", "));
+    let track = block.combo.as_ref().and_then(|c| c.track.as_ref());
+    let Some(track) = track.filter(|t| matches!(t, Track::Stat { .. }) && !t.is_blank()) else {
+        return (None, cooldowns.is_some());
+    };
+    let tc = s.len(place::COMBO_WIDTH);
+    let row = Rect::from_min_size(Pos2::ZERO, vec2(tc, s.row(place::COMBO_TRACK, NUMBER)));
+    let width = |suffix: &str| track_line(painter, track, row, s, Some(suffix)).map_or(0.0, |l| l.size().x);
+    let maxed = block.maxed.as_ref().map(|m| format!(" {m}")).filter(|m| width(m) <= col).unwrap_or_default();
+    let joined = cooldowns.map(|c| format!("{maxed} · {c}"));
+    match joined {
+        Some(joined) if width(&joined) <= tc => (Some(joined), false),
+        joined => ((!maxed.is_empty()).then_some(maxed), joined.is_some()),
+    }
+}
+
+/// The cooldowns on their own quiet row in `rect`, each whole: as many as fit, then "…".
+fn cooldowns_line(painter: &Painter, cooldowns: &[String], rect: Rect, s: Scale) -> Arc<Galley> {
+    let font = fonts::strong(s.text(BODY));
+    let width = measure(painter, &font);
+    let shown = |k: usize| {
+        let more = if k < cooldowns.len() { "…" } else { "" };
+        format!("{}{more}", cooldowns[..k].join(", "))
+    };
+    let text = (1..=cooldowns.len()).rev().map(shown).find(|t| width(t) <= rect.width());
+    // Not even the first fits: it's cut inside.
+    let text =
+        text.unwrap_or_else(|| cooldowns.first().map_or_else(String::new, |c| cut(c, rect.width(), &width)));
+    painter.layout_job(LayoutJob::single_section(text, sans(font.clone(), QUIET, rect.height())))
+}
+
+/// A sentence as the pick block draws it (`wrap`): its words, cut at a word with "…" past its
+/// rows; the width they wrap to, the narrowest that keeps their rows (balanced); how many rows
+/// they take; and whether every word is there.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Wrap {
+    pub(crate) text: String,
+    pub(crate) width: f32,
+    pub(crate) rows: usize,
+    pub(crate) whole: bool,
+}
+
+/// A wrap's key: the style's name before the sentence ("" without), the sentence, the width and
+/// the type's size (their bits), the type's face, and the most rows.
+type WrapKey = (String, String, u32, u32, FontFamily, usize);
+
+/// The wraps laid out so far, kept in egui's memory: a sentence is measured once, not every pass.
+#[derive(Clone, Default)]
+struct Wraps(HashMap<WrapKey, Wrap>);
+
+/// The most wraps kept; one more clears them all.
+const WRAPS: usize = 64;
+/// The halvings that find a sentence's narrowest wrap: under a tenth of a point at any column.
+const BALANCE_STEPS: usize = 12;
+
+/// Where `Wraps` is kept.
+fn wraps_id() -> Id {
+    Id::unique("augur-pick-wraps")
+}
+
+/// `text` (after "<name>: " in semibold window text, when named) in `font`, `width` wide, in at
+/// most `rows` rows: whole if it fits them, else cut after the most words that fit with "…";
+/// then wrapped as narrow as keeps its rows, so they come out even. Kept in egui's memory by the
+/// sentence, the width, the type and the rows, cleared whole past `WRAPS`.
+pub(crate) fn wrap(
+    painter: &Painter,
+    name: Option<&str>,
+    text: &str,
+    font: &FontId,
+    width: f32,
+    rows: usize,
+) -> Wrap {
+    let key: WrapKey = (
+        name.unwrap_or_default().to_owned(),
+        text.to_owned(),
+        width.to_bits(),
+        font.size.to_bits(),
+        font.family.clone(),
+        rows,
+    );
+    let ctx = painter.ctx();
+    if let Some(kept) = ctx.data_mut(|d| d.get_temp_mut_or_default::<Wraps>(wraps_id()).0.get(&key).cloned())
+    {
+        return kept;
+    }
+    // Laid out outside the memory's lock: the fonts take the context's.
+    let laid = wrap_now(painter, name, text, font, width, rows);
+    ctx.data_mut(|d| {
+        let kept = &mut d.get_temp_mut_or_default::<Wraps>(wraps_id()).0;
+        if kept.len() >= WRAPS {
+            kept.clear();
+        }
+        kept.insert(key, laid.clone());
+    });
+    laid
+}
+
+/// `wrap`, measured now.
+fn wrap_now(
+    painter: &Painter,
+    name: Option<&str>,
+    text: &str,
+    font: &FontId,
+    width: f32,
+    rows: usize,
+) -> Wrap {
+    let count = |body: &str, w: f32| painter.layout_job(sentence(name, body, font, TEXT, None, w)).rows.len();
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let all = words.join(" ");
+    let whole = count(&all, width) <= rows;
+    let text = if whole {
+        all
+    } else {
+        // The most words that fit with "…" after them: none always does, all never does.
+        let fits = |k: usize| count(&format!("{}…", words[..k].join(" ")), width) <= rows;
+        let (mut lo, mut hi) = (0, words.len());
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2;
+            if fits(mid) { lo = mid } else { hi = mid }
+        }
+        format!("{}…", words[..lo].join(" "))
+    };
+    let n = count(&text, width);
+    // The narrowest width that keeps its rows: wider never adds one.
+    let (mut lo, mut narrow) = (0.0, width);
+    if n > 1 {
+        for _ in 0..BALANCE_STEPS {
+            let mid = (lo + narrow) / 2.0;
+            if count(&text, mid) <= n { narrow = mid } else { lo = mid }
+        }
+    }
+    Wrap { text, width: narrow, rows: n, whole }
+}
+
+/// A sentence's layout: "<style>: " in semibold window text when `name` is there, then `text` in
+/// `font` and `color`, on rows `row` high (the font's own without), wrapped at `width`.
+fn sentence(
+    name: Option<&str>,
+    text: &str,
+    font: &FontId,
+    color: Color32,
+    row: Option<f32>,
+    width: f32,
+) -> LayoutJob {
+    let format =
+        |font: FontId, color| TextFormat { font_id: font, color, line_height: row, ..Default::default() };
+    let mut job = LayoutJob::default();
+    if let Some(name) = name {
+        job.append(&format!("{name}: "), 0.0, format(fonts::strong(font.size), TEXT));
+    }
+    job.append(text, 0.0, format(font.clone(), color));
+    job.wrap = TextWrapping { max_width: width, ..Default::default() };
+    job
+}
+
+#[cfg(test)]
+#[path = "combo_today.rs"]
+mod today;
+
+#[cfg(test)]
+#[path = "combo_pick.rs"]
+mod pick;
 
 #[cfg(test)]
 mod tests {
@@ -1181,6 +1560,102 @@ mod tests {
         let title = line(&shapes, "Archmage loop");
         assert_eq!(title.galley.job.sections[0].format.font_id, fonts::brush(s.text(TITLE)));
         assert_eq!(p.title.min, pos2(1610.0, 300.0), "the column's top-left is the spot");
+    }
+
+    /// What `paint` adds on `ctx` at `ppp` pixels per point on a 1080p client, the second frame's.
+    fn frame(
+        ctx: &Context,
+        ppp: f32,
+        icons: &mut ItemIcons,
+        paint: impl Fn(&Painter, &mut ItemIcons),
+    ) -> Vec<Shape> {
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0) / ppp)),
+            ..Default::default()
+        };
+        input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| paint(ui.painter(), icons));
+            out.textures_delta.clear();
+            shapes = out.shapes.into_iter().map(|c| c.shape).collect();
+        }
+        shapes
+    }
+
+    /// Every shape the fight's tracker takes: compact and expanded, a chain cut after its last
+    /// whole pick and one with no picks, a ✦ with Destiny, a tip on two rows and on one, a title
+    /// too long, every colour, the Start, path rows with an owned item and an empty slot.
+    fn fight_combos() -> Vec<Combo> {
+        let needs = |picks: &[&str], progress| {
+            Some(Track::Needs { picks: picks.iter().map(|p| p.to_string()).collect(), progress })
+        };
+        let mut chain = ashe(false);
+        (chain.track, chain.condition) =
+            (needs(&["Goliath", "Tank Engine", "Upgrade Immolate", "Shield Bash"], Progress::Far), None);
+        let mut none = ashe(false);
+        none.track = needs(&[], Progress::Near);
+        let mut inside = ashe(false);
+        inside.track = needs(&[&"Supercalifragilistic".repeat(3)], Progress::Near);
+        let mut starred = ashe(true);
+        (starred.star, starred.destiny) = (true, true);
+        let mut tip = ashe(false);
+        tip.tip =
+            Some("Grow huge first; with AP your Q reaches from far, so throw it from behind the wave".into());
+        let mut short = ashe(false);
+        short.tip = Some("Grow huge".into());
+        let mut long = ashe(false);
+        long.title = "Upgrade Sword of Blossoming Dawn and Everything After".into();
+        let mut reached = ashe(false);
+        reached.track = Some(Track::Stat {
+            label: "haste".into(),
+            now: "255".into(),
+            target: "255".into(),
+            progress: Progress::Reached,
+        });
+        let mut owned = jinx();
+        (owned.rows[0].items[1].owned, owned.destiny, owned.rows[1].lift) = (true, true, Some(-14));
+        let mut blank = jinx();
+        blank.rows[0].items[1].item = Item { id: 4628, name: "Horizon Focus".into() };
+        vec![
+            ashe(false),
+            ashe(true),
+            chain,
+            none,
+            inside,
+            starred,
+            tip,
+            short,
+            long,
+            reached,
+            start(),
+            start_two(),
+            jinx(),
+            owned,
+            blank,
+        ]
+    }
+
+    #[test]
+    fn the_fight_s_tracker_paints_today_s_shapes_to_the_bit() {
+        let combos = fight_combos();
+        for ppp in [1.0, 1.5] {
+            let ctx = Context::default();
+            fonts::install(&ctx, UiFaces::default());
+            let mut icons = icons();
+            for (k, c) in combos.iter().enumerate() {
+                for size in [75, 100, 145] {
+                    for at in [None, Some((1610, 300)), Some((37, 520))] {
+                        let s = Scale::new(1080, ppp).sized(size);
+                        let today =
+                            frame(&ctx, ppp, &mut icons, |p, i| super::today::paint_at(p, c, s, at, i));
+                        let now = frame(&ctx, ppp, &mut icons, |p, i| paint_at(p, c, s, at, i));
+                        assert!(today.len() > 10, "{k} {size} {at:?} @{ppp}");
+                        assert_eq!(now, today, "combo {k} ({}) at {size} % {at:?} @{ppp}", c.title);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -376,7 +376,8 @@ pub fn combo_at(c: &Combo, tip_lines: usize, s: Scale, at: Option<(i32, i32)>) -
 
 /// `combo_at` with the column's top-left at `spot` (points), its title on a row `title` points
 /// high (the pick block's is taller), and `free` points left empty under the progress row (under
-/// the title without one): the pick block's cooldowns row.
+/// the title without one): the pick block's cooldowns row. The two heights come in that order,
+/// the title's row first.
 fn stack_combo(c: &Combo, tip_lines: usize, s: Scale, spot: Pos2, title: f32, free: f32) -> ComboPlace {
     let (left, mut y) = (spot.x, spot.y);
     let width = s.len(COMBO_WIDTH);
@@ -695,6 +696,8 @@ pub const PIP: f32 = 11.0;
 pub const PIP_STEP: f32 = 15.0;
 /// The marks keep the size they have after a title of this many pixels, under it.
 pub const PIP_TITLE: f32 = 21.0;
+/// A mark's centre sits this far over the title's baseline, at 1080p after a `PICK_TITLE` title.
+pub const PIP_UP: f32 = 7.0;
 /// The most picks a chain's count is drawn as marks for; past it, the count is written.
 pub const PIPS: u32 = 5;
 
@@ -709,9 +712,14 @@ pub fn pick_title(s: Scale) -> f32 {
 /// picks: from the title's end to the last mark's right edge. `None` past `PIPS`: the painter
 /// writes the count then, and measures it.
 pub fn pick_marks(full: u32, size: f32, s: Scale) -> Option<f32> {
-    // Points per 1080p length of a mark: they follow the title's pixels, never under `PIP_TITLE`.
-    let f = (size * s.ppp).max(PIP_TITLE) / PICK_TITLE / s.ppp;
+    let f = pip_scale(size, s);
     (full <= PIPS).then(|| (PIP_GAP + full.saturating_sub(1) as f32 * PIP_STEP + PIP) * f)
+}
+
+/// Points per 1080p pixel of a mark after a pick title `size` points high: the marks follow the
+/// title's pixels, never under `PIP_TITLE`'s. Every mark length is its 1080p length times this.
+pub fn pip_scale(size: f32, s: Scale) -> f32 {
+    (size * s.ppp).max(PIP_TITLE) / PICK_TITLE / s.ppp
 }
 
 /// Where the pick block's marks go, in points (`pick_rows`). Every rect is a line box.
