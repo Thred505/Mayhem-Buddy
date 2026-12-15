@@ -167,7 +167,7 @@ impl Overlay {
 
     /// Nothing to draw: the overlay window can hide.
     pub fn is_empty(&self) -> bool {
-        self.cards.is_empty() && self.combo.is_none() && self.bench.is_empty()
+        self.cards.is_empty() && self.combo.is_none() && self.bench.is_empty() && self.pick.is_none()
     }
 }
 
@@ -361,6 +361,22 @@ mod tests {
         let s = scene(&pack, &styles, Some(1), &[], Some(&owns_core));
         assert!(Overlay::new(&s, None, CLIENT, true).is_empty(), "dead, no style, every core item owned");
         assert!(Overlay::default().is_empty());
+    }
+
+    #[test]
+    fn a_pick_block_alone_is_something_to_draw() {
+        let at = PickAt { left: 34.0, top: 480.0, col: 300.0, mask: Rect { x: -12, y: 380, w: 387, h: 347 } };
+        let pick = PickBlock {
+            at,
+            combo: None,
+            plan: None,
+            maxed: None,
+            cooldowns: vec![],
+            fresh: true,
+            why: Some(PickWhy { named: Some("Missile loop".into()), text: "Alternate Q and W.".into() }),
+        };
+        // The game loop builds one only with card marks; on its own it still keeps the window up.
+        assert!(!Overlay { client: CLIENT, pick: Some(pick), ..Overlay::default() }.is_empty());
     }
 
     #[test]

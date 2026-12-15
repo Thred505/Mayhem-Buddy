@@ -15,13 +15,13 @@ use augur_core::combo::{self, AFTER_RESPAWN, Combo};
 use augur_core::game::{
     Change, EVENT_CARDS, FAST_WINDOW, HEARTBEAT, Pace, SCAN_CARDS, SCAN_FAST, Status, Watcher, picks_due,
 };
-use augur_core::geometry::{Layout, Rect, capture_rect, click_areas};
+use augur_core::geometry::{Layout, PickAt, Rect, capture_rect, click_areas};
 use augur_core::live_fields;
 use augur_core::lobby::LobbySpells;
 use augur_core::localapi::{QUICK, Response};
 use augur_core::matcher::Matcher;
 use augur_core::notes::{Dead, Note, STAR, Scene, Why, base_item};
-use augur_core::overlay::Overlay;
+use augur_core::overlay::{Look, Overlay};
 use augur_core::pack::DataPack;
 use augur_core::picks::{Check, Event, Looks, Made, Pick, Tracker, check};
 use augur_core::reader::{Ocr, Renew};
@@ -32,6 +32,7 @@ use augur_core::start::{NOT_A_BUY, POTIONS, START_CAP, StartEnd, StartGone, Star
 use augur_core::styles::StylePack;
 use augur_core::update::{UPDATE_TIME, Updated};
 use augur_ui::lobby;
+use augur_ui::place::{Scale, pick_fits};
 use augur_ui::shell::{ClientAt, Lobby, spells_where};
 use augur_ui::status::{View, data_line};
 use std::collections::{BTreeMap, BTreeSet};
@@ -338,6 +339,9 @@ pub struct Runner<'a> {
     why_now: Option<Why>,
     /// The why of the cards that closed or hid last, back if the same cards come back.
     why_closed: Option<Why>,
+    /// Where the pick block went at the last pass (`pick_mode`): a change brings a why the lines
+    /// above the cards had no room for.
+    pick_was: Option<PickAt>,
     /// The Mayhem games started this run: the main window minimizes once for each.
     games: u64,
     /// The last `Resources` line's numbers this run, for the next line's changes.
@@ -513,6 +517,7 @@ impl<'a> Runner<'a> {
             whys_shown: BTreeSet::new(),
             why_now: None,
             why_closed: None,
+            pick_was: None,
             clock: now,
             stats_said: false,
             stats_none_said: false,
@@ -663,15 +668,31 @@ impl<'a> Runner<'a> {
 
     /// The play styles' view of this moment. `None` without a list.
     fn with_scene<T>(&self, f: impl FnOnce(&Scene) -> T) -> Option<T> {
+        self.scene_with(self.fresh_build(), f)
+    }
+
+    /// The pick block's view of this moment: your build from the last answer this game, however
+    /// old, and `f` told whether it's fresh. The block keeps its icons and hold from a build gone
+    /// stale; everything else takes `with_scene`'s. `None` without a list.
+    fn with_pick_scene<T>(&self, f: impl FnOnce(&Scene, bool) -> T) -> Option<T> {
+        let fresh = self.fresh_build().is_some();
+        self.scene_with(self.build.as_ref().map(|(b, _)| b), |s| f(s, fresh))
+    }
+
+    /// The play styles' view of this moment with `build` as your build. `None` without a list.
+    fn scene_with<T>(&self, build: Option<&Build>, f: impl FnOnce(&Scene) -> T) -> Option<T> {
         let styles = self.styles.as_ref()?;
         let picks = self.tracker.known();
-        let build = self
-            .build
-            .as_ref()
-            .filter(|(_, at)| self.clock.saturating_duration_since(*at) <= BUILD_FRESH)
-            .map(|(b, _)| b);
         let champion = self.watcher.game().and_then(|g| g.champion);
         Some(f(&Scene { pack: &self.pack, styles, champion, picks: &picks, build, reasons: &self.reasons }))
+    }
+
+    /// Your build from the last answer, while it's at most `BUILD_FRESH` old.
+    fn fresh_build(&self) -> Option<&Build> {
+        self.build
+            .as_ref()
+            .filter(|(_, at)| self.clock.saturating_duration_since(*at) <= BUILD_FRESH)
+            .map(|(b, _)| b)
     }
 
     /// How many Mayhem games have started this run, from the client's session at the loading screen.
@@ -732,19 +753,51 @@ impl<'a> Runner<'a> {
         // The starting items take the tracker's place while they show and no cards are drawn. Here,
         // before the emptiness check: with no style started there's no tracker.
         let held = (self.start.showing(self.clock) && !self.cards_drawn()).then(|| self.start.held());
+        let pick = self.pick_mode();
         self.with_scene(|s| {
             let mut o = Overlay::new(s, slots.as_deref(), w.rect, expanded);
+            o.look = self.look(w.rect);
             if let Some(start) = held.and_then(|held| combo::start(s, &held)) {
                 o.combo = Some(start);
             }
-            // The why rides with the card marks, where the lines above them leave room this frame.
-            if let Some(why) = self.why_now.as_ref().filter(|_| !o.cards.is_empty()) {
-                with_why(&mut o.under, why);
+            // The plan and the why ride with the card marks: in the pick block beside the cards where
+            // it fits, else in the lines above them, the why where they leave room this frame.
+            if !o.cards.is_empty() {
+                match pick {
+                    Some(at) => {
+                        o.under.clear();
+                        let why = self.why_now.as_ref();
+                        o.pick = self.with_pick_scene(|s, fresh| s.pick_block(at, why, fresh));
+                    }
+                    None => {
+                        if let Some(why) = &self.why_now {
+                            with_why(&mut o.under, why);
+                        }
+                    }
+                }
             }
             o
         })
         .filter(|o| !o.is_empty())
         .unwrap_or_default()
+    }
+
+    /// How the overlay is drawn on a game window whose client area is `client`: the card notes'
+    /// size and look, the tracker's size and spot. `overlay()` and `pick_mode()` both read it, so
+    /// the pick block is decided for the look that's drawn.
+    pub(crate) fn look(&self, _client: Rect) -> Look {
+        Look::default()
+    }
+
+    /// Where the pick block goes while card slots are up (`place::pick_fits` on the game window,
+    /// in front or not): `Some` beside the cards, `None` for the lines above them. Also `None` with
+    /// no answer from the game this game (no tracker to draw: the lines say the plan), no game
+    /// window known, or no slots. One decision a pass for the overlay, the why and the log.
+    pub(crate) fn pick_mode(&self) -> Option<PickAt> {
+        self.build.as_ref()?;
+        let w = self.game_window?;
+        let layout = if self.tracker.slots()?.len() == 4 { Layout::Four } else { Layout::Three };
+        pick_fits(w.rect, layout, &self.look(w.rect), Scale::new(w.rect.h, 1.0))
     }
 
     /// Card slots are drawn: the tracker read cards, and the last look still saw some.
@@ -809,6 +862,7 @@ impl<'a> Runner<'a> {
         if self.watcher.game().is_some() && !self.window_read {
             self.read_window(env);
         }
+        self.follow_pick();
         self.check_history(env, now);
         let status = self.status();
         if self.shown != Some(status) {

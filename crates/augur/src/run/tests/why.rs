@@ -1,4 +1,5 @@
 use super::*;
+use augur_core::overlay::PickWhy;
 
 /// `styles()` with why lines: Punch loop's (unique), with its goal or without, and with `waltz`
 /// a second style, "Waltz", that Blade Waltz (4) unlocks, with a why of its own.
@@ -32,50 +33,87 @@ fn a_why_goes_above_the_cards_as_its_style_s_name_and_why_or_as_the_second_line_
     assert_eq!(with(&["Waltz: Dance.", "haste 85 / 135"]), ["Waltz: Dance.", "haste 85 / 135"]);
 }
 
-#[test]
-fn a_why_shows_once_a_game_above_the_cards_with_its_name_and_not_where_two_lines_are() {
-    let dir = logs_dir("why-once");
-    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+/// Punch loop's why, and Waltz's.
+const PUNCH: &str = "Each spell's punch refunds the loop.";
+const WALTZ: &str = "Each step lands on the next cast.";
+
+/// The pick block's why as the overlay shows it now: `None` with no block, `Some(None)` for a
+/// block without one. Nothing is above the cards beside the block.
+fn in_block(r: &Runner) -> Option<Option<PickWhy>> {
+    let o = r.overlay();
+    assert!(o.under.is_empty(), "nothing above the cards: {o:?}");
+    o.pick.map(|p| p.why)
+}
+
+/// A why in the pick block: `named` before it when it's another style's, or with no tracker.
+fn why_of(named: Option<&str>, text: &str) -> Option<PickWhy> {
+    Some(PickWhy { named: named.map(String::from), text: text.into() })
+}
+
+/// A why once a game on `client`: above the cards on `LINES_CLIENT`, in the pick block on `CLIENT`.
+fn why_once_a_game(client: Rect) {
+    let block = client == CLIENT;
+    let dir = logs_dir(&format!("why-once-{}", client.w));
+    let ocr = Script(std::cell::RefCell::new(read_on(client, three_cards().0.unwrap())));
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
     r.swap_styles(why_styles(true, true), "built in", &[]);
     let mut env = FakeEnv::default();
     in_mayhem_game(&mut env);
     env.build(3, false);
-    env.window = Some(Window { rect: CLIENT, foreground: true });
-    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    at_client(&mut env, client, true);
     r.tick(&mut env, t0);
-    // Mystic Punch unlocks Punch loop, and nothing is above the cards: its name, then its why.
-    assert_eq!(r.overlay().under, ["Punch loop", "Each spell's punch refunds the loop."]);
+    // Mystic Punch unlocks Punch loop, and nothing is above the cards: its name, then its why. In
+    // the block, with no style started and so no tracker, the why alone, named.
+    if block {
+        assert_eq!(in_block(&r), Some(why_of(Some("Punch loop"), PUNCH)));
+    } else {
+        assert_eq!(r.overlay().under, ["Punch loop", "Each spell's punch refunds the loop."]);
+    }
     let log = read_log(&dir, "game-");
     let at = |line: &str| log.find(line).unwrap_or_else(|| panic!("{line:?} in\n{log}"));
+    let said = if block {
+        "Plan on the left: why Punch loop"
+    } else {
+        "Above the cards: Punch loop / Each spell's punch refunds the loop."
+    };
     let (cards, why, under) = (
         at("Cards: S Mystic Punch, ✦ unlocks Punch loop | B Sneakerhead | few games Symphony of War"),
         at("Why: Punch loop"),
-        at("Above the cards: Punch loop / Each spell's punch refunds the loop."),
+        at(said),
     );
     assert!(cards < why && why < under, "in that order:\n{log}");
     // Picked: the screen is over, its why set aside in case the same cards come back.
-    env.clicks = vec![(CLIENT.x + 500, CLIENT.y + 450)];
+    click_card(&mut env, client, 0);
     r.tick(&mut env, ms(t0, 200));
     let at = close_cards(&mut r, &mut env, t0, 200);
     assert!(r.why_now.is_none() && r.why_closed.is_some());
     // Level 7: Punch loop's play and its goal fill the two lines, so Blade Waltz's Waltz waits.
-    *ocr.0.borrow_mut() = vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5)];
+    // The block has room for it, under Punch loop's plan, named.
+    *ocr.0.borrow_mut() = read_on(client, vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5)]);
     env.build(7, false);
-    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    env.screen = Some(screen_of(&env, true));
     let level7 = 2000.max(at + 200);
     // The level comes with the next Live Client answer; then the reader looks.
     tick_until(&mut r, &mut env, t0, level7, level7 + 3_000);
     assert!(r.tracker.cards_up());
-    let under = r.overlay().under;
-    assert_eq!(under.len(), 2, "{under:?}");
-    assert!(!under.iter().any(|l| l.contains("next cast")), "{under:?}");
-    assert!(!r.whys_shown.contains("waltz"), "not shown, so not counted");
     let log = read_log(&dir, "game-");
-    assert_eq!(log.matches("Why: ").count(), 1, "{log}");
+    if block {
+        assert_eq!(in_block(&r), Some(why_of(Some("Waltz"), WALTZ)));
+        assert!(r.whys_shown.contains("waltz"));
+        assert_eq!(log.matches("Why: ").count(), 2, "{log}");
+        let said = "Plan on the left: Punch loop: Weave autos between spells. / haste 85 / 135 · Q 2.2 s, \
+                    W 7.6 s; why Waltz";
+        assert_eq!(log.matches(said).count(), 1, "{log}");
+    } else {
+        let under = r.overlay().under;
+        assert_eq!(under.len(), 2, "{under:?}");
+        assert!(!under.iter().any(|l| l.contains("next cast")), "{under:?}");
+        assert!(!r.whys_shown.contains("waltz"), "not shown, so not counted");
+        assert_eq!(log.matches("Why: ").count(), 1, "{log}");
+    }
     // The next game, after these cards are gone: its own whys.
-    env.screen = Some(capture_of(&screen_with_cards(false)).0);
+    env.screen = Some(screen_of(&env, false));
     ocr.0.borrow_mut().clear();
     let mut at = level7 + 3_000;
     for (phase, id) in [("EndOfGame", 77), ("Lobby", 0), ("InProgress", 78)] {
@@ -83,9 +121,9 @@ fn a_why_shows_once_a_game_above_the_cards_with_its_name_and_not_where_two_lines
         tick_until(&mut r, &mut env, t0, at, at + 2_000);
         at += 2_000;
     }
-    *ocr.0.borrow_mut() = three_cards().0.unwrap();
+    *ocr.0.borrow_mut() = read_on(client, three_cards().0.unwrap());
     env.build(3, false);
-    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    env.screen = Some(screen_of(&env, true));
     tick_until(&mut r, &mut env, t0, at, at + 3_000);
     assert!(r.tracker.cards_up());
     assert_eq!(read_log(&dir, "game-").matches("Why: Punch loop").count(), 1, "the new game's log");
@@ -94,9 +132,20 @@ fn a_why_shows_once_a_game_above_the_cards_with_its_name_and_not_where_two_lines
 }
 
 #[test]
-fn a_second_style_s_why_goes_under_the_first_style_s_line() {
-    let dir = logs_dir("why-second");
-    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+fn a_why_shows_once_a_game_above_the_cards_with_its_name_and_not_where_two_lines_are() {
+    why_once_a_game(LINES_CLIENT);
+}
+
+#[test]
+fn a_why_shows_once_a_game_in_the_pick_block_named_and_beside_a_two_line_plan_too() {
+    why_once_a_game(CLIENT);
+}
+
+/// A second style's why on `client`, under the first style's line or its plan in the block.
+fn second_style_s_why(client: Rect) {
+    let block = client == CLIENT;
+    let dir = logs_dir(&format!("why-second-{}", client.w));
+    let ocr = Script(std::cell::RefCell::new(read_on(client, three_cards().0.unwrap())));
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
     // Punch loop without its goal: one line above the cards once it's started.
@@ -104,82 +153,120 @@ fn a_second_style_s_why_goes_under_the_first_style_s_line() {
     let mut env = FakeEnv::default();
     in_mayhem_game(&mut env);
     env.build(3, false);
-    env.window = Some(Window { rect: CLIENT, foreground: true });
-    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    at_client(&mut env, client, true);
     r.tick(&mut env, t0);
-    env.clicks = vec![(CLIENT.x + 500, CLIENT.y + 450)];
+    click_card(&mut env, client, 0);
     r.tick(&mut env, ms(t0, 200));
     let at = close_cards(&mut r, &mut env, t0, 200);
-    *ocr.0.borrow_mut() = vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5)];
+    *ocr.0.borrow_mut() = read_on(client, vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5)]);
     env.build(7, false);
-    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    env.screen = Some(screen_of(&env, true));
     let level7 = 2000.max(at + 200);
     // The level comes with the next Live Client answer; then the reader looks.
     tick_until(&mut r, &mut env, t0, level7, level7 + 3_000);
     assert!(r.tracker.cards_up());
-    // Punch loop's why has shown; Blade Waltz unlocks Waltz, whose why is the second line.
-    assert_eq!(
-        r.overlay().under,
-        ["Punch loop: Weave autos between spells.", "Each step lands on the next cast."]
-    );
+    // Punch loop's why has shown; Blade Waltz unlocks Waltz, whose why is the second line. In the
+    // block it goes under Punch loop's plan, named.
+    if block {
+        assert_eq!(in_block(&r), Some(why_of(Some("Waltz"), WALTZ)));
+        let pick = r.overlay().pick.unwrap();
+        let title = pick.combo.map(|c| c.title);
+        assert_eq!(
+            (title.as_deref(), pick.plan.as_deref()),
+            (Some("Punch loop"), Some("Weave autos between spells."))
+        );
+    } else {
+        assert_eq!(
+            r.overlay().under,
+            ["Punch loop: Weave autos between spells.", "Each step lands on the next cast."]
+        );
+    }
     // A look without the cards: the tracker is back, and no why with it.
-    env.screen = Some(capture_of(&screen_with_cards(false)).0);
+    env.screen = Some(screen_of(&env, false));
     tick_until(&mut r, &mut env, t0, level7 + 3_000, level7 + 3_200);
     let o = r.overlay();
-    assert!(o.combo.is_some() && o.under.is_empty() && r.why_now.is_some(), "{o:?}");
+    assert!(o.combo.is_some() && o.under.is_empty() && o.pick.is_none() && r.why_now.is_some(), "{o:?}");
     let log = read_log(&dir, "game-");
-    for line in [
-        "Why: Punch loop",
-        "Why: Waltz",
-        "Above the cards: Punch loop: Weave autos between spells. / Each step lands on the next cast.",
-    ] {
+    let said = if block {
+        "Plan on the left: Punch loop: Weave autos between spells.; why Waltz"
+    } else {
+        "Above the cards: Punch loop: Weave autos between spells. / Each step lands on the next cast."
+    };
+    for line in ["Why: Punch loop", "Why: Waltz", said] {
         assert_eq!(log.matches(line).count(), 1, "{line:?} in\n{log}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn a_reroll_can_bring_a_why_and_cards_hidden_and_back_keep_it() {
-    let dir = logs_dir("why-reroll");
-    let ocr = Script(std::cell::RefCell::new(vec![
-        line("Sneakerhead", 0.26),
-        line("Symphony of War", 0.5),
-        line("Blade Waltz", 0.74),
-    ]));
+fn a_second_style_s_why_goes_under_the_first_style_s_line() {
+    second_style_s_why(LINES_CLIENT);
+}
+
+#[test]
+fn in_the_pick_block_a_second_style_s_why_goes_under_the_first_style_s_plan_named() {
+    second_style_s_why(CLIENT);
+}
+
+/// A why a reroll brings on `client`, kept through a hide.
+fn a_reroll_s_why(client: Rect) {
+    let block = client == CLIENT;
+    let dir = logs_dir(&format!("why-reroll-{}", client.w));
+    let ocr = Script(std::cell::RefCell::new(read_on(
+        client,
+        vec![line("Sneakerhead", 0.26), line("Symphony of War", 0.5), line("Blade Waltz", 0.74)],
+    )));
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
     r.swap_styles(why_styles(true, false), "built in", &[]);
     let mut env = FakeEnv::default();
     in_mayhem_game(&mut env);
     env.build(3, false);
-    env.window = Some(Window { rect: CLIENT, foreground: true });
-    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    at_client(&mut env, client, true);
     r.tick(&mut env, t0);
     // No card unlocks a style with a why.
-    assert!(r.overlay().under.is_empty());
+    if block {
+        assert_eq!(in_block(&r), Some(None));
+    } else {
+        assert!(r.overlay().under.is_empty());
+    }
     assert!(r.why_now.is_none());
     // The middle card rerolls into Mystic Punch (the band memo trusts a read for 10 s).
-    *ocr.0.borrow_mut() =
-        vec![line("Sneakerhead", 0.26), line("Mystic Punch", 0.5), line("Blade Waltz", 0.74)];
+    *ocr.0.borrow_mut() = read_on(
+        client,
+        vec![line("Sneakerhead", 0.26), line("Mystic Punch", 0.5), line("Blade Waltz", 0.74)],
+    );
     r.tick(&mut env, ms(t0, 11_000));
     let log = read_log(&dir, "game-");
     assert!(log.contains("Reroll, card 2: Symphony of War -> Mystic Punch"), "{log}");
-    assert_eq!(r.overlay().under, ["Punch loop", "Each spell's punch refunds the loop."]);
-    // Said as its own line: the lines above the cards are said with the cards' first look.
+    let punch = ["Punch loop", "Each spell's punch refunds the loop."];
+    let shows_punch = |r: &Runner| {
+        if block {
+            assert_eq!(in_block(r), Some(why_of(Some("Punch loop"), PUNCH)));
+        } else {
+            assert_eq!(r.overlay().under, punch);
+        }
+    };
+    shows_punch(&r);
+    // Said as its own line: the lines above the cards, or the block's, are said with the cards'
+    // first look.
     assert!(log.contains("Why: Punch loop") && !log.contains("Above the cards:"), "{log}");
+    assert!(!log.contains("Plan on the left:"), "{log}");
     // A look without the cards takes the marks away, and the why with them.
-    env.screen = Some(capture_of(&screen_with_cards(false)).0);
+    env.screen = Some(screen_of(&env, false));
     r.tick(&mut env, ms(t0, 11_200));
-    assert!(r.why_now.is_some() && r.overlay().under.is_empty(), "{:?}", r.overlay());
+    let o = r.overlay();
+    assert!(r.why_now.is_some() && o.under.is_empty() && o.pick.is_none(), "{o:?}");
     // The cards go for five looks with no click: hidden, not a pick. They come back: the same
     // screen, the same why, said once.
     let at = close_cards(&mut r, &mut env, t0, 11_200);
     assert!(r.tracker.hidden() && r.tracker.picks().is_empty());
-    assert!(r.overlay().under.is_empty());
-    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    let o = r.overlay();
+    assert!(o.under.is_empty() && o.pick.is_none(), "{o:?}");
+    env.screen = Some(screen_of(&env, true));
     tick_until(&mut r, &mut env, t0, at, at + 2_000);
     assert!(r.tracker.cards_up() && r.tracker.picks().is_empty());
-    assert_eq!(r.overlay().under, ["Punch loop", "Each spell's punch refunds the loop."]);
+    shows_punch(&r);
     let log = read_log(&dir, "game-");
     assert!(
         log.contains("Cards hidden with no card clicked") && log.contains("The same cards are back\n"),
@@ -190,27 +277,45 @@ fn a_reroll_can_bring_a_why_and_cards_hidden_and_back_keep_it() {
 }
 
 #[test]
-fn a_why_waits_through_a_hide_and_a_pick_made_as_the_cards_went_that_their_return_undoes() {
-    let dir = logs_dir("why-went");
-    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+fn a_reroll_can_bring_a_why_and_cards_hidden_and_back_keep_it() {
+    a_reroll_s_why(LINES_CLIENT);
+}
+
+#[test]
+fn in_the_pick_block_a_reroll_can_bring_a_why_and_cards_hidden_and_back_keep_it() {
+    a_reroll_s_why(CLIENT);
+}
+
+/// A why on `client` through a hide and a pick clicked as the cards went, which their return undoes.
+fn a_why_through_a_hide(client: Rect) {
+    let block = client == CLIENT;
+    let dir = logs_dir(&format!("why-went-{}", client.w));
+    let ocr = Script(std::cell::RefCell::new(read_on(client, three_cards().0.unwrap())));
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
     r.swap_styles(why_styles(true, false), "built in", &[]);
     let mut env = FakeEnv::default();
     in_mayhem_game(&mut env);
     env.build(3, false);
-    env.window = Some(Window { rect: CLIENT, foreground: true });
-    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    at_client(&mut env, client, true);
     r.tick(&mut env, t0);
     let punch = ["Punch loop", "Each spell's punch refunds the loop."];
-    assert_eq!(r.overlay().under, punch);
+    let shows_punch = |r: &Runner| {
+        if block {
+            assert_eq!(in_block(r), Some(why_of(Some("Punch loop"), PUNCH)));
+        } else {
+            assert_eq!(r.overlay().under, punch);
+        }
+    };
+    shows_punch(&r);
     // A popup under the cursor: one look without the cards, then a click on card 2 as they go.
     ocr.0.borrow_mut().clear();
-    env.screen = Some(capture_of(&screen_with_cards(false)).0);
+    env.screen = Some(screen_of(&env, false));
     r.tick(&mut env, ms(t0, 200));
-    env.clicks = vec![(960, 450)];
+    click_card(&mut env, client, 1);
     let gone = close_cards(&mut r, &mut env, t0, 200);
-    assert!(r.tracker.hidden() && r.overlay().under.is_empty());
+    let o = r.overlay();
+    assert!(r.tracker.hidden() && o.under.is_empty() && o.pick.is_none(), "{o:?}");
     assert!(r.why_now.is_none() && r.why_closed.is_some(), "set aside while hidden");
     // The watch ends: that click is the pick, the cards still hidden.
     tick_until(&mut r, &mut env, t0, gone, 21_500);
@@ -219,11 +324,21 @@ fn a_why_waits_through_a_hide_and_a_pick_made_as_the_cards_went_that_their_retur
     unhide(&mut env, &ocr);
     tick_until(&mut r, &mut env, t0, 21_500, 25_000);
     assert!(r.tracker.cards_up() && r.tracker.picks().is_empty());
-    assert_eq!(r.overlay().under, punch);
+    shows_punch(&r);
     let game = read_log(&dir, "game-");
     assert!(game.contains("that close wasn't a pick"), "{game}");
     assert_eq!(game.matches("Why: ").count(), 1, "{game}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_why_waits_through_a_hide_and_a_pick_made_as_the_cards_went_that_their_return_undoes() {
+    a_why_through_a_hide(LINES_CLIENT);
+}
+
+#[test]
+fn in_the_pick_block_a_why_waits_through_a_hide_and_a_pick_made_as_the_cards_went() {
+    a_why_through_a_hide(CLIENT);
 }
 
 #[test]
@@ -270,10 +385,12 @@ fn a_why_shows_once_a_real_game_through_a_restart_of_the_same_game() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn a_new_screen_drops_the_last_screen_s_why_so_its_return_never_brings_it() {
-    let dir = logs_dir("why-new-screen");
-    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+/// On `client`, a new screen with no why of its own, hidden and back: the last screen's why stays
+/// with it.
+fn a_new_screen_s_return(client: Rect) {
+    let block = client == CLIENT;
+    let dir = logs_dir(&format!("why-new-screen-{}", client.w));
+    let ocr = Script(std::cell::RefCell::new(read_on(client, three_cards().0.unwrap())));
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
     // Punch loop without its goal: one line above the cards once it's started.
@@ -281,104 +398,151 @@ fn a_new_screen_drops_the_last_screen_s_why_so_its_return_never_brings_it() {
     let mut env = FakeEnv::default();
     in_mayhem_game(&mut env);
     env.build(3, false);
-    env.window = Some(Window { rect: CLIENT, foreground: true });
-    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    at_client(&mut env, client, true);
     r.tick(&mut env, t0);
     // Mystic Punch picked, its why set aside with its screen.
-    env.clicks = vec![(CLIENT.x + 500, CLIENT.y + 450)];
+    click_card(&mut env, client, 0);
     r.tick(&mut env, ms(t0, 200));
     let at = close_cards(&mut r, &mut env, t0, 200);
     assert!(r.why_now.is_none() && r.why_closed.is_some());
     // Level 7's screen, with no why of its own, hidden and back.
-    let level7 = vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5)];
+    let level7 = read_on(client, vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5)]);
     *ocr.0.borrow_mut() = level7.clone();
     env.build(7, false);
-    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    env.screen = Some(screen_of(&env, true));
     let from = 2000.max(at + 200);
     tick_until(&mut r, &mut env, t0, from, from + 3_000);
     assert!(r.tracker.cards_up());
     let at = hide(&mut r, &mut env, &ocr, t0, from + 3_000);
     assert!(r.tracker.hidden());
     *ocr.0.borrow_mut() = level7;
-    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    env.screen = Some(screen_of(&env, true));
     tick_until(&mut r, &mut env, t0, at, at + 2_000);
     assert!(read_log(&dir, "game-").contains("The same cards are back\n"));
-    // Back with only its own line: Punch loop's why stayed with the first screen.
-    assert_eq!(r.overlay().under, ["Punch loop: Weave autos between spells."]);
+    // Back with only its own line, or its plan in the block: Punch loop's why stayed with the
+    // first screen.
+    if block {
+        assert_eq!(in_block(&r), Some(None));
+        assert_eq!(r.overlay().pick.and_then(|p| p.plan).as_deref(), Some("Weave autos between spells."));
+    } else {
+        assert_eq!(r.overlay().under, ["Punch loop: Weave autos between spells."]);
+    }
     assert!(r.why_now.is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn a_style_s_card_read_late_brings_its_why_on_that_screen() {
-    let dir = logs_dir("why-read-late");
+fn a_new_screen_drops_the_last_screen_s_why_so_its_return_never_brings_it() {
+    a_new_screen_s_return(LINES_CLIENT);
+}
+
+#[test]
+fn in_the_pick_block_a_new_screen_drops_the_last_screen_s_why_so_its_return_never_brings_it() {
+    a_new_screen_s_return(CLIENT);
+}
+
+/// On `client`, a style's card read late brings its why.
+fn a_card_read_late(client: Rect) {
+    let block = client == CLIENT;
+    let dir = logs_dir(&format!("why-read-late-{}", client.w));
     // Mystic Punch, whose style has a why, unread at first.
-    let ocr = Script(std::cell::RefCell::new(vec![line("Sneakerhead", 0.5), line("Symphony of War", 0.74)]));
+    let ocr = Script(std::cell::RefCell::new(read_on(
+        client,
+        vec![line("Sneakerhead", 0.5), line("Symphony of War", 0.74)],
+    )));
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
     r.swap_styles(why_styles(true, false), "built in", &[]);
     let mut env = FakeEnv::default();
     in_mayhem_game(&mut env);
     env.build(3, false);
-    env.window = Some(Window { rect: CLIENT, foreground: true });
-    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    at_client(&mut env, client, true);
     r.tick(&mut env, t0);
-    assert!(r.why_now.is_none() && r.overlay().under.is_empty());
-    *ocr.0.borrow_mut() = three_cards().0.unwrap();
+    if block {
+        assert_eq!(in_block(&r), Some(None));
+        assert!(r.why_now.is_none());
+    } else {
+        assert!(r.why_now.is_none() && r.overlay().under.is_empty());
+    }
+    *ocr.0.borrow_mut() = read_on(client, three_cards().0.unwrap());
     tick_until(&mut r, &mut env, t0, 0, 12_000);
     let game = read_log(&dir, "game-");
     assert_eq!(game.matches("Card 1 read: Mystic Punch").count(), 1, "{game}");
-    assert_eq!(r.overlay().under, ["Punch loop", "Each spell's punch refunds the loop."]);
+    if block {
+        assert_eq!(in_block(&r), Some(why_of(Some("Punch loop"), PUNCH)));
+    } else {
+        assert_eq!(r.overlay().under, ["Punch loop", "Each spell's punch refunds the loop."]);
+    }
     assert_eq!(game.matches("Why: Punch loop").count(), 1, "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn a_why_stays_with_its_screen_through_a_reroll_and_a_click_that_wasn_t_a_pick() {
-    let dir = logs_dir("why-stays");
-    let ocr = Script(std::cell::RefCell::new(vec![
-        line("Mystic Punch", 0.26),
-        line("Sneakerhead", 0.5),
-        line("Blade Waltz", 0.74),
-    ]));
+fn a_style_s_card_read_late_brings_its_why_on_that_screen() {
+    a_card_read_late(LINES_CLIENT);
+}
+
+#[test]
+fn in_the_pick_block_a_style_s_card_read_late_brings_its_why_on_that_screen() {
+    a_card_read_late(CLIENT);
+}
+
+/// On `client`, a why stays with its screen through a reroll and a click that wasn't a pick.
+fn a_why_stays_with_its_screen(client: Rect) {
+    let block = client == CLIENT;
+    let dir = logs_dir(&format!("why-stays-{}", client.w));
+    let ocr = Script(std::cell::RefCell::new(read_on(
+        client,
+        vec![line("Mystic Punch", 0.26), line("Sneakerhead", 0.5), line("Blade Waltz", 0.74)],
+    )));
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
     r.swap_styles(why_styles(true, true), "built in", &[]);
     let mut env = FakeEnv::default();
     in_mayhem_game(&mut env);
     env.build(3, false);
-    env.window = Some(Window { rect: CLIENT, foreground: true });
-    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    at_client(&mut env, client, true);
     r.tick(&mut env, t0);
     // Mystic Punch unlocks Punch loop, left of Blade Waltz's Waltz: Punch loop's why.
     let punch = ["Punch loop", "Each spell's punch refunds the loop."];
-    assert_eq!(r.overlay().under, punch);
+    let shows_punch = |r: &Runner| {
+        if block {
+            assert_eq!(in_block(r), Some(why_of(Some("Punch loop"), PUNCH)));
+        } else {
+            assert_eq!(r.overlay().under, punch);
+        }
+    };
+    shows_punch(&r);
     // A reroll keeps it, though Waltz's why hasn't shown.
-    *ocr.0.borrow_mut() =
-        vec![line("Mystic Punch", 0.26), line("Symphony of War", 0.5), line("Blade Waltz", 0.74)];
+    *ocr.0.borrow_mut() = read_on(
+        client,
+        vec![line("Mystic Punch", 0.26), line("Symphony of War", 0.5), line("Blade Waltz", 0.74)],
+    );
     r.tick(&mut env, ms(t0, 11_000));
     assert!(read_log(&dir, "game-").contains("Reroll, card 2: Sneakerhead -> Symphony of War"));
-    assert_eq!(r.overlay().under, punch);
+    shows_punch(&r);
     // A click on Mystic Punch, the cards close, and the same cards come back: that wasn't a
     // pick, and the screen has its why back, not Waltz's.
-    env.clicks = vec![(CLIENT.x + 500, CLIENT.y + 450)];
+    click_card(&mut env, client, 0);
     r.tick(&mut env, ms(t0, 11_200));
     let at = close_cards(&mut r, &mut env, t0, 11_200);
     assert_eq!(r.tracker.picks(), &[Pick::Known(1)]);
-    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    env.screen = Some(screen_of(&env, true));
     tick_until(&mut r, &mut env, t0, at, at + 2_000);
     assert!(r.tracker.cards_up() && r.tracker.picks().is_empty());
-    assert_eq!(r.overlay().under, punch);
+    shows_punch(&r);
     let log = read_log(&dir, "game-");
     assert!(log.contains("that close wasn't a pick"), "{log}");
     assert_eq!(log.matches("Why: ").count(), 1, "{log}");
-    assert_eq!(log.matches("Above the cards: Punch loop / Each spell").count(), 2, "{log}");
+    let said =
+        if block { "Plan on the left: why Punch loop" } else { "Above the cards: Punch loop / Each spell" };
+    assert_eq!(log.matches(said).count(), 2, "{log}");
     // The game ends with that why up; the next one, with no cards yet, starts with none.
     let at = at + 2_000;
     env.session("EndOfGame", 2400, 77);
     tick_until(&mut r, &mut env, t0, at, at + 2_000);
     assert!(r.why_now.is_some());
-    env.screen = Some(capture_of(&screen_with_cards(false)).0);
+    env.screen = Some(screen_of(&env, false));
     ocr.0.borrow_mut().clear();
     let mut at = at + 2_000;
     for (phase, id) in [("Lobby", 0), ("InProgress", 78)] {
@@ -387,5 +551,94 @@ fn a_why_stays_with_its_screen_through_a_reroll_and_a_click_that_wasn_t_a_pick()
         at += 2_000;
     }
     assert!(r.why_now.is_none() && r.why_closed.is_none() && r.whys_shown.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_why_stays_with_its_screen_through_a_reroll_and_a_click_that_wasn_t_a_pick() {
+    a_why_stays_with_its_screen(LINES_CLIENT);
+}
+
+#[test]
+fn in_the_pick_block_a_why_stays_with_its_screen_through_a_reroll_and_a_click_that_wasn_t_a_pick() {
+    a_why_stays_with_its_screen(CLIENT);
+}
+
+#[test]
+fn the_why_s_room_is_judged_on_the_game_window_with_league_in_front_or_behind() {
+    // Level 7's cards: Punch loop's plan and goal fill the two lines above them, and Blade Waltz
+    // unlocks Waltz. The cards are shown as League goes behind, when the overlay is empty: the
+    // room is still the game window's, so beside the cards the why comes and on 4:3 it waits.
+    for client in [CLIENT, LINES_CLIENT] {
+        for foreground in [true, false] {
+            let dir = logs_dir(&format!("why-behind-{}-{foreground}", client.w));
+            let ocr = Script(std::cell::RefCell::new(read_on(client, three_cards().0.unwrap())));
+            let t0 = Instant::now();
+            let mut r = Runner::new(&ocr, pack(), &dir, t0);
+            r.swap_styles(why_styles(true, true), "built in", &[]);
+            let mut env = FakeEnv::default();
+            in_mayhem_game(&mut env);
+            env.build(3, false);
+            at_client(&mut env, client, true);
+            r.tick(&mut env, t0);
+            click_card(&mut env, client, 0);
+            r.tick(&mut env, ms(t0, 200));
+            let at = close_cards(&mut r, &mut env, t0, 200);
+            assert_eq!(r.tracker.known(), [1]);
+            env.build(7, false);
+            tick_until(&mut r, &mut env, t0, at, at + 2_500);
+            assert_eq!(r.watcher.game().map(|g| g.level), Some(7));
+            r.game_window = Some(Window { rect: client, foreground });
+            let events = r.tracker.seen(&[Some(2), Some(4), None], click_areas(client, Layout::Three));
+            assert!(matches!(events.first(), Some(Event::Shown(_))), "{events:?}");
+            r.report(events);
+            let case = format!("{client:?}, in front {foreground}");
+            let why = r.why_now.as_ref().map(|w| w.name.as_str());
+            assert_eq!(why, (client == CLIENT).then_some("Waltz"), "{case}");
+            assert_eq!(r.pick_mode().is_some(), client == CLIENT, "{case}");
+            if !foreground {
+                assert_eq!(r.overlay(), Overlay::default(), "{case}: nothing drawn with League behind");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+#[test]
+fn a_flip_to_the_block_brings_the_why_the_lines_held_back_and_a_flip_back_drops_it() {
+    let dir = logs_dir("why-flip");
+    let ocr = Script(std::cell::RefCell::new(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    r.swap_styles(why_styles(true, true), "built in", &[]);
+    let mut env = FakeEnv::default();
+    in_mayhem_game(&mut env);
+    env.build(3, false);
+    // Level 7's cards on 4:3: Punch loop's plan and goal fill the two lines, so Waltz's why waits.
+    to_level7(&mut r, &mut env, &ocr, t0, LINES_CLIENT);
+    let plan = ["Punch loop: Weave autos between spells.", "haste 85 / 135 · Q 2.2 s, W 7.6 s"];
+    assert_eq!((r.overlay().under, r.why_now.is_none()), (plan.map(String::from).to_vec(), true));
+    // League goes 16:9 between two looks: the block fits, and brings Waltz's why, named.
+    let looked = looks(&env);
+    *ocr.0.borrow_mut() = read_on(CLIENT, vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5)]);
+    at_client(&mut env, CLIENT, true);
+    let between = r.next_scan.expect("a look due") - Duration::from_millis(1);
+    tick_at(&mut r, &mut env, between);
+    assert_eq!(looks(&env), looked, "a pass without a look");
+    assert_eq!(in_block(&r), Some(why_of(Some("Waltz"), WALTZ)));
+    assert_eq!(read_log(&dir, "game-").matches("Why: Waltz").count(), 1);
+    // Back to 4:3 between two looks: the lines again, two of them, so the why shown in the block
+    // has no room there.
+    let looked = looks(&env);
+    *ocr.0.borrow_mut() = read_on(LINES_CLIENT, vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5)]);
+    at_client(&mut env, LINES_CLIENT, true);
+    let between = r.next_scan.expect("a look due") - Duration::from_millis(1);
+    tick_at(&mut r, &mut env, between);
+    assert_eq!(looks(&env), looked, "a pass without a look");
+    let o = r.overlay();
+    assert_eq!((o.under, o.pick), (plan.map(String::from).to_vec(), None));
+    assert!(r.why_now.is_some(), "still the screen's, with no room to show");
+    let log = read_log(&dir, "game-");
+    assert_eq!(log.matches("Why: ").count(), 2, "{log}");
     let _ = std::fs::remove_dir_all(&dir);
 }

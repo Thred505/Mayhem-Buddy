@@ -571,7 +571,25 @@ fn the_overlay_shows_the_core_build_while_dead_with_no_style_started() {
 
 #[test]
 fn the_cards_win_over_the_panel_while_dead() {
+    // On a client where the pick block can't clear the cards.
     let dir = logs_dir("overlay-dead-cards");
+    let ocr = FakeOcr(Some(read_on(LINES_CLIENT, three_cards().0.unwrap())));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game_at(&mut r, &mut env, LINES_CLIENT, true, true);
+    r.tick(&mut env, t0);
+    let o = r.overlay();
+    assert_eq!((o.cards.len(), o.combo), (3, None));
+    assert_eq!(o.pick, None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn while_dead_the_cards_win_over_the_panel_beside_them_too() {
+    // Where the block fits: no style started, so no tracker in it, and the core build's panel
+    // stays away.
+    let dir = logs_dir("overlay-dead-cards-block");
     let ocr = three_cards();
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
@@ -580,6 +598,133 @@ fn the_cards_win_over_the_panel_while_dead() {
     r.tick(&mut env, t0);
     let o = r.overlay();
     assert_eq!((o.cards.len(), o.combo), (3, None));
+    let pick = o.pick.expect("the pick block");
+    assert_eq!((pick.combo, pick.plan, pick.why), (None, None, None), "nothing on the left");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn with_card_slots_up_the_tracker_shows_only_in_the_pick_block_where_it_fits() {
+    let dir = logs_dir("overlay-pick-tracker");
+    let ocr = Script(std::cell::RefCell::new(vec![]));
+    for client in [CLIENT, LINES_CLIENT] {
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        r.swap_styles(styles(), "built in", &[]);
+        in_mayhem_game(&mut env);
+        env.build(3, false);
+        let at = to_level7(&mut r, &mut env, &ocr, t0, client);
+        let o = r.overlay();
+        assert_eq!(o.combo, None, "{client:?}");
+        if client == LINES_CLIENT {
+            assert_eq!(o.pick, None);
+            assert_eq!(
+                o.under,
+                ["Punch loop: Weave autos between spells.", "haste 85 / 135 · Q 2.2 s, W 7.6 s"]
+            );
+            continue;
+        }
+        // Beside the cards: Punch loop's tracker, compact, with its plan under it, and nothing above
+        // the cards.
+        assert!(o.under.is_empty(), "{o:?}");
+        let pick = o.pick.expect("the pick block");
+        assert_eq!(pick.plan.as_deref(), Some("Weave autos between spells."));
+        assert_eq!(
+            (pick.fresh, pick.cooldowns.as_slice()),
+            (true, &["Q 2.2 s".to_string(), "W 7.6 s".into()][..])
+        );
+        let c = pick.combo.expect("the tracker in the block");
+        assert_eq!((c.title.as_str(), c.expanded), ("Punch loop", false));
+        // Dead at the pick: still compact, and still only in the block.
+        env.build(7, true);
+        tick_until(&mut r, &mut env, t0, at, at + 2_500);
+        assert!(r.expanded() && r.tracker.cards_up());
+        let o = r.overlay();
+        assert_eq!(o.combo, None);
+        assert_eq!(
+            o.pick.and_then(|p| p.combo).map(|c| (c.title, c.expanded)),
+            Some(("Punch loop".into(), false))
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pick_mode_is_pick_fits_on_the_overlay_s_client_and_look() {
+    use augur_ui::place::{Scale, pick_fits};
+    // The decision as the painter's look gives it, at the client the overlay covers, with the
+    // layout's cards.
+    let decided = |r: &Runner, layout: Layout| {
+        let o = r.overlay();
+        assert!(!o.cards.is_empty(), "{o:?}");
+        assert_eq!(o.pick.as_ref().map(|p| p.at), r.pick_mode(), "the overlay's block is the decision's");
+        pick_fits(o.client, layout, &o.look, Scale::new(o.client.h, 1.0))
+    };
+    let dir = logs_dir("pick-mode");
+    // Three cards: the block fits at 16:9 and 21:9, not at 4:3.
+    for (client, fits) in [(CLIENT, true), (LINES_CLIENT, false), (Rect { w: 2560, ..CLIENT }, true)] {
+        let ocr = FakeOcr(Some(read_on(client, three_cards().0.unwrap())));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        overlay_game_at(&mut r, &mut env, client, true, false);
+        r.tick(&mut env, t0);
+        assert_eq!(r.tracker.slots().map(|s| s.len()), Some(3));
+        let at = decided(&r, Layout::Three);
+        assert_eq!(r.pick_mode(), at, "{client:?}");
+        assert_eq!(at.is_some(), fits, "{client:?}");
+    }
+    // Four cards at 16:9: the left one sits in the tracker's column, so the lines show; three
+    // would have fit.
+    let ocr = PixelOcr(vec![
+        (MP, "Mystic Punch"),
+        (SH, "Sneakerhead"),
+        (SW, "Symphony of War"),
+        (BW, "Blade Waltz"),
+    ]);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, true, false);
+    let mut four = cards_at(&[-1.5, -0.5, 0.5, 1.5]);
+    for (slot, rgb) in [MP, SH, SW, BW].into_iter().enumerate() {
+        paint_at(&mut four, 1536, title_block(Layout::Four, slot), rgb);
+    }
+    env.screen = Some(four);
+    r.tick(&mut env, t0);
+    assert_eq!(r.tracker.slots().map(|s| s.len()), Some(4));
+    assert_eq!((r.pick_mode(), decided(&r, Layout::Four)), (None, None));
+    assert!(decided(&r, Layout::Three).is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_pick_s_decision_needs_an_answer_from_the_game_this_game_a_game_window_and_slots() {
+    let dir = logs_dir("pick-mode-none");
+    let ocr = Script(std::cell::RefCell::new(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    r.swap_styles(styles(), "built in", &[]);
+    let mut env = FakeEnv::default();
+    in_mayhem_game(&mut env);
+    env.build(3, false);
+    to_level7(&mut r, &mut env, &ocr, t0, CLIENT);
+    assert!(r.pick_mode().is_some());
+    // No answer from the game this game: nothing can draw the tracker, so the lines above the
+    // cards say the plan, as before the block.
+    let build = r.build.take();
+    assert_eq!(r.pick_mode(), None);
+    let o = r.overlay();
+    assert_eq!((o.pick, o.under), (None, vec!["Punch loop: Weave autos between spells.".to_string()]));
+    r.build = build;
+    // No game window known, or no card slots: no decision.
+    let window = r.game_window.take();
+    assert_eq!(r.pick_mode(), None);
+    r.game_window = window;
+    assert!(r.pick_mode().is_some());
+    r.tracker = Tracker::default();
+    assert_eq!(r.pick_mode(), None);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -1,5 +1,5 @@
 use super::*;
-use crate::watch::tests::{FakeOcr, capture_of, line, screen_with_cards};
+use crate::watch::tests::{FakeOcr, capture_of, line, screen_sized, screen_with_cards};
 use augur_core::builds::{PathRow, RowItem};
 use augur_core::geometry::{Layout, card_frames};
 use augur_core::lobby::SpellPair;
@@ -523,7 +523,7 @@ fn in_mayhem_game(env: &mut FakeEnv) {
 /// Take the cards away and keep looking at the cards-up pace for a second, until they count as
 /// closed. Returns the time of the last look.
 fn close_cards(r: &mut Runner, env: &mut FakeEnv, t0: Instant, from_ms: u64) -> u64 {
-    env.screen = Some(capture_of(&screen_with_cards(false)).0);
+    env.screen = Some(screen_of(env, false));
     let mut at = from_ms;
     for _ in 0..5 {
         at += 200;
@@ -544,8 +544,33 @@ fn hide(r: &mut Runner, env: &mut FakeEnv, ocr: &Script, t0: Instant, from_ms: u
 
 /// The cards back on screen and readable.
 fn unhide(env: &mut FakeEnv, ocr: &Script) {
-    *ocr.0.borrow_mut() = three_cards().0.unwrap();
-    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    let client = env.window.map_or(CLIENT, |w| w.rect);
+    *ocr.0.borrow_mut() = read_on(client, three_cards().0.unwrap());
+    env.screen = Some(screen_of(env, true));
+}
+
+/// League's screen at the game window's size (1080p without one), with the cards or not.
+fn screen_of(env: &FakeEnv, cards: bool) -> Vec<u8> {
+    let (w, h) = env.window.and_then(|w| w.rect.pixel_size()).unwrap_or((1920, 1080));
+    capture_of(&screen_sized(w, h, cards)).0
+}
+
+/// League in front at `client`, with the cards on its screen or not.
+fn at_client(env: &mut FakeEnv, client: Rect, cards: bool) {
+    env.window = Some(Window { rect: client, foreground: true });
+    env.screen = Some(screen_of(env, cards));
+}
+
+/// `lines`, placed for a 1080p capture, read on `client`: each title where its card sits there.
+fn read_on(client: Rect, lines: Vec<augur_core::matcher::Line>) -> Vec<augur_core::matcher::Line> {
+    let spread = 1536.0 * (client.h as f32 / 1080.0) / capture_rect(client).w as f32;
+    lines.into_iter().map(|l| augur_core::matcher::Line { x: 0.5 + (l.x - 0.5) * spread, ..l }).collect()
+}
+
+/// A click on card `slot` of three, on League at `client`.
+fn click_card(env: &mut FakeEnv, client: Rect, slot: usize) {
+    let a = click_areas(client, Layout::Three)[slot];
+    env.clicks = vec![(a.x + a.w / 2, a.y + a.h / 2)];
 }
 
 /// OCR whose answer the test can change.
@@ -563,14 +588,42 @@ impl Ocr for Script {
 /// League's client area away from the screen's corner, so client-area and screen pixels differ.
 const CLIENT: Rect = Rect { x: 100, y: 50, w: 1920, h: 1080 };
 
+/// A 4:3 client, there too: the pick block can't clear the cards on it, so the plan and the why
+/// go in the lines above them.
+const LINES_CLIENT: Rect = Rect { x: 100, y: 50, w: 1440, h: 1080 };
+
 /// In a Mayhem game at level 3 with the play styles, League in front at `CLIENT`, and the cards
 /// on screen (or not).
 fn overlay_game(r: &mut Runner, env: &mut FakeEnv, cards: bool, dead: bool) {
+    overlay_game_at(r, env, CLIENT, cards, dead);
+}
+
+/// The same with League at `client`.
+fn overlay_game_at(r: &mut Runner, env: &mut FakeEnv, client: Rect, cards: bool, dead: bool) {
     r.swap_styles(styles(), "built in", &[]);
     in_mayhem_game(env);
     env.build(3, dead);
-    env.window = Some(Window { rect: CLIENT, foreground: true });
-    env.screen = Some(capture_of(&screen_with_cards(cards)).0);
+    at_client(env, client, cards);
+}
+
+/// In a game at level 3 with a build from it and the styles swapped in: League at `client` with
+/// three cards up, Mystic Punch picked (Punch loop starts), and level 7's cards read, Sneakerhead
+/// and Blade Waltz. The time of the last pass, in ms after `t0`.
+fn to_level7(r: &mut Runner, env: &mut FakeEnv, ocr: &Script, t0: Instant, client: Rect) -> u64 {
+    *ocr.0.borrow_mut() = read_on(client, three_cards().0.unwrap());
+    at_client(env, client, true);
+    tick_at(r, env, t0);
+    click_card(env, client, 0);
+    tick_at(r, env, ms(t0, 200));
+    let at = close_cards(r, env, t0, 200);
+    assert_eq!(r.tracker.known(), [1], "Mystic Punch picked");
+    *ocr.0.borrow_mut() = read_on(client, vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5)]);
+    env.build(7, false);
+    env.screen = Some(screen_of(env, true));
+    let level7 = 2000.max(at + 200);
+    tick_until(r, env, t0, level7, level7 + 1_000);
+    assert!(r.tracker.cards_up() && r.overlay().cards.len() == 2, "{:?}", r.overlay());
+    level7 + 1_000
 }
 
 /// In a Mayhem game at level `level`, League in front at `CLIENT`, holding `held` from the game's

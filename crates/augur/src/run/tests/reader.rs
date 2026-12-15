@@ -524,28 +524,29 @@ fn a_reroll_clears_the_click_and_a_close_without_a_choice_is_unknown() {
 
 #[test]
 fn play_styles_add_notes_the_lines_above_the_cards_and_what_to_buy_while_dead() {
+    // On a client where the pick block can't clear the cards, so the lines go above them.
+    let client = LINES_CLIENT;
     let dir = logs_dir("styles");
-    let ocr = Script(std::cell::RefCell::new(vec![
-        line("Mystic Punch", 0.26),
-        line("Sneakerhead", 0.5),
-        line("Symphony of War", 0.74),
-    ]));
+    let ocr = Script(std::cell::RefCell::new(read_on(
+        client,
+        vec![line("Mystic Punch", 0.26), line("Sneakerhead", 0.5), line("Symphony of War", 0.74)],
+    )));
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
     r.swap_styles(styles(), "built in", &[]);
     let mut env = FakeEnv::default();
     in_mayhem_game(&mut env);
     env.build(3, false);
-    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    at_client(&mut env, client, true);
     r.tick(&mut env, t0);
-    env.clicks = vec![(500, 450)];
+    click_card(&mut env, client, 0);
     r.tick(&mut env, ms(t0, 200));
     let at = close_cards(&mut r, &mut env, t0, 200);
     // Level 7: new cards (only Sneakerhead was on the last screen, so it's a new one), and
     // Mystic Punch has started the loop.
-    *ocr.0.borrow_mut() = vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5)];
+    *ocr.0.borrow_mut() = read_on(client, vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5)]);
     env.build(7, false);
-    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    env.screen = Some(screen_of(&env, true));
     let level7 = 2000.max(at + 200);
     for step in 0..3 {
         r.tick(&mut env, ms(t0, level7 + step * 200));
@@ -613,29 +614,30 @@ fn live_stats_wait_for_an_answer_that_has_them() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn a_build_older_than_ten_seconds_shows_no_numbers() {
-    let dir = logs_dir("stale");
-    let ocr = Script(std::cell::RefCell::new(vec![
-        line("Mystic Punch", 0.26),
-        line("Sneakerhead", 0.5),
-        line("Symphony of War", 0.74),
-    ]));
+/// On `client`, new cards well over ten seconds after the game's last answer: no numbers, above
+/// the cards or in the pick block.
+fn a_stale_build(client: Rect) {
+    let block = client == CLIENT;
+    let dir = logs_dir(&format!("stale-{}", client.w));
+    let ocr = Script(std::cell::RefCell::new(read_on(
+        client,
+        vec![line("Mystic Punch", 0.26), line("Sneakerhead", 0.5), line("Symphony of War", 0.74)],
+    )));
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
     r.swap_styles(styles(), "built in", &[]);
     let mut env = FakeEnv::default();
     in_mayhem_game(&mut env);
     env.build(3, false);
-    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    at_client(&mut env, client, true);
     r.tick(&mut env, t0);
-    env.clicks = vec![(500, 450)];
+    click_card(&mut env, client, 0);
     r.tick(&mut env, ms(t0, 200));
     let at = close_cards(&mut r, &mut env, t0, 200);
     // The game stops answering; new cards come up well over ten seconds after the last answer.
     env.live = Some((500, String::new()));
-    *ocr.0.borrow_mut() = vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5)];
-    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    *ocr.0.borrow_mut() = read_on(client, vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5)]);
+    env.screen = Some(screen_of(&env, true));
     let later = at + 20_000;
     for step in 0..3 {
         r.tick(&mut env, ms(t0, later + step * 200));
@@ -643,12 +645,34 @@ fn a_build_older_than_ten_seconds_shows_no_numbers() {
     let game = read_log(&dir, "game-");
     assert!(game.contains("Cards: B Sneakerhead, builds Punch loop (2 of 2) | A Blade Waltz"), "{game}");
     assert!(!game.contains("+60 haste → 145"), "{game}");
-    let lines: Vec<&str> = game.lines().filter(|l| l.contains("Above the cards:")).collect();
+    let said = if block { "Plan on the left:" } else { "Above the cards:" };
+    let lines: Vec<&str> = game.lines().filter(|l| l.contains(said)).collect();
     assert!(!lines.is_empty(), "the lines are logged: {game}");
     for l in lines {
         assert!(!l.contains("haste"), "{l}");
     }
+    if block {
+        // The block stays, from the build kept this game: Punch loop's tracker, its progress row
+        // there and empty, and no cooldowns.
+        let pick = r.overlay().pick.expect("the pick block");
+        assert_eq!((pick.fresh, pick.maxed, pick.cooldowns.len()), (false, None, 0));
+        let c = pick.combo.expect("the tracker, from the kept build");
+        assert_eq!(c.title, "Punch loop");
+        let empty = matches!(&c.track, Some(augur_core::combo::Track::Stat { label, now, target, .. })
+            if label.is_empty() && now.is_empty() && target.is_empty());
+        assert!(empty, "{:?}", c.track);
+    }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_build_older_than_ten_seconds_shows_no_numbers() {
+    a_stale_build(LINES_CLIENT);
+}
+
+#[test]
+fn in_the_pick_block_a_build_older_than_ten_seconds_keeps_the_tracker_and_shows_no_numbers() {
+    a_stale_build(CLIENT);
 }
 
 #[test]

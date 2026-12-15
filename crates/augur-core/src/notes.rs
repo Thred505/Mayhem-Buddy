@@ -1290,6 +1290,36 @@ mod tests {
     }
 
     #[test]
+    fn under_a_chain_the_block_is_the_chain_s_with_the_loop_s_goal() {
+        let (pack, mut styles) = (sample_pack(), with_chain());
+        styles.styles[0].targets.get_mut(&1).unwrap().hold =
+            Some(Hold { ranks: BTreeMap::from([("W".to_string(), 1)]), value: 75.0 });
+        styles.styles[2].play = "Waltz in, bash out.".into();
+        let b = build(85.0);
+        let s = scene(&pack, &styles, 1, &[1001, 1002], Some(&b));
+        let why = |id: &str, name: &str| Why { id: id.into(), name: name.into(), why: "It adds up.".into() };
+        let chain = why("auto-annie-waltz", "Waltz chain");
+        let block = s.pick_block(AT, Some(&chain), true);
+        // The tracker's style is the chain: its title and its plan, and its own why unnamed.
+        let c = block.combo.clone().expect("a tracker");
+        assert_eq!((c.title.as_str(), block.plan.as_deref()), ("Waltz chain", Some("Waltz in, bash out.")));
+        assert_eq!(block.why, Some(PickWhy { named: None, text: "It adds up.".into() }));
+        let looped = s.pick_block(AT, Some(&why("missile-loop", "Missile loop")), true);
+        assert_eq!(looped.why.and_then(|w| w.named).as_deref(), Some("Missile loop"), "the loop's, named");
+        // The goal's parts are the loop's held under it: its numbers, its hold, its max and cooldowns.
+        let stat = Track::Stat {
+            label: "haste".into(),
+            now: "85".into(),
+            target: "75".into(),
+            progress: Progress::Reached,
+        };
+        assert_eq!((c.track, c.condition.as_deref()), (Some(stat), Some("Keep W at rank 1")));
+        assert_eq!(block.maxed.as_deref(), Some("(135 maxed)"));
+        assert_eq!(block.cooldowns, vec!["Q 2.2 s", "W 7.6 s"]);
+        assert_eq!(rebuilt(&block), s.under()[1], "the line above the cards, from the same parts");
+    }
+
+    #[test]
     fn on_a_kept_build_the_block_keeps_its_icons_destiny_and_hold_and_empties_the_progress_row() {
         let (pack, mut styles) = (sample_pack(), held(&[("W", 1)], 75.0));
         styles.items.insert(3089, "Rabadon's Deathcap".into());

@@ -405,12 +405,8 @@ impl<'a> Runner<'a> {
                     if self.why_now.is_none() {
                         self.show_why(slots);
                     }
-                    let mut under = self.with_scene(|s| s.under()).unwrap_or_default();
-                    if let Some(why) = &self.why_now {
-                        with_why(&mut under, why);
-                    }
-                    if !under.is_empty() {
-                        self.say(&format!("Above the cards: {}", under.join(" / ")));
+                    if let Some(line) = self.plan_said() {
+                        self.say(&line);
                     }
                 }
                 // A reroll, or a card read late, can bring a why while none shows.
@@ -424,12 +420,48 @@ impl<'a> Runner<'a> {
         }
     }
 
-    /// The next style's why line, for the cards in `slots`, when one is left this game and the lines
-    /// above the cards have room for it (fewer than two). Said once a style a game.
+    /// What a screen's first look says of the plan: "Plan on the left: <lines>; why <name>" where
+    /// the pick block fits, else "Above the cards: <lines>", the why among them where it has room.
+    /// `None` with nothing to say.
+    fn plan_said(&self) -> Option<String> {
+        let mut under = self.with_scene(|s| s.under()).unwrap_or_default();
+        if self.pick_mode().is_none() {
+            if let Some(why) = &self.why_now {
+                with_why(&mut under, why);
+            }
+            return (!under.is_empty()).then(|| format!("Above the cards: {}", under.join(" / ")));
+        }
+        let why = self.why_now.as_ref().map(|why| format!("why {}", why.name));
+        let lines = (!under.is_empty()).then(|| under.join(" / "));
+        let said: Vec<String> = lines.into_iter().chain(why).collect();
+        (!said.is_empty()).then(|| format!("Plan on the left: {}", said.join("; ")))
+    }
+
+    /// The pick block's place, followed once a pass: when it changes while no why is up (League
+    /// resized, or the look changed), the next style's why can come where the lines above the cards
+    /// had no room for it.
+    pub(super) fn follow_pick(&mut self) {
+        let pick = self.pick_mode();
+        if pick == self.pick_was {
+            return;
+        }
+        self.pick_was = pick;
+        if self.why_now.is_none()
+            && let Some(slots) = self.tracker.slots()
+        {
+            self.show_why(&slots);
+        }
+    }
+
+    /// The next style's why line, for the cards in `slots`, when one is left this game and it has
+    /// room: always in the pick block, above the cards only under fewer than two lines. Said once a
+    /// style a game.
     fn show_why(&mut self, slots: &[Option<i64>]) {
         let offers: Vec<i64> = slots.iter().flatten().copied().collect();
         let shown = &self.whys_shown;
-        let Some(Some(why)) = self.with_scene(|s| s.why(&offers, shown).filter(|_| s.under().len() < 2))
+        let block = self.pick_mode().is_some();
+        let Some(Some(why)) =
+            self.with_scene(|s| s.why(&offers, shown).filter(|_| block || s.under().len() < 2))
         else {
             return;
         };
