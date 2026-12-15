@@ -43,7 +43,6 @@ mod app_loop;
 mod client;
 mod game;
 mod reader;
-pub(crate) mod shots; // TEMPORARY (shots)
 mod spells;
 mod start;
 #[cfg(windows)]
@@ -403,8 +402,6 @@ pub struct Runner<'a> {
     labels_lines: u32,
     /// The spells for a champion: `LobbySpells::new`, or the tests' own.
     spells_for: fn(&DataPack, &StylePack, i64) -> Option<LobbySpells>,
-    /// TEMPORARY (shots): the screenshots for measuring the bench's places.
-    shots: shots::Shots, // TEMPORARY (shots)
 }
 
 /// The lines above the cards with `why` added where there's room: with no line, the style's name
@@ -543,7 +540,6 @@ impl<'a> Runner<'a> {
             labels_said: None,
             labels_lines: 0,
             spells_for: LobbySpells::new,
-            shots: shots::Shots::new(shots::live(), logs), // TEMPORARY (shots)
         };
         // Images kept from a run that didn't end its game (a crash, or Augur closed mid-game).
         runner.cleared_bands();
@@ -810,8 +806,6 @@ impl<'a> Runner<'a> {
         if self.watcher.game().is_some() && !self.window_read {
             self.read_window(env);
         }
-        // TEMPORARY (shots): after the pass's reads and its look, so no read waits for a shot.
-        self.take_shots(env, now); // TEMPORARY (shots)
         self.check_history(env, now);
         let status = self.status();
         if self.shown != Some(status) {

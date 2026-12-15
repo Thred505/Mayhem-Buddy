@@ -178,8 +178,7 @@ captures and recordings, so streams and clips don't show its marks. If Windows r
 says so, the overlay shows anyway, and the card reader blanks the overlay's own marks out of what it
 reads.
 
-It waits for the League client, then for a Mayhem game, and only then looks at the screen (for a
-while it also takes the screenshots described below, two of them in champion select). At each
+It waits for the League client, then for a Mayhem game, and only then looks at the screen. At each
 pick its log records what the overlay shows, for example:
 
     Cards: S 54.2% Mystic Punch | B 49.8% Sneakerhead, Strong with Magic Missile | few games Symphony of War
@@ -204,12 +203,6 @@ earlier run are deleted at startup. Once a game, after your first pick, it saves
 `live-fields-<time>.txt`: the names, never the values, of the fields in the game's live data (the
 last 20 are kept). `augur.exe --check` also says whether the League client is
 running and answering, and its window mode. `augur.exe --data` prints the data summary.
-
-For a while Augur also saves screenshots in the same folder, which help measure where the
-champion-select bench sits: `shot-card-pick.png` (the opening card pick), `shot-bench.png` (the
-bench once you hold a champion) and `shot-game-cards.png` (the first cards of a game). Each shows
-everything on the monitor League is on, so look at them before you send the folder to anyone. Augur
-never uploads them; each start deletes the last run's, and "Clear logs" deletes them.
 
 `--check`, `--watch` and `--data` print to the terminal they're started from. `augur.exe` has no
 console of its own, so cmd shows its prompt before the output; `start /wait augur.exe --check`
