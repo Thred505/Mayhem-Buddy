@@ -4,11 +4,12 @@
 //! route's, so a start that only shows on routes that win anyway gains nothing. The counts and rates
 //! never leave this module: each set keeps its ids and a lift.
 
+use crate::aramkit;
 use crate::builds::{Archetype, Route, same_items};
 use crate::items::{Items, base_id};
 use crate::paths;
 use augur_core::start::POTIONS;
-use augur_core::styles::{ItemPath, StartSet, StylePack};
+use augur_core::styles::{Damage, ItemPath, StartSet, StylePack};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -199,6 +200,47 @@ pub fn line(now: &StylePack, digest: &BTreeMap<i64, Starts>, before: Option<&Sty
     )
 }
 
+/// The review lines for the starts: each champion whose better-winning set, the second, leans to the
+/// other damage type than the champion's, by its items' AP and AD (`aramkit::archetype_family`'s rule;
+/// a mix or no damage isn't another type). "Start: Yasuo (AD) wins more with AP: Cloak of Agility,
+/// Amplifying Tome ×2 (+1.0) over B. F. Sword (+0.3)". A report: nothing is dropped.
+pub fn off_type(list: &StylePack, items: &Items, champion: impl Fn(i64) -> String) -> Vec<String> {
+    let named = |set: &StartSet| {
+        let mut seen: Vec<(i64, usize)> = Vec::new();
+        for &id in set.items.iter().filter(|id| !POTIONS.contains(&base_id(**id))) {
+            match seen.iter_mut().find(|(i, _)| *i == id) {
+                Some(s) => s.1 += 1,
+                None => seen.push((id, 1)),
+            }
+        }
+        let name = |id: i64| list.items.get(&id).cloned().unwrap_or_else(|| format!("item {id}"));
+        let each = |(id, n): &(i64, usize)| if *n > 1 { format!("{} ×{n}", name(*id)) } else { name(*id) };
+        let names = seen.iter().map(each).collect::<Vec<_>>().join(", ");
+        if names.is_empty() { "only potions".to_string() } else { names }
+    };
+    let points = |lift: i16| format!("{:+.1}", f64::from(lift) / 10.0);
+    let mut lines = Vec::new();
+    for (&id, c) in &list.champions {
+        let [popular, best] = c.starts.as_slice() else { continue };
+        let ids = best.items.iter().copied();
+        let (kind, other) = match (c.damage, aramkit::archetype_family("", std::iter::once((1, ids)), items))
+        {
+            (Damage::Ad, aramkit::Family::Ap) => ("AD", "AP"),
+            (Damage::Ap, aramkit::Family::Ad) => ("AP", "AD"),
+            _ => continue,
+        };
+        lines.push(format!(
+            "Start: {} ({kind}) wins more with {other}: {} ({}) over {} ({})",
+            champion(id),
+            named(best),
+            points(best.lift),
+            named(popular),
+            points(popular.lift)
+        ));
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -239,6 +281,62 @@ mod tests {
             r#"[{"items": [3802, 2003], "lift": 3}]"#,
         );
         assert!(line(&potions, &digest, Some(&now)).ends_with("changed for 0 of 2 since the last list."));
+    }
+
+    #[test]
+    fn a_better_winning_start_of_the_other_damage_type_is_listed_for_review_and_nothing_else_is() {
+        // Long Sword and B. F. Sword AD, Amplifying Tome AP, Cloak of Agility neither.
+        let entry = |id: i64, name: &str, stats: &str| {
+            format!(
+                r#""{id}": {{"name": "{name}", "maps": {{"12": true}}, "gold": {{"purchasable": true, "total": 400}},
+                    "stats": {{{stats}}}}}"#
+            )
+        };
+        let items = Items::parse(&format!(
+            r#"{{"data": {{{}}}}}"#,
+            [
+                entry(1036, "Long Sword", r#""FlatPhysicalDamageMod": 10"#),
+                entry(1038, "B. F. Sword", r#""FlatPhysicalDamageMod": 40"#),
+                entry(1052, "Amplifying Tome", r#""FlatMagicDamageMod": 20"#),
+                entry(1018, "Cloak of Agility", r#""FlatCritChanceMod": 0.15"#),
+                entry(2003, "Health Potion", ""),
+            ]
+            .join(",")
+        ))
+        .unwrap();
+        let list = StylePack::from_json(
+            r#"{"schema": 1, "version": 1, "patch": "16.24", "styles": [],
+                "items": {"1036": "Long Sword", "1038": "B. F. Sword", "1052": "Amplifying Tome",
+                          "1018": "Cloak of Agility", "2003": "Health Potion"},
+                "champions": {
+                  "157": {"damage": "ad", "starts": [{"items": [1038], "lift": 3},
+                                                     {"items": [1018, 1052, 2003, 1052], "lift": 10}]},
+                  "1": {"damage": "ap", "starts": [{"items": [1052], "lift": -4}, {"items": [1036, 1036], "lift": 12}]},
+                  "2": {"damage": "ap", "starts": [{"items": [1052], "lift": 0}, {"items": [1036, 1052], "lift": 9}]},
+                  "3": {"damage": "ad", "starts": [{"items": [1038], "lift": 0}, {"items": [1036, 2003], "lift": 9}]},
+                  "4": {"damage": "ad", "starts": [{"items": [1052], "lift": 0}]},
+                  "5": {"damage": "ad", "starts": [{"items": [1038], "lift": 0}, {"items": [1018], "lift": 7}]},
+                  "6": {"damage": "ad", "starts": [{"items": [2003], "lift": 0}, {"items": [1052], "lift": 5}]}}}"#,
+        )
+        .unwrap()
+        .0;
+        let name = |id: i64| if id == 157 { "Yasuo".to_string() } else { format!("Champion {id}") };
+        assert_eq!(
+            off_type(&list, &items, name),
+            vec![
+                // AP champion, AD better start; a stack once with its count.
+                "Start: Champion 1 (AP) wins more with AD: Long Sword ×2 (+1.2) over Amplifying Tome (-0.4)",
+                // A popular set of only potions is named so.
+                "Start: Champion 6 (AD) wins more with AP: Amplifying Tome (+0.5) over only potions (+0.0)",
+                // The potion left out, the Tomes once.
+                "Start: Yasuo (AD) wins more with AP: Cloak of Agility, Amplifying Tome ×2 (+1.0) over B. F. Sword (+0.3)",
+            ],
+            "2 is a mix, 3 the champion's type, 4 one row, 5 no damage"
+        );
+        // An item the list doesn't name is written by its id.
+        let mut unnamed = list.clone();
+        unnamed.items.remove(&1018);
+        assert!(off_type(&unnamed, &items, name)[2].contains("item 1018, Amplifying Tome ×2"));
     }
 
     #[test]

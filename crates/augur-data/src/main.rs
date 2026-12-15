@@ -494,6 +494,12 @@ fn build_styles(
     for line in &built.review {
         println!("review: {line}");
     }
+    let champion = |id: i64| {
+        (pack.champions.iter().find(|c| c.id == id)).map_or_else(|| id.to_string(), |c| c.name.clone())
+    };
+    for line in starts::off_type(&built.styles, &items, champion) {
+        println!("review: {line}");
+    }
     if !unread.is_empty() {
         println!("Champions missing from Data Dragon: {unread:?}");
     }
