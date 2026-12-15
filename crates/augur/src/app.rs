@@ -198,8 +198,8 @@ impl eframe::App for App {
                 }
             }
             Action::Quit => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
-            // The shell asks first, then hands a Yes to the game loop.
-            Action::ClearLogs | Action::ClearYes | Action::ClearNo | Action::None => {}
+            // The gear's window and its logs row are drawn elsewhere.
+            Action::Options | Action::ClearYes | Action::None => {}
         }
         if let Some(after) = frame.repaint_after {
             ui.ctx().request_repaint_after(after);
