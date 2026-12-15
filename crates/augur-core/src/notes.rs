@@ -6,7 +6,7 @@ use crate::builds::{self, PathRow, RowItem};
 /// The boots list and base ids live with the builds; the app, the game reader, the combo tracker
 /// and the data tool read them here.
 pub use crate::builds::{BOOTS, base_item};
-use crate::combo::Combo;
+use crate::combo::{ChainCount, Combo};
 use crate::geometry::PickAt;
 use crate::goals::{base_at_rank, cooldown_now};
 use crate::overlay::{Item, PickBlock, PickWhy};
@@ -253,19 +253,27 @@ impl Scene<'_> {
     /// added to most recently, then a measured style before a unique one (`Style::fun`), then the
     /// earlier in the list.
     pub fn active(&self) -> Option<&Style> {
-        Self::best(self.started())
+        Self::best(self.started()).map(|(s, _)| s)
+    }
+
+    /// How far along `active` is in picks: its members you hold, as `started` counts them (the
+    /// card's "Builds X (n of full)"), never over its `full`. From your picks alone, so a build
+    /// kept from earlier keeps it. `None` with no style started.
+    pub fn chain_count(&self) -> Option<ChainCount> {
+        let (s, held) = Self::best(self.started())?;
+        Some(ChainCount { picked: held.min(s.full), full: s.full })
     }
 
     /// The started style with a goal: the active one when it has a goal, else the first of the
     /// others that do, in `active`'s order. So the loop's goal shows while Archmage is held under
     /// a chain you've added to since.
     pub(crate) fn goal_style(&self) -> Option<&Style> {
-        Self::best(self.started().into_iter().filter(|(s, _, _)| s.goal.is_some()).collect())
+        Self::best(self.started().into_iter().filter(|(s, _, _)| s.goal.is_some()).collect()).map(|(s, _)| s)
     }
 
     /// `active`'s order: the most members picked, then the latest pick, then a measured style
-    /// before a unique one, then the earlier in the list.
-    fn best(started: Vec<(&Style, u32, usize)>) -> Option<&Style> {
+    /// before a unique one, then the earlier in the list. With the members it holds.
+    fn best(started: Vec<(&Style, u32, usize)>) -> Option<(&Style, u32)> {
         let mut best: Option<(&Style, (u32, usize, bool))> = None;
         for (s, held, last) in started {
             let key = (held, last, !s.fun);
@@ -273,7 +281,7 @@ impl Scene<'_> {
                 best = Some((s, key));
             }
         }
-        best.map(|(s, _)| s)
+        best.map(|(s, (held, ..))| (s, held))
     }
 
     /// The hold that shows on `t` (`Target::shown_hold`) until one of its spells passes the rank
@@ -456,8 +464,9 @@ impl Scene<'_> {
     /// tracker's (by id, since auto names repeat), and whenever no tracker is drawn.
     pub fn pick_block(&self, at: PickAt, why: Option<&Why>, fresh: bool) -> PickBlock {
         let combo = Combo::at_pick(self, fresh);
-        // The tracker's style: none when no tracker is drawn.
+        // The tracker's style and its count: none when no tracker is drawn.
         let style = combo.as_ref().and_then(|_| self.active());
+        let count = combo.as_ref().and_then(|_| self.chain_count());
         let goal = style.filter(|_| fresh).and_then(|_| self.goal_parts());
         let (maxed, cooldowns) = goal.map_or((None, Vec::new()), |g| (g.maxed, g.cooldowns));
         let why = why.map(|w| PickWhy {
@@ -467,6 +476,7 @@ impl Scene<'_> {
         PickBlock {
             at,
             combo,
+            count,
             plan: style.and_then(|s| self.plan_line(s)).map(words),
             maxed,
             cooldowns,
@@ -727,7 +737,7 @@ mod tests {
 
     use super::*;
     use crate::builds::fixtures;
-    use crate::combo::{Combo, Progress, Track};
+    use crate::combo::{ChainCount, Combo, Progress, Track};
     use crate::geometry::{PickAt, Rect};
     use crate::overlay::{PickBlock, PickWhy};
     use crate::pack::{Augment, DataPack, Rarity, sample_pack};
@@ -1343,6 +1353,41 @@ mod tests {
         assert_eq!((kept.fresh, &kept.maxed, kept.cooldowns.len()), (false, &None, 0));
         assert_eq!((fresh.maxed.as_deref(), fresh.cooldowns.len()), (Some("(135 maxed)"), 2));
         assert_eq!((kept.plan, kept.at), (fresh.plan, fresh.at));
+    }
+
+    #[test]
+    fn the_chain_count_is_the_active_style_s_members_held_never_over_full() {
+        let (pack, mut styles) = (sample_pack(), sample_styles(1));
+        styles.styles[1].support.push(1003); // Waltz Wukong: three members, full 2
+        let count = |picks: &[i64]| scene(&pack, &styles, 62, picks, None).chain_count();
+        let of = |picked| Some(ChainCount { picked, full: 2 });
+        assert_eq!((count(&[]), count(&[1003])), (None, None), "no style started");
+        assert_eq!(count(&[1002]), of(1), "from the picks, without an answer from the game");
+        assert_eq!(count(&[1002, 1004, 1003]), of(2), "never over full");
+        // A member picked twice counts twice, as the card's "Builds X (n of full)" counts it.
+        assert_eq!(count(&[1002, 1002]), of(2));
+        let w = scene(&pack, &styles, 62, &[1002], None);
+        assert_eq!(w.note(1004).unwrap().text(), "Builds Waltz Wukong (2 of 2)", "the offer makes it 2");
+        // The active style's: the chain with two members picked, not the loop with one.
+        let (pack, styles) = (sample_pack(), with_chain());
+        let s = scene(&pack, &styles, 1, &[1001, 1002, 1004], None);
+        assert_eq!(s.active().map(|s| s.name.as_str()), Some("Waltz chain"));
+        assert_eq!(s.chain_count(), of(2));
+    }
+
+    #[test]
+    fn the_pick_block_counts_the_tracker_s_chain_and_a_kept_build_keeps_it() {
+        let (pack, styles) = (sample_pack(), sample_styles(1));
+        let b = build(85.0);
+        let w = scene(&pack, &styles, 62, &[1002], Some(&b));
+        let one = Some(ChainCount { picked: 1, full: 2 });
+        assert_eq!(w.pick_block(AT, None, true).count, one);
+        assert_eq!(w.pick_block(AT, None, false).count, one, "from your picks, not the game");
+        assert_eq!(w.pick_block(AT, None, true).count, w.chain_count(), "one count");
+        // Only with a tracker: no style started, or no answer from the game this game.
+        assert_eq!(scene(&pack, &styles, 62, &[], Some(&b)).pick_block(AT, None, true).count, None);
+        let unknown = scene(&pack, &styles, 62, &[1002], None);
+        assert_eq!((unknown.chain_count(), unknown.pick_block(AT, None, false).count), (one, None));
     }
 
     #[test]

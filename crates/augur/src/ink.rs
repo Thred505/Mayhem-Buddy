@@ -73,7 +73,7 @@ pub fn of(overlay: &Overlay) -> Vec<Rect> {
     }
     if let Some(block) = pick {
         // Every part of the block, named: its mask is the largest block's, which has to hold them.
-        let PickBlock { at, combo: _, plan: _, maxed: _, cooldowns: _, fresh: _, why: _ } = block;
+        let PickBlock { at, combo: _, count: _, plan: _, maxed: _, cooldowns: _, fresh: _, why: _ } = block;
         // Already grown and whole, in client pixels: only moved onto the screen.
         let Rect { x, y, .. } = at.mask;
         ink.push(Rect { x: client.x.saturating_add(x), y: client.y.saturating_add(y), ..at.mask });
@@ -566,8 +566,16 @@ mod tests {
         let c = Rect { x: 448, y: 232, w: 1920, h: 1080 };
         let mask = Rect { x: -12, y: 380, w: 387, h: 347 };
         let at = PickAt { left: 34.0, top: 480.0, col: 300.0, mask };
-        let pick =
-            PickBlock { at, combo: None, plan: None, maxed: None, cooldowns: vec![], fresh: true, why: None };
+        let pick = PickBlock {
+            at,
+            combo: None,
+            count: None,
+            plan: None,
+            maxed: None,
+            cooldowns: vec![],
+            fresh: true,
+            why: None,
+        };
         let cards = Overlay { under: vec![], ..with_cards(c, Layout::Three) };
         let ink = of(&Overlay { pick: Some(pick), ..cards.clone() });
         assert!(ink.contains(&Rect { x: c.x - 12, y: c.y + 380, ..mask }), "{ink:?}");

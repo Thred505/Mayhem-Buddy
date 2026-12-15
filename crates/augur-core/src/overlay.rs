@@ -4,7 +4,7 @@
 //! it. Card frames are in pixels of the game's client area, from its top-left corner.
 
 use crate::bench::Label;
-use crate::combo::Combo;
+use crate::combo::{ChainCount, Combo};
 use crate::geometry::{Layout, PickAt, Rect, card_frames};
 use crate::notes::Scene;
 use crate::pack::Tier;
@@ -77,6 +77,9 @@ pub struct PickBlock {
     /// The compact tracker (`Combo::at_pick`); `None` with no style started, or no answer from the
     /// game this game.
     pub combo: Option<Combo>,
+    /// The tracker's style in picks (`Scene::chain_count`), drawn as marks after its title: set
+    /// whenever `combo` is. From your picks, so a kept build keeps it.
+    pub count: Option<ChainCount>,
     /// The style's play line as one line of words (`Scene::plan_line`), under the icons. `None`
     /// without one: then the tracker's "needs …" row says what's left.
     pub plan: Option<String>,
@@ -369,6 +372,7 @@ mod tests {
         let pick = PickBlock {
             at,
             combo: None,
+            count: None,
             plan: None,
             maxed: None,
             cooldowns: vec![],

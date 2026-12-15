@@ -371,12 +371,13 @@ pub fn spot(s: Scale, at: Option<(i32, i32)>) -> Pos2 {
 /// `COMBO_LEFT`, `COMBO_TOP` scaled by the height), at the tracker's size `s` carries. It grows
 /// from that corner; only the ink margin keeps its size.
 pub fn combo_at(c: &Combo, tip_lines: usize, s: Scale, at: Option<(i32, i32)>) -> ComboPlace {
-    stack_combo(c, tip_lines, s, spot(s, at), 0.0)
+    stack_combo(c, tip_lines, s, spot(s, at), s.row(COMBO_TITLE, TITLE), 0.0)
 }
 
-/// `combo_at` with the column's top-left at `spot` (points), and `free` points left empty under
-/// the progress row (under the title without one): the pick block's cooldowns row.
-fn stack_combo(c: &Combo, tip_lines: usize, s: Scale, spot: Pos2, free: f32) -> ComboPlace {
+/// `combo_at` with the column's top-left at `spot` (points), its title on a row `title` points
+/// high (the pick block's is taller), and `free` points left empty under the progress row (under
+/// the title without one): the pick block's cooldowns row.
+fn stack_combo(c: &Combo, tip_lines: usize, s: Scale, spot: Pos2, title: f32, free: f32) -> ComboPlace {
     let (left, mut y) = (spot.x, spot.y);
     let width = s.len(COMBO_WIDTH);
     // `h` in points: each row's height is given already scaled (and floored, `Scale::row`).
@@ -386,7 +387,7 @@ fn stack_combo(c: &Combo, tip_lines: usize, s: Scale, spot: Pos2, free: f32) -> 
         y = r.bottom();
         r
     };
-    let title = next(s.row(COMBO_TITLE, TITLE), 0.0);
+    let title = next(title, 0.0);
     let track = c.track.is_some().then(|| next(s.row(COMBO_TRACK, NUMBER), 0.0));
     if free > 0.0 {
         next(free, 0.0);
@@ -669,10 +670,10 @@ pub const PLAN_GAP: f32 = 64.0;
 pub const PLAN_COLUMN: f32 = 300.0;
 /// The pick block's shade reaches this far below its last row, at the tracker's size.
 pub const PLAN_DROP: f32 = 63.0;
-/// The plan's type at 1080p: sans, in window text.
-pub const PLAN_TYPE: f32 = 16.0;
+/// The plan's type at 1080p: sans, regular, in window text.
+pub const PLAN_TYPE: f32 = 13.0;
 /// The plan's line box at 1080p.
-pub const PLAN_ROW: f32 = 21.0;
+pub const PLAN_ROW: f32 = 17.0;
 /// The most rows the plan takes; a longer one is cut at a word.
 pub const PLAN_ROWS: usize = 4;
 /// The space between the tracker's icons (its last row without them) and the plan, at 1080p.
@@ -681,13 +682,48 @@ const PLAN_ABOVE: f32 = 12.0;
 pub const WHY_ROWS: usize = 4;
 /// The space between the plan (the tracker without one) and the why, at 1080p.
 const WHY_ABOVE: f32 = 8.0;
+/// The pick block's title at 1080p: Caveat Brush, louder than the fight's 20 px while the cards
+/// are up. Its row keeps the fight's row to type (`COMBO_TITLE` to `TITLE`).
+pub const PICK_TITLE: f32 = 26.0;
+/// The pick block's title is never under this many pixels, at any client size.
+pub const PICK_TITLE_FLOOR: f32 = 16.0;
+/// The first mark's left edge after the pick title's end, at 1080p after a `PICK_TITLE` title.
+pub const PIP_GAP: f32 = 11.0;
+/// A mark across, at 1080p after a `PICK_TITLE` title.
+pub const PIP: f32 = 11.0;
+/// From one mark's left edge to the next's, at 1080p after a `PICK_TITLE` title.
+pub const PIP_STEP: f32 = 15.0;
+/// The marks keep the size they have after a title of this many pixels, under it.
+pub const PIP_TITLE: f32 = 21.0;
+/// The most picks a chain's count is drawn as marks for; past it, the count is written.
+pub const PIPS: u32 = 5;
+
+/// The pick block's title size in points (`PICK_TITLE` at the tracker's size), never under the
+/// fight's glanced title nor under `PICK_TITLE_FLOOR` pixels.
+pub fn pick_title(s: Scale) -> f32 {
+    let g = s.glanced();
+    g.text(PICK_TITLE).max(g.text(TITLE)).max(PICK_TITLE_FLOOR / s.ppp)
+}
+
+/// How wide the marks after a pick title `size` points high run, in points, for a chain of `full`
+/// picks: from the title's end to the last mark's right edge. `None` past `PIPS`: the painter
+/// writes the count then, and measures it.
+pub fn pick_marks(full: u32, size: f32, s: Scale) -> Option<f32> {
+    // Points per 1080p length of a mark: they follow the title's pixels, never under `PIP_TITLE`.
+    let f = (size * s.ppp).max(PIP_TITLE) / PICK_TITLE / s.ppp;
+    (full <= PIPS).then(|| (PIP_GAP + full.saturating_sub(1) as f32 * PIP_STEP + PIP) * f)
+}
 
 /// Where the pick block's marks go, in points (`pick_rows`). Every rect is a line box.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PickPlace {
-    /// The tracker, on the glanced scale; with a cooldowns row, its rows under the progress row
-    /// sit that row lower. `None` with no tracker drawn.
+    /// The tracker, on the glanced scale, its title on the pick title's row (`pick_title`), so
+    /// every row under it sits lower than in the fight; with a cooldowns row, its rows under the
+    /// progress row sit that row lower. `None` with no tracker drawn.
     pub combo: Option<ComboPlace>,
+    /// The pick title's row, the plan's column wide: the title, cut to leave room for the marks
+    /// after it (`pick_marks`). `None` with no tracker drawn.
+    pub head: Option<Rect>,
     /// The cooldowns' own quiet row, right under the progress row, as wide as the plan's column.
     pub cooldowns: Option<Rect>,
     /// The plan's rows, `PLAN_ABOVE` under the tracker's icons (its last row without them), the
@@ -796,7 +832,9 @@ fn stack_pick(c: Option<&Combo>, spot: Pos2, col: f32, rows: (usize, bool, usize
     let s = s.glanced();
     let (plan_rows, cooldown_row, why_rows) = (rows.0.min(PLAN_ROWS), rows.1, rows.2.min(WHY_ROWS));
     let line = s.row(COMBO_LINE, BODY);
-    let combo = c.map(|c| stack_combo(c, 0, s, spot, if cooldown_row { line } else { 0.0 }));
+    let title = pick_title(s) * COMBO_TITLE / TITLE;
+    let combo = c.map(|c| stack_combo(c, 0, s, spot, title, if cooldown_row { line } else { 0.0 }));
+    let head = combo.as_ref().map(|p| Rect::from_min_size(p.title.min, vec2(col, p.title.height())));
     // Right under the progress row (the title without one), where the tracker left it room.
     let cooldowns = cooldown_row.then(|| {
         let top = combo.as_ref().map_or(spot.y, |p| p.track.unwrap_or(p.title).bottom());
@@ -827,11 +865,11 @@ fn stack_pick(c: Option<&Combo>, spot: Pos2, col: f32, rows: (usize, bool, usize
         _ => Rect::NOTHING,
     };
     let margin = s.fixed(COMBO_INK_MARGIN);
-    let ink = [cooldowns, plan, why]
+    let ink = [head, cooldowns, plan, why]
         .into_iter()
         .flatten()
         .fold(combo.as_ref().map_or(Rect::NOTHING, |p| p.ink), |ink, r| ink.union(r.expand(margin)));
-    PickPlace { combo, cooldowns, plan, why, shade, ink }
+    PickPlace { combo, head, cooldowns, plan, why, shade, ink }
 }
 
 /// The bottom of the tracker's last row.

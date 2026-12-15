@@ -41,6 +41,27 @@ impl Progress {
     }
 }
 
+/// How far along the tracker's style is in picks (`Scene::chain_count`): the count the card's
+/// "Builds X (n of full)" writes, drawn at a pick as marks after the title.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChainCount {
+    /// The style's members you've picked (a member picked twice counts twice), never over `full`.
+    pub picked: u32,
+    /// How many picked members complete it (`Style::full`).
+    pub full: u32,
+}
+
+impl ChainCount {
+    /// By the picks still needed: none is reached, one is near, two or more far.
+    pub fn progress(self) -> Progress {
+        match self.full.saturating_sub(self.picked) {
+            0 => Progress::Reached,
+            1 => Progress::Near,
+            _ => Progress::Far,
+        }
+    }
+}
+
 /// The progress line.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Track {
@@ -126,17 +147,25 @@ impl Combo {
     /// and kept with nothing to track (its title, hold and icons), without the tip (the plan rows
     /// under the icons say it). `fresh`: the build is a fresh answer from the game; on the one kept
     /// from earlier this game the goal's numbers go and its row stays, empty. A chain's picks left
-    /// stay: they come from your picks. `None` with no style started, and without any answer from
+    /// stay: they come from your picks, and take their colour from the picks still needed
+    /// (`Scene::chain_count`), as the marks after the title do; with none needed the row goes,
+    /// the marks say the chain is done. `None` with no style started, and without any answer from
     /// the game this game.
     pub fn at_pick(scene: &Scene, fresh: bool) -> Option<Combo> {
-        scene.active()?;
+        let count = scene.chain_count()?;
         // The expanded tracker never drops for nothing to track; at the pick it's drawn compact.
         let c = Combo::new(scene, true)?;
-        let track = c.track.map(|track| match track {
-            Track::Stat { progress, .. } if !fresh => {
-                Track::Stat { label: String::new(), now: String::new(), target: String::new(), progress }
+        let track = c.track.and_then(|track| match track {
+            Track::Stat { progress, .. } if !fresh => Some(Track::Stat {
+                label: String::new(),
+                now: String::new(),
+                target: String::new(),
+                progress,
+            }),
+            Track::Needs { picks, .. } => {
+                (count.picked < count.full).then(|| Track::Needs { picks, progress: count.progress() })
             }
-            track => track,
+            track => Some(track),
         });
         Some(Combo { track, tip: None, rows: vec![], expanded: false, ..c })
     }
@@ -264,7 +293,7 @@ fn track(scene: &Scene) -> Option<Track> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pack::{DataPack, sample_pack};
+    use crate::pack::{Augment, DataPack, Rarity, sample_pack};
     use crate::reasons::Reasons;
     use crate::riot::Build;
     use crate::styles::{BuildOption, Family, Hold, StylePack, WEAPON_OF_DESTINY, sample_styles};
@@ -541,6 +570,83 @@ mod tests {
         let w = scene(&pack, &styles, 62, &[1002], Some(&b));
         let needs = Track::Needs { picks: vec!["Shield Bash".into()], progress: Progress::Near };
         assert_eq!(Combo::at_pick(&w, false).unwrap().track, Some(needs));
+    }
+
+    #[test]
+    fn a_chain_s_count_is_reached_with_no_pick_left_near_with_one_and_far_with_more() {
+        let at = |picked, full| ChainCount { picked, full }.progress();
+        assert_eq!(
+            [at(3, 3), at(2, 3), at(1, 3), at(0, 3)],
+            [Progress::Reached, Progress::Near, Progress::Far, Progress::Far]
+        );
+        assert_eq!([at(0, 1), at(4, 5), at(2, 5)], [Progress::Near, Progress::Near, Progress::Far]);
+    }
+
+    /// sample_pack with Goliath (1005) and Tank Engine (1006), and sample_styles with Waltz Wukong
+    /// a chain of five members that three complete: core Blade Waltz (1002) and Shield Bash (1004),
+    /// support Upgrade Immolate (1003), Goliath and Tank Engine.
+    fn five_of_three() -> (DataPack, StylePack) {
+        let mut pack = sample_pack();
+        for (id, name) in [(1005, "Goliath"), (1006, "Tank Engine")] {
+            pack.augments.push(Augment { id, name: name.into(), rarity: Rarity::Gold, tags: vec![] });
+        }
+        let mut styles = sample_styles(1);
+        let waltz = &mut styles.styles[1];
+        (waltz.support, waltz.full) = (vec![1003, 1005, 1006], 3);
+        (pack, styles)
+    }
+
+    fn needs(picks: &[&str], progress: Progress) -> Option<Track> {
+        Some(Track::Needs { picks: picks.iter().map(|p| p.to_string()).collect(), progress })
+    }
+
+    #[test]
+    fn at_the_pick_a_chain_s_needs_row_takes_its_colour_from_the_picks_still_needed() {
+        let (pack, styles) = five_of_three();
+        let b = build(0.0, false);
+        // Two of three: one pick finishes it, though three members are left.
+        let s = scene(&pack, &styles, 62, &[1002, 1004], Some(&b));
+        let left = ["Upgrade Immolate", "Goliath", "Tank Engine"];
+        assert_eq!(s.chain_count(), Some(ChainCount { picked: 2, full: 3 }));
+        assert_eq!(
+            Combo::at_pick(&s, true).unwrap().track,
+            needs(&left, Progress::Near),
+            "near, as the marks"
+        );
+        assert_eq!(
+            Combo::at_pick(&s, false).unwrap().track,
+            needs(&left, Progress::Near),
+            "a kept build too"
+        );
+        // The fight's row is as it was: by the members left.
+        assert_eq!(Combo::new(&s, false).unwrap().track, needs(&left, Progress::Far));
+        // One of three: two picks to go, far.
+        let s = scene(&pack, &styles, 62, &[1002], Some(&b));
+        let left = ["Shield Bash", "Upgrade Immolate", "Goliath", "Tank Engine"];
+        assert_eq!(Combo::at_pick(&s, true).unwrap().track, needs(&left, Progress::Far));
+    }
+
+    #[test]
+    fn at_the_pick_a_full_chain_drops_its_needs_row_and_a_goal_keeps_its_numbers() {
+        let (pack, styles) = five_of_three();
+        let b = build(0.0, false);
+        // Three of five members complete it: the marks say so, so no "needs" row beside them.
+        let s = scene(&pack, &styles, 62, &[1002, 1004, 1003], Some(&b));
+        let count = s.chain_count().unwrap();
+        assert_eq!((count, count.progress()), (ChainCount { picked: 3, full: 3 }, Progress::Reached));
+        let c = Combo::at_pick(&s, true).unwrap();
+        assert_eq!((c.title.as_str(), c.track, ids(&c.items)), ("Waltz Wukong", None, vec![4629]));
+        assert_eq!(Combo::new(&s, false).unwrap().track, needs(&["Goliath", "Tank Engine"], Progress::Far));
+        // Past full: the count stays at full, the row stays dropped.
+        let s = scene(&pack, &styles, 62, &[1002, 1004, 1003, 1005], Some(&b));
+        assert_eq!(s.chain_count(), Some(ChainCount { picked: 3, full: 3 }));
+        assert_eq!(Combo::at_pick(&s, true).unwrap().track, None);
+        // A goal's numbers stay with its chain full: the loop's two of two.
+        let (pack, styles) = (sample_pack(), sample_styles(1));
+        let b = build(85.0, false);
+        let s = scene(&pack, &styles, 1, &[1001, 1003], Some(&b));
+        assert_eq!(s.chain_count(), Some(ChainCount { picked: 2, full: 2 }));
+        assert_eq!(Combo::at_pick(&s, true).unwrap().track, stat("85", "135", Progress::Near));
     }
 
     #[test]

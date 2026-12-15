@@ -116,11 +116,11 @@ fn glanced_type_keeps_to_twelve_pixels_and_its_row_ratio() {
     assert!(near(g.sized(75).text(BODY), 12.0), "{}", g.sized(75).text(BODY));
     assert!(near(g.sized(75).row(COMBO_LINE, BODY), 12.0 * 17.0 / 13.0));
     assert_eq!(g.sized(75).text(TITLE), 15.0, "15 px isn't floored");
-    // 1024x576: the plan's 16 px is 8.53 unglanced, 12 glanced, on a 15.75 px row.
+    // 1024x576: the plan's 13 px is 6.93 unglanced, 12 glanced, on a 12 × 17 / 13 = 15.69 px row.
     let small = Scale::new(576, 1.0);
-    assert!(near(small.text(PLAN_TYPE), 16.0 * 576.0 / 1080.0));
+    assert!(near(small.text(PLAN_TYPE), 13.0 * 576.0 / 1080.0));
     assert!(near(small.glanced().text(PLAN_TYPE), 12.0), "{}", small.glanced().text(PLAN_TYPE));
-    assert!(near(small.glanced().row(PLAN_ROW, PLAN_TYPE), 15.75));
+    assert!(near(small.glanced().row(PLAN_ROW, PLAN_TYPE), 12.0 * 17.0 / 13.0));
     // Pixels, not points: at Windows' 150 % the 12 px are 8 points.
     assert!(near(Scale::new(576, 1.5).glanced().text(PLAN_TYPE), 8.0));
     // 4K: `TYPE_FLOOR` is 20 px there, more than 12, so the glance changes nothing.
@@ -240,29 +240,61 @@ fn the_pick_block_fits_beside_the_cards_at_today_s_spot_and_size() {
 
 #[test]
 fn the_largest_block_s_mask_at_1080p_and_576p() {
-    // 1080p: rows 360 to 647 (title 25, progress 20, cooldowns 17, 1 + hold 17, 7 + icons 28, 12 +
-    // plan 84, 8 + why 68); the shade from 360 − 63 to 647 + 63, centre 34 + 300 × 77 / 240, half
-    // width 300 × 182 / 240; grown by 16: -113.25 to 373.75 across, 281 to 726 down.
+    // 1080p: rows 360 to 638.5 (the pick title 32.5, progress 20, cooldowns 17, 1 + hold 17, 7 +
+    // icons 28, 12 + plan 68, 8 + why 68); the shade from 360 − 63 to 638.5 + 63, centre 34 + 300 ×
+    // 77 / 240, half width 300 × 182 / 240; grown by 16: -113.25 to 373.75 across, 281 to 717.5 →
+    // 718 down.
     let at = fits(1920, 1080, Three, &Look::default()).expect("fits");
-    let mask = geometry::Rect { x: -114, y: 281, w: 488, h: 445 };
+    let mask = geometry::Rect { x: -114, y: 281, w: 488, h: 437 };
     assert_eq!(at, PickAt { left: 34.0, top: 360.0, col: 300.0, mask });
-    assert_eq!((mask.x + mask.w, mask.y + mask.h), (374, 726));
-    // 576p: u = 0.533, the glance floor 12 px; rows from 192: title 15, progress 15, cooldowns 15.69,
-    // 0.53 + hold 15.69, 3.73 + icons 14.93, 6.4 + plan 63, 4.27 + why 62.77, to 409.02; the shade
-    // to 409.02 + 33.6, grown by 8.53: bottom 451.15. The column: 300 u × 12 / 8.53 = 225, room
-    // 231 − 34.13 − 18.13 = 178.73; the mask's right 18.13 + 178.73 × 259 / 240 + 8.53 = 219.55.
+    assert_eq!((mask.x + mask.w, mask.y + mask.h), (374, 718));
+    // Rule 1's column runs as far down as the rows do.
+    let s = Scale::new(1080, 1.0);
+    assert_eq!(largest_pick(s, pos2(34.0, 360.0), 240.0).why.map(|r| r.bottom()), Some(638.5));
+    // 576p: u = 0.533, the glance floor 12 px; rows from 192: the pick title 20 (its 16 px floor),
+    // progress 15, cooldowns 15.69, 0.53 + hold 15.69, 3.73 + icons 14.93, 6.4 + plan 62.77, 4.27 +
+    // why 62.77, to 413.79; the shade to 413.79 + 33.6, grown by 8.53: bottom 455.92. The column:
+    // 300 u × 12 / 6.93 = 276.9, room 231 − 34.13 − 18.13 = 178.73; the mask's right 18.13 +
+    // 178.73 × 259 / 240 + 8.53 = 219.55.
     let small = fits(1024, 576, Three, &Look::default()).expect("fits");
     assert!(near(small.left, 34.0 * 576.0 / 1080.0) && near(small.top, 192.0), "{small:?}");
     assert!(near(small.col, 231.0 - 64.0 * 576.0 / 1080.0 - 34.0 * 576.0 / 1080.0), "{small:?}");
-    assert_eq!(small.mask, geometry::Rect { x: -69, y: 149, w: 289, h: 303 });
-    assert_eq!((small.mask.x + small.mask.w, small.mask.y + small.mask.h), (220, 452));
+    assert_eq!(small.mask, geometry::Rect { x: -69, y: 149, w: 289, h: 307 });
+    assert_eq!((small.mask.x + small.mask.w, small.mask.y + small.mask.h), (220, 456));
     // 1920x1200: the column's gap to card 1 is 373 − (37.78 + 266.67) = 68.56 against 49 u = 54.44;
     // room 373 − 71.11 − 37.78 = 264.11 is under the tracker's 266.67, so the plan's column is the
     // tracker's and keeps only its gap; the mask ends at 343.33 → 344, 29 px from the card.
     let tall = fits(1920, 1200, Three, &Look::default()).expect("fits");
     let u = 1200.0 / 1080.0;
     assert!(near(tall.col, 240.0 * u) && near(373.0 - tall.left - tall.col, 68.56), "{tall:?}");
-    assert_eq!(tall.mask.x + tall.mask.w, 344);
+    assert_eq!((tall.mask.x + tall.mask.w, tall.mask.y + tall.mask.h), (344, 798));
+}
+
+/// The largest block on each client at today's spot and size: its ink's height under the
+/// tracker's top (rule 3 holds while the top plus it stays on the client) and its mask's bottom.
+///
+/// | client | ink height | ink bottom | mask bottom |
+/// |---|---|---|---|
+/// | 1920x1080 | 283.5 | 643.5 | 718 (shade 701.5 + 16) |
+/// | 1280x720 | 234.26 | 474.26 | 524 (shade 512.92 + 10.67) |
+/// | 1024x576 | 224.46 | 416.46 | 456 (shade 447.39 + 8.53) |
+/// | 1920x1200 | 315.0 | 715.0 | 798 (shade 779.44 + 17.78) |
+/// | 2560x1440 | 378.0 | 858.0 | 957 (shade 935.33 + 21.33) |
+#[test]
+fn the_largest_block_s_ink_and_mask_end_on_each_client() {
+    let ends = [
+        (1920, 1080, 283.5, 718),
+        (1280, 720, 234.26, 524),
+        (1024, 576, 224.46, 456),
+        (1920, 1200, 315.0, 798),
+        (2560, 1440, 378.0, 957),
+    ];
+    for (w, h, height, bottom) in ends {
+        let at = fits(w, h, Three, &Look::default()).expect("fits");
+        let (ink, _) = pick_largest(Scale::new(h, 1.0), pos2(at.left, at.top), at.col);
+        assert!((ink.bottom() - at.top - height).abs() < 0.01, "{w}x{h}: {}", ink.bottom() - at.top);
+        assert_eq!(at.mask.y + at.mask.h, bottom, "{w}x{h}");
+    }
 }
 
 #[test]
@@ -293,8 +325,8 @@ fn at_1080p_the_block_fits_up_to_a_140_percent_tracker_and_on_16_10_falls_back_a
 /// | 16:9 | 4 | none | rule 1: card 1 under the column (1080p at 248) |
 /// | 16:10, 1024x640 … 3456x2160 | 3 | 75–105 % | 110 %: rule 1, 1920x1200 above; 1024x640 199 − (19 + 156.4) = 23.6 < 29 |
 /// | 16:10 | 4 | none | rule 1 |
-/// | 4:3 1280x960 … 2880x2160, 5:4 | 3, 4 | 75–95 % | under 100 % the look moves the tracker below the cards (1440x1080: (34, 772) at 75 %, (34, 784) at 95 %, ink to 1009.9 and 1061.7); 100 %: today's spot, rule 1 (card 1 at 192); 105 % on: below at T 791, ink to 1097.4 > 1080, rule 3 |
-/// | 4:3 1024x768 | 3, 4 | none | below the cards at (24, 549) the floored rows' ink reaches 769.6 > 768, rule 3 |
+/// | 4:3 1280x960 … 2880x2160, 5:4 | 3, 4 | 75–95 % | under 100 % the look moves the tracker below the cards (1440x1080: (34, 772) at 75 %, (34, 784) at 95 %, ink to 1015.3 and 1053.6); 100 %: today's spot, rule 1 (card 1 at 192); 105 % on: below at T 791, ink to 1088.4 > 1080, rule 3 |
+/// | 4:3 1024x768 | 3, 4 | none | below the cards (at 75 %, (24, 549)) the floored rows' ink reaches 774.3 > 768, rule 3 |
 /// | 3:2 1440x960 … 3240x2160 | 3 | 75, 80, 95 % | 1620x1080: 75 and 80 % on the left (282 − (34 + 180) = 68, 282 − (34 + 192) = 56); 85, 90 %: rule 1 (44, 35); 95 %: below at (34, 784); 100 %: rule 1; 105 % on: rule 3 |
 /// | 3:2 | 4 | 95 % | the left spots are three cards' (card 1 at 98 with four); 95 % is below the cards |
 /// | 21:9, 32:9 | 3, 4 | 75–145 % | 2560x1080 at 145 % with four: card 1 at 568, the mask to 522.4 |
@@ -346,6 +378,17 @@ fn the_tracker_s_size_decides_the_fit_on_every_screen() {
     assert_eq!(look(1440, 1080, 95).tracker_at, Some((34, 784)));
     assert_eq!(look(1440, 1080, 105).tracker_at, Some((34, 791)));
     assert_eq!(look(1024, 576, 145).tracker_at, Some((20, 192)));
+    assert_eq!(look(1024, 768, 75).tracker_at, Some((24, 549)));
+    // The ink bottoms it names: the largest block's rows from the look's spot.
+    let ink_bottom = |w: i32, h: i32, size: u32| {
+        let s = Scale::new(h, 1.0).sized(size);
+        pick_largest(s, spot(s, look(w, h, size).tracker_at), s.len(COMBO_WIDTH)).0.bottom()
+    };
+    let bottoms = [(1440, 1080, 75, 1015.3), (1440, 1080, 95, 1053.58), (1440, 1080, 105, 1088.43)];
+    for (w, h, size, bottom) in bottoms.into_iter().chain([(1024, 768, 75, 774.34)]) {
+        let ink = ink_bottom(w, h, size);
+        assert!((ink - bottom).abs() < 0.01, "{w}x{h} at {size} %: {ink}");
+    }
 }
 
 /// The spots the Options window gives at 1080p and 100 %: the fight's clear areas (`keep_clear`),
@@ -358,10 +401,10 @@ fn the_tracker_s_size_decides_the_fit_on_every_screen() {
 /// | right, T 400, L 1610–1620 | Block, col = tc | col = room (1886 − L: 276 … 266) grows the shade left onto card 3 (mask left 1473 at L 1610, the card's right edge 1488); retried with col 240, it's at L − 121 ≥ 1489 |
 /// | right, T 400, L 1621–1645 | Block, col = 1886 − L | room to the client's edge less 34; at L 1621, col 265 puts the mask's left at 1.4375 × 1621 − 841.125 = 1489.06 → 1489, a pixel off card 3 |
 /// | right, T 400, L 1646–1675 | Block, col = tc | room ≤ 240 |
-/// | below, L 900, T 787–788 | Block | the block's ink ends at T + 292 ≤ 1080 |
-/// | below, L 900, T 789–824 | Lines | rule 3: T + 292 > 1080 |
-/// | left, L 34, T 5–788 | Block | T + 292 ≤ 1080; ink top T − 5 ≥ 0 |
-/// | left, L 34, T 789–824 | Lines | rule 3: T + 292 > 1080 |
+/// | below, L 900, T 787–796 | Block | the block's ink ends at T + 283.5 ≤ 1080 |
+/// | below, L 900, T 797–824 | Lines | rule 3: T + 283.5 > 1080 |
+/// | left, L 34, T 5–796 | Block | T + 283.5 ≤ 1080; ink top T − 5 ≥ 0 |
+/// | left, L 34, T 797–824 | Lines | rule 3: T + 283.5 > 1080 |
 #[test]
 fn at_1080p_options_spots_fit_left_right_and_just_below_the_cards() {
     let clear = |at: (i32, i32)| keep_clear(1920, 1080, 100, at) == Clear { at, clear: true };
@@ -381,11 +424,11 @@ fn at_1080p_options_spots_fit_left_right_and_just_below_the_cards() {
     }
     for t in 787..=824 {
         assert!(clear((900, t)), "T {t}: the fight's spot");
-        assert_eq!(fit(at(900, t)), if t <= 788 { Block } else { Lines }, "below T {t}");
+        assert_eq!(fit(at(900, t)), if t <= 796 { Block } else { Lines }, "below T {t}");
     }
     for t in 5..=824 {
         assert!(clear((34, t)), "T {t}: the fight's spot");
-        assert_eq!(fit(at(34, t)), if t <= 788 { Block } else { Lines }, "left T {t}");
+        assert_eq!(fit(at(34, t)), if t <= 796 { Block } else { Lines }, "left T {t}");
     }
     assert_eq!(at(1621, 400).map(|p| p.col), Some(265.0), "the retry isn't needed at L 1621");
     // The same at any Windows scale, and drawn at the spot in points.
@@ -411,7 +454,7 @@ fn at_1080p_options_spots_fit_left_right_and_just_below_the_cards() {
 #[test]
 fn a_spot_whose_rows_would_leave_the_client_falls_back() {
     // The lowest spot `keep_clear` allows on the left: the fight's tracker fits there, the block's
-    // rows would run past the client's bottom. 1080p: (34, 824), the ink to 824 + 292 = 1116.
+    // rows would run past the client's bottom. 1080p: (34, 824), the ink to 824 + 283.5 = 1107.5.
     for (w, h) in [(1920, 1080), (1024, 576), (1280, 720), (2560, 1440), (1920, 1200)] {
         let want = (spot(Scale::new(h, 1.0), None).x.round() as i32, h);
         let low = keep_clear(w, h, 100, want);
@@ -450,7 +493,7 @@ fn every_pick() -> Vec<(i32, i32, Layout, Look)> {
         }
     }
     let spots =
-        [(1610, 400), (1620, 400), (1621, 400), (1640, 400), (1675, 400), (900, 788), (34, 788), (143, 400)];
+        [(1610, 400), (1620, 400), (1621, 400), (1640, 400), (1675, 400), (900, 796), (34, 796), (143, 400)];
     out.extend(spots.map(|at| (1920, 1080, Three, moved(at))));
     out
 }
@@ -474,21 +517,197 @@ fn the_pick_mask_at_the_drawn_spot_keeps_a_pixel_off_every_card() {
     assert!(blocks > 100, "{blocks}");
 }
 
+/// `a` and `b` are the same rect, but for float rounding.
+fn same(a: Rect, b: Rect) -> bool {
+    (a.min - b.min).length() < 1e-3 && (a.max - b.max).length() < 1e-3
+}
+
+/// A chain with no rows added keeps the tracker's own shade: each row is the fight's moved down by
+/// the pick title row's growth (+7.5 at 1080p, +5 at 576p), the shade is the tracker's own over
+/// them, and the head runs the plan's column wide.
 #[test]
-fn a_chain_keeps_the_tracker_s_own_shade_as_in_the_fight() {
+fn a_chain_with_no_rows_added_keeps_the_tracker_s_own_shade_under_the_pick_title() {
+    for (w, h, growth) in [(1920, 1080, 7.5), (1024, 576, 5.0)] {
+        let s = Scale::new(h, 1.0);
+        let at = fits(w, h, Three, &Look::default()).expect("fits");
+        let p = pick_rows(at, Some(&chain()), 0, false, 0, s);
+        // The fight's tracker on the pick's glanced scale (at 1080p the glance changes nothing).
+        let fight = combo_at(&chain(), 0, s.glanced(), None);
+        let tracker = p.combo.as_ref().expect("drawn");
+        let down = |r: Rect| r.translate(vec2(0.0, growth));
+        let longer = |r: Rect| Rect { max: r.max + vec2(0.0, growth), ..r };
+        assert!(same(tracker.title, longer(fight.title)), "{w}x{h}: {:?}", tracker.title);
+        assert!(same(tracker.track.expect("needs"), down(fight.track.expect("needs"))), "{w}x{h}");
+        assert_eq!((tracker.icons.len(), tracker.condition, fight.condition), (3, None, None));
+        for (a, b) in tracker.icons.iter().zip(&fight.icons) {
+            assert!(same(*a, down(*b)), "{w}x{h}");
+        }
+        // The tracker's own shade over them: its top and width as in the fight, its bottom lower.
+        assert_eq!(p.shade, tracker.shade);
+        assert!(same(p.shade, longer(fight.shade)), "{w}x{h}: {:?}", p.shade);
+        // The ink: the fight's, longer, and the head the plan's column wide.
+        let head = p.head.expect("a head");
+        assert!(same(head, Rect::from_min_size(tracker.title.min, vec2(at.col, tracker.title.height()))));
+        assert!(same(p.ink, longer(fight.ink).union(head.expand(s.fixed(COMBO_INK_MARGIN)))), "{w}x{h}");
+        assert_eq!((p.cooldowns, p.plan, p.why), (None, None, None));
+        // The fight keeps its own tracker, today's to the bit.
+        assert_eq!(combo_at(&chain(), 0, s, None), super::today::combo(&chain(), 0, s));
+    }
+}
+
+#[test]
+fn the_pick_title_is_louder_than_the_fight_s_and_never_under_16_pixels() {
+    let u = |h: f32| h / 1080.0;
+    let sizes = [
+        (1080, 26.0),
+        (1200, 26.0 * u(1200.0)),
+        (1440, 26.0 * u(1440.0)),
+        (720, 26.0 * u(720.0)),
+        (576, 16.0),
+    ];
+    for (h, px) in sizes {
+        for ppp in [1.0, 1.25, 1.5, 2.0] {
+            let s = Scale::new(h, ppp);
+            assert!(near(pick_title(s) * ppp, px), "{h} @{ppp}: {} px", pick_title(s) * ppp);
+        }
+    }
+    // 28.9 px at 1200p, 34.7 at 1440p, 17.3 at 720p.
+    assert!(
+        [(1200, 28.89), (1440, 34.67), (720, 17.33)]
+            .iter()
+            .all(|(h, px)| (pick_title(Scale::new(*h, 1.0)) - px).abs() < 0.01)
+    );
+    // The floor binds under ~665 px tall, and under a 62 % tracker at 1080p.
+    assert!(near(pick_title(Scale::new(665, 1.0)), 26.0 * u(665.0)));
+    assert_eq!(pick_title(Scale::new(664, 1.0)), 16.0);
+    assert!(near(pick_title(Scale::new(1080, 1.0).sized(65)), 16.9));
+    assert_eq!(pick_title(Scale::new(1080, 1.0).sized(60)), 16.0);
+    // Never under the fight's title, glanced, at any size; the glance's 12 px never binds on it.
+    for h in [0, 300, 576, 720, 1080, 1440, 2160] {
+        for size in (0..=200).step_by(5) {
+            let s = Scale::new(h, 1.0).sized(size);
+            assert!(pick_title(s) >= s.glanced().text(TITLE) && pick_title(s) >= 16.0, "{h} at {size} %");
+        }
+    }
+}
+
+/// Every row under the pick title moves down by its row's growth over the fight's glanced title
+/// row: +7.5 at 1080p, +5.0 at 720p and 576p, +8.3 at 1920x1200.
+#[test]
+fn the_rows_under_the_pick_title_move_down_by_its_row_s_growth() {
+    let tall = 7.5 * 1200.0 / 1080.0;
+    for (w, h, growth) in [(1920, 1080, 7.5), (1280, 720, 5.0), (1024, 576, 5.0), (1920, 1200, tall)] {
+        let s = Scale::new(h, 1.0);
+        let at = fits(w, h, Three, &Look::default()).expect("fits");
+        let pick = pick_rows(at, Some(&archmage()), 0, false, 0, s).combo.expect("drawn");
+        let fight = combo_at(&archmage(), 0, s.glanced(), None);
+        assert!(near(pick.title.height(), pick_title(s) * COMBO_TITLE / TITLE), "{w}x{h}");
+        let grown = pick.title.height() - fight.title.height();
+        assert!(near(grown, growth), "{w}x{h}: {grown}");
+        let tops = |p: &ComboPlace| {
+            [p.track, p.condition, p.rule, p.icons.first().copied()].map(|r| r.expect("a row").top())
+        };
+        for (a, b) in tops(&pick).into_iter().zip(tops(&fight)) {
+            assert!(near(a, b + growth), "{w}x{h}: {a} against {b}");
+        }
+    }
+    // A champion style's two-row tip goes at the pick: its icons move up 34 − 7.5 = 26.5 at 1080p.
+    let (s, at) = (Scale::new(1080, 1.0), fits(1920, 1080, Three, &Look::default()).expect("fits"));
+    let fight = combo_at(&Combo { tip: Some("Dash in, waltz out.".into()), ..archmage() }, 2, s, None);
+    let pick = pick_rows(at, Some(&archmage()), 2, false, 0, s).combo.expect("drawn");
+    assert_eq!(pick.icons[0].top(), fight.icons[0].top() - 26.5);
+}
+
+#[test]
+fn the_marks_run_52_px_for_three_and_82_for_five_after_a_26_px_title() {
+    let s = Scale::new(1080, 1.0);
+    let runs: Vec<Option<f32>> = (1..=6).map(|full| pick_marks(full, pick_title(s), s)).collect();
+    assert_eq!(runs, [Some(22.0), Some(37.0), Some(52.0), Some(67.0), Some(82.0), None]);
+    assert_eq!(pick_marks(u32::MAX, pick_title(s), s), None, "past five: the count in words");
+    // In points at any Windows scale, and they grow with the title: 1440p's 34.7 px.
+    for ppp in [1.0, 1.25, 1.5, 2.0] {
+        let s = Scale::new(1440, ppp);
+        let run = pick_marks(3, pick_title(s), s).expect("marks");
+        assert!(near(run * ppp, 52.0 * 1440.0 / 1080.0), "@{ppp}: {}", run * ppp);
+    }
+    // Under a 21 px title they keep their size at 21 px (a mark 11 × 21 / 26 = 8.9 px across):
+    // 720p's 17.3 px title, 576p's 16 px.
+    for (h, ppp) in [(720, 1.0), (576, 1.0), (576, 1.5)] {
+        let s = Scale::new(h, ppp);
+        let run = pick_marks(5, pick_title(s), s).expect("marks");
+        assert!(near(run * ppp, 82.0 * 21.0 / 26.0), "{h} @{ppp}: {}", run * ppp);
+    }
+}
+
+#[test]
+fn the_head_is_the_pick_title_s_row_the_plan_s_column_wide_in_the_ink() {
     let s = Scale::new(1080, 1.0);
     let at = fits(1920, 1080, Three, &Look::default()).expect("fits");
-    let p = pick_rows(at, Some(&chain()), 0, false, 0, s);
-    let fight = combo_at(&chain(), 0, s, None);
-    assert_eq!(p.combo.as_ref(), Some(&fight), "the fight's tracker, to the bit");
-    assert_eq!((p.shade, p.ink), (fight.shade, fight.ink));
-    assert_eq!((p.cooldowns, p.plan, p.why), (None, None, None));
-    // On a small client the glance floor grows its rows at the pick, and its shade is its own.
-    let s = Scale::new(576, 1.0);
-    let at = fits(1024, 576, Three, &Look::default()).expect("fits");
-    let p = pick_rows(at, Some(&chain()), 0, false, 0, s);
-    assert_eq!(p.shade, combo_at(&chain(), 0, s.glanced(), None).shade);
-    assert!(p.combo.expect("drawn").title.height() > combo_at(&chain(), 0, s, None).title.height());
+    for (plan, cooldowns, why) in [(0, false, 0), (2, true, 1), (4, true, 4)] {
+        let p = pick_rows(at, Some(&archmage()), plan, cooldowns, why, s);
+        let head = p.head.expect("a head");
+        assert_eq!(head, Rect::from_min_size(pos2(34.0, 360.0), vec2(300.0, 32.5)));
+        assert_eq!(head.min, p.combo.as_ref().expect("drawn").title.min);
+        assert!(p.ink.contains_rect(head.expand(COMBO_INK_MARGIN)), "{:?}", p.ink);
+    }
+    // No tracker drawn: no head, the why alone.
+    assert_eq!(pick_rows(at, None, 0, false, 2, s).head, None);
+    // The largest block's ink already spans the column from the title's top: the mask keeps its
+    // width at any column.
+    for col in [240.0, 265.0, 300.0] {
+        let p = largest_pick(s, pos2(34.0, 360.0), col);
+        assert!(p.ink.contains_rect(p.head.expect("a head").expand(COMBO_INK_MARGIN)));
+        assert_eq!((p.ink.left(), p.ink.right()), (34.0 - 12.0 - 5.0, 34.0 + col + 5.0), "{col}");
+    }
+}
+
+/// Where the glance floor grows the plan's 13 px type, its column grows with it (`g` = 12 px over
+/// its type), to `PLAN_COLUMN` × 12 / 13 = 276.9 where the type isn't floored, up to its room:
+///
+/// | client | tracker | col | mask right vs card 1 |
+/// |---|---|---|---|
+/// | 1600x900 | 100 % | 276.9 (250 at 16 px type) | 341 vs 360 |
+/// | 1366x768 | 100 % | 237.3, its room | 292 vs 307 |
+/// | 1920x1080 | 75 % | 270: the type's 10 px floor, 225 × 1.2 | 342 vs 432 |
+/// | 1920x1080 | 80–90 % | 276.9 | 349 vs 432 |
+///
+/// Where it was pinned it stays: 1080p 300, 720p 222.7 and 576p 178.7 (their room), 140 % 336.
+#[test]
+fn the_plan_s_column_grows_where_the_glance_floor_grows_its_type() {
+    let at = |w: i32, h: i32, size: u32| fits(w, h, Three, &look(w, h, size)).expect("fits");
+    let card = |w: i32, h: i32| geometry::click_areas(client(w, h), Three)[0];
+    let wide = PLAN_COLUMN * 12.0 / 13.0;
+    let p = at(1600, 900, 100);
+    assert!(near(p.col, wide), "{p:?}");
+    assert_eq!((p.mask.x + p.mask.w, card(1600, 900).x), (341, 360));
+    // 1366x768: its room, 64 px off card 1.
+    let p = at(1366, 768, 100);
+    let u = 768.0 / 1080.0;
+    assert!(near(p.col, 307.0 - 64.0 * u - p.left) && near(p.col, 237.31), "{p:?}");
+    assert_eq!((p.mask.x + p.mask.w, card(1366, 768).x), (292, 307));
+    // 1080p trackers: 75 % floors the type to 10 px; 80–90 % don't, and stay under 12 px.
+    for (size, col, right) in [(75, 270.0, 342), (80, wide, 349), (85, wide, 349), (90, wide, 349)] {
+        let p = at(1920, 1080, size);
+        assert!(near(p.col, col) && p.mask.x + p.mask.w == right, "{size} %: {p:?}");
+    }
+    assert!(near(at(1920, 1080, 95).col, 285.0), "12.35 px: not grown");
+    // Unchanged where it was pinned.
+    assert_eq!((at(1920, 1080, 100).col, at(1920, 1080, 140).col), (300.0, 336.0));
+    assert!(near(at(1280, 720, 100).col, 288.0 - 98.0 * 720.0 / 1080.0), "{:?}", at(1280, 720, 100));
+    assert!(near(at(1024, 576, 100).col, 231.0 - 98.0 * 576.0 / 1080.0));
+}
+
+/// 1280x720 on the left at L 23 (34 × 2 / 3): the block fits down to T 485, where its ink ends at
+/// T + 234.26 ≤ 720 (rule 3); every spot is the fight's.
+#[test]
+fn at_720p_a_left_spot_fits_down_to_t_485() {
+    let low = keep_clear(1280, 720, 100, (23, 720)).at.1;
+    assert!(low > 485, "{low}");
+    for t in 4..=low {
+        let at = (23, t);
+        assert_eq!(keep_clear(1280, 720, 100, at), Clear { at, clear: true }, "T {t}: the fight's spot");
+        assert_eq!(fit(fits(1280, 720, Three, &moved(at))), if t <= 485 { Block } else { Lines }, "T {t}");
+    }
 }
 
 #[test]
@@ -604,7 +823,9 @@ fn the_block_is_the_same_in_points_and_pixels_at_any_windows_scale() {
         let one = pick_rows(at, Some(&archmage()), 4, true, 4, Scale::new(h, 1.0));
         for ppp in [1.25, 1.5, 2.0] {
             let p = pick_rows(at, Some(&archmage()), 4, true, 4, Scale::new(h, ppp));
-            for (a, b) in [(p.plan, one.plan), (p.why, one.why), (p.cooldowns, one.cooldowns)] {
+            let rows =
+                [(p.head, one.head), (p.plan, one.plan), (p.why, one.why), (p.cooldowns, one.cooldowns)];
+            for (a, b) in rows {
                 let (a, b) = (pixels(a.expect("a row"), ppp), b.expect("a row"));
                 assert!((a.min - b.min).length() < 1e-3 && (a.max - b.max).length() < 1e-3, "{w}x{h} @{ppp}");
             }
@@ -618,7 +839,8 @@ fn the_block_is_the_same_in_points_and_pixels_at_any_windows_scale() {
     assert_eq!(pick_fits(client(1024, 576), Three, &Look::default(), s), Some(at));
     let p = pick_rows(at, Some(&archmage()), 4, false, 0, s);
     assert!(near(p.plan.expect("a plan").width() * 1.5, at.col));
-    assert!(near(p.plan.expect("a plan").height() * 1.5, 4.0 * 15.75));
+    assert!(near(p.plan.expect("a plan").height() * 1.5, 4.0 * 12.0 * 17.0 / 13.0));
+    assert!(near(p.head.expect("a head").height() * 1.5, 16.0 * 25.0 / 20.0), "the 16 px title's row");
 }
 
 #[test]
