@@ -815,9 +815,20 @@ pub fn find_newer(fetch: &dyn Fetch, base: &str, current: &StylePack) -> Result<
             list.version, current.version
         ));
     }
+    // A list refused below goes with its warnings, so its refusal quotes the first of the kinds that
+    // explain it, in order: for its styles a style's, else a champion's (a champion this Augur can't
+    // read takes the styles that name it along); for its champions a champion's only. None without.
+    let first = |kinds: &[&str]| {
+        let of = |kind: &&str| warnings.iter().find(|w| w.starts_with(*kind));
+        kinds.iter().find_map(of).map_or(String::new(), |w| format!(" (its first warning: {w})"))
+    };
     // A list that parses but carries nothing would take away what the current one gives.
     if list.styles.is_empty() && !current.styles.is_empty() {
-        return Err(format!("the newer list (v{}) has no styles; keeping the current list", list.version));
+        return Err(format!(
+            "the newer list (v{}) has no styles{}; keeping the current list",
+            list.version,
+            first(&["style ", "champion "])
+        ));
     }
     if list.spells.is_empty() && !current.spells.is_empty() {
         return Err(format!(
@@ -830,10 +841,11 @@ pub fn find_newer(fetch: &dyn Fetch, base: &str, current: &StylePack) -> Result<
     // or more than doubling, so only a broken file falls that far.
     if list.styles.len() * 4 < current.styles.len() {
         return Err(format!(
-            "the newer list (v{}) keeps {} of {} styles; keeping the current list",
+            "the newer list (v{}) keeps {} of {} styles{}; keeping the current list",
             list.version,
             list.styles.len(),
-            current.styles.len()
+            current.styles.len(),
+            first(&["style ", "champion "])
         ));
     }
     // The same for champions: each one's builds, first items, starts and haste targets are in the
@@ -841,10 +853,11 @@ pub fn find_newer(fetch: &dyn Fetch, base: &str, current: &StylePack) -> Result<
     // doubling.
     if list.champions.len() * 4 < current.champions.len() {
         return Err(format!(
-            "the newer list (v{}) keeps {} of {} champions; keeping the current list",
+            "the newer list (v{}) keeps {} of {} champions{}; keeping the current list",
             list.version,
             list.champions.len(),
-            current.champions.len()
+            current.champions.len(),
+            first(&["champion "])
         ));
     }
     Ok(Some(Newer { json, list, warnings }))
@@ -1652,6 +1665,104 @@ pub(crate) mod tests {
         assert!(!dir.join(STYLES_FILE).exists() && !dir.join(ICONS_FILE).exists());
         let quarter = refresh(&network(&with_champions(5, 3), &sample_icons(5)), "GH", &dir, &current);
         assert_eq!(quarter.outcome, Outcome::Updated, "five of twenty is still taken");
+    }
+
+    #[test]
+    fn a_list_refused_for_its_champions_quotes_its_first_warning() {
+        // Champions this Augur can't read are dropped, with a warning each: the refusal says the first.
+        let dir = temp_dir("styles-refresh-champions-warning");
+        let current = with_champions(4, 18);
+        let mut bad: Value = serde_json::from_str(&sample_styles(5).to_json()).unwrap();
+        for id in 200..218 {
+            bad["champions"][id.to_string()] = "not a champion".into();
+        }
+        let net = FakeFetch::new()
+            .with("GH/styles.json", &bad.to_string())
+            .with_bytes("GH/icons.bin", sample_icons(5).encode());
+        // The list's own first warning, as `from_json` keeps it: champions are read first.
+        let (_, warnings) = StylePack::from_json(&bad.to_string()).unwrap();
+        let first = &warnings[0];
+        assert!(first.starts_with("champion 200: ") && first.ends_with(", dropped"), "{first}");
+        let r = refresh(&net, "GH", &dir, &current);
+        let Outcome::Failed(e) = &r.outcome else { panic!("{:?}", r.outcome) };
+        assert_eq!(
+            e,
+            &format!(
+                "the newer list (v5) keeps 2 of 20 champions (its first warning: {first}); keeping the current list"
+            )
+        );
+    }
+
+    #[test]
+    fn a_list_refused_for_its_styles_quotes_its_first_warning() {
+        // The same for styles: eight of ours, and a newer list whose second style doesn't read.
+        let dir = temp_dir("styles-refresh-styles-warning");
+        let current = with_copies(4, 4);
+        let mut bad: Value = serde_json::from_str(&sample_styles(5).to_json()).unwrap();
+        bad["styles"][1] = "not a style".into();
+        let (_, warnings) = StylePack::from_json(&bad.to_string()).unwrap();
+        let first = &warnings[0];
+        assert!(first.starts_with("style #2: ") && first.ends_with(", dropped"), "{first}");
+        let net = FakeFetch::new()
+            .with("GH/styles.json", &bad.to_string())
+            .with_bytes("GH/icons.bin", sample_icons(5).encode());
+        let r = refresh(&net, "GH", &dir, &current);
+        let Outcome::Failed(e) = &r.outcome else { panic!("{:?}", r.outcome) };
+        assert_eq!(
+            e,
+            &format!(
+                "the newer list (v5) keeps 1 of 8 styles (its first warning: {first}); keeping the current list"
+            )
+        );
+    }
+
+    #[test]
+    fn each_refusal_quotes_the_kind_of_warning_that_explains_it() {
+        // A champion dropped as well as a style: the styles refusal quotes the style's warning, though
+        // the champion's comes first (`from_json` reads champions first).
+        let dir = temp_dir("styles-refresh-own-kind");
+        let mut bad: Value = serde_json::from_str(&sample_styles(5).to_json()).unwrap();
+        bad["styles"][1] = "not a style".into();
+        bad["champions"]["200"] = "not a champion".into();
+        let net = |bad: &Value| {
+            FakeFetch::new()
+                .with("GH/styles.json", &bad.to_string())
+                .with_bytes("GH/icons.bin", sample_icons(5).encode())
+        };
+        let r = refresh(&net(&bad), "GH", &dir, &with_copies(4, 4));
+        let Outcome::Failed(e) = &r.outcome else { panic!("{:?}", r.outcome) };
+        assert!(e.contains("(its first warning: style #2: not an object, dropped)"), "{e}");
+        // Refused for its styles with only a champion's warning: champions this Augur can't read take
+        // the styles that name them along, so the champion's warning is the reason.
+        let mut cascade: Value = serde_json::from_str(&sample_styles(5).to_json()).unwrap();
+        cascade["styles"].as_array_mut().unwrap().truncate(1);
+        cascade["champions"]["200"] = "not a champion".into();
+        let r = refresh(&net(&cascade), "GH", &dir, &with_copies(4, 4));
+        let Outcome::Failed(e) = &r.outcome else { panic!("{:?}", r.outcome) };
+        assert!(e.contains("styles (its first warning: champion 200: "), "{e}");
+        // Refused for its champions with only a style's warning: no quote, rather than the wrong kind.
+        bad["champions"].as_object_mut().unwrap().remove("200");
+        let r = refresh(&net(&bad), "GH", &dir, &with_champions(4, 18));
+        let Outcome::Failed(e) = &r.outcome else { panic!("{:?}", r.outcome) };
+        assert_eq!(e, "the newer list (v5) keeps 2 of 20 champions; keeping the current list");
+    }
+
+    #[test]
+    fn a_list_with_no_styles_left_quotes_its_first_warning() {
+        // Every style unreadable, the likeliest shape of a format this Augur doesn't know.
+        let dir = temp_dir("styles-refresh-no-styles-warning");
+        let mut bad: Value = serde_json::from_str(&sample_styles(5).to_json()).unwrap();
+        let n = bad["styles"].as_array().unwrap().len();
+        bad["styles"] = vec![Value::from("not a style"); n].into();
+        let net = FakeFetch::new()
+            .with("GH/styles.json", &bad.to_string())
+            .with_bytes("GH/icons.bin", sample_icons(5).encode());
+        let r = refresh(&net, "GH", &dir, &sample_styles(4));
+        let Outcome::Failed(e) = &r.outcome else { panic!("{:?}", r.outcome) };
+        assert_eq!(
+            e,
+            "the newer list (v5) has no styles (its first warning: style #1: not an object, dropped); keeping the current list"
+        );
     }
 
     #[test]
