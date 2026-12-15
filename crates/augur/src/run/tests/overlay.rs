@@ -675,3 +675,43 @@ fn a_game_s_end_clears_the_overlay() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Timing, with a check: the game loop's `overlay()` while the cards are up, a style started and
+/// its goal running, at 1080p. The median of 1,000 calls is printed and held to 50 µs. Run in
+/// release: `cargo test --release -p augur the_overlay_with_cards_up_takes_at_most_50_us -- --ignored
+/// --nocapture`.
+#[test]
+#[ignore]
+fn the_overlay_with_cards_up_takes_at_most_50_us() {
+    let dir = logs_dir("overlay-timing");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, true, false);
+    r.tick(&mut env, t0);
+    // Mystic Punch picked: Punch loop starts, with its goal.
+    env.clicks = vec![(CLIENT.x + 500, CLIENT.y + 450)];
+    r.tick(&mut env, ms(t0, 200));
+    let at = close_cards(&mut r, &mut env, t0, 200);
+    // Level 7's cards, with the loop's plan and goal beside them.
+    *ocr.0.borrow_mut() = vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5)];
+    env.build(7, false);
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    let level7 = 2000.max(at + 200);
+    tick_until(&mut r, &mut env, t0, level7, level7 + 1_000);
+    let o = r.overlay();
+    assert!(r.tracker.cards_up() && o.cards.len() == 2, "{o:?}");
+    let mut took: Vec<Duration> = (0..1_000)
+        .map(|_| {
+            let started = std::time::Instant::now();
+            std::hint::black_box(r.overlay());
+            started.elapsed()
+        })
+        .collect();
+    took.sort();
+    let median = took[took.len() / 2];
+    println!("overlay() with the cards up: median {:.1} µs of 1,000 calls", median.as_secs_f64() * 1e6);
+    assert!(median <= Duration::from_micros(50), "{median:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
