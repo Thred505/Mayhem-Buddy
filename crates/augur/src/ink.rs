@@ -463,7 +463,7 @@ mod tests {
     #[test]
     fn the_ink_holds_every_shape_the_painter_draws_at_every_look_size_and_spot() {
         let mut paints = Paints::new();
-        for (w, h) in SCREENS {
+        for (w, h) in SCREENS.into_iter().chain([(1920, 1200), (1440, 1080)]) {
             // Off the main monitor's corner, so the rects come out in screen pixels.
             let c = Rect { x: -w, y: 40, w, h };
             let mut overlays = Vec::new();
@@ -553,7 +553,7 @@ mod tests {
 
     #[test]
     fn the_tracker_s_ink_is_place_s_mask_and_the_clamp_s_mask_holds_it() {
-        for (w, h) in SCREENS {
+        for (w, h) in SCREENS.into_iter().chain([(1920, 1200), (1440, 1080)]) {
             let c = client(w, h);
             for look in tracker_looks(w, h) {
                 let s = Scale::new(h, 1.0).sized(look.tracker);
@@ -618,7 +618,7 @@ mod tests {
 
     #[test]
     fn the_marks_stay_below_the_title_band_and_the_card_lines_above_the_cards() {
-        for (w, h) in SCREENS {
+        for (w, h) in SCREENS.into_iter().chain([(1920, 1200), (1440, 1080)]) {
             let cap = capture_rect(client(w, h));
             let (top, rows) = band_rows(cap.h as u32);
             for (layout, look) in [Layout::Three, Layout::Four]

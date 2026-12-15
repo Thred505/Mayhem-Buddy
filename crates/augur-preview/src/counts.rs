@@ -3,6 +3,7 @@
 //! every look and size they stay within a fifth more; and in a release build a pass of each of the
 //! three busiest takes under 2 ms.
 
+use crate::scenes::ICONS;
 use augur_core::builds::{PathRow, RowItem};
 use augur_core::combo::{Combo, Progress, Track};
 use augur_core::geometry::{Layout, Rect, card_frames};
@@ -12,9 +13,6 @@ use augur_ui::fonts::{self, UiFaces};
 use augur_ui::overlay::{ItemIcons, paint};
 use egui::epaint::Primitive;
 use egui::{Context, Pos2, RawInput, Shape, ViewportId};
-
-/// The item and summoner-spell icons that ship with the play-style list.
-const ICONS: &[u8] = include_bytes!("../../../data/icons.bin");
 
 /// Each scene's counts at today's settings, as `print_counts` printed them on the commit before the
 /// options: (scene, shapes, vertices).
