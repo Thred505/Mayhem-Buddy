@@ -617,8 +617,9 @@ impl Scene<'_> {
     }
 }
 
-/// A row's items you don't own, in order: what the `Dead:` line names after "buy".
-fn still_to_buy(row: &PathRow) -> impl Iterator<Item = i64> + '_ {
+/// A row's items you don't own, in order: what the `Dead:` line names after "buy", and what the Start's
+/// two rows are compared by (`combo::start`).
+pub(crate) fn still_to_buy(row: &PathRow) -> impl Iterator<Item = i64> + '_ {
     row.items.iter().filter(|i| !i.owned).map(|i| i.item.id)
 }
 

@@ -6,7 +6,7 @@
 //! Pure: the overlay paints what this returns.
 
 use crate::builds::{PathRow, RowItem};
-use crate::notes::{ITEMS, Scene, amount, base_item, label, shown};
+use crate::notes::{ITEMS, Scene, amount, base_item, label, shown, still_to_buy};
 use crate::overlay::Item;
 use crate::start::{self, POTIONS};
 use crate::styles::{Kind, Source, StartSet};
@@ -132,7 +132,8 @@ impl Combo {
 /// to buy and a part of it that starting gold buys, that part alone, marked (`start::scene_sets`).
 /// One set: its items you don't hold yet, in buying order, a repeated one once with how many copies
 /// are left, at most `ITEMS` at a time. Two: two path rows, the better-winning set first with its ±,
-/// then the most-played one, "popular". Never a potion (`start::POTIONS`); expanded, with nothing to
+/// then the most-played one, "popular"; two rows down to the same items left, in the same order, show
+/// as the better-winning set alone. Never a potion (`start::POTIONS`); expanded, with nothing to
 /// track. `held` is, per id, the most copies held at once since the game's start, one entry per copy;
 /// ids match by `notes::base_item`. `None` without a fresh answer from the game, or with no starting
 /// item left that the list has a name for.
@@ -150,6 +151,14 @@ pub fn start_with_more(scene: &Scene, held: &[i64]) -> Option<(Combo, usize)> {
         [one] => one_start(scene, &one.items, held).map(|(c, more)| (Combo { destiny, ..c }, more)),
         [popular, best, ..] => {
             match (start_row(scene, best, held, false), start_row(scene, popular, held, true)) {
+                // Two rows down to the same items left, in the same order, say one set twice: the
+                // better-winning set shows alone, as one set. Both with nothing left stay rows: holding
+                // either set whole ends the Start.
+                (Some(b), Some(p))
+                    if still_to_buy(&b).next().is_some() && still_to_buy(&b).eq(still_to_buy(&p)) =>
+                {
+                    one_start(scene, &best.items, held)
+                }
                 (Some(b), Some(p)) => Some((Combo { rows: vec![b, p], ..start_combo() }, 0)),
                 // A set the list names nothing of (or only potions of): the other shows alone, as one set.
                 (Some(_), None) => one_start(scene, &best.items, held),
@@ -583,6 +592,107 @@ mod tests {
             "one Dagger held: its first copy owned"
         );
         assert_eq!(start_of(&[1036, 3177, 1042, 1042]).rows.len(), 2, "the window ends it, not the tracker");
+    }
+
+    /// `two_starts` with other sets: the most played `popular` (+0.4) and a better-winning `best` (+2.8),
+    /// with Glowing Mote and Amplifying Tome named too.
+    fn starts_of(popular: &[i64], best: &[i64]) -> StylePack {
+        let mut styles = two_starts();
+        styles.items.extend([(2022, "Glowing Mote".to_string()), (1052, "Amplifying Tome".to_string())]);
+        styles.champions.get_mut(&1).unwrap().starts =
+            vec![StartSet { items: popular.to_vec(), lift: 4 }, StartSet { items: best.to_vec(), lift: 28 }];
+        styles
+    }
+
+    #[test]
+    fn two_rows_down_to_the_same_items_left_show_as_one_set_the_better_winning_ones() {
+        let (pack, b) = (sample_pack(), build(0.0, false));
+        // Long Sword + Dagger, popular; Long Sword + Guardian's Blade, better. Dagger and the Blade
+        // held: both are down to Long Sword.
+        let styles = starts_of(&[1036, 1042], &[1036, 3177]);
+        let start_of =
+            |held: &[i64]| start_with_more(&scene(&pack, &styles, 1, &[1003], Some(&b)), held).unwrap();
+        let (c, more) = start_of(&[1042, 3177]);
+        assert_eq!((counted(&c), c.rows.is_empty(), more), (names(&[("Long Sword", 1)]), true, 0));
+        assert_eq!((c.title.as_str(), c.expanded), ("Start", true));
+        // Nothing held, or only one of them: two rows, as before.
+        assert_eq!(start_of(&[]).0.rows.len(), 2);
+        assert_eq!(
+            start_of(&[3177]).0.rows.len(),
+            2,
+            "Long Sword left on one, Long Sword and Dagger on the other"
+        );
+        // Both whole: the window ends the Start; the tracker keeps both rows.
+        assert_eq!(start_of(&[1036, 1042, 3177]).0.rows.len(), 2, "the window ends it, not the tracker");
+    }
+
+    #[test]
+    fn two_rows_with_the_same_items_left_in_another_order_or_the_same_first_one_keep_both() {
+        let (pack, b) = (sample_pack(), build(0.0, false));
+        let rows_with = |popular: &[i64], best: &[i64], held: &[i64]| {
+            let styles = starts_of(popular, best);
+            start(&scene(&pack, &styles, 1, &[1003], Some(&b)), held).unwrap().rows.len()
+        };
+        // Dagger then Long Sword left on one, Long Sword then Dagger on the other: the order is the advice.
+        assert_eq!(rows_with(&[1036, 1042, 2022], &[1042, 1036, 3177], &[2022, 3177]), 2, "another order");
+        // Long Sword first on both, then Dagger on one and Doran's Ring on the other.
+        assert_eq!(rows_with(&[1036, 1056, 2022], &[1036, 1042, 3177], &[2022, 3177]), 2, "same first item");
+    }
+
+    #[test]
+    fn the_one_set_shown_for_two_rows_left_alike_is_the_better_winning_set_as_one_set_shows() {
+        let (pack, b) = (sample_pack(), build(0.0, false));
+        // Better: Dagger, Amplifying Tome, Dagger; popular: Glowing Mote, Amplifying Tome, Dagger, Dagger.
+        // One Dagger and the Mote held: both rows leave Amplifying Tome then a Dagger. As one set, the
+        // better set shows as any one-set Start does: each item once, at its first place, with its count
+        // left (Dagger, then Tome).
+        let styles = starts_of(&[2022, 1052, 1042, 1042], &[1042, 1052, 1042]);
+        let c = start(&scene(&pack, &styles, 1, &[1003], Some(&b)), &[1042, 2022]).unwrap();
+        assert_eq!(counted(&c), names(&[("Dagger", 1), ("Amplifying Tome", 1)]));
+    }
+
+    #[test]
+    fn two_rows_the_same_as_far_as_they_show_hold_back_the_better_sets_fifth_item_as_one_set_does() {
+        let (pack, b) = (sample_pack(), build(0.0, false));
+        // A hand-made list's sets of five (the build keeps four at most): both rows show the first four,
+        // Long Sword, Dagger, Doran's Ring, Glowing Mote, and differ only past them.
+        let styles = starts_of(&[1036, 1042, 1056, 2022, 1052], &[1036, 1042, 1056, 2022, 3177]);
+        let (c, more) = start_with_more(&scene(&pack, &styles, 1, &[1003], Some(&b)), &[]).unwrap();
+        assert_eq!((c.rows.is_empty(), ids(&c.items), more), (true, vec![1036, 1042, 1056, 2022], 1));
+    }
+
+    #[test]
+    fn on_the_shipped_list_no_two_start_rows_leave_the_same_items_at_any_holding_short_of_a_whole_set() {
+        let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
+        let (styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        let b = build(0.0, false);
+        let named = |set: &StartSet| -> Vec<i64> {
+            let ids = set.items.iter().copied().filter(|id| !POTIONS.contains(&base_item(*id)));
+            ids.filter(|id| styles.items.contains_key(id)).take(ITEMS).collect()
+        };
+        let whole = |set: &[i64], held: &[i64]| set.iter().all(|id| copies(held, *id) >= copies(set, *id));
+        let left = |r: &PathRow| r.items.iter().filter(|i| !i.owned).map(|i| i.item.id).collect::<Vec<_>>();
+        for (&id, data) in styles.champions.iter().filter(|(_, d)| d.starts.len() == 2) {
+            let (popular, best) = (named(&data.starts[0]), named(&data.starts[1]));
+            // Every holding of copies from the two sets: each item up to the most copies either lists.
+            let mut pool: Vec<i64> = Vec::new();
+            for &i in popular.iter().chain(&best) {
+                if copies(&pool, i) < copies(&popular, i).max(copies(&best, i)) {
+                    pool.push(i);
+                }
+            }
+            for mask in 0u32..(1 << pool.len()) {
+                let held: Vec<i64> =
+                    (0..pool.len()).filter(|k| mask & (1 << k) != 0).map(|k| pool[k]).collect();
+                if whole(&popular, &held) || whole(&best, &held) {
+                    continue; // the window has ended the Start
+                }
+                let Some(c) = start(&scene(&pack, &styles, id, &[], Some(&b)), &held) else { continue };
+                if let [one, two] = c.rows.as_slice() {
+                    assert_ne!(left(one), left(two), "champion {id} holding {held:?}: two rows say one set");
+                }
+            }
+        }
     }
 
     #[test]
