@@ -39,9 +39,10 @@ pub(super) fn sleep_for(next: Instant, now: Instant, drawn: bool) -> Duration {
 }
 
 /// Whether the loop parks for `wait` rather than sleeping: only for a wait longer than
-/// `OVERLAY_TICK`. The main window can cut a park short (a clear, `Shared::game_loop`), but on
-/// Windows a park keeps to the system's timer tick, about 16 ms, while a sleep is exact. So a
-/// game's short waits keep their timing, and they're short enough for a clear to wait them out.
+/// `OVERLAY_TICK`. The Options window can cut a park short (a Yes to clear the logs, or a change of
+/// options: `Shared::game_loop`), but on Windows a park keeps to the system's timer tick, about
+/// 16 ms, while a sleep is exact. So a game's short waits keep their timing, and they're short
+/// enough for a clear or a change to wait them out.
 #[cfg(any(windows, test))]
 pub(super) fn parks(wait: Duration) -> bool {
     wait > OVERLAY_TICK
@@ -80,8 +81,10 @@ pub trait AppWindows {
     /// How many Mayhem games have started this run (`Runner::games`): the main window minimizes once
     /// for each.
     fn games(&mut self, games: u64);
-    /// Whether the main window asked to clear the logs since the last call.
+    /// Whether the Options window asked to clear the logs since the last call.
     fn clear_logs_asked(&mut self) -> bool;
+    /// The player's options, as the Options window left them (`Shared.choice`).
+    fn choice(&self) -> Choice;
 }
 
 /// The engine when Windows has none for English: it reads nothing, and the reader never asks it.
@@ -191,6 +194,8 @@ pub fn run(
         if let Some(pair) = windows.spell_clicks().pop() {
             runner.click_spells(&mut env, pair, Instant::now());
         }
+        // The options before the pass, so a change shows in this pass's overlay.
+        runner.set_choice(windows.choice());
         runner.set_ink_in_captures(windows.overlay_in_captures());
         let next = runner.tick(&mut env, Instant::now());
         let view = runner.view();
@@ -210,8 +215,8 @@ pub fn run(
             undrawn_said = true;
             runner.say("The overlay window couldn't be drawn");
         }
-        // A long wait is parked, so the main window can wake it for a clear (`parks`). Any other
-        // wake only brings the next pass forward.
+        // A long wait is parked, so the Options window can wake it for a clear or a change of
+        // options (`parks`). Any other wake only brings the next pass forward.
         let wait = sleep_for(next, Instant::now(), drawn || lobby);
         if parks(wait) { std::thread::park_timeout(wait) } else { std::thread::sleep(wait) }
     }

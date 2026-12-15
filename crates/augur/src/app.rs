@@ -1,14 +1,17 @@
 //! The app: the main window on the main thread, showing the startup view and then the main view
 //! (`augur_ui::shell`); the overlay window, which exists from the start and stays hidden while it
 //! has nothing to show, for the game's marks over League and, in a Mayhem champion select, for the
-//! bench's win rates over the League client; and in a Mayhem champion select the
-//! spells window beside the League client (`spells_window`). The startup update and the
-//! game-following loop run on their own threads and publish into `Shared`.
+//! bench's win rates over the League client; in a Mayhem champion select the spells window beside
+//! the League client (`spells_window`); and, from the main window's gear, the Options window
+//! (`augur_ui::options`). The startup update and the game-following loop run on their own threads
+//! and publish into `Shared`. The player's options are read once before them, and saved by a thread
+//! of their own (`settings_file`).
 
 use crate::exclude::Exclusion;
 use crate::main_window::{self, GameMinimize};
 use crate::paths;
 use crate::run::{AppWindows, FromUpdate};
+use crate::settings_file::{self, Loaded, Outcome, Saver, Timing};
 use crate::spells_window::SpellsWindow;
 use crate::win::overlay::OverlayWindow;
 use augur_core::fetch::Http;
@@ -19,9 +22,11 @@ use augur_core::overlay::Overlay;
 use augur_core::pack::DataPack;
 use augur_core::reasons::Reasons;
 use augur_core::refresh::Sources;
+use augur_core::settings::Choice;
 use augur_core::styles::StylePack;
 use augur_core::update;
 use augur_ui::fonts::{self, UiFaces};
+use augur_ui::options::{self, Life, OPTIONS_TITLE, Options, options_id};
 use augur_ui::overlay::ItemIcons;
 use augur_ui::shell::{
     Cover, Lobby, OverlayStep, Shared, Shell, overlay_cover, overlay_id, overlay_steps, overlay_viewport,
@@ -54,6 +59,9 @@ pub fn run(
     loop_failed: Arc<AtomicBool>,
 ) -> Result<(), String> {
     let icons_version = icons.version;
+    // The player's options, read once, before any window or thread: the overlay's first look is
+    // theirs. Its lines wait in the window log for the game loop.
+    let saved = settings_file::load(&settings_file::path());
     let view = View {
         status: Status::WaitingForLeague,
         champion: None,
@@ -78,6 +86,9 @@ pub fn run(
         clear_logs: false,
         // Set once the game loop's thread is spawned.
         game_loop: None,
+        choice: saved.settings.choice(),
+        save_failed: false,
+        options_open: false,
     }));
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(augur_sign::contract::MAIN_TITLE)
@@ -89,13 +100,19 @@ pub fn run(
         // Every window shares the GL config made for this one, so it's asked for see-through, for
         // the overlay. This window stays opaque: it paints its whole body.
         .with_transparent(true);
-    if let Some(icon) = icon() {
-        viewport = viewport.with_icon(icon);
+    // One copy of the app's icon, for the main window and the Options window.
+    let icon = icon().map(Arc::new);
+    if let Some(icon) = &icon {
+        viewport = viewport.with_icon(icon.clone());
     }
-    let options = eframe::NativeOptions { viewport, centered: true, ..Default::default() };
+    let native = eframe::NativeOptions { viewport, centered: true, ..Default::default() };
     let logs = logs.to_path_buf();
     // Lines for augur.log from the window's own code, which has no log; the game loop says them.
     let (window_log, said) = mpsc::channel::<String>();
+    // Said after the run's first lines, at the game loop's first pass.
+    for line in &saved.lines {
+        let _ = window_log.send(line.clone());
+    }
     // The Mayhem games started, as the game loop counts them; this window minimizes for each.
     let games = Arc::new(AtomicU64::new(0));
     let log = window_log.clone();
@@ -103,7 +120,7 @@ pub fn run(
     let overlay = Arc::new(Mutex::new(OverlayState::new(window_log)));
     eframe::run_native(
         "Augur",
-        options,
+        native,
         Box::new(move |cc| {
             let ctx = cc.egui_ctx.clone();
             // The minimum shown time counts from here, not from before the window existed.
@@ -112,7 +129,10 @@ pub fn run(
                 .held_back(crate::held_back());
             fonts::install(&ctx, UiFaces::segoe(&windows_fonts()));
             augur_ui::shell::no_keyboard_zoom(&ctx);
+            augur_ui::shell::dark_title_bars(&ctx);
             ctx.send_viewport_cmd(ViewportCommand::SetTheme(SystemTheme::Dark));
+            // Before the threads: from here on, every change the Options window makes is saved.
+            let saver = start_saver(&ctx, &shared, saved, log.clone());
             start_workers(
                 &ctx,
                 &shared,
@@ -131,6 +151,7 @@ pub fn run(
             // both draw with them.
             let icons = shell.icons();
             let (minimize, spells_shown) = (GameMinimize::default(), false);
+            let options_state = Arc::new(Mutex::new(OptionsState { life: Life::new(icon), content: None }));
             Ok(Box::new(App {
                 shell,
                 shared,
@@ -142,6 +163,9 @@ pub fn run(
                 games,
                 minimize,
                 spells_shown,
+                saver,
+                options: options_state,
+                options_shown: false,
             }))
         }),
     )
@@ -166,6 +190,20 @@ struct App {
     minimize: GameMinimize,
     /// Whether this window's last pass showed the spells window.
     spells_shown: bool,
+    /// Saves the player's options, on its own thread.
+    saver: Saver,
+    /// The Options window: its life, and its content while it's open.
+    options: Arc<Mutex<OptionsState>>,
+    /// Whether this window's last pass kept the Options window.
+    options_shown: bool,
+}
+
+/// The Options window across passes, on the UI thread. Its lock is taken before `Shared`'s when
+/// both are needed, never after.
+struct OptionsState {
+    life: Life,
+    /// Its content, made at each opening, so its logs row starts from the clear count then.
+    content: Option<Options>,
 }
 
 impl eframe::App for App {
@@ -174,8 +212,21 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let games = self.games.load(Ordering::SeqCst);
         main_window::minimize_for_game(ctx, &mut self.minimize, games, &self.log);
-        // The spells window comes and goes only in this window's pass: ask for one when it's due.
-        if Shared::lock(&self.shared).lobby.is_some() != self.spells_shown {
+        let (lobby, options_open) = {
+            let shared = Shared::lock(&self.shared);
+            (shared.lobby.is_some(), shared.options_open)
+        };
+        // The spells window and the Options window come and go only in this window's pass: ask for
+        // one when it's due.
+        if lobby != self.spells_shown || options_open != self.options_shown {
+            main_window::ask_for_a_pass(ctx);
+        }
+        // An Options window that never came is said, once, and left out, so the gear can try again.
+        let mut options = lock(&self.options);
+        if let Some(line) = options.life.watch(ctx, options_open, Instant::now()) {
+            let _ = self.log.send(line.into());
+            options.content = None;
+            Shared::lock(&self.shared).options_open = false;
             main_window::ask_for_a_pass(ctx);
         }
     }
@@ -189,27 +240,26 @@ impl eframe::App for App {
             ui.ctx().send_viewport_cmd(c);
         }
         match frame.action {
-            Action::OpenLogs => {
-                // A folder deleted while Augur runs is made again first: Explorer given a folder
-                // that isn't there opens its default one. If it can't be made, that's what opens.
-                let _ = std::fs::create_dir_all(&self.logs);
-                if let Err(e) = std::process::Command::new("explorer").arg(&self.logs).spawn() {
-                    let _ = self.log.send(format!("Couldn't open the logs folder: {e}"));
-                }
-            }
+            Action::Options => self.open_options(ui.ctx()),
             Action::Quit => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
-            // The gear's window and its logs row are drawn elsewhere.
-            Action::Options | Action::ClearYes | Action::None => {}
+            // The logs' buttons are in the Options window (`options_pass`).
+            Action::OpenLogs | Action::ClearYes | Action::None => {}
         }
         if let Some(after) = frame.repaint_after {
             ui.ctx().request_repaint_after(after);
         }
         self.keep_overlay(ui.ctx());
+        self.keep_options(ui.ctx());
     }
 
     /// Every window's clear: see-through, for the overlay.
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0; 4]
+    }
+
+    /// At exit: an options change still waiting is saved at once, waiting a second at most.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        let _ = self.saver.finish(Duration::from_secs(1));
     }
 }
 
@@ -251,6 +301,40 @@ impl App {
             lock(&self.spells).forget();
         }
         self.spells_shown = lobby;
+    }
+
+    /// The gear: the Options window opens on this window, its content made from the options and the
+    /// clear count now; or, open already, it comes to the front.
+    fn open_options(&mut self, ctx: &egui::Context) {
+        let mut state = lock(&self.options);
+        let mut shared = Shared::lock(&self.shared);
+        if state.life.gear(ctx, &mut shared.options_open, Instant::now()) {
+            state.content = Some(Options::new(shared.choice, &shared.view));
+        }
+    }
+
+    /// The Options window while it's open: egui makes it during this window's pass and closes it once
+    /// a pass leaves it out, and its GL memory goes with it.
+    fn keep_options(&mut self, ctx: &egui::Context) {
+        let open = Shared::lock(&self.shared).options_open;
+        self.options_shown = open;
+        if !open {
+            lock(&self.options).content = None;
+            return;
+        }
+        let (builder, awaited) = {
+            let state = lock(&self.options);
+            (state.life.builder(), state.life.awaited())
+        };
+        let (shared, state, saver) = (self.shared.clone(), self.options.clone(), self.saver.clone());
+        let (logs, log) = (self.logs.clone(), self.log.clone());
+        ctx.show_viewport_deferred(options_id(), builder, move |ui, _| {
+            options_pass(ui, &shared, &state, &saver, &logs, &log);
+        });
+        // A window made in this pass gets its first pass from this; then its own input does.
+        if awaited {
+            ctx.request_repaint_of(options_id());
+        }
     }
 }
 
@@ -304,6 +388,98 @@ fn overlay_pass(
 fn sync_state(shared: &Mutex<Shared>, failed: bool, excluded: bool) {
     let mut shared = Shared::lock(shared);
     (shared.overlay_failed, shared.overlay_excluded) = (failed, excluded);
+}
+
+/// One pass of the Options window, on the UI thread: its own ground, its content, then what that
+/// asked for. A change goes to the game loop through `Shared` (which wakes it) and to the saver; a
+/// change the saver can't take shows "Couldn't save"; a × or Esc closes it, and what's waiting is
+/// saved at once. `Shared` is never held while it paints, as in the main window's frame.
+fn options_pass(
+    ui: &mut egui::Ui,
+    shared: &Mutex<Shared>,
+    state: &Mutex<OptionsState>,
+    saver: &Saver,
+    logs: &Path,
+    log: &mpsc::Sender<String>,
+) {
+    let now = Instant::now();
+    // What it shows, copied, so the workers can publish while it paints.
+    let (view, save_failed) = {
+        let shared = Shared::lock(shared);
+        (shared.view.clone(), shared.save_failed)
+    };
+    // As the main window: the clear is see-through, so it paints its own body, past its edges.
+    ui.painter().rect_filled(ui.ctx().viewport_rect().expand(2.0), 0.0, theme::BG);
+    let (pass, closed) = {
+        let mut state = lock(state);
+        let OptionsState { life, content } = &mut *state;
+        life.began(ui.ctx());
+        let Some(content) = content.as_mut() else { return };
+        let pass = content.pass(ui, &view, save_failed, now);
+        let asked = pass.commands.iter().any(|c| matches!(c, ViewportCommand::InnerSize(_)));
+        for c in &pass.commands {
+            ui.ctx().send_viewport_cmd(c.clone());
+        }
+        life.settle(ui.ctx(), asked, || crate::win::work_area(OPTIONS_TITLE));
+        let closed = life.closing(ui.ctx(), &mut Shared::lock(shared).options_open);
+        (pass, closed)
+    };
+    if let Some(after) = pass.repaint_after {
+        ui.ctx().request_repaint_after(after);
+    }
+    if let Some(choice) = pass.changed {
+        let taken = saver.change(choice);
+        let mut shared = Shared::lock(shared);
+        shared.choose(choice);
+        // The saver's thread has stopped: this run's options still hold, but won't be kept.
+        if !taken {
+            shared.save_failed = true;
+        }
+    }
+    match pass.action {
+        Action::OpenLogs => open_logs(logs, log),
+        Action::ClearYes => Shared::lock(shared).ask_clear_logs(),
+        Action::Options | Action::Quit | Action::None => {}
+    }
+    if closed {
+        saver.now();
+    }
+}
+
+/// The logs folder in Explorer: Options' Open logs. A folder deleted while Augur runs is made again
+/// first: Explorer given a folder that isn't there opens its default one. If it can't be made,
+/// that's what opens.
+fn open_logs(logs: &Path, log: &mpsc::Sender<String>) {
+    let _ = std::fs::create_dir_all(logs);
+    if let Err(e) = std::process::Command::new("explorer").arg(logs).spawn() {
+        let _ = log.send(format!("Couldn't open the logs folder: {e}"));
+    }
+}
+
+/// The thread that saves the Options window's changes (`settings_file::Saver`), from what the
+/// startup read `saved`. Each save's outcome sets `Shared.save_failed` for the window's "Couldn't
+/// save", its lines go to augur.log through the game loop, and an open Options window redraws.
+fn start_saver(
+    ctx: &egui::Context,
+    shared: &Arc<Mutex<Shared>>,
+    saved: Loaded,
+    log: mpsc::Sender<String>,
+) -> Saver {
+    let (ctx, shared) = (ctx.clone(), shared.clone());
+    Saver::start(settings_file::path(), saved.settings, saved.unreadable, Timing::REAL, move |o: Outcome| {
+        for line in o.lines {
+            let _ = log.send(line);
+        }
+        let open = {
+            let mut shared = Shared::lock(&shared);
+            shared.save_failed = !o.saved;
+            shared.options_open
+        };
+        // Closed, it reads `save_failed` when it next opens.
+        if open {
+            ctx.request_repaint_of(options_id());
+        }
+    })
 }
 
 /// The overlay window as the UI thread knows it: its HWND once found, whether Windows keeps it out
@@ -557,7 +733,8 @@ fn start_workers(
             }
         })
         .expect("a thread for the game loop");
-    // The main window wakes the game loop with this when it asks for a clear.
+    // The Options window wakes the game loop with this: a Yes to clear the logs, or a change of
+    // options.
     Shared::lock(shared).game_loop = Some(game_loop.thread().clone());
 }
 
@@ -571,9 +748,19 @@ struct Windows {
 }
 
 impl AppWindows for Windows {
+    /// The main window redraws; the Options window too, while it's open, when its logs row changes
+    /// (a clear, or the logs going off), so "Logs cleared" doesn't wait for the pointer to move.
     fn view(&mut self, view: &View) {
-        Shared::lock(&self.shared).view = view.clone();
+        let redraw_options = {
+            let mut shared = Shared::lock(&self.shared);
+            let redraw = shared.options_open && options::redraws(&shared.view, view);
+            shared.view = view.clone();
+            redraw
+        };
         self.ctx.request_repaint_of(ViewportId::ROOT);
+        if redraw_options {
+            self.ctx.request_repaint_of(options_id());
+        }
     }
 
     fn overlay(&mut self, overlay: &Overlay) {
@@ -606,6 +793,10 @@ impl AppWindows for Windows {
 
     fn clear_logs_asked(&mut self) -> bool {
         std::mem::take(&mut Shared::lock(&self.shared).clear_logs)
+    }
+
+    fn choice(&self) -> Choice {
+        Shared::lock(&self.shared).choice
     }
 
     /// A window that can't show anything draws no marks to blank.

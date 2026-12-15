@@ -13,6 +13,7 @@ use augur_core::geometry::Rect;
 use augur_core::icons::Icons;
 use augur_core::lobby::LobbySpells;
 use augur_core::overlay::Overlay;
+use augur_core::settings::Choice;
 use egui::{Pos2, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId, WindowLevel, vec2};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -433,21 +434,49 @@ pub struct Shared {
     /// The pairs clicked in the spells window, for the game loop to set. Only the spells window
     /// adds to it, and only the game loop takes from it.
     pub spell_clicks: Vec<[i64; 2]>,
-    /// The main window's Yes to "Delete all logs?", for the game loop, which owns the logs. Only
-    /// the main window sets it, and only the game loop takes it.
+    /// The Options window's Yes to "Delete all logs?", for the game loop, which owns the logs. Only
+    /// `ask_clear_logs` sets it, and only the game loop takes it.
     pub clear_logs: bool,
-    /// The game loop's thread, once it runs: the main window wakes it with a Yes, so the clear
-    /// doesn't wait out the loop's sleep.
+    /// The game loop's thread, once it runs: a Yes or a change of options wakes it, so neither waits
+    /// out the loop's sleep.
     pub game_loop: Option<std::thread::Thread>,
     /// Item icons for the overlay, new since its last pass: the startup ones, then the update's.
     /// The overlay window or the spells window takes them, whichever passes first.
     pub icons: Option<Icons>,
+    /// The player's options, as the Options window left them (`choose`); the game loop reads them
+    /// before each pass. They start as the startup read found them.
+    pub choice: Choice,
+    /// The last save of the options failed: the Options window says so ("Couldn't save") until one
+    /// works. The saver's outcomes set it, and so does a change the saver couldn't take.
+    pub save_failed: bool,
+    /// The Options window is open: the gear sets it, its × or Esc clears it, and the main window's
+    /// pass keeps the window while it's set.
+    pub options_open: bool,
 }
 
 impl Shared {
     /// The lock, even after a worker panicked while holding it: the data is still worth showing.
     pub fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
         shared.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The Options window's change, for the game loop, which it wakes: the overlay is drawn with it
+    /// from the loop's next pass.
+    pub fn choose(&mut self, choice: Choice) {
+        self.choice = choice;
+        self.wake_game_loop();
+    }
+
+    /// The Options window's Yes to "Delete all logs?", for the game loop, which it wakes.
+    pub fn ask_clear_logs(&mut self) {
+        self.clear_logs = true;
+        self.wake_game_loop();
+    }
+
+    fn wake_game_loop(&self) {
+        if let Some(game_loop) = &self.game_loop {
+            game_loop.unpark();
+        }
     }
 }
 
@@ -592,6 +621,9 @@ mod tests {
             icons: None,
             clear_logs: false,
             game_loop: None,
+            choice: Choice::default(),
+            save_failed: false,
+            options_open: false,
         }))
     }
 
@@ -803,6 +835,31 @@ mod tests {
             assert!(paint.is_err() && shell.screen() == screen, "{screen:?}: the paint panics");
             assert!(!data.is_poisoned(), "{screen:?}: the lock was free while painting");
         }
+    }
+
+    #[test]
+    fn an_options_change_and_a_yes_to_clear_reach_the_game_loop_and_wake_it() {
+        let t = Instant::now();
+        let sh = shared(t);
+        // This test's thread stands in for the game loop's.
+        Shared::lock(&sh).game_loop = Some(std::thread::current());
+        let choice = Choice { card_size: 80, ..Choice::default() };
+        Shared::lock(&sh).choose(choice);
+        assert_eq!(Shared::lock(&sh).choice, choice);
+        let parked = Instant::now();
+        std::thread::park_timeout(Duration::from_secs(10));
+        assert!(parked.elapsed() < Duration::from_secs(5), "woken by the change");
+        Shared::lock(&sh).ask_clear_logs();
+        assert!(Shared::lock(&sh).clear_logs);
+        let parked = Instant::now();
+        std::thread::park_timeout(Duration::from_secs(10));
+        assert!(parked.elapsed() < Duration::from_secs(5), "woken by the Yes");
+        // Before the game loop runs, there's nothing to wake, and both still land.
+        let early = shared(t);
+        Shared::lock(&early).choose(choice);
+        Shared::lock(&early).ask_clear_logs();
+        let early = Shared::lock(&early);
+        assert!(early.clear_logs && early.choice == choice && !early.save_failed && !early.options_open);
     }
 
     #[test]

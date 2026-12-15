@@ -55,6 +55,46 @@ pub fn raise(window: windows::Win32::Foundation::HWND) {
     }
 }
 
+/// The work area (the screen less the taskbar) of the monitor this process's window titled `title`
+/// is on, in physical pixels; `None` while there's no such window, or Windows doesn't say.
+pub fn work_area(title: &str) -> Option<augur_core::geometry::Rect> {
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    };
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId};
+    use windows::core::HSTRING;
+    let (class, title) = (HSTRING::from(augur_sign::contract::MAIN_CLASS), HSTRING::from(title));
+    let pid = unsafe { GetCurrentProcessId() };
+    let mut after = None;
+    // Another process's window by the same name can come first: a few are looked through, as
+    // `OverlayWindow::find` does.
+    for _ in 0..8 {
+        let hwnd = unsafe { FindWindowExW(None, after, &class, &title) }.ok()?;
+        if hwnd.is_invalid() {
+            return None;
+        }
+        let mut owner = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut owner)) };
+        if owner == pid {
+            let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..MONITORINFO::default() };
+            if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+                return None;
+            }
+            let r = info.rcWork;
+            return Some(augur_core::geometry::Rect {
+                x: r.left,
+                y: r.top,
+                w: r.right.saturating_sub(r.left),
+                h: r.bottom.saturating_sub(r.top),
+            });
+        }
+        after = Some(hwnd);
+    }
+    None
+}
+
 /// Physical pixels everywhere, scaled displays included.
 pub fn init() {
     unsafe {
