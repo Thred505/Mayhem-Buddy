@@ -12,7 +12,8 @@ use crate::pack::{DataPack, Tier};
 use crate::reasons::Reasons;
 use crate::riot::Build;
 use crate::styles::{
-    ChampionData, Damage, Goal, Hold, Kind, SLOTS, Source, Style, StylePack, Target, WEAPON_OF_DESTINY,
+    ChampionData, Damage, Goal, Hold, ItemPath, Kind, SLOTS, Source, Style, StylePack, Target,
+    WEAPON_OF_DESTINY,
 };
 use std::collections::BTreeSet;
 
@@ -521,7 +522,9 @@ impl Scene<'_> {
     /// one is left to buy, else the best path that fits what you own; the second is the next path.
     /// Each path row holds the path's 3 items and a 4th (`builds::measured`), with Weapon of Destiny's
     /// item first on the first row while it shows. Only paths with an item the list names count
-    /// (`builds::named_paths`); empty without one.
+    /// (`builds::named_paths`); empty without one. A second row with the same items left to buy as the
+    /// first, in the same order, doesn't show: the next path with other items left takes its place,
+    /// else one row shows; under a style's own row, the path's row shows alone.
     pub fn rows(&self) -> Vec<PathRow> {
         let Some(data) = self.data() else { return vec![] };
         let paths = builds::named_paths(self.styles, &data.paths);
@@ -541,14 +544,42 @@ impl Scene<'_> {
         let finished = builds::finished(self.styles, &owned);
         let (first, second) = builds::chosen(&paths, &finished, destiny, style.is_some());
         let row = |path, destiny| builds::measured(self.styles, path, &data.fourth, &owned, destiny);
-        style.into_iter().chain(first.map(|p| row(p, destiny))).chain(second.map(|p| row(p, None))).collect()
+        let styled = style.is_some();
+        let mut rows: Vec<PathRow> = style
+            .into_iter()
+            .chain(first.map(|p| row(p, destiny)))
+            .chain(second.map(|p| row(p, None)))
+            .collect();
+        // Two rows that differ only in what you own leave the same items to buy: one says the other
+        // again. Of a style's row and a path's, the path's stays alone (it keeps its ±). Of two paths,
+        // the first stays and the next path with other items left takes row 2, picked as `chosen`
+        // picks it (the next that fits, else the next); one row when there is none.
+        if let [one, two] = rows.as_slice()
+            && still_to_buy(one).eq(still_to_buy(two))
+        {
+            if styled {
+                rows.remove(0);
+            } else {
+                // The two shown are passed over without measuring them again.
+                let taken = |p: &&ItemPath| Some(*p) != first && Some(*p) != second;
+                let next = (builds::fitting(&paths, &finished).into_iter().filter(taken))
+                    .chain(paths.iter().filter(taken))
+                    .map(|p| row(p, None))
+                    .find(|r| !still_to_buy(r).eq(still_to_buy(&rows[0])));
+                match next {
+                    Some(r) => rows[1] = r,
+                    None => rows.truncate(1),
+                }
+            }
+        }
+        rows
     }
 
     /// Up to `ITEMS` items to buy next: the first of `rows` (`Scene::rows`) without what you own, else
     /// `items_left`.
     pub fn next_items(&self, rows: &[PathRow]) -> Vec<i64> {
         match rows.first() {
-            Some(row) => row.items.iter().filter(|i| !i.owned).map(|i| i.item.id).take(ITEMS).collect(),
+            Some(row) => still_to_buy(row).take(ITEMS).collect(),
             None => self.items_left(),
         }
     }
@@ -584,6 +615,11 @@ impl Scene<'_> {
         }
         Some(Dead { title, items, rows })
     }
+}
+
+/// A row's items you don't own, in order: what the `Dead:` line names after "buy".
+fn still_to_buy(row: &PathRow) -> impl Iterator<Item = i64> + '_ {
+    row.items.iter().filter(|i| !i.owned).map(|i| i.item.id)
 }
 
 /// sample_styles with "Waltz chain" last, for the tests here and in the tracker: an auto chain of
@@ -1531,6 +1567,95 @@ mod tests {
     }
 
     #[test]
+    fn a_second_row_that_would_repeat_the_first_gives_way_to_the_next_path_with_other_items() {
+        let (pack, styles) = (sample_pack(), fixtures::styles());
+        // Yun Tal and The Collector owned: the two best paths differ only in their first item, so both
+        // are down to Runaan's, IE and Hexoptics. The next that fits, The Collector → IE → Lord
+        // Dominik's, leaves other items: it takes row 2, dead or expanded.
+        let both = dead_owning(&[3032, 6676]);
+        let jinx = scene(&pack, &styles, 222, &[], Some(&both));
+        let dead = jinx.dead().unwrap();
+        assert_eq!(
+            shape(&dead.rows),
+            vec![(vec![3032, 3085, 3031, 2523], Some(34)), (vec![6676, 3031, 3036, 2523], Some(12))]
+        );
+        assert_eq!(dead.items, vec![3085, 3031, 2523], "the items to buy are the first row's, as before");
+        assert_eq!(
+            crate::combo::Combo::new(&jinx, true).unwrap().rows,
+            dead.rows,
+            "the overlay shows the same rows"
+        );
+    }
+
+    #[test]
+    fn the_path_after_a_repeat_is_the_next_fitting_one_else_the_next_one_with_other_items() {
+        let pack = sample_pack();
+        let both = dead_owning(&[3032, 6676]);
+        let rows_with = |paths: &[([i64; 3], i16)]| {
+            let mut styles = fixtures::styles();
+            styles.champions.get_mut(&222).unwrap().paths =
+                paths.iter().map(|&(items, lift)| fixtures::path(items, lift)).collect();
+            shape(&scene(&pack, &styles, 222, &[], Some(&both)).rows())
+        };
+        let (yun_tal, collector) = (([3032, 3085, 3031], 34), ([6676, 3085, 3031], 25));
+        let first = (vec![3032, 3085, 3031, 2523], Some(34));
+        // No other path: one row.
+        assert_eq!(rows_with(&[yun_tal, collector]), vec![first.clone()], "no other path");
+        // A third that repeats them too is passed over for the next with other items.
+        assert_eq!(
+            rows_with(&[yun_tal, collector, ([6676, 3085, 3031], 20), ([6676, 3031, 3036], 12)]),
+            vec![first.clone(), (vec![6676, 3031, 3036, 2523], Some(12))],
+            "a third that repeats"
+        );
+        // No other path fits: the next path, as row 2 is chosen anyway.
+        assert_eq!(
+            rows_with(&[yun_tal, collector, ([3085, 3031, 3036], 20)]),
+            vec![first.clone(), (vec![3085, 3031, 3036, 2523], Some(20))],
+            "none other fits"
+        );
+        // A path that fits comes before one that doesn't, whatever their order in the list.
+        assert_eq!(
+            rows_with(&[yun_tal, collector, ([3085, 3031, 3036], 20), ([6676, 3031, 3036], 12)]),
+            vec![first, (vec![6676, 3031, 3036, 2523], Some(12))],
+            "fitting first"
+        );
+    }
+
+    #[test]
+    fn a_second_row_with_other_items_left_or_the_same_in_another_order_still_shows() {
+        let pack = sample_pack();
+        let both = dead_owning(&[3032, 6676]);
+        let rows_with = |second: [i64; 3]| {
+            let mut styles = fixtures::styles();
+            styles.champions.get_mut(&222).unwrap().paths[1].items = second;
+            shape(&scene(&pack, &styles, 222, &[], Some(&both)).rows())
+        };
+        // IE before Runaan's: the same three left, in another order. The order is the advice.
+        assert_eq!(
+            rows_with([6676, 3031, 3085]),
+            vec![(vec![3032, 3085, 3031, 2523], Some(34)), (vec![6676, 3031, 3085, 2523], Some(25))]
+        );
+        // Runaan's first on both, then other items: not the same.
+        assert_eq!(
+            rows_with([6676, 3085, 3036]),
+            vec![(vec![3032, 3085, 3031, 2523], Some(34)), (vec![6676, 3085, 3036, 3031], Some(25))]
+        );
+    }
+
+    #[test]
+    fn a_styles_row_with_the_same_items_left_as_the_path_under_it_gives_way_to_the_path() {
+        let (pack, mut styles) = (sample_pack(), fixtures::styles());
+        // Waltz Wukong's own item is Cosmic Drive, and his one path is Cosmic Drive then two the list
+        // doesn't name: both rows would be Cosmic Drive. The path's row stays, with its ±.
+        let wukong = styles.champions.get_mut(&62).unwrap();
+        (wukong.paths, wukong.fourth) = (vec![fixtures::path([4629, 9902, 9903], 50)], vec![]);
+        let none = dead_owning(&[]);
+        let dead = scene(&pack, &styles, 62, &[1002], Some(&none)).dead().unwrap();
+        assert_eq!(shape(&dead.rows), vec![(vec![4629], Some(50))], "the path's row, not the style's alone");
+        assert_eq!((dead.title.as_str(), dead.items), ("Waltz Wukong", vec![4629]));
+    }
+
+    #[test]
     fn a_style_with_items_of_its_own_takes_the_first_row_and_the_best_path_the_second() {
         let pack = sample_pack();
         let mut styles = fixtures::styles();
@@ -1756,7 +1881,20 @@ mod tests {
                     let here = first[..3.min(first.len())] == path.items[..];
                     assert!(!on || here, "champion {champion}: off {:?} again at {owned:?}", path.items);
                     on |= here;
-                    assert!(rows.len() == 2 || data.paths.len() == 1, "champion {champion}: no second row");
+                    // One row only when every path would say the first row again (`rows`); else two, and
+                    // row 2 never repeats row 1.
+                    let says_the_first = |p: &ItemPath| {
+                        let row = builds::measured(&styles, p, &data.fourth, &owned, None);
+                        still_to_buy(&row).eq(still_to_buy(&rows[0]))
+                    };
+                    let met = rows.len() == 1
+                        && builds::named_paths(&styles, &data.paths).iter().all(says_the_first);
+                    assert!(
+                        rows.len() == 2 || data.paths.len() == 1 || met,
+                        "champion {champion}: no second row"
+                    );
+                    let repeats = rows.len() == 2 && still_to_buy(&rows[0]).eq(still_to_buy(&rows[1]));
+                    assert!(!repeats, "champion {champion}: row 2 repeats row 1 at {owned:?}");
                     for row in &rows {
                         let ids: Vec<i64> = row.items.iter().map(|i| base_item(i.item.id)).collect();
                         assert!(

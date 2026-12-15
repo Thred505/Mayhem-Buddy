@@ -803,6 +803,33 @@ fn dead_with_item_paths_the_game_log_names_both_rows() {
 }
 
 #[test]
+fn dead_with_both_paths_down_to_the_same_items_the_game_log_names_one_row() {
+    let dir = logs_dir("dead-same-rows");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, false, true);
+    let mut styles = path_styles();
+    // Luden's priced too, so both paths fit what you own.
+    styles.item_gold.insert(6655, 2750);
+    r.swap_styles(styles, "built in", &[]);
+    // Malignance and Luden's owned: each path is down to Rabadon's, Zhonya's and Void Staff, and Annie
+    // has no third path to show instead.
+    env.build_with(3, true, &[(3118, 1), (6655, 1)]);
+    tick_at(&mut r, &mut env, t0);
+    let combo = r.overlay().combo.expect("the tracker while dead");
+    assert_eq!(combo.rows.len(), 1, "{combo:?}");
+    let game = read_log(&dir, "game-");
+    let dead: Vec<&str> = game.lines().filter_map(|l| l.find("Dead:").map(|at| &l[at..])).collect();
+    assert_eq!(
+        dead,
+        vec!["Dead: Core build; buy Rabadon's Deathcap, Zhonya's Hourglass, Void Staff (+3.4%)"]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_loading_screen_whose_clock_stands_still_keeps_the_start_away_until_10_s_into_the_game() {
     let dir = logs_dir("start-loading");
     let ocr = FakeOcr(Some(vec![]));
