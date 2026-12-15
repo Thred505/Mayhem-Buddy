@@ -88,13 +88,15 @@ impl<'a> Runner<'a> {
     /// Only an answer changes the spells: a read that fails, runs out its deadline or gets another
     /// status keeps them, so a slow client doesn't make the panel blink.
     /// Each answer's bench goes to augur.log when it changes (`got_bench`). While the bench can be
-    /// labelled it's read every `BENCH_EVERY`, and the client window on every pass.
+    /// labelled the client window is read on every pass, and on a client the bench can be placed on
+    /// the session every `BENCH_EVERY`.
     pub(super) fn poll_lobby(&mut self, env: &mut dyn Env, now: Instant) {
         if !self.champ_select {
             return;
         }
         if now >= self.next_lobby {
             self.next_lobby = now + LOBBY_EVERY;
+            self.lobby_answered = false;
             let read = self.lock.clone().map(|lock| self.lcu(env, &lock, riot::CHAMP_SELECT));
             match read {
                 // Your champion, or none yet (the client sends 0).
@@ -115,11 +117,7 @@ impl<'a> Runner<'a> {
                         self.set = None;
                     }
                     self.spells = spells;
-                    // Only an answer keeps the faster pace: reads that time out or fail wait
-                    // `LOBBY_EVERY`, so they can't run back to back.
-                    if self.labelling() {
-                        self.next_lobby = now + BENCH_EVERY;
-                    }
+                    self.lobby_answered = true;
                 }
                 // No champion-select session: no spells, and no bench.
                 Some(Ok(r)) if r.status == 404 => {
@@ -132,6 +130,18 @@ impl<'a> Runner<'a> {
         // The client window while there are spells to dock beside it or a bench to label, so both
         // follow a moved client.
         self.client = if self.spells.is_some() || self.labelling() { env.client_window() } else { None };
+        // The faster pace only after an answer: reads that time out or fail wait `LOBBY_EVERY`, so
+        // they can't run back to back. And only on a client this pass the bench can be placed on: one
+        // that can't (not 16:9, too small, scaled by Windows, minimized, or no window) keeps the
+        // usual pace. Decided on every pass, so a client that comes back is read `BENCH_EVERY` after
+        // the last answer, not a second.
+        if self.lobby_answered
+            && self.labelling()
+            && self.client.is_some_and(|c| bench::agrees(c.area, c.rect) && bench::fits(c.area))
+            && let Some(at) = self.bench_read_at
+        {
+            self.next_lobby = at + BENCH_EVERY;
+        }
         self.say_client();
         self.say_lobby();
         self.say_bench_labels();
@@ -158,7 +168,8 @@ impl<'a> Runner<'a> {
     }
 
     /// The labels are on, you hold a champion, and the last answer gave a bench they can go on:
-    /// the session is read faster and the client window followed.
+    /// the client window is followed, and on a client the bench can be placed on the session is read
+    /// faster.
     fn labelling(&self) -> bool {
         self.bench_gate
             && self.reasons.bench_labels_on()

@@ -113,10 +113,10 @@ const LOBBY_EVERY: Duration = Duration::from_secs(1);
 /// The most "Bench:" lines one champion select writes to augur.log, and the most "Bench labels:"
 /// lines; past either, one line says so. A bench that keeps changing can't fill the log.
 const BENCH_LINES: u32 = 40;
-/// While the bench can be labelled, read the champion-select session this often instead of
-/// `LOBBY_EVERY`: a swap's old labels show at most this long before the read that hides them. It is
-/// three of the loop's `OVERLAY_TICK` wakes, so the reads ride the wakes the drawn overlay already
-/// has and add none of their own.
+/// While the bench can be labelled on a client it can be placed on, read the champion-select
+/// session this often instead of `LOBBY_EVERY`: a swap's old labels show at most this long before
+/// the read that hides them. It is three of the loop's `OVERLAY_TICK` wakes, so the reads ride the
+/// wakes the drawn overlay already has and add none of their own.
 const BENCH_EVERY: Duration = Duration::from_millis(300);
 /// After a click on a pair, its row says "Set" or "Couldn't set" this long.
 pub const SET_SHOWN: Duration = Duration::from_secs(2);
@@ -368,8 +368,10 @@ pub struct Runner<'a> {
     /// The last gameflow read was a Mayhem champion select. A failed read keeps it; the client
     /// closing ends it.
     champ_select: bool,
-    /// When to read the champion-select session again, while in one.
+    /// When to read the champion-select session again, while in one, and whether the last read was
+    /// answered: only then may the bench's faster pace apply.
     next_lobby: Instant,
+    lobby_answered: bool,
     /// The spells for the champion you hold, from the last champion-select read, and that
     /// champion's id.
     spells: Option<LobbySpells>,
@@ -522,6 +524,7 @@ impl<'a> Runner<'a> {
             dead_said: false,
             champ_select: false,
             next_lobby: now,
+            lobby_answered: false,
             spells: None,
             spells_champion: None,
             client: None,

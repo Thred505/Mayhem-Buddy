@@ -259,6 +259,79 @@ fn a_client_area_that_isn_t_16_9_or_is_too_small_or_is_out_of_its_window_gets_no
 }
 
 #[test]
+fn a_client_that_can_t_be_labelled_keeps_the_usual_pace_until_it_can() {
+    let dir = logs_dir("bench-pace-shape");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let (mut r, mut env) = on_the_bench(&ocr, &dir, t0);
+    let reads = |env: &FakeEnv, from: usize| session_reads(env) - from;
+    // Not 16:9: never labelled, so no faster reads than without labels.
+    let odd = Rect { x: 508, y: 131, w: 1264, h: 681 };
+    env.client = Some(ClientWindow { rect: odd, area: odd, ..CLIENT_576 });
+    for at in (0..=3000).step_by(100) {
+        r.tick(&mut env, ms(t0, at));
+        assert!(r.overlay().is_empty(), "at {at} ms");
+    }
+    assert_eq!(reads(&env, 0), 4, "once a second: 0, 1000, 2000, 3000");
+    // Resized to 16:9, in a frame of Windows' own: labelled at once, and read 300 ms after the last
+    // read (3000), not a second.
+    env.client = Some(FRAMED);
+    let at_3000 = session_reads(&env);
+    r.tick(&mut env, ms(t0, 3100));
+    assert_eq!(r.overlay().bench.len(), 2, "labelled at once");
+    for at in (3200..=5000).step_by(100) {
+        r.tick(&mut env, ms(t0, at));
+    }
+    assert_eq!(r.overlay().bench.len(), 2);
+    assert_eq!(reads(&env, at_3000), 6, "every 300 ms: 3300, 3600, 3900, 4200, 4500, 4800");
+    // A client Windows scales for DPI (its area in a window half as big again): slow again.
+    env.client = Some(ClientWindow { rect: Rect { w: 1536, h: 864, ..CLIENT_576.rect }, ..CLIENT_576 });
+    let at_5000 = session_reads(&env);
+    for at in (5100..=8000).step_by(100) {
+        r.tick(&mut env, ms(t0, at));
+    }
+    assert!(r.overlay().is_empty());
+    assert_eq!(reads(&env, at_5000), 3, "5100 (still fast from 4800), then 6100, 7100");
+    // No client window at all: nothing to label, so the usual pace too.
+    env.client = None;
+    let at_8000 = session_reads(&env);
+    for at in (8100..=11000).step_by(100) {
+        r.tick(&mut env, ms(t0, at));
+    }
+    assert!(r.overlay().is_empty());
+    assert_eq!(reads(&env, at_8000), 3, "8100, 9100, 10100");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_client_back_from_minimized_is_read_at_the_bench_pace_at_once() {
+    let dir = logs_dir("bench-pace-restore");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let (mut r, mut env) = on_the_bench(&ocr, &dir, t0);
+    r.tick(&mut env, t0);
+    r.tick(&mut env, ms(t0, 300));
+    assert_eq!(r.overlay().bench.len(), 2);
+    // Minimized, as Windows gives it: no client area. Nothing to label, so the usual pace.
+    env.client = Some(ClientWindow { minimized: true, area: Rect::default(), ..CLIENT_576 });
+    let at_300 = session_reads(&env);
+    for at in (400..=2700).step_by(100) {
+        r.tick(&mut env, ms(t0, at));
+        assert!(r.overlay().is_empty(), "at {at} ms");
+    }
+    assert_eq!(session_reads(&env) - at_300, 3, "600, then once a second: 1600, 2600");
+    // Restored: the last read (2600) is fresh, so the labels show at once, and the next read comes
+    // 300 ms after it, not at 3600, so a swap made meanwhile shows within the bench's pace.
+    env.client = Some(CLIENT_576);
+    r.tick(&mut env, ms(t0, 2800));
+    assert_eq!(r.overlay().bench.len(), 2);
+    let at_2800 = session_reads(&env);
+    r.tick(&mut env, ms(t0, 2900));
+    assert_eq!(session_reads(&env) - at_2800, 1, "read at 2900");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn no_champion_select_session_takes_the_labels_away() {
     let dir = logs_dir("bench-404");
     let ocr = three_cards();
