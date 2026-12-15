@@ -9,7 +9,7 @@ const FRAMED: ClientWindow = ClientWindow { rect: Rect { x: 492, y: 69, w: 1296,
 /// A Mayhem champion select with the bench labels on, on a 1024x576 client: you hold a champion
 /// with no spells (99), and Kayle, Zed and Annie are on the bench.
 fn on_the_bench<'a>(ocr: &'a FakeOcr, dir: &Path, t0: Instant) -> (Runner<'a>, FakeEnv) {
-    let mut r = Runner::new(ocr, bench_pack(), dir, t0).with_spells(spells_of).with_bench_gate(true);
+    let mut r = Runner::new(ocr, bench_pack(), dir, t0).with_spells(spells_of);
     r.swap_styles(styles(), "built in", &[]);
     let mut env = FakeEnv { lock: Some(lock()), client: Some(CLIENT_576), ..FakeEnv::default() };
     env.session("ChampSelect", 2400, 0);
@@ -55,7 +55,8 @@ fn before_you_hold_a_champion_the_bench_has_no_labels_and_keeps_the_usual_pace()
     let ocr = three_cards();
     let t0 = Instant::now();
     let (mut r, mut env) = on_the_bench(&ocr, &dir, t0);
-    // The opening card pick: no champion in your cell yet, and its cards cover the bench strip.
+    // The opening card pick: no champion in your cell yet, and the client shows the bench's slots
+    // empty.
     env.benched(0, &[10, 238, 1]);
     for at in (0..=2000).step_by(250) {
         r.tick(&mut env, ms(t0, at));

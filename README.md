@@ -178,6 +178,9 @@ captures and recordings, so streams and clips don't show its marks. If Windows r
 says so, the overlay shows anyway, and the card reader blanks the overlay's own marks out of what it
 reads.
 
+In a Mayhem champion select, once you hold a champion, it writes each benched champion's win rate
+under its portrait on the League client.
+
 It waits for the League client, then for a Mayhem game, and only then looks at the screen. At each
 pick its log records what the overlay shows, for example:
 
@@ -235,7 +238,7 @@ missing, add English (United States) in Windows Settings > Time & language > Lan
 
 Augur isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games and all associated properties are trademarks or registered trademarks of Riot Games, Inc.
 
-The tier letters, the summoner-spell pairs and the win rates beside them come from AramHex's public stats (credited below).
+The tier letters, the summoner-spell pairs, the win rates beside them and the bench's champion win rates come from AramHex's public stats (credited below).
 
 Data credits (each line includes what `augur.exe --data` prints):
 

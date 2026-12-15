@@ -3,13 +3,14 @@
 //! the client window and the clock.
 //!
 //! Places are fractions of the client's client area, measured on a 1920x1080 one: the client keeps
-//! one 16:9 layout at every size. The numbers are provisional: AramHex's, from a Chinese client in
-//! 2026-09 (`lolhex/vision/champselect.py`; adapted from AramHex (github.com/czgreat/aramhex, MIT;
-//! see THIRD-PARTY-NOTICES.md)). The labels stay off (`LAYOUT_MEASURED`) until they're measured.
+//! one 16:9 layout at every size. The numbers are AramHex's, from a Chinese client in 2026-09
+//! (`lolhex/vision/champselect.py`; adapted from AramHex (github.com/czgreat/aramhex, MIT; see
+//! THIRD-PARTY-NOTICES.md)), checked within a pixel on the League client at 1024x576.
 //!
 //! Nothing is drawn where the session and the screen can't be tied: a wrong win rate on a champion
-//! is worse than none. Mayhem opens champion select with a card pick that covers the bench strip,
-//! so nothing is drawn before you hold a champion either.
+//! is worse than none. Mayhem opens champion select with a card pick: the client shows the bench's
+//! slots empty during it, and the session may list the bench before you hold a champion, so nothing
+//! is drawn before you hold a champion either.
 
 use crate::geometry::Rect;
 use crate::riot::{BENCH_SLOTS, Bench};
@@ -18,15 +19,15 @@ use std::time::{Duration, Instant};
 // The placement block: every number the screenshots tune, and nothing else that does.
 
 /// On a 1920x1080 client area: slot 0's left edge, every slot's top edge, a portrait's side, and
-/// the distance from one slot's left edge to the next one's. Provisional.
+/// the distance from one slot's left edge to the next one's.
 pub const SLOT_LEFT: f32 = 528.0;
 pub const SLOT_TOP: f32 = 16.0;
 pub const SLOT_SIDE: f32 = 72.0;
 pub const SLOT_PITCH: f32 = 88.0;
-/// From a portrait's bottom edge to its label's line box, at 1080p. Provisional.
+/// From a portrait's bottom edge to its label's line box, at 1080p.
 pub const LABEL_GAP: f32 = 4.0;
-/// Whether the places above were measured on a client of ours. Until then nothing is drawn.
-pub const LAYOUT_MEASURED: bool = false;
+/// The places above were checked on a League client of ours: the labels are on.
+pub const LAYOUT_MEASURED: bool = true;
 /// The client's shape, and how far a client area may be from it.
 const ASPECT: f32 = 16.0 / 9.0;
 const ASPECT_GIVE: f32 = 0.02;
@@ -460,7 +461,7 @@ mod tests {
             ..ok
         };
         assert_eq!(labels(&all_wrong, rate), Err(Hidden::NotMeasured));
-        // Before you hold a champion, the card phase covers the bench strip, whatever the bench.
+        // Before you hold a champion, the client shows the slots empty, whatever the bench.
         let picking = Moment { holding: false, bench: Some(&unread), client: None, ..ok };
         assert_eq!(labels(&picking, rate), Err(Hidden::Picking));
         assert!(labels(&ok, rate).is_ok());
@@ -475,12 +476,40 @@ mod tests {
         assert_eq!(Hidden::ClientShape.text(), "client area not 16:9 or too small");
     }
 
+    /// The portraits on a League client at 1024x576, read to the pixel from a full-screen shot:
+    /// slot, and its box inside the frame ring, in client-area pixels.
+    const MEASURED: [(usize, Rect); 10] = [
+        (0, Rect { x: 282, y: 9, w: 39, h: 38 }),
+        (1, Rect { x: 329, y: 9, w: 39, h: 38 }),
+        (2, Rect { x: 376, y: 9, w: 39, h: 38 }),
+        (3, Rect { x: 423, y: 9, w: 38, h: 38 }),
+        (4, Rect { x: 470, y: 9, w: 38, h: 38 }),
+        (5, Rect { x: 517, y: 9, w: 38, h: 38 }),
+        (6, Rect { x: 564, y: 9, w: 38, h: 38 }),
+        (7, Rect { x: 611, y: 9, w: 38, h: 38 }),
+        (8, Rect { x: 657, y: 9, w: 39, h: 38 }),
+        (9, Rect { x: 704, y: 9, w: 39, h: 38 }),
+    ];
+    /// AramHex's places at 1080p (`lolhex/vision/champselect.py`): left, top, side, pitch.
+    const ARAMHEX: [f32; 4] = [528.0, 16.0, 72.0, 88.0];
+
     #[test]
-    fn the_places_are_aramhex_s_and_the_labels_stay_off_until_measured() {
-        assert_eq!((SLOT_LEFT, SLOT_TOP, SLOT_SIDE, SLOT_PITCH, LABEL_GAP), (528.0, 16.0, 72.0, 88.0, 4.0));
-        // Through `labels`, not `assert!` on the const, which clippy refuses.
+    fn the_slots_land_on_the_measured_portraits_within_a_pixel_and_the_labels_are_on() {
+        let got = slots(Rect { x: 0, y: 0, w: 1024, h: 576 });
+        for (i, want) in MEASURED {
+            let g = got[i];
+            let (right, bottom) = ((g.x + g.w, want.x + want.w), (g.y + g.h, want.y + want.h));
+            let off = [(g.x, want.x), (g.y, want.y), (g.w, want.w), (g.h, want.h), right, bottom];
+            assert!(off.iter().all(|(g, m)| (g - m).abs() <= 1), "slot {i}: {g:?}, measured {want:?}");
+        }
+        // One 16:9 layout at every size: ours within 4 px of AramHex's at 1080p. Through an array,
+        // not `assert!` on the consts, which clippy refuses.
+        for (ours, theirs) in [SLOT_LEFT, SLOT_TOP, SLOT_SIDE, SLOT_PITCH].into_iter().zip(ARAMHEX) {
+            assert!((ours - theirs).abs() <= 4.0, "{ours} against AramHex's {theirs}");
+        }
+        assert_eq!(LABEL_GAP, 4.0);
         let bench = Bench::Champions(vec![10]);
         let shipped = Moment { measured: LAYOUT_MEASURED, ..moment(&bench, Instant::now()) };
-        assert_eq!(labels(&shipped, rate), Err(Hidden::NotMeasured), "provisional: the labels stay off");
+        assert!(labels(&shipped, rate).is_ok(), "measured: the labels are on");
     }
 }

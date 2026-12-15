@@ -657,7 +657,7 @@ fn augur_log_says_the_bench_in_the_client_s_order_once_per_change() {
         r.tick(&mut env, ms(t0, at));
     }
     assert_eq!(count("Bench: Kayle (10), Zed (238), ? (4242)\n"), 1, "{}", log());
-    // The same answer as before: no new request, once a second.
+    // The same answer as before: no new request, one read a tick.
     let asked = &env.asked;
     assert_eq!(asked.iter().filter(|a| *a == riot::CHAMP_SELECT).count(), 3, "{asked:?}");
     let known = [SESSION, GAME_VERSION, riot::CHAMP_SELECT];

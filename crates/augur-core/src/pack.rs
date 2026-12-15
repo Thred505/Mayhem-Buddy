@@ -403,6 +403,15 @@ mod tests {
     }
 
     #[test]
+    fn with_the_bench_labels_on_the_built_in_pack_has_champion_win_rates() {
+        let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
+        assert!(
+            !crate::bench::LAYOUT_MEASURED || pack.champion_rates.len() * 10 >= pack.tiers.len() * 9,
+            "the labels need starter.json rebuilt with champion win rates in the same release"
+        );
+    }
+
+    #[test]
     fn the_built_in_starter_has_a_win_rate_behind_every_letter() {
         let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
         assert_eq!(pack.rates.len(), pack.tiers.len(), "a rate row for every tier row");
