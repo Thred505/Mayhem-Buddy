@@ -1,5 +1,5 @@
 use super::*;
-use augur_core::settings::CardLook;
+use augur_core::settings::{CardLook, Choice};
 
 #[test]
 fn the_game_loop_publishes_only_changes() {
@@ -717,8 +717,20 @@ fn pick_mode_is_pick_fits_on_the_overlay_s_client_and_look() {
         pick_fits(o.client, layout, &o.look, Scale::new(o.client.h, 1.0))
     };
     let dir = logs_dir("pick-mode");
-    // Three cards: the block fits at 16:9 and 21:9, not at 4:3.
-    for (client, fits) in [(CLIENT, true), (LINES_CLIENT, false), (Rect { w: 2560, ..CLIENT }, true)] {
+    // Three cards at today's look: the block fits at 16:9 and 21:9, not at 4:3. The player's
+    // options decide it too, switched on the same runner, so the look is resolved again for each:
+    // with a 145 % tracker the block's column reaches the first card at 16:9; with the tracker moved
+    // to (0.3, 0.1), over the first card on all three screens, the look keeps it clear, hard against
+    // that card's left at 16:9 and 21:9, where the block's gap reaches the card, and below the cards
+    // at 4:3, which has no room on the left, where the block fits. Each differs from today's answer
+    // on at least one screen, so a decision on today's look fails.
+    let big = Choice { tracker_size: 145, ..Choice::default() };
+    let moved = Choice { tracker_at: Some([0.3, 0.1]), ..Choice::default() };
+    for (client, fits) in [
+        (CLIENT, [true, false, false]),
+        (LINES_CLIENT, [false, false, true]),
+        (Rect { w: 2560, ..CLIENT }, [true, true, false]),
+    ] {
         let ocr = FakeOcr(Some(read_on(client, three_cards().0.unwrap())));
         let t0 = Instant::now();
         let mut r = Runner::new(&ocr, pack(), &dir, t0);
@@ -726,9 +738,12 @@ fn pick_mode_is_pick_fits_on_the_overlay_s_client_and_look() {
         overlay_game_at(&mut r, &mut env, client, true, false);
         r.tick(&mut env, t0);
         assert_eq!(r.tracker.slots().map(|s| s.len()), Some(3));
-        let at = decided(&r, Layout::Three);
-        assert_eq!(r.pick_mode(), at, "{client:?}");
-        assert_eq!(at.is_some(), fits, "{client:?}");
+        for (choice, fits) in [Choice::default(), big, moved].into_iter().zip(fits) {
+            r.set_choice(choice);
+            let at = decided(&r, Layout::Three);
+            assert_eq!(r.pick_mode(), at, "{choice:?} {client:?}");
+            assert_eq!(at.is_some(), fits, "{choice:?} {client:?}");
+        }
     }
     // Four cards at 16:9: the left one sits in the tracker's column, so the lines show; three
     // would have fit.

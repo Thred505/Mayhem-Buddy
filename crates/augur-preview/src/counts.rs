@@ -5,12 +5,13 @@
 
 use crate::scenes::ICONS;
 use augur_core::builds::{PathRow, RowItem};
-use augur_core::combo::{Combo, Progress, Track};
+use augur_core::combo::{ChainCount, Combo, Progress, Track};
 use augur_core::geometry::{Layout, Rect, card_frames};
 use augur_core::icons::Icons;
-use augur_core::overlay::{Card, Grade, Item, Overlay};
+use augur_core::overlay::{Card, Grade, Item, Look, Overlay, PickBlock, PickWhy};
 use augur_ui::fonts::{self, UiFaces};
 use augur_ui::overlay::{ItemIcons, paint};
+use augur_ui::place::{Scale, pick_fits};
 use egui::epaint::Primitive;
 use egui::{Context, Pos2, RawInput, Shape, ViewportId};
 
@@ -24,6 +25,7 @@ const TODAY: &[(&str, usize, usize)] = &[
     ("tracker-dead", 111, 7528),
     ("tracker-paths", 116, 6520),
     ("bench-1080", 100, 2000),
+    ("pick-1080", 178, 9453),
 ];
 
 fn client(w: i32, h: i32) -> Rect {
@@ -62,6 +64,28 @@ fn cards(w: i32, h: i32, layout: Layout) -> Overlay {
         ],
         ..Overlay::default()
     }
+}
+
+/// A pick at 1080p with its block beside the cards (the scene's `cards`, their two lines gone): the
+/// compact tracker with its count (no tip, as at a pick), the plan, the progress row's maxed target
+/// and cooldowns, and a why, at the spot `pick_fits` gives it.
+fn pick() -> Overlay {
+    let cards = cards(1920, 1080, Layout::Three);
+    let at = pick_fits(cards.client, Layout::Three, &Look::default(), Scale::new(1080, 1.0))
+        .expect("a block fits beside three cards at 1920 x 1080");
+    let combo =
+        Combo { expanded: false, destiny: false, tip: None, ..tracker(false).combo.expect("a tracker") };
+    let block = PickBlock {
+        at,
+        combo: Some(combo),
+        count: Some(ChainCount { picked: 2, full: 3 }),
+        plan: Some("Alternate Q and E so every refund lands on the loop.".into()),
+        maxed: Some("(510 maxed)".into()),
+        cooldowns: vec!["Q 5.4 s".into(), "W 7.6 s".into()],
+        fresh: true,
+        why: Some(PickWhy { named: None, text: "Your Q and E carry the loop, and this finishes it.".into() }),
+    };
+    Overlay { under: vec![], pick: Some(block), ..cards }
 }
 
 /// The tracker while dead at 1080p: expanded, ✦, a goal, the rank to hold, a two-line tip, the
@@ -125,6 +149,7 @@ fn scenes() -> Vec<(&'static str, Overlay, f32)> {
         ("tracker-dead", tracker(false), 1.0),
         ("tracker-paths", tracker(true), 1.0),
         ("bench-1080", bench(), 1.0),
+        ("pick-1080", pick(), 1.0),
     ]
 }
 
@@ -197,24 +222,45 @@ fn at_today_s_settings_each_scene_paints_today_s_shapes_and_vertices() {
 
 mod sized {
     //! The same scenes at every look and size: the cards at each look and card-notes size, the
-    //! tracker at each of its sizes, at the spot `look_for` gives it on its screen.
+    //! tracker at each of its sizes, at the spot `look_for` gives it on its screen; a pick block at
+    //! both, placed again for each look (`with_pick_for_look`).
     use super::*;
-    use augur_core::overlay::Look;
     use augur_core::settings::{CARD_SIZES, CardLook, Choice, STEP, TRACKER_SIZES};
     use augur_ui::place;
     use std::time::{Duration, Instant};
+
+    /// `overlay` as the game loop sets it for its look: the pick block placed again at the size
+    /// and spot the look gives the tracker, or, where `pick_fits` says it doesn't fit, the two
+    /// lines above the cards in its place.
+    fn with_pick_for_look(mut overlay: Overlay) -> Overlay {
+        let layout = if overlay.cards.len() == 4 { Layout::Four } else { Layout::Three };
+        let Some(block) = overlay.pick.as_mut() else { return overlay };
+        let (w, h) = (overlay.client.w, overlay.client.h);
+        match pick_fits(overlay.client, layout, &overlay.look, Scale::new(h, 1.0)) {
+            Some(at) => block.at = at,
+            None => {
+                overlay.pick = None;
+                overlay.under = cards(w, h, layout).under;
+            }
+        }
+        overlay
+    }
 
     /// Every scene at every look and size it has, named.
     fn every() -> Vec<(String, &'static str, Overlay, f32)> {
         let mut out = Vec::new();
         for (name, overlay, ppp) in scenes() {
-            if overlay.combo.is_some() {
+            // The pick block's rows grow with the tracker, so its scene is held at the tracker's
+            // sizes as well as the cards' looks.
+            if overlay.pick.is_some() || overlay.combo.is_some() {
                 for size in (TRACKER_SIZES.0..=TRACKER_SIZES.1).step_by(STEP as usize) {
                     let choice = Choice { tracker_size: size, ..Choice::default() };
                     let look = place::look_for(overlay.client.w, overlay.client.h, &choice);
-                    out.push((format!("{name} at {size}%"), name, Overlay { look, ..overlay.clone() }, ppp));
+                    let at_look = Overlay { look, ..overlay.clone() };
+                    out.push((format!("{name} at {size}%"), name, with_pick_for_look(at_look), ppp));
                 }
-            } else {
+            }
+            if overlay.combo.is_none() {
                 for card_look in CardLook::ALL {
                     for size in (CARD_SIZES.0..=CARD_SIZES.1).step_by(STEP as usize) {
                         let look = Look { cards: size, card_look, ..Look::default() };
