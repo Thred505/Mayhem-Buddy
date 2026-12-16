@@ -569,9 +569,10 @@ impl Scene<'_> {
         self.champion.and_then(|c| self.styles.champions.get(&c))
     }
 
-    /// The base ids of what you own; nothing without a fresh answer from the game.
+    /// What you own, by the ids the list knows them by (`builds::list_id`: a copy is its base item,
+    /// Seraph's Embrace is Archangel's Staff); nothing without a fresh answer from the game.
     fn owned(&self) -> Vec<i64> {
-        self.build.map(|b| b.items.iter().map(|i| base_item(*i)).collect()).unwrap_or_default()
+        self.build.map(|b| b.items.iter().map(|i| builds::list_id(*i)).collect()).unwrap_or_default()
     }
 
     /// The items `style` names for you: its list for your champion, else its AP or AD list by your
@@ -584,8 +585,8 @@ impl Scene<'_> {
         }
     }
 
-    /// Whether `id` is one to buy: you don't own it (`owned` holds base ids) and the tracker may show
-    /// it (`builds::named`).
+    /// Whether `id` is one to buy: you don't own it (`owned` holds list ids, `builds::list_id`) and the
+    /// tracker may show it (`builds::named`).
     fn to_buy(&self, owned: &[i64], id: i64) -> bool {
         !owned.contains(&id) && builds::named(self.styles, id)
     }
@@ -2252,6 +2253,61 @@ mod tests {
         // 226676 is a mode copy of The Collector (`base_item` 6676).
         assert_eq!(rows(&[226676]), rows(&[6676]));
         assert!(rows(&[226676])[0].items[0].owned, "drawn done");
+    }
+
+    #[test]
+    fn ryze_holding_seraphs_embrace_is_asked_for_archangels_staff_no_more() {
+        // Archangel's Staff came back to the Dead list once it turned into Seraph's Embrace.
+        let (styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        let pack = sample_pack();
+        let dead = |items: &[i64]| scene(&pack, &styles, 13, &[], Some(&dead_owning(items))).dead().unwrap();
+        let bought = dead(&[6657, 3003]); // Rod of Ages, Archangel's Staff
+        assert!(!bought.items.contains(&3003));
+        assert_eq!(dead(&[6657, 3040]), bought, "Seraph's Embrace");
+        assert_eq!(dead(&[6657, 773040]), bought, "its Abyss copy");
+        assert_eq!(dead(&[6657, 3040, 3121]), dead(&[6657, 3003, 3119]), "and Fimbulwinter");
+    }
+
+    #[test]
+    fn a_transformed_finished_item_ends_weapon_of_destiny_as_the_one_you_bought() {
+        let (styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        let pack = sample_pack();
+        let destiny = |items: &[i64]| scene(&pack, &styles, 13, &WOD, Some(&dead_owning(items))).destiny();
+        assert!(destiny(&[]).is_some(), "Ryze has a Destiny item");
+        assert_eq!((destiny(&[3003]), destiny(&[3040])), (None, None));
+    }
+
+    #[test]
+    fn on_the_shipped_list_each_transformed_item_counts_as_the_one_you_bought() {
+        let (styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        let pack = sample_pack();
+        let mut checked = 0;
+        for (&champion, data) in &styles.champions {
+            for path in &data.paths {
+                // Each holding of the path's first 1, 2 or 3 items that has a bought item which transforms.
+                for n in 1..=3 {
+                    let bought: Vec<i64> = path.items[..n].to_vec();
+                    for (to, from) in builds::TRANSFORMS.iter().filter(|(_, f)| bought.contains(f)) {
+                        let turned: Vec<i64> =
+                            bought.iter().map(|id| if id == from { *to } else { *id }).collect();
+                        for picks in [&[][..], &WOD[..]] {
+                            let view = |items: &[i64]| {
+                                let b = dead_owning(items);
+                                let s = scene(&pack, &styles, champion, picks, Some(&b));
+                                (s.dead(), s.next_items(&s.rows()), s.destiny())
+                            };
+                            assert_eq!(
+                                view(&turned),
+                                view(&bought),
+                                "champion {champion}: {to} for {from} in {bought:?}"
+                            );
+                        }
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(checked >= 100, "only {checked} paths hold a bought item that transforms");
     }
 
     #[test]

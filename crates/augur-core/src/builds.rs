@@ -19,6 +19,26 @@ pub fn base_item(id: i64) -> i64 {
     if id >= 10000 { id % 10000 } else { id }
 }
 
+/// Items that turn into another once their condition is met (Data Dragon's `specialRecipe`), on
+/// Howling Abyss, by base id: what it turns into, then what you buy. The list names only the item you
+/// buy: the other can't be bought, so the data build never keeps it. Data Dragon 16.24.1 has these
+/// four; Feral Flare (Wriggle's Lantern) is there too, as an Abyss copy the list never names.
+pub const TRANSFORMS: [(i64, i64); 4] = [
+    (2530, 2526), // Diadem of Songs, from Whispering Circlet
+    (3040, 3003), // Seraph's Embrace, from Archangel's Staff
+    (3042, 3004), // Muramana, from Manamune
+    (3121, 3119), // Fimbulwinter, from Winter's Approach
+];
+
+/// The id the list knows an item by: its base id (`base_item`), and for an item that turned into
+/// another (`TRANSFORMS`), the one you bought. Seraph's Embrace, 3040 or its copy 773040, is
+/// Archangel's Staff, 3003. Item ids only: an augment's id can match a transformed item's (3121 is
+/// also Fruitify), so never pass picks.
+pub fn list_id(id: i64) -> i64 {
+    let base = base_item(id);
+    TRANSFORMS.iter().find(|(to, _)| *to == base).map_or(base, |(_, from)| *from)
+}
+
 /// Whether the tracker may show `id`: the list has its name and it isn't boots.
 pub fn named(styles: &StylePack, id: i64) -> bool {
     styles.items.contains_key(&id) && !BOOTS.contains(&base_item(id))
@@ -84,11 +104,12 @@ pub fn family_of(builds: &[BuildOption], path: &ItemPath) -> Option<Family> {
     best.map(|(family, _)| family)
 }
 
-/// The finished items in `owned`: each base id once (a stacked slot repeats its id), with
+/// The finished items in `owned`: each once by the id the list knows it by (`list_id`: a stacked slot
+/// repeats its id, a copy is its base item, Seraph's Embrace is Archangel's Staff), with
 /// `FINISHED_GOLD` or more by `styles.item_gold`.
 pub fn finished(styles: &StylePack, owned: &[i64]) -> Vec<i64> {
     let mut out: Vec<i64> = Vec::new();
-    for id in owned.iter().map(|id| base_item(*id)) {
+    for id in owned.iter().map(|id| list_id(*id)) {
         if !out.contains(&id) && styles.item_gold.get(&id).is_some_and(|g| *g >= FINISHED_GOLD) {
             out.push(id);
         }
@@ -137,8 +158,8 @@ pub fn chosen<'p>(
 /// A measured row: the path's 3 items in order, then the first of `fourth` you don't own that isn't
 /// one of them. With Weapon of Destiny's item `destiny` when the path doesn't start with it, that
 /// item comes first: the items before it in the path move back one, or, when the path doesn't hold
-/// it, the path's first item moves to 4th in the candidate's place. `owned` holds base ids. Items the
-/// list has no name for, and boots, are left out.
+/// it, the path's first item moves to 4th in the candidate's place. `owned` holds list ids (`list_id`).
+/// Items the list has no name for, and boots, are left out.
 pub fn measured(
     styles: &StylePack,
     path: &ItemPath,
@@ -394,6 +415,38 @@ mod tests {
         let mut exactly = styles.clone();
         exactly.item_gold.insert(3065, FINISHED_GOLD);
         assert_eq!(finished(&exactly, &[3065]), vec![3065], "2000 gold is finished");
+    }
+
+    #[test]
+    fn an_item_that_turned_into_another_is_listed_as_the_one_you_bought() {
+        assert_eq!(list_id(3040), 3003, "Seraph's Embrace is Archangel's Staff");
+        assert_eq!(list_id(3042), 3004, "Muramana is Manamune");
+        assert_eq!(list_id(3121), 3119, "Fimbulwinter is Winter's Approach");
+        assert_eq!(list_id(2530), 2526, "Diadem of Songs is Whispering Circlet");
+        // Mode copies: the Abyss's, Arena's and the Rift's.
+        assert_eq!((list_id(773040), list_id(223121), list_id(322530)), (3003, 3119, 2526));
+        // Anything else is its base id, as before.
+        assert_eq!((list_id(3003), list_id(3089), list_id(773118), list_id(1001)), (3003, 3089, 3118, 1001));
+    }
+
+    #[test]
+    fn the_transforms_are_one_step_by_base_id() {
+        for (to, from) in TRANSFORMS {
+            assert!((1000..10000).contains(&to) && (1000..10000).contains(&from), "{to} <- {from}: base ids");
+            assert!(
+                TRANSFORMS.iter().all(|(t, _)| *t != from),
+                "{from} turns again: list_id would stop short"
+            );
+            assert_eq!(list_id(list_id(to)), list_id(to));
+        }
+    }
+
+    #[test]
+    fn a_transformed_item_you_own_is_finished_as_the_one_you_bought_once() {
+        let mut styles = styles();
+        styles.item_gold.insert(3003, 2900);
+        assert_eq!(finished(&styles, &[3040]), vec![3003]);
+        assert_eq!(finished(&styles, &[773040, 3003, 3121]), vec![3003, 3119], "a copy and its base are one");
     }
 
     #[test]
