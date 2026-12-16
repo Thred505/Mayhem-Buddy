@@ -103,6 +103,18 @@ const CHAIN: Moment = Moment {
     fresh: true,
 };
 
+/// Anivia's auto chain of five, Eureka picked: no play line and four picks left, so the tracker's
+/// "needs" row wraps onto three rows.
+const WRAPPED: Moment = Moment {
+    champion: "Anivia",
+    picks: &["Eureka"],
+    haste: 20.0,
+    ranks: [3, 1, 2, 1],
+    offers: &[("Goliath", "Grow huge: gain Health and Adaptive Force."), CELESTIAL_BODY, ICE_COLD],
+    why: false,
+    fresh: true,
+};
+
 /// ✦ Big Tahm, Tahm Kench's own style, two of three picked, with its why.
 const TAHM: Moment = Moment {
     champion: "Tahm Kench",
@@ -223,6 +235,7 @@ pub(crate) fn shots(d: &Data) -> Vec<Shot> {
         shot("pick-archmage-720p", &ARCHMAGE, (1280, 720), false),
         shot("pick-archmage-576p", &ARCHMAGE, (1024, 576), false),
         shot("pick-chain-no-plan-1080p", &CHAIN, p1080, false),
+        shot("pick-needs-wrapped-1080p", &WRAPPED, p1080, false),
         shot("pick-champion-why-1080p", &TAHM, p1080, false),
         shot("pick-why-other-style-1080p", &OTHER_WHY, p1080, false),
         shot("pick-why-alone-1080p", &WHY_ALONE, p1080, false),
@@ -383,6 +396,7 @@ mod tests {
                 "pick-archmage-720p",
                 "pick-archmage-576p",
                 "pick-chain-no-plan-1080p",
+                "pick-needs-wrapped-1080p",
                 "pick-champion-why-1080p",
                 "pick-why-other-style-1080p",
                 "pick-why-alone-1080p",
@@ -429,6 +443,11 @@ mod tests {
         assert!(matches!(combo.track, Some(Track::Needs { progress: Progress::Far, .. })));
         assert_eq!(chain.count, count(1, 3));
 
+        let wrapped = block("pick-needs-wrapped-1080p");
+        let combo = wrapped.combo.as_ref().expect("the tracker");
+        assert!(wrapped.plan.is_none() && wrapped.why.is_none());
+        assert!(matches!(&combo.track, Some(Track::Needs { picks, .. }) if picks.len() >= 3));
+
         let tahm = block("pick-champion-why-1080p");
         let combo = tahm.combo.as_ref().expect("the tracker");
         assert!(combo.star && combo.tip.is_none() && tahm.plan.is_some());
@@ -468,6 +487,10 @@ mod tests {
 
         let long = block("pick-long-name-1080p");
         assert_eq!(long.count, count(1, 4));
+        assert!(long.plan.is_none(), "no play line, so the needs row wraps");
+        assert!(
+            matches!(&long.combo.as_ref().and_then(|c| c.track.as_ref()), Some(Track::Needs { picks, .. }) if picks.len() == 3)
+        );
         assert_eq!(long.combo.as_ref().map(|c| c.title.as_str()), Some("From Beginning To End chain"));
 
         let stale = block("pick-stale-1080p");
