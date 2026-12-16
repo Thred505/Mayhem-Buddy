@@ -21,7 +21,7 @@ use egui::Color32;
 use std::path::{Path, PathBuf};
 
 /// The item and summoner-spell icons that ship with the play-style list.
-const ICONS: &[u8] = include_bytes!("../../../data/icons.bin");
+pub(crate) const ICONS: &[u8] = include_bytes!("../../../data/icons.bin");
 
 /// One pick screen: its stand-in cards and the overlay on them.
 struct Pick<'a> {

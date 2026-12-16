@@ -6,6 +6,7 @@
 //!
 //! Without Segoe UI (Linux), DejaVu Sans stands in for it.
 
+mod pick_scenes;
 mod raster;
 mod scenes;
 mod stand_in;
@@ -124,7 +125,8 @@ fn main() {
         + scenes::combos(&out, || faces(fonts_dir.as_deref()))
         + scenes::paths(&out, || faces(fonts_dir.as_deref()))
         + scenes::stars(&out, || faces(fonts_dir.as_deref()))
-        + scenes::bench_rates(&out, || faces(fonts_dir.as_deref()));
+        + scenes::bench_rates(&out, || faces(fonts_dir.as_deref()))
+        + pick_scenes::picks(&out, || faces(fonts_dir.as_deref()));
     let lobbies = scenes::lobby(&out, scale, || faces(fonts_dir.as_deref()));
     println!(
         "wrote {} previews, {shown} overlay previews and 4 icon sizes to {}",
