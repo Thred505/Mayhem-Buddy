@@ -322,8 +322,10 @@ fn track_line(
 /// A chain's picks left after "needs " in at most `rows` rows `width` wide, for the pick block:
 /// each row as many whole picks as fit, ", " between them and "," at a row's end; past the last
 /// row, "…" after the last that fits with it. A pick that doesn't fit its row with its mark is cut
-/// inside and ends the list, with "…" whenever picks are left after it. On one row, whole, it's
-/// `track_line`'s row. The galley and the rows it takes.
+/// inside and ends the list, with "…" whenever picks are left after it. The exception, when a row
+/// is to spare: a first pick too long after "needs " that fits a full row alone (with the mark it'd
+/// have there) leaves "needs" standing alone, and the picks start on the next row. On one row,
+/// whole, it's `track_line`'s row. The galley and the rows it takes.
 fn needs_line(
     painter: &Painter,
     picks: &[String],
@@ -366,10 +368,19 @@ fn needs_line(
         if !first {
             job.append("\n", 0.0, quiet.clone());
         }
+        // The mark a lone pick would have on the next row.
+        let next = match (from + 1 < picks.len(), taken + 2 == rows) {
+            (false, _) => "",
+            (true, true) => "…",
+            (true, false) => ",",
+        };
         match k {
             Some(k) => {
                 row_job(&mut job, first, &picks[from..from + k], end(k));
                 from += k;
+            }
+            None if first && rows > 1 && fits(false, &picks[from..=from], next) => {
+                job.append("needs", 0.0, quiet.clone());
             }
             // Not even one pick fits this row with its mark: it's cut inside, and nothing follows
             // it. With picks left after it, "…" says so: `cut` keeps a pick that fits whole, so
