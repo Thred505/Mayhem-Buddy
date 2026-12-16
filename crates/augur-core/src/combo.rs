@@ -107,7 +107,8 @@ pub struct Combo {
     /// While dead and for `AFTER_RESPAWN` after: the items with their names, or the rows.
     pub expanded: bool,
     /// The first item is your Weapon of Destiny item (`Scene::destiny`), or on the Start the part of
-    /// it you start with (`start::destiny_set`); the expanded tracker writes "Destiny" under it.
+    /// it you start with (`start::destiny_set`). Expanded, the tracker writes "Destiny" under it: on
+    /// the death screen in red, its icon glowing red; on the Start quiet (`is_start`).
     pub destiny: bool,
     /// How many of each item to buy, by its place in `items`: the "Start" tracker's, where a
     /// repeated starting item shows once. Empty elsewhere, which means one of each.
@@ -184,6 +185,11 @@ impl Combo {
     /// How many of item `k` to buy: one unless `counts` says more.
     pub fn count(&self, k: usize) -> u8 {
         self.counts.get(k).copied().unwrap_or(1)
+    }
+
+    /// The "Start" tracker (`start`): the painter keeps its Destiny part's label quiet and unglowed.
+    pub fn is_start(&self) -> bool {
+        self.title == START
     }
 }
 
@@ -1399,6 +1405,35 @@ mod tests {
         let malignance = Build { items: vec![3118], ..build(0.0, false) };
         let c = start(&scene(&pack, &priced, 1, &wod, Some(&malignance)), &[]).unwrap();
         assert_eq!((c.destiny, c.rows.len()), (false, 2));
+    }
+
+    #[test]
+    fn only_the_start_is_the_start() {
+        let (pack, b) = (sample_pack(), build(0.0, false));
+        let one = start(&scene(&pack, &starting(&[1042, 1042, 2003]), 1, &[1003], Some(&b)), &[]).unwrap();
+        let mut styles = two_starts();
+        let two = start(&scene(&pack, &styles, 1, &[1003], Some(&b)), &[]).unwrap();
+        styles.items.extend([(4645, "Shadowflame".to_string()), (1058, "Needlessly Large Rod".to_string())]);
+        styles.item_gold.extend([(4645, 3200), (1058, 1200)]);
+        styles.parts.insert(1058, vec![4645]);
+        styles.champions.get_mut(&1).unwrap().wod = vec![4645];
+        let wod = [WEAPON_OF_DESTINY];
+        let destiny = start(&scene(&pack, &styles, 1, &wod, Some(&b)), &[]).unwrap();
+        assert_eq!(
+            (one.rows.len(), two.rows.len(), destiny.destiny),
+            (0, 2, true),
+            "one set, two rows, Destiny's part"
+        );
+        assert!(one.is_start() && two.is_start() && destiny.is_start());
+        // The fight's tracker, the dead one and the pick's are never the Start.
+        let s = scene(&pack, &styles, 1, &[1001], Some(&b));
+        for (c, what) in [
+            (Combo::new(&s, false), "fight"),
+            (Combo::new(&s, true), "dead"),
+            (Combo::at_pick(&s, true), "pick"),
+        ] {
+            assert!(!c.expect(what).is_start(), "{what}");
+        }
     }
 
     #[test]

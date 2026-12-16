@@ -1,9 +1,10 @@
 //! The combo tracker at placement A, the left edge above the chat: the style's name in the brush,
 //! then sans lines (how far along you are with the number a size up in the state's color, the rank
 //! to hold in violet italic beside a margin rule, a style's tip), then the items as icons, or
-//! expanded one per row with its name (a quiet "Destiny" under the Weapon of Destiny item's icon,
-//! a quiet "×2" after a starting item to buy twice), or as item path rows (four icons, an owned one
-//! dimmed with a ✓, and the path's ± after them, a quiet "popular" after the Start's most-played row).
+//! expanded one per row with its name (a quiet "×2" after a starting item to buy twice), or as item
+//! path rows (four icons, an owned one dimmed with a ✓, and the path's ± after them, a quiet "popular"
+//! after the Start's most-played row). On the death screen the Weapon of Destiny item's icon (the
+//! first, or row 1's first) glows red, with "Destiny" under it in red; on the Start, quiet.
 //! On an edgeless elliptical shade; every effect is plain egui, with no blur.
 //!
 //! At a card pick, where it fits beside the cards, the tracker stays as the pick block
@@ -19,10 +20,12 @@ use crate::{brand, fonts};
 use augur_core::builds::{PathRow, lift_number};
 use augur_core::combo::{ChainCount, Combo, Progress, Track};
 use augur_core::overlay::PickBlock;
+use egui::emath::GuiRounding;
 use egui::epaint::{Mesh, RectShape};
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{
-    Align2, Color32, FontFamily, FontId, Galley, Id, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2,
+    Align2, Color32, FontFamily, FontId, Galley, Id, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2,
+    pos2, vec2,
 };
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_4, TAU};
@@ -48,8 +51,12 @@ const STAR_TEXT: f32 = 18.0;
 /// The margin rule's curve in its 8 × 17 box, and its width from top to bottom.
 const RULE: [Pos2; 4] = [pos2(3.9, 1.1), pos2(4.3, 5.6), pos2(4.3, 9.8), pos2(3.8, 14.7)];
 const RULE_WIDTH: (f32, f32) = (3.6, 1.5);
-/// The Weapon of Destiny item's label, under its icon while expanded.
+/// The Weapon of Destiny item's label, under its icon while expanded: red on the death screen, quiet
+/// on the Start.
 const DESTINY: &str = "Destiny";
+/// The Weapon of Destiny item's glow on the death screen, in the title's red, as alphas from the
+/// icon out: a ring one step wide hard against it, then two fading steps (`glow`).
+const GLOW: [u8; 3] = [255, 82, 43];
 /// A path row's ± is teal from +1.0, red from −1.0 and quiet between, in tenths of a point.
 const NEAR_ZERO: i16 = 10;
 /// An owned item on a path row: the icon under black at 150 / 255, and a ✓ 12 px across, 2 px inside
@@ -69,7 +76,8 @@ const PIP_DROP: f32 = 2.0;
 const PIP_RING: f32 = 2.2;
 /// After the Start's most-played row's ±, beside a better-winning row.
 const POPULAR: &str = " popular";
-/// The item icons' corners, and an owned item's dimming under them.
+/// The item icons' corners, an owned item's dimming under them, and the glow's (each step out, one
+/// more: exact at 1 pixel per point, as egui rounds corners to whole points).
 const CORNER: f32 = 3.0;
 
 /// Paint `combo` on `painter`, the overlay window's, at the scale of the game under it, at today's
@@ -141,12 +149,18 @@ pub(crate) fn paint_body_at(
         let lines = painter.layout_job(LayoutJob::single_section(tip, sans(body.clone(), TEXT, row)));
         outlined_at(painter, &lines, rect.min, Some(TEXT), SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
     }
+    // On the death screen, the Weapon of Destiny item glows; the Start keeps today's quiet label.
+    let glows = combo.destiny && combo.expanded && !combo.is_start();
     // With path rows, the rows stand in for the items and their names.
     let items = if p.rows.is_empty() { &combo.items[..] } else { &[] };
     for (k, item) in items.iter().enumerate() {
         let (Some(at), texture) = (p.icons.get(k), icons.texture(painter.ctx(), item.id)) else { continue };
         if let Some(texture) = texture {
             icon(painter, *at, texture, CORNER, s);
+            if k == 0 && glows {
+                let (step, n) = glow_steps(*at, None, s);
+                glow(painter, *at, step, 0..n, s);
+            }
         }
         // Expanded, the name: beside its icon, or alone at the icon's place without one.
         if let Some(rect) = p.names.get(k) {
@@ -167,27 +181,75 @@ pub(crate) fn paint_body_at(
     }
     if let Some(rect) = p.destiny {
         let font = fonts::strong(s.text(LABEL));
+        let ink = if glows { INK } else { QUIET };
         let label =
-            painter.layout_job(LayoutJob::single_section(DESTINY.into(), sans(font, QUIET, rect.height())));
-        outlined_at(painter, &label, rect.min, Some(QUIET), SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
+            painter.layout_job(LayoutJob::single_section(DESTINY.into(), sans(font, ink, rect.height())));
+        outlined_at(painter, &label, rect.min, Some(ink), SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
     }
-    for (row, at) in combo.rows.iter().zip(&p.rows) {
-        path_row(painter, row, at, s, icons);
+    for (k, (row, at)) in combo.rows.iter().zip(&p.rows).enumerate() {
+        path_row(painter, row, at, s, icons, glows && k == 0);
     }
 }
 
-/// A path row: its icons (an owned one done), its ± ("+3.4%", the "%" quiet, then a quiet "popular"
+/// How wide a glow step is round `icon` (a whole screen pixel per 1080p pixel, never under one) and
+/// how many steps fit: they stop a step before the next icon in its row (`next`). Path rows draw the
+/// ring even where it doesn't fit; the next icon is drawn over it.
+fn glow_steps(icon: Rect, next: Option<Rect>, s: Scale) -> (f32, usize) {
+    let step = s.unit.round().max(1.0) / s.ppp;
+    // In whole screen pixels, as the pictures are drawn.
+    let (icon, next) = (icon.round_to_pixels(s.ppp), next.map(|n| n.round_to_pixels(s.ppp)));
+    let room = next.map_or(f32::INFINITY, |n| n.left() - icon.right() - step);
+    // A cast from a negative float is 0: no room, no step.
+    (step, ((room / step + 1e-3).floor() as usize).min(GLOW.len()))
+}
+
+/// Steps `ks` of the glow round `icon`, each `step` wide: no blur, only strokes inside each other,
+/// out from the picture's whole screen pixels (as it's drawn), so each step is its own pixel.
+fn glow(painter: &Painter, icon: Rect, step: f32, ks: std::ops::Range<usize>, s: Scale) {
+    let icon = icon.round_to_pixels(s.ppp);
+    for k in ks {
+        let out = step * (k + 1) as f32;
+        let ink = Color32::from_rgba_unmultiplied(INK.r(), INK.g(), INK.b(), GLOW[k]);
+        let ring = RectShape::stroke(
+            icon.expand(out),
+            s.len(CORNER) + out,
+            Stroke::new(step, ink),
+            StrokeKind::Inside,
+        );
+        painter.add(ring);
+    }
+}
+
+/// A path row: its icons (an owned one done; with `glow_first`, the first glowing: its ring drawn
+/// before the next icon, its halo after the row's icons, short of the next icon's picture), its ±
+/// ("+3.4%", the "%" quiet, then a quiet "popular"
 /// on the Start's most-played row) and, on row 2, a quiet
 /// "or" against its box's right edge. No plate, box or keyline.
-fn path_row(painter: &Painter, row: &PathRow, at: &place::RowPlace, s: Scale, icons: &mut ItemIcons) {
-    for (item, rect) in row.items.iter().zip(&at.icons) {
+fn path_row(
+    painter: &Painter,
+    row: &PathRow,
+    at: &place::RowPlace,
+    s: Scale,
+    icons: &mut ItemIcons,
+    glow_first: bool,
+) {
+    let mut halo = None;
+    for (k, (item, rect)) in row.items.iter().zip(&at.icons).enumerate() {
         // An item without an icon leaves its slot blank, owned or not.
         if let Some(texture) = icons.texture(painter.ctx(), item.item.id) {
             icon(painter, *rect, texture, CORNER, s);
+            if k == 0 && glow_first && !item.owned {
+                let (step, n) = glow_steps(*rect, at.icons.get(1).copied(), s);
+                glow(painter, *rect, step, 0..1, s);
+                halo = Some((*rect, step, n));
+            }
             if item.owned {
                 done(painter, *rect, s);
             }
         }
+    }
+    if let Some((rect, step, n)) = halo {
+        glow(painter, rect, step, 1..n, s);
     }
     let font = fonts::strong(s.text(LABEL));
     if let Some(lift) = row.lift {
@@ -1200,8 +1262,54 @@ mod tests {
         assert_eq!(alone.pos.x, p.icons[3].left(), "no icon: the name alone at its place");
     }
 
+    /// The glow's alphas over `INK`, from the icon out: the ring, then two fading halo steps.
+    const GLOW_ALPHAS: [u8; 3] = [255, 82, 43];
+
+    fn glow_color(k: usize) -> Color32 {
+        Color32::from_rgba_unmultiplied(INK.r(), INK.g(), INK.b(), GLOW_ALPHAS[k])
+    }
+
+    /// The glow's strokes with their places in paint order: no fill, a glow-coloured stroke.
+    fn glows(shapes: &[Shape]) -> Vec<(usize, &RectShape)> {
+        let colors: Vec<Color32> = (0..GLOW_ALPHAS.len()).map(glow_color).collect();
+        shapes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| match s {
+                Shape::Rect(r) if r.fill == Color32::TRANSPARENT && colors.contains(&r.stroke.color) => {
+                    Some((i, r))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn near_rect(a: Rect, b: Rect) -> bool {
+        (a.min - b.min).length() < 1e-4 && (a.max - b.max).length() < 1e-4
+    }
+
+    /// What `paint` adds on `ctx`, a 16:9 client `h` px high at `ppp`, at tracker size `size`, the
+    /// second frame's, and the tracker's place there.
+    fn painted_on(ctx: &Context, c: &Combo, h: i32, ppp: f32, size: u32) -> (Vec<Shape>, ComboPlace) {
+        let w = (h as f32 * 16.0 / 9.0).round();
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, h as f32) / ppp)),
+            ..Default::default()
+        };
+        input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+        let s = Scale::new(h, ppp).sized(size);
+        let mut icons = icons();
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| paint(ui.painter(), c, s, &mut icons));
+            out.textures_delta.clear();
+            shapes = out.shapes.into_iter().map(|c| c.shape).collect();
+        }
+        (shapes, place::combo(c, 0, s))
+    }
+
     #[test]
-    fn expanded_the_destiny_item_has_a_quiet_one_word_label_under_its_icon_and_nothing_else() {
+    fn on_the_death_screen_the_destiny_item_glows_red_and_is_labelled_destiny_in_red() {
         let mut c = ashe(true);
         c.destiny = true;
         let shapes = painted(&c, 1.0);
@@ -1209,20 +1317,203 @@ mod tests {
         let label = line(&shapes, "Destiny");
         assert_eq!(
             (label.pos, label.override_text_color, label.angle),
-            (p.destiny.unwrap().min, Some(QUIET), 0.0)
+            (p.destiny.unwrap().min, Some(INK), 0.0)
         );
         assert_eq!(label.galley.job.sections[0].format.font_id, fonts::strong(LABEL));
+        assert_eq!(label.galley.job.sections[0].format.color, INK);
+        let glow = glows(&shapes);
+        assert_eq!(glow.len(), 3, "a ring and two halo steps");
+        let first = shapes.iter().position(|s| matches!(s, Shape::Rect(r) if r.brush.is_some())).unwrap();
+        assert!(first < glow[0].0, "the glow over its icon's own dark ring, not under it");
+        for (k, (_, r)) in glow.iter().enumerate() {
+            let out = (k + 1) as f32;
+            assert_eq!(
+                (r.rect, r.stroke.width, r.stroke.color, r.stroke_kind, r.corner_radius),
+                (p.icons[0].expand(out), 1.0, glow_color(k), egui::StrokeKind::Inside, (CORNER + out).into()),
+                "step {k}"
+            );
+        }
         let plain = painted(&ashe(true), 1.0);
         assert_eq!(
             shapes.len(),
-            plain.len() + 10,
-            "its drop, 8 outline copies and the ink: no box, no keyline"
+            plain.len() + 10 + 3,
+            "the label's drop, 8 outline copies and ink, and the glow's 3 strokes: no box, no keyline"
         );
         assert_eq!(pictures(&shapes)[1].rect, p.icons[1], "the next icon moves down under it");
         c.expanded = false;
         let compact = painted(&c, 1.0);
         assert!(lines(&compact).iter().all(|t| t.galley.text() != "Destiny"), "the compact has no label");
+        assert!(glows(&compact).is_empty(), "nor a glow");
         assert_eq!(compact.len(), painted(&ashe(false), 1.0).len());
+    }
+
+    #[test]
+    fn on_path_rows_only_row_one_s_first_icon_glows_its_ring_under_the_next_icon_its_halo_over_it() {
+        for ppp in [1.0, 1.5] {
+            let mut c = jinx();
+            c.destiny = true;
+            let shapes = painted(&c, ppp);
+            let p = place::combo(&c, 0, Scale::new(1080, ppp));
+            let glow = glows(&shapes);
+            assert_eq!(glow.len(), 3, "@{ppp}");
+            let first = p.rows[0].icons[0];
+            for (k, (_, r)) in glow.iter().enumerate() {
+                assert!(
+                    near_rect(r.rect, first.expand((k + 1) as f32 / ppp)),
+                    "@{ppp} step {k}: {:?}",
+                    r.rect
+                );
+            }
+            let picture = |rect: Rect| {
+                shapes
+                    .iter()
+                    .position(|s| matches!(s, Shape::Rect(r) if r.brush.is_some() && r.rect == rect))
+                    .unwrap()
+            };
+            // `icon()` draws a drop, a ring and the picture: the next icon starts two before its picture.
+            let next = picture(p.rows[0].icons[1]) - 2;
+            let last = picture(p.rows[0].icons[3]);
+            let lift = shapes
+                .iter()
+                .position(|s| matches!(s, Shape::Text(t) if t.galley.text() == "+3.4%"))
+                .unwrap();
+            assert!(picture(first) < glow[0].0, "@{ppp}: the ring over its icon's own dark ring");
+            assert!(glow[0].0 < next, "@{ppp}: the ring goes under the next icon");
+            assert!(
+                glow[1..].iter().all(|(i, _)| last < *i && *i < lift),
+                "@{ppp}: the halo over the row, before its ±"
+            );
+        }
+    }
+
+    #[test]
+    fn the_glow_stops_a_pixel_before_the_next_icon_and_inside_the_ink_at_every_size() {
+        // (client height, tracker size) → how many steps fit on row 1 at today's spot (the ring
+        // always), at both ppp: the whole pixels between the pictures decide, not the 1080p lengths.
+        let pinned = [
+            ((1080, 75), 2),
+            ((1080, 100), 3),
+            ((1080, 145), 3),
+            ((1440, 75), 3),
+            ((1440, 100), 3),
+            ((768, 100), 1),
+            ((768, 110), 2),
+            ((900, 90), 2),
+            // 3.33 px as laid out, a whole 4 on screen.
+            ((900, 100), 3),
+            ((900, 120), 3),
+            ((720, 100), 1),
+            ((720, 115), 2),
+            ((576, 75), 1),
+            ((576, 100), 1),
+            // 2.99 px between the pictures as laid out, a whole 3 on screen: room for one halo step.
+            ((576, 140), 2),
+            ((576, 145), 2),
+        ];
+        let mut paths = jinx();
+        paths.destiny = true;
+        let mut single = paths.clone();
+        single.rows[0].items.truncate(1);
+        let mut named = ashe(true);
+        named.destiny = true;
+        let mut seen = 0;
+        for h in [576, 720, 768, 900, 1080, 1440] {
+            for ppp in [1.0, 1.5] {
+                let ctx = Context::default();
+                fonts::install(&ctx, UiFaces::default());
+                for size in (75..=145).step_by(5) {
+                    for (c, alone) in [(&paths, false), (&single, true), (&named, true)] {
+                        let case = format!(
+                            "{h}p {size} % @{ppp}, {} row 1 items",
+                            c.rows.first().map_or(0, |r| r.items.len())
+                        );
+                        let (shapes, p) = painted_on(&ctx, c, h, ppp, size);
+                        let glow = glows(&shapes);
+                        assert!(!glow.is_empty(), "{case}: a glow");
+                        let step = glow[0].1.stroke.width;
+                        assert!(glow.iter().all(|(_, r)| r.stroke.width == step), "{case}: one step");
+                        assert!(step * ppp >= 1.0 - 1e-4, "{case}: a step is a screen pixel at least");
+                        assert!(
+                            glow.iter().all(|(_, r)| p.ink.contains_rect(r.rect)),
+                            "{case}: inside the ink"
+                        );
+                        // In screen pixels, as the tessellator snaps the picture and each stroke's
+                        // outer edge: step k is k + 1 whole pixels out of the picture on every side.
+                        let px = |v: f32| (v * ppp).round();
+                        let icon = p.rows.first().map_or_else(|| p.icons[0], |r| r.icons[0]);
+                        for (k, (_, r)) in glow.iter().enumerate() {
+                            let d = (k + 1) as f32;
+                            let out = (
+                                px(icon.min.x) - px(r.rect.min.x),
+                                px(icon.min.y) - px(r.rect.min.y),
+                                px(r.rect.max.x) - px(icon.max.x),
+                                px(r.rect.max.y) - px(icon.max.y),
+                            );
+                            assert_eq!(out, (d, d, d, d), "{case}: step {k} in whole pixels");
+                        }
+                        if alone {
+                            assert_eq!(glow.len(), 3, "{case}: nothing beside it");
+                            continue;
+                        }
+                        // The next icon's picture starts at pixel `px(next)`.
+                        let next = p.rows[0].icons[1].left();
+                        let ring = glow[0].1.rect.right();
+                        assert!(px(ring) <= px(next), "{case}: the ring is never on the next icon");
+                        if glow.len() > 1 {
+                            let outer = glow.last().unwrap().1.rect.right();
+                            assert!(px(next) - px(outer) >= 1.0, "{case}: the halo stops a pixel before it");
+                        }
+                        // As many steps as the pixels between the pictures hold, one left dark.
+                        let between = px(next) - px(icon.max.x);
+                        assert_eq!(
+                            glow.len() as f32,
+                            (between - 1.0).clamp(1.0, 3.0),
+                            "{case}: {between} px between"
+                        );
+                        if let Some((_, n)) = pinned.iter().find(|(k, _)| *k == (h, size)) {
+                            assert_eq!(glow.len(), *n, "{case}");
+                            seen += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(seen, pinned.len() * 2, "every pinned case, at both ppp");
+    }
+
+    #[test]
+    fn the_start_s_destiny_part_keeps_today_s_quiet_label_and_no_glow() {
+        let part = Item { id: 3032, name: "Yun Tal Wildarrows".into() };
+        let c = Combo { items: vec![part], counts: vec![1], destiny: true, ..start() };
+        let shapes = painted(&c, 1.0);
+        assert_eq!(pictures(&shapes).len(), 1, "its part has its icon");
+        assert!(glows(&shapes).is_empty(), "no glow on the Start");
+        assert_eq!(line(&shapes, "Destiny").override_text_color, Some(QUIET));
+    }
+
+    #[test]
+    fn a_destiny_item_without_its_icon_has_no_glow_but_its_red_label() {
+        let horizon = Item { id: 4628, name: "Horizon Focus".into() };
+        let mut paths = jinx();
+        paths.destiny = true;
+        paths.rows[0].items[0].item = horizon.clone();
+        let mut named = ashe(true);
+        named.destiny = true;
+        named.items[0] = horizon;
+        let mut owned = jinx();
+        owned.destiny = true;
+        owned.rows[0].items[0].owned = true;
+        for c in [paths, named, owned] {
+            let shapes = painted(&c, 1.0);
+            let p = place::combo(&c, 0, Scale::new(1080, 1.0));
+            assert!(
+                glows(&shapes).is_empty(),
+                "{} rows: no glow on a blank slot or an owned item",
+                c.rows.len()
+            );
+            let label = line(&shapes, "Destiny");
+            assert_eq!((label.pos, label.override_text_color), (p.destiny.unwrap().min, Some(INK)));
+        }
     }
 
     /// The "Start" tracker: Hecarim's main build on 16.23 starts Boots, two Long Swords and a Tear.
@@ -1694,7 +1985,8 @@ mod tests {
 
     /// Every shape the fight's tracker takes: compact and expanded, a chain cut after its last
     /// whole pick and one with no picks, a ✦ with Destiny, a tip on two rows and on one, a title
-    /// too long, every colour, the Start, path rows with an owned item and an empty slot.
+    /// too long, every colour, the Start (also Weapon of Destiny's), path rows with an owned item and
+    /// an empty slot.
     fn fight_combos() -> Vec<Combo> {
         let needs = |picks: &[&str], progress| {
             Some(Track::Needs { picks: picks.iter().map(|p| p.to_string()).collect(), progress })
@@ -1726,6 +2018,8 @@ mod tests {
         (owned.rows[0].items[1].owned, owned.destiny, owned.rows[1].lift) = (true, true, Some(-14));
         let mut blank = jinx();
         blank.rows[0].items[1].item = Item { id: 4628, name: "Horizon Focus".into() };
+        let part = Item { id: 3032, name: "Yun Tal Wildarrows".into() };
+        let destiny_start = Combo { items: vec![part], counts: vec![1], destiny: true, ..start() };
         vec![
             ashe(false),
             ashe(true),
@@ -1739,10 +2033,33 @@ mod tests {
             reached,
             start(),
             start_two(),
+            destiny_start,
             jinx(),
             owned,
             blank,
         ]
+    }
+
+    /// Where each copy of the "Destiny" label is drawn.
+    fn labels_at(shapes: &[Shape]) -> Vec<Pos2> {
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Text(t) if t.galley.text() == "Destiny" => Some(t.pos),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `shapes` without the "Destiny" label's copies.
+    fn unlabelled(shapes: Vec<Shape>) -> Vec<Shape> {
+        shapes.into_iter().filter(|s| !matches!(s, Shape::Text(t) if t.galley.text() == "Destiny")).collect()
+    }
+
+    /// `shapes` without the glow's strokes.
+    fn unglowed(shapes: Vec<Shape>) -> Vec<Shape> {
+        let glow: Vec<Shape> = glows(&shapes).into_iter().map(|(_, r)| Shape::Rect(r.clone())).collect();
+        shapes.into_iter().filter(|s| !glow.contains(s)).collect()
     }
 
     #[test]
@@ -1760,7 +2077,15 @@ mod tests {
                             frame(&ctx, ppp, &mut icons, |p, i| super::today::paint_at(p, c, s, at, i));
                         let now = frame(&ctx, ppp, &mut icons, |p, i| paint_at(p, c, s, at, i));
                         assert!(today.len() > 10, "{k} {size} {at:?} @{ppp}");
-                        assert_eq!(now, today, "combo {k} ({}) at {size} % {at:?} @{ppp}", c.title);
+                        let case = format!("combo {k} ({}) at {size} % {at:?} @{ppp}", c.title);
+                        if c.expanded && c.destiny && !c.is_start() {
+                            // The death screen's Destiny label turned red and its glow came: all the
+                            // rest is today's, the label in today's place.
+                            assert_eq!(labels_at(&now), labels_at(&today), "{case}: the label's place");
+                            assert_eq!(unglowed(unlabelled(now)), unlabelled(today), "{case}");
+                        } else {
+                            assert_eq!(now, today, "{case}");
+                        }
                     }
                 }
             }

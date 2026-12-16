@@ -60,7 +60,7 @@ pub(super) fn paint_at(
         outlined_at(painter, &label, rect.min, Some(QUIET), SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
     }
     for (row, at) in combo.rows.iter().zip(&p.rows) {
-        path_row(painter, row, at, s, icons);
+        path_row(painter, row, at, s, icons, false);
     }
 }
 
