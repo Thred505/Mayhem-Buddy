@@ -332,6 +332,8 @@ impl Scene<'_> {
 
     /// Your champion's target for `style`'s goal: the row's (the held one while its hold shows,
     /// `hold`), a stat goal's own without a row, or the fallback (`loop_fallback`).
+    // `goal` runs several times a pass; not inlined into it, this costs a goal pass about 10 %.
+    #[inline(always)]
     pub(crate) fn target(&self, style: &Style) -> Option<f64> {
         let c = self.champion?;
         match style.goal.as_ref()? {
