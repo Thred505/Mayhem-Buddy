@@ -238,6 +238,8 @@ mod tests {
         assert!(main_commit(b"003fnot-a-commit refs/heads/main\n").is_err());
         let sha256 = format!("0057{} refs/heads/main\n", "a".repeat(64));
         assert!(main_commit(sha256.as_bytes()).is_err(), "not a 40-digit commit");
+        let not_hex = format!("003f{} refs/heads/main\n", "z".repeat(40));
+        assert!(main_commit(not_hex.as_bytes()).is_err(), "not hex");
         assert!(main_commit(b"<html>rate limited</html>").is_err());
     }
 
