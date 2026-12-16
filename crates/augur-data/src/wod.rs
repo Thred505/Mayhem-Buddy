@@ -22,13 +22,11 @@ pub struct Row {
     /// Games its holders built it first in; a copy's games are added to its base item's.
     pub games: u64,
     /// Wins of those games, a copy's added; none when a row didn't say.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub wins: Option<u64>,
 }
 
 /// A win rate in basis points (5286 = 52.86 %), rounded to the nearest; `None` without games or with
 /// more wins than games.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn rate_bp(wins: u64, games: u64) -> Option<u16> {
     (games > 0 && wins <= games).then(|| ((wins * 10_000 + games / 2) / games) as u16)
 }
@@ -78,9 +76,14 @@ pub fn read(json: &str) -> Result<BTreeMap<i64, Vec<Row>>, String> {
     Ok(out)
 }
 
-/// `target/wod-items.md`: every champion's Weapon of Destiny items with their games, and which
-/// ones the list left out.
-pub fn report(pack: &DataPack, rows: &BTreeMap<i64, Vec<Row>>, styles: &StylePack) -> String {
+/// `target/wod-items.md`: every champion's Weapon of Destiny items with their games, which ones the
+/// list left out, and AramMeta's pick: its share and where the rate came from, or why it was left out.
+pub fn report(
+    pack: &DataPack,
+    rows: &BTreeMap<i64, Vec<Row>>,
+    styles: &StylePack,
+    picks: &crate::arammeta::Picks,
+) -> String {
     let kept = |id: i64| styles.champions.get(&id).map_or(&[][..], |c| c.wod.as_slice());
     let with = pack.champions.iter().filter(|c| !kept(c.id).is_empty()).count();
     let mut out = vec![
@@ -105,7 +108,36 @@ pub fn report(pack: &DataPack, rows: &BTreeMap<i64, Vec<Row>>, styles: &StylePac
             })
             .collect();
         let items = if items.is_empty() { "none".to_string() } else { items.join(", ") };
-        out.push(format!("- {}: {items}", c.name));
+        let name = |id: i64| styles.items.get(&id).cloned().unwrap_or_else(|| id.to_string());
+        let meta = match picks.by_champion.get(&c.id) {
+            _ if picks.carried.contains(&c.id) => "; AramMeta: left out (carried over)".to_string(),
+            None => String::new(),
+            Some(p) => {
+                let shown =
+                    styles.champions.get(&c.id).is_some_and(|d| d.destiny.iter().any(|e| e.id == p.item));
+                let share = p.pick * 100.0;
+                if p.pick < crate::arammeta::MIN_BEST_PICK {
+                    format!("; AramMeta: {} left out ({share:.1} %, under the floor)", name(p.item))
+                } else if !shown {
+                    format!("; AramMeta: {} left out (not sold)", name(p.item))
+                } else {
+                    let hex = rows
+                        .get(&c.id)
+                        .into_iter()
+                        .flatten()
+                        .any(|r| r.item == p.item && r.wins.and_then(|w| rate_bp(w, r.games)).is_some());
+                    let source = if hex {
+                        "AramHex"
+                    } else if crate::arammeta::rate_bp(p.wr).is_some() {
+                        "AramMeta"
+                    } else {
+                        "none"
+                    };
+                    format!("; AramMeta: {} ({share:.1} %, rate from {source})", name(p.item))
+                }
+            }
+        };
+        out.push(format!("- {}: {items}{meta}", c.name));
     }
     out.join("\n") + "\n"
 }
@@ -168,7 +200,7 @@ mod tests {
         styles.items = BTreeMap::from([(4645, "Shadowflame".into()), (4646, "Stormsurge".into())]);
         let mut rows = read(FILE).unwrap();
         rows.get_mut(&10).unwrap().truncate(1);
-        let report = report(&pack, &rows, &styles);
+        let report = report(&pack, &rows, &styles, &crate::arammeta::Picks::default());
         for want in [
             "# Weapon of Destiny first items",
             "1 of 3 champions have one.",

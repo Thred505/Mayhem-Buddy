@@ -3,6 +3,7 @@
 //! champion, so Augur only looks things up during a game.
 
 use crate::aramkit::Family;
+use crate::arammeta::{self, MIN_BEST_PICK};
 use crate::builds::{ChampionBuilds, same_items};
 use crate::card_text;
 use crate::chains::Auto;
@@ -13,8 +14,8 @@ use crate::starts::Starts;
 use augur_core::goals::{HOLD_MIN, best_ranks, loop_target};
 use augur_core::pack::{DataPack, Tier};
 use augur_core::styles::{
-    BuildOption, ChampionData, Cooldowns, Damage, FourthItem, Goal, Hold, ItemPath, Kind, SCHEMA, SLOTS,
-    Source, StartSet, Style, StyleItems, StylePack, Target,
+    BuildOption, ChampionData, Cooldowns, Damage, DestinyItem, FourthItem, Goal, Hold, ItemPath, Kind,
+    SCHEMA, SLOTS, Source, StartSet, Style, StyleItems, StylePack, Target,
 };
 use regex::Regex;
 use serde::Deserialize;
@@ -155,6 +156,8 @@ pub struct GameData<'a> {
     pub core_builds: &'a BTreeMap<i64, Vec<i64>>,
     /// Champion id -> its Weapon of Destiny items, most played first (`wod::read`).
     pub wod: &'a BTreeMap<i64, Vec<crate::wod::Row>>,
+    /// AramMeta's Weapon of Destiny picks (arammeta::picks_for); empty without them.
+    pub best: &'a crate::arammeta::Picks,
     /// Champion id -> the family of its most-played ARAMKit build (`aramkit::Digest::main_build`).
     pub main_build: &'a BTreeMap<i64, Family>,
     /// Champion id -> its ARAMKit builds (`aramkit::Digest::builds`).
@@ -189,6 +192,24 @@ pub struct Built {
     pub held: Vec<card_text::Held>,
     /// The champions whose paths are AramHex's: no ARAMKit path of theirs is still sold.
     pub fallback: BTreeSet<i64>,
+    /// One line for the build log: how many champions Destiny shows items for, where each rate came
+    /// from, and which AramMeta picks were left out.
+    pub destiny_line: String,
+}
+
+/// What Destiny's choice did across the champions, for `Built::destiny_line`.
+#[derive(Default)]
+struct DestinyTally {
+    champions: usize,
+    /// Champions where AramMeta's pick shows.
+    best: usize,
+    /// Of those, where it is AramHex's item too.
+    same: usize,
+    thin: usize,
+    unsold: usize,
+    hex_rates: usize,
+    meta_rates: usize,
+    no_rates: usize,
 }
 
 /// Build the list: the hand entries, then the auto entries a hand entry doesn't replace (same
@@ -201,6 +222,7 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
     let pack = game.pack;
     let mut champions = BTreeMap::new();
     let mut fallback = BTreeSet::new();
+    let mut tally = DestinyTally::default();
     for c in &pack.champions {
         let roles = game.roles.get(&c.id).cloned().unwrap_or_default();
         let core_items: Vec<i64> = game
@@ -230,6 +252,46 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
             .filter(|id| game.items.finished(*id))
             .take(crate::wod::MAX_WOD)
             .collect();
+        // Destiny's items to show: AramHex's most built first, then AramMeta's pick when it's another item
+        // that clears the share floor and is a finished item the Abyss sells. Each rate is AramHex's when
+        // one of its rows has the item, else AramMeta's.
+        let rows = game.wod.get(&c.id).map(Vec::as_slice).unwrap_or(&[]);
+        let hex =
+            |id: i64| rows.iter().find(|r| r.item == id).and_then(|r| crate::wod::rate_bp(r.wins?, r.games));
+        let mut destiny: Vec<DestinyItem> = wod
+            .first()
+            .map(|&id| DestinyItem { id, rate: hex(id), built: true, best: false })
+            .into_iter()
+            .collect();
+        match game.best.by_champion.get(&c.id) {
+            Some(p) if p.pick < MIN_BEST_PICK => tally.thin += 1,
+            Some(p) if !game.items.finished(p.item) => tally.unsold += 1,
+            Some(p) => {
+                tally.best += 1;
+                match destiny.first_mut() {
+                    Some(first) if first.id == p.item => {
+                        first.best = true;
+                        first.rate = first.rate.or(arammeta::rate_bp(p.wr));
+                        tally.same += 1;
+                    }
+                    _ => destiny.push(DestinyItem {
+                        id: p.item,
+                        rate: hex(p.item).or(arammeta::rate_bp(p.wr)),
+                        built: false,
+                        best: true,
+                    }),
+                }
+            }
+            None => {}
+        }
+        tally.champions += usize::from(!destiny.is_empty());
+        for e in &destiny {
+            match (hex(e.id), e.rate) {
+                (Some(_), _) => tally.hex_rates += 1,
+                (None, Some(_)) => tally.meta_rates += 1,
+                (None, None) => tally.no_rates += 1,
+            }
+        }
         // A digest can be older than this patch's items: a path stays only while all three of
         // its items are still finished items the Abyss sells.
         let sold = |p: &&ItemPath| p.items.iter().all(|id| game.items.finished(*id));
@@ -268,7 +330,7 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
                 cooldowns,
                 builds,
                 wod,
-                destiny: vec![],
+                destiny,
                 paths,
                 fourth,
                 starts,
@@ -360,6 +422,7 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
         .chain(champions.values().flat_map(|c| &c.builds).flat_map(build_items))
         .chain(champions.values().flat_map(|c| &c.builds).flat_map(|b| &b.starters))
         .chain(champions.values().flat_map(|c| &c.wod))
+        .chain(champions.values().flat_map(|c| &c.destiny).map(|d| &d.id))
         .chain(champions.values().flat_map(|c| &c.paths).flat_map(|p| &p.items))
         .chain(champions.values().flat_map(|c| &c.fourth).map(|f| &f.id))
         .chain(champions.values().flat_map(|c| &c.starts).flat_map(|s| &s.items))
@@ -402,7 +465,13 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
     if let Some(w) = warnings.iter().chain(&trimmed).next() {
         return Err(format!("the built list doesn't load cleanly: {w}"));
     }
-    Ok(Built { styles: next, json, review, log, offered, held, fallback })
+    let t = tally;
+    let destiny_line = format!(
+        "Destiny: {} champions; AramMeta's pick shows for {} ({} the same item as AramHex's); rates AramHex {}, \
+         AramMeta {}, none {}; left out: under {MIN_BEST_PICK}: {}, not sold: {}",
+        t.champions, t.best, t.same, t.hex_rates, t.meta_rates, t.no_rates, t.thin, t.unsold
+    );
+    Ok(Built { styles: next, json, review, log, offered, held, fallback, destiny_line })
 }
 
 /// The list as `data/styles.json` holds it (`layout::one_line_lists`).
@@ -471,7 +540,9 @@ fn gold_and_parts(
 ) -> (BTreeMap<i64, u32>, BTreeMap<i64, Vec<i64>>) {
     let listed: BTreeSet<i64> = champions
         .values()
-        .flat_map(|c| c.builds.iter().flat_map(build_items).chain(&c.wod))
+        .flat_map(|c| {
+            c.builds.iter().flat_map(build_items).chain(&c.wod).chain(c.destiny.iter().map(|d| &d.id))
+        })
         .copied()
         .filter(|id| items.finished(*id))
         .collect();
@@ -1072,6 +1143,7 @@ mod tests {
         let mut ids: Vec<i64> = styles.items.keys().chain(styles.item_gold.keys()).copied().collect();
         for d in styles.champions.values() {
             ids.extend(d.core_items.iter().chain(&d.wod));
+            ids.extend(d.destiny.iter().map(|e| e.id));
             ids.extend(d.paths.iter().flat_map(|p| p.items));
             ids.extend(d.fourth.iter().map(|f| f.id));
             ids.extend(d.starts.iter().flat_map(|s| s.items.iter().copied()));
@@ -1101,6 +1173,73 @@ mod tests {
         assert!(found.is_empty(), "the list names transformed items {found:?}: name the item you buy");
     }
 
+    /// A name, an icon and the gold of a finished item (so never boots).
+    fn shown(styles: &StylePack, icons: &augur_core::icons::Icons, id: i64) -> bool {
+        styles.items.contains_key(&id)
+            && icons.png.contains_key(&id)
+            && styles.item_gold.get(&id).is_some_and(|g| *g >= items::FINISHED_GOLD)
+    }
+
+    /// Weapon of Destiny's rules for every champion's `destiny`; the first problem found.
+    fn destiny_rules(styles: &StylePack, icons: &augur_core::icons::Icons) -> Result<(), String> {
+        let any = styles.champions.values().any(|c| !c.destiny.is_empty());
+        for (id, c) in &styles.champions {
+            let d = &c.destiny;
+            let ids: BTreeSet<i64> = d.iter().map(|e| e.id).collect();
+            let fail = |why: &str| Err(format!("champion {id}: {why}: {d:?}"));
+            if d.len() > augur_core::styles::MAX_DESTINY || ids.len() != d.len() {
+                return fail("at most two, each once");
+            }
+            let leads = c
+                .wod
+                .first()
+                .filter(|_| any)
+                .is_none_or(|w| d.first().is_some_and(|e| e.built && e.id == *w));
+            if !leads {
+                return fail("wod's first leads, built");
+            }
+            if !d.iter().skip(1).all(|e| e.best && !e.built) {
+                return fail("a second is the best alone");
+            }
+            if !d.iter().all(|e| e.built || e.best) {
+                return fail("every entry is one or the other");
+            }
+            if !d.iter().all(|e| e.rate.is_none_or(|r| r <= 10_000)) {
+                return fail("rates are shares");
+            }
+            if let Some(e) = d.iter().find(|e| !shown(styles, icons, e.id)) {
+                return Err(format!("champion {id}: Destiny item {} lacks a name, an icon or gold", e.id));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_shipped_list_keeps_destiny_s_rules() {
+        let (styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        let icons = augur_core::icons::Icons::decode(include_bytes!("../../../data/icons.bin")).unwrap();
+        destiny_rules(&styles, &icons).unwrap();
+    }
+
+    #[test]
+    fn destiny_s_rules_fail_on_a_second_built_entry_and_pass_on_a_good_one() {
+        let (mut styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        let icons = augur_core::icons::Icons::decode(include_bytes!("../../../data/icons.bin")).unwrap();
+        // Two items the shipped list already names, with icons and gold.
+        let ids: Vec<i64> =
+            styles.items.keys().copied().filter(|id| shown(&styles, &icons, *id)).take(2).collect();
+        let d = |id, built, best| augur_core::styles::DestinyItem { id, rate: Some(5000), built, best };
+        let champion = *styles.champions.keys().next().unwrap();
+        styles.champions.values_mut().for_each(|c| c.wod.clear());
+        styles.champions.get_mut(&champion).unwrap().destiny =
+            vec![d(ids[0], true, false), d(ids[1], false, true)];
+        assert_eq!(destiny_rules(&styles, &icons), Ok(()));
+        styles.champions.get_mut(&champion).unwrap().destiny =
+            vec![d(ids[0], true, false), d(ids[1], true, false)];
+        let err = destiny_rules(&styles, &icons).unwrap_err();
+        assert!(err.contains("a second is the best alone"), "{err}");
+    }
+
     #[test]
     fn the_shipped_list_gives_paths_and_fourth_items_with_names_icons_and_gold() {
         use augur_core::icons::Icons;
@@ -1109,12 +1248,7 @@ mod tests {
         let (list, warnings) = StylePack::from_json(json).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
         let icons = Icons::decode(include_bytes!("../../../data/icons.bin")).unwrap();
-        // A name, an icon and the gold of a finished item (so never boots).
-        let shown = |id: &i64| {
-            list.items.contains_key(id)
-                && icons.png.contains_key(id)
-                && list.item_gold.get(id).is_some_and(|g| *g >= items::FINISHED_GOLD)
-        };
+        let shown = |id: &i64| shown(&list, &icons, *id);
         let with_builds: Vec<&ChampionData> =
             list.champions.values().filter(|c| !c.builds.is_empty()).collect();
         let two = with_builds.iter().filter(|c| c.paths.len() >= 2).count();
@@ -1212,6 +1346,7 @@ mod tests {
         items: Items,
         core_builds: BTreeMap<i64, Vec<i64>>,
         wod: BTreeMap<i64, Vec<crate::wod::Row>>,
+        best: crate::arammeta::Picks,
         main_build: BTreeMap<i64, Family>,
         builds: BTreeMap<i64, ChampionBuilds>,
         cards: BTreeMap<i64, Vec<Vec<i64>>>,
@@ -1273,6 +1408,7 @@ mod tests {
             items: Items::parse(ITEMS_SAMPLE).unwrap(),
             core_builds: BTreeMap::from([(1, vec![3118, 4629, 3161, 9999])]),
             wod: BTreeMap::new(),
+            best: crate::arammeta::Picks::default(),
             main_build: BTreeMap::new(),
             builds: BTreeMap::new(),
             cards: BTreeMap::new(),
@@ -1329,6 +1465,7 @@ mod tests {
             spells: &spells,
             core_builds: &f.core_builds,
             wod: &f.wod,
+            best: &f.best,
             main_build: &f.main_build,
             builds: &f.builds,
             cards: &f.cards,
@@ -1720,6 +1857,95 @@ mod tests {
         assert_eq!(s.items[&4646], "Stormsurge");
         assert_eq!(s.item_gold.get(&4646), Some(&2800), "a finished item you may own first");
         assert!(built.json.contains(r#""wod": [4629, 3118, 3161]"#), "{}", built.json);
+    }
+
+    fn picks(list: &[(i64, crate::arammeta::Pick)]) -> crate::arammeta::Picks {
+        crate::arammeta::Picks { by_champion: list.iter().copied().collect(), ..Default::default() }
+    }
+
+    #[test]
+    fn destiny_shows_aramhex_s_most_built_then_arammeta_s_pick_each_with_a_rate() {
+        let mut sample: serde_json::Value = serde_json::from_str(BUILD_ITEMS).unwrap();
+        let data = sample["data"].as_object_mut().unwrap();
+        data.insert(
+            "4646".into(),
+            serde_json::json!({"name": "Stormsurge", "maps": {"12": true},
+                               "gold": {"purchasable": true, "total": 2800}}),
+        );
+        data.insert(
+            "3065".into(),
+            serde_json::json!({"name": "Spirit Visage", "maps": {"12": true}, "from": ["3802"],
+                               "gold": {"purchasable": true, "total": 2700}}),
+        );
+        let row = |item, games, wins| crate::wod::Row { item, games, wins: Some(wins) };
+        let pick = |item, pick, wr| crate::arammeta::Pick { item, pick, wr };
+        let d = |id, rate, built, best| DestinyItem { id, rate, built, best };
+        let f = Fixture {
+            items: Items::parse(&sample.to_string()).unwrap(),
+            wod: BTreeMap::from([
+                (1, vec![row(4629, 20_000, 11_000), row(3118, 15_000, 8_000)]),
+                (12, vec![row(4646, 3_000, 1_500)]),
+            ]),
+            best: picks(&[
+                (1, pick(3118, 0.5, 0.6)),
+                (12, pick(4646, 0.9, 0.7)),
+                (122, pick(3065, 0.3, 0.55)),
+            ]),
+            ..with_builds()
+        };
+        let built = run_fixture(EDITS, None, &Auto::default(), &f).unwrap();
+        let c = &built.styles.champions;
+        assert_eq!(
+            c[&1].destiny,
+            vec![d(4629, Some(5500), true, false), d(3118, Some(5333), false, true)],
+            "AramHex's rate for the pick too, since AramHex has a row for it"
+        );
+        assert_eq!(c[&12].destiny, vec![d(4646, Some(5000), true, true)], "the same item: one entry");
+        assert_eq!(
+            c[&122].destiny,
+            vec![d(3065, Some(5500), false, true)],
+            "no AramHex row: AramMeta's rate"
+        );
+        assert_eq!(
+            built.styles.items.get(&3065).map(String::as_str),
+            Some("Spirit Visage"),
+            "only destiny names it"
+        );
+        assert_eq!(built.styles.item_gold.get(&3065), Some(&2700));
+        assert!(
+            built.styles.parts.get(&3802).is_some_and(|v| v.contains(&3065)),
+            "a pick only Destiny shows still brings its parts: {:?}",
+            built.styles.parts
+        );
+        assert_eq!(c[&1].wod, vec![4629, 3118], "wod as before");
+    }
+
+    #[test]
+    fn a_thin_or_unsold_pick_leaves_aramhex_s_item_alone() {
+        let row = |item, games, wins| crate::wod::Row { item, games, wins: Some(wins) };
+        let pick = |item, pick, wr| crate::arammeta::Pick { item, pick, wr };
+        let f = Fixture {
+            wod: BTreeMap::from([
+                (1, vec![row(4629, 20_000, 11_000)]),
+                (12, vec![row(3118, 3_000, 1_500)]),
+                (122, vec![crate::wod::Row { item: 3161, games: 2_000, wins: None }]),
+            ]),
+            best: picks(&[(1, pick(3161, 0.19, 0.6)), (12, pick(9999, 0.9, 0.7))]),
+            ..with_builds()
+        };
+        let built = run_fixture(EDITS, None, &Auto::default(), &f).unwrap();
+        let ids = |id: i64| built.styles.champions[&id].destiny.iter().map(|e| e.id).collect::<Vec<_>>();
+        assert_eq!(
+            (ids(1), ids(12)),
+            (vec![4629], vec![3118]),
+            "under the floor; not an item the Abyss sells"
+        );
+        assert_eq!(
+            built.styles.champions[&122].destiny[0].rate, None,
+            "a row without wins: no rate, never 0 %"
+        );
+        let line = &built.destiny_line;
+        assert!(line.contains("under 0.2: 1") && line.contains("not sold: 1"), "{line}");
     }
 
     #[test]

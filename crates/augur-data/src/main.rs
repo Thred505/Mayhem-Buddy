@@ -353,6 +353,7 @@ fn build_styles(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("data/styles.json: {e}")),
     };
+    let best = arammeta::Picks::default();
     let game = style_build::GameData {
         pack,
         patch: &patch,
@@ -365,6 +366,7 @@ fn build_styles(
         spells: &spell_names,
         core_builds: &core_builds,
         wod: &wod,
+        best: &best,
         main_build: &digest.main_build,
         builds: &digest.builds,
         cards: &cards,
@@ -375,7 +377,7 @@ fn build_styles(
         auto: &auto,
     };
     let built = style_build::build(&edits, &game, previous.as_deref())?;
-    write(&review_file("wod-items.md"), &wod::report(pack, &wod, &built.styles))?;
+    write(&review_file("wod-items.md"), &wod::report(pack, &wod, &built.styles, &best))?;
     let item_paths = paths::report(pack, &built.styles, &digest.paths, &aramhex_rows, &built.fallback);
     write(&review_file("item-paths.md"), &item_paths.text)?;
     write(&review_file("card-text.md"), &card_text::review(&built.held))?;
@@ -482,6 +484,7 @@ fn build_styles(
         // Some lines already carry the prefix.
         println!("{}{w}", if w.starts_with("reasons:") { "" } else { "reasons: " });
     }
+    println!("{}", built.destiny_line);
     for line in &built.log {
         println!("{line}");
     }
