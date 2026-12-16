@@ -12,7 +12,7 @@
 
 use crate::combo::{BODY, LABEL, NUMBER, TITLE};
 use augur_core::bench::LABEL_GAP;
-use augur_core::combo::Combo;
+use augur_core::combo::{Combo, Track};
 use augur_core::geometry::{self, PickAt};
 use augur_core::notes::ITEMS;
 use augur_core::overlay::Look;
@@ -727,7 +727,8 @@ pub fn pip_scale(size: f32, s: Scale) -> f32 {
 pub struct PickPlace {
     /// The tracker, on the glanced scale, its title on the pick title's row (`pick_title`), so
     /// every row under it sits lower than in the fight; with a cooldowns row, its rows under the
-    /// progress row sit that row lower. `None` with no tracker drawn.
+    /// progress row sit that row lower. A chain's needs row is the plan's column wide. `None` with
+    /// no tracker drawn.
     pub combo: Option<ComboPlace>,
     /// The pick title's row, the plan's column wide: the title, cut to leave room for the marks
     /// after it (`pick_marks`). `None` with no tracker drawn.
@@ -841,7 +842,15 @@ fn stack_pick(c: Option<&Combo>, spot: Pos2, col: f32, rows: (usize, bool, usize
     let (plan_rows, cooldown_row, why_rows) = (rows.0.min(PLAN_ROWS), rows.1, rows.2.min(WHY_ROWS));
     let line = s.row(COMBO_LINE, BODY);
     let title = pick_title(s) * COMBO_TITLE / TITLE;
-    let combo = c.map(|c| stack_combo(c, 0, s, spot, title, if cooldown_row { line } else { 0.0 }));
+    let combo = c.map(|c| {
+        let mut p = stack_combo(c, 0, s, spot, title, if cooldown_row { line } else { 0.0 });
+        // A chain's picks left run the plan's column wide, as its plan would; a goal's row keeps
+        // the tracker's, which its cooldowns are judged against.
+        if matches!(c.track, Some(Track::Needs { .. })) {
+            p.track = p.track.map(|r| Rect::from_min_size(r.min, vec2(col, r.height())));
+        }
+        p
+    });
     let head = combo.as_ref().map(|p| Rect::from_min_size(p.title.min, vec2(col, p.title.height())));
     // Right under the progress row (the title without one), where the tracker left it room.
     let cooldowns = cooldown_row.then(|| {
@@ -873,7 +882,9 @@ fn stack_pick(c: Option<&Combo>, spot: Pos2, col: f32, rows: (usize, bool, usize
         _ => Rect::NOTHING,
     };
     let margin = s.fixed(COMBO_INK_MARGIN);
-    let ink = [head, cooldowns, plan, why]
+    // The progress row too: a chain's runs past the tracker's column.
+    let track = combo.as_ref().and_then(|p| p.track);
+    let ink = [head, track, cooldowns, plan, why]
         .into_iter()
         .flatten()
         .fold(combo.as_ref().map_or(Rect::NOTHING, |p| p.ink), |ink, r| ink.union(r.expand(margin)));

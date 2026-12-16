@@ -524,7 +524,7 @@ fn same(a: Rect, b: Rect) -> bool {
 
 /// A chain with no rows added keeps the tracker's own shade: each row is the fight's moved down by
 /// the pick title row's growth (+7.5 at 1080p, +5 at 576p), the shade is the tracker's own over
-/// them, and the head runs the plan's column wide.
+/// them, and the head and the needs row run the plan's column wide.
 #[test]
 fn a_chain_with_no_rows_added_keeps_the_tracker_s_own_shade_under_the_pick_title() {
     for (w, h, growth) in [(1920, 1080, 7.5), (1024, 576, 5.0)] {
@@ -537,7 +537,11 @@ fn a_chain_with_no_rows_added_keeps_the_tracker_s_own_shade_under_the_pick_title
         let down = |r: Rect| r.translate(vec2(0.0, growth));
         let longer = |r: Rect| Rect { max: r.max + vec2(0.0, growth), ..r };
         assert!(same(tracker.title, longer(fight.title)), "{w}x{h}: {:?}", tracker.title);
-        assert!(same(tracker.track.expect("needs"), down(fight.track.expect("needs"))), "{w}x{h}");
+        // The needs row: the fight's moved down, its top, left and height, the plan's column wide.
+        let needs = down(fight.track.expect("needs"));
+        let wide = Rect::from_min_size(needs.min, vec2(at.col, needs.height()));
+        assert!(at.col > needs.width(), "{w}x{h}: the plan's column is the wider");
+        assert!(same(tracker.track.expect("needs"), wide), "{w}x{h}: {:?}", tracker.track);
         assert_eq!((tracker.icons.len(), tracker.condition, fight.condition), (3, None, None));
         for (a, b) in tracker.icons.iter().zip(&fight.icons) {
             assert!(same(*a, down(*b)), "{w}x{h}");
@@ -610,6 +614,8 @@ fn the_rows_under_the_pick_title_move_down_by_its_row_s_growth() {
         for (a, b) in tops(&pick).into_iter().zip(tops(&fight)) {
             assert!(near(a, b + growth), "{w}x{h}: {a} against {b}");
         }
+        // A goal's row keeps the tracker's column: its cooldowns are judged against that.
+        assert_eq!(pick.track.map(|r| r.width()), fight.track.map(|r| r.width()), "{w}x{h}");
     }
     // A champion style's two-row tip goes at the pick: its icons move up 34 − 7.5 = 26.5 at 1080p.
     let (s, at) = (Scale::new(1080, 1.0), fits(1920, 1080, Three, &Look::default()).expect("fits"));

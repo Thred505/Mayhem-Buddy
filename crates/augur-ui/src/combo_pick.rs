@@ -70,6 +70,16 @@ fn chain() -> Combo {
     }
 }
 
+/// A chain's picks left, more than any column holds.
+const MANY: [&str; 6] =
+    ["Magic Missile", "Goliath", "Tank Engine", "Giant Slayer", "Celestial Body", "Ice Cold"];
+
+/// A chain at a pick with `MANY` picks left.
+fn long_chain() -> Combo {
+    let picks = MANY.iter().map(|p| p.to_string()).collect();
+    Combo { track: Some(Track::Needs { picks, progress: Progress::Far }), ..chain() }
+}
+
 const PLAY: &str = "Alternate your two loop spells; keep the others ready so every refund lands on the loop.";
 const WHY: &str = "Goliath, Tank Engine and Heartsteel make you huge, size stretches Tongue Lash, and \
                    Riftmaker turns health into AP.";
@@ -329,7 +339,9 @@ fn every_shape_of_a_block_lies_inside_its_mask_at_any_size_and_windows_scale() {
     let blocks: Vec<Box<dyn Fn(PickAt) -> PickBlock>> = vec![
         Box::new(tracker(archmage(), ChainCount { picked: 1, full: 3 })),
         Box::new(tracker(five, ChainCount { picked: 2, full: 5 })),
-        Box::new(tracker(chain(), ChainCount { picked: 1, full: 6 })),
+        Box::new(tracker(long_chain(), ChainCount { picked: 1, full: 6 })),
+        // No rows added: the tracker's own shade, its head and needs row the plan's column wide.
+        Box::new(|at: PickAt| block(at, Some(long_chain()))),
         Box::new(alone),
     ];
     let mut cases = 0;
@@ -364,7 +376,7 @@ fn every_shape_of_a_block_lies_inside_its_mask_at_any_size_and_windows_scale() {
             }
         }
     }
-    assert_eq!(cases, 7 * 4 * 2);
+    assert_eq!(cases, 7 * 5 * 2);
 }
 
 #[test]
@@ -380,6 +392,39 @@ fn a_chain_with_no_rows_added_paints_the_tracker_s_own_shade_once() {
     assert_eq!(ink(&shapes, "needs Goliath, Tank Engine").pos, p.combo.as_ref().unwrap().track.unwrap().min);
     // Nothing at all to draw: nothing drawn (its mask stays blanked).
     assert!(painted(&on(1920, 1080, look, block(at(1920, 1080, &look), None)), 1.0).is_empty());
+}
+
+#[test]
+fn a_chain_s_needs_row_shows_the_most_picks_that_fit_the_plan_s_column() {
+    for (w, h) in [(1920, 1080), (1024, 576)] {
+        let look = Look::default();
+        let o = on(w, h, look, block(at(w, h, &look), Some(long_chain())));
+        let shapes = painted(&o, 1.0);
+        let rect = placed(&o, 1.0, &shapes).combo.expect("a tracker").track.expect("the needs row");
+        let col = o.pick.as_ref().unwrap().at.col;
+        assert!(near(rect.width(), col), "{w}x{h}: {rect:?}, the plan's column wide");
+        let row = ink_starting(&shapes, "needs ").expect("the needs row");
+        assert_eq!(row.pos, rect.min);
+        assert!(row.galley.size().x <= col + 0.01, "{w}x{h}: inside the plan's column");
+        let text = row.galley.text();
+        let shown = text.trim_start_matches("needs ").trim_end_matches('…').split(", ").count();
+        assert!(text.ends_with('…') && shown < MANY.len(), "{w}x{h}: {text:?}");
+        // The row with the first `k` picks whole, as wide as it runs.
+        let s = scale(&o, 1.0);
+        let whole = |k: usize| {
+            let track = Track::Needs {
+                picks: MANY[..k].iter().map(|p| p.to_string()).collect(),
+                progress: Progress::Far,
+            };
+            measured(|painter| {
+                let wide = Rect::from_min_size(Pos2::ZERO, vec2(10_000.0, rect.height()));
+                track_line(painter, &track, wide, s, None).map_or(0.0, |g| g.size().x)
+            })
+        };
+        // The most picks that fit: one more runs past the column; fewer would fit the tracker's.
+        assert!(whole(shown + 1) > col, "{w}x{h}: {text:?}: one more pick fits {col}");
+        assert!(whole(shown) > s.len(COMBO_WIDTH), "{w}x{h}: {text:?} fits the tracker's column too");
+    }
 }
 
 #[test]
@@ -943,4 +988,43 @@ fn every_shipped_play_line_and_why_fits_whole_in_four_rows_at_1080p_and_576p_cut
         "576p, col × 0.92: plans cut {plans_cut} of {p}, whys {alone} of {w}, named {named}; hold: {hold}"
     );
     assert!(control);
+    // A style with no play line says what's left in its needs row: the members left after its
+    // first pick, at 1080p and 100 %, in the plan's column (× 0.92) and the tracker's 240 before.
+    let pack = augur_core::pack::DataPack::from_json(include_str!("../../../data/starter.json"))
+        .expect("the shipped pack loads");
+    let mut fitted = list.clone();
+    fitted.retain_known(&pack);
+    let left: Vec<Vec<String>> = fitted
+        .styles
+        .iter()
+        .filter(|s| s.play.trim().is_empty() && s.full > 1)
+        .map(|s| {
+            let members = s.core.iter().chain(&s.support).skip(1);
+            members.filter_map(|id| pack.augment(*id).map(|a| a.name.clone())).collect::<Vec<_>>()
+        })
+        .filter(|left| !left.is_empty())
+        .collect();
+    assert!(left.len() >= 200, "{} needs rows", left.len());
+    let s = Scale::new(1080, 1.0).glanced();
+    let cut = |width: f32| {
+        measured(|painter| {
+            let rect = Rect::from_min_size(Pos2::ZERO, vec2(width, s.row(COMBO_TRACK, NUMBER)));
+            let cut = |picks: &Vec<String>| {
+                let track = Track::Needs { picks: picks.clone(), progress: Progress::Far };
+                let line = track_line(painter, &track, rect, s, None).expect("a row");
+                line.text() != format!("needs {}", picks.join(", "))
+            };
+            Some(left.iter().filter(|picks| cut(picks)).count())
+        })
+        .expect("measured")
+    };
+    let col = at(1920, 1080, &Look::default()).col * 0.92;
+    let (n, wide, narrow) = (left.len(), cut(col), cut(s.len(COMBO_WIDTH)));
+    println!(
+        "1080p needs rows, {n} styles with no play line: in col × 0.92 ({col}) {} whole, {wide} cut; \
+         in the tracker's 240 {} whole, {narrow} cut",
+        n - wide,
+        n - narrow
+    );
+    assert!(wide <= narrow, "the plan's column cuts no more rows than the tracker's");
 }
