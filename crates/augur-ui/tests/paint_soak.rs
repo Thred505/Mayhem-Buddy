@@ -268,6 +268,21 @@ fn two_thousand_passes_keep_textures_galleys_memory_and_heap_flat() {
         paint(ui.painter(), &pick, icons)
     });
 
+    let mut chain = pick_scene(&item_ids);
+    if let Some(b) = chain.pick.as_mut() {
+        (b.plan, b.why, b.maxed, b.cooldowns) = (None, None, None, vec![]);
+        b.count = Some(ChainCount { picked: 1, full: 5 });
+        if let Some(c) = b.combo.as_mut() {
+            c.track = Some(Track::Needs {
+                picks: ["Magic Missile", "Goliath", "Tank Engine", "Giant Slayer"].map(String::from).to_vec(),
+                progress: Progress::Far,
+            });
+        }
+    }
+    soak("three cards + the pick block, a chain with no play line wrapping its needs", |_, ui, icons| {
+        paint(ui.painter(), &chain, icons)
+    });
+
     let four = four_cards_scene();
     soak("four cards + card lines with a why", |_, ui, icons| paint(ui.painter(), &four, icons));
 

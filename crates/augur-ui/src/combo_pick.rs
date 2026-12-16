@@ -5,8 +5,8 @@
 use super::*;
 use crate::fonts::UiFaces;
 use crate::place::{
-    COMBO_TRACK, COMBO_WIDTH, PIP, PIP_GAP, PIP_STEP, PIP_UP, PLAN_ROW, PLAN_ROWS, PLAN_TYPE, PickPlace,
-    WHY_ROWS, pick_fits, pick_rows, pick_title, pip_scale,
+    COMBO_TRACK, COMBO_WIDTH, NEEDS_ROWS, PIP, PIP_GAP, PIP_STEP, PIP_UP, PLAN_ROW, PLAN_ROWS, PLAN_TYPE,
+    PickPlace, WHY_ROWS, pick_fits, pick_rows, pick_title, pip_scale,
 };
 use augur_core::combo::ChainCount;
 use augur_core::geometry::{self, Layout, PickAt};
@@ -349,6 +349,8 @@ fn every_shape_of_a_block_lies_inside_its_mask_at_any_size_and_windows_scale() {
         Box::new(tracker(five, ChainCount { picked: 2, full: 5 })),
         Box::new(tracker(long_chain(), ChainCount { picked: 1, full: 6 })),
         // No rows added: the tracker's own shade, its head and needs row the plan's column wide.
+        Box::new(|at: PickAt| block(at, Some(chain()))),
+        // No play line: its needs wrap, one shade over them.
         Box::new(|at: PickAt| block(at, Some(long_chain()))),
         Box::new(alone),
     ];
@@ -384,7 +386,7 @@ fn every_shape_of_a_block_lies_inside_its_mask_at_any_size_and_windows_scale() {
             }
         }
     }
-    assert_eq!(cases, 7 * 5 * 3);
+    assert_eq!(cases, 7 * 6 * 3);
 }
 
 #[test]
@@ -403,10 +405,11 @@ fn a_chain_with_no_rows_added_paints_the_tracker_s_own_shade_once() {
 }
 
 #[test]
-fn a_chain_s_needs_row_shows_the_most_picks_that_fit_the_plan_s_column() {
+fn a_chain_s_needs_row_shows_the_most_picks_that_fit_the_plan_s_column_beside_a_play_line() {
     for (w, h) in [(1920, 1080), (1024, 576)] {
         let look = Look::default();
-        let o = on(w, h, look, block(at(w, h, &look), Some(long_chain())));
+        let beside = PickBlock { plan: Some(PLAY.into()), ..block(at(w, h, &look), Some(long_chain())) };
+        let o = on(w, h, look, beside);
         let shapes = painted(&o, 1.0);
         let rect = placed(&o, 1.0, &shapes).combo.expect("a tracker").track.expect("the needs row");
         let col = o.pick.as_ref().unwrap().at.col;
@@ -415,6 +418,8 @@ fn a_chain_s_needs_row_shows_the_most_picks_that_fit_the_plan_s_column() {
         assert_eq!(row.pos, rect.min);
         assert!(row.galley.size().x <= col + 0.01, "{w}x{h}: inside the plan's column");
         let text = row.galley.text();
+        assert!(!text.contains('\n') && row.galley.rows.len() == 1, "{w}x{h}: one row beside a play line");
+        assert!(near(rect.height(), scale(&o, 1.0).row(COMBO_TRACK, NUMBER)));
         let shown = text.trim_start_matches("needs ").trim_end_matches('…').split(", ").count();
         assert!(text.ends_with('…') && shown < MANY.len(), "{w}x{h}: {text:?}");
         // The row with the first `k` picks whole, as wide as it runs.
@@ -432,6 +437,104 @@ fn a_chain_s_needs_row_shows_the_most_picks_that_fit_the_plan_s_column() {
         // The most picks that fit: one more runs past the column; fewer would fit the tracker's.
         assert!(whole(shown + 1) > col, "{w}x{h}: {text:?}: one more pick fits {col}");
         assert!(whole(shown) > s.len(COMBO_WIDTH), "{w}x{h}: {text:?} fits the tracker's column too");
+    }
+}
+
+#[test]
+fn a_chain_with_no_play_line_wraps_its_needs_whole_members_into_rows_under_the_column() {
+    for (w, h) in [(1920, 1080), (1024, 576)] {
+        let look = Look::default();
+        let o = on(w, h, look, block(at(w, h, &look), Some(long_chain())));
+        let shapes = painted(&o, 1.0);
+        let rect = placed(&o, 1.0, &shapes).combo.expect("a tracker").track.expect("the needs row");
+        let row = ink_starting(&shapes, "needs ").expect("the needs row");
+        let col = o.pick.as_ref().unwrap().at.col;
+        let text = row.galley.text().to_owned();
+        let rows: Vec<&str> = text.split('\n').collect();
+        assert!(rows.len() > 1 && rows.len() <= NEEDS_ROWS, "{w}x{h}: {text:?}");
+        assert_eq!(row.galley.rows.len(), rows.len(), "{w}x{h}: one galley row a line");
+        assert!(near(rect.height(), rows.len() as f32 * scale(&o, 1.0).row(COMBO_TRACK, NUMBER)));
+        assert_eq!(row.pos, rect.min, "{w}x{h}: at the progress row's top-left");
+        assert!(row.galley.size().x <= col + 0.01, "{w}x{h}: inside the plan's column");
+        // Whole members, in order, ", " between them, "," at a row's end, flush left.
+        let shown = text.trim_start_matches("needs ").trim_end_matches('…').replace(",\n", ", ");
+        let shown: Vec<&str> = shown.split(", ").collect();
+        assert_eq!(shown, MANY[..shown.len()].to_vec(), "{w}x{h}: {text:?}");
+        assert_eq!(text.ends_with('…'), shown.len() < MANY.len(), "{w}x{h}: {text:?}");
+        for r in &rows[..rows.len() - 1] {
+            assert!(r.ends_with(','), "{w}x{h}: {r:?} continues");
+        }
+    }
+}
+
+#[test]
+fn needs_rows_end_with_an_ellipsis_past_the_cap_and_never_drop_a_member_unseen() {
+    let s = Scale::new(1080, 1.0).glanced();
+    measured(|painter| {
+        let row = s.row(COMBO_TRACK, NUMBER);
+        let quiet = sans(fonts::strong(s.text(BODY)), QUIET, row);
+        let big = sans(fonts::strong(s.text(NUMBER)), FAR, row);
+        let w = |t: &str, f: &TextFormat| measure(painter, &f.font_id)(t);
+        let names = |v: &[&str]| v.iter().map(|p| p.to_string()).collect::<Vec<String>>();
+        // Past the cap: "…" after the last that fits.
+        let many: Vec<String> = (0..40).map(|i| format!("Augment {i}")).collect();
+        let (g, rows) = needs_line(painter, &many, &quiet, &big, 276.0, NEEDS_ROWS);
+        assert_eq!(rows, NEEDS_ROWS);
+        assert!(g.text().ends_with('…') && g.size().x <= 276.01, "{:?}", g.text());
+        // A first member too long for any row, alone: cut inside, one row, nothing after it.
+        let long = names(&[&"Supercalifragilistic".repeat(3)]);
+        let (g, rows) = needs_line(painter, &long, &quiet, &big, 276.0, NEEDS_ROWS);
+        assert_eq!(rows, 1, "{:?}", g.text());
+        assert!(g.size().x <= 276.01 && g.text().ends_with('…'), "{:?}", g.text());
+        // Too long, with a member after it: cut inside, "…", and the rest ends there.
+        let long = names(&[&"Supercalifragilistic".repeat(3), "Goliath"]);
+        let (g, _) = needs_line(painter, &long, &quiet, &big, 276.0, NEEDS_ROWS);
+        assert!(
+            g.size().x <= 276.01 && g.text().ends_with('…') && !g.text().contains("Goliath"),
+            "{:?}",
+            g.text()
+        );
+        // A second member that fits a row alone but not with its "," (or its "…" on the last
+        // row): never whole and silent. The width is the member's own plus half a comma.
+        let wide = "Supercalifragilistic";
+        let width = w(wide, &big) + w(",", &quiet) / 2.0;
+        let picks = names(&["Goliath", wide, "Tank Engine"]);
+        for rows in [2, NEEDS_ROWS] {
+            let (g, taken) = needs_line(painter, &picks, &quiet, &big, width, rows);
+            let text = g.text();
+            assert!(text.starts_with("needs Goliath,\n"), "{rows}: {text:?}");
+            assert!(text.ends_with('…') && !text.contains("Tank Engine"), "{rows}: {text:?}");
+            assert!(g.size().x <= width + 0.01 && taken == 2, "{rows}: {text:?} in {taken}");
+        }
+        Some(())
+    })
+    .expect("measured");
+}
+
+#[test]
+fn needs_that_fit_one_row_or_none_draw_the_row_they_always_did() {
+    // Whole on one row, with no picks, or one pick too long: `needs_line` lays out the very job
+    // `track_line` does (formats too), so such a chain looks as it did.
+    let s = Scale::new(1080, 1.0).glanced();
+    let long = "Supercalifragilistic".repeat(3);
+    // `chain()`'s two picks fit 240 on one row (about 181 px in egui's default face).
+    let lists: [&[&str]; 4] = [&[], &["Goliath"], &["Goliath", "Tank Engine"], &[&long]];
+    for width in [240.0, 300.0] {
+        for picks in lists {
+            let picks: Vec<String> = picks.iter().map(|p| p.to_string()).collect();
+            let (rows, now, before) = measured(|painter| {
+                let row = s.row(COMBO_TRACK, NUMBER);
+                let quiet = sans(fonts::strong(s.text(BODY)), QUIET, row);
+                let big = sans(fonts::strong(s.text(NUMBER)), NEAR, row);
+                let (g, rows) = needs_line(painter, &picks, &quiet, &big, width, NEEDS_ROWS);
+                let track = Track::Needs { picks: picks.clone(), progress: Progress::Near };
+                let rect = Rect::from_min_size(Pos2::ZERO, vec2(width, row));
+                let today = track_line(painter, &track, rect, s, None).expect("a row");
+                (rows, format!("{:?}", g.job), format!("{:?}", today.job))
+            });
+            assert_eq!(rows, 1, "{width}: {picks:?} takes one row");
+            assert_eq!(now, before, "{width}: {picks:?}");
+        }
     }
 }
 
@@ -1015,16 +1118,20 @@ fn every_shipped_play_line_and_why_fits_whole_in_four_rows_at_1080p_and_576p_cut
         .expect("the shipped pack loads");
     let mut fitted = list.clone();
     fitted.retain_known(&pack);
-    let left: Vec<Vec<String>> = fitted
+    let named: Vec<(String, Vec<String>)> = fitted
         .styles
         .iter()
         .filter(|s| s.play.trim().is_empty() && s.full > 1)
         .map(|s| {
             let members = s.core.iter().chain(&s.support).skip(1);
-            members.filter_map(|id| pack.augment(*id).map(|a| a.name.clone())).collect::<Vec<_>>()
+            (
+                s.name.clone(),
+                members.filter_map(|id| pack.augment(*id).map(|a| a.name.clone())).collect::<Vec<_>>(),
+            )
         })
-        .filter(|left| !left.is_empty())
+        .filter(|(_, left)| !left.is_empty())
         .collect();
+    let left: Vec<Vec<String>> = named.iter().map(|(_, l)| l.clone()).collect();
     assert!(left.len() >= 200, "{} needs rows", left.len());
     let s = Scale::new(1080, 1.0).glanced();
     let cut = |width: f32| {
@@ -1048,4 +1155,52 @@ fn every_shipped_play_line_and_why_fits_whole_in_four_rows_at_1080p_and_576p_cut
         n - narrow
     );
     assert!(wide <= narrow, "the plan's column cuts no more rows than the tracker's");
+    // After: `needs_line` wraps them onto up to `NEEDS_ROWS` rows, as the painter does. Whole = the
+    // text with ",\n" turned into ", " is every pick; the rows each takes are counted.
+    let wrapped = |height: i32, width: f32| {
+        let s = Scale::new(height, 1.0).glanced();
+        measured(|painter| {
+            let row = s.row(COMBO_TRACK, NUMBER);
+            let quiet = sans(fonts::strong(s.text(BODY)), QUIET, row);
+            let big = sans(fonts::strong(s.text(NUMBER)), progress_color(Progress::Far), row);
+            let mut used = [0usize; NEEDS_ROWS + 1];
+            let mut cut = 0;
+            let mut by_rows: Vec<(usize, &str)> = vec![];
+            for (name, picks) in &named {
+                let (g, rows) = needs_line(painter, picks, &quiet, &big, width, NEEDS_ROWS);
+                used[rows] += 1;
+                by_rows.push((rows, name));
+                if g.text().replace(",\n", ", ") != format!("needs {}", picks.join(", ")) {
+                    cut += 1;
+                }
+            }
+            let names = |k: usize| {
+                by_rows.iter().filter(|(r, _)| *r == k).map(|(_, n)| n.to_string()).collect::<Vec<_>>()
+            };
+            Some((cut, used, names(2), (3..=NEEDS_ROWS).flat_map(names).collect::<Vec<_>>()))
+        })
+        .expect("measured")
+    };
+    for (height, col, label) in
+        [(1080, col, "1080p"), (576, at(1024, 576, &Look::default()).col * 0.92, "576p")]
+    {
+        let (cut, used, _, _) = wrapped(height, col);
+        println!(
+            "{label} needs rows, {n} styles with no play line: 1 row {} whole / {wide} cut; in {NEEDS_ROWS} rows {} / {cut} \
+             (rows 1: {}, 2: {}, 3: {}, 4: {})",
+            n - wide,
+            n - cut,
+            used[1],
+            used[2],
+            used[3],
+            used[4]
+        );
+        if height == 1080 {
+            assert_eq!(cut, 0, "at 1080p every style's needs are whole in {NEEDS_ROWS} rows");
+        }
+    }
+    // Candidates for a preview scene, at 1080p in the full column (egui's default face; the
+    // previews' DejaVu Sans Bold runs about 28 % wider).
+    let (_, _, two, more) = wrapped(1080, col / 0.92);
+    println!("1080p, full column: 2 rows {two:?}; 3+ rows {more:?}");
 }

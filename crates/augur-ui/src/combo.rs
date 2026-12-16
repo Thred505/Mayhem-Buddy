@@ -95,8 +95,9 @@ pub(crate) enum Body<'a> {
     /// The fight's: the title cut to the column, and the tip as `paint_at` balanced it.
     Fight { tip: Option<String> },
     /// The pick block's: the louder title across `head` (the plan's column wide) with the chain's
-    /// `count` after it (`pick_head`), and `suffix` after a stat's target on the progress row.
-    Pick { head: Rect, count: Option<ChainCount>, suffix: Option<&'a str> },
+    /// `count` after it (`pick_head`), `suffix` after a stat's target on the progress row, and a
+    /// chain's `needs` as `paint_pick` filled them (`needs_line`), drawn in place of the row.
+    Pick { head: Rect, count: Option<ChainCount>, suffix: Option<&'a str>, needs: Option<Arc<Galley>> },
 }
 
 /// `combo` at its place `p`, all but its shade: the title's row, the progress row, the rank to
@@ -109,20 +110,21 @@ pub(crate) fn paint_body_at(
     s: Scale,
     icons: &mut ItemIcons,
 ) {
-    let (tip, suffix) = match body {
+    let (tip, suffix, needs) = match body {
         Body::Fight { tip } => {
             title(painter, combo, p, s);
-            (tip, None)
+            (tip, None, None)
         }
-        Body::Pick { head, count, suffix } => {
+        Body::Pick { head, count, suffix, needs } => {
             pick_head(painter, combo, head, count, s);
-            (None, suffix)
+            (None, suffix, needs)
         }
     };
     let body = fonts::strong(s.text(BODY));
-    // A blank row (a kept build's goal) keeps its place and draws nothing.
+    // A blank row (a kept build's goal) keeps its place and draws nothing; a chain's needs at a
+    // pick come filled.
     if let (Some(track), Some(rect)) = (&combo.track, p.track)
-        && let Some(line) = track_line(painter, track, rect, s, suffix)
+        && let Some(line) = needs.or_else(|| track_line(painter, track, rect, s, suffix))
     {
         outlined_at(painter, &line, rect.min, None, SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
     }
@@ -315,6 +317,82 @@ fn track_line(
         }
     };
     Some(line)
+}
+
+/// A chain's picks left after "needs " in at most `rows` rows `width` wide, for the pick block:
+/// each row as many whole picks as fit, ", " between them and "," at a row's end; past the last
+/// row, "…" after the last that fits with it. A pick that doesn't fit its row with its mark is cut
+/// inside and ends the list, with "…" whenever picks are left after it. On one row, whole, it's
+/// `track_line`'s row. The galley and the rows it takes.
+fn needs_line(
+    painter: &Painter,
+    picks: &[String],
+    quiet: &TextFormat,
+    big: &TextFormat,
+    width: f32,
+    rows: usize,
+) -> (Arc<Galley>, usize) {
+    let rows = rows.max(1);
+    // One row: "needs " first on the first, its picks, then `end`.
+    let row_job = |job: &mut LayoutJob, first: bool, line: &[String], end: &str| {
+        if first {
+            job.append("needs ", 0.0, quiet.clone());
+        }
+        for (i, pick) in line.iter().enumerate() {
+            if i > 0 {
+                job.append(", ", 0.0, quiet.clone());
+            }
+            job.append(pick, 0.0, big.clone());
+        }
+        if !end.is_empty() {
+            job.append(end, 0.0, quiet.clone());
+        }
+    };
+    let fits = |first: bool, line: &[String], end: &str| {
+        let mut job = LayoutJob::default();
+        row_job(&mut job, first, line, end);
+        painter.layout_job(job).size().x <= width
+    };
+    let mut job = LayoutJob::default();
+    let (mut from, mut taken) = (0, 0);
+    while taken < rows && from < picks.len() {
+        let (first, last) = (taken == 0, taken + 1 == rows);
+        let end = |k: usize| match (from + k < picks.len(), last) {
+            (false, _) => "",
+            (true, true) => "…",
+            (true, false) => ",",
+        };
+        let k = (1..=picks.len() - from).rev().find(|&k| fits(first, &picks[from..from + k], end(k)));
+        if !first {
+            job.append("\n", 0.0, quiet.clone());
+        }
+        match k {
+            Some(k) => {
+                row_job(&mut job, first, &picks[from..from + k], end(k));
+                from += k;
+            }
+            // Not even one pick fits this row with its mark: it's cut inside, and nothing follows
+            // it. With picks left after it, "…" says so: `cut` keeps a pick that fits whole, so
+            // the room leaves the "…" its width first.
+            None => {
+                let small = measure(painter, &quiet.font_id);
+                let more = from + 1 < picks.len();
+                let room = width - if first { small("needs ") } else { 0.0 };
+                let pick = &picks[from];
+                let shown =
+                    cut(pick, room - if more { small("…") } else { 0.0 }, measure(painter, &big.font_id));
+                let end = if more && shown == *pick { "…" } else { "" };
+                row_job(&mut job, first, &[shown], end);
+                from = picks.len();
+            }
+        }
+        taken += 1;
+    }
+    if picks.is_empty() {
+        job.append("needs", 0.0, quiet.clone());
+        taken = 1;
+    }
+    (painter.layout_job(job), taken)
 }
 
 /// The condition's margin rule in its box: a short pen stroke, thick to thin, over its underlay.
@@ -511,13 +589,34 @@ pub(crate) fn paint_pick(painter: &Painter, block: &PickBlock, s: Scale, icons: 
         .as_ref()
         .map(|w| wrap(painter, w.named.as_deref(), &w.text, &why_font, col, place::WHY_ROWS));
     let rows = |w: &Option<Wrap>| w.as_ref().map_or(0, |w| w.rows);
-    let p = place::pick_rows(block.at, block.combo.as_ref(), 1, rows(&plan), cooldown_row, rows(&why), g);
+    // A chain with no play line wraps its picks left into the plan's room: filled once, here, so
+    // the block knows their rows before it's stacked.
+    let needs = match block.combo.as_ref().and_then(|c| c.track.as_ref()) {
+        Some(Track::Needs { picks, progress }) if rows(&plan) == 0 => {
+            let row = g.row(place::COMBO_TRACK, NUMBER);
+            let quiet = sans(fonts::strong(g.text(BODY)), QUIET, row);
+            let big = sans(fonts::strong(g.text(NUMBER)), progress_color(*progress), row);
+            Some(needs_line(painter, picks, &quiet, &big, col, place::NEEDS_ROWS))
+        }
+        _ => None,
+    };
+    let needs_rows = needs.as_ref().map_or(1, |n| n.1);
+    let p = place::pick_rows(
+        block.at,
+        block.combo.as_ref(),
+        needs_rows,
+        rows(&plan),
+        cooldown_row,
+        rows(&why),
+        g,
+    );
     // Nothing to draw (no style started and no why): nothing, not even the shade.
     if p.shade.is_positive() {
         painter.add(Shape::mesh(shade(p.shade)));
     }
     if let (Some(combo), Some(at), Some(head)) = (&block.combo, &p.combo, p.head) {
-        let body = Body::Pick { head, count: block.count, suffix: suffix.as_deref() };
+        let body =
+            Body::Pick { head, count: block.count, suffix: suffix.as_deref(), needs: needs.map(|n| n.0) };
         paint_body_at(painter, combo, at, body, g, icons);
     }
     if let Some(rect) = p.cooldowns {
