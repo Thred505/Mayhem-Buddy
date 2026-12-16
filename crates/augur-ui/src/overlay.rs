@@ -1846,6 +1846,61 @@ mod tests {
     }
 
     #[test]
+    fn an_offered_archmage_loop_s_target_shows_whole_at_1080p_and_576p_and_one_line_leaves_it_out() {
+        let (list, _) = augur_core::styles::StylePack::from_json(include_str!("../../../data/styles.json"))
+            .expect("the shipped list loads");
+        let archmage = list.style("archmage-loop").expect("the loop");
+        // The widest number a card can say: the largest row target, or the fallback.
+        let widest =
+            archmage.targets.values().map(|t| t.value).fold(augur_core::goals::LOOP_FALLBACK, f64::max);
+        let note = notes::Note::Unlocks {
+            style: archmage.name.clone(),
+            star: false,
+            target: Some(("haste".into(), widest)),
+        };
+        assert_eq!(note.narrow_text(), format!("Unlocks {}", archmage.name), "one line: no target");
+        let (text, ctx) = (note.text(), Context::default());
+        fonts::install(&ctx, UiFaces::default());
+        let mut checked = 0;
+        for (w, h) in [(1920, 1080), (1024, 576)] {
+            let client = geometry::Rect { x: 0, y: 0, w, h };
+            let frame = card_frames(client, Layout::Three)[1];
+            for pass in 0..2 {
+                let mut out = ctx.run_ui(RawInput::default(), |ui| {
+                    for look in CardLook::ALL.into_iter().filter(|_| pass == 1) {
+                        for size in (65..=100).step_by(5) {
+                            let s = Scale::new(h, 1.0).sized(size);
+                            let (font, _) = note_type(look, s);
+                            let m = measure(ui.painter(), &font);
+                            // With 8 % kept free: Windows draws the notes a little wider.
+                            let width = place::card(frame, s).note.width() * 0.92;
+                            let (_, shown) = lettered_note(&text, width, s, &m);
+                            assert!(
+                                !shown.contains('…') && shown.lines().count() <= 2,
+                                "{h}p {} {size} %: {shown:?}",
+                                look.key()
+                            );
+                            checked += 1;
+                        }
+                    }
+                });
+                out.textures_delta.clear();
+            }
+        }
+        assert_eq!(checked, 2 * CardLook::ALL.len() * 8);
+        // The check is seen to fail: the same note on one line of a few-games card is cut.
+        let s = Scale::new(1080, 1.0);
+        let mut cut = false;
+        let mut out = ctx.run_ui(RawInput::default(), |ui| {
+            let (font, _) = note_type(CardLook::ALL[0], s);
+            let width = place::card(frames(Layout::Three)[1], s).note.width();
+            cut = narrow_note(&text, false, width, s, measure(ui.painter(), &font)).contains('…');
+        });
+        out.textures_delta.clear();
+        assert!(cut, "{text:?} on one line");
+    }
+
+    #[test]
     fn every_look_at_every_size_shows_whole_every_note_red_pen_shows_whole_at_100() {
         let (list, _) = augur_core::styles::StylePack::from_json(include_str!("../../../data/styles.json"))
             .expect("the shipped list loads");

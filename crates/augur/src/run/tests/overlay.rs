@@ -61,6 +61,26 @@ fn the_overlay_marks_each_card_on_its_client_area_frame_with_the_logged_note() {
 }
 
 #[test]
+fn an_offered_card_that_unlocks_an_archmage_loop_shows_and_logs_its_target() {
+    let dir = logs_dir("overlay-offer-target");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, archmage_pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, true, false);
+    // Punch loop with Archmage in its core and no row for Annie: Mystic Punch unlocks it at 220.
+    r.swap_styles(no_target_styles(), "built in", &[]);
+    r.tick(&mut env, t0);
+    let game = read_log(&dir, "game-");
+    let logged =
+        "Cards: S Mystic Punch, unlocks Punch loop · haste 220 | B Sneakerhead | few games Symphony of War";
+    assert!(game.contains(logged), "{game}");
+    let notes: Vec<Option<String>> = r.overlay().cards.iter().map(|c| c.note.clone()).collect();
+    assert_eq!(notes, vec![Some("Unlocks Punch loop · haste 220".into()), None, None]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_overlay_is_empty_with_league_behind_in_fullscreen_or_without_a_window() {
     let dir = logs_dir("overlay-empty");
     let ocr = three_cards();
