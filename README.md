@@ -115,9 +115,10 @@ and `style-auto-sources.json` (where each auto entry came from).
 
 The build also reads one file from AramMeta (github.com/Lanternko/arammeta) once per build: main's
 commit from the repo's ref list, then `docs/api/tier-list.json` at that commit. From it the list
-keeps each champion's Weapon of Destiny item (the best legendary item held with it) when its share
-clears 20 %, and a win rate for it: AramHex's when
-AramHex has one for that item, else AramMeta's. The build prints the commit it read.
+keeps each champion's Weapon of Destiny item (the best legendary item held with it) when it is in at
+least 20 % of that champion's Weapon of Destiny games and is a finished item the Abyss sells, with a
+win rate for it: AramHex's when AramHex has one for that item, else AramMeta's. Picks carried over
+from the previous patch are left out. The build prints the commit it read.
 
 After a build, push `data/` to main: Augur fetches `data/styles.json` and `data/icons.bin` from
 this repo at startup and takes them when their version is higher than the copy it has.
@@ -244,8 +245,7 @@ missing, add English (United States) in Windows Settings > Time & language > Lan
 
 Augur isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games and all associated properties are trademarks or registered trademarks of Riot Games, Inc.
 
-The tier letters, the summoner-spell pairs, the win rates beside them and the bench's champion win rates come from AramHex's public stats (credited below). Weapon of Destiny's
-item win rates come from AramHex too, or from AramMeta where AramHex has none.
+The tier letters, the summoner-spell pairs, the win rates beside them and the bench's champion win rates come from AramHex's public stats (credited below). Weapon of Destiny's item win rates come from AramHex too, or from AramMeta where AramHex has none.
 
 Data credits (each line includes what `augur.exe --data` prints):
 
