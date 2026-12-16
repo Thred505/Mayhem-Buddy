@@ -547,7 +547,9 @@ impl Scene<'_> {
     /// What an offer that unlocks `style` says it needs: the goal's stat and your target, for an
     /// Archmage loop (`archmage_loop`). `None` for any other style.
     fn offer_target(&self, style: &Style) -> Option<(String, f64)> {
-        archmage_loop(style).then_some(())?;
+        if !archmage_loop(style) {
+            return None;
+        }
         Some((goal_stat(style.goal.as_ref()?).to_string(), self.target(style)?))
     }
 
@@ -1484,6 +1486,11 @@ mod tests {
         stat.styles[0].targets.clear();
         let line = scene(&pack, &stat, 62, &[1001, PURIST_CASTER], Some(&b)).goal_line();
         assert_eq!(line.as_deref(), Some("haste 85 / 300"));
+        // A stat goal with a row takes the row.
+        let mut stat = archmage_styles();
+        stat.styles[0].goal = Some(Goal::Stat { stat: "haste".into(), target: 300.0 });
+        let line = scene(&pack, &stat, 1, &[1001], Some(&b)).goal_line();
+        assert_eq!(line.as_deref(), Some("haste 85 / 135"));
     }
 
     #[test]

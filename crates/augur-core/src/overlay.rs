@@ -243,6 +243,16 @@ mod tests {
     }
 
     #[test]
+    fn a_few_games_card_leaves_an_archmage_loop_s_target_out() {
+        // Archmage has no data in the sample pack: its card is drawn as few games.
+        let (pack, styles) = (sample_pack(), crate::notes::archmage_styles());
+        let s = scene(&pack, &styles, Some(1), &[], None);
+        let o = Overlay::new(&s, Some(&[Some(1001), Some(crate::goals::ARCHMAGE)]), CLIENT, false);
+        let notes: Vec<Option<&str>> = o.cards.iter().map(|c| c.note.as_deref()).collect();
+        assert_eq!(notes, [Some("Unlocks Missile loop · haste 135"), Some("Unlocks Missile loop")]);
+    }
+
+    #[test]
     fn a_few_games_card_shows_a_unique_style_s_note_in_its_narrow_form() {
         let (pack, mut styles) = (sample_pack(), sample_styles(1));
         // Missile loop also starts with 1004, which has no data for Annie (few games); 1003 (few

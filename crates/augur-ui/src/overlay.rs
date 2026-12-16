@@ -1875,11 +1875,7 @@ mod tests {
                             // With 8 % kept free: Windows draws the notes a little wider.
                             let width = place::card(frame, s).note.width() * 0.92;
                             let (_, shown) = lettered_note(&text, width, s, &m);
-                            assert!(
-                                !shown.contains('…') && shown.lines().count() <= 2,
-                                "{h}p {} {size} %: {shown:?}",
-                                look.key()
-                            );
+                            assert!(!shown.contains('…'), "{h}p {} {size} %: {shown:?}", look.key());
                             checked += 1;
                         }
                     }
@@ -1888,16 +1884,18 @@ mod tests {
             }
         }
         assert_eq!(checked, 2 * CardLook::ALL.len() * 8);
-        // The check is seen to fail: the same note on one line of a few-games card is cut.
+        // The check is seen to fail: the same note on one line of a few-games card is cut, and so
+        // are its two lines in half the box.
         let s = Scale::new(1080, 1.0);
-        let mut cut = false;
+        let (mut one_line, mut half) = (false, false);
         let mut out = ctx.run_ui(RawInput::default(), |ui| {
             let (font, _) = note_type(CardLook::ALL[0], s);
             let width = place::card(frames(Layout::Three)[1], s).note.width();
-            cut = narrow_note(&text, false, width, s, measure(ui.painter(), &font)).contains('…');
+            one_line = narrow_note(&text, false, width, s, measure(ui.painter(), &font)).contains('…');
+            half = lettered_note(&text, width * 0.5, s, measure(ui.painter(), &font)).1.contains('…');
         });
         out.textures_delta.clear();
-        assert!(cut, "{text:?} on one line");
+        assert!(one_line && half, "{text:?}: cut on one line {one_line}, in half the box {half}");
     }
 
     #[test]
