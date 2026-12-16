@@ -1056,6 +1056,40 @@ mod tests {
         }
     }
 
+    /// Every item id the list holds anywhere: names, gold, parts, champions' lists and styles' items.
+    fn every_item_id(styles: &StylePack) -> Vec<i64> {
+        let mut ids: Vec<i64> = styles.items.keys().chain(styles.item_gold.keys()).copied().collect();
+        for d in styles.champions.values() {
+            ids.extend(d.core_items.iter().chain(&d.wod));
+            ids.extend(d.paths.iter().flat_map(|p| p.items));
+            ids.extend(d.fourth.iter().map(|f| f.id));
+            ids.extend(d.starts.iter().flat_map(|s| s.items.iter().copied()));
+            for b in &d.builds {
+                ids.extend(b.items.iter().chain(&b.next).chain(&b.starters).chain(b.sets.iter().flatten()));
+            }
+        }
+        for s in &styles.styles {
+            ids.extend(s.items.ap.iter().chain(&s.items.ad).chain(s.champion_items.values().flatten()));
+        }
+        ids.extend(styles.parts.iter().flat_map(|(k, v)| std::iter::once(*k).chain(v.iter().copied())));
+        ids
+    }
+
+    /// The ids in `styles` that name an item by what it turns into (`augur_core::builds::TRANSFORMS`).
+    fn transformed_ids(styles: &StylePack) -> Vec<i64> {
+        let turned = |id: &i64| augur_core::builds::list_id(*id) != augur_core::builds::base_item(*id);
+        every_item_id(styles).into_iter().filter(turned).collect()
+    }
+
+    #[test]
+    fn the_shipped_list_names_no_item_by_its_transformed_id() {
+        // The build gives the item you buy (`items::base_id`); this catches a hand edit or a path round it.
+        // Read as written: `StylePack::from_json` would drop an unnamed id before the check sees it.
+        let styles: StylePack = serde_json::from_str(include_str!("../../../data/styles.json")).unwrap();
+        let found = transformed_ids(&styles);
+        assert!(found.is_empty(), "the list names transformed items {found:?}: name the item you buy");
+    }
+
     #[test]
     fn the_shipped_list_gives_paths_and_fourth_items_with_names_icons_and_gold() {
         use augur_core::icons::Icons;

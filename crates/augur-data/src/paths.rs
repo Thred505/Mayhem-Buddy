@@ -526,6 +526,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_path_through_a_transformed_item_is_the_path_through_the_one_you_buy() {
+        let mut items = items();
+        let staff = crate::items::Item { name: "Archangel's Staff".into(), gold: 2900, ..Default::default() };
+        items.by_id.insert(3003, staff);
+        let rows = [row(&[3040, 3085, 3031], 20_000, 0.50), row(&[3003, 3085, 3031], 9_000, 0.52)];
+        assert_eq!(
+            choose_paths(&rows, 0.474, &items),
+            vec![path([3003, 3085, 3031], 26)],
+            "one path, the busier row"
+        );
+    }
+
+    #[test]
     fn paths_go_best_lift_first_then_most_games_then_lower_ids_and_at_most_ten() {
         let sets = [
             [3031, 3032, 3085],

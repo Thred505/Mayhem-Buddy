@@ -170,4 +170,12 @@ mod tests {
         assert!(read("[]").unwrap_err().contains("hero_augment_items.json"));
         assert!(read(r#"{"1": {"3081": {"items": [{"games": 5}]}}}"#).is_err(), "a row without its item");
     }
+
+    #[test]
+    fn a_transformed_destiny_item_joins_the_item_you_buy() {
+        let file = r#"{"13": {"3081": {"items": [{"item": "3040", "games": 2000},
+                                              {"item": "3003", "games": 1500},
+                                              {"item": "773040", "games": 1000}]}}}"#;
+        assert_eq!(ids(&read(file).unwrap()[&13]), vec![(3003, 4500)]);
+    }
 }

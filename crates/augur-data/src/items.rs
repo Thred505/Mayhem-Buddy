@@ -54,10 +54,11 @@ pub struct Items {
     pub by_id: BTreeMap<i64, Item>,
 }
 
-/// The id a mode copy (id 10000 and up) stands for: 126697 is 6697. The rule lives in one place,
-/// `augur_core::notes::base_item`.
+/// The id the list keeps an item by (`augur_core::builds::list_id`, the one rule): a mode copy (id
+/// 10000 and up) is its base item, 126697 is 6697; an item that turned into another is the one you
+/// buy, Seraph's Embrace 3040 is Archangel's Staff 3003.
 pub fn base_id(id: i64) -> i64 {
-    augur_core::notes::base_item(id)
+    augur_core::builds::list_id(id)
 }
 
 impl Items {
@@ -117,7 +118,7 @@ impl Items {
         }
     }
 
-    /// An item by its id or a mode copy's id.
+    /// An item by its id, a mode copy's id or a transformed item's id (`base_id`).
     pub fn get(&self, id: i64) -> Option<&Item> {
         self.by_id.get(&base_id(id))
     }
@@ -384,5 +385,14 @@ mod tests {
         assert_eq!(latest_version(r#"["16.23.1", "16.22.1"]"#).unwrap(), "16.23.1");
         assert!(item_url("16.23.1").ends_with("/cdn/16.23.1/data/en_US/item.json"));
         assert!(icon_url("16.23.1", 3118).ends_with("/cdn/16.23.1/img/item/3118.png"));
+    }
+
+    #[test]
+    fn a_source_s_transformed_item_is_the_item_you_buy() {
+        assert_eq!(
+            (base_id(3040), base_id(773040), base_id(223121), base_id(2530)),
+            (3003, 3003, 3119, 2526)
+        );
+        assert_eq!((base_id(126697), base_id(3089)), (6697, 3089), "copies and the rest as before");
     }
 }
