@@ -279,8 +279,9 @@ fn start_row(scene: &Scene, set: &StartSet, held: &[i64], popular: bool) -> Opti
 }
 
 /// The progress: the goal's numbers whenever a style you've started has a goal (`Scene::goal`, so
-/// the loop's while Archmage is held under a chain too), else the active style's picks left, coloured by the picks it still needs; `None`
-/// once a chain is done, and for the active style's goal without fresh stats.
+/// the loop's while Archmage is held under a chain too), else the active style's picks left,
+/// coloured by the picks it still needs; `None` once a chain is done, and for the active style's
+/// goal without fresh stats.
 fn track(scene: &Scene) -> Option<Track> {
     let style = scene.active()?;
     if let Some((_, stat, now, target)) = scene.goal() {

@@ -820,12 +820,20 @@ mod tests {
         let (mut worst, mut bare, mut fit, mut none) = (f32::INFINITY, f32::INFINITY, 0, 0);
         // How near the largest block's ink comes to the mask's bottom and right, past the margin.
         let (mut bottom, mut right) = (f32::INFINITY, f32::INFINITY);
-        for (w, h) in CLIENTS {
+        // Every client at today's spot, and at 1080p the spots moved right, where the block's shade
+        // grows toward card 3 (L 1615 on the tracker's column, L 1621 on 265 px), and down to
+        // rule 3's limit (T 796).
+        let moved = [(1615, 400), (1621, 400), (34, 796)]
+            .map(|at| (1920, 1080, Look { tracker_at: Some(at), ..Look::default() }));
+        for (w, h, look) in CLIENTS.map(|(w, h)| (w, h, Look::default())).into_iter().chain(moved) {
             let c = Rect { x: 300, y: 40, w, h };
             let grow = Scale::new(h, 1.0).fixed(place::MARGIN);
             for layout in [Layout::Three, Layout::Four] {
                 for block in BLOCKS {
-                    let Some(o) = pick_overlay(c, layout, &block) else {
+                    let o = pick_overlay_at(c, layout, &block, look);
+                    let moved = look.tracker_at.is_some() && layout == Layout::Three;
+                    assert!(o.is_some() || !moved, "{look:?}: the moved spot fits");
+                    let Some(o) = o else {
                         none += 1;
                         continue;
                     };
@@ -833,7 +841,7 @@ mod tests {
                     let mask = o.pick.as_ref().unwrap().at.mask;
                     // The block alone: no card's marks among the shapes.
                     let alone = Overlay { cards: vec![], row: None, client: client(w, h), ..o.clone() };
-                    for ppp in [1.0, 1.5] {
+                    for ppp in [1.0, 1.5, 2.0] {
                         let shapes = paints.at(&alone, ppp);
                         let drawn = !matches!(block, Block::Empty);
                         assert_eq!(
@@ -864,8 +872,9 @@ mod tests {
         assert!(bottom <= 1.0, "the largest block stops {bottom} px short of the mask's bottom margin");
         assert!(right <= 1.0, "the largest block stops {right} px short of the mask's right margin");
         eprintln!(
-            "parity: {fit} blocks at ppp 1 and 1.5, worst gap {worst} px grown by the margin, {bare} px as drawn; \
-             the largest comes within {bottom} px (bottom) and {right} px (right) of the margin; {none} fell back"
+            "parity: {fit} blocks at ppp 1, 1.5 and 2, worst gap {worst} px grown by the margin, \
+             {bare} px as drawn; the largest comes within {bottom} px (bottom) and {right} px (right) \
+             of the margin; {none} fell back"
         );
     }
 
@@ -904,7 +913,7 @@ mod tests {
         let c = client(1920, 1080);
         let choice = Choice { tracker_at: Some([1615.0 / 1920.0, 400.0 / 1080.0]), ..Choice::default() };
         let look = place::look_for(1920, 1080, &choice);
-        let Some(o) = pick_overlay_at(c, Layout::Three, &Block::Full, look) else { return };
+        let o = pick_overlay_at(c, Layout::Three, &Block::Full, look).expect("fits at L 1615 with col = tc");
         let mask = o.pick.as_ref().unwrap().at.mask;
         for card in click_areas(c, Layout::Three) {
             let apart = mask.x + mask.w < card.x

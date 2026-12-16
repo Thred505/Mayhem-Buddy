@@ -891,10 +891,10 @@ fn titled(titles: [Option<[u8; 3]>; 3]) -> Vec<u8> {
 }
 
 /// A game with its overlay in captures: Mystic Punch picked off a first screen of two read cards
-/// (Punch loop starts), then a second screen of three cards, all read, at level 7, looked at every 200 ms for four seconds. With
-/// `answered` the game answers with your build, so the plan goes in the block beside the cards;
-/// without (the build forgotten), in the lines above them. The OCR passes the second screen took, the game log and the
-/// overlay at its end.
+/// (Punch loop starts), then a second screen of three cards, all read, at level 7, looked at every
+/// 200 ms for four seconds. With `answered` the game answers with your build, so the plan goes in
+/// the block beside the cards; without (the build forgotten), in the lines above them. The OCR
+/// passes the second screen took, the game log and the overlay at its end.
 fn a_second_screen(answered: bool) -> (usize, String, Overlay) {
     let dir = logs_dir(&format!("ink-block-{answered}"));
     let ocr = Counted {

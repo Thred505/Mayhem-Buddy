@@ -1,7 +1,8 @@
 //! The UI thread's heap over many games, with the built-in data: what the overlay window and the
 //! spells panel hold at each game's end doesn't grow, and neither does the font atlas. Paints as a
 //! game does: the spells panel in champion select, card screens with their rerolls (and each
-//! screen's pick block on a 1024x576 window and its four-card lines), and the dead panel expanded. egui's own faces and the bundled Caveat only, so it runs the same anywhere.
+//! screen's pick block on a 1024x576 window and its four-card lines), and the dead panel
+//! expanded. egui's own faces and the bundled Caveat only, so it runs the same anywhere.
 
 use augur_core::geometry::{Layout, Rect as GameRect};
 use augur_core::icons::Icons;

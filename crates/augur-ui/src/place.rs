@@ -700,6 +700,8 @@ pub const PIP_TITLE: f32 = 21.0;
 pub const PIP_UP: f32 = 7.0;
 /// The most picks a chain's count is drawn as marks for; past it, the count is written.
 pub const PIPS: u32 = 5;
+/// A chain past `PIPS` picks writes its count this far after the pick title, at 1080p.
+pub const COUNT_GAP: f32 = 9.0;
 
 /// The pick block's title size in points (`PICK_TITLE` at the tracker's size), never under the
 /// fight's glanced title nor under `PICK_TITLE_FLOOR` pixels.

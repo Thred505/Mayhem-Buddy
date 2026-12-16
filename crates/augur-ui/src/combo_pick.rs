@@ -361,7 +361,7 @@ fn every_shape_of_a_block_lies_inside_its_mask_at_any_size_and_windows_scale() {
             vec2(at.mask.w as f32, at.mask.h as f32),
         );
         for make in &blocks {
-            for ppp in [1.0, 1.5] {
+            for ppp in [1.0, 1.5, 2.0] {
                 let shapes = painted(&on(w, h, look, make(at)), ppp);
                 assert!(shapes.len() > 10, "{w}x{h} at {size} % @{ppp}");
                 for shape in &shapes {
@@ -376,7 +376,7 @@ fn every_shape_of_a_block_lies_inside_its_mask_at_any_size_and_windows_scale() {
             }
         }
     }
-    assert_eq!(cases, 7 * 5 * 2);
+    assert_eq!(cases, 7 * 5 * 3);
 }
 
 #[test]
@@ -448,55 +448,66 @@ fn a_kept_build_s_block_paints_no_numbers_and_its_rows_below_stay_put() {
         s.iter().filter(|s| matches!(s, Shape::Rect(r) if r.brush.is_some())).cloned().collect::<Vec<_>>()
     };
     assert_eq!(icons(&a), icons(&b), "nor do the icons");
+    // The marks come from the picks, not the build: a kept build keeps them as they are.
+    assert_eq!(circles(&a).len(), 3 + 4 + 4, "one held pip, two needed");
+    assert_eq!(circles(&a), circles(&b), "nor do the pips");
 }
 
 #[test]
 fn held_pips_are_filled_discs_in_the_chain_s_colour_and_needed_ones_open_quiet_rings() {
     let look = Look::default();
-    for (picked, held) in [(1, FAR), (2, NEAR), (3, REACHED)] {
-        let mut b = block(at(1920, 1080, &look), Some(archmage()));
-        b.count = Some(ChainCount { picked, full: 3 });
-        let shapes = painted(&on(1920, 1080, look, b), 1.0);
-        let c = circles(&shapes);
-        // Each pip: its drop, its underlay, then a disc (held) or a disc with a dark centre (needed).
-        let mut at = 0;
-        let mut pips = Vec::new();
-        for k in 0..3 {
-            let n = if k < picked { 3 } else { 4 };
-            pips.push(&c[at..at + n]);
-            at += n;
-        }
-        assert_eq!(at, c.len(), "{picked} of 3: three pips and nothing else");
-        let (end, base) = title_end(title_ink(&shapes));
-        for (k, pip) in pips.iter().enumerate() {
-            let (drop, under, disc) = (pip[0], pip[1], pip[2]);
-            let r = PIP / 2.0;
-            // The shape first: a filled disc, or a ring 2.2 px thick around a dark centre.
-            assert_eq!(pip.len() == 3, (k as u32) < picked, "{picked}: pip {k}");
-            assert!(near(disc.radius, r) && pip.iter().all(|c| c.stroke.is_empty()), "{picked}: pip {k}");
-            if let Some(centre) = pip.get(3) {
+    // 1080p, then 1440p and 1.5 pixels a point, where every length is its 1080p length times `u`
+    // in points: the marks' scale and the outlines' agree there, and differ from 1080p's.
+    for (w, h, ppp) in [(1920, 1080, 1.0), (2560, 1440, 1.0), (1920, 1080, 1.5)] {
+        let u = h as f32 / 1080.0 / ppp;
+        for (picked, held) in [(1, FAR), (2, NEAR), (3, REACHED)] {
+            let case = format!("{w}x{h} @{ppp}, {picked} of 3");
+            let mut b = block(at(w, h, &look), Some(archmage()));
+            b.count = Some(ChainCount { picked, full: 3 });
+            let shapes = painted(&on(w, h, look, b), ppp);
+            let c = circles(&shapes);
+            // Each pip: its drop, its underlay, then a disc (held) or a disc with a dark centre (needed).
+            let mut at = 0;
+            let mut pips = Vec::new();
+            for k in 0..3 {
+                let n = if k < picked { 3 } else { 4 };
+                pips.push(&c[at..at + n]);
+                at += n;
+            }
+            assert_eq!(at, c.len(), "{case}: three pips and nothing else");
+            let (end, base) = title_end(title_ink(&shapes));
+            for (k, pip) in pips.iter().enumerate() {
+                let (drop, under, disc) = (pip[0], pip[1], pip[2]);
+                let r = PIP / 2.0 * u;
+                // The shape first: a filled disc, or a ring 2.2 px thick around a dark centre.
+                assert_eq!(pip.len() == 3, (k as u32) < picked, "{case}: pip {k}");
+                assert!(near(disc.radius, r) && pip.iter().all(|c| c.stroke.is_empty()), "{case}: pip {k}");
+                if let Some(centre) = pip.get(3) {
+                    assert!(
+                        near(centre.radius, r - 2.2 * u)
+                            && centre.fill == OUTLINE
+                            && centre.center == disc.center,
+                        "{case}: pip {k}: {centre:?}"
+                    );
+                }
+                // Then the colour: held in the chain's state colour, needed quiet.
+                assert_eq!(disc.fill, if (k as u32) < picked { held } else { QUIET }, "{case}: pip {k}");
+                // The underlay 1.5 px past it and the drop 2 px below, as the outlines are.
+                assert_eq!((under.fill, under.center), (OUTLINE, disc.center));
+                assert!(near(under.radius, r + 1.5 * u), "{case}: pip {k}: {under:?}");
+                assert_eq!(drop.fill, Color32::from_black_alpha(128));
+                assert!((drop.center - disc.center - vec2(0.0, 2.0 * u)).length() < 1e-4, "{case}: pip {k}");
+                assert!(near(drop.radius, r + 1.5 * u), "{case}: pip {k}: {drop:?}");
+                // 11 px after the title, 15 px apart, centres 7 px over the baseline on its −2° line.
+                let x = end + (PIP_GAP + k as f32 * PIP_STEP) * u + r;
+                let y = base - (x - end) * 2f32.to_radians().tan() - PIP_UP * u;
                 assert!(
-                    near(centre.radius, r - 2.2) && centre.fill == OUTLINE && centre.center == disc.center
+                    (disc.center - pos2(x, y)).length() < 0.01,
+                    "{case}: pip {k} at {:?}, not {:?}",
+                    disc.center,
+                    pos2(x, y)
                 );
             }
-            // Then the colour: held in the chain's state colour, needed quiet.
-            assert_eq!(disc.fill, if (k as u32) < picked { held } else { QUIET }, "{picked}: pip {k}");
-            assert_eq!((under.fill, under.center), (OUTLINE, disc.center));
-            assert!(near(under.radius, r + 1.5));
-            assert_eq!(
-                (drop.fill, drop.center),
-                (Color32::from_black_alpha(128), disc.center + vec2(0.0, 2.0))
-            );
-            assert!(near(drop.radius, r + 1.5));
-            // 11 px after the title, 15 px apart, centres 7 px over the baseline on its −2° line.
-            let x = end + PIP_GAP + k as f32 * PIP_STEP + r;
-            let y = base - (x - end) * 2f32.to_radians().tan() - PIP_UP;
-            assert!(
-                (disc.center - pos2(x, y)).length() < 0.01,
-                "{picked}: pip {k} at {:?}, not {:?}",
-                disc.center,
-                pos2(x, y)
-            );
         }
     }
     // No count: no marks.
@@ -901,9 +912,15 @@ fn the_cut_is_kept_in_egui_s_memory_by_sentence_width_size_and_face_and_cleared_
             }
             let font = fonts::ui(13.0);
             let first = wrap(painter, None, PLAY, &font, 300.0, 4);
+            assert_eq!((kept(painter.ctx()), first.text.as_str()), (1, PLAY));
+            // Found, not laid out again: a wrap planted under its key comes back as it is.
+            let planted = Wrap { text: "planted".into(), width: 1.0, rows: 9, whole: false };
+            painter.ctx().data_mut(|d| {
+                let kept = &mut d.get_temp_mut_or_default::<Wraps>(wraps_id()).0;
+                *kept.values_mut().next().expect("one kept") = planted.clone();
+            });
+            assert_eq!(wrap(painter, None, PLAY, &font, 300.0, 4), planted, "found, not laid out again");
             assert_eq!(kept(painter.ctx()), 1);
-            assert_eq!(wrap(painter, None, PLAY, &font, 300.0, 4), first, "the same, kept");
-            assert_eq!(kept(painter.ctx()), 1, "found, not laid out again");
             // Each of these is another entry: the style's name, the width, the size, the face.
             wrap(painter, Some("Big Tahm"), PLAY, &font, 300.0, 4);
             wrap(painter, None, PLAY, &font, 299.0, 4);

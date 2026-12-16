@@ -61,13 +61,11 @@ const CHECK_POINTS: [Vec2; 3] = [vec2(0.0, 0.55), vec2(0.38, 0.92), vec2(1.0, 0.
 const CHECK_WIDTH: (f32, f32) = (4.0, 2.0);
 /// The word before row 2.
 const OR: &str = "or";
-/// A chain past `place::PIPS` picks writes its count this far after the pick title, at 1080p.
-const COUNT_GAP: f32 = 9.0;
-/// A pip's underlay reaches this far past it all round, and its drop sits this far below it
-/// (1080p px, kept at their size as the outlines are); a needed pip's ring is this thick, as the
-/// marks' lengths are scaled (`place::pip_scale`).
+/// A pip's underlay reaches this far past it all round (1080p px, kept at its size as outlines are).
 const PIP_UNDER: f32 = 1.5;
+/// A pip's drop sits this far below it (1080p px, kept at its size as outlines are).
 const PIP_DROP: f32 = 2.0;
+/// A needed pip's ring is this thick (1080p px, scaled as the marks are: `place::pip_scale`).
 const PIP_RING: f32 = 2.2;
 /// After the Start's most-played row's ±, beside a better-winning row.
 const POPULAR: &str = " popular";
@@ -421,7 +419,7 @@ fn pick_head(painter: &Painter, combo: &Combo, head: Rect, count: Option<ChainCo
     // The count's room after the title: the pips' run, or the words and their gap.
     let words = count.filter(|c| c.full > place::PIPS).map(|c| count_words(painter, c, s));
     let run = match (&count, &words) {
-        (_, Some(words)) => s.len(COUNT_GAP) + words.size().x,
+        (_, Some(words)) => s.len(place::COUNT_GAP) + words.size().x,
         (Some(c), None) => place::pick_marks(c.full, size, s).unwrap_or_default(),
         (None, None) => 0.0,
     };
@@ -452,7 +450,7 @@ fn pick_head(painter: &Painter, combo: &Combo, head: Rect, count: Option<ChainCo
     let (end, base) = (at.x + w, at.y + baseline(&galley) - w * (-TILT).to_radians().sin());
     match (count, words) {
         (_, Some(words)) => {
-            let pos = pos2(end + s.len(COUNT_GAP), base - baseline(&words));
+            let pos = pos2(end + s.len(place::COUNT_GAP), base - baseline(&words));
             outlined_at(painter, &words, pos, None, SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
         }
         (Some(c), None) => pips(painter, c, end, base, size, s),
@@ -614,7 +612,8 @@ struct Wraps(HashMap<WrapKey, Wrap>);
 
 /// The most wraps kept; one more clears them all.
 const WRAPS: usize = 64;
-/// The halvings that find a sentence's narrowest wrap: under a tenth of a point at any column.
+/// The halvings that find a sentence's narrowest wrap: to 1/4096 of its column (0.07 points at
+/// 1080p's 300).
 const BALANCE_STEPS: usize = 12;
 
 /// Where `Wraps` is kept.
