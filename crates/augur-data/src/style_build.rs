@@ -1204,6 +1204,9 @@ mod tests {
             if !d.iter().all(|e| e.built || e.best) {
                 return fail("every entry is one or the other");
             }
+            if !d.iter().filter(|e| e.built).all(|e| Some(&e.id) == c.wod.first()) {
+                return fail("a built entry is wod's first item");
+            }
             if !d.iter().all(|e| e.rate.is_none_or(|r| r <= 10_000)) {
                 return fail("rates are shares");
             }
@@ -1216,7 +1219,8 @@ mod tests {
 
     #[test]
     fn the_shipped_list_keeps_destiny_s_rules() {
-        let (styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        let (styles, warnings) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        assert!(warnings.is_empty(), "the loader cut or cleared something: {warnings:?}");
         let icons = augur_core::icons::Icons::decode(include_bytes!("../../../data/icons.bin")).unwrap();
         destiny_rules(&styles, &icons).unwrap();
     }
@@ -1231,9 +1235,14 @@ mod tests {
         let d = |id, built, best| augur_core::styles::DestinyItem { id, rate: Some(5000), built, best };
         let champion = *styles.champions.keys().next().unwrap();
         styles.champions.values_mut().for_each(|c| c.wod.clear());
+        styles.champions.get_mut(&champion).unwrap().wod = vec![ids[0]];
         styles.champions.get_mut(&champion).unwrap().destiny =
             vec![d(ids[0], true, false), d(ids[1], false, true)];
         assert_eq!(destiny_rules(&styles, &icons), Ok(()));
+        styles.champions.get_mut(&champion).unwrap().wod.clear();
+        let err = destiny_rules(&styles, &icons).unwrap_err();
+        assert!(err.contains("a built entry is wod's first item"), "built with no wod: {err}");
+        styles.champions.get_mut(&champion).unwrap().wod = vec![ids[0]];
         styles.champions.get_mut(&champion).unwrap().destiny =
             vec![d(ids[0], true, false), d(ids[1], true, false)];
         let err = destiny_rules(&styles, &icons).unwrap_err();
@@ -1918,6 +1927,11 @@ mod tests {
             built.styles.parts
         );
         assert_eq!(c[&1].wod, vec![4629, 3118], "wod as before");
+        assert_eq!(
+            built.destiny_line,
+            "Destiny: 3 champions; AramMeta's pick shows for 3 (1 the same item as AramHex's); \
+             rates AramHex 3, AramMeta 1, none 0; left out: under 0.2: 0, not sold: 0"
+        );
     }
 
     #[test]
