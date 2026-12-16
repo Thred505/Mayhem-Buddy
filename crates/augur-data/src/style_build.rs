@@ -261,7 +261,18 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
         };
         champions.insert(
             c.id,
-            ChampionData { roles, damage, core_items, cooldowns, builds, wod, paths, fourth, starts },
+            ChampionData {
+                roles,
+                damage,
+                core_items,
+                cooldowns,
+                builds,
+                wod,
+                destiny: vec![],
+                paths,
+                fourth,
+                starts,
+            },
         );
     }
 

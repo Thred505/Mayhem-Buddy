@@ -512,6 +512,7 @@ mod tests {
             cooldowns: Cooldowns { q: q.to_vec(), w: w.to_vec(), e: e.to_vec(), r: vec![] },
             builds: vec![],
             wod: vec![],
+            destiny: vec![],
             paths: vec![],
             fourth: vec![],
             starts: vec![],

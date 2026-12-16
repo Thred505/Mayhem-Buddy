@@ -306,6 +306,38 @@ pub struct StartSet {
     pub lift: i16,
 }
 
+/// The most Weapon of Destiny items a champion shows (`ChampionData::destiny`).
+pub const MAX_DESTINY: usize = 2;
+
+/// One Weapon of Destiny item to show, with its win rate (`ChampionData::destiny`). Written as
+/// `[id, rate, built, best]`, a rate of none as `null`. Never grow the tuple: an Augur that reads four
+/// drops every entry of five (`lenient_list`); a new fact needs a new field beside `destiny`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "(i64, Option<u16>, bool, bool)", into = "(i64, Option<u16>, bool, bool)")]
+pub struct DestinyItem {
+    /// The item, by the id the list knows it by (`builds::list_id`).
+    pub id: i64,
+    /// Its win rate with Weapon of Destiny in basis points (5293 = 52.93 %), as `champion_rates`:
+    /// AramHex's when AramHex has one for it, else AramMeta's; none without either.
+    pub rate: Option<u16>,
+    /// AramHex's most built first with Weapon of Destiny (`wod`'s first).
+    pub built: bool,
+    /// AramMeta's best item held with Weapon of Destiny.
+    pub best: bool,
+}
+
+impl From<(i64, Option<u16>, bool, bool)> for DestinyItem {
+    fn from((id, rate, built, best): (i64, Option<u16>, bool, bool)) -> DestinyItem {
+        DestinyItem { id, rate, built, best }
+    }
+}
+
+impl From<DestinyItem> for (i64, Option<u16>, bool, bool) {
+    fn from(d: DestinyItem) -> (i64, Option<u16>, bool, bool) {
+        (d.id, d.rate, d.built, d.best)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ChampionData {
     /// CommunityDragon roles: "mage", "marksman", "tank", …
@@ -325,6 +357,11 @@ pub struct ChampionData {
     /// first, at most three. Lists from before it have none, and older Augurs skip the field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wod: Vec<i64>,
+    /// Weapon of Destiny's items to show with their win rates: AramHex's most built first (`wod`'s
+    /// first), then AramMeta's best when it's another item; one entry when they're the same; at most
+    /// `MAX_DESTINY`. Lists from before it have none, and older Augurs skip the field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_list")]
+    pub destiny: Vec<DestinyItem>,
     /// The champion's measured 3-item paths, best lift first (ARAMKit; AramHex's core builds for a
     /// champion ARAMKit has none for). Lists from before them have none; older Augurs skip it.
     #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_list")]
@@ -454,6 +491,26 @@ impl StylePack {
             let lost = unnamed(&mut champion.core_items);
             if lost > 0 {
                 warnings.push(format!("champion {id}: {lost} core item(s) aren't in the item list"));
+            }
+            let before = champion.destiny.len();
+            let mut seen: HashSet<i64> = HashSet::new();
+            champion
+                .destiny
+                .retain(|d| (d.built || d.best) && pack.items.contains_key(&d.id) && seen.insert(d.id));
+            champion.destiny.truncate(MAX_DESTINY);
+            let mut cleared = 0;
+            for d in &mut champion.destiny {
+                if d.rate.is_some_and(|r| r > 10_000) {
+                    d.rate = None;
+                    cleared += 1;
+                }
+            }
+            if champion.destiny.len() < before || cleared > 0 {
+                let lost = before - champion.destiny.len();
+                warnings.push(format!(
+                    "champion {id}: {lost} Destiny item(s) dropped (unnamed, flagless, repeated or past two), \
+                     {cleared} rate(s) past 100 % cleared"
+                ));
             }
             // A build's sets need no names; its items and next items are shown, so they do.
             let lost: usize =
@@ -973,6 +1030,7 @@ pub(crate) fn sample_styles(version: u64) -> StylePack {
                     cooldowns,
                     builds: vec![],
                     wod: vec![],
+                    destiny: vec![],
                     paths: vec![],
                     fourth: vec![],
                     starts: vec![],
@@ -987,6 +1045,7 @@ pub(crate) fn sample_styles(version: u64) -> StylePack {
                     cooldowns: Cooldowns::default(),
                     builds: vec![],
                     wod: vec![],
+                    destiny: vec![],
                     paths: vec![],
                     fourth: vec![],
                     starts: vec![],
@@ -1884,6 +1943,76 @@ pub(crate) mod tests {
         annie.wod = vec![4646, 3118];
         annie.builds[0].starters = vec![2003, 2003, 1055];
         pack
+    }
+
+    fn with_destiny() -> StylePack {
+        let mut pack = with_wod_and_starters(); // Annie: wod [4646, 3118]
+        pack.items.insert(4646, "Stormsurge".into());
+        pack.champions.get_mut(&1).unwrap().destiny = vec![
+            DestinyItem { id: 4646, rate: Some(5293), built: true, best: false },
+            DestinyItem { id: 3118, rate: None, built: false, best: true },
+        ];
+        pack
+    }
+
+    #[test]
+    fn destiny_s_items_round_trip_as_short_rows_and_a_list_without_them_has_none() {
+        let pack = with_destiny();
+        let json = pack.to_json();
+        let v: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            v["champions"]["1"]["destiny"],
+            serde_json::json!([[4646, 5293, true, false], [3118, null, false, true]])
+        );
+        let (back, warnings) = StylePack::from_json(&json).unwrap();
+        assert_eq!(
+            (back.champions[&1].destiny.clone(), warnings),
+            (pack.champions[&1].destiny.clone(), vec![])
+        );
+        let (old, _) = StylePack::from_json(&with_wod_and_starters().to_json()).unwrap();
+        assert!(old.champions.values().all(|c| c.destiny.is_empty()), "a list from before has none");
+        assert!(!with_wod_and_starters().to_json().contains("\"destiny\""), "an empty field isn't written");
+    }
+
+    #[test]
+    fn an_augur_from_before_destiny_reads_a_list_with_it() {
+        // Today's champion shape without `destiny`: serde skips the field it doesn't name.
+        #[derive(Deserialize)]
+        struct OldList {
+            champions: BTreeMap<i64, OldChampion>,
+        }
+        #[derive(Deserialize)]
+        struct OldChampion {
+            #[serde(default)]
+            wod: Vec<i64>,
+        }
+        let old: OldList = serde_json::from_str(&with_destiny().to_json()).unwrap();
+        assert_eq!(old.champions[&1].wod, vec![4646, 3118]);
+    }
+
+    #[test]
+    fn a_destiny_entry_that_doesnt_read_isnt_named_or_says_nothing_goes_and_two_at_most_stay() {
+        let mut v: Value = serde_json::from_str(&with_destiny().to_json()).unwrap();
+        let list = v["champions"]["1"]["destiny"].as_array_mut().unwrap();
+        // Every bad entry sits between the two good ones, so `truncate` alone can't pass the test.
+        *list = vec![
+            serde_json::json!([4646, 5293, true, false]),
+            serde_json::json!(["x", null, true, false]),
+            serde_json::json!([9999, null, false, true]),
+            serde_json::json!([4629, null, false, false]),
+            serde_json::json!([4646, null, false, true]),
+            serde_json::json!([3118, 10_001, false, true]),
+            serde_json::json!([3161, null, false, true]),
+        ];
+        let (pack, warnings) = StylePack::from_json(&v.to_string()).unwrap();
+        let d = &pack.champions[&1].destiny;
+        assert_eq!(
+            d.iter().map(|e| e.id).collect::<Vec<_>>(),
+            vec![4646, 3118],
+            "bad, unnamed, flagless, repeat, third"
+        );
+        assert_eq!(d[1].rate, None, "a rate past 100 % is no rate");
+        assert!(warnings.iter().any(|w| w.contains("champion 1") && w.contains("Destiny")), "{warnings:?}");
     }
 
     #[test]

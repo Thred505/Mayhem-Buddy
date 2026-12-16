@@ -1151,6 +1151,7 @@ mod tests {
             cooldowns: Cooldowns::default(),
             builds: vec![build(vec![1056, 2003])],
             wod: vec![],
+            destiny: vec![],
             paths: vec![],
             fourth: vec![],
             starts: vec![],

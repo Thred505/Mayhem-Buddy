@@ -221,6 +221,7 @@ pub(crate) mod fixtures {
             cooldowns: Cooldowns::default(),
             builds,
             wod: vec![],
+            destiny: vec![],
             paths: vec![],
             fourth: vec![],
             starts: vec![],
