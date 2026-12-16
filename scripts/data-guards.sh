@@ -147,7 +147,7 @@ REASONS_DROP_PCT=30  # card lines
 # wod's 6%). A real fall past it means raising it in a reviewed commit on main first: the paths guard
 # FAILs a refresh branch that changes scripts/.
 CONTENT_DROP_PCT=25
-CONTENT_PARTS=(roles core_items cooldowns builds wod paths fourth starts)
+CONTENT_PARTS=(roles core_items cooldowns builds wod paths fourth starts destiny)
 STYLES_CHANGE_PCT=40 # share of the list's entries (styles and champions) that changes without a WARN
 STYLES_FAIL_PCT=50   # share of the old styles removed or changed before a FAIL (refreshes: under 3%)
 VERSION_FAIL_JUMP=100 # a version this far above the old one is a typo: FAIL (more than one up WARNs)
@@ -212,6 +212,18 @@ drop() {
     fail "7 counts: $1 isn't a whole number ($2 -> $3)"
   elif (($3 * 100 < $2 * (100 - $4))); then
     fail "7 counts: $1 fell from $2 to $3 (more than $4%)"
+  else
+    pass "7 counts: $1 $2 -> $3"
+  fi
+}
+
+# soft_drop <label> <old> <new> <pct>: drop's test, as a WARN. A count that isn't a whole number
+# is the hard counts' to FAIL.
+soft_drop() {
+  if ! is_number "$2" || ! is_number "$3"; then
+    return 0
+  elif (($3 * 100 < $2 * (100 - $4))); then
+    warn "7 counts: $1 fell from $2 to $3 (more than $4%)"
   else
     pass "7 counts: $1 $2 -> $3"
   fi
@@ -356,6 +368,10 @@ files_mode() {
   for k in "${!CONTENT_PARTS[@]}"; do
     drop "styles.json champions with ${CONTENT_PARTS[k]}" "${had[k]}" "${has[k]}" "$CONTENT_DROP_PCT"
   done
+  # AramMeta's pick (best, the fourth of a Destiny item's four) is soft: losing it only WARNs. A list
+  # from before Destiny has none (0 -> 0, or 0 -> many), a PASS.
+  read -r old new <<<"$(count styles.json '[.champions[] | select((.destiny // []) | any(.[3]))] | length')"
+  soft_drop "styles.json champions with an AramMeta Destiny item" "$old" "$new" "$CONTENT_DROP_PCT"
   read -r old new <<<"$(count reasons.json "$REASON_LINES")"
   drop "reasons.json card lines" "$old" "$new" "$REASONS_DROP_PCT"
   grow "reasons.json card lines" "$old" "$new"

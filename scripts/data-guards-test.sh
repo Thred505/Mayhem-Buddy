@@ -233,12 +233,13 @@ done
 # Cooldowns blank as the build writes them: every ability key there, each with no ranks.
 fresh
 jqa styles.json '.champions |= map_values(.paths = [] | .starts = [] | .builds = [] | .roles = []
-  | .core_items = [] | .cooldowns = {"q": [], "w": [], "e": [], "r": []} | .wod = [] | .fourth = [])
+  | .core_items = [] | .cooldowns = {"q": [], "w": [], "e": [], "r": []} | .wod = [] | .fourth = []
+  | .destiny = [])
   | .version += 1'
 icons_v "$(jq .version "$tmp/after/styles.json")"
 expect_fail "every champion's parts blank" 7 files
 out=$(files || true)
-for part in roles core_items cooldowns builds wod paths fourth starts; do
+for part in roles core_items cooldowns builds wod paths fourth starts destiny; do
   n=$(jq "[.champions[] | select((.$part // []) | if type == \"object\" then [.[] | arrays[]] else . end
     | length > 0)] | length" "$tmp/before/styles.json")
   # A part no champion has yet (a list from before it) stays at 0, a PASS.
@@ -274,6 +275,47 @@ n=$(jq '[.champions[] | select((.starts // []) | length > 0)] | length' "$tmp/af
 want="PASS 7 counts: styles.json champions with starts 0 -> $n"
 out=$(files || true)
 if grep -qxF "$want" <<<"$out"; then ok; else not_ok "a new part counts from 0" "$out"; fi
+# Destiny's items (16.24): per champion [id, rate, built, best], best = AramMeta's pick. Today's data
+# has none, so each case writes them. destf <champions with destiny> <of them with a best entry>.
+destf() {
+  echo ".champions |= (to_entries | to_entries | map(.key as \$i | .value | .value.destiny = [[7, 0.5, true, (\$i < $2)]]
+    | if \$i < $1 then . else (.value |= del(.destiny)) end) | from_entries)"
+}
+# destiny_case <before: with> <before: best> <after: with> <after: best>: a fresh pair, the after
+# list one version up (with its icons).
+destiny_case() {
+  fresh
+  jqb styles.json "$(destf "$1" "$2")"
+  jqa styles.json "$(destf "$3" "$4") | .version += 1"
+  icons_v "$(jq .version "$tmp/after/styles.json")"
+}
+bestrow="7 counts: styles.json champions with an AramMeta Destiny item"
+n=$(jq '.champions | length' "$repo/data/styles.json")
+low=$((n * 70 / 100))
+# AramMeta's picks fall 30 % (the champions keep their Destiny items): a WARN, not a FAIL.
+destiny_case "$n" "$n" "$n" "$low"
+expect_warn "AramMeta's picks down 30 %" 7 files
+if grep -qxF "WARN $bestrow fell from $n to $low (more than 25%)" <<<"$(files)"; then ok; else not_ok "the WARN names the fall" "$(files)"; fi
+# A fall to 0 from more than 0.
+destiny_case "$n" "$n" "$n" 0
+expect_warn "AramMeta's picks gone" 7 files
+# The same count: a PASS, and no warning.
+destiny_case "$n" "$n" "$n" "$n"
+expect_quiet "AramMeta's picks the same" 7 files
+if grep -qxF "PASS $bestrow $n -> $n" <<<"$(files)"; then ok; else not_ok "the PASS names the count" "$(files)"; fi
+# Champions with Destiny items fall 30 %: a content part, so a FAIL.
+destiny_case "$n" "$n" "$low" "$low"
+expect_fail "champions with Destiny items down 30 %" 7 files
+if grep -qxF "FAIL 7 counts: styles.json champions with destiny fell from $n to $low (more than 25%)" <<<"$(files || true)"; then ok; else not_ok "the FAIL names destiny" "$(files || true)"; fi
+# An old list without the field (0 before and after): PASS on both rows.
+fresh
+out=$(files)
+if grep -qxF "PASS $bestrow 0 -> 0" <<<"$out" && grep -qxF "PASS 7 counts: styles.json champions with destiny 0 -> 0" <<<"$out"; then ok; else not_ok "an old list without destiny" "$out"; fi
+# The first build that writes destiny: 0 -> many is a PASS on both rows, no warning.
+destiny_case 0 0 "$n" "$n"
+expect_quiet "the first list with Destiny items" 7 files
+out=$(files)
+if grep -qxF "PASS $bestrow 0 -> $n" <<<"$out" && grep -qxF "PASS 7 counts: styles.json champions with destiny 0 -> $n" <<<"$out"; then ok; else not_ok "0 to many passes both rows" "$out"; fi
 # A count that isn't a whole number FAILs, naming its side; a bad before side doesn't shift the after one.
 fresh
 n=$(jq '.champions | length' "$tmp/before/styles.json")
