@@ -468,6 +468,49 @@ fn a_chain_with_no_play_line_wraps_its_needs_whole_members_into_rows_under_the_c
 }
 
 #[test]
+fn a_wrapped_needs_row_pushes_the_why_down_under_it() {
+    // Read off the drawn text, not `placed()` (which takes the rows from the galley).
+    for (w, h) in [(1920, 1080), (1024, 576)] {
+        let look = Look::default();
+        // A hold row sits right under the needs, so it catches a stack that counts one row.
+        let chain = Combo { condition: Some("Keep your rank up".into()), ..long_chain() };
+        let wrapped = PickBlock {
+            why: Some(PickWhy { named: None, text: WHY.into() }),
+            ..block(at(w, h, &look), Some(chain))
+        };
+        let shapes = painted(&on(w, h, look, wrapped), 1.0);
+        let needs = ink_starting(&shapes, "needs ").expect("the needs row");
+        let why = ink_starting(&shapes, "Goliath, Tank Engine").expect("the why");
+        assert!(needs.galley.rows.len() > 1, "{w}x{h}: {:?}", needs.galley.text());
+        let bottom = needs.pos.y + needs.galley.size().y;
+        assert!(why.pos.y >= bottom - 0.01, "{w}x{h}: the why at {} is under the needs' {bottom}", why.pos.y);
+        let hold = ink_starting(&shapes, "Keep your").expect("the hold row");
+        assert!(
+            hold.pos.y >= bottom - 0.01,
+            "{w}x{h}: the hold at {} is under the needs' {bottom}",
+            hold.pos.y
+        );
+    }
+}
+
+#[test]
+fn asking_for_no_rows_draws_one() {
+    let s = Scale::new(1080, 1.0).glanced();
+    measured(|painter| {
+        let row = s.row(COMBO_TRACK, NUMBER);
+        let quiet = sans(fonts::strong(s.text(BODY)), QUIET, row);
+        let big = sans(fonts::strong(s.text(NUMBER)), FAR, row);
+        let picks: Vec<String> = MANY.iter().map(|p| p.to_string()).collect();
+        let none = needs_line(painter, &picks, &quiet, &big, 276.0, 0);
+        let one = needs_line(painter, &picks, &quiet, &big, 276.0, 1);
+        assert_eq!(none.1, 1);
+        assert_eq!((none.0.text(), none.1), (one.0.text(), one.1));
+        Some(())
+    })
+    .expect("measured");
+}
+
+#[test]
 fn needs_rows_end_with_an_ellipsis_past_the_cap_and_never_drop_a_member_unseen() {
     let s = Scale::new(1080, 1.0).glanced();
     measured(|painter| {
