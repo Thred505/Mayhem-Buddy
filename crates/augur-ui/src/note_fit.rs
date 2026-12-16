@@ -63,7 +63,7 @@ impl NoteFit {
     /// "Unlocks <name>", and "Builds <name> (n of full)" for n from 2 to full, and past full. `star`
     /// for a unique style's ✦.
     pub fn style_fits(&self, name: &str, full: u32, star: bool) -> bool {
-        let unlocks = Note::Unlocks { style: name.to_string(), star };
+        let unlocks = Note::Unlocks { style: name.to_string(), star, target: None };
         let builds = (2..=full + 1).map(|n| Note::Builds { style: name.to_string(), n, full, star });
         let notes: Vec<String> = std::iter::once(unlocks).chain(builds).map(|n| n.text()).collect();
         self.all_fit(&notes)

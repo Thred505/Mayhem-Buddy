@@ -1303,7 +1303,7 @@ mod tests {
         let mut cards: Vec<(Card, String)> = Vec::new();
         for (id, whom, style, full, star) in &styles {
             let label = format!("{id} ({whom})");
-            let unlocks = notes::Note::Unlocks { style: style.clone(), star: *star };
+            let unlocks = notes::Note::Unlocks { style: style.clone(), star: *star, target: None };
             let builds = |n| notes::Note::Builds { style: style.clone(), n, full: *full, star: *star };
             for note in std::iter::once(unlocks.clone()).chain((2..=full + 1).map(builds)) {
                 cards.push((card(Grade::Letter('B'), note.text()), label.clone()));
@@ -1856,7 +1856,7 @@ mod tests {
             ("Ultimate Awakening chain".into(), 3, false),
         ]);
         for (name, full, star) in names {
-            let unlocks = notes::Note::Unlocks { style: name.clone(), star };
+            let unlocks = notes::Note::Unlocks { style: name.clone(), star, target: None };
             let builds = |n| notes::Note::Builds { style: name.clone(), n, full, star };
             for note in std::iter::once(unlocks).chain((2..=full + 1).map(builds)) {
                 notes.push((Grade::Letter('B'), note.text()));

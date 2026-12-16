@@ -41,9 +41,10 @@ pub enum Note {
     Pair { line: String },
     /// "Feeds Goliath: size" or "Goliath feeds it: size": one of the two powers the other.
     Feed { line: String },
-    /// "Unlocks Archmage loop": taking the offer starts a style that suits your champion. `star` for
-    /// a unique style, as in `Builds`.
-    Unlocks { style: String, star: bool },
+    /// "Unlocks Archmage loop · haste 220": taking the offer starts a style that suits your
+    /// champion. `star` for a unique style, as in `Builds`. `target`, the goal's stat and your
+    /// target, for an Archmage loop (`Scene::offer_target`).
+    Unlocks { style: String, star: bool, target: Option<(String, f64)> },
     /// Why the card is strong (S, A) or weak (D) on your champion.
     Reason { line: String },
 }
@@ -62,20 +63,28 @@ impl Note {
                 format!("{}Builds {style} ({n} of {full})", mark(*star))
             }
             Note::Builds { style, star, .. } => format!("{}Builds {style}", mark(*star)),
-            Note::Unlocks { style, star } => format!("{}Unlocks {style}", mark(*star)),
+            Note::Unlocks { style, star, target } => {
+                let target = target
+                    .as_ref()
+                    .map_or(String::new(), |(stat, t)| format!(" · {} {}", label(stat), amount(stat, *t)));
+                format!("{}Unlocks {style}{target}", mark(*star))
+            }
             Note::Pair { line } | Note::Feed { line } | Note::Reason { line } => line.clone(),
         }
     }
 
     /// The note as a few-games card shows it on its one line: a unique style's note without its
     /// verb, since the ✦ says it ("✦ Flash dance", "✦ Bloodlust medic (2 of 3)"). Past full it
-    /// keeps "Builds", which dropped would read as the unlock. Any other note as `text` writes it.
+    /// keeps "Builds", which dropped would read as the unlock. A plain unlock leaves its target out
+    /// ("Unlocks Archmage loop"); any other note as `text` writes it.
     pub fn narrow_text(&self) -> String {
         match self {
-            Note::Unlocks { style, star: true } => format!("{STAR}{style}"),
+            Note::Unlocks { style, star: true, .. } => format!("{STAR}{style}"),
             Note::Builds { style, n, full, star: true } if n <= full => {
                 format!("{STAR}{style} ({n} of {full})")
             }
+            // One line has no room for the target.
+            Note::Unlocks { style, star: false, .. } => format!("Unlocks {style}"),
             note => note.text(),
         }
     }
@@ -216,13 +225,19 @@ fn goal_stat(goal: &Goal) -> &str {
     }
 }
 
+/// A spell loop whose core holds Archmage: the loop the fallback and an offer's target are for.
+fn archmage_loop(style: &Style) -> bool {
+    matches!(style.goal, Some(Goal::SpellLoop { .. })) && style.core.contains(&ARCHMAGE)
+}
+
 /// One moment of a game: your champion, your picks so far (in order) and your build.
 pub struct Scene<'a> {
     pub pack: &'a DataPack,
     pub styles: &'a StylePack,
     pub champion: Option<i64>,
     pub picks: &'a [i64],
-    /// `None` when the game hasn't answered lately: notes that need numbers are left out.
+    /// `None` when the game hasn't answered lately: notes that need numbers are left out; an
+    /// unlock's target still shows (`Scene::target` needs no stats).
     pub build: Option<&'a Build>,
     /// The card reasons: pairs, feeds and the line for each card that stands out.
     pub reasons: &'a Reasons,
@@ -306,21 +321,26 @@ impl Scene<'_> {
     }
 
     /// The running goal: its style (`goal_style`), stat, your value now and your champion's target
-    /// (the held one while its hold shows, `hold`), or the fallback (`loop_fallback`).
+    /// (`target`).
     pub(crate) fn goal(&self) -> Option<(&Style, &str, f64, f64)> {
         let style = self.goal_style()?;
-        let c = self.champion?;
-        let goal = style.goal.as_ref()?;
-        let stat = goal_stat(goal);
-        let target = match goal {
-            Goal::SpellLoop { .. } => match style.targets.get(&c) {
-                Some(t) => self.hold(t).map_or(t.value, |h| h.value),
-                None => self.loop_fallback(style)?,
-            },
-            Goal::Stat { target, .. } => style.targets.get(&c).map_or(*target, |t| t.value),
-        };
+        let stat = goal_stat(style.goal.as_ref()?);
+        let target = self.target(style)?;
         let now = *self.build?.stats.get(live_stat(stat)?)?;
         Some((style, stat, now, target))
+    }
+
+    /// Your champion's target for `style`'s goal: the row's (the held one while its hold shows,
+    /// `hold`), a stat goal's own without a row, or the fallback (`loop_fallback`).
+    pub(crate) fn target(&self, style: &Style) -> Option<f64> {
+        let c = self.champion?;
+        match style.goal.as_ref()? {
+            Goal::SpellLoop { .. } => match style.targets.get(&c) {
+                Some(t) => Some(self.hold(t).map_or(t.value, |h| h.value)),
+                None => self.loop_fallback(style),
+            },
+            Goal::Stat { target, .. } => Some(style.targets.get(&c).map_or(*target, |t| t.value)),
+        }
     }
 
     /// The offer is a trap on your champion: no style note offers it.
@@ -390,7 +410,8 @@ impl Scene<'_> {
             // Measured before unique, then champion before generic, then list order.
             .min_by_key(|s| (s.fun, s.kind != Kind::Champion));
         if let Some(s) = unlocks {
-            return Some((Note::Unlocks { style: s.name.clone(), star: s.fun }, Some(s)));
+            let target = self.offer_target(s);
+            return Some((Note::Unlocks { style: s.name.clone(), star: s.fun, target }, Some(s)));
         }
         let c = self.champion?;
         let line = match tier {
@@ -514,13 +535,20 @@ impl Scene<'_> {
     /// `None` with a row, for another loop, or for a goal that isn't a spell loop.
     fn loop_fallback(&self, style: &Style) -> Option<f64> {
         let c = self.champion?;
-        let archmage = matches!(style.goal, Some(Goal::SpellLoop { .. })) && style.core.contains(&ARCHMAGE);
+        let archmage = archmage_loop(style);
         let purist = self.picks.contains(&PURIST_CASTER);
         (archmage && !style.targets.contains_key(&c)).then_some(if purist {
             LOOP_FALLBACK_PURIST
         } else {
             LOOP_FALLBACK
         })
+    }
+
+    /// What an offer that unlocks `style` says it needs: the goal's stat and your target, for an
+    /// Archmage loop (`archmage_loop`). `None` for any other style.
+    fn offer_target(&self, style: &Style) -> Option<(String, f64)> {
+        archmage_loop(style).then_some(())?;
+        Some((goal_stat(style.goal.as_ref()?).to_string(), self.target(style)?))
     }
 
     /// "Q 2.1 s" for each loop spell, at your current rank and haste.
@@ -807,10 +835,84 @@ mod tests {
     fn an_offer_that_starts_a_style_unlocks_it() {
         let (pack, styles) = (sample_pack(), sample_styles(1));
         let s = scene(&pack, &styles, 1, &[], None);
-        assert_eq!(s.note(1001), Some(Note::Unlocks { style: "Missile loop".into(), star: false }));
+        assert_eq!(
+            s.note(1001),
+            Some(Note::Unlocks { style: "Missile loop".into(), star: false, target: None })
+        );
         assert_eq!(s.note(1002), None); // Wukong's style doesn't suit Annie
         let w = scene(&pack, &styles, 62, &[], None);
         assert_eq!(w.note(1002).unwrap().text(), "Unlocks Waltz Wukong");
+    }
+
+    #[test]
+    fn an_offered_archmage_loop_says_your_target() {
+        let (pack, mut styles) = (sample_pack(), archmage_styles());
+        styles.styles[0].roles.push("fighter".into()); // Missile loop suits Wukong too
+        let b = build(85.0);
+        let note = |champion, picks: &[i64], offer| {
+            scene(&pack, &styles, champion, picks, Some(&b)).note(offer).map(|n| n.text())
+        };
+        // Annie's own row, for either core card; Purist - Caster doesn't move a row.
+        assert_eq!(note(1, &[], ARCHMAGE).as_deref(), Some("Unlocks Missile loop · haste 135"));
+        assert_eq!(note(1, &[], 1001).as_deref(), Some("Unlocks Missile loop · haste 135"));
+        assert_eq!(note(1, &[PURIST_CASTER], ARCHMAGE).as_deref(), Some("Unlocks Missile loop · haste 135"));
+        // Wukong has no row: the fallback, 160 with Purist - Caster held.
+        assert_eq!(note(62, &[], ARCHMAGE).as_deref(), Some("Unlocks Missile loop · haste 220"));
+        assert_eq!(note(62, &[PURIST_CASTER], ARCHMAGE).as_deref(), Some("Unlocks Missile loop · haste 160"));
+        // The number the goal shows once it's picked.
+        let picked = scene(&pack, &styles, 62, &[ARCHMAGE], Some(&b)).goal().map(|g| g.3);
+        assert_eq!(picked, Some(220.0));
+        // No stats from the game yet: the target needs none.
+        let early = scene(&pack, &styles, 62, &[], None).note(ARCHMAGE).unwrap();
+        assert_eq!(early.text(), "Unlocks Missile loop · haste 220");
+        // The few-games card's one line leaves it out.
+        assert_eq!(early.narrow_text(), "Unlocks Missile loop");
+    }
+
+    #[test]
+    fn an_offered_hold_says_the_held_target_while_the_hold_shows() {
+        let (pack, mut styles) = (sample_pack(), held(&[("W", 1)], 75.0));
+        styles.styles[0].core.push(ARCHMAGE);
+        let note = |ranks| {
+            let b = ranked(85.0, ranks);
+            scene(&pack, &styles, 1, &[], Some(&b)).note(ARCHMAGE).unwrap().text()
+        };
+        assert_eq!(note([3, 1, 0, 0]), "Unlocks Missile loop · haste 75");
+        assert_eq!(note([3, 2, 0, 0]), "Unlocks Missile loop · haste 135", "W past rank 1: the row");
+        // No answer from the game: no rank has passed, so the hold's.
+        let early = scene(&pack, &styles, 1, &[], None).note(ARCHMAGE).unwrap().text();
+        assert_eq!(early, "Unlocks Missile loop · haste 75");
+    }
+
+    #[test]
+    fn only_an_archmage_loop_s_unlock_says_a_target() {
+        let pack = sample_pack();
+        // Missile loop without Archmage in its core: Annie's row, but no target at the offer.
+        let plain = sample_styles(1);
+        let note = scene(&pack, &plain, 1, &[], None).note(1001).unwrap();
+        assert_eq!(note, Note::Unlocks { style: "Missile loop".into(), star: false, target: None });
+        // A stat goal: none either.
+        let mut stat = archmage_styles();
+        stat.styles[0].goal = Some(Goal::Stat { stat: "haste".into(), target: 300.0 });
+        assert_eq!(scene(&pack, &stat, 1, &[], None).note(ARCHMAGE).unwrap().text(), "Unlocks Missile loop");
+        // A style with no goal: none.
+        let w = scene(&pack, &plain, 62, &[], None);
+        assert_eq!(w.note(1002).unwrap().text(), "Unlocks Waltz Wukong");
+    }
+
+    #[test]
+    fn a_target_follows_the_name_and_a_one_line_card_leaves_it_out() {
+        let at = Some(("haste".to_string(), 220.0));
+        let n = Note::Unlocks { style: "Archmage loop".into(), star: false, target: at.clone() };
+        assert_eq!(
+            (n.text(), n.narrow_text()),
+            ("Unlocks Archmage loop · haste 220".into(), "Unlocks Archmage loop".into())
+        );
+        let starred = Note::Unlocks { style: "Kamikaze".into(), star: true, target: at };
+        assert_eq!(
+            (starred.text(), starred.narrow_text()),
+            ("✦ Unlocks Kamikaze · haste 220".into(), "✦ Kamikaze".into())
+        );
     }
 
     #[test]
@@ -1231,11 +1333,45 @@ mod tests {
         assert!(!styles.style("archmage-loop").unwrap().targets.contains_key(&RYZE));
         // Phenomenal Evil, Back To Basics and Witchful Thinking picked, then Archmage.
         let b = build(100.0);
+        // Offered: a D tier, a trap or a chain of his holding Archmage gives another note or none,
+        // and then there's nothing to check (the shipped walk is the guard).
+        let offered = scene(&pack, &styles, RYZE, &[1390, 1004, 1097], Some(&b)).note(ARCHMAGE);
+        if let Some(n @ Note::Unlocks { .. }) = offered {
+            assert_eq!(n.text(), "Unlocks Archmage loop · haste 220");
+        }
         let line = |picks: &[i64]| scene(&pack, &styles, RYZE, picks, Some(&b)).goal_line();
         let picked = line(&[1390, 1004, 1097, ARCHMAGE]);
         assert_eq!(picked.as_deref(), Some("Two spells, close cooldowns · haste 100 / 220"));
         let purist = line(&[1390, PURIST_CASTER, 1097, ARCHMAGE]);
         assert_eq!(purist.as_deref(), Some("Two spells, close cooldowns · haste 100 / 160"));
+    }
+
+    #[test]
+    fn on_the_shipped_list_an_offered_archmage_says_the_target_its_goal_shows_once_picked() {
+        let (styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
+        let archmage = styles.style("archmage-loop").unwrap();
+        let b = build(100.0);
+        let (mut with_row, mut without) = (0, 0);
+        for &c in styles.champions.keys() {
+            // A D tier or a trap gives no unlock note, and a chain of yours with Archmage in its core
+            // (none today) would unlock first: nothing to check there.
+            let note = scene(&pack, &styles, c, &[], Some(&b)).note(ARCHMAGE);
+            let Some(Note::Unlocks { style, target, .. }) = note else { continue };
+            if style != archmage.name {
+                continue;
+            }
+            let goal =
+                scene(&pack, &styles, c, &[ARCHMAGE], Some(&b)).goal().map(|g| ("haste".to_string(), g.3));
+            assert_eq!(target, goal, "champion {c}");
+            if archmage.targets.contains_key(&c) {
+                with_row += 1;
+            } else {
+                without += 1;
+            }
+        }
+        // Both kinds seen (a data build moves the counts).
+        assert!(with_row > 0 && without > 0, "{with_row} with a row, {without} without");
     }
 
     #[test]
@@ -2438,7 +2574,7 @@ mod tests {
 
     #[test]
     fn a_unique_style_s_note_starts_with_the_star() {
-        let unlocks = |star| Note::Unlocks { style: "Kamikaze".into(), star }.text();
+        let unlocks = |star| Note::Unlocks { style: "Kamikaze".into(), star, target: None }.text();
         assert_eq!((unlocks(true), unlocks(false)), ("✦ Unlocks Kamikaze".into(), "Unlocks Kamikaze".into()));
         let builds = |n, star| Note::Builds { style: "Bloodlust medic".into(), n, full: 3, star }.text();
         assert_eq!(builds(2, true), "✦ Builds Bloodlust medic (2 of 3)");
@@ -2448,7 +2584,10 @@ mod tests {
         let (pack, mut styles) = (sample_pack(), sample_styles(1));
         styles.styles[0].fun = true;
         let s = scene(&pack, &styles, 1, &[], None);
-        assert_eq!(s.note(1001), Some(Note::Unlocks { style: "Missile loop".into(), star: true }));
+        assert_eq!(
+            s.note(1001),
+            Some(Note::Unlocks { style: "Missile loop".into(), star: true, target: None })
+        );
         // Started (no build, so no goal note): its next card builds it, with the star.
         let on = scene(&pack, &styles, 1, &[1001], None);
         assert_eq!(
@@ -2465,7 +2604,10 @@ mod tests {
         let note = |styles: &StylePack| scene(&pack, styles, 62, &[], None).note(1001);
         assert_eq!(note(&styles), None, "a measured generic style stays gated on D");
         styles.styles[0].fun = true;
-        assert_eq!(note(&styles), Some(Note::Unlocks { style: "Missile loop".into(), star: true }));
+        assert_eq!(
+            note(&styles),
+            Some(Note::Unlocks { style: "Missile loop".into(), star: true, target: None })
+        );
         styles.traps.insert(62, vec![1001]);
         assert_eq!(note(&styles), None, "a trap still wins");
     }
@@ -2510,7 +2652,10 @@ mod tests {
         ];
         for want in ["champion", "generic", "fun-champion", "fun-generic"] {
             let note = scene(&pack, &styles, 62, &[], None).note(1002);
-            assert_eq!(note, Some(Note::Unlocks { style: want.into(), star: want.starts_with("fun") }));
+            assert_eq!(
+                note,
+                Some(Note::Unlocks { style: want.into(), star: want.starts_with("fun"), target: None })
+            );
             styles.styles.retain(|s| s.id != want);
         }
     }
@@ -2620,13 +2765,13 @@ mod tests {
             named("chain", false, "The measured one's why."),
         ];
         let w = scene(&pack, &styles, 62, &[], None);
-        assert_eq!(w.note(1002), Some(Note::Unlocks { style: "Chain".into(), star: false }));
+        assert_eq!(w.note(1002), Some(Note::Unlocks { style: "Chain".into(), star: false, target: None }));
         assert_eq!(w.why(&[1002], &BTreeSet::new()).map(|y| y.why), Some("The measured one's why.".into()));
     }
 
     #[test]
     fn a_unique_style_s_narrow_note_drops_its_verb_and_keeps_its_count() {
-        let unlocks = |star| Note::Unlocks { style: "Flash dance".into(), star };
+        let unlocks = |star| Note::Unlocks { style: "Flash dance".into(), star, target: None };
         let builds = |n, star| Note::Builds { style: "Bloodlust medic".into(), n, full: 3, star };
         assert_eq!(unlocks(true).narrow_text(), "✦ Flash dance");
         assert_eq!(builds(2, true).narrow_text(), "✦ Bloodlust medic (2 of 3)");

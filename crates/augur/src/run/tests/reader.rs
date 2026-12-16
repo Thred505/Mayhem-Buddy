@@ -6,13 +6,24 @@ fn only_notes_that_start_with_a_word_of_ours_lose_their_capital() {
     let note = |n: Note| after_comma(&n);
     assert_eq!(note(Note::Reason { line: "AP augment, you're AD".into() }), "AP augment, you're AD");
     assert_eq!(note(Note::Feed { line: "Bees!!! feeds it: on-hit".into() }), "Bees!!! feeds it: on-hit");
-    assert_eq!(note(Note::Unlocks { style: "Punch loop".into(), star: false }), "unlocks Punch loop");
+    assert_eq!(
+        note(Note::Unlocks { style: "Punch loop".into(), star: false, target: None }),
+        "unlocks Punch loop"
+    );
+    let target = Some(("haste".to_string(), 220.0));
+    assert_eq!(
+        note(Note::Unlocks { style: "Archmage loop".into(), star: false, target }),
+        "unlocks Archmage loop · haste 220"
+    );
     assert_eq!(
         note(Note::Builds { style: "Punch loop".into(), n: 2, full: 2, star: false }),
         "builds Punch loop (2 of 2)"
     );
     // A unique style's note keeps its star; the word after it loses its capital.
-    assert_eq!(note(Note::Unlocks { style: "Kamikaze".into(), star: true }), "✦ unlocks Kamikaze");
+    assert_eq!(
+        note(Note::Unlocks { style: "Kamikaze".into(), star: true, target: None }),
+        "✦ unlocks Kamikaze"
+    );
     assert_eq!(
         note(Note::Builds { style: "Bloodlust medic".into(), n: 2, full: 3, star: true }),
         "✦ builds Bloodlust medic (2 of 3)"
