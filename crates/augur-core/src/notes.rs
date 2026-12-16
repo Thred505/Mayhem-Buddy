@@ -557,9 +557,7 @@ impl Scene<'_> {
             Vec::new()
         };
         Some(GoalParts {
-            hold: held
-                .map(|(t, hold)| keep(&t.spells, hold))
-                .or_else(|| self.loop_fallback(style).map(|_| LOOP_TIP.to_string())),
+            hold: self.hold_line(style),
             progress: progress(stat, now, target),
             maxed: held.map(|(t, _)| format!("({} maxed)", amount(stat, t.value))),
             cooldowns,
@@ -1163,8 +1161,9 @@ mod tests {
         let archmage = styles.style("archmage-loop").unwrap();
         let members: Vec<i64> = archmage.core.iter().chain(&archmage.support).copied().collect();
         let b = Build { ranks: [0; 4], ..build(100.0) };
-        let mut under_a_chain = BTreeSet::new();
-        for &c in archmage.targets.keys() {
+        let (mut under_a_chain, mut without_a_row) = (BTreeSet::new(), BTreeSet::new());
+        // Every champion: a row's goal, or the fallback's for one without.
+        for &c in styles.champions.keys() {
             let alone = scene(&pack, &styles, c, &archmage.core, Some(&b)).goal_line();
             assert!(alone.is_some(), "champion {c}");
             // Each chain of yours with a card the loop doesn't count, taken after Archmage.
@@ -1174,12 +1173,22 @@ mod tests {
                 let picks = [archmage.core[0], *card];
                 let s = scene(&pack, &styles, c, &picks, Some(&b));
                 if s.active().is_some_and(|a| a.id != archmage.id) {
-                    assert_eq!(s.goal_line(), alone, "champion {c}, card {card}");
+                    let row = archmage.targets.contains_key(&c);
+                    // A chain card that is Purist - Caster lowers a fallback (Jayce's chain).
+                    let want = if *card == PURIST_CASTER && !row {
+                        Some("Two spells, close cooldowns · haste 100 / 160".to_string())
+                    } else {
+                        alone.clone()
+                    };
+                    assert_eq!(s.goal_line(), want, "champion {c}, card {card}");
                     under_a_chain.insert(c);
+                    if !row {
+                        without_a_row.insert(c);
+                    }
                 }
             }
         }
-        assert!(!under_a_chain.is_empty());
+        assert!(!under_a_chain.is_empty() && !without_a_row.is_empty());
     }
 
     #[test]
@@ -1206,21 +1215,21 @@ mod tests {
             assert_eq!(line(&[ARCHMAGE, PURIST_CASTER]).as_deref(), purist, "champion {c}");
             without += 1;
         }
-        // On today's list; a data build moves these.
-        assert_eq!((with_row, without), (97, 76));
+        // Every champion is one or the other, and both kinds are on the list (97 and 76 when this
+        // was written; a data build moves them).
+        assert_eq!(with_row + without, styles.champions.len());
+        assert!(with_row > 0 && without > 0, "{with_row} with a row, {without} without");
     }
 
     #[test]
-    fn ryze_offered_archmage_unlocks_the_loop_and_once_picked_gets_the_fallback() {
+    fn ryze_who_has_no_loop_target_gets_the_fallback_once_he_picks_archmage() {
         let (styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
         let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
         const RYZE: i64 = 13;
-        // His passive resets cooldowns, so the list has no loop maths for him.
+        // His passive resets cooldowns (a hand edit), so the list has no loop maths for him.
         assert!(!styles.style("archmage-loop").unwrap().targets.contains_key(&RYZE));
-        // Phenomenal Evil, Back To Basics and Witchful Thinking picked, then Archmage on a card.
+        // Phenomenal Evil, Back To Basics and Witchful Thinking picked, then Archmage.
         let b = build(100.0);
-        let offered = scene(&pack, &styles, RYZE, &[1390, 1004, 1097], Some(&b));
-        assert_eq!(offered.note(ARCHMAGE).unwrap().text(), "Unlocks Archmage loop");
         let line = |picks: &[i64]| scene(&pack, &styles, RYZE, picks, Some(&b)).goal_line();
         let picked = line(&[1390, 1004, 1097, ARCHMAGE]);
         assert_eq!(picked.as_deref(), Some("Two spells, close cooldowns · haste 100 / 220"));

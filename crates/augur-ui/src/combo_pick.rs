@@ -10,6 +10,7 @@ use crate::place::{
 };
 use augur_core::combo::ChainCount;
 use augur_core::geometry::{self, Layout, PickAt};
+use augur_core::goals::LOOP_TIP;
 use augur_core::overlay::{Item, Look, Overlay, PickBlock, PickWhy};
 use augur_core::settings::Choice;
 use egui::emath::Rot2;
@@ -938,10 +939,6 @@ fn the_cut_is_kept_in_egui_s_memory_by_sentence_width_size_and_face_and_cleared_
     }
     assert_eq!(WRAPS, 64);
 }
-
-/// The fallback hold line a later list gives the champions without a hold of their own. Named
-/// here, once, until the list's own constant replaces it.
-const LOOP_TIP: &str = "Two spells, close cooldowns";
 
 /// A why far too long for four rows, so the check is seen to fail.
 const TOO_LONG: &str = "Shield of Durand charges in place like a channel, so Don't Change the Channel adds \
