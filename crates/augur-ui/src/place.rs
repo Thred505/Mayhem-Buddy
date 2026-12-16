@@ -376,8 +376,8 @@ pub fn combo_at(c: &Combo, tip_lines: usize, s: Scale, at: Option<(i32, i32)>) -
 
 /// `combo_at` with the column's top-left at `spot` (points), its title on a row `title` points
 /// high (the pick block's is taller), and `free` points left empty under the progress row (under
-/// the title without one): the pick block's cooldowns row. The two heights come in that order,
-/// the title's row first.
+/// the title without one): the pick block's cooldowns row and a wrapped chain's extra needs rows.
+/// `title` and `free` come in that order, the title's row first.
 fn stack_combo(c: &Combo, tip_lines: usize, s: Scale, spot: Pos2, title: f32, free: f32) -> ComboPlace {
     let (left, mut y) = (spot.x, spot.y);
     let width = s.len(COMBO_WIDTH);
@@ -677,6 +677,9 @@ pub const PLAN_TYPE: f32 = 13.0;
 pub const PLAN_ROW: f32 = 17.0;
 /// The most rows the plan takes; a longer one is cut at a word.
 pub const PLAN_ROWS: usize = 4;
+/// The most rows a chain's needs row takes at a pick with no plan, in the room the plan would
+/// take: the plan's own count.
+pub const NEEDS_ROWS: usize = 4;
 /// The space between the tracker's icons (its last row without them) and the plan, at 1080p.
 const PLAN_ABOVE: f32 = 12.0;
 /// The most rows the why takes: the tracker's quiet body (`BODY` on `COMBO_LINE`).
@@ -729,8 +732,8 @@ pub fn pip_scale(size: f32, s: Scale) -> f32 {
 pub struct PickPlace {
     /// The tracker, on the glanced scale, its title on the pick title's row (`pick_title`), so
     /// every row under it sits lower than in the fight; with a cooldowns row, its rows under the
-    /// progress row sit that row lower. A chain's needs row is the plan's column wide. `None` with
-    /// no tracker drawn.
+    /// progress row sit that row lower. A chain's needs row is the plan's column wide, and with no
+    /// plan its rows (`pick_rows`). `None` with no tracker drawn.
     pub combo: Option<ComboPlace>,
     /// The pick title's row, the plan's column wide: the title, cut to leave room for the marks
     /// after it (`pick_marks`). `None` with no tracker drawn.
@@ -814,11 +817,13 @@ fn area(r: &geometry::Rect) -> Rect {
 /// The pick block's rows at `at`, stacked down the tracker's column (`at` is `pick_fits`'s, `s`
 /// the tracker's scale at the window's pixels per point, glanced here): the tracker `combo`, a
 /// cooldowns row under its progress row when `cooldown_row`, `plan_rows` plan rows and `why_rows`
-/// why rows (each at most 4), and the shade. It decides nothing: the painter's word cut gives the
-/// counts.
+/// why rows (each at most 4), and the shade; a chain with no plan rows takes `needs_rows` rows for
+/// its needs (at most `NEEDS_ROWS`), the rest moving down. It decides nothing: the painter's word
+/// cut gives the counts.
 pub fn pick_rows(
     at: PickAt,
     combo: Option<&Combo>,
+    needs_rows: usize,
     plan_rows: usize,
     cooldown_row: bool,
     why_rows: usize,
@@ -833,23 +838,33 @@ pub fn pick_rows(
         s.len(COMBO_WIDTH),
         at.col / s.ppp
     );
-    let rows = (plan_rows, cooldown_row, why_rows);
+    let rows = (needs_rows, plan_rows, cooldown_row, why_rows);
     stack_pick(combo, s.at(at.left, at.top), at.col / s.ppp, rows, s)
 }
 
 /// The pick block `pick_rows` stacks, its column's top-left at `spot` and the plan's column `col`
 /// wide (points).
-fn stack_pick(c: Option<&Combo>, spot: Pos2, col: f32, rows: (usize, bool, usize), s: Scale) -> PickPlace {
+fn stack_pick(
+    c: Option<&Combo>,
+    spot: Pos2,
+    col: f32,
+    rows: (usize, usize, bool, usize),
+    s: Scale,
+) -> PickPlace {
     let s = s.glanced();
-    let (plan_rows, cooldown_row, why_rows) = (rows.0.min(PLAN_ROWS), rows.1, rows.2.min(WHY_ROWS));
+    let (plan_rows, cooldown_row, why_rows) = (rows.1.min(PLAN_ROWS), rows.2, rows.3.min(WHY_ROWS));
     let line = s.row(COMBO_LINE, BODY);
     let title = pick_title(s) * COMBO_TITLE / TITLE;
+    let chain = c.is_some_and(|c| matches!(c.track, Some(Track::Needs { .. })));
+    // A chain with no plan takes the plan's room for its picks left, at most `NEEDS_ROWS` rows.
+    let needs = if chain && plan_rows == 0 { rows.0.clamp(1, NEEDS_ROWS) } else { 1 };
+    let more = s.row(COMBO_TRACK, NUMBER) * (needs - 1) as f32;
     let combo = c.map(|c| {
-        let mut p = stack_combo(c, 0, s, spot, title, if cooldown_row { line } else { 0.0 });
-        // A chain's picks left run the plan's column wide, as its plan would; a goal's row keeps
-        // the tracker's, which its cooldowns are judged against.
-        if matches!(c.track, Some(Track::Needs { .. })) {
-            p.track = p.track.map(|r| Rect::from_min_size(r.min, vec2(col, r.height())));
+        let mut p = stack_combo(c, 0, s, spot, title, more + if cooldown_row { line } else { 0.0 });
+        // A chain's picks left run the plan's column wide, as its plan would, on their rows; a
+        // goal's row keeps the tracker's, which its cooldowns are judged against.
+        if chain {
+            p.track = p.track.map(|r| Rect::from_min_size(r.min, vec2(col, r.height() + more)));
         }
         p
     });
@@ -871,7 +886,7 @@ fn stack_pick(c: Option<&Combo>, spot: Pos2, col: f32, rows: (usize, bool, usize
     };
     let plan = add(plan_rows, PLAN_ROW, PLAN_TYPE, PLAN_ABOVE);
     let why = add(why_rows, COMBO_LINE, BODY, WHY_ABOVE);
-    let added = cooldowns.is_some() || plan.is_some() || why.is_some();
+    let added = needs > 1 || cooldowns.is_some() || plan.is_some() || why.is_some();
     let (dx, rx, ry) = COMBO_SHADE;
     let shade = match (&combo, end) {
         (Some(p), _) if !added => p.shade,
@@ -923,7 +938,7 @@ static PICK_LARGEST: LazyLock<Combo> = LazyLock::new(|| {
 /// The largest pick block's place: `PICK_LARGEST` with a cooldowns row, four plan rows and four
 /// why rows.
 fn largest_pick(s: Scale, spot: Pos2, col: f32) -> PickPlace {
-    stack_pick(Some(&PICK_LARGEST), spot, col, (PLAN_ROWS, true, WHY_ROWS), s)
+    stack_pick(Some(&PICK_LARGEST), spot, col, (1, PLAN_ROWS, true, WHY_ROWS), s)
 }
 
 /// The largest pick block at the size `s` carries (glanced here), its column's top-left at `spot`

@@ -441,7 +441,7 @@ fn at_1080p_options_spots_fit_left_right_and_just_below_the_cards() {
                 Some(px),
                 "@{ppp}"
             );
-            let p = pick_rows(px, Some(&archmage()), 2, false, 1, Scale::new(1080, ppp));
+            let p = pick_rows(px, Some(&archmage()), 1, 2, false, 1, Scale::new(1080, ppp));
             assert_eq!(
                 p.combo.expect("drawn").title.min,
                 spot(Scale::new(1080, ppp), Some((l, t))),
@@ -530,7 +530,7 @@ fn a_chain_with_no_rows_added_keeps_the_tracker_s_own_shade_under_the_pick_title
     for (w, h, growth) in [(1920, 1080, 7.5), (1024, 576, 5.0)] {
         let s = Scale::new(h, 1.0);
         let at = fits(w, h, Three, &Look::default()).expect("fits");
-        let p = pick_rows(at, Some(&chain()), 0, false, 0, s);
+        let p = pick_rows(at, Some(&chain()), 1, 0, false, 0, s);
         // The fight's tracker on the pick's glanced scale (at 1080p the glance changes nothing).
         let fight = combo_at(&chain(), 0, s.glanced(), None);
         let tracker = p.combo.as_ref().expect("drawn");
@@ -603,7 +603,7 @@ fn the_rows_under_the_pick_title_move_down_by_its_row_s_growth() {
     for (w, h, growth) in [(1920, 1080, 7.5), (1280, 720, 5.0), (1024, 576, 5.0), (1920, 1200, tall)] {
         let s = Scale::new(h, 1.0);
         let at = fits(w, h, Three, &Look::default()).expect("fits");
-        let pick = pick_rows(at, Some(&archmage()), 0, false, 0, s).combo.expect("drawn");
+        let pick = pick_rows(at, Some(&archmage()), 1, 0, false, 0, s).combo.expect("drawn");
         let fight = combo_at(&archmage(), 0, s.glanced(), None);
         assert!(near(pick.title.height(), pick_title(s) * COMBO_TITLE / TITLE), "{w}x{h}");
         let grown = pick.title.height() - fight.title.height();
@@ -620,7 +620,7 @@ fn the_rows_under_the_pick_title_move_down_by_its_row_s_growth() {
     // A champion style's two-row tip goes at the pick: its icons move up 34 − 7.5 = 26.5 at 1080p.
     let (s, at) = (Scale::new(1080, 1.0), fits(1920, 1080, Three, &Look::default()).expect("fits"));
     let fight = combo_at(&Combo { tip: Some("Dash in, waltz out.".into()), ..archmage() }, 2, s, None);
-    let pick = pick_rows(at, Some(&archmage()), 2, false, 0, s).combo.expect("drawn");
+    let pick = pick_rows(at, Some(&archmage()), 1, 2, false, 0, s).combo.expect("drawn");
     assert_eq!(pick.icons[0].top(), fight.icons[0].top() - 26.5);
 }
 
@@ -670,14 +670,14 @@ fn the_head_is_the_pick_title_s_row_the_plan_s_column_wide_in_the_ink() {
     let s = Scale::new(1080, 1.0);
     let at = fits(1920, 1080, Three, &Look::default()).expect("fits");
     for (plan, cooldowns, why) in [(0, false, 0), (2, true, 1), (4, true, 4)] {
-        let p = pick_rows(at, Some(&archmage()), plan, cooldowns, why, s);
+        let p = pick_rows(at, Some(&archmage()), 1, plan, cooldowns, why, s);
         let head = p.head.expect("a head");
         assert_eq!(head, Rect::from_min_size(pos2(34.0, 360.0), vec2(300.0, 32.5)));
         assert_eq!(head.min, p.combo.as_ref().expect("drawn").title.min);
         assert!(p.ink.contains_rect(head.expand(COMBO_INK_MARGIN)), "{:?}", p.ink);
     }
     // No tracker drawn: no head, the why alone.
-    assert_eq!(pick_rows(at, None, 0, false, 2, s).head, None);
+    assert_eq!(pick_rows(at, None, 1, 0, false, 2, s).head, None);
     // The largest block's ink already spans the column from the title's top: the mask keeps its
     // width at any column.
     for col in [240.0, 265.0, 300.0] {
@@ -745,7 +745,7 @@ fn with_rows_one_shade_runs_from_the_tracker_s_top_to_the_last_row_and_drop() {
             let col = at.col / ppp;
             let left = at.left / ppp;
             for (plan, why) in [(1, 0), (4, 0), (0, 2), (3, 4)] {
-                let p = pick_rows(at, Some(&archmage()), plan, false, why, s);
+                let p = pick_rows(at, Some(&archmage()), 1, plan, false, why, s);
                 let tracker = p.combo.as_ref().expect("drawn");
                 let last = p.why.or(p.plan).expect("a row");
                 assert!(
@@ -770,24 +770,27 @@ fn every_pick_block_drawn_lies_inside_its_mask() {
             let s = Scale::new(h, ppp).sized(look.tracker);
             let (ink, bounds) = pick_largest(s, s.at(at.left, at.top), at.col / ppp);
             for combo in pick_combos().iter().map(Some).chain([None]) {
-                for plan in 0..=4 {
-                    for why in 0..=4 {
-                        for cooldowns in [false, true] {
-                            let p = pick_rows(at, combo, plan, cooldowns, why, s);
-                            if p.ink.is_negative() {
-                                continue;
+                for needs in [1, NEEDS_ROWS] {
+                    for plan in 0..=4 {
+                        for why in 0..=4 {
+                            for cooldowns in [false, true] {
+                                let p = pick_rows(at, combo, needs, plan, cooldowns, why, s);
+                                if p.ink.is_negative() {
+                                    continue;
+                                }
+                                let drawn = pixels(p.ink.union(p.shade), ppp);
+                                let case =
+                                    format!("{w}x{h} {look:?} @{ppp} {plan} {why} {cooldowns} {needs}");
+                                assert!(
+                                    mask.expand(0.01).contains_rect(drawn),
+                                    "{case}: {drawn:?} out of {mask:?}"
+                                );
+                                assert!(
+                                    ink.expand(0.01).contains_rect(p.ink),
+                                    "{case}: the largest block's ink holds it"
+                                );
+                                assert!(bounds.expand(0.01).contains_rect(p.ink.union(p.shade)), "{case}");
                             }
-                            let drawn = pixels(p.ink.union(p.shade), ppp);
-                            let case = format!("{w}x{h} {look:?} @{ppp} {plan} {why} {cooldowns}");
-                            assert!(
-                                mask.expand(0.01).contains_rect(drawn),
-                                "{case}: {drawn:?} out of {mask:?}"
-                            );
-                            assert!(
-                                ink.expand(0.01).contains_rect(p.ink),
-                                "{case}: the largest block's ink holds it"
-                            );
-                            assert!(bounds.expand(0.01).contains_rect(p.ink.union(p.shade)), "{case}");
                         }
                     }
                 }
@@ -800,8 +803,8 @@ fn every_pick_block_drawn_lies_inside_its_mask() {
 fn the_cooldowns_row_sits_under_the_progress_row_and_the_rest_move_down() {
     let s = Scale::new(1080, 1.0);
     let at = fits(1920, 1080, Three, &Look::default()).expect("fits");
-    let without = pick_rows(at, Some(&archmage()), 2, false, 0, s);
-    let with = pick_rows(at, Some(&archmage()), 2, true, 0, s);
+    let without = pick_rows(at, Some(&archmage()), 1, 2, false, 0, s);
+    let with = pick_rows(at, Some(&archmage()), 1, 2, true, 0, s);
     let (a, b) = (without.combo.expect("drawn"), with.combo.expect("drawn"));
     let track = b.track.expect("a goal");
     let row = with.cooldowns.expect("its own row");
@@ -811,44 +814,142 @@ fn the_cooldowns_row_sits_under_the_progress_row_and_the_rest_move_down() {
     assert_eq!(b.icons[0].top(), a.icons[0].top() + COMBO_LINE, "the icons a row lower");
     assert_eq!(with.plan.expect("a plan").top(), without.plan.expect("a plan").top() + COMBO_LINE);
     // A cooldowns row alone is a row added: one shade over the block.
-    let alone = pick_rows(at, Some(&archmage()), 0, true, 0, s);
+    let alone = pick_rows(at, Some(&archmage()), 1, 0, true, 0, s);
     assert!(near(alone.shade.width(), 2.0 * 300.0 * 182.0 / 240.0), "{:?}", alone.shade);
     assert!(near(alone.shade.bottom(), alone.combo.expect("drawn").icons[0].bottom() + PLAN_DROP));
+}
+
+#[test]
+fn a_chain_with_no_plan_grows_its_needs_row_and_the_rest_move_down() {
+    let at = fits(1920, 1080, Three, &Look::default()).expect("fits");
+    let s = Scale::new(1080, 1.0);
+    let c = chain();
+    let row = s.glanced().row(COMBO_TRACK, NUMBER);
+    let one = pick_rows(at, Some(&c), 1, 0, false, 2, s);
+    for n in 1..=NEEDS_ROWS {
+        let p = pick_rows(at, Some(&c), n, 0, false, 2, s);
+        let (a, b) = (one.combo.as_ref().unwrap(), p.combo.as_ref().unwrap());
+        let track = b.track.expect("the needs row");
+        let more = row * (n - 1) as f32;
+        assert!(near(track.height(), row * n as f32), "{n}: {track:?}");
+        assert!(near(track.width(), at.col), "{n}: the plan's column wide");
+        assert_eq!(track.min, a.track.unwrap().min, "{n}: it starts where it did");
+        for (x, y) in a.icons.iter().zip(&b.icons) {
+            assert!(near(y.top(), x.top() + more), "{n}: the icons move down by the rows added");
+        }
+        let (wa, wb) = (one.why.unwrap(), p.why.unwrap());
+        assert!(near(wb.top(), wa.top() + more), "{n}: the why moves down too");
+        assert!(p.shade.bottom() >= wb.bottom(), "{n}: one shade over all");
+    }
+    // Past the cap, the cap; none asked is one.
+    assert_eq!(
+        pick_rows(at, Some(&c), NEEDS_ROWS + 3, 0, false, 2, s),
+        pick_rows(at, Some(&c), NEEDS_ROWS, 0, false, 2, s)
+    );
+    assert_eq!(pick_rows(at, Some(&c), 0, 0, false, 2, s), one);
+}
+
+#[test]
+fn a_wrapped_chain_alone_takes_the_block_s_shade() {
+    // Wrapped, its rows run the plan's column wide, past the tracker's own ellipse: one shade
+    // over them, as for any row added.
+    let at = fits(1920, 1080, Three, &Look::default()).expect("fits");
+    let s = Scale::new(1080, 1.0);
+    let p = pick_rows(at, Some(&chain()), 3, 0, false, 0, s);
+    let tracker = p.combo.as_ref().expect("drawn");
+    assert_ne!(p.shade, tracker.shade, "not the tracker's own");
+    assert!(near(p.shade.width(), 2.0 * at.col * 182.0 / 240.0), "{:?}", p.shade);
+    assert!(near(p.shade.bottom(), tracker.icons[0].bottom() + PLAN_DROP), "{:?}", p.shade);
+    // Unwrapped and alone, it keeps the tracker's own.
+    let one = pick_rows(at, Some(&chain()), 1, 0, false, 0, s);
+    assert_eq!(one.shade, one.combo.as_ref().unwrap().shade);
+}
+
+#[test]
+fn the_needs_row_keeps_one_row_beside_a_plan_and_on_a_goal() {
+    let at = fits(1920, 1080, Three, &Look::default()).expect("fits");
+    let s = Scale::new(1080, 1.0);
+    let c = chain();
+    assert_eq!(pick_rows(at, Some(&c), 3, 2, false, 0, s), pick_rows(at, Some(&c), 1, 2, false, 0, s));
+    let goal = archmage();
+    assert_eq!(pick_rows(at, Some(&goal), 3, 0, true, 0, s), pick_rows(at, Some(&goal), 1, 0, true, 0, s));
+}
+
+#[test]
+fn a_wrapped_needs_row_with_a_cooldowns_row_keeps_it_right_under() {
+    let at = fits(1920, 1080, Three, &Look::default()).expect("fits");
+    let s = Scale::new(1080, 1.0);
+    let row = s.glanced().row(COMBO_TRACK, NUMBER);
+    let p = pick_rows(at, Some(&chain()), 3, 0, true, 0, s);
+    let c = p.combo.as_ref().unwrap();
+    let track = c.track.unwrap();
+    let cooldowns = p.cooldowns.expect("the cooldowns row");
+    // The track is three rows, the cooldowns right under it, the icons under both.
+    assert!(near(track.height(), 3.0 * row), "{track:?}");
+    assert!(near(cooldowns.top(), track.bottom()));
+    assert!(c.icons[0].top() >= cooldowns.bottom() - 0.01, "{:?} {cooldowns:?}", c.icons[0]);
+}
+
+#[test]
+fn a_chain_at_its_most_needs_rows_lies_inside_the_largest_block_everywhere() {
+    // The tallest chain block: `NEEDS_ROWS` needs rows, cooldowns, a hold, `ITEMS` items, four why rows.
+    let tall =
+        Combo { condition: Some("Hold Q".into()), items: (0..ITEMS as i64).map(item).collect(), ..chain() };
+    for (w, h, layout, look) in every_pick() {
+        let Some(at) = fits(w, h, layout, &look) else { continue };
+        let mask = area(&at.mask);
+        for ppp in [1.0, 1.5, 2.0] {
+            let s = Scale::new(h, ppp).sized(look.tracker);
+            let (ink, bounds) = pick_largest(s, s.at(at.left, at.top), at.col / ppp);
+            for cooldowns in [false, true] {
+                for why in 0..=WHY_ROWS {
+                    let p = pick_rows(at, Some(&tall), NEEDS_ROWS, 0, cooldowns, why, s);
+                    let case = format!("{w}x{h} {look:?} @{ppp} {cooldowns} {why}");
+                    assert!(ink.expand(0.01).contains_rect(p.ink), "{case}: inside the largest's ink");
+                    assert!(bounds.expand(0.01).contains_rect(p.ink.union(p.shade)), "{case}: and bounds");
+                    assert!(
+                        mask.expand(0.01).contains_rect(pixels(p.ink.union(p.shade), ppp)),
+                        "{case}: mask"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]
 fn the_plan_and_the_why_stack_under_the_icons_and_a_why_alone_takes_the_tracker_s_spot() {
     let s = Scale::new(1080, 1.0);
     let at = fits(1920, 1080, Three, &Look::default()).expect("fits");
-    let p = pick_rows(at, Some(&archmage()), 3, false, 2, s);
+    let p = pick_rows(at, Some(&archmage()), 1, 3, false, 2, s);
     let icons = p.combo.as_ref().expect("drawn").icons[0];
     let plan = p.plan.expect("a plan");
     assert_eq!(plan, Rect::from_min_size(pos2(34.0, icons.bottom() + 12.0), vec2(300.0, 3.0 * PLAN_ROW)));
     let why = p.why.expect("a why");
     assert_eq!(why, Rect::from_min_size(pos2(34.0, plan.bottom() + 8.0), vec2(300.0, 2.0 * COMBO_LINE)));
     // No plan: the why 8 px under the icons.
-    let p = pick_rows(at, Some(&archmage()), 0, false, 1, s);
+    let p = pick_rows(at, Some(&archmage()), 1, 0, false, 1, s);
     assert_eq!(p.why.expect("a why").top(), icons.bottom() + 8.0);
     // No tracker: the named why alone at the tracker's spot, the shade from 63 px above it.
-    let p = pick_rows(at, None, 0, false, 2, s);
+    let p = pick_rows(at, None, 1, 0, false, 2, s);
     assert_eq!(p.why, Some(Rect::from_min_size(pos2(34.0, 360.0), vec2(300.0, 2.0 * COMBO_LINE))));
     assert_eq!((p.combo, p.plan, p.cooldowns), (None, None, None));
     assert!(near(p.shade.top(), 360.0 - 63.0) && near(p.shade.bottom(), 360.0 + 34.0 + 63.0));
     // Nothing to draw: nothing.
-    let p = pick_rows(at, None, 0, false, 0, s);
+    let p = pick_rows(at, None, 1, 0, false, 0, s);
     assert!(p.ink.is_negative() && p.shade.is_negative(), "{p:?}");
     // Never more than four rows: the mask holds four.
-    let most = pick_rows(at, Some(&archmage()), 4, true, 4, s);
-    assert_eq!(pick_rows(at, Some(&archmage()), 9, true, 7, s), most);
+    let most = pick_rows(at, Some(&archmage()), 1, 4, true, 4, s);
+    assert_eq!(pick_rows(at, Some(&archmage()), 1, 9, true, 7, s), most);
 }
 
 #[test]
 fn the_block_is_the_same_in_points_and_pixels_at_any_windows_scale() {
     for (w, h) in [(1920, 1080), (1024, 576), (2560, 1440)] {
         let at = fits(w, h, Three, &Look::default()).expect("fits");
-        let one = pick_rows(at, Some(&archmage()), 4, true, 4, Scale::new(h, 1.0));
+        let one = pick_rows(at, Some(&archmage()), 1, 4, true, 4, Scale::new(h, 1.0));
         for ppp in [1.25, 1.5, 2.0] {
-            let p = pick_rows(at, Some(&archmage()), 4, true, 4, Scale::new(h, ppp));
+            let p = pick_rows(at, Some(&archmage()), 1, 4, true, 4, Scale::new(h, ppp));
             let rows =
                 [(p.head, one.head), (p.plan, one.plan), (p.why, one.why), (p.cooldowns, one.cooldowns)];
             for (a, b) in rows {
@@ -861,7 +962,7 @@ fn the_block_is_the_same_in_points_and_pixels_at_any_windows_scale() {
     let at = fits(1024, 576, Three, &Look::default()).expect("fits");
     let s = Scale::new(576, 1.5);
     assert_eq!(pick_fits(client(1024, 576), Three, &Look::default(), s), Some(at));
-    let p = pick_rows(at, Some(&archmage()), 4, false, 0, s);
+    let p = pick_rows(at, Some(&archmage()), 1, 4, false, 0, s);
     assert!(near(p.plan.expect("a plan").width() * 1.5, at.col));
     assert!(near(p.plan.expect("a plan").height() * 1.5, 4.0 * 12.0 * 17.0 / 13.0));
     assert!(near(p.head.expect("a head").height() * 1.5, 16.0 * 25.0 / 20.0), "the 16 px title's row");
@@ -907,5 +1008,5 @@ fn pick_fits_never_panics_and_any_block_it_gives_is_clear_and_on_the_client() {
 #[should_panic(expected = "wider than the block's column")]
 fn rows_on_a_scale_larger_than_the_tracker_s_are_caught() {
     let at = fits(1920, 1080, Three, &Look::default()).expect("fits");
-    let _ = pick_rows(at, Some(&archmage()), 2, false, 0, Scale::new(1080, 1.0).sized(145));
+    let _ = pick_rows(at, Some(&archmage()), 1, 2, false, 0, Scale::new(1080, 1.0).sized(145));
 }

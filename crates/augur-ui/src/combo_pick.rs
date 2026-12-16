@@ -144,7 +144,14 @@ fn placed(o: &Overlay, ppp: f32, shapes: &[Shape]) -> PickPlace {
     let plan = rows(b.plan.as_deref().map(first_word));
     let why = rows(b.why.as_ref().map(|w| first_word(w.named.as_deref().unwrap_or(&w.text))));
     let cooldowns = !b.cooldowns.is_empty() && ink_starting(shapes, &b.cooldowns[0]).is_some();
-    pick_rows(b.at, b.combo.as_ref(), plan, cooldowns, why, scale(o, ppp))
+    let needs = inks(shapes)
+        .into_iter()
+        .find(|t| {
+            let text = t.galley.text();
+            text == "needs" || text.starts_with("needs ") || text.starts_with("needs\n")
+        })
+        .map_or(1, |t| t.galley.rows.len());
+    pick_rows(b.at, b.combo.as_ref(), needs, plan, cooldowns, why, scale(o, ppp))
 }
 
 fn first_word(text: &str) -> &str {

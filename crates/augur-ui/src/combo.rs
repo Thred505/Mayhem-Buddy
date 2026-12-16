@@ -511,7 +511,7 @@ pub(crate) fn paint_pick(painter: &Painter, block: &PickBlock, s: Scale, icons: 
         .as_ref()
         .map(|w| wrap(painter, w.named.as_deref(), &w.text, &why_font, col, place::WHY_ROWS));
     let rows = |w: &Option<Wrap>| w.as_ref().map_or(0, |w| w.rows);
-    let p = place::pick_rows(block.at, block.combo.as_ref(), rows(&plan), cooldown_row, rows(&why), g);
+    let p = place::pick_rows(block.at, block.combo.as_ref(), 1, rows(&plan), cooldown_row, rows(&why), g);
     // Nothing to draw (no style started and no why): nothing, not even the shade.
     if p.shade.is_positive() {
         painter.add(Shape::mesh(shade(p.shade)));
