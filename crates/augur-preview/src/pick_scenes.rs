@@ -234,6 +234,7 @@ pub(crate) fn shots(d: &Data) -> Vec<Shot> {
         shot("destiny-1080p", &DESTINY, p1080, false),
         shot("pick-fight-and-pick-champion-1080p", &Moment { why: false, ..TAHM }, p1080, true),
         shot("pick-fight-and-pick-archmage-720p", &ARCHMAGE, (1280, 720), true),
+        shot("pick-fight-and-pick-archmage-576p", &ARCHMAGE, (1024, 576), true),
         shot("pick-fallback-four-cards-1080p", &FOUR, p1080, false),
     ]
 }
@@ -254,6 +255,7 @@ fn scene<'a>(d: &'a Data, m: &Moment, picks: &'a [i64], build: Option<&'a Build>
 /// cards' marks from a fresh build (from none once it's stale), and beside them the pick block from
 /// the build kept this game where `pick_fits` gives it a place; else the lines above the cards,
 /// with the why when they leave it a row.
+/// It mirrors the game loop's `Runner::overlay`, `with_pick_scene`, `pick_mode` and `show_why`.
 fn at_pick(d: &Data, m: &Moment, w: i32, h: i32) -> Overlay {
     let client = geometry::Rect { x: 0, y: 0, w, h };
     let picks: Vec<i64> = m.picks.iter().map(|p| d.augment(p)).collect();
@@ -282,6 +284,7 @@ fn at_pick(d: &Data, m: &Moment, w: i32, h: i32) -> Overlay {
 
 /// The why above the cards, as the game loop adds it: after no line, the style's name and the
 /// why; after one, the why.
+/// It mirrors the game loop's `with_why`.
 fn with_why(under: &mut Vec<String>, why: &Why) {
     match under.len() {
         0 => under.extend([why.name.clone(), why.why.clone()]),
@@ -391,6 +394,7 @@ mod tests {
                 "destiny-1080p",
                 "pick-fight-and-pick-champion-1080p",
                 "pick-fight-and-pick-archmage-720p",
+                "pick-fight-and-pick-archmage-576p",
                 "pick-fallback-four-cards-1080p",
             ]
         );
@@ -423,6 +427,7 @@ mod tests {
         let combo = chain.combo.as_ref().expect("the tracker");
         assert!(chain.plan.is_none() && chain.why.is_none() && chain.cooldowns.is_empty());
         assert!(matches!(combo.track, Some(Track::Needs { progress: Progress::Far, .. })));
+        assert_eq!(chain.count, count(1, 3));
 
         let tahm = block("pick-champion-why-1080p");
         let combo = tahm.combo.as_ref().expect("the tracker");
@@ -432,9 +437,9 @@ mod tests {
         assert_eq!(tahm.why.as_ref().map(|w| w.named.is_none()), Some(true), "the block's own why");
 
         let other = block("pick-why-other-style-1080p");
-        assert!(other.combo.is_some());
         let named = other.why.as_ref().and_then(|w| w.named.as_deref()).expect("a named why");
-        assert_ne!(Some(named), other.combo.as_ref().map(|c| c.title.as_str()));
+        let title = other.combo.as_ref().map(|c| c.title.as_str());
+        assert_eq!((named, title), ("Stack forever", Some("Archmage loop")), "the why for another style");
 
         let alone = block("pick-why-alone-1080p");
         assert!(alone.combo.is_none() && alone.count.is_none() && alone.plan.is_none());
@@ -448,6 +453,11 @@ mod tests {
         assert_eq!(full.count, count(3, 3));
         assert_eq!(full.count.map(ChainCount::progress), Some(Progress::Reached));
         assert!(full.combo.as_ref().is_some_and(|c| c.track.is_none()), "no needs row once full");
+        let fight = fighting(&Data::built_in(), &FULL, 1920, 1080).combo.expect("the fight's tracker");
+        assert!(
+            matches!(&fight.track, Some(Track::Needs { picks, .. }) if !picks.is_empty()),
+            "members still unpicked: the fight still names them"
+        );
 
         let done = block("pick-nothing-to-track-1080p");
         let combo = done.combo.as_ref().expect("the tracker, kept at the pick");
@@ -458,7 +468,7 @@ mod tests {
 
         let long = block("pick-long-name-1080p");
         assert_eq!(long.count, count(1, 4));
-        assert!(long.combo.as_ref().is_some_and(|c| c.title.len() > 20));
+        assert_eq!(long.combo.as_ref().map(|c| c.title.as_str()), Some("From Beginning To End chain"));
 
         let stale = block("pick-stale-1080p");
         let combo = stale.combo.as_ref().expect("the tracker");
@@ -474,7 +484,12 @@ mod tests {
 
     #[test]
     fn the_side_by_side_scenes_draw_the_fight_tracker_left_of_the_block() {
-        for name in ["pick-fight-and-pick-champion-1080p", "pick-fight-and-pick-archmage-720p"] {
+        let pairs = [
+            "pick-fight-and-pick-champion-1080p",
+            "pick-fight-and-pick-archmage-720p",
+            "pick-fight-and-pick-archmage-576p",
+        ];
+        for name in pairs {
             let s = shot(name);
             let fight = s.fight.as_ref().unwrap_or_else(|| panic!("{name}: the fight"));
             assert!(fight.cards.is_empty() && fight.pick.is_none(), "{name}");
@@ -485,7 +500,6 @@ mod tests {
         }
         let champion = shot("pick-fight-and-pick-champion-1080p").fight.as_ref().expect("the fight");
         assert!(champion.combo.as_ref().is_some_and(|c| c.tip.is_some()), "the fight's tip, the pick's plan");
-        assert_eq!(shot("pick-fight-and-pick-archmage-720p").pick.client.h, 720);
     }
 
     #[test]
@@ -494,5 +508,8 @@ mod tests {
         assert_eq!(o.cards.len(), 4);
         assert!(o.pick.is_none(), "the block can't fit beside four cards at 16:9");
         assert_eq!(o.under.len(), 2, "the plan, then the why");
+        let d = Data::built_in();
+        let tahm = d.styles.styles.iter().find(|s| s.name == "Big Tahm").expect("Big Tahm");
+        assert_eq!(o.under[1], tahm.why, "Big Tahm's why");
     }
 }
