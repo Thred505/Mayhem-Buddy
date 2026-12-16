@@ -1211,6 +1211,24 @@ mod tests {
     }
 
     #[test]
+    fn ryze_offered_archmage_unlocks_the_loop_and_once_picked_gets_the_fallback() {
+        let (styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
+        const RYZE: i64 = 13;
+        // His passive resets cooldowns, so the list has no loop maths for him.
+        assert!(!styles.style("archmage-loop").unwrap().targets.contains_key(&RYZE));
+        // Phenomenal Evil, Back To Basics and Witchful Thinking picked, then Archmage on a card.
+        let b = build(100.0);
+        let offered = scene(&pack, &styles, RYZE, &[1390, 1004, 1097], Some(&b));
+        assert_eq!(offered.note(ARCHMAGE).unwrap().text(), "Unlocks Archmage loop");
+        let line = |picks: &[i64]| scene(&pack, &styles, RYZE, picks, Some(&b)).goal_line();
+        let picked = line(&[1390, 1004, 1097, ARCHMAGE]);
+        assert_eq!(picked.as_deref(), Some("Two spells, close cooldowns · haste 100 / 220"));
+        let purist = line(&[1390, PURIST_CASTER, 1097, ARCHMAGE]);
+        assert_eq!(purist.as_deref(), Some("Two spells, close cooldowns · haste 100 / 160"));
+    }
+
+    #[test]
     fn above_the_cards_the_shipped_archmage_loop_reads_as_it_always_has() {
         let (styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
         let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
