@@ -33,10 +33,12 @@ pub const MAX_PAIRS: usize = 3;
 /// Goes up whenever the pair rule above, the build rule (`builds`), the path rule (`paths`) or the
 /// start rule (`starts`) changes, so a saved digest made by an older rule is read again instead of
 /// reused. 6: builds keep their starting items. 7: each champion's item paths and 4th items, with their
-/// lifts. 8: each champion's starting sets on its first item path, with their lifts. A rule that keeps
+/// lifts. 8: each champion's starting sets on its first item path, with their lifts. 9: an item that
+/// turned into another counts as the one you buy (`items::base_id`, Seraph's Embrace as Archangel's
+/// Staff) in builds, paths and starts. A rule that keeps
 /// under half the augments measured with builds stops the build at `check_against` like a format
 /// change: delete the saved digest to take it.
-pub const RULE: u32 = 8;
+pub const RULE: u32 = 9;
 const MAX_FILE: usize = 2 * 1024 * 1024;
 /// `data/versions.json` is a few hundred bytes.
 const VERSIONS_MAX_BYTES: u64 = 64 * 1024;
@@ -963,7 +965,10 @@ mod tests {
             "no counts and no rates but lifts: {json}"
         );
         assert_eq!(Digest::from_json(&json).unwrap(), d);
-        assert_eq!(RULE, 8, "digests from before the starting sets are read again");
+        assert_eq!(
+            RULE, 9,
+            "digests from before transformed items counted as the one you buy are read again"
+        );
     }
 
     #[test]
@@ -1185,7 +1190,7 @@ mod tests {
     #[test]
     fn the_rule_number_goes_with_the_rule_constants() {
         // Raise RULE when any of these changes, so saved digests are read again; then update both.
-        assert_eq!(RULE, 8);
+        assert_eq!(RULE, 9);
         assert_eq!(
             (MIN_GAMES, MIN_LIFT_OVER_MEDIAN, STRONG_LIFT_OVER_MEDIAN, MIN_PAIRS_TO_JUDGE, MAX_PAIRS),
             (2000, 0.03, 0.015, 5, 3)

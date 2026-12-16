@@ -101,7 +101,9 @@ impl Items {
                 from: from.filter_map(|x| x.as_str()?.parse().ok()).map(base_id).collect(),
             };
             if abyss_copy {
-                copies.insert(base_id(id), item);
+                // Keyed by the copy's own base id, not `base_id`: `by_id` holds real items, and `get`
+                // applies `base_id` when it looks one up.
+                copies.insert(augur_core::builds::base_item(id), item);
             } else {
                 by_id.insert(id, item);
             }
@@ -117,7 +119,7 @@ impl Items {
 
     /// How much an item counts toward AP and AD: half each when it gives both, otherwise a whole
     /// point to the one it gives, none for neither. Mode copies (id 10000 and up) weigh like their
-    /// base item; an item not on the Abyss weighs nothing.
+    /// base item, and a transformed item like the one you buy; an item not on the Abyss weighs nothing.
     pub fn damage_weight(&self, id: i64) -> (f64, f64) {
         match self.get(id) {
             Some(Item { ap: true, ad: true, .. }) => (0.5, 0.5),
@@ -223,8 +225,9 @@ pub fn new_transforms(items: &Items) -> Vec<String> {
         let listed = items.transforms.get(&to).is_some_and(|(f, _)| *f == from);
         if !listed || items.by_id.contains_key(&to) {
             let name = items.by_id.get(&to).map_or("an item".to_string(), |i| i.name.clone());
+            let bought = items.by_id.get(&from).map_or("an item".to_string(), |i| i.name.clone());
             lines.push(format!(
-                "item transform gone: {name} ({to}) from {from} is in the app's table \
+                "item transform gone: {name} ({to}) from {bought} ({from}) is in the app's table \
                  (augur_core::builds::TRANSFORMS) but Data Dragon no longer turns {from} into it on the \
                  Abyss, or sells it: the app counts {to} as {from} until an app release drops the pair"
             ));
@@ -524,5 +527,26 @@ mod tests {
             lines.iter().any(|l| l.starts_with("item transform chain: Muramana Ascended (9004)")),
             "{lines:#?}"
         );
+    }
+
+    #[test]
+    fn a_buyable_abyss_copy_of_a_turned_into_item_stays_itself_and_is_a_gone_line() {
+        // Were Riot to sell Seraph's Embrace on the Abyss as its copy (as Hubris is), the table's pair
+        // would fold a real item into Archangel's Staff: it keeps its own id and the build says so.
+        let items = Items::parse(
+            r#"{"data": {
+              "3003": {"name": "Archangel's Staff", "maps": {"12": true},
+                       "gold": {"purchasable": true, "total": 2900}},
+              "123040": {"name": "Seraph's Embrace", "maps": {"12": true},
+                         "gold": {"purchasable": true, "total": 2900}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            (items.by_id[&3003].name.as_str(), items.by_id[&3040].name.as_str()),
+            ("Archangel's Staff", "Seraph's Embrace")
+        );
+        let lines = new_transforms(&items);
+        let gone = "item transform gone: Seraph's Embrace (3040) from Archangel's Staff (3003)";
+        assert!(lines.iter().any(|l| l.starts_with(gone)), "{lines:#?}");
     }
 }

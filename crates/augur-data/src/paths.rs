@@ -61,7 +61,8 @@ pub fn lift(win_rate: f64, average: f64) -> Option<i16> {
 }
 
 /// A champion's paths from its measured builds: those with `MIN_PATH_GAMES` or more whose three
-/// items, as base ids, are three different finished items the Abyss sells (no boots). The same
+/// items, as `base_id`s (a copy or a transformed item is the one you buy), are three different finished
+/// items the Abyss sells (no boots). The same
 /// three items in another order are one path: the one with more games, the first of equals. Best
 /// lift first; ties go to more games, then to the lower ids. At most `MAX_PATHS`.
 pub fn choose_paths(rows: &[Measured], average: f64, items: &Items) -> Vec<ItemPath> {

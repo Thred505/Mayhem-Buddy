@@ -49,7 +49,8 @@ pub fn named(styles: &StylePack, id: i64) -> bool {
 pub struct RowItem {
     /// The item, with its name from the list.
     pub item: Item,
-    /// Whether you own it (its base id): the expanded tracker draws it done.
+    /// Whether you own it (by `list_id`: a copy or a transformed item is the one you bought): the
+    /// expanded tracker draws it done.
     pub owned: bool,
 }
 
