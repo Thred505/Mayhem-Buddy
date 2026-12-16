@@ -500,6 +500,9 @@ fn build_styles(
     for line in starts::off_type(&built.styles, &items, champion) {
         println!("review: {line}");
     }
+    for line in items::new_transforms(&items) {
+        println!("review: {line}");
+    }
     if !unread.is_empty() {
         println!("Champions missing from Data Dragon: {unread:?}");
     }

@@ -52,6 +52,10 @@ pub struct Item {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Items {
     pub by_id: BTreeMap<i64, Item>,
+    /// Items that turn into another on the Abyss (Data Dragon's `specialRecipe`), by base id: what it
+    /// turns into -> (what you buy, its own name). Read before the buyable filter: the transformed
+    /// item can't be bought.
+    pub transforms: BTreeMap<i64, (i64, String)>,
 }
 
 /// The id the list keeps an item by (`augur_core::builds::list_id`, the one rule): a mode copy (id
@@ -67,6 +71,7 @@ impl Items {
         let data = root.get("data").and_then(Value::as_object).ok_or("item.json has no data")?;
         let mut by_id = BTreeMap::new();
         let mut copies = BTreeMap::new();
+        let mut transforms = BTreeMap::new();
         for (id, v) in data {
             let Ok(id) = id.parse::<i64>() else { continue };
             let on_abyss = v.pointer("/maps/12").and_then(Value::as_bool) == Some(true);
@@ -74,6 +79,10 @@ impl Items {
                 && v.get("inStore").and_then(Value::as_bool) != Some(false);
             let name = v.get("name").and_then(Value::as_str).unwrap_or("").trim();
             let abyss_copy = (ABYSS_COPIES..ABYSS_COPIES + 10000).contains(&id);
+            if let Some(from) = v.get("specialRecipe").and_then(Value::as_i64).filter(|_| on_abyss) {
+                let base = augur_core::builds::base_item;
+                transforms.insert(base(id), (base(from), name.to_string()));
+            }
             if (id >= 10000 && !abyss_copy) || !on_abyss || !buyable || name.is_empty() {
                 continue;
             }
@@ -103,7 +112,7 @@ impl Items {
         if by_id.is_empty() {
             return Err("item.json has no Howling Abyss items".into());
         }
-        Ok(Items { by_id })
+        Ok(Items { by_id, transforms })
     }
 
     /// How much an item counts toward AP and AD: half each when it gives both, otherwise a whole
@@ -189,6 +198,47 @@ pub fn damage(core_items: &[i64], items: &Items, roles: &[String]) -> Damage {
         return if ap > ad { Damage::Ap } else { Damage::Ad };
     }
     if roles.iter().any(|r| r == "mage" || r == "support") { Damage::Ap } else { Damage::Ad }
+}
+
+/// The review lines for `items.transforms` against the app's table (`augur_core::builds::TRANSFORMS`):
+/// one Data Dragon has that the table lacks, from an item the list can name (new); one the table has
+/// that Data Dragon no longer does, or whose turned-into id is an item you can buy now (gone: either
+/// way `list_id` would fold a real item into another); and one whose bought item is itself a
+/// transform (chain: `list_id` takes one step). The data is right either way; a line says an app
+/// change is due.
+pub fn new_transforms(items: &Items) -> Vec<String> {
+    let table = augur_core::builds::TRANSFORMS;
+    let mut lines = Vec::new();
+    for (to, (from, turned)) in &items.transforms {
+        if !table.contains(&(*to, *from)) && items.by_id.contains_key(from) {
+            let bought = &items.by_id[from].name;
+            lines.push(format!(
+                "item transform: {bought} ({from}) turns into {turned} ({to}) on the Abyss, and the \
+                 app's table (augur_core::builds::TRANSFORMS) doesn't have it: owning {turned} asks for \
+                 {bought} again until an app release adds it"
+            ));
+        }
+    }
+    for (to, from) in table {
+        let listed = items.transforms.get(&to).is_some_and(|(f, _)| *f == from);
+        if !listed || items.by_id.contains_key(&to) {
+            let name = items.by_id.get(&to).map_or("an item".to_string(), |i| i.name.clone());
+            lines.push(format!(
+                "item transform gone: {name} ({to}) from {from} is in the app's table \
+                 (augur_core::builds::TRANSFORMS) but Data Dragon no longer turns {from} into it on the \
+                 Abyss, or sells it: the app counts {to} as {from} until an app release drops the pair"
+            ));
+        }
+    }
+    for (to, (from, turned)) in &items.transforms {
+        if items.transforms.contains_key(from) {
+            lines.push(format!(
+                "item transform chain: {turned} ({to}) comes from {from}, which is itself a transform: \
+                 augur_core::builds::list_id takes one step, so it needs an app change"
+            ));
+        }
+    }
+    lines
 }
 
 /// A Data Dragon icon (64 × 64 PNG) scaled to `ICON_SIZE` and re-encoded as a compact RGB PNG.
@@ -394,5 +444,85 @@ mod tests {
             (3003, 3003, 3119, 2526)
         );
         assert_eq!((base_id(126697), base_id(3089)), (6697, 3089), "copies and the rest as before");
+    }
+
+    #[test]
+    fn a_transform_on_the_abyss_the_app_doesnt_know_is_a_review_line() {
+        let items = Items::parse(
+            r#"{"data": {
+              "3003": {"name": "Archangel's Staff", "maps": {"12": true},
+                       "gold": {"purchasable": true, "total": 2900}},
+              "3040": {"name": "Seraph's Embrace", "maps": {"12": true},
+                       "gold": {"purchasable": false}, "specialRecipe": 3003},
+              "773040": {"name": "Seraph's Embrace", "maps": {"12": true},
+                         "gold": {"purchasable": false}, "specialRecipe": 773003},
+              "3070": {"name": "Tear of the Goddess", "maps": {"12": true},
+                       "gold": {"purchasable": true, "total": 400}},
+              "9001": {"name": "Teardrop Crown", "maps": {"12": true},
+                       "gold": {"purchasable": false}, "specialRecipe": 3070},
+              "9002": {"name": "Rift Only", "maps": {"11": true},
+                       "gold": {"purchasable": false}, "specialRecipe": 3070},
+              "9003": {"name": "Unlisted", "maps": {"12": true},
+                       "gold": {"purchasable": false}, "specialRecipe": 8888}}}"#,
+        )
+        .unwrap();
+        let pair = |from: i64, name: &str| (from, name.to_string());
+        assert_eq!(
+            items.transforms,
+            BTreeMap::from([
+                (3040, pair(3003, "Seraph's Embrace")),
+                (9001, pair(3070, "Teardrop Crown")),
+                (9003, pair(8888, "Unlisted")),
+            ]),
+            "the Abyss's only, by base id; the copy is its base pair"
+        );
+        let lines = new_transforms(&items);
+        assert_eq!(
+            lines[0],
+            "item transform: Tear of the Goddess (3070) turns into Teardrop Crown (9001) on the Abyss, and \
+             the app's table (augur_core::builds::TRANSFORMS) doesn't have it: owning Teardrop Crown asks \
+             for Tear of the Goddess again until an app release adds it",
+            "Seraph's is known; one from an item the list can't name isn't a line"
+        );
+        // This sample has only Seraph's of the table's four: the other three read as gone.
+        assert_eq!(lines.len(), 1 + 3, "{lines:#?}");
+        assert!(lines[1..].iter().all(|l| l.starts_with("item transform gone: ")), "{lines:#?}");
+    }
+
+    #[test]
+    fn a_stale_or_chained_transform_is_a_review_line() {
+        // The table's four as Data Dragon has them; then Seraph's Embrace buyable again (stale) and a chain.
+        let items = Items::parse(
+            r#"{"data": {
+              "3003": {"name": "Archangel's Staff", "maps": {"12": true},
+                       "gold": {"purchasable": true, "total": 2900}},
+              "3004": {"name": "Manamune", "maps": {"12": true},
+                       "gold": {"purchasable": true, "total": 2900}},
+              "3119": {"name": "Winter's Approach", "maps": {"12": true},
+                       "gold": {"purchasable": true, "total": 2400}},
+              "2526": {"name": "Whispering Circlet", "maps": {"12": true},
+                       "gold": {"purchasable": true, "total": 2250}},
+              "3040": {"name": "Seraph's Embrace", "maps": {"12": true},
+                       "gold": {"purchasable": true, "total": 2900}, "specialRecipe": 3003},
+              "3042": {"name": "Muramana", "maps": {"12": true},
+                       "gold": {"purchasable": false}, "specialRecipe": 3004},
+              "3121": {"name": "Fimbulwinter", "maps": {"12": true},
+                       "gold": {"purchasable": false}, "specialRecipe": 3119},
+              "2530": {"name": "Diadem of Songs", "maps": {"12": true},
+                       "gold": {"purchasable": false}, "specialRecipe": 2526},
+              "9004": {"name": "Muramana Ascended", "maps": {"12": true},
+                       "gold": {"purchasable": false}, "specialRecipe": 3042}}}"#,
+        )
+        .unwrap();
+        let lines = new_transforms(&items);
+        assert_eq!(lines.len(), 2, "{lines:#?}");
+        assert!(
+            lines.iter().any(|l| l.starts_with("item transform gone: Seraph's Embrace (3040)")),
+            "{lines:#?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.starts_with("item transform chain: Muramana Ascended (9004)")),
+            "{lines:#?}"
+        );
     }
 }
