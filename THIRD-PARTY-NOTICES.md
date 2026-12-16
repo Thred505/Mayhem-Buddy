@@ -7,7 +7,8 @@ Augment, summoner-spell and champion stats: AramHex (github.com/czgreat/aramhex-
 into tier letters and shows each letter's win rate beside it. It also ranks AramHex's champion ×
 spell-pair win rates (pairs with 3,000 games or more, by win rate) to show each champion's best
 three pairs with their win rates, and takes each champion's most-played item build as its core
-build and the first items champions build most with Weapon of Destiny. For a champion ARAMKit has
+build, the first items champions build most with Weapon of Destiny, and the win rates of Weapon
+of Destiny items. For a champion ARAMKit has
 no item paths for, it takes AramHex's core builds as the paths, each with its win-rate lift against
 the champion's AramHex average, rounded to a tenth of a point. In champion select it shows each
 champion's own win rate in the casual band (champions with 3,000 games or more), rounded to a tenth
@@ -72,6 +73,17 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## AramMeta
+
+Weapon of Destiny's best item held with it, per champion: AramMeta (github.com/Lanternko/arammeta),
+credited "Data: AramMeta, https://arammeta.com/?ref=mayhem-buddy". Once per data build Augur reads
+main's commit from the repo's ref list, then `docs/api/tier-list.json` at that commit; the build
+prints the commit. Per champion it keeps the chosen item and the rate shown: AramHex's win rate for
+that item when AramHex has one, else AramMeta's. It keeps no raw tables. AramMeta's data terms ask
+for credit, no republished raw tables and light access, and for no sign of endorsement; Augur reads
+one file per build. AramMeta's author agreed to this use and to no link in the overlay (2026-12-16).
+AramMeta doesn't endorse Augur. No AramMeta code is copied.
 
 ## CommunityDragon
 

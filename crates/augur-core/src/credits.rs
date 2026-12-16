@@ -5,6 +5,7 @@ pub const CREDITS: &[&str] = &[
     "Augment, summoner-spell and champion stats: AramHex (github.com/czgreat/aramhex-data), CC BY-NC 4.0",
     "Data: arammayhem.com (CC BY 4.0)",
     "Data: aramkit.com",
+    "Data: AramMeta, https://arammeta.com/?ref=mayhem-buddy",
     "DeepARAM (MIT)",
 ];
 
@@ -18,6 +19,7 @@ mod tests {
             ("AramHex", Some("CC BY-NC 4.0")),
             ("arammayhem.com", Some("CC BY 4.0")),
             ("aramkit.com", None),
+            ("AramMeta", None),
             ("DeepARAM", Some("MIT")),
         ] {
             let line =
