@@ -279,7 +279,7 @@ fn start_row(scene: &Scene, set: &StartSet, held: &[i64], popular: bool) -> Opti
 }
 
 /// The progress: the goal's numbers whenever a style you've started has a goal (`Scene::goal`, so
-/// the loop's while Archmage is held under a chain too), else the active style's picks left; `None`
+/// the loop's while Archmage is held under a chain too), else the active style's picks left, coloured by the picks it still needs; `None`
 /// once a chain is done, and for the active style's goal without fresh stats.
 fn track(scene: &Scene) -> Option<Track> {
     let style = scene.active()?;
@@ -295,7 +295,7 @@ fn track(scene: &Scene) -> Option<Track> {
         return None;
     }
     let picks = scene.left(style);
-    let progress = if picks.len() == 1 { Progress::Near } else { Progress::Far };
+    let progress = scene.chain_count()?.progress();
     (!picks.is_empty()).then_some(Track::Needs { picks, progress })
 }
 
@@ -429,11 +429,20 @@ mod tests {
         };
         let two = Track::Needs {
             picks: vec!["Shield Bash".into(), "Upgrade Immolate".into()],
-            progress: Progress::Far,
+            progress: Progress::Near,
         };
-        assert_eq!(needs(&styles, &[1002]), Some(Some(two)), "two left: far, in list order");
+        assert_eq!(
+            needs(&styles, &[1002]),
+            Some(Some(two)),
+            "two members left in list order, but one pick finishes it: near"
+        );
+        let one = Track::Needs { picks: vec!["Upgrade Immolate".into()], progress: Progress::Reached };
+        assert_eq!(
+            needs(&styles, &[1002, 1004]),
+            Some(Some(one)),
+            "two of two picked: the row stays while a member is left, reached"
+        );
         let one = Track::Needs { picks: vec!["Upgrade Immolate".into()], progress: Progress::Near };
-        assert_eq!(needs(&styles, &[1002, 1004]), Some(Some(one.clone())), "one left: near");
         styles.traps.insert(62, vec![1004]);
         assert_eq!(needs(&styles, &[1002]), Some(Some(one)), "a trap on your champion isn't needed");
         assert_eq!(needs(&styles, &[1002, 1003]), None, "done, nothing to track: no compact");
@@ -658,12 +667,13 @@ mod tests {
             needs(&left, Progress::Near),
             "a kept build too"
         );
-        // The fight's row is as it was: by the members left.
-        assert_eq!(Combo::new(&s, false).unwrap().track, needs(&left, Progress::Far));
+        // The fight's row counts the same way: one pick left is near, with the same members listed.
+        assert_eq!(Combo::new(&s, false).unwrap().track, needs(&left, Progress::Near));
         // One of three: two picks to go, far.
         let s = scene(&pack, &styles, 62, &[1002], Some(&b));
         let left = ["Shield Bash", "Upgrade Immolate", "Goliath", "Tank Engine"];
         assert_eq!(Combo::at_pick(&s, true).unwrap().track, needs(&left, Progress::Far));
+        assert_eq!(Combo::new(&s, false).unwrap().track, needs(&left, Progress::Far), "the fight too");
     }
 
     #[test]
@@ -676,7 +686,10 @@ mod tests {
         assert_eq!((count, count.progress()), (ChainCount { picked: 3, full: 3 }, Progress::Reached));
         let c = Combo::at_pick(&s, true).unwrap();
         assert_eq!((c.title.as_str(), c.track, ids(&c.items)), ("Waltz Wukong", None, vec![4629]));
-        assert_eq!(Combo::new(&s, false).unwrap().track, needs(&["Goliath", "Tank Engine"], Progress::Far));
+        assert_eq!(
+            Combo::new(&s, false).unwrap().track,
+            needs(&["Goliath", "Tank Engine"], Progress::Reached)
+        );
         // Past full: the count stays at full, the row stays dropped.
         let s = scene(&pack, &styles, 62, &[1002, 1004, 1003, 1005], Some(&b));
         assert_eq!(s.chain_count(), Some(ChainCount { picked: 3, full: 3 }));
