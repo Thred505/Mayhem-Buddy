@@ -1,14 +1,16 @@
 //! Augur's build-time data tool. Runs on the dev machine, not on players' PCs.
 //!
-//!   augur-data build [--patch-mix]        download every source, rewrite data/; stops when Data Dragon
-//!                                         and CommunityDragon are on different patches, unless --patch-mix
+//!   augur-data build [--patch-mix] [--arammeta-commit <sha>]
+//!                                         download every source, rewrite data/; stops when Data Dragon
+//!                                         and CommunityDragon are on different patches, unless --patch-mix;
+//!                                         --arammeta-commit reads AramMeta at that commit, and stops the
+//!                                         build when it can't
 //!   augur-data bump [<rev>]               for a rollback: versions above what <rev> (HEAD) published
 //!   augur-data score <champion> <augment>... [--picked <augment>...]
 //!   augur-data texts [--confirm] <style id>...  a hand style's cards beside its tip; --confirm
 //!                                         records them as read (data/sources/card-text.json)
 
 mod aramkit;
-#[allow(dead_code)]
 mod arammeta;
 mod bins;
 mod builds;
@@ -87,14 +89,16 @@ fn review_file(name: &str) -> PathBuf {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
-        Some("build") if args.len() <= 2 => build_args(&args[1..]).and_then(|mix| build(&data_dir(), mix)),
+        Some("build") if args.len() <= 4 => build_args(&args[1..]).and_then(|a| build(&data_dir(), &a)),
         Some("bump") if args.len() <= 2 => bump_cmd(&data_dir(), args.get(1).map_or("HEAD", String::as_str)),
         Some("score") => score_cmd(&data_dir(), &args[1..]),
         Some("texts") => texts_cmd(&data_dir(), &args[1..]),
-        _ => Err("usage: augur-data build [--patch-mix] | augur-data bump [<rev>] | \
+        _ => Err(
+            "usage: augur-data build [--patch-mix] [--arammeta-commit <sha>] | augur-data bump [<rev>] | \
                   augur-data score <champion> <augment>... [--picked <augment>...] | \
                   augur-data texts [--confirm] <style id>..."
-            .into()),
+                .into(),
+        ),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -105,16 +109,38 @@ fn main() -> ExitCode {
     }
 }
 
-/// `--patch-mix` or nothing: build across Data Dragon and CommunityDragon being on different patches.
-fn build_args(args: &[String]) -> Result<bool, String> {
-    match args {
-        [] => Ok(false),
-        [a] if a == "--patch-mix" => Ok(true),
-        _ => Err("usage: augur-data build [--patch-mix]".into()),
-    }
+/// What `augur-data build` was asked: `--patch-mix` builds across Data Dragon and CommunityDragon being on
+/// different patches; `--arammeta-commit <sha>` reads AramMeta at that commit and stops if it can't.
+#[derive(Debug, PartialEq)]
+struct BuildArgs {
+    patch_mix: bool,
+    arammeta: Option<String>,
 }
 
-fn build(dir: &Path, patch_mix: bool) -> Result<(), String> {
+const BUILD_USAGE: &str = "usage: augur-data build [--patch-mix] [--arammeta-commit <sha>]";
+
+fn build_args(args: &[String]) -> Result<BuildArgs, String> {
+    let mut out = BuildArgs { patch_mix: false, arammeta: None };
+    let mut rest = args.iter();
+    while let Some(flag) = rest.next() {
+        match flag.as_str() {
+            "--patch-mix" if !out.patch_mix => out.patch_mix = true,
+            "--arammeta-commit" if out.arammeta.is_none() => {
+                let sha =
+                    rest.next().ok_or_else(|| format!("--arammeta-commit needs a commit; {BUILD_USAGE}"))?;
+                if !arammeta::is_commit(sha) {
+                    return Err(format!("--arammeta-commit {sha}: not a full commit id (40 hex digits)"));
+                }
+                out.arammeta = Some(sha.clone());
+            }
+            _ => return Err(format!("{flag}: not accepted here; {BUILD_USAGE}")),
+        }
+    }
+    Ok(out)
+}
+
+fn build(dir: &Path, args: &BuildArgs) -> Result<(), String> {
+    let patch_mix = args.patch_mix;
     let http = Http::with_timeouts(retry::timeouts());
     let net = retry::Retry::new(&http);
     let get = |url: &str, max: u64| -> Result<String, String> { text(net.get_capped(url, max)?) };
@@ -178,7 +204,17 @@ fn build(dir: &Path, patch_mix: bool) -> Result<(), String> {
     DataPack::from_json(&json)?; // what Augur will load must load
     // The play-style stage downloads the most and fails the most; it goes first so all five files
     // are written together once every stage has worked.
-    let styled = build_styles(dir, &net, &pack, &latest, &kiwi_bin, &texts, &version, &folder)?;
+    let styled = build_styles(
+        dir,
+        &net,
+        &pack,
+        &latest,
+        &kiwi_bin,
+        &texts,
+        &version,
+        &folder,
+        args.arammeta.as_deref(),
+    )?;
     let starter = json + "\n";
     let mut files: Vec<(&str, &[u8])> =
         vec![("tags.auto.json", auto_json.as_bytes()), ("starter.json", starter.as_bytes())];
@@ -214,6 +250,7 @@ fn build_styles(
     texts: &HashMap<i64, String>,
     version: &str,
     folder: &str,
+    pin: Option<&str>,
 ) -> Result<Styled, String> {
     let get = |url: &str, max: u64| -> Result<String, String> { text(http.get_capped(url, max)?) };
     let edits = style_build::load_edits(&read_or_empty(&dir.join("styles.edits.json"))?)?;
@@ -255,6 +292,23 @@ fn build_styles(
         aramhex::HERO_AUGMENT_ITEMS_MAX_BYTES,
     )?;
     let wod = wod::read(&text(wod_bytes)?)?;
+    // AramMeta: one read for every reader. Anything wrong leaves each reader without it, said once.
+    // With a commit given (--arammeta-commit, to build a list again exactly), it stops the build.
+    println!("\nAramMeta's Weapon of Destiny picks…");
+    let repo = arammeta::Repo::fetch(http, pin);
+    if let Ok(r) = &repo {
+        println!("AramMeta {} ({}), patch {}", r.commit, arammeta::REPO_URL, r.patch);
+    }
+    let (best, lines) = arammeta::picks_for(&repo, &latest.patch, pin.is_some())?;
+    for line in &lines {
+        println!("review: {line}; Destiny shows AramHex's item alone");
+    }
+    println!(
+        "AramMeta picks: {}, carried over {}, unread {}",
+        best.by_champion.len(),
+        best.carried.len(),
+        best.unread
+    );
     let values = kiwi::augment_values(kiwi_bin)?;
     let facts = champdata::champions(&get(&champdata::full_url(version), champdata::FULL_MAX_BYTES)?)?;
     let roles = facts.iter().map(|(id, f)| (*id, f.roles.clone())).collect();
@@ -353,7 +407,6 @@ fn build_styles(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("data/styles.json: {e}")),
     };
-    let best = arammeta::Picks::default();
     let game = style_build::GameData {
         pack,
         patch: &patch,
@@ -828,13 +881,20 @@ mod texts_args_tests {
     use super::texts_args;
 
     #[test]
-    fn build_takes_nothing_or_patch_mix() {
-        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(super::build_args(&args(&[])), Ok(false));
-        assert_eq!(super::build_args(&args(&["--patch-mix"])), Ok(true));
-        for bad in [&["--x"][..], &["--patch-mix", "--patch-mix"]] {
-            assert!(super::build_args(&args(bad)).is_err(), "{bad:?}");
-        }
+    fn build_takes_the_patch_mix_and_an_arammeta_commit_in_either_order() {
+        let sha = "b534d04d0123456789abcdef0123456789abcdef";
+        let args = |v: &[&str]| super::build_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let none = super::BuildArgs { patch_mix: false, arammeta: None };
+        assert_eq!(args(&[]).unwrap(), none);
+        assert_eq!(args(&["--patch-mix"]).unwrap(), super::BuildArgs { patch_mix: true, arammeta: None });
+        let both = super::BuildArgs { patch_mix: true, arammeta: Some(sha.into()) };
+        assert_eq!(args(&["--arammeta-commit", sha, "--patch-mix"]).unwrap(), both);
+        assert_eq!(args(&["--patch-mix", "--arammeta-commit", sha]).unwrap(), both);
+        assert!(args(&["--arammeta-commit", "abc"]).unwrap_err().contains("abc"));
+        assert!(args(&["--arammeta-commit"]).is_err());
+        assert!(args(&["--other"]).is_err());
+        assert!(args(&["--patch-mix", "--patch-mix"]).is_err());
+        assert!(args(&["--arammeta-commit", sha, "--arammeta-commit", sha]).is_err());
     }
 
     #[test]
