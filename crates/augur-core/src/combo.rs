@@ -94,7 +94,8 @@ pub struct Combo {
     pub star: bool,
     /// The progress line; `None` with nothing to track (then only the expanded tracker shows).
     pub track: Option<Track>,
-    /// "Keep E at rank 1", while the goal's hold shows for your champion (`Scene::hold_line`).
+    /// "Keep E at rank 1", while the goal's hold shows for your champion, or `LOOP_TIP` with a
+    /// fallback target (`Scene::hold_line`).
     pub condition: Option<String>,
     /// The play line of a style written for your champion.
     pub tip: Option<String>,
@@ -145,7 +146,8 @@ impl Combo {
             title: style.map_or_else(|| scene.build_title(), |s| s.name.clone()),
             star: style.is_some_and(|s| s.fun),
             track,
-            // The goal's hold goes with the goal's numbers; without them, the active style's, as before.
+            // The goal's hold (or a fallback's tip) goes with the goal's numbers; without them, the
+            // active style's, as before.
             condition: scene.goal().map_or(style, |(s, ..)| Some(s)).and_then(|s| scene.hold_line(s)),
             tip,
             items,
@@ -303,6 +305,7 @@ fn track(scene: &Scene) -> Option<Track> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::goals::{ARCHMAGE, LOOP_TIP, PURIST_CASTER};
     use crate::pack::{Augment, DataPack, Rarity, sample_pack};
     use crate::reasons::Reasons;
     use crate::riot::Build;
@@ -390,6 +393,8 @@ mod tests {
     #[test]
     fn the_loop_s_goal_tracks_under_a_chain_you_added_to_after_it() {
         let (pack, mut styles) = (sample_pack(), crate::notes::with_chain());
+        // Archmage in the loop's core: a loop the fallback covers (Wukong below has no row).
+        styles.styles[0].core.push(ARCHMAGE);
         styles.styles[0].targets.get_mut(&1).unwrap().hold =
             Some(Hold { ranks: BTreeMap::from([("W".to_string(), 1)]), value: 75.0 });
         let b = build(85.0, false);
@@ -411,12 +416,37 @@ mod tests {
         let no_haste = Build { stats: BTreeMap::new(), ..build(85.0, false) };
         let c = Combo::new(&scene(&pack, &styles, 1, &[1001, 1002], Some(&no_haste)), false).unwrap();
         assert_eq!(c.condition, None);
-        // The loop on Wukong, who has no target: a goal without numbers tracks nothing, as before.
-        assert_eq!(Combo::new(&scene(&pack, &styles, 62, &[1001], Some(&b)), false), None);
-        // And under his chain: the loop's goal has no numbers, so the chain's picks left, no hold.
+        // The loop on Wukong, who has no target: the fallback's numbers, and its tip as the condition.
+        let c = Combo::new(&scene(&pack, &styles, 62, &[1001], Some(&b)), false).unwrap();
+        assert_eq!((c.track, c.condition.as_deref()), (stat("85", "220", Progress::Far), Some(LOOP_TIP)));
+        // And under his chain: the loop's goal beats the chain's picks left, as for a champion with
+        // a row.
         let c = Combo::new(&scene(&pack, &styles, 62, &[1001, 1002], Some(&b)), false).unwrap();
-        let needs = Track::Needs { picks: vec!["Shield Bash".into()], progress: Progress::Near };
-        assert_eq!((c.title.as_str(), c.track, c.condition), ("Waltz Wukong", Some(needs), None));
+        assert_eq!(
+            (c.title.as_str(), c.track, c.condition.as_deref()),
+            ("Waltz Wukong", stat("85", "220", Progress::Far), Some(LOOP_TIP))
+        );
+    }
+
+    #[test]
+    fn a_champion_without_a_loop_target_tracks_the_fallback_while_fighting() {
+        let (pack, styles) = (sample_pack(), crate::notes::archmage_styles());
+        let b = build(85.0, false);
+        let at = |picks: &[i64], build: &Build, expanded| {
+            Combo::new(&scene(&pack, &styles, 62, picks, Some(build)), expanded)
+                .map(|c| (c.track, c.condition))
+        };
+        let tip = Some(LOOP_TIP.to_string());
+        assert_eq!(at(&[1001], &b, false), Some((stat("85", "220", Progress::Far), tip.clone())));
+        assert_eq!(
+            at(&[1001, PURIST_CASTER], &b, false),
+            Some((stat("85", "160", Progress::Far), tip.clone()))
+        );
+        // Expanded and alive (the 15 s after respawning): the same.
+        assert_eq!(at(&[1001], &b, true), Some((stat("85", "220", Progress::Far), tip.clone())));
+        // Dead with no haste from the game: no numbers, the tip still the condition.
+        let no_haste = Build { stats: BTreeMap::new(), ..build(0.0, true) };
+        assert_eq!(at(&[1001], &no_haste, true), Some((None, tip)));
     }
 
     #[test]
@@ -553,7 +583,7 @@ mod tests {
 
     #[test]
     fn at_the_pick_a_style_with_nothing_to_track_keeps_its_tracker() {
-        let (pack, styles) = (sample_pack(), sample_styles(1));
+        let (pack, styles) = (sample_pack(), crate::notes::archmage_styles());
         let b = build(0.0, false);
         let done = scene(&pack, &styles, 62, &[1002, 1004], Some(&b));
         assert_eq!(Combo::new(&done, false), None, "the fight drops it");
@@ -562,9 +592,14 @@ mod tests {
             (c.title.as_str(), c.track, c.condition, ids(&c.items)),
             ("Waltz Wukong", None, None, vec![4629])
         );
-        // A goal without numbers (the loop on Wukong, who has no target): its title and icons.
-        let c = Combo::at_pick(&scene(&pack, &styles, 62, &[1001], Some(&b)), true).unwrap();
-        assert_eq!((c.title.as_str(), c.track), ("Missile loop", None));
+        // A goal without numbers (the loop on Wukong, who has no target, and no haste from the
+        // game): its title, the fallback's tip and its icons.
+        let no_haste = Build { stats: BTreeMap::new(), ..build(0.0, false) };
+        let c = Combo::at_pick(&scene(&pack, &styles, 62, &[1001], Some(&no_haste)), true).unwrap();
+        assert_eq!(
+            (c.title.as_str(), c.track, c.condition.as_deref()),
+            ("Missile loop", None, Some(LOOP_TIP))
+        );
         // No style started, or no answer from the game this game: no tracker.
         assert_eq!(Combo::at_pick(&scene(&pack, &styles, 62, &[], Some(&b)), true), None);
         assert_eq!(Combo::at_pick(&scene(&pack, &styles, 62, &[1002], None), false), None);

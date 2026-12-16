@@ -1658,6 +1658,22 @@ mod tests {
     }
 
     #[test]
+    fn the_loop_tip_fits_the_tracker_whole() {
+        // The condition is the semibold slanted; Windows' Segoe draws up to 8 % wider, so it keeps
+        // that spare.
+        use augur_core::settings::TRACKER_SIZES;
+        let tip = augur_core::goals::LOOP_TIP;
+        let c = Combo { condition: Some(tip.into()), ..ashe(false) };
+        for size in [TRACKER_SIZES.0, 100, TRACKER_SIZES.1] {
+            let s = Scale::new(1080, 1.0).sized(size);
+            let shapes = painted_at(&c, s, None);
+            let t = line(&shapes, tip);
+            let room = place::combo_at(&c, 0, s, None).condition.unwrap().width() * 0.92;
+            assert!(t.galley.size().x <= room, "{size}: {} past {room}", t.galley.size().x);
+        }
+    }
+
+    #[test]
     fn the_popular_row_s_widest_line_fits_its_box_at_every_tracker_size() {
         // Its type is floored at 10 px below 85 %, so the box shrinks faster than the line: 75 % is
         // the tightest.

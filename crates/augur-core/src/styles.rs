@@ -185,7 +185,8 @@ pub struct Style {
     pub champion_items: BTreeMap<i64, Vec<i64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<Goal>,
-    /// Champion id -> the goal for that champion. A champion without a row gets no goal numbers.
+    /// Champion id -> the goal for that champion. A champion without a row gets no goal numbers;
+    /// an Archmage loop's falls back to `goals::LOOP_FALLBACK`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub targets: BTreeMap<i64, Target>,
     /// `auto` for entries made from data. Those may have a blank `play` and never skip the

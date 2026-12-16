@@ -8,7 +8,9 @@ use crate::builds::{self, PathRow, RowItem};
 pub use crate::builds::{BOOTS, base_item};
 use crate::combo::{ChainCount, Combo};
 use crate::geometry::PickAt;
-use crate::goals::{base_at_rank, cooldown_now};
+use crate::goals::{
+    ARCHMAGE, LOOP_FALLBACK, LOOP_FALLBACK_PURIST, LOOP_TIP, PURIST_CASTER, base_at_rank, cooldown_now,
+};
 use crate::overlay::{Item, PickBlock, PickWhy};
 use crate::pack::{DataPack, Tier};
 use crate::reasons::Reasons;
@@ -177,7 +179,7 @@ fn keep(spells: &[String], hold: &Hold) -> String {
 /// The running goal's line in its parts, so the lines above the cards and the pick block say the
 /// same: "Keep Q at rank 1 · haste 85 / 255 (510 maxed) · Q 5.4 s, W 7.6 s".
 struct GoalParts {
-    /// "Keep Q at rank 1", while the hold shows.
+    /// "Keep Q at rank 1", while the hold shows; or `LOOP_TIP` with a fallback target.
     hold: Option<String>,
     /// "haste 85 / 255".
     progress: String,
@@ -304,17 +306,17 @@ impl Scene<'_> {
     }
 
     /// The running goal: its style (`goal_style`), stat, your value now and your champion's target
-    /// (the held one while its hold shows, `hold`).
+    /// (the held one while its hold shows, `hold`), or the fallback (`loop_fallback`).
     pub(crate) fn goal(&self) -> Option<(&Style, &str, f64, f64)> {
         let style = self.goal_style()?;
         let c = self.champion?;
         let goal = style.goal.as_ref()?;
         let stat = goal_stat(goal);
         let target = match goal {
-            Goal::SpellLoop { .. } => {
-                let t = style.targets.get(&c)?;
-                self.hold(t).map_or(t.value, |h| h.value)
-            }
+            Goal::SpellLoop { .. } => match style.targets.get(&c) {
+                Some(t) => self.hold(t).map_or(t.value, |h| h.value),
+                None => self.loop_fallback(style)?,
+            },
             Goal::Stat { target, .. } => style.targets.get(&c).map_or(*target, |t| t.value),
         };
         let now = *self.build?.stats.get(live_stat(stat)?)?;
@@ -498,10 +500,27 @@ impl Scene<'_> {
             .collect()
     }
 
-    /// "Keep Q at rank 1": the ranks to hold, while `style`'s hold shows for your champion (`hold`).
+    /// What leads the goal: the ranks to hold, "Keep Q at rank 1", while `style`'s hold shows for
+    /// your champion (`hold`); or `LOOP_TIP` with a fallback target (`loop_fallback`).
     pub(crate) fn hold_line(&self, style: &Style) -> Option<String> {
-        let t = style.targets.get(&self.champion?)?;
-        Some(keep(&t.spells, self.hold(t)?))
+        match style.targets.get(&self.champion?) {
+            Some(t) => Some(keep(&t.spells, self.hold(t)?)),
+            None => self.loop_fallback(style).map(|_| LOOP_TIP.to_string()),
+        }
+    }
+
+    /// A spell loop's target when the list gives your champion none, for a style whose core holds
+    /// Archmage: `LOOP_FALLBACK`, or `LOOP_FALLBACK_PURIST` with Purist - Caster among your picks.
+    /// `None` with a row, for another loop, or for a goal that isn't a spell loop.
+    fn loop_fallback(&self, style: &Style) -> Option<f64> {
+        let c = self.champion?;
+        let archmage = matches!(style.goal, Some(Goal::SpellLoop { .. })) && style.core.contains(&ARCHMAGE);
+        let purist = self.picks.contains(&PURIST_CASTER);
+        (archmage && !style.targets.contains_key(&c)).then_some(if purist {
+            LOOP_FALLBACK_PURIST
+        } else {
+            LOOP_FALLBACK
+        })
     }
 
     /// "Q 2.1 s" for each loop spell, at your current rank and haste.
@@ -522,7 +541,8 @@ impl Scene<'_> {
 
     /// "haste 85 / 220": the running goal's stat, your value now and your target. `None` without
     /// a goal or without fresh stats. With a hold that shows, the hold leads and the max-rank
-    /// target follows: "Keep Q at rank 1 · haste 85 / 255 (510 maxed)".
+    /// target follows: "Keep Q at rank 1 · haste 85 / 255 (510 maxed)". With a fallback target,
+    /// `LOOP_TIP` leads: "Two spells, close cooldowns · haste 85 / 220".
     pub fn goal_line(&self) -> Option<String> {
         self.goal_parts().map(|goal| goal.line())
     }
@@ -537,7 +557,9 @@ impl Scene<'_> {
             Vec::new()
         };
         Some(GoalParts {
-            hold: held.map(|(t, hold)| keep(&t.spells, hold)),
+            hold: held
+                .map(|(t, hold)| keep(&t.spells, hold))
+                .or_else(|| self.loop_fallback(style).map(|_| LOOP_TIP.to_string())),
             progress: progress(stat, now, target),
             maxed: held.map(|(t, _)| format!("({} maxed)", amount(stat, t.value))),
             cooldowns,
@@ -727,6 +749,14 @@ pub(crate) fn with_chain() -> StylePack {
     styles
 }
 
+/// sample_styles with Archmage in Missile loop's core: a loop the fallback covers.
+#[cfg(test)]
+pub(crate) fn archmage_styles() -> StylePack {
+    let mut styles = crate::styles::sample_styles(1);
+    styles.styles[0].core.push(crate::goals::ARCHMAGE);
+    styles
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -740,6 +770,7 @@ mod tests {
     use crate::builds::fixtures;
     use crate::combo::{ChainCount, Combo, Progress, Track};
     use crate::geometry::{PickAt, Rect};
+    use crate::goals::{LOOP_TIP, PURIST_CASTER};
     use crate::overlay::{PickBlock, PickWhy};
     use crate::pack::{Augment, DataPack, Rarity, sample_pack};
     use crate::reasons::{Reasons, sample_reasons};
@@ -1222,6 +1253,57 @@ mod tests {
         let plain = sample_styles(1);
         let block = scene(&pack, &plain, 62, &[1002], Some(&b)).pick_block(AT, None, true);
         assert_eq!((block.maxed, block.cooldowns), (None, Vec::<String>::new()));
+    }
+
+    #[test]
+    fn a_champion_the_list_gives_no_loop_target_gets_the_fallback_and_its_tip() {
+        let (pack, styles) = (sample_pack(), archmage_styles());
+        let b = build(85.0);
+        let line = |champion, picks: &[i64]| scene(&pack, &styles, champion, picks, Some(&b)).goal_line();
+        assert_eq!(line(62, &[1001]).as_deref(), Some("Two spells, close cooldowns · haste 85 / 220"));
+        // Purist - Caster picked, in either order (only picks count: `Scene.picks`).
+        let purist = Some("Two spells, close cooldowns · haste 85 / 160");
+        assert_eq!(line(62, &[1001, PURIST_CASTER]).as_deref(), purist);
+        assert_eq!(line(62, &[PURIST_CASTER, 1001]).as_deref(), purist);
+        // A champion the list doesn't have is one without a row.
+        assert_eq!(line(999, &[1001]).as_deref(), Some("Two spells, close cooldowns · haste 85 / 220"));
+        // A champion with a row keeps it, held or not, with no tip.
+        assert_eq!(line(1, &[1001, PURIST_CASTER]).as_deref(), Some("haste 85 / 135"));
+        // The tip is the condition; an offer that adds haste says the numbers; dead, the title.
+        let w = scene(&pack, &styles, 62, &[1001], Some(&b));
+        assert_eq!(w.hold_line(&styles.styles[0]).as_deref(), Some(LOOP_TIP));
+        assert_eq!(w.note(1003).unwrap().text(), "+60 haste → 145 / 220");
+        let dead = Build { dead: true, ..build(85.0) };
+        let title = scene(&pack, &styles, 62, &[1001], Some(&dead)).dead().unwrap().title;
+        assert_eq!(title, "Missile loop · Two spells, close cooldowns · haste 85 / 220");
+    }
+
+    #[test]
+    fn only_a_loop_with_archmage_in_its_core_falls_back() {
+        let pack = sample_pack();
+        let b = build(85.0);
+        // Missile loop as the fixture has it: no Archmage in its core, so no fallback.
+        let plain = sample_styles(1);
+        assert_eq!(scene(&pack, &plain, 62, &[1001], Some(&b)).goal_line(), None);
+        assert_eq!(scene(&pack, &plain, 62, &[1001], Some(&b)).hold_line(&plain.styles[0]), None);
+        // A stat goal without a row keeps its own target, with no tip.
+        let mut stat = archmage_styles();
+        stat.styles[0].goal = Some(Goal::Stat { stat: "haste".into(), target: 300.0 });
+        stat.styles[0].targets.clear();
+        let line = scene(&pack, &stat, 62, &[1001, PURIST_CASTER], Some(&b)).goal_line();
+        assert_eq!(line.as_deref(), Some("haste 85 / 300"));
+    }
+
+    #[test]
+    fn a_fallback_s_tip_leads_the_line_above_the_cards_and_the_pick_block() {
+        let (pack, styles) = (sample_pack(), archmage_styles());
+        let b = build(85.0);
+        let s = scene(&pack, &styles, 62, &[1001], Some(&b));
+        // No row names the spells, so no cooldowns follow the numbers.
+        assert_eq!(s.under()[1], "Two spells, close cooldowns · haste 85 / 220");
+        let block = s.pick_block(AT, None, true);
+        assert_eq!((block.maxed.as_deref(), block.cooldowns.len()), (None, 0));
+        assert_eq!(rebuilt(&block), s.under()[1], "the pick block says the same");
     }
 
     #[test]

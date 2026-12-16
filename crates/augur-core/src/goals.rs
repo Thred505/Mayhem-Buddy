@@ -27,6 +27,24 @@ pub fn loop_target(base_a: f64, base_b: f64, refund: f64, loop_s: f64) -> f64 {
     round_up_5(need(base_a, base_b).max(need(base_b, base_a)))
 }
 
+/// Archmage's card id: each cast refunds part of another spell's cooldown (`loop_target`).
+pub const ARCHMAGE: i64 = 2087;
+
+/// Purist - Caster's card id. CommunityDragon's kiwi data: `Calc_CDR` 0.10, `Haste_Per_AS` 0.65.
+pub const PURIST_CASTER: i64 = 2018;
+
+/// The haste an Archmage loop needs when the list has no maths for your champion: a rule of thumb
+/// for two spells with close base cooldowns. `loop_target` (refund 0.3, `loop_s` 0.75) gives 140
+/// for two 6 s cooldowns up to 220 for two of 60 s.
+pub const LOOP_FALLBACK: f64 = 220.0;
+
+/// `LOOP_FALLBACK` with Purist - Caster held: the same rule of thumb. `loop_target` with Purist's
+/// 10 % cooldown reduction folded in gives 115 to 190 for the same cooldowns.
+pub const LOOP_FALLBACK_PURIST: f64 = 160.0;
+
+/// What a fallback target leads with, where a hold's ranks lead a champion's own target.
+pub const LOOP_TIP: &str = "Two spells, close cooldowns";
+
 /// A hold shows, and its target counts, only when it saves at least this much haste.
 pub const HOLD_MIN: f64 = 50.0;
 
