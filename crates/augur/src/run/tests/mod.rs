@@ -309,6 +309,15 @@ pub fn styles() -> StylePack {
     StylePack::from_json(json).unwrap().0
 }
 
+/// `styles()` with Archmage (2087) in Punch loop's core and Annie's target gone: a loop the list
+/// has no maths for on her. Use it with `archmage_pack()`, or Archmage is fitted out of the core.
+pub fn no_target_styles() -> StylePack {
+    let mut styles = styles();
+    styles.styles[0].core.push(2087);
+    styles.styles[0].targets.clear();
+    styles
+}
+
 /// `styles()` with one build for Annie, whose starting items are Doran's Ring, two Daggers and a
 /// Health Potion, which the Start never names; Boots has a name too.
 pub fn start_styles() -> StylePack {
@@ -382,6 +391,13 @@ pub fn pack() -> DataPack {
         spells: Default::default(),
         champion_rates: Default::default(),
     }
+}
+
+/// `pack()` with Archmage (2087) too, last as its id sorts.
+pub fn archmage_pack() -> DataPack {
+    let mut p = pack();
+    p.augments.push(Augment { id: 2087, name: "Archmage".into(), rarity: Rarity::Gold, tags: vec![] });
+    p
 }
 
 /// `pack()` with Kayle (10) and Zed (238) too, for the bench.

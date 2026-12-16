@@ -412,6 +412,14 @@ mod tests {
     }
 
     #[test]
+    fn the_built_in_starter_names_archmage_and_purist_caster_by_their_ids() {
+        let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
+        let id = |name| pack.augment_by_name(name).map(|a| a.id);
+        let ids = (id("Archmage"), id("Purist - Caster"));
+        assert_eq!(ids, (Some(crate::goals::ARCHMAGE), Some(crate::goals::PURIST_CASTER)));
+    }
+
+    #[test]
     fn the_built_in_starter_has_a_win_rate_behind_every_letter() {
         let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
         assert_eq!(pack.rates.len(), pack.tiers.len(), "a rate row for every tier row");

@@ -770,7 +770,7 @@ mod tests {
     use crate::builds::fixtures;
     use crate::combo::{ChainCount, Combo, Progress, Track};
     use crate::geometry::{PickAt, Rect};
-    use crate::goals::{LOOP_TIP, PURIST_CASTER};
+    use crate::goals::{ARCHMAGE, LOOP_TIP, PURIST_CASTER};
     use crate::overlay::{PickBlock, PickWhy};
     use crate::pack::{Augment, DataPack, Rarity, sample_pack};
     use crate::reasons::{Reasons, sample_reasons};
@@ -1180,6 +1180,34 @@ mod tests {
             }
         }
         assert!(!under_a_chain.is_empty());
+    }
+
+    #[test]
+    fn on_the_shipped_list_every_champion_has_an_archmage_goal() {
+        let (styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
+        let archmage = styles.style("archmage-loop").unwrap();
+        // The fallback is for a spell loop with Archmage in its core: the list has the one.
+        let loops = styles.styles.iter().filter(|s| matches!(s.goal, Some(Goal::SpellLoop { .. })));
+        let loops: Vec<&str> = loops.map(|s| s.id.as_str()).collect();
+        assert_eq!((loops, archmage.core.contains(&ARCHMAGE)), (vec!["archmage-loop"], true));
+        let b = Build { ranks: [0; 4], ..build(100.0) };
+        let (mut with_row, mut without) = (0, 0);
+        for &c in styles.champions.keys() {
+            let line = |picks: &[i64]| scene(&pack, &styles, c, picks, Some(&b)).goal_line();
+            if archmage.targets.contains_key(&c) {
+                assert!(line(&[ARCHMAGE]).is_some(), "champion {c}");
+                with_row += 1;
+                continue;
+            }
+            let fallback = Some("Two spells, close cooldowns · haste 100 / 220");
+            assert_eq!(line(&[ARCHMAGE]).as_deref(), fallback, "champion {c}");
+            let purist = Some("Two spells, close cooldowns · haste 100 / 160");
+            assert_eq!(line(&[ARCHMAGE, PURIST_CASTER]).as_deref(), purist, "champion {c}");
+            without += 1;
+        }
+        // On today's list; a data build moves these.
+        assert_eq!((with_row, without), (97, 76));
     }
 
     #[test]

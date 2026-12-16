@@ -651,6 +651,40 @@ fn with_card_slots_up_the_tracker_shows_only_in_the_pick_block_where_it_fits() {
 }
 
 #[test]
+fn a_loop_the_list_has_no_target_for_shows_the_fallback_and_its_tip_with_the_cards() {
+    use augur_core::combo::Track;
+    let dir = logs_dir("overlay-loop-fallback");
+    let ocr = Script(std::cell::RefCell::new(vec![]));
+    for client in [CLIENT, LINES_CLIENT] {
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, archmage_pack(), &dir, t0);
+        let mut env = FakeEnv::default();
+        r.swap_styles(no_target_styles(), "built in", &[]);
+        let core = r.styles.as_ref().map(|s| s.styles[0].core.clone());
+        assert_eq!(core, Some(vec![1, 2087]), "the pack knows Archmage, so the core keeps it");
+        in_mayhem_game(&mut env);
+        env.build(3, false);
+        to_level7(&mut r, &mut env, &ocr, t0, client);
+        let o = r.overlay();
+        // Sneakerhead's haste counts against the fallback, as against a champion's own target.
+        assert_eq!(o.cards[0].note.as_deref(), Some("+60 haste → 145 / 220"), "{client:?}");
+        if client == LINES_CLIENT {
+            let lines =
+                ["Punch loop: Weave autos between spells.", "Two spells, close cooldowns · haste 85 / 220"];
+            assert_eq!((o.pick, o.under), (None, lines.map(String::from).to_vec()));
+            continue;
+        }
+        let pick = o.pick.expect("the pick block");
+        assert!(pick.cooldowns.is_empty(), "no row names the spells: {:?}", pick.cooldowns);
+        let c = pick.combo.expect("the tracker in the block");
+        assert_eq!(c.condition.as_deref(), Some(augur_core::goals::LOOP_TIP));
+        let Some(Track::Stat { now, target, .. }) = &c.track else { panic!("{:?}", c.track) };
+        assert_eq!((now.as_str(), target.as_str()), ("85", "220"));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn pick_mode_is_pick_fits_on_the_overlay_s_client_and_look() {
     use augur_ui::place::{Scale, pick_fits};
     // The decision as the painter's look gives it, at the client the overlay covers, with the
@@ -1026,4 +1060,45 @@ fn a_maestro_screen_read_as_three_for_one_look_recovers_from_its_three_visible_t
     }
     assert_eq!(timeline[0].1, 3, "three of the four read under the mask: {timeline:?}");
     assert_eq!(timeline.last().unwrap().1, 4, "the fourth title read after the carry: {timeline:?}");
+}
+
+/// `the_overlay_with_cards_up_takes_at_most_50_us` on a loop the list has no target for: the
+/// fallback's path, held to the same 50 µs. Run in release: `cargo test --release -p augur
+/// the_overlay_with_cards_up_and_a_fallback_goal_takes_at_most_50_us -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn the_overlay_with_cards_up_and_a_fallback_goal_takes_at_most_50_us() {
+    let dir = logs_dir("overlay-timing-fallback");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, archmage_pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, true, false);
+    r.swap_styles(no_target_styles(), "built in", &[]);
+    r.tick(&mut env, t0);
+    // Mystic Punch picked: Punch loop starts, with the fallback's goal.
+    env.clicks = vec![(CLIENT.x + 500, CLIENT.y + 450)];
+    r.tick(&mut env, ms(t0, 200));
+    let at = close_cards(&mut r, &mut env, t0, 200);
+    *ocr.0.borrow_mut() = vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5)];
+    env.build(7, false);
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    let level7 = 2000.max(at + 200);
+    tick_until(&mut r, &mut env, t0, level7, level7 + 1_000);
+    let o = r.overlay();
+    assert!(r.tracker.cards_up() && o.cards.len() == 2, "{o:?}");
+    let tip = o.pick.as_ref().and_then(|p| p.combo.as_ref()).and_then(|c| c.condition.as_deref());
+    assert_eq!(tip, Some(augur_core::goals::LOOP_TIP), "the fallback's path is timed: {o:?}");
+    let mut took: Vec<Duration> = (0..1_000)
+        .map(|_| {
+            let started = std::time::Instant::now();
+            std::hint::black_box(r.overlay());
+            started.elapsed()
+        })
+        .collect();
+    took.sort();
+    let median = took[took.len() / 2];
+    println!("overlay() with a fallback goal: median {:.1} µs of 1,000 calls", median.as_secs_f64() * 1e6);
+    assert!(median <= Duration::from_micros(50), "{median:?}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
