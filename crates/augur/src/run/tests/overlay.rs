@@ -920,6 +920,21 @@ fn a_second_screen(answered: bool) -> (usize, String, Overlay) {
     tick_at(&mut r, &mut env, ms(t0, 200));
     let at = close_cards(&mut r, &mut env, t0, 200);
     assert_eq!(r.tracker.known(), [1], "Mystic Punch picked");
+    // An idle look a second and more on: nothing of the first screen is carried, so the second
+    // screen's block is a mask appearing for the first time.
+    let idle = at + 1_200;
+    tick_at(&mut r, &mut env, ms(t0, idle));
+    let carried = r.ink.at(&r.overlay(), ms(t0, idle));
+    // Only the fight's tracker is inked: the block's mask, which the second screen will bring, isn't.
+    let block = augur_ui::place::pick_fits(
+        Rect { x: 0, y: 0, ..CLIENT },
+        Layout::Three,
+        &Look::default(),
+        augur_ui::place::Scale::new(CLIENT.h, 1.0),
+    )
+    .expect("the block fits");
+    let mask = Rect { x: CLIENT.x + block.mask.x, y: CLIENT.y + block.mask.y, ..block.mask };
+    assert!(!carried.contains(&mask), "the block's mask isn't carried into the second screen: {carried:?}");
     env.build(7, false);
     env.screen = Some(titled([Some(BW), Some(MP), Some(SW)]));
     if !answered {
@@ -929,7 +944,7 @@ fn a_second_screen(answered: bool) -> (usize, String, Overlay) {
         r.build = None;
     }
     let before = ocr.passes.get();
-    for ms_on in (at + 200..at + 4_000).step_by(200) {
+    for ms_on in (idle + 200..idle + 4_000).step_by(200) {
         tick_at(&mut r, &mut env, ms(t0, ms_on));
     }
     let (log, o) = (read_log(&dir, "game-"), r.overlay());
@@ -960,14 +975,9 @@ fn a_three_card_pick_with_the_block_and_its_ink_in_captures_reads_all_three_titl
 }
 
 #[test]
-fn a_maestro_screen_read_as_three_for_one_look_recovers_with_the_block_s_mask_in_captures() {
-    use augur_core::matcher::Line;
+fn a_maestro_screen_read_as_three_for_one_look_recovers_from_its_three_visible_titles_under_the_block_s_mask()
+{
     let dir = logs_dir("ink-block-maestro");
-    let four = |ocr: &Script| {
-        let xs = [0.141, 0.38, 0.62, 0.859];
-        let names = ["Mystic Punch", "Sneakerhead", "Symphony of War", "Blade Waltz"];
-        *ocr.0.borrow_mut() = names.iter().zip(xs).map(|(n, x)| line(n, x)).collect::<Vec<Line>>();
-    };
     let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
@@ -980,30 +990,40 @@ fn a_maestro_screen_read_as_three_for_one_look_recovers_with_the_block_s_mask_in
     let o = r.overlay();
     assert_eq!((o.cards.len(), o.pick.is_some()), (3, true), "read as three: the block");
     let mask = o.pick.unwrap().at.mask;
-    // The next look reads the four. Their layout votes make it four; the block gives way to the
-    // lines, and its mask is carried a second, then dropped.
-    four(&ocr);
+    // The risky case: that mask is over the Maestro screen's left card, whose title it blanks.
+    let left = card_frames(Rect { x: 0, y: 0, ..CLIENT }, Layout::Four)[0];
+    let overlap = mask.x < left.x + left.w
+        && left.x < mask.x + mask.w
+        && mask.y < left.y + left.h
+        && left.y < mask.y + mask.h;
+    assert!(overlap, "{mask:?} is not over the left Maestro card {left:?}");
+    // While the mask is carried only the three right titles can be read, at the four's places; once
+    // it's dropped, all four.
+    let (names, xs) =
+        (["Mystic Punch", "Sneakerhead", "Symphony of War", "Blade Waltz"], [0.141, 0.38, 0.62, 0.859]);
+    let titles = |from: usize| names.iter().zip(xs).skip(from).map(|(n, x)| line(n, x)).collect::<Vec<_>>();
+    let screen = Rect { x: CLIENT.x + mask.x, y: CLIENT.y + mask.y, ..mask };
     let mut timeline = Vec::new();
     for at in (200..=2_600).step_by(200) {
-        tick_at(&mut r, &mut env, ms(t0, at));
+        let now = ms(t0, at);
+        // The titles the capture still shows at this look: blanked while the last look's ink holds the mask.
+        let held = r.ink.at(&r.overlay(), now).contains(&screen);
+        *ocr.0.borrow_mut() = titles(usize::from(held));
+        tick_at(&mut r, &mut env, now);
         let o = r.overlay();
-        let screen = Rect { x: CLIENT.x + mask.x, y: CLIENT.y + mask.y, ..mask };
-        timeline.push((at, o.cards.len(), o.pick.is_some(), r.ink.at(&o, ms(t0, at)).contains(&screen)));
+        let carried = r.ink.at(&o, now).contains(&screen);
+        timeline.push((at, o.cards.len(), o.pick.is_some(), carried, r.tracker.slots().map(|s| s.len())));
     }
     let _ = std::fs::remove_dir_all(&dir);
-    eprintln!("{timeline:?}");
-    let up = timeline.iter().position(|t| t.1 == 4).expect("the four cards are read");
-    assert!(up <= 1, "the very next look or the one after: {timeline:?}");
-    assert!(
-        timeline[up..].iter().all(|t| t.1 == 4 && !t.2),
-        "four cards, and no block beside them: {timeline:?}"
-    );
-    // The block's mask stays blanked for `CARRY` after it, then goes with it.
-    let carried = |t: &&(u64, usize, bool, bool)| t.3;
-    assert!(timeline[0].3, "{timeline:?}");
-    assert!(
-        timeline.iter().filter(carried).all(|t| t.0 <= 200 + crate::ink::CARRY.as_millis() as u64),
-        "{timeline:?}"
-    );
-    assert!(!timeline.last().unwrap().3, "{timeline:?}");
+    // Four from the first look after, from the three titles, with no block beside them.
+    assert_eq!(timeline[0].4, Some(4), "{timeline:?}");
+    assert!(timeline.iter().all(|t| !t.2), "no block beside four cards: {timeline:?}");
+    // The mask is carried exactly `CARRY` from that look, then dropped, and the fourth title reads.
+    let drop = timeline[0].0;
+    let carry = crate::ink::CARRY.as_millis() as u64;
+    for t in &timeline {
+        assert_eq!(t.3, t.0 < drop + carry, "carried at {} ms: {timeline:?}", t.0);
+    }
+    assert_eq!(timeline[0].1, 3, "three of the four read under the mask: {timeline:?}");
+    assert_eq!(timeline.last().unwrap().1, 4, "the fourth title read after the carry: {timeline:?}");
 }
