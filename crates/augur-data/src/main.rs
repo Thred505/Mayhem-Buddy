@@ -8,6 +8,8 @@
 //!                                         records them as read (data/sources/card-text.json)
 
 mod aramkit;
+#[allow(dead_code)]
+mod arammeta;
 mod bins;
 mod builds;
 mod bump;
