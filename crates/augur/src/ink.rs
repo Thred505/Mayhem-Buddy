@@ -155,10 +155,10 @@ impl Ink {
 mod tests {
     use super::*;
     use augur_core::builds::{PathRow, RowItem};
-    use augur_core::combo::{Progress, Track};
-    use augur_core::geometry::{Layout, PickAt, band_rows, capture_rect, card_frames};
+    use augur_core::combo::{ChainCount, Progress, Track};
+    use augur_core::geometry::{Layout, PickAt, band_rows, capture_rect, card_frames, click_areas};
     use augur_core::icons::Icons;
-    use augur_core::overlay::{Grade, Item};
+    use augur_core::overlay::{Grade, Item, PickWhy};
     use augur_core::presence::RIM_ROWS;
     use augur_core::settings::{CARD_SIZES, CardLook, Choice, STEP, TRACKER_SIZES};
     use augur_ui::fonts::{self, UiFaces};
@@ -335,17 +335,24 @@ mod tests {
 
         /// Each shape's bounds as the painter draws `overlay`, in client pixels.
         fn of(&mut self, overlay: &Overlay) -> Vec<egui::Rect> {
-            let size = vec2(overlay.client.w as f32, overlay.client.h as f32);
+            self.at(overlay, 1.0)
+        }
+
+        /// The same on a window of `ppp` pixels per point: each shape's bounds in client pixels (the
+        /// painter's points times `ppp`).
+        fn at(&mut self, overlay: &Overlay, ppp: f32) -> Vec<egui::Rect> {
+            let size = vec2(overlay.client.w as f32, overlay.client.h as f32) / ppp;
             let mut input = RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, size)),
                 ..Default::default()
             };
-            input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(1.0);
+            input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
             let icons = &mut self.icons;
             let mut out = self.ctx.run_ui(input, |ui| paint(ui.painter(), overlay, icons));
             out.textures_delta.clear();
             let shapes: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
-            shapes.iter().map(Shape::visual_bounding_rect).filter(|r| r.is_positive()).collect()
+            let bounds = shapes.iter().map(Shape::visual_bounding_rect).filter(|r| r.is_positive());
+            bounds.map(|r| egui::Rect::from_min_max(r.min * ppp, r.max * ppp)).collect()
         }
     }
 
@@ -614,7 +621,7 @@ mod tests {
     }
 
     #[test]
-    fn the_tracker_reaches_into_the_title_band_at_the_left_on_16_9_and_21_9() {
+    fn the_tracker_and_the_pick_block_reach_into_the_title_band_at_the_left_on_16_9_and_21_9() {
         // Why the tracker is blanked: its lines sit level with the card titles, and over the left
         // card of a Maestro screen on a 16:9 one. Compact too: it shows all fight long.
         for (w, h) in [(1920, 1080), (2560, 1080)] {
@@ -627,14 +634,25 @@ mod tests {
                 assert!(r.x == 0 && r.w > 0, "{w}x{h}: from the capture's left edge: {r:?}");
                 assert!(r.y < (top + rows) as i32 && r.y + r.h > top as i32, "{w}x{h}: {r:?}");
             }
+            // At a pick the block's mask stands there: level with the three titles' band too, from
+            // the capture's edge, and never on a card.
+            let cap = capture_rect(client(w, h));
+            let (top, rows) = band_rows(cap.h as u32);
+            let o = pick_overlay(client(w, h), Layout::Three, &Block::Empty).unwrap();
+            let mask = in_capture(&of(&o), cap).pop().unwrap();
+            assert!(mask.x == 0 && mask.w > 0, "{w}x{h}: from the capture's left edge: {mask:?}");
+            assert!(mask.y < (top + rows) as i32 && mask.y + mask.h > top as i32, "{w}x{h}: {mask:?}");
         }
         let maestro_left = card_frames(client(1920, 1080), Layout::Four)[0];
         let compact = of(&tracker(client(1920, 1080), false))[0];
         assert!(compact.x + compact.w > maestro_left.x, "{compact:?} over {maestro_left:?}");
+        // So a Maestro screen on 16:9 has no block: the lines go above its cards, and nothing is
+        // blanked over its left card.
+        assert_eq!(pick_overlay(client(1920, 1080), Layout::Four, &Block::Empty), None);
     }
 
     #[test]
-    fn the_tracker_is_blanked_whole_and_only_without_cards() {
+    fn the_tracker_is_blanked_whole_without_cards_and_with_them_only_the_pick_block_s_mask_is() {
         let c = client(1920, 1080);
         for expanded in [true, false] {
             let o = tracker(c, expanded);
@@ -644,9 +662,217 @@ mod tests {
                 vec![place::mask_rect(bounds, Scale::new(c.h, 1.0), c)],
                 "the ink and the shade, grown"
             );
-            // The painter draws nothing else with the cards, so neither does the ink.
-            let with = Overlay { combo: o.combo.clone(), ..with_cards(c, Layout::Four) };
-            assert_eq!(of(&with), of(&with_cards(c, Layout::Four)));
+            // The painter draws no tracker of its own with the cards, so neither does the ink: the
+            // cards' strips alone, or one rect more, the pick block's mask, where it's drawn.
+            let cards = with_cards(c, Layout::Three);
+            let with = Overlay { combo: o.combo.clone(), ..cards.clone() };
+            assert_eq!(of(&with), of(&cards));
+            let pick = pick_overlay(c, Layout::Three, &Block::Full).unwrap();
+            let both = Overlay { combo: o.combo.clone(), ..pick.clone() };
+            assert_eq!(of(&both), of(&pick), "the tracker's own bounds aren't blanked beside the block");
+            assert_eq!(
+                of(&pick).len(),
+                cards.cards.len() + 1,
+                "a strip a card, then the mask: no lines above"
+            );
+        }
+    }
+
+    /// What a pick block holds, to paint it at its fullest and at its emptiest.
+    #[derive(Clone, Copy, Debug)]
+    enum Block {
+        /// A ✦ chain of five, two in: the goal with its cooldowns and hold, four icons, a long plan
+        /// and a long why.
+        Full,
+        /// A chain of six: its count in words after the title.
+        Over5,
+        /// The tracker alone, on a build kept from earlier: nothing under it.
+        Kept,
+        /// The tracker and its plan, no why.
+        Plan,
+        /// A why for another style, nothing else.
+        Why,
+        /// No style, no why: nothing to draw, its mask all the same.
+        Empty,
+    }
+
+    const PLAY: &str =
+        "Alternate your two loop spells; keep the others ready so every refund lands on the loop.";
+    const WHY: &str = "Recursion and Shrink Engine both cut every cooldown, so the loop spells come back \
+                       before the fight ends.";
+
+    /// Three or four cards on `c` and, beside them, `block`: as the game loop builds it, the cards'
+    /// marks and the block's `at` from `place::pick_fits`, nothing above the cards. `None` where the
+    /// block doesn't fit beside the cards (the lines go above them).
+    fn pick_overlay(c: Rect, layout: Layout, block: &Block) -> Option<Overlay> {
+        let zero = Rect { x: 0, y: 0, ..c };
+        let at = place::pick_fits(zero, layout, &Look::default(), Scale::new(c.h, 1.0))?;
+        let combo = tracker(c, false).combo.map(|t| Combo { title: "Big Archmage".into(), ..t });
+        let named = Some(PickWhy { named: Some("Spark Veigar".into()), text: WHY.into() });
+        let empty = PickBlock {
+            at,
+            combo: None,
+            count: None,
+            plan: None,
+            maxed: None,
+            cooldowns: vec![],
+            fresh: true,
+            why: None,
+        };
+        let pick = match block {
+            Block::Full => PickBlock {
+                combo,
+                count: Some(ChainCount { picked: 2, full: 5 }),
+                plan: Some(PLAY.into()),
+                maxed: Some("(510 maxed)".into()),
+                cooldowns: vec!["E 4.9 s".into(), "Q 5.4 s".into()],
+                why: Some(PickWhy { named: None, text: WHY.into() }),
+                ..empty
+            },
+            Block::Over5 => PickBlock {
+                combo,
+                count: Some(ChainCount { picked: 2, full: 6 }),
+                plan: Some(PLAY.into()),
+                ..empty
+            },
+            Block::Kept => {
+                PickBlock { combo, count: Some(ChainCount { picked: 1, full: 3 }), fresh: false, ..empty }
+            }
+            Block::Plan => PickBlock {
+                combo,
+                count: Some(ChainCount { picked: 3, full: 3 }),
+                plan: Some(PLAY.into()),
+                cooldowns: vec!["Q 5.4 s".into()],
+                ..empty
+            },
+            Block::Why => PickBlock { why: named, ..empty },
+            Block::Empty => empty,
+        };
+        let cards = with_cards(c, layout);
+        Some(Overlay { under: vec![], pick: Some(pick), ..cards })
+    }
+
+    const BLOCKS: [Block; 6] =
+        [Block::Full, Block::Over5, Block::Kept, Block::Plan, Block::Why, Block::Empty];
+
+    /// Every client shape the tests judge a block on: 576p and 720p, 1080p and 1440p, 16:10 at three
+    /// sizes, 4:3 and 5:4, 21:9.
+    const CLIENTS: [(i32, i32); 12] = [
+        (1024, 576),
+        (1280, 720),
+        (1920, 1080),
+        (2560, 1440),
+        (3840, 2160),
+        (1024, 640),
+        (1280, 800),
+        (1920, 1200),
+        (1440, 1080),
+        (1024, 768),
+        (1280, 1024),
+        (2560, 1080),
+    ];
+
+    /// What points times pixels per point may be off by: the largest block's shade is the mask less its
+    /// margin to the pixel, so the widest painted shade meets it at the float's last digits.
+    const FLOAT_SLACK: f32 = 0.01;
+
+    /// How far inside the block's mask the painter's shapes (and `MARGIN` round each) lie, in
+    /// client pixels: the least gap over every shape and side; negative where one pokes out.
+    fn gap_inside(mask: Rect, shapes: &[egui::Rect], grow: f32) -> f32 {
+        let (x0, y0) = (mask.x as f32, mask.y as f32);
+        let (x1, y1) = ((mask.x + mask.w) as f32, (mask.y + mask.h) as f32);
+        let gaps = shapes.iter().flat_map(|r| {
+            let r = r.expand(grow);
+            [r.min.x - x0, r.min.y - y0, x1 - r.max.x, y1 - r.max.y]
+        });
+        gaps.fold(f32::INFINITY, f32::min)
+    }
+
+    #[test]
+    fn the_painted_block_and_its_shade_grown_by_the_margin_lie_inside_the_mask() {
+        let mut paints = Paints::new();
+        let (mut worst, mut bare, mut fit, mut none) = (f32::INFINITY, f32::INFINITY, 0, 0);
+        for (w, h) in CLIENTS {
+            let c = Rect { x: 300, y: 40, w, h };
+            let grow = Scale::new(h, 1.0).fixed(place::MARGIN);
+            for layout in [Layout::Three, Layout::Four] {
+                for block in BLOCKS {
+                    let Some(o) = pick_overlay(c, layout, &block) else {
+                        none += 1;
+                        continue;
+                    };
+                    fit += 1;
+                    let mask = o.pick.as_ref().unwrap().at.mask;
+                    // The block alone: no card's marks among the shapes.
+                    let alone = Overlay { cards: vec![], row: None, client: client(w, h), ..o.clone() };
+                    for ppp in [1.0, 1.5] {
+                        let shapes = paints.at(&alone, ppp);
+                        let drawn = !matches!(block, Block::Empty);
+                        assert_eq!(
+                            !shapes.is_empty(),
+                            drawn,
+                            "{w}x{h} {layout:?} {block:?} @{ppp}: {shapes:?}"
+                        );
+                        let gap = gap_inside(mask, &shapes, grow);
+                        worst = worst.min(gap);
+                        bare = bare.min(gap_inside(mask, &shapes, 0.0));
+                        assert!(
+                            gap >= -FLOAT_SLACK,
+                            "{w}x{h} {layout:?} {block:?} @{ppp}: a shape grown by {grow} pokes {gap} out of {mask:?}"
+                        );
+                        // The mask is what `ink::of` blanks, moved onto the screen.
+                        assert!(of(&o).contains(&Rect { x: c.x + mask.x, y: c.y + mask.y, ..mask }));
+                    }
+                }
+            }
+        }
+        assert!(fit >= 40 && none >= 10, "{fit} blocks fit, {none} fell back");
+        eprintln!(
+            "parity: {fit} blocks at ppp 1 and 1.5, worst gap {worst} px grown by the margin, {bare} px as drawn; {none} fell back"
+        );
+    }
+
+    #[test]
+    fn the_block_s_mask_touches_no_card_on_any_layout_and_the_lines_fall_back_where_it_would() {
+        for (w, h) in CLIENTS {
+            let c = Rect { x: -w, y: 40, w, h };
+            let zero = client(w, h);
+            for layout in [Layout::Three, Layout::Four] {
+                let cards = || click_areas(zero, layout).into_iter().chain(card_frames(zero, layout));
+                // 4:3 and 5:4 have no room beside the cards, nor does a Maestro screen at 16:9 or 16:10.
+                let lines = [(1440, 1080), (1024, 768), (1280, 1024)].contains(&(w, h))
+                    || (layout == Layout::Four && (w * 9 == h * 16 || w * 10 == h * 16));
+                for block in BLOCKS {
+                    let o = pick_overlay(c, layout, &block);
+                    assert_eq!(o.is_none(), lines, "{w}x{h} {layout:?} {block:?}: the block or the lines");
+                    let Some(o) = o else { continue };
+                    let mask = of(&o)[o.cards.len()];
+                    for card in cards() {
+                        let apart = mask.x + mask.w < c.x + card.x
+                            || c.x + card.x + card.w < mask.x
+                            || mask.y + mask.h < c.y + card.y
+                            || c.y + card.y + card.h < mask.y;
+                        assert!(apart, "{w}x{h} {layout:?} {block:?}: {mask:?} touches the card {card:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_block_is_blanked_all_the_same_and_the_mask_is_the_same_whatever_it_holds() {
+        for (w, h) in [(1024, 576), (1920, 1080), (1920, 1200)] {
+            let c = client(w, h);
+            let empty = pick_overlay(c, Layout::Three, &Block::Empty).unwrap();
+            let pick = empty.pick.as_ref().unwrap();
+            assert_eq!((&pick.combo, &pick.plan, &pick.why), (&None, &None, &None));
+            let ink = of(&empty);
+            assert!(ink.contains(&pick.at.mask), "{w}x{h}: the empty block's mask is blanked: {ink:?}");
+            // Fixed for the whole pick: a style or a why arriving moves nothing.
+            for block in BLOCKS {
+                let o = pick_overlay(c, Layout::Three, &block).unwrap();
+                assert_eq!(of(&o), ink, "{w}x{h} {block:?}");
+            }
         }
     }
 

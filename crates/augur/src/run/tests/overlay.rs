@@ -861,3 +861,149 @@ fn the_overlay_with_cards_up_takes_at_most_50_us() {
     assert!(median <= Duration::from_micros(50), "{median:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `PixelOcr` that counts its passes.
+struct Counted {
+    ocr: PixelOcr,
+    passes: std::cell::Cell<usize>,
+}
+
+impl Ocr for Counted {
+    fn recognize(&self, bgra: &[u8], w: u32, h: u32) -> Option<Vec<augur_core::matcher::Line>> {
+        self.passes.set(self.passes.get() + 1);
+        self.ocr.recognize(bgra, w, h)
+    }
+    fn max_side(&self) -> u32 {
+        self.ocr.max_side()
+    }
+}
+
+/// Three cards of 1080p League at `CLIENT`, each with its title (a colour of `PixelOcr`'s) painted
+/// where it's given.
+fn titled(titles: [Option<[u8; 3]>; 3]) -> Vec<u8> {
+    let mut cards = cards_at(&[-1.0, 0.0, 1.0]);
+    for (slot, rgb) in titles.into_iter().enumerate() {
+        if let Some(rgb) = rgb {
+            paint_at(&mut cards, 1536, title_block(Layout::Three, slot), rgb);
+        }
+    }
+    cards
+}
+
+/// A game with its overlay in captures: Mystic Punch picked off a first screen of two read cards
+/// (Punch loop starts), then a second screen of three cards, all read, at level 7, looked at every 200 ms for four seconds. With
+/// `answered` the game answers with your build, so the plan goes in the block beside the cards;
+/// without (the build forgotten), in the lines above them. The OCR passes the second screen took, the game log and the
+/// overlay at its end.
+fn a_second_screen(answered: bool) -> (usize, String, Overlay) {
+    let dir = logs_dir(&format!("ink-block-{answered}"));
+    let ocr = Counted {
+        ocr: PixelOcr(vec![
+            (MP, "Mystic Punch"),
+            (SH, "Sneakerhead"),
+            (SW, "Symphony of War"),
+            (BW, "Blade Waltz"),
+        ]),
+        passes: std::cell::Cell::new(0),
+    };
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    r.set_ink_in_captures(true);
+    let mut env = FakeEnv::default();
+    r.swap_styles(styles(), "built in", &[]);
+    in_mayhem_game(&mut env);
+    env.build(3, false);
+    env.window = Some(Window { rect: CLIENT, foreground: true });
+    env.screen = Some(titled([Some(MP), Some(SH), None]));
+    tick_at(&mut r, &mut env, t0);
+    click_card(&mut env, CLIENT, 0);
+    tick_at(&mut r, &mut env, ms(t0, 200));
+    let at = close_cards(&mut r, &mut env, t0, 200);
+    assert_eq!(r.tracker.known(), [1], "Mystic Punch picked");
+    env.build(7, false);
+    env.screen = Some(titled([Some(BW), Some(MP), Some(SW)]));
+    if !answered {
+        // No answer from the game for the rest of the game (the Live Client's port closed): the
+        // build isn't known, nothing can draw the tracker, and the plan goes above the cards.
+        env.live = None;
+        r.build = None;
+    }
+    let before = ocr.passes.get();
+    for ms_on in (at + 200..at + 4_000).step_by(200) {
+        tick_at(&mut r, &mut env, ms(t0, ms_on));
+    }
+    let (log, o) = (read_log(&dir, "game-"), r.overlay());
+    let _ = std::fs::remove_dir_all(&dir);
+    (ocr.passes.get() - before, log, o)
+}
+
+#[test]
+fn a_three_card_pick_with_the_block_and_its_ink_in_captures_reads_all_three_titles_in_one_more_pass_at_most()
+{
+    let (lines_passes, log, lines) = a_second_screen(false);
+    assert_eq!(
+        (lines.pick.is_none(), lines.under.is_empty()),
+        (true, false),
+        "the plan above the cards: {lines:?} {log}"
+    );
+    assert!(log.contains("Cards: A Blade Waltz | S Mystic Punch | few games Symphony of War"), "{log}");
+    let (block_passes, log, block) = a_second_screen(true);
+    let pick = block.pick.expect("the block beside the cards");
+    assert!(block.under.is_empty());
+    assert_eq!(block.cards.len(), 3, "all three read with the block's mask blanked: {log}");
+    assert!(log.contains("Cards: A Blade Waltz | S Mystic Punch | few games Symphony of War"), "{log}");
+    assert!(pick.plan.is_some(), "{pick:?}");
+    eprintln!(
+        "OCR passes on the second screen: {lines_passes} with the lines, {block_passes} with the block"
+    );
+    assert!(block_passes <= lines_passes + 1, "{block_passes} passes with the block, {lines_passes} without");
+}
+
+#[test]
+fn a_maestro_screen_read_as_three_for_one_look_recovers_with_the_block_s_mask_in_captures() {
+    use augur_core::matcher::Line;
+    let dir = logs_dir("ink-block-maestro");
+    let four = |ocr: &Script| {
+        let xs = [0.141, 0.38, 0.62, 0.859];
+        let names = ["Mystic Punch", "Sneakerhead", "Symphony of War", "Blade Waltz"];
+        *ocr.0.borrow_mut() = names.iter().zip(xs).map(|(n, x)| line(n, x)).collect::<Vec<Line>>();
+    };
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    r.set_ink_in_captures(true);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, true, false);
+    env.screen = Some(cards_at(&[-1.5, -0.5, 0.5, 1.5]));
+    // One look reads the Maestro screen as three: the block goes up beside them.
+    tick_at(&mut r, &mut env, t0);
+    let o = r.overlay();
+    assert_eq!((o.cards.len(), o.pick.is_some()), (3, true), "read as three: the block");
+    let mask = o.pick.unwrap().at.mask;
+    // The next look reads the four. Their layout votes make it four; the block gives way to the
+    // lines, and its mask is carried a second, then dropped.
+    four(&ocr);
+    let mut timeline = Vec::new();
+    for at in (200..=2_600).step_by(200) {
+        tick_at(&mut r, &mut env, ms(t0, at));
+        let o = r.overlay();
+        let screen = Rect { x: CLIENT.x + mask.x, y: CLIENT.y + mask.y, ..mask };
+        timeline.push((at, o.cards.len(), o.pick.is_some(), r.ink.at(&o, ms(t0, at)).contains(&screen)));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    eprintln!("{timeline:?}");
+    let up = timeline.iter().position(|t| t.1 == 4).expect("the four cards are read");
+    assert!(up <= 1, "the very next look or the one after: {timeline:?}");
+    assert!(
+        timeline[up..].iter().all(|t| t.1 == 4 && !t.2),
+        "four cards, and no block beside them: {timeline:?}"
+    );
+    // The block's mask stays blanked for `CARRY` after it, then goes with it.
+    let carried = |t: &&(u64, usize, bool, bool)| t.3;
+    assert!(timeline[0].3, "{timeline:?}");
+    assert!(
+        timeline.iter().filter(carried).all(|t| t.0 <= 200 + crate::ink::CARRY.as_millis() as u64),
+        "{timeline:?}"
+    );
+    assert!(!timeline.last().unwrap().3, "{timeline:?}");
+}
