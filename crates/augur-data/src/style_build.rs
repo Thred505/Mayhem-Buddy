@@ -1689,7 +1689,7 @@ mod tests {
             serde_json::json!({"name": "Stormsurge", "maps": {"12": true},
                                "gold": {"purchasable": true, "total": 2800}}),
         );
-        let row = |item, games| crate::wod::Row { item, games };
+        let row = |item, games| crate::wod::Row { item, games, wins: None };
         let f = Fixture {
             items: Items::parse(&sample.to_string()).unwrap(),
             wod: BTreeMap::from([

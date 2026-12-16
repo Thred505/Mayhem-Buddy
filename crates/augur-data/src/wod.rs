@@ -21,6 +21,16 @@ pub struct Row {
     pub item: i64,
     /// Games its holders built it first in; a copy's games are added to its base item's.
     pub games: u64,
+    /// Wins of those games, a copy's added; none when a row didn't say.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub wins: Option<u64>,
+}
+
+/// A win rate in basis points (5286 = 52.86 %), rounded to the nearest; `None` without games or with
+/// more wins than games.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn rate_bp(wins: u64, games: u64) -> Option<u16> {
+    (games > 0 && wins <= games).then(|| ((wins * 10_000 + games / 2) / games) as u16)
 }
 
 /// Champion id -> its Weapon of Destiny items with `MIN_WOD_GAMES` or more that AramHex doesn't
@@ -38,6 +48,8 @@ pub fn read(json: &str) -> Result<BTreeMap<i64, Vec<Row>>, String> {
         #[serde(default)]
         games: u64,
         #[serde(default)]
+        wins: Option<u64>,
+        #[serde(default)]
         low_sample: bool,
     }
     let all: BTreeMap<i64, BTreeMap<i64, Augment>> =
@@ -51,8 +63,11 @@ pub fn read(json: &str) -> Result<BTreeMap<i64, Vec<Row>>, String> {
             let item = base_id(id);
             // AramHex names an Abyss-only item by its copy; both rows are the one item.
             match rows.iter_mut().find(|r| r.item == item) {
-                Some(r) => r.games += raw.games,
-                None => rows.push(Row { item, games: raw.games }),
+                Some(r) => {
+                    r.games += raw.games;
+                    r.wins = r.wins.zip(raw.wins).map(|(a, b)| a + b);
+                }
+                None => rows.push(Row { item, games: raw.games, wins: raw.wins }),
             }
         }
         rows.sort_by_key(|r| (Reverse(r.games), r.item));
@@ -177,5 +192,23 @@ mod tests {
                                               {"item": "3003", "games": 1500},
                                               {"item": "773040", "games": 1000}]}}}"#;
         assert_eq!(ids(&read(file).unwrap()[&13]), vec![(3003, 4500)]);
+    }
+
+    #[test]
+    fn a_row_keeps_its_wins_and_a_copy_adds_its_wins_too() {
+        let file = r#"{"13": {"3081": {"items": [{"item": "3040", "games": 2000, "wins": 1100},
+                                              {"item": "3003", "games": 1500, "wins": 750}]}}}"#;
+        let rows = &read(file).unwrap()[&13];
+        assert_eq!((rows[0].item, rows[0].games, rows[0].wins), (3003, 3500, Some(1850)));
+        assert_eq!(rate_bp(1850, 3500), Some(5286));
+        let one_without = r#"{"13": {"3081": {"items": [{"item": "3003", "games": 2000, "wins": 1100},
+                                                     {"item": "773003", "games": 1500}]}}}"#;
+        assert_eq!(read(one_without).unwrap()[&13][0].wins, None, "a row without wins: no rate, never 0 %");
+    }
+
+    #[test]
+    fn a_rate_needs_games_and_no_more_wins_than_games() {
+        assert_eq!((rate_bp(0, 0), rate_bp(5, 4), rate_bp(1, 3)), (None, None, Some(3333)));
+        assert_eq!((rate_bp(1, 1), rate_bp(2, 3)), (Some(10000), Some(6667)), "rounds to the nearest");
     }
 }
