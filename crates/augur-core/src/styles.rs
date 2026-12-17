@@ -378,7 +378,9 @@ pub struct ChampionData {
 }
 
 /// Reads the entries this Augur understands and skips the rest (a build family a newer list adds,
-/// a malformed path), so one unreadable entry never fails the whole list.
+/// a malformed path), so one unreadable entry never fails the whole list. `StylePack::from_json`
+/// counts what it skips (`Written`) and says so in its warnings: a new field read this way needs its
+/// own count there.
 fn lenient_list<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -386,6 +388,42 @@ where
 {
     let raw = Vec::<Value>::deserialize(d)?;
     Ok(raw.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
+}
+
+/// How many entries each list `lenient_list` reads holds as the file writes it: what it skipped is the
+/// difference.
+#[derive(Clone, Copy, Default)]
+struct Written {
+    builds: usize,
+    destiny: usize,
+    paths: usize,
+    fourth: usize,
+    starts: usize,
+}
+
+impl Written {
+    fn of(champion: &Value) -> Written {
+        let n = |field| champion.get(field).and_then(Value::as_array).map_or(0, Vec::len);
+        Written {
+            builds: n("builds"),
+            destiny: n("destiny"),
+            paths: n("paths"),
+            fourth: n("fourth"),
+            starts: n("starts"),
+        }
+    }
+
+    /// At least what was read: serde also reads a champion written as an array, whose lists `of`
+    /// can't find by name.
+    fn at_least(self, c: &ChampionData) -> Written {
+        Written {
+            builds: self.builds.max(c.builds.len()),
+            destiny: self.destiny.max(c.destiny.len()),
+            paths: self.paths.max(c.paths.len()),
+            fourth: self.fourth.max(c.fourth.len()),
+            starts: self.starts.max(c.starts.len()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -451,7 +489,9 @@ impl StylePack {
     /// Parse a list. A champion or a style that doesn't parse or doesn't check out is dropped and
     /// named in the warnings (the first 20, each cut to one line of 200 characters, then a count: see
     /// `Warnings`); the rest load, and a style that needs a dropped champion fails its check the same
-    /// way. A broken top level or a newer schema is an error.
+    /// way. What a champion that loads loses (an entry this Augur can't read, an item the list doesn't
+    /// name, one past a list's limit) is said after the styles' lines, so those stay among the kept
+    /// ones. A broken top level or a newer schema is an error.
     pub fn from_json(json: &str) -> Result<(StylePack, Vec<String>), String> {
         let loose: Loose = serde_json::from_str(json).map_err(|e| format!("styles: {e}"))?;
         if loose.schema == 0 || loose.schema > SCHEMA {
@@ -471,16 +511,21 @@ impl StylePack {
             parts: loose.parts,
         };
         let mut warnings = Warnings::default();
+        let mut written: BTreeMap<i64, Written> = BTreeMap::new();
         for (key, value) in loose.champions {
             // Written as `to_json` writes an id, so no two keys name one champion.
             match key.parse::<i64>().ok().filter(|id| id.to_string() == key) {
                 None => warnings.push(format!("champion {key}: not a champion id, dropped")),
-                Some(id) => match serde_json::from_value::<ChampionData>(value) {
-                    Ok(champion) => {
-                        pack.champions.insert(id, champion);
+                Some(id) => {
+                    let counts = Written::of(&value);
+                    match serde_json::from_value::<ChampionData>(value) {
+                        Ok(champion) => {
+                            written.insert(id, counts.at_least(&champion));
+                            pack.champions.insert(id, champion);
+                        }
+                        Err(e) => warnings.push(format!("champion {id}: {e}, dropped")),
                     }
-                    Err(e) => warnings.push(format!("champion {id}: {e}, dropped")),
-                },
+                }
             }
         }
         let unnamed = |list: &mut Vec<i64>| {
@@ -488,12 +533,15 @@ impl StylePack {
             list.retain(|item| pack.items.contains_key(item));
             before - list.len()
         };
+        // What each champion lost, said after the styles' lines, kept as they are.
+        let mut lost_lines = Warnings::default();
         for (id, champion) in pack.champions.iter_mut() {
+            let w = written.get(id).copied().unwrap_or_default();
             let lost = unnamed(&mut champion.core_items);
             if lost > 0 {
-                warnings.push(format!("champion {id}: {lost} core item(s) aren't in the item list"));
+                lost_lines.push(format!("champion {id}: {lost} core item(s) aren't in the item list"));
             }
-            let before = champion.destiny.len();
+            let before = w.destiny;
             let mut seen: HashSet<i64> = HashSet::new();
             champion
                 .destiny
@@ -507,10 +555,10 @@ impl StylePack {
                 }
             }
             if champion.destiny.len() < before || cleared > 0 {
-                let lost = before - champion.destiny.len();
-                warnings.push(format!(
-                    "champion {id}: {lost} Destiny item(s) dropped (unnamed, flagless, repeated or past two), \
-                     {cleared} rate(s) past 100 % cleared"
+                let lost = before.saturating_sub(champion.destiny.len());
+                lost_lines.push(format!(
+                    "champion {id}: {lost} Destiny item(s) dropped (unreadable, unnamed, flagless, repeated or \
+                     past {MAX_DESTINY}), {cleared} rate(s) past 100 % cleared"
                 ));
             }
             // A build's sets need no names; its items and next items are shown, so they do.
@@ -518,12 +566,27 @@ impl StylePack {
                 champion.builds.iter_mut().map(|b| unnamed(&mut b.items) + unnamed(&mut b.next)).sum();
             champion.builds.retain(|b| !b.items.is_empty());
             if lost > 0 {
-                warnings.push(format!("champion {id}: {lost} build item(s) aren't in the item list"));
+                lost_lines.push(format!("champion {id}: {lost} build item(s) aren't in the item list"));
+            }
+            let dropped = w.builds.saturating_sub(champion.builds.len());
+            if dropped > 0 {
+                lost_lines.push(format!(
+                    "champion {id}: {dropped} build(s) dropped (unreadable, or no named item)"
+                ));
+            }
+            for (left, before, what) in [
+                (champion.paths.len(), w.paths, "item path(s)"),
+                (champion.fourth.len(), w.fourth, "4th item(s)"),
+            ] {
+                let dropped = before.saturating_sub(left);
+                if dropped > 0 {
+                    lost_lines.push(format!("champion {id}: {dropped} {what} dropped (unreadable)"));
+                }
             }
             // A start shows whole or not at all: a set with an item the list doesn't name goes, and so
             // do a set with the same items as one before it and any past `MAX_STARTS`.
             let mut kept: Vec<StartSet> = Vec::new();
-            let before = champion.starts.len();
+            let before = w.starts;
             for set in std::mem::take(&mut champion.starts) {
                 let sorted = |items: &[i64]| {
                     let mut s = items.to_vec();
@@ -536,11 +599,12 @@ impl StylePack {
                     kept.push(set);
                 }
             }
-            let dropped = before - kept.len();
+            let dropped = before.saturating_sub(kept.len());
             champion.starts = kept;
             if dropped > 0 {
-                warnings.push(format!(
-                    "champion {id}: {dropped} starting set(s) dropped (an unnamed item, a repeat, or past {MAX_STARTS})"
+                lost_lines.push(format!(
+                    "champion {id}: {dropped} starting set(s) dropped (unreadable, an unnamed item, a repeat, or \
+                     past {MAX_STARTS})"
                 ));
             }
         }
@@ -559,6 +623,10 @@ impl StylePack {
                 Err(e) => warnings.push(format!("style #{}: {e}, dropped", i + 1)),
             }
         }
+        for line in lost_lines.kept {
+            warnings.push(line);
+        }
+        warnings.more += lost_lines.more;
         Ok((pack, warnings.into_lines()))
     }
 
@@ -1915,7 +1983,8 @@ pub(crate) mod tests {
             {"family": "mage", "items": [3118]},
             {"family": "ad", "items": [3161]},
         ]);
-        let (back, _) = StylePack::from_json(&json.to_string()).unwrap();
+        let (back, warnings) = StylePack::from_json(&json.to_string()).unwrap();
+        assert_eq!(warnings, vec!["champion 1: 1 build(s) dropped (unreadable, or no named item)"]);
         let annie = &back.champions[&1];
         assert_eq!(annie.builds.len(), 1);
         assert_eq!((annie.builds[0].family, &annie.builds[0].items), (Family::Ad, &vec![3161]));
@@ -1933,7 +2002,128 @@ pub(crate) mod tests {
         let builds = &back.champions[&1].builds;
         assert_eq!(builds.len(), 1, "a build left with no items is dropped");
         assert_eq!((&builds[0].items, &builds[0].next), (&vec![3118, 4629], &vec![]));
-        assert_eq!(warnings, vec!["champion 1: 2 build item(s) aren't in the item list"]);
+        assert_eq!(
+            warnings,
+            vec![
+                "champion 1: 2 build item(s) aren't in the item list",
+                "champion 1: 1 build(s) dropped (unreadable, or no named item)"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_entry_this_augur_cant_read_is_counted_in_its_list_s_line() {
+        // Annie with every item these lists name, and each list in turn: one entry this Augur can't read
+        // (an unknown family, a name for an id, a short row, a lift past what it holds) beside a good one.
+        let mut pack = with_paths();
+        pack.items.extend(with_destiny().items);
+        pack.items.extend(with_starts().items);
+        let base: Value = serde_json::from_str(&pack.to_json()).unwrap();
+        let cases = [
+            (
+                "builds",
+                serde_json::json!([{"family": "mage", "items": [3118]}, {"family": "ad", "items": [3161]}]),
+                "1 build(s) dropped (unreadable, or no named item)".to_string(),
+            ),
+            (
+                "destiny",
+                serde_json::json!([["x", null, true, false], [4646, 5293, true, false]]),
+                format!(
+                    "1 Destiny item(s) dropped (unreadable, unnamed, flagless, repeated or past {MAX_DESTINY}), \
+                     0 rate(s) past 100 % cleared"
+                ),
+            ),
+            (
+                "paths",
+                serde_json::json!(["3118", [3118, 4629, 3161, 34]]),
+                "1 item path(s) dropped (unreadable)".to_string(),
+            ),
+            (
+                "fourth",
+                serde_json::json!([[3161], [3161, 22]]),
+                "1 4th item(s) dropped (unreadable)".to_string(),
+            ),
+            (
+                "starts",
+                serde_json::json!([{"items": [1055], "lift": 99999}, {"items": [1036, 3177], "lift": 28}]),
+                format!(
+                    "1 starting set(s) dropped (unreadable, an unnamed item, a repeat, or past {MAX_STARTS})"
+                ),
+            ),
+        ];
+        for (field, list, line) in cases {
+            let mut v = base.clone();
+            let annie = v["champions"]["1"].as_object_mut().unwrap();
+            for other in ["builds", "destiny", "paths", "fourth", "starts"] {
+                annie.remove(other);
+            }
+            annie.insert(field.into(), list);
+            let (back, warnings) = StylePack::from_json(&v.to_string()).unwrap();
+            assert_eq!(warnings, vec![format!("champion 1: {line}")], "{field}");
+            let a = &back.champions[&1];
+            let kept = [a.builds.len(), a.destiny.len(), a.paths.len(), a.fourth.len(), a.starts.len()];
+            assert_eq!(kept.iter().sum::<usize>(), 1, "{field}: the good entry stays");
+        }
+    }
+
+    #[test]
+    fn a_newer_list_with_an_entry_this_augur_cant_read_is_still_taken() {
+        // A later list's new shape for one entry costs that entry and a line, never the list.
+        let mut v: Value = serde_json::from_str(&sample_styles(5).to_json()).unwrap();
+        v["champions"]["1"]["paths"] = serde_json::json!([{"a later": "shape"}]);
+        let net = FakeFetch::new().with("GH/styles.json", &v.to_string());
+        let newer = find_newer(&net, "GH", &sample_styles(4)).unwrap().expect("a newer list");
+        let line = "champion 1: 1 item path(s) dropped (unreadable)";
+        assert_eq!((newer.list.version, newer.warnings), (5, vec![line.to_string()]));
+        // And cached, at the next start.
+        let dir = temp_dir("styles-unreadable-entry");
+        std::fs::write(dir.join(STYLES_FILE), v.to_string()).unwrap();
+        let (pack, note, warnings) = load_noted(&dir, &sample_styles(4));
+        assert_eq!((pack.version, note, warnings), (5, None, vec![line.to_string()]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_style_s_warning_comes_before_the_lines_on_what_a_champion_lost() {
+        // A champion that doesn't read, 25 each with a core item the list doesn't name, and a style that
+        // doesn't read: the champion's line, then the style's, stay among the kept twenty, where a refusal
+        // quotes them.
+        let mut v: Value = serde_json::from_str(&sample_styles(5).to_json()).unwrap();
+        let mut annie = v["champions"]["1"].clone();
+        annie["core_items"] = serde_json::json!([9999]);
+        let champions = v["champions"].as_object_mut().unwrap();
+        for id in 100..125 {
+            champions.insert(id.to_string(), annie.clone());
+        }
+        champions.insert("200".into(), "not a champion".into());
+        v["styles"][1] = "not a style".into();
+        let (_, warnings) = StylePack::from_json(&v.to_string()).unwrap();
+        let dropped = |w: &str, start: &str| w.starts_with(start) && w.ends_with(", dropped");
+        assert!(dropped(&warnings[0], "champion 200: "), "{warnings:?}");
+        assert!(dropped(&warnings[1], "style #2: "), "{warnings:?}");
+        assert_eq!(warnings[2], "champion 100: 1 core item(s) aren't in the item list");
+        assert_eq!(warnings.last().map(String::as_str), Some("7 more warnings"));
+    }
+
+    #[test]
+    fn a_champion_written_as_a_row_still_says_what_it_loses() {
+        // serde reads a champion written as an array, field by field: its lists have no names to count
+        // by, so at least what was read was written, and the lines from before counts stay.
+        let mut v: Value = serde_json::from_str(&with_destiny().to_json()).unwrap();
+        let annie = v["champions"]["1"].as_object().unwrap().clone();
+        let mut row: Vec<Value> = ["roles", "damage", "core_items", "cooldowns", "builds", "wod"]
+            .iter()
+            .map(|k| annie.get(*k).cloned().unwrap_or(serde_json::json!([])))
+            .collect();
+        row.push(serde_json::json!([[4646, 5293, true, false], [4629, null, false, false]]));
+        v["champions"]["1"] = Value::Array(row);
+        let (pack, warnings) = StylePack::from_json(&v.to_string()).unwrap();
+        assert_eq!(pack.champions[&1].destiny.len(), 1, "the flagless one goes");
+        let line = format!(
+            "champion 1: 1 Destiny item(s) dropped (unreadable, unnamed, flagless, repeated or past {MAX_DESTINY}), \
+             0 rate(s) past 100 % cleared"
+        );
+        assert_eq!(warnings, vec![line]);
     }
 
     /// `with_builds` plus Weapon of Destiny items for Annie, and starting items on her AP build:
@@ -2013,7 +2203,13 @@ pub(crate) mod tests {
             "bad, unnamed, flagless, repeat, third"
         );
         assert_eq!(d[1].rate, None, "a rate past 100 % is no rate");
-        assert!(warnings.iter().any(|w| w.contains("champion 1") && w.contains("Destiny")), "{warnings:?}");
+        assert_eq!(
+            warnings,
+            vec![format!(
+                "champion 1: 5 Destiny item(s) dropped (unreadable, unnamed, flagless, repeated or past \
+                 {MAX_DESTINY}), 1 rate(s) past 100 % cleared"
+            )]
+        );
     }
 
     #[test]
@@ -2087,7 +2283,9 @@ pub(crate) mod tests {
         );
         assert_eq!(
             warnings,
-            vec!["champion 1: 3 starting set(s) dropped (an unnamed item, a repeat, or past 2)"]
+            vec![format!(
+                "champion 1: 4 starting set(s) dropped (unreadable, an unnamed item, a repeat, or past {MAX_STARTS})"
+            )]
         );
     }
 
@@ -2224,7 +2422,13 @@ pub(crate) mod tests {
         ]);
         annie["fourth"] = serde_json::json!([[3161, 22], [3161], [4629, -40000], [4629, 7]]);
         let (pack, warnings) = StylePack::from_json(&v.to_string()).unwrap();
-        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            warnings,
+            vec![
+                "champion 1: 4 item path(s) dropped (unreadable)",
+                "champion 1: 2 4th item(s) dropped (unreadable)"
+            ]
+        );
         let annie = &pack.champions[&1];
         assert_eq!(annie.paths, vec![ItemPath { items: [3118, 4629, 3161], lift: 34 }]);
         assert_eq!(annie.fourth, vec![FourthItem { id: 3161, lift: 22 }, FourthItem { id: 4629, lift: 7 }]);
