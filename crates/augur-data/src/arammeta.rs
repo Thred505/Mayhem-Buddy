@@ -161,6 +161,21 @@ pub fn picks_for(
     Ok((picks, lines))
 }
 
+/// The AramMeta read of a build: `Repo::fetch` at `pin` (or main's commit), the line naming what was
+/// read, then `picks_for`. A pinned build stops on any failure; an unpinned one returns no picks and
+/// the review lines.
+pub fn arammeta_picks(
+    fetch: &dyn Fetch,
+    pin: Option<&str>,
+    patch: &str,
+) -> Result<(Picks, Vec<String>), String> {
+    let repo = Repo::fetch(fetch, pin);
+    if let Ok(r) = &repo {
+        println!("AramMeta {} ({}), patch {}", r.commit, REPO_URL, r.patch);
+    }
+    picks_for(&repo, patch, pin.is_some())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,6 +291,30 @@ mod tests {
         let big = vec![b' '; TIER_LIST_MAX_BYTES as usize + 1];
         let served = Served::new(&[(file_url(OTHER, TIER_LIST), big)]);
         assert!(Repo::fetch(&served, Some(OTHER)).unwrap_err().contains("cap"));
+    }
+
+    #[test]
+    fn a_build_s_read_follows_its_pin() {
+        let tier = |sha: &str| (file_url(sha, TIER_LIST), TIER_LIST_JSON.as_bytes().to_vec());
+        // Pinned: the file at the pin alone, never the ref list.
+        let served = Served::new(&[(REFS_URL.to_string(), refs(SHA)), tier(OTHER)]);
+        let (picks, lines) = arammeta_picks(&served, Some(OTHER), "16.24").unwrap();
+        assert_eq!((picks.by_champion.len(), lines), (2, vec![]));
+        assert_eq!(*served.asked.borrow(), [file_url(OTHER, TIER_LIST)]);
+        // Not pinned: the ref list, then the file at main's commit.
+        let served = Served::new(&[(REFS_URL.to_string(), refs(SHA)), tier(SHA), tier(OTHER)]);
+        let (picks, lines) = arammeta_picks(&served, None, "16.24").unwrap();
+        assert_eq!((picks.by_champion.len(), lines), (2, vec![]));
+        assert_eq!(*served.asked.borrow(), [REFS_URL.to_string(), file_url(SHA, TIER_LIST)]);
+        // Pinned and the read fails: the build stops.
+        let served = Served::new(&[]);
+        let err = arammeta_picks(&served, Some(OTHER), "16.24").unwrap_err();
+        assert!(err.contains("404") && err.contains("the build stops"), "{err}");
+        // Not pinned and the read fails: no picks and one review line.
+        let served = Served::new(&[]);
+        let (picks, lines) = arammeta_picks(&served, None, "16.24").unwrap();
+        assert!(picks.by_champion.is_empty());
+        assert!(lines.len() == 1 && lines[0].starts_with("arammeta: "), "{lines:?}");
     }
 
     #[test]

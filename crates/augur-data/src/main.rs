@@ -129,7 +129,9 @@ fn build_args(args: &[String]) -> Result<BuildArgs, String> {
                 let sha =
                     rest.next().ok_or_else(|| format!("--arammeta-commit needs a commit; {BUILD_USAGE}"))?;
                 if !arammeta::is_commit(sha) {
-                    return Err(format!("--arammeta-commit {sha}: not a full commit id (40 hex digits)"));
+                    return Err(format!(
+                        "--arammeta-commit {sha}: not a full commit id (40 lowercase hex digits)"
+                    ));
                 }
                 out.arammeta = Some(sha.clone());
             }
@@ -295,11 +297,7 @@ fn build_styles(
     // AramMeta: one read for every reader. Anything wrong leaves each reader without it, said once.
     // With a commit given (--arammeta-commit, to build a list again exactly), it stops the build.
     println!("\nAramMeta's Weapon of Destiny picks…");
-    let repo = arammeta::Repo::fetch(http, pin);
-    if let Ok(r) = &repo {
-        println!("AramMeta {} ({}), patch {}", r.commit, arammeta::REPO_URL, r.patch);
-    }
-    let (best, lines) = arammeta::picks_for(&repo, &latest.patch, pin.is_some())?;
+    let (best, lines) = arammeta::arammeta_picks(http, pin, &latest.patch)?;
     for line in &lines {
         println!("review: {line}; Destiny shows AramHex's item alone");
     }
