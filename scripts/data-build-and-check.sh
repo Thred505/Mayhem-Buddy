@@ -3,11 +3,18 @@
 # <report-dir>/verdict.txt says publish or stop. Run from a clean checkout: a second build in the same
 # tree would bump the versions again. Exit 0 with a verdict; exit 2 when the script itself can't run
 # (a dirty tree, a compile error).
+# <report-dir> is an absolute path outside the checkout (a directory inside it would dirty the tree).
 # Env: CARGO_TARGET_DIR, AUGUR_DATA_BIN (the built binary), DECIDE_WHY (written to why.txt).
 # Tests: bash scripts/data-build-and-check-test.sh
 set -uo pipefail
 r=${1:?usage: $0 <report-dir> <indexes-script>}
 ix=${2:?usage: $0 <report-dir> <indexes-script>}
+[[ $r == /* ]] || {
+  echo "the report directory must be an absolute path" >&2
+  exit 2
+}
+before="" snap=""
+trap '[[ -z $before ]] || rm -rf "$before"; [[ -z $snap ]] || rm -rf "$snap"' EXIT
 root=$(cd "$(dirname "$0")/.." && pwd) && cd "$root" || exit 2
 [[ -z $(git status --porcelain) ]] || {
   echo "not a clean checkout" >&2

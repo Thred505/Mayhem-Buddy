@@ -69,11 +69,15 @@ if [[ -n \${FAKE_MOVE:-} && \$n -ge 1 ]]; then echo "dd 16.24.2 | moved"; else c
 FAKE
 chmod +x "$fakes"/*
 
-# mk <name>: a clean clone with the scripts under test committed, a report dir beside it.
+# mk <name> [real]: a clean clone with the script under test committed. The guards' own test suite is
+# stubbed out (CI runs it on its own) unless the case asks for the real one.
 mk() {
   local d="$tmp/$1"
   mkdir -p "$d" && git clone -q "$repo" "$d/repo" || return 1
-  cp "$here/data-build-and-check.sh" "$here/data-build-and-check-test.sh" "$d/repo/scripts/" 2> /dev/null
+  cp "$here/data-build-and-check.sh" "$d/repo/scripts/" || return 1
+  if [[ ${2:-} != real ]]; then
+    printf '#!/usr/bin/env bash\necho "data-guards-test: stubbed"\n' > "$d/repo/scripts/data-guards-test.sh"
+  fi
   (cd "$d/repo" && git add -A scripts && git -c user.name=t -c user.email=t@example.com commit -qm scripts --allow-empty) || return 1
 }
 # run <name> [VAR=value...]: runs the script in the clone; out.txt has stdout, code.txt its exit code.
@@ -93,7 +97,7 @@ code() { cat "$tmp/$1/code.txt"; }
 verdict() { cat "$tmp/$1/report/verdict.txt" 2> /dev/null; }
 
 # 1. A clean run publishes.
-mk clean && run clean
+mk clean real && run clean
 expect "clean run exits 0" "$(code clean)" 0  "$(cat "$tmp/clean/err.txt")"
 expect "clean run says publish" "$(verdict clean)" publish  "$(cat "$tmp/clean/report/report.md" 2> /dev/null)"
 check "build.txt is the builder's own output only" cmp "$fix/build.txt" "$tmp/clean/report/build.txt"
@@ -102,7 +106,13 @@ check "manifest lists every data file, after the build" bash -c "
 check "the manifest was taken after the build" bash -c "cd '$tmp/clean/repo' && sha256sum -c --quiet '$tmp/clean/report/manifest.txt' && ! grep -q \$(git show HEAD:data/styles.json | sha256sum | cut -c1-64) '$tmp/clean/report/manifest.txt'"
 check "data/ holds the new list" bash -c "[[ \$(jq .version '$tmp/clean/repo/data/styles.json') == 15 ]]"
 check "guards.txt has both the files and the paths rows" bash -c "grep -q '^PASS 6 JSON' '$tmp/clean/report/guards.txt' && grep -q '^PASS 5 only data/' '$tmp/clean/report/guards.txt'"
-check "the exit files are all 0" bash -c "cd '$tmp/clean/report' && cat build.exit guards.exit summary.exit coverage.exit uniq.exit renames.exit diff.exit tests.exit | grep -qv 0 && exit 1 || exit 0"
+all_zero() {
+  local f
+  for f in build guards summary coverage uniq renames diff tests; do
+    [[ -f $1/$f.exit && $(cat "$1/$f.exit") == 0 ]] || return 1
+  done
+}
+check "the exit files are all there and 0" all_zero "$tmp/clean/report"
 check "same-after-tests says same" bash -c "[[ \$(cat '$tmp/clean/report/same-after-tests.txt') == same ]]"
 check "why.txt holds the reason" bash -c "[[ \$(cat '$tmp/clean/report/why.txt') == 'a new patch' ]]"
 check "key.txt holds a key" bash -c "[[ \$(cat '$tmp/clean/report/key.txt') =~ ^[0-9a-f]{64}$ ]]"
@@ -113,6 +123,11 @@ check "the cargo runs are locked and crate-scoped" bash -c "grep -q 'build --rel
 mk dirty && echo x >> "$tmp/dirty/repo/README.md" && run dirty
 expect "dirty checkout exits 2" "$(code dirty)" 2
 check "a dirty checkout built nothing" bash -c "[[ ! -e '$tmp/dirty/cargo.log' && ! -e '$tmp/dirty/report/build.txt' ]]"
+
+# 2b. A relative report directory is exit 2, with nothing built.
+mk rel && (cd "$tmp/rel/repo" && PATH="$fakes:$PATH" FAKE_LOG="$tmp/rel/cargo.log" bash scripts/data-build-and-check.sh report "$fakes/indexes.sh" > /dev/null 2>&1; echo $? > "$tmp/rel/code.txt")
+expect "a relative report directory exits 2" "$(code rel)" 2
+check "a relative report directory built nothing" bash -c "[[ ! -e '$tmp/rel/cargo.log' && ! -e '$tmp/rel/repo/report' ]]"
 
 # 3. A compile error is exit 2.
 mk compile && run compile FAKE_COMPILE_FAIL=1
