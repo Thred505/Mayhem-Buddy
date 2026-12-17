@@ -142,7 +142,7 @@ pub fn run(
     if let Some(o) = &ocr {
         o.release();
     }
-    let with_ocr = crate::win::memory();
+    let with_ocr = ocr.as_ref().map(|_| crate::win::memory());
     let mut env = crate::win::env::WinEnv::new();
     let engine: &dyn Ocr = match &ocr {
         Some(o) => o,
@@ -160,12 +160,12 @@ pub fn run(
     runner.say_loaded(loaded, icons_version);
     // The floor's shares, once a run, before the first pass: before the windows (main's walk), with
     // them, and what Windows' OCR library added.
-    if let Some(m) = crate::resources::before_windows() {
-        runner.say(&m.line_as("Memory before the windows"));
-    }
-    runner.say(&before_ocr.line_as("Memory before Windows OCR"));
-    if ocr.is_some() {
-        runner.say(&crate::resources::ocr_library_line(&before_ocr, &with_ocr));
+    for line in crate::resources::startup_lines(
+        crate::resources::before_windows().as_ref(),
+        &before_ocr,
+        with_ocr.as_ref(),
+    ) {
+        runner.say(&line);
     }
     runner.swap_styles(styles, &loaded.styles, &loaded.style_warnings);
     runner.swap_reasons(reasons, &loaded.reasons);

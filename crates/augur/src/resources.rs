@@ -1,5 +1,6 @@
-//! What the app holds of Windows' resources at a game's end. Games played one after another in one
-//! run show whether anything grows: a leak shows as a count that climbs game after game.
+//! What the app holds of Windows' resources, read at a game's end, at an idle spell's marks, and at
+//! startup. Games played one after another in one run show whether anything grows: a leak shows as
+//! a count that climbs game after game.
 
 use augur_core::reader::{Ready, Warm};
 use std::sync::OnceLock;
@@ -148,7 +149,7 @@ pub fn ready_line(ready: Ready, before: Option<&Resources>, after: Option<&Resou
 /// A private region this big or bigger counts as a big block.
 pub const BIG: u64 = 4 << 20;
 
-/// What private memory is made of after a game's end trims, by views that overlap: they are compared
+/// What private memory is made of after a trim (a game's end or an idle mark), or at startup, by views that overlap: they are compared
 /// game against game, never added up.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Memory {
@@ -232,7 +233,8 @@ impl Memory {
         format!("Memory after the trim: {}", parts.join("; "))
     }
 
-    /// "<head>: …": a startup walk's line. No atlas: no pass has drawn yet.
+    /// "<head>: …": a startup walk's line. No atlas: it is the UI thread's, and these walks don't
+    /// know it.
     pub fn line_as(&self, head: &str) -> String {
         let mut parts = self.parts(false);
         parts.push(format!("read in {} ms", ms(self.read)));
@@ -248,6 +250,25 @@ pub fn ocr_library_line(before: &Memory, with: &Memory) -> String {
     parts.extend(with.parts(false));
     parts.push(format!("read in {} ms", ms(with.read)));
     format!("Windows OCR's library: {}", parts.join("; "))
+}
+
+/// The startup walks' lines, once a run and in this order: before the windows (when main read it),
+/// with the windows drawn and before Windows' OCR library, and what the library added (only when
+/// card reading is on, so the library came in).
+pub fn startup_lines(
+    before_windows: Option<&Memory>,
+    before_ocr: &Memory,
+    with_ocr: Option<&Memory>,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(m) = before_windows {
+        lines.push(m.line_as("Memory before the windows"));
+    }
+    lines.push(before_ocr.line_as("Memory before Windows OCR"));
+    if let Some(with) = with_ocr {
+        lines.push(ocr_library_line(before_ocr, with));
+    }
+    lines
 }
 
 /// "Idle for 5 min: 92 MB of private memory; 84 MB after the heaps' caches were trimmed (1 ms);
@@ -346,6 +367,21 @@ mod tests {
             ram: None,
             read: Duration::from_micros(3_400),
         }
+    }
+
+    #[test]
+    fn the_startup_lines_come_in_order_and_only_for_what_was_read() {
+        let (before, with) = (memory(), memory());
+        assert_eq!(
+            startup_lines(Some(&before), &before, Some(&with)),
+            vec![
+                before.line_as("Memory before the windows"),
+                before.line_as("Memory before Windows OCR"),
+                ocr_library_line(&before, &with),
+            ]
+        );
+        // Main kept no walk and card reading is off: only the walk before Windows' OCR library.
+        assert_eq!(startup_lines(None, &before, None), vec![before.line_as("Memory before Windows OCR")]);
     }
 
     #[test]
