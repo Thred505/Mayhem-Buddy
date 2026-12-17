@@ -22,8 +22,16 @@ impl<'a> Runner<'a> {
         }
         self.say("Mayhem game started");
         // What memory the game starts from: champion select's share shows against the last end.
-        if let Some(held) = env.resources() {
+        let before = env.resources();
+        if let Some(held) = before {
             self.say(&crate::resources::start_line(&held, self.last_end.as_ref()));
+        }
+        // This game's OCR engine, made now, in the loading screen, so its first cards are read
+        // warm: none is held between games (`game_ended`).
+        let ready = self.ocr.ready();
+        let after = if matches!(ready, Ready::Made { .. }) { env.resources() } else { None };
+        if let Some(line) = crate::resources::ready_line(ready, before.as_ref(), after.as_ref()) {
+            self.say(&line);
         }
         self.last_ocr = None;
         if self.reading_off
@@ -140,11 +148,16 @@ impl<'a> Runner<'a> {
         if let Some(held) = env.resources() {
             self.say(&held.line(self.resources_said.as_ref()));
             self.resources_said = Some(held);
-            self.last_end = Some(self.trim(env, held));
+            let (trim, last) = self.trim_steps(env, held);
+            self.say(&trim.line());
+            self.last_end = Some(last);
             if let Some(memory) = env.memory() {
                 let last_ocr = self.last_ocr.map(|at| now.saturating_duration_since(at));
                 self.say(&memory.line(last_ocr));
             }
+        } else {
+            // Nothing to measure: the engine goes all the same, until the next game's start.
+            self.ocr.release();
         }
         (self.tracker, self.counts) = (Tracker::default(), Vec::new());
         (self.next_scan, self.fast_until, self.fullscreen, self.failing_since) = (None, None, false, None);
@@ -164,10 +177,14 @@ impl<'a> Runner<'a> {
         }
     }
 
-    /// Give back what can be at a game's end, from `held` (read before): a new OCR engine, so
-    /// whatever the old one kept goes with it, then the heaps' caches, which then hold what the old
-    /// engine freed. Says each step's memory; returns the last read.
-    fn trim(&mut self, env: &mut dyn Env, held: Resources) -> Resources {
+    /// Give back what can be, from `held` (read before): the OCR engine, let go until the next
+    /// game's start, then the heaps' caches, which then hold what the engine freed. The steps and
+    /// what each left (`Trim`), and the last read.
+    pub(super) fn trim_steps(
+        &mut self,
+        env: &mut dyn Env,
+        held: Resources,
+    ) -> (crate::resources::Trim, Resources) {
         let started = Instant::now();
         let mut last = held;
         let mut read = |env: &mut dyn Env| {
@@ -177,14 +194,12 @@ impl<'a> Runner<'a> {
             }
             now.map(|r| r.private)
         };
-        let ocr = self.ocr.renew();
-        let after_ocr = if matches!(ocr, Renew::Renewed { .. }) { read(env) } else { None };
+        let released = self.ocr.release();
+        let after_ocr = if released { read(env) } else { None };
         let heaps = env.trim_heaps();
         let after_heaps = if heaps.is_ok() { read(env) } else { None };
         let took = started.elapsed();
-        let trim = crate::resources::Trim { before: held.private, ocr, after_ocr, heaps, after_heaps, took };
-        self.say(&trim.line());
-        last
+        (crate::resources::Trim { before: held.private, released, after_ocr, heaps, after_heaps, took }, last)
     }
 
     pub(super) fn check_history(&mut self, env: &mut dyn Env, now: Instant) {

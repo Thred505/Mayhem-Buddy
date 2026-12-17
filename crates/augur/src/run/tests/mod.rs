@@ -5,6 +5,7 @@ use augur_core::geometry::{Layout, card_frames};
 use augur_core::lobby::SpellPair;
 use augur_core::overlay::{Grade, Item};
 use augur_core::pack::{Augment, Champion, Rarity};
+use augur_core::reader::Warm;
 use augur_core::styles::{BuildOption, Family, FourthItem, ItemPath, Refreshed, StartSet};
 use std::collections::{BTreeMap, HashMap};
 
@@ -65,7 +66,7 @@ pub struct FakeEnv {
     /// What `trim_heaps` returns, and how many times it was called.
     pub trim: Option<Duration>,
     pub trims: usize,
-    /// Where `resources` and `trim_heaps` note each call, in order with a `Renewing`'s renewals.
+    /// Where `resources` and `trim_heaps` note each call, in order with an `Engine`'s.
     pub steps: Option<Steps>,
     /// A game clock that runs, for the answers `level` and `build` write: set by `running`.
     pub game: Option<Running>,
@@ -436,8 +437,8 @@ fn lock() -> Lockfile {
     Lockfile { port: 52314, password: "pw".into() }
 }
 
-/// The calls a game's end makes, in order, for the tests that check its steps: a `FakeEnv` and a
-/// `Renewing` given the same one note theirs in it.
+/// The calls a game's end makes, in order, for the tests that check its steps: a `FakeEnv` and an
+/// `Engine` given the same one note theirs in it.
 pub type Steps = std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>;
 
 fn note(steps: &Option<Steps>, step: &'static str) {
@@ -446,34 +447,56 @@ fn note(steps: &Option<Steps>, step: &'static str) {
     }
 }
 
-/// `FakeOcr` whose renewals are counted and answered from `script`, then with `then`.
-pub struct Renewing {
+/// `FakeOcr` with an engine made at a game's start (`ready`, answered from `script`, then with
+/// `then`) and let go at its end (`release`). Without one made, it reads nothing.
+pub struct Engine {
     pub ocr: FakeOcr,
-    pub renews: std::cell::Cell<usize>,
-    pub script: std::cell::RefCell<std::collections::VecDeque<Renew>>,
-    pub then: Renew,
-    /// Where each renewal is noted as "renew".
+    pub readies: std::cell::Cell<usize>,
+    pub releases: std::cell::Cell<usize>,
+    pub made: std::cell::Cell<bool>,
+    /// Reads asked for while none was made: the game loop must make it first.
+    pub reads_without: std::cell::Cell<usize>,
+    pub script: std::cell::RefCell<std::collections::VecDeque<Ready>>,
+    pub then: Ready,
+    /// Where each call is noted, as "ready" and "release".
     pub steps: Option<Steps>,
 }
 
-impl Renewing {
-    pub fn new(ocr: FakeOcr, script: &[Renew], then: Renew) -> Renewing {
+impl Engine {
+    pub fn new(ocr: FakeOcr, script: &[Ready], then: Ready) -> Engine {
         let script = std::cell::RefCell::new(script.iter().copied().collect());
-        Renewing { ocr, renews: std::cell::Cell::new(0), script, then, steps: None }
+        let (readies, releases, reads_without) =
+            (std::cell::Cell::new(0), std::cell::Cell::new(0), std::cell::Cell::new(0));
+        let made = std::cell::Cell::new(false);
+        Engine { ocr, readies, releases, made, reads_without, script, then, steps: None }
     }
 }
 
-impl Ocr for Renewing {
+impl Ocr for Engine {
     fn recognize(&self, bgra: &[u8], w: u32, h: u32) -> Option<Vec<augur_core::matcher::Line>> {
-        self.ocr.recognize(bgra, w, h)
+        if self.made.get() {
+            return self.ocr.recognize(bgra, w, h);
+        }
+        self.reads_without.set(self.reads_without.get() + 1);
+        None
     }
     fn max_side(&self) -> u32 {
         self.ocr.max_side()
     }
-    fn renew(&self) -> Renew {
-        note(&self.steps, "renew");
-        self.renews.set(self.renews.get() + 1);
-        self.script.borrow_mut().pop_front().unwrap_or(self.then)
+    fn ready(&self) -> Ready {
+        note(&self.steps, "ready");
+        self.readies.set(self.readies.get() + 1);
+        if self.made.get() {
+            return Ready::Already;
+        }
+        let ready = self.script.borrow_mut().pop_front().unwrap_or(self.then);
+        self.made.set(matches!(ready, Ready::Made { .. }));
+        ready
+    }
+    fn release(&self) -> bool {
+        note(&self.steps, "release");
+        self.releases.set(self.releases.get() + 1);
+        self.made.replace(false)
     }
 }
 

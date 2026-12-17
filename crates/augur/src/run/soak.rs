@@ -7,6 +7,7 @@ use super::*;
 use crate::watch::tests::{bands_differ, capture_of, line, retitled, screen_sized, screen_with_cards};
 use augur_core::matcher::Line;
 use augur_core::pack::{Augment, Rarity};
+use augur_core::reader::Warm;
 use std::cell::{Cell, RefCell};
 use std::sync::OnceLock;
 
@@ -22,15 +23,20 @@ impl Ocr for Lines {
         64
     }
     /// Counted on this test's thread, which runs the loop.
-    fn renew(&self) -> Renew {
-        RENEWS.with(|n| n.set(n.get() + 1));
-        Renew::Renewed { made: Duration::ZERO, warmed: Duration::ZERO }
+    fn ready(&self) -> Ready {
+        READIES.with(|n| n.set(n.get() + 1));
+        Ready::Made { made: Duration::ZERO, warm: Warm::Done(Duration::ZERO) }
+    }
+    fn release(&self) -> bool {
+        RELEASES.with(|n| n.set(n.get() + 1));
+        true
     }
 }
 
 thread_local! {
-    /// `Lines::renew`'s calls on this thread.
-    static RENEWS: Cell<usize> = const { Cell::new(0) };
+    /// `Lines::ready`'s and `Lines::release`'s calls on this thread.
+    static READIES: Cell<usize> = const { Cell::new(0) };
+    static RELEASES: Cell<usize> = const { Cell::new(0) };
 }
 
 fn three_names() -> Vec<Line> {
@@ -1000,17 +1006,18 @@ fn fifty_games_with_restarts_stay_bounded() {
     assert!(marks >= 100 && panels >= 50, "{marks} with marks, {panels} with the panel");
     assert_eq!(e.starts, e.stops);
     assert!(e.starts >= 100 && !e.hooked, "{} hook starts", e.starts);
-    // Each game's end trims once: a new engine, then the heaps.
-    assert_eq!((RENEWS.with(Cell::get), e.env.trims), (50, 50));
+    // Each game's end lets its engine go and trims once; each start made one.
+    assert_eq!((RELEASES.with(Cell::get), e.env.trims), (50, 50));
+    assert!(READIES.with(Cell::get) >= 50);
     // augur.log's growth for games 1 to 49, each within 10 % of its kind's mean: the games that
     // start with a client restart log a few more lines.
     let growth: Vec<(u64, u64)> = sizes.windows(2).zip(1..).map(|(w, g)| (g, w[1] - w[0])).collect();
     // At most this many bytes of augur.log a game: 2304, plus 80 for `Card reader time: …`, 160
     // for `Game data: …`, 80 for where the game's two card clicks landed (`at x …, y … of the
-    // game window`), and the memory lines: 140 for `Memory at the game's start`, 190 for
-    // `Resources at the game's end`, 210 for `Trim at the game's end` and 270 for `Memory after
-    // the trim` (131, 186, 196 and 262 measured).
-    let most = 2304 + 80 + 160 + 80 + 140 + 190 + 210 + 270;
+    // game window`), and the memory lines: 140 for `Memory at the game's start`, 120 for `OCR
+    // engine for this game`, 190 for `Resources at the game's end`, 210 for `Trim at the game's
+    // end` and 270 for `Memory after the trim` (131, 117, 186, 174 and 262 measured).
+    let most = 2304 + 80 + 160 + 80 + 140 + 120 + 190 + 210 + 270;
     for restart in [false, true] {
         let kind: Vec<(u64, u64)> =
             growth.iter().copied().filter(|(g, _)| (g % 10 == 0) == restart).collect();

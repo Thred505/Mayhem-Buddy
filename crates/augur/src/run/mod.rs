@@ -24,7 +24,7 @@ use augur_core::notes::{Dead, Note, STAR, Scene, Why, base_item};
 use augur_core::overlay::{Look, Overlay};
 use augur_core::pack::DataPack;
 use augur_core::picks::{Check, Event, Looks, Made, Pick, Tracker, check};
-use augur_core::reader::{Ocr, Renew};
+use augur_core::reader::{Ocr, Ready};
 use augur_core::reasons::Reasons;
 use augur_core::refresh::Outcome;
 use augur_core::riot::{self, Build, GameStart, ItemFacts, Lockfile, Phase, Session, WindowMode};

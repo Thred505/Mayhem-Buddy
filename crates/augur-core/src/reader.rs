@@ -5,43 +5,58 @@
 use crate::band::{band_to_capture, title_band};
 use crate::geometry::{Layout, card_span, layout_of, pitch, slot_center, slot_of};
 use crate::matcher::{Card, Line, Matcher};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
 pub trait Ocr {
     /// Text lines in a BGRA image, with places as fractions of the image. `None` when the engine
-    /// failed.
+    /// failed, or there is none and none could be made.
     fn recognize(&self, bgra: &[u8], w: u32, h: u32) -> Option<Vec<Line>>;
     /// The largest side the engine accepts.
     fn max_side(&self) -> u32;
-    /// Make a new engine and drop the old one, so whatever the old one kept goes with it. An `Ocr`
-    /// the game loop holds that wraps another must pass this on: the default does nothing and says
-    /// `NotNeeded`. (One made for a single look, as the card watcher's is, needn't.)
-    fn renew(&self) -> Renew {
-        Renew::NotNeeded
+    /// Make the engine for a game and warm it up, unless one is made. The game loop's engine lives
+    /// from a game's start to its end (`release`), so nothing of it is held between games. An `Ocr`
+    /// the game loop holds that wraps another must pass this and `release` on: the defaults do
+    /// nothing. (One made for a single look, as the card watcher's is, needn't.)
+    fn ready(&self) -> Ready {
+        Ready::NotNeeded
+    }
+    /// Let the engine go: the game is over. `true` when one was let go.
+    fn release(&self) -> bool {
+        false
     }
 }
 
-/// What a renewal of the OCR engine did.
+/// How a new engine's warm-up went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Renew {
-    /// A new engine is in, made and warmed up in these times; the old one is dropped.
-    Renewed { made: Duration, warmed: Duration },
-    /// A recognition was still running on the engine, so it was kept.
-    Busy,
-    /// A new engine couldn't be made, so the old one was kept.
+pub enum Warm {
+    /// It read the word in this time.
+    Done(Duration),
+    /// It was still reading at `WARM_LIMIT`, so it was cut short after this long.
+    Slow(Duration),
+    /// It failed.
     Failed,
-    /// The new engine's warm-up failed, so it was dropped and the old one kept.
-    WarmFailed,
-    /// The new engine's warm-up took this long, `WARM_LIMIT` or more, so it was dropped and the
-    /// old one kept.
-    WarmSlow(Duration),
-    /// There is no engine to renew.
+}
+
+/// What `Ocr::ready` did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ready {
+    /// An engine was made in this time and warmed up as `warm` says; it's kept either way.
+    Made { made: Duration, warm: Warm },
+    /// One is held already: it couldn't be let go (no language tag), so the first one stays.
+    Already,
+    /// None could be made: a read tries again, at most once a `RETRY`.
+    Failed,
+    /// There is no engine to make: no OCR this run.
     NotNeeded,
 }
 
-/// The longest a new engine's warm-up may take before the old engine is kept instead.
-pub const WARM_LIMIT: Duration = Duration::from_millis(150);
+/// The longest a new engine's warm-up may take before it is cut short: it runs at a game's start,
+/// where the loading screen gives tens of seconds before the first cards.
+pub const WARM_LIMIT: Duration = Duration::from_secs(1);
+
+/// How often a read may try to make an engine when there is none.
+pub const RETRY: Duration = Duration::from_secs(5);
 
 /// The warm-up image's size: a small band's.
 pub const WARM_SIZE: (u32, u32) = (256, 64);
@@ -82,30 +97,56 @@ pub fn warm_up_image() -> Vec<u8> {
     image
 }
 
-/// Swap a new engine into `current`, unless one is `busy`, `make` can't make one, or the new one's
-/// warm-up fails or takes `WARM_LIMIT` or more: then the old one stays. `warm` runs one small
-/// recognition on the new engine and says how long it took, `None` when it failed; one still
-/// running at `WARM_LIMIT` is given up and says its time so far.
-pub fn renew_with<E>(
-    current: &RefCell<E>,
-    busy: bool,
+/// `Ocr::ready` for an engine kept in `current`: nothing when one is there; else `make` one, warm
+/// it with `warm` (one small recognition: its time, `None` when it failed; one still running at
+/// `WARM_LIMIT` is given up and says its time so far) and keep it, however the warm-up went. When
+/// none can be made, `tried` is set to `now`, so a read waits `RETRY` before it tries.
+pub fn ready_with<E>(
+    current: &RefCell<Option<E>>,
+    tried: &Cell<Option<Instant>>,
+    now: Instant,
     make: impl FnOnce() -> Option<E>,
     warm: impl FnOnce(&E) -> Option<Duration>,
-) -> Renew {
-    if busy {
-        return Renew::Busy;
+) -> Ready {
+    if current.borrow().is_some() {
+        return Ready::Already;
     }
     let started = Instant::now();
-    let Some(new) = make() else { return Renew::Failed };
+    let Some(new) = make() else {
+        tried.set(Some(now));
+        return Ready::Failed;
+    };
     let made = started.elapsed();
-    match warm(&new) {
-        None => Renew::WarmFailed,
-        Some(took) if took >= WARM_LIMIT => Renew::WarmSlow(took),
-        Some(warmed) => {
-            // The old one goes here, after the new one is in.
-            drop(current.replace(new));
-            Renew::Renewed { made, warmed }
+    let warm = match warm(&new) {
+        None => Warm::Failed,
+        Some(took) if took >= WARM_LIMIT => Warm::Slow(took),
+        Some(took) => Warm::Done(took),
+    };
+    *current.borrow_mut() = Some(new);
+    Ready::Made { made, warm }
+}
+
+/// Whether a read at `now` has an engine in `current`: the one made, else one `make` makes now, at
+/// most one try a `RETRY` after the last (`tried`). No warm-up: the read is the first use.
+pub fn engine_for_read<E>(
+    current: &RefCell<Option<E>>,
+    tried: &Cell<Option<Instant>>,
+    now: Instant,
+    make: impl FnOnce() -> Option<E>,
+) -> bool {
+    if current.borrow().is_some() {
+        return true;
+    }
+    if tried.get().is_some_and(|at| now.saturating_duration_since(at) < RETRY) {
+        return false;
+    }
+    tried.set(Some(now));
+    match make() {
+        Some(new) => {
+            *current.borrow_mut() = Some(new);
+            true
         }
+        None => false,
     }
 }
 
@@ -308,63 +349,94 @@ mod tests {
     }
 
     #[test]
-    fn a_busy_engine_is_kept_and_none_is_made() {
+    fn an_engine_made_already_is_kept_and_none_is_made() {
         let dropped = Rc::new(Cell::new(0));
-        let current = RefCell::new(Probe(1, dropped.clone()));
-        let made = Cell::new(false);
-        let renew = renew_with(
+        let current = RefCell::new(Some(Probe(1, dropped.clone())));
+        let (tried, made) = (Cell::new(None), Cell::new(false));
+        let ready = ready_with(
             &current,
-            true,
+            &tried,
+            Instant::now(),
             || {
                 made.set(true);
                 Some(Probe(2, dropped.clone()))
             },
             |_| Some(Duration::ZERO),
         );
-        assert_eq!(renew, Renew::Busy);
+        assert_eq!(ready, Ready::Already);
         assert!(!made.get());
-        assert_eq!((current.borrow().0, dropped.get()), (1, 0));
+        assert_eq!((current.borrow().as_ref().map(|p| p.0), dropped.get(), tried.get()), (Some(1), 0, None));
     }
 
     #[test]
-    fn an_engine_that_cant_be_made_keeps_the_old_one() {
-        let dropped = Rc::new(Cell::new(0));
-        let current = RefCell::new(Probe(1, dropped.clone()));
-        let renew = renew_with(&current, false, || None, |_: &Probe| Some(Duration::ZERO));
-        assert_eq!(renew, Renew::Failed);
-        assert_eq!((current.borrow().0, dropped.get()), (1, 0));
+    fn an_engine_that_cant_be_made_leaves_none_and_marks_the_try() {
+        let current: RefCell<Option<Probe>> = RefCell::new(None);
+        let (tried, now) = (Cell::new(None), Instant::now());
+        let ready = ready_with(&current, &tried, now, || None, |_: &Probe| Some(Duration::ZERO));
+        assert_eq!(ready, Ready::Failed);
+        assert!(current.borrow().is_none());
+        assert_eq!(tried.get(), Some(now), "a read waits `RETRY` from here");
     }
 
     #[test]
-    fn a_warmed_engine_goes_in_and_the_old_one_is_dropped() {
+    fn a_new_engine_is_warmed_then_kept() {
         let dropped = Rc::new(Cell::new(0));
-        let current = RefCell::new(Probe(1, dropped.clone()));
+        let current = RefCell::new(None);
+        let tried = Cell::new(None);
         let warmed = WARM_LIMIT - Duration::from_millis(1);
-        let renew = renew_with(
+        let ready = ready_with(
             &current,
-            false,
+            &tried,
+            Instant::now(),
             || Some(Probe(2, dropped.clone())),
             |e| {
                 assert_eq!(e.0, 2, "the new one is warmed");
                 Some(warmed)
             },
         );
-        let Renew::Renewed { made, warmed: took } = renew else { panic!("{renew:?}") };
+        let Ready::Made { made, warm } = ready else { panic!("{ready:?}") };
         assert!(made < Duration::from_secs(1), "{made:?}");
-        assert_eq!(took, warmed);
-        assert_eq!((current.borrow().0, dropped.get()), (2, 1));
+        assert_eq!(warm, Warm::Done(warmed));
+        assert_eq!((current.borrow().as_ref().map(|p| p.0), dropped.get(), tried.get()), (Some(2), 0, None));
     }
 
     #[test]
-    fn a_warm_up_that_fails_or_runs_long_keeps_the_old_engine() {
-        for (answer, want) in [(None, Renew::WarmFailed), (Some(WARM_LIMIT), Renew::WarmSlow(WARM_LIMIT))] {
+    fn an_engine_whose_warm_up_fails_or_runs_long_is_kept_anyway() {
+        for (answer, want) in [(None, Warm::Failed), (Some(WARM_LIMIT), Warm::Slow(WARM_LIMIT))] {
             let dropped = Rc::new(Cell::new(0));
-            let current = RefCell::new(Probe(1, dropped.clone()));
-            let renew = renew_with(&current, false, || Some(Probe(2, dropped.clone())), |_| answer);
-            assert_eq!(renew, want);
-            // The new one is dropped; the old one stays.
-            assert_eq!((current.borrow().0, dropped.get()), (1, 1), "{want:?}");
+            let current = RefCell::new(None);
+            let ready = ready_with(
+                &current,
+                &Cell::new(None),
+                Instant::now(),
+                || Some(Probe(2, dropped.clone())),
+                |_| answer,
+            );
+            assert!(matches!(ready, Ready::Made { warm, .. } if warm == want), "{ready:?}");
+            // No other engine to fall back on: this one stays, however its warm-up went.
+            assert_eq!((current.borrow().as_ref().map(|p| p.0), dropped.get()), (Some(2), 0), "{want:?}");
         }
+    }
+
+    #[test]
+    fn a_read_without_an_engine_makes_one_at_most_once_a_retry() {
+        let current: RefCell<Option<Probe>> = RefCell::new(None);
+        let (tried, t0) = (Cell::new(None), Instant::now());
+        let dropped = Rc::new(Cell::new(0));
+        let tries = Cell::new(0);
+        let fail = || {
+            tries.set(tries.get() + 1);
+            None
+        };
+        // The first read tries; the next ones wait out `RETRY` from it.
+        assert!(!engine_for_read(&current, &tried, t0, fail));
+        assert!(!engine_for_read(&current, &tried, t0 + RETRY - Duration::from_millis(1), fail));
+        assert_eq!(tries.get(), 1);
+        assert!(engine_for_read(&current, &tried, t0 + RETRY, || Some(Probe(3, dropped.clone()))));
+        assert_eq!(current.borrow().as_ref().map(|p| p.0), Some(3));
+        // With an engine, a read makes none.
+        assert!(engine_for_read(&current, &tried, t0 + RETRY, || -> Option<Probe> { panic!("made again") }));
+        assert_eq!(RETRY, Duration::from_secs(5), "the line's 5 s");
     }
 
     /// Answers the band image (about 308 rows high) with `band` and anything else with `whole`.

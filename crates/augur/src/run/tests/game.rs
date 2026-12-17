@@ -820,7 +820,8 @@ fn the_last_ocr_run_resets_at_a_game_s_start() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-const RENEWED: Renew = Renew::Renewed { made: Duration::from_millis(60), warmed: Duration::from_millis(25) };
+const MADE: Ready =
+    Ready::Made { made: Duration::from_millis(60), warm: Warm::Done(Duration::from_millis(25)) };
 
 /// A game from `from` ms: started, a few seconds in, ended, and two seconds after. Returns its end.
 fn a_game(r: &mut Runner, env: &mut FakeEnv, t0: Instant, id: i64, from: u64) -> u64 {
@@ -832,9 +833,9 @@ fn a_game(r: &mut Runner, env: &mut FakeEnv, t0: Instant, id: i64, from: u64) ->
 }
 
 #[test]
-fn a_game_s_end_renews_the_ocr_engine_then_trims_the_heaps_and_says_both() {
+fn a_game_s_start_makes_the_ocr_engine_and_its_end_lets_it_go_before_the_heaps_trim() {
     let dir = logs_dir("trim");
-    let ocr = Renewing::new(FakeOcr(Some(vec![])), &[], RENEWED);
+    let ocr = Engine::new(FakeOcr(Some(vec![])), &[], MADE);
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
     let mut env = FakeEnv {
@@ -844,50 +845,56 @@ fn a_game_s_end_renews_the_ocr_engine_then_trims_the_heaps_and_says_both() {
         trim: Some(Duration::from_millis(6)),
         ..FakeEnv::default()
     };
+    // In a game from the first pass.
     overlay_game(&mut r, &mut env, false, false);
+    // The start's two reads: before the engine, and with it.
+    env.resources_after = [held(97 * MB, 150 * MB), held(99 * MB, 150 * MB)].into_iter().collect();
     tick_until(&mut r, &mut env, t0, 0, 4_000);
-    // The end's reads: before the trims, after the new engine, after the heaps' trim.
+    assert_eq!((ocr.readies.get(), ocr.releases.get(), ocr.made.get()), (1, 0, true));
+    let augur = read_log(&dir, "augur.log");
+    let made =
+        "OCR engine for this game: made in 60 ms, warmed in 25 ms; 99 MB of private memory with it (+2 MB)";
+    assert_eq!(augur.matches(made).count(), 1, "{augur}");
+    assert!(augur.find("Memory at the game's start").unwrap() < augur.find(made).unwrap(), "{augur}");
+    assert!(read_log(&dir, "game-").contains(made), "the game's log has it too");
+    // The end's reads: before the trims, after the engine went, after the heaps' trim.
     let steps = [held(140 * MB, 150 * MB), held(120 * MB, 150 * MB), held(111 * MB, 150 * MB)];
     env.resources_after = steps.into_iter().collect();
     env.session("EndOfGame", 2400, 77);
     tick_until(&mut r, &mut env, t0, 4_000, 6_000);
-    assert_eq!((ocr.renews.get(), env.trims), (1, 1));
+    assert_eq!((ocr.releases.get(), ocr.made.get(), env.trims), (1, false, 1));
     let trim = crate::resources::Trim {
         before: 140 * MB,
-        ocr: RENEWED,
+        released: true,
         after_ocr: Some(120 * MB),
         heaps: Ok(Duration::from_millis(6)),
         after_heaps: Some(111 * MB),
         took: Duration::ZERO,
     };
-    // Up to the whole trim's time, which is this machine's.
     let said = trim.line();
     let said = said.strip_suffix("; 0 ms in all").expect("the line ends with its time");
+    assert!(said.contains("; 120 MB after the OCR engine was let go; 111 MB after the heaps'"), "{said}");
     let (game, augur) = (read_log(&dir, "game-"), read_log(&dir, "augur.log"));
     for log in [&game, &augur] {
         assert_eq!(log.matches(said).count(), 1, "{log}");
         let at = |text: &str| log.find(text).unwrap_or_else(|| panic!("{text:?} in {log}"));
-        // The Resources line keeps its number: the one before the trims.
-        let resources = steps[0].line(None);
-        assert!(at(&resources) < at(said), "{log}");
+        assert!(at(&steps[0].line(None)) < at(said), "{log}");
         assert!(at(said) < at("Memory after the trim: "), "{log}");
-        let rest = &log[at(said) + said.len()..];
-        assert!(rest.starts_with("; ") && rest.contains(" ms in all\n"), "{log}");
     }
-    // The next game's start is against the end as the trims left it.
+    // The next game's start is against the end as the trims left it, and makes a new engine.
     env.session("InProgress", 2400, 78);
     tick_until(&mut r, &mut env, t0, 6_000, 8_000);
     let start = crate::resources::start_line(&held(97 * MB, 150 * MB), Some(&steps[2]));
-    assert!(start.contains("(-14 MB since the last game's end)"), "{start}");
     assert!(read_log(&dir, "augur.log").contains(&start), "{start:?}");
+    assert_eq!((ocr.readies.get(), ocr.made.get()), (2, true));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn a_game_s_end_renews_then_trims_and_reads_after_each_step_that_ran() {
+fn a_game_s_end_lets_the_engine_go_then_trims_and_reads_after_each_step_that_ran() {
     let dir = logs_dir("trim-steps");
     let steps = Steps::default();
-    let mut ocr = Renewing::new(FakeOcr(Some(vec![])), &[RENEWED, Renew::Busy], RENEWED);
+    let mut ocr = Engine::new(FakeOcr(Some(vec![])), &[MADE, Ready::Failed], MADE);
     ocr.steps = Some(steps.clone());
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
@@ -897,84 +904,82 @@ fn a_game_s_end_renews_then_trims_and_reads_after_each_step_that_ran() {
         steps: Some(steps.clone()),
         ..FakeEnv::default()
     };
-    // Each end has three reads ready: 140 MB, 120 and 111. The steps the end makes, its trim line
-    // between the before and the whole time, and the next start against the end's last read.
     let ends = [held(140 * MB, 150 * MB), held(120 * MB, 150 * MB), held(111 * MB, 150 * MB)];
-    let renewed = "; 120 MB after a new OCR engine (made in 60 ms, warmed in 25 ms)";
-    let games: [(i64, Option<Duration>, &[&str], String); 3] = [
+    // A game's id, what its heaps' trim answers, the calls at its start and at its end, the end's line.
+    type Game<'a> = (i64, Option<Duration>, &'a [&'a str], &'a [&'a str], &'a str);
+    let games: [Game; 3] = [
         (
             77,
             Some(Duration::from_millis(6)),
-            &["resources", "renew", "resources", "trim", "resources"],
-            format!("{renewed}; 111 MB after the heaps' caches were trimmed (6 ms)"),
+            &["resources", "ready", "resources"],
+            &["resources", "release", "resources", "trim", "resources"],
+            "; 120 MB after the OCR engine was let go; 111 MB after the heaps' caches were trimmed (6 ms)",
         ),
-        // The old engine kept: no read after it, so the heaps' trim has the second.
+        // None made at the start: nothing to let go, so the heaps' trim has the second read.
         (
             78,
             Some(Duration::from_millis(6)),
-            &["resources", "renew", "trim", "resources"],
-            "; the OCR engine was still busy, so it was kept; 120 MB after the heaps' caches were trimmed (6 ms)"
-                .into(),
+            &["resources", "ready"],
+            &["resources", "release", "trim", "resources"],
+            "; 120 MB after the heaps' caches were trimmed (6 ms)",
         ),
         // The heaps' trim refused: no read after it.
         (
             79,
             None,
-            &["resources", "renew", "resources", "trim"],
-            format!("{renewed}; trimming the heaps' caches failed: refused"),
+            &["resources", "ready", "resources"],
+            &["resources", "release", "resources", "trim"],
+            "; 120 MB after the OCR engine was let go; trimming the heaps' caches failed: refused",
         ),
     ];
-    let starts = ["(no game before it this run)", "(-14 MB since", "(-23 MB since", "(-23 MB since"];
     let last_line = |dir: &std::path::Path, text: &str| {
         let augur = read_log(dir, "augur.log");
         let at = augur.rfind(text).unwrap_or_else(|| panic!("{text:?} in {augur}"));
         augur[at + text.len()..].lines().next().unwrap().to_string()
     };
     let mut at = 0;
-    for (k, (id, trim, made, said)) in games.into_iter().enumerate() {
+    for (id, trim, start, end, said) in games {
+        steps.borrow_mut().clear();
         env.session("InProgress", 2400, id);
         tick_until(&mut r, &mut env, t0, at, at + 4_000);
-        let start = last_line(&dir, "Memory at the game's start: ");
-        assert!(start.contains(starts[k]), "game {id}: {start}");
+        assert_eq!(*steps.borrow(), start, "game {id}'s start");
         env.trim = trim;
         env.resources_after = ends.into_iter().collect();
         steps.borrow_mut().clear();
         env.session("EndOfGame", 2400, id);
         tick_until(&mut r, &mut env, t0, at + 4_000, at + 6_000);
-        assert_eq!(*steps.borrow(), made, "game {id}");
-        let reads = made.iter().filter(|&&s| s == "resources").count();
-        assert_eq!(env.resources_after.len(), ends.len() - reads, "game {id}");
+        assert_eq!(*steps.borrow(), end, "game {id}'s end");
         env.resources_after.clear();
         let line = last_line(&dir, "Trim at the game's end: 140 MB of private memory");
-        let rest = line.strip_prefix(said.as_str()).unwrap_or_else(|| panic!("game {id}: {line}"));
+        let rest = line.strip_prefix(said).unwrap_or_else(|| panic!("game {id}: {line}"));
         assert!(rest.starts_with("; ") && rest.ends_with(" ms in all"), "game {id}: {line}");
         at += 6_000;
     }
-    env.session("InProgress", 2400, 80);
-    tick_until(&mut r, &mut env, t0, at, at + 4_000);
-    let start = last_line(&dir, "Memory at the game's start: ");
-    assert!(start.contains(starts[3]), "game 80: {start}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn no_trim_without_resources() {
+fn no_trim_without_resources_but_the_engine_goes_all_the_same() {
     let dir = logs_dir("trim-none");
-    let ocr = Renewing::new(FakeOcr(Some(vec![])), &[], RENEWED);
+    let ocr = Engine::new(FakeOcr(Some(vec![])), &[], MADE);
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
     let mut env = FakeEnv { lock: Some(lock()), trim: Some(Duration::from_millis(6)), ..FakeEnv::default() };
     a_game(&mut r, &mut env, t0, 77, 0);
-    assert_eq!((ocr.renews.get(), env.trims), (0, 0));
+    assert_eq!((ocr.readies.get(), ocr.releases.get(), ocr.made.get(), env.trims), (1, 1, false, 0));
     let augur = read_log(&dir, "augur.log");
     assert!(augur.contains("Game over.") && !augur.contains("Trim at the game's end"), "{augur}");
+    // Without a read the made line has no memory part.
+    assert!(augur.contains("OCR engine for this game: made in 60 ms, warmed in 25 ms\n"), "{augur}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn a_busy_or_failed_renewal_keeps_reading_the_next_game() {
-    let dir = logs_dir("trim-kept");
-    let ocr = Renewing::new(three_cards(), &[Renew::Busy, Renew::Failed], RENEWED);
+fn a_game_whose_ocr_engine_couldn_t_be_made_reads_no_cards_until_an_engine_is_made() {
+    // The fake makes none on a read; the real one tries every `RETRY` (core's
+    // `a_read_without_an_engine_makes_one_at_most_once_a_retry`), so here the next game's start does.
+    let dir = logs_dir("trim-failed");
+    let ocr = Engine::new(three_cards(), &[Ready::Failed], MADE);
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
     let mut env = FakeEnv {
@@ -984,34 +989,67 @@ fn a_busy_or_failed_renewal_keeps_reading_the_next_game() {
         ..FakeEnv::default()
     };
     overlay_game(&mut r, &mut env, true, false);
-    let mut at = 0;
-    for (id, said) in [
-        (77, "the OCR engine was still busy, so it was kept"),
-        (78, "a new OCR engine couldn't be made, so the old one was kept"),
-    ] {
-        env.session("InProgress", 2400, id);
-        tick_until(&mut r, &mut env, t0, at, at + 4_000);
-        let game = read_log(&dir, "game-");
-        assert!(game.contains("Cards: "), "game {id} read its cards: {game}");
-        env.session("EndOfGame", 2400, id);
-        tick_until(&mut r, &mut env, t0, at + 4_000, at + 6_000);
-        let augur = read_log(&dir, "augur.log");
-        let trim = &augur[augur.rfind("Trim at the game's end").expect("a trim line")..];
-        assert!(trim.lines().next().unwrap().contains(said), "{augur}");
-        at += 6_000;
-    }
-    // And the game after them.
-    env.session("InProgress", 2400, 79);
-    tick_until(&mut r, &mut env, t0, at, at + 4_000);
-    assert!(read_log(&dir, "game-").contains("Cards: "), "game 79 read its cards");
-    assert_eq!(ocr.renews.get(), 2);
+    env.session("InProgress", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 0, 4_000);
+    let augur = read_log(&dir, "augur.log");
+    assert!(
+        augur.contains("OCR engine for this game: none could be made; a read tries again every 5 s"),
+        "{augur}"
+    );
+    assert!(!read_log(&dir, "game-").contains("Cards: "), "no engine, no cards read");
+    env.session("EndOfGame", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 4_000, 6_000);
+    env.session("InProgress", 2400, 78);
+    tick_until(&mut r, &mut env, t0, 6_000, 10_000);
+    assert!(read_log(&dir, "game-").contains("Cards: "), "game 78 read its cards");
+    assert_eq!(ocr.readies.get(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_same_game_started_again_lets_its_engine_go_and_makes_another() {
+    let dir = logs_dir("trim-again");
+    let ocr = Engine::new(FakeOcr(Some(vec![])), &[], MADE);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env =
+        FakeEnv { lock: Some(lock()), resources: Some(held(97 * MB, 150 * MB)), ..FakeEnv::default() };
+    env.session("InProgress", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 0, 2_000);
+    // The session lost for three reads during the loading screen, then back with the same id: the
+    // watcher ends the game and starts it again (one game), so its engine goes and a new one comes.
+    let session = env.lcu.remove(SESSION).unwrap();
+    tick_until(&mut r, &mut env, t0, 2_000, 9_000);
+    assert_eq!((ocr.readies.get(), ocr.releases.get(), ocr.made.get()), (1, 1, false), "let go at the end");
+    env.lcu.insert(SESSION.into(), session);
+    tick_until(&mut r, &mut env, t0, 9_000, 11_000);
+    assert_eq!((ocr.readies.get(), ocr.made.get()), (2, true), "made again at the start");
+    let augur = read_log(&dir, "augur.log");
+    assert_eq!(augur.matches("Mayhem game started").count(), 2, "{augur}");
+    assert_eq!(augur.matches("OCR engine for this game: made").count(), 2, "{augur}");
+    assert_eq!(r.games(), 1, "game 77 again");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_engine_is_made_before_the_game_s_first_read() {
+    let dir = logs_dir("trim-first-read");
+    let ocr = Engine::new(three_cards(), &[], MADE);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+    // In a game with the cards up from the first pass: that pass both starts the game and looks.
+    overlay_game(&mut r, &mut env, true, false);
+    tick_until(&mut r, &mut env, t0, 0, 4_000);
+    assert!(read_log(&dir, "game-").contains("Cards: "), "the cards were read");
+    assert_eq!(ocr.reads_without.get(), 0, "no read before the engine was made");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn each_game_s_end_trims_once() {
     let dir = logs_dir("trim-once");
-    let ocr = Renewing::new(FakeOcr(Some(vec![])), &[], RENEWED);
+    let ocr = Engine::new(FakeOcr(Some(vec![])), &[], MADE);
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
     let mut env = FakeEnv {
@@ -1021,7 +1059,6 @@ fn each_game_s_end_trims_once() {
         ..FakeEnv::default()
     };
     let end = a_game(&mut r, &mut env, t0, 77, 0);
-    // The client closes and comes back between the games: no trim of its own.
     env.lock = None;
     env.lcu.clear();
     tick_until(&mut r, &mut env, t0, end, end + 12_000);
@@ -1030,7 +1067,7 @@ fn each_game_s_end_trims_once() {
     a_game(&mut r, &mut env, t0, 78, end + 14_000);
     let augur = read_log(&dir, "augur.log");
     assert_eq!(augur.matches("Trim at the game's end").count(), 2, "{augur}");
-    assert_eq!((ocr.renews.get(), env.trims), (2, 2));
+    assert_eq!((ocr.readies.get(), ocr.releases.get(), env.trims), (2, 2, 2));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

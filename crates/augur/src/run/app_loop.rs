@@ -130,6 +130,10 @@ pub fn run(
     // The engine's own lines: when it's stuck, and when it answers again.
     let (ocr_log, ocr_said) = std::sync::mpsc::channel();
     let ocr = crate::win::ocr::WinOcr::english(ocr_log);
+    // The engine `english` made told the language: it goes now, and each game makes its own.
+    if let Some(o) = &ocr {
+        o.release();
+    }
     let mut env = crate::win::env::WinEnv::new();
     let engine: &dyn Ocr = match &ocr {
         Some(o) => o,

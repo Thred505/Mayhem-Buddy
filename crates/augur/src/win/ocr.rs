@@ -3,8 +3,8 @@
 
 use augur_core::band::shrink_to_fit;
 use augur_core::matcher::Line;
-use augur_core::reader::{Ocr, Renew, WARM_LIMIT, WARM_SIZE, renew_with, warm_up_image};
-use std::cell::RefCell;
+use augur_core::reader::{Ocr, Ready, WARM_LIMIT, WARM_SIZE, engine_for_read, ready_with, warm_up_image};
+use std::cell::{Cell, RefCell};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 use windows::Globalization::Language;
@@ -22,8 +22,11 @@ const OCR_TIMEOUT: Duration = Duration::from_secs(3);
 const OCR_POLL: Duration = Duration::from_millis(10);
 
 pub struct WinOcr {
-    /// A new one at each game's end (`renew`), so whatever the old one kept goes with it.
-    engine: RefCell<OcrEngine>,
+    /// Made for a game (`ready`, or a read when that couldn't) and let go at its end (`release`):
+    /// none between games. Without a language tag no other could be made, so the first one stays.
+    engine: RefCell<Option<OcrEngine>>,
+    /// When the last try to make one failed, or a read last tried: a read waits `RETRY` from it.
+    tried: Cell<Option<Instant>>,
     max_side: u32,
     /// The recognizer's language tag, for each new engine; `None` when Windows didn't say.
     tag: Option<HSTRING>,
@@ -37,7 +40,8 @@ pub struct WinOcr {
 impl WinOcr {
     /// The English OCR engine: en-US when installed, else the first installed English language
     /// (en-GB and so on). `None` when no English OCR language is installed. It says on `log` when
-    /// it's stuck, and when it answers again.
+    /// it's stuck, and when it answers again. It keeps the engine it found; the game loop lets it go
+    /// (`release`) and makes one for each game.
     pub fn english(log: Sender<String>) -> Option<WinOcr> {
         let us = Language::CreateLanguage(&HSTRING::from("en-US"))
             .ok()
@@ -54,13 +58,20 @@ impl WinOcr {
         let tag = engine.RecognizerLanguage().and_then(|l| l.LanguageTag()).ok();
         let language = tag.as_ref().map_or_else(|| "unknown".into(), |t| t.to_string_lossy());
         Some(WinOcr {
-            engine: RefCell::new(engine),
+            engine: RefCell::new(Some(engine)),
+            tried: Cell::new(None),
             max_side,
             tag,
             language,
             stranded: RefCell::new(None),
             log,
         })
+    }
+
+    /// A new engine for the recognizer's language; `None` without a tag or when Windows refuses.
+    fn make(&self) -> Option<OcrEngine> {
+        let tag = self.tag.as_ref()?;
+        OcrEngine::TryCreateFromLanguage(&Language::CreateLanguage(tag).ok()?).ok()
     }
 
     pub fn language(&self) -> &str {
@@ -85,8 +96,8 @@ impl WinOcr {
     /// The engine's reading of `bmp`, or `None` when it fails, is cancelled, or isn't done within
     /// `OCR_TIMEOUT` (then it is asked to cancel).
     fn read(&self, bmp: &SoftwareBitmap) -> Option<OcrResult> {
-        // Borrowed for the call alone: a renewal swaps the engine between reads.
-        let op = self.engine.borrow().RecognizeAsync(bmp).ok()?;
+        // Borrowed for the call alone: `release` takes the engine between games.
+        let op = self.engine.borrow().as_ref()?.RecognizeAsync(bmp).ok()?;
         let start = Instant::now();
         loop {
             match op.Status().ok()? {
@@ -123,11 +134,16 @@ fn bitmap(bgra: &[u8], w: u32, h: u32) -> Option<SoftwareBitmap> {
     .ok()
 }
 
-/// One small recognition on a new `engine`, of a word, so it loads what it needs now and not in the
-/// next game's first read: how long it took, `None` when it failed. One still running at
-/// `WARM_LIMIT` is asked to cancel and says its time so far; it is then dropped with its engine,
-/// not kept like a stranded read: it holds the new engine only, and the trim line says so each time.
-fn warm(engine: &OcrEngine) -> Option<Duration> {
+/// One small recognition on a new `engine`, of a word, so it loads what it needs before the game's
+/// first read: how long it took, `None` when it failed. One still running at `WARM_LIMIT` is asked
+/// to cancel and kept in `stranded` as a stuck read, said on `log` (its engine stays, so no read may
+/// queue behind it), unless one is stuck already; it says its time so far, and the game's OCR line
+/// says so.
+fn warm(
+    engine: &OcrEngine,
+    stranded: &RefCell<Option<IAsyncOperation<OcrResult>>>,
+    log: &Sender<String>,
+) -> Option<Duration> {
     let (w, h) = WARM_SIZE;
     let bmp = bitmap(&warm_up_image(), w, h)?;
     let start = Instant::now();
@@ -140,7 +156,17 @@ fn warm(engine: &OcrEngine) -> Option<Duration> {
         }
         if start.elapsed() >= WARM_LIMIT {
             let _ = op.Cancel();
-            return Some(start.elapsed());
+            let took = start.elapsed();
+            // A read stuck from the last game keeps reading waiting either way: that one stays.
+            let mut stuck = stranded.borrow_mut();
+            if stuck.is_none() {
+                *stuck = Some(op);
+                let _ = log.send(format!(
+                    "Windows OCR's warm-up took over {} s; card reading waits until it answers",
+                    WARM_LIMIT.as_secs()
+                ));
+            }
+            return Some(took);
         }
         std::thread::sleep(OCR_POLL);
     }
@@ -151,19 +177,29 @@ impl Ocr for WinOcr {
         self.max_side
     }
 
-    /// A new engine for the same language, warmed up, in place of this one; not while a
-    /// recognition is stuck on it.
-    fn renew(&self) -> Renew {
-        let make = || {
-            let tag = self.tag.as_ref()?;
-            OcrEngine::TryCreateFromLanguage(&Language::CreateLanguage(tag).ok()?).ok()
-        };
-        renew_with(&self.engine, self.still_stuck(), make, warm)
+    fn ready(&self) -> Ready {
+        // No stuck check here: a read checks (`still_stuck`), and a new engine isn't the stuck one's.
+        ready_with(
+            &self.engine,
+            &self.tried,
+            Instant::now(),
+            || self.make(),
+            |e| warm(e, &self.stranded, &self.log),
+        )
+    }
+
+    fn release(&self) -> bool {
+        // Without a tag no other could be made: this one stays for the run.
+        self.tag.is_some() && self.engine.borrow_mut().take().is_some()
     }
 
     fn recognize(&self, bgra: &[u8], w: u32, h: u32) -> Option<Vec<Line>> {
         // A stuck engine gets no new work, so none of the copies below are made.
         if self.still_stuck() {
+            return None;
+        }
+        // None held (the game's start couldn't make one): try, at most once a `RETRY`.
+        if !engine_for_read(&self.engine, &self.tried, Instant::now(), || self.make()) {
             return None;
         }
         let small = shrink_to_fit(bgra, w, h, self.max_side);

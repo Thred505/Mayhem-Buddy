@@ -1,7 +1,7 @@
 //! What the app holds of Windows' resources at a game's end. Games played one after another in one
 //! run show whether anything grows: a leak shows as a count that climbs game after game.
 
-use augur_core::reader::{Renew, WARM_LIMIT};
+use augur_core::reader::{Ready, Warm};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -66,45 +66,30 @@ pub fn start_line(now: &Resources, last_end: Option<&Resources>) -> String {
     )
 }
 
-/// What a game's end trims gave back: private memory before them, after a new OCR engine and after
+/// What the trims gave back: private memory before them, after the OCR engine was let go and after
 /// the heaps' caches were trimmed. An after that the system didn't say is `None`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Trim {
     pub before: u64,
-    pub ocr: Renew,
-    /// After a new engine went in (`Renew::Renewed` only).
+    /// An OCR engine was let go (`Ocr::release`).
+    pub released: bool,
+    /// After it went (`released` only).
     pub after_ocr: Option<u64>,
     /// How long the heaps' trim took, or why it failed.
     pub heaps: Result<Duration, String>,
     pub after_heaps: Option<u64>,
-    /// The trim's steps and the reads after them: the game's end waits this long for them.
+    /// The trim's steps and the reads after them: the caller waits this long for them.
     pub took: Duration,
 }
 
 impl Trim {
-    /// "Trim at the game's end: 140 MB of private memory; 120 MB after a new OCR engine (made in 60
-    /// ms, warmed in 25 ms); 111 MB after the heaps' caches were trimmed (6 ms); 97 ms in all".
-    pub fn line(&self) -> String {
+    /// "140 MB of private memory", "120 MB after the OCR engine was let go", "111 MB after the heaps'
+    /// caches were trimmed (6 ms)", "7 ms in all": what the game's end and an idle spell say.
+    pub fn steps(&self) -> Vec<String> {
         let after = |bytes: Option<u64>| bytes.map_or(String::new(), |b| format!("{} MB after ", mb(b)));
         let mut parts = vec![format!("{} MB of private memory", mb(self.before))];
-        match self.ocr {
-            Renew::Renewed { made, warmed } => parts.push(format!(
-                "{}a new OCR engine (made in {} ms, warmed in {} ms)",
-                after(self.after_ocr),
-                ms(made),
-                ms(warmed)
-            )),
-            Renew::Busy => parts.push("the OCR engine was still busy, so it was kept".into()),
-            Renew::Failed => parts.push("a new OCR engine couldn't be made, so the old one was kept".into()),
-            Renew::WarmFailed => {
-                parts.push("a new OCR engine failed its warm-up, so the old one was kept".into())
-            }
-            Renew::WarmSlow(took) => parts.push(format!(
-                "a new OCR engine took {} ms to warm up, {} or more, so the old one was kept",
-                ms(took),
-                ms(WARM_LIMIT)
-            )),
-            Renew::NotNeeded => {}
+        if self.released {
+            parts.push(format!("{}the OCR engine was let go", after(self.after_ocr)));
         }
         parts.push(match &self.heaps {
             Ok(took) => {
@@ -113,8 +98,50 @@ impl Trim {
             Err(why) => format!("trimming the heaps' caches failed: {}", why.replace(['\r', '\n'], " ")),
         });
         parts.push(format!("{} ms in all", ms(self.took)));
-        format!("Trim at the game's end: {}", parts.join("; "))
+        parts
     }
+
+    /// "Trim at the game's end: 140 MB of private memory; 120 MB after the OCR engine was let go;
+    /// 111 MB after the heaps' caches were trimmed (6 ms); 7 ms in all".
+    pub fn line(&self) -> String {
+        format!("Trim at the game's end: {}", self.steps().join("; "))
+    }
+}
+
+/// "OCR engine for this game: made in 0 ms, warmed in 11 ms; 99 MB of private memory with it (+2
+/// MB)", from `Ocr::ready` and the reads `before` and `after` it; `None` when nothing was made or
+/// tried (one was there, or no OCR this run).
+pub fn ready_line(ready: Ready, before: Option<&Resources>, after: Option<&Resources>) -> Option<String> {
+    let mut parts = match ready {
+        Ready::Already | Ready::NotNeeded => return None,
+        Ready::Failed => {
+            let every = augur_core::reader::RETRY.as_secs();
+            return Some(format!(
+                "OCR engine for this game: none could be made; a read tries again every {every} s"
+            ));
+        }
+        Ready::Made { made, warm } => {
+            let later = "so the first cards may be read a moment later";
+            vec![match warm {
+                Warm::Done(took) => format!("made in {} ms, warmed in {} ms", ms(made), ms(took)),
+                Warm::Failed => format!("made in {} ms; its warm-up failed, {later}", ms(made)),
+                Warm::Slow(took) => {
+                    format!(
+                        "made in {} ms; its warm-up was cut short after {} ms, {later}",
+                        ms(made),
+                        ms(took)
+                    )
+                }
+            }]
+        }
+    };
+    if let Some(after) = after {
+        let change = before.map_or(String::new(), |b| {
+            format!(" ({:+} MB)", mb(after.private) as i64 - mb(b.private) as i64)
+        });
+        parts.push(format!("{} MB of private memory with it{change}", mb(after.private)));
+    }
+    Some(format!("OCR engine for this game: {}", parts.join("; ")))
 }
 
 /// A private region this big or bigger counts as a big block.
@@ -315,51 +342,66 @@ mod tests {
         assert!(start_line(&at(90 * MB, 152 * MB), Some(&at(104 * MB, 150 * MB))).contains("(-14 MB since"));
     }
 
-    fn trim(ocr: Renew) -> Trim {
+    fn trim(released: bool) -> Trim {
         Trim {
             before: 140 * MB,
-            ocr,
-            after_ocr: Some(120 * MB),
+            released,
+            after_ocr: released.then_some(120 * MB),
             heaps: Ok(Duration::from_micros(6_400)),
             after_heaps: Some(111 * MB),
-            took: Duration::from_micros(96_600),
+            took: Duration::from_micros(6_600),
         }
     }
 
     #[test]
     fn the_trim_line_gives_each_step_s_memory_and_time() {
-        let renewed =
-            Renew::Renewed { made: Duration::from_millis(60), warmed: Duration::from_micros(24_600) };
         assert_eq!(
-            trim(renewed).line(),
-            "Trim at the game's end: 140 MB of private memory; 120 MB after a new OCR engine (made in 60 ms, warmed in 25 ms); 111 MB after the heaps' caches were trimmed (6 ms); 97 ms in all"
+            trim(true).line(),
+            "Trim at the game's end: 140 MB of private memory; 120 MB after the OCR engine was let go; 111 MB after the heaps' caches were trimmed (6 ms); 7 ms in all"
         );
-        // An after the system didn't say: the step without its memory.
-        let unsaid = Trim { after_ocr: None, after_heaps: None, ..trim(renewed) };
+        let unsaid = Trim { after_ocr: None, after_heaps: None, ..trim(true) };
         assert_eq!(
             unsaid.line(),
-            "Trim at the game's end: 140 MB of private memory; a new OCR engine (made in 60 ms, warmed in 25 ms); the heaps' caches were trimmed (6 ms); 97 ms in all"
+            "Trim at the game's end: 140 MB of private memory; the OCR engine was let go; the heaps' caches were trimmed (6 ms); 7 ms in all"
+        );
+        // No engine held (card reading off, or none was made): nothing said of it.
+        assert_eq!(
+            trim(false).line(),
+            "Trim at the game's end: 140 MB of private memory; 111 MB after the heaps' caches were trimmed (6 ms); 7 ms in all"
         );
     }
 
     #[test]
-    fn the_trim_line_says_when_the_old_ocr_engine_was_kept() {
-        let kept = |ocr| {
-            let line = trim(ocr).line();
-            let rest = "; 111 MB after the heaps' caches were trimmed (6 ms); 97 ms in all";
-            let line = line.strip_suffix(rest).unwrap_or_else(|| panic!("{line}")).to_string();
-            line.strip_prefix("Trim at the game's end: 140 MB of private memory").unwrap().to_string()
+    fn the_ready_line_says_how_the_engine_was_made_and_what_it_holds() {
+        let at = |private| Resources { private, ..Resources::default() };
+        let made = |warm| Ready::Made { made: Duration::from_micros(400), warm };
+        let line = |ready, before: Option<u64>, after: Option<u64>| {
+            ready_line(ready, before.map(at).as_ref(), after.map(at).as_ref())
         };
-        assert_eq!(kept(Renew::Busy), "; the OCR engine was still busy, so it was kept");
-        assert_eq!(kept(Renew::Failed), "; a new OCR engine couldn't be made, so the old one was kept");
-        assert_eq!(kept(Renew::WarmFailed), "; a new OCR engine failed its warm-up, so the old one was kept");
         assert_eq!(
-            kept(Renew::WarmSlow(Duration::from_millis(152))),
-            "; a new OCR engine took 152 ms to warm up, 150 or more, so the old one was kept"
+            line(made(Warm::Done(Duration::from_micros(10_600))), Some(97 * MB), Some(99 * MB)).as_deref(),
+            Some(
+                "OCR engine for this game: made in 0 ms, warmed in 11 ms; 99 MB of private memory with it (+2 MB)"
+            )
         );
-        // Card reading off: no engine, nothing said of it.
-        assert_eq!(kept(Renew::NotNeeded), "");
-        assert_eq!(WARM_LIMIT, Duration::from_millis(150), "the line's 150");
+        assert_eq!(
+            line(made(Warm::Failed), None, Some(99 * MB)).as_deref(),
+            Some(
+                "OCR engine for this game: made in 0 ms; its warm-up failed, so the first cards may be read a moment later; 99 MB of private memory with it"
+            )
+        );
+        assert_eq!(
+            line(made(Warm::Slow(Duration::from_millis(152))), Some(97 * MB), None).as_deref(),
+            Some(
+                "OCR engine for this game: made in 0 ms; its warm-up was cut short after 152 ms, so the first cards may be read a moment later"
+            )
+        );
+        assert_eq!(
+            line(Ready::Failed, Some(97 * MB), None).as_deref(),
+            Some("OCR engine for this game: none could be made; a read tries again every 5 s")
+        );
+        assert_eq!(line(Ready::Already, Some(97 * MB), Some(97 * MB)), None);
+        assert_eq!(line(Ready::NotNeeded, Some(97 * MB), Some(97 * MB)), None);
     }
 
     #[test]
@@ -367,16 +409,16 @@ mod tests {
         let failed = Trim {
             heaps: Err("The parameter is incorrect. (0x80070057)".into()),
             after_heaps: None,
-            ..trim(Renew::NotNeeded)
+            ..trim(false)
         };
         assert_eq!(
             failed.line(),
-            "Trim at the game's end: 140 MB of private memory; trimming the heaps' caches failed: The parameter is incorrect. (0x80070057); 97 ms in all"
+            "Trim at the game's end: 140 MB of private memory; trimming the heaps' caches failed: The parameter is incorrect. (0x80070057); 7 ms in all"
         );
         // A reason over more than one line stays on the trim's one line.
         let lines = Trim { heaps: Err("Not enough memory.\r\nTry again.\n".into()), ..failed };
         assert!(
-            lines.line().contains("failed: Not enough memory.  Try again. ; 97 ms in all"),
+            lines.line().contains("failed: Not enough memory.  Try again. ; 7 ms in all"),
             "{}",
             lines.line()
         );
