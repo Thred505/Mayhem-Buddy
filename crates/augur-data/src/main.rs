@@ -9,6 +9,8 @@
 //!   augur-data score <champion> <augment>... [--picked <augment>...]
 //!   augur-data texts [--confirm] <style id>...  a hand style's cards beside its tip; --confirm
 //!                                         records them as read (data/sources/card-text.json)
+//!
+//! A new printed line needs a row in scripts/data-action.py, which reads what the build prints.
 
 mod aramkit;
 mod arammeta;
