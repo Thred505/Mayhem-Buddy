@@ -733,6 +733,38 @@ fn write(path: &Path, contents: &str) -> Result<(), String> {
     std::fs::write(path, contents).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// The share of each letter, the cells without one, and the letters without a number, as the
+/// build's "Tier spread: …" line.
+fn tier_spread(pack: &DataPack) -> String {
+    let mut counts: BTreeMap<char, usize> = BTreeMap::new();
+    for t in pack.tiers.values() {
+        for c in t.chars() {
+            *counts.entry(c).or_default() += 1;
+        }
+    }
+    let count = |c: char| counts.get(&c).copied().unwrap_or(0);
+    let lettered: usize = "SABCD".chars().map(count).sum();
+    let share = |c: char| 100.0 * count(c) as f64 / lettered.max(1) as f64;
+    // A letter from fewer games (`tiers::THIN_GAMES`) has no number.
+    let thin = pack
+        .tiers
+        .iter()
+        .flat_map(|(id, t)| t.bytes().zip(pack.rates.get(id).into_iter().flatten()))
+        .filter(|(t, r)| b"SABCD".contains(t) && **r == 0)
+        .count();
+    format!(
+        "Tier spread: S {:.1}%  A {:.1}%  B {:.1}%  C {:.1}%  D {:.1}%   (few games {}, no data {}, letters from fewer \
+         games {thin})",
+        share('S'),
+        share('A'),
+        share('B'),
+        share('C'),
+        share('D'),
+        count('?'),
+        count('-')
+    )
+}
+
 fn report(pack: &DataPack, texts: &HashMap<i64, String>, total: &aramhex::HeroAugments, warnings: &[String]) {
     println!(
         "\nWrote data/starter.json: patch {}, AramHex seq {}, {} augments, {} champions, {} with tiers.",
@@ -752,25 +784,7 @@ fn report(pack: &DataPack, texts: &HashMap<i64, String>, total: &aramhex::HeroAu
     );
     let unrated = pack.tiers.keys().filter(|id| !pack.champion_rates.contains_key(id)).count();
     println!("Champion win rates: {} champions; {unrated} with tiers have none.", pack.champion_rates.len());
-    let mut counts: BTreeMap<char, usize> = BTreeMap::new();
-    for t in pack.tiers.values() {
-        for c in t.chars() {
-            *counts.entry(c).or_default() += 1;
-        }
-    }
-    let count = |c: char| counts.get(&c).copied().unwrap_or(0);
-    let lettered: usize = "SABCD".chars().map(count).sum();
-    let share = |c: char| 100.0 * count(c) as f64 / lettered.max(1) as f64;
-    println!(
-        "Tier spread: S {:.1}%  A {:.1}%  B {:.1}%  C {:.1}%  D {:.1}%   (few games {}, no data {})",
-        share('S'),
-        share('A'),
-        share('B'),
-        share('C'),
-        share('D'),
-        count('?'),
-        count('-')
-    );
+    println!("{}", tier_spread(pack));
     let no_text: Vec<&str> =
         pack.augments.iter().filter(|a| !texts.contains_key(&a.id)).map(|a| a.name.as_str()).collect();
     let no_tags = pack.augments.iter().filter(|a| a.tags.is_empty()).count();
@@ -918,6 +932,32 @@ mod list_size_tests {
         assert_eq!(
             check_list_size(MAX_LIST_BYTES + 1),
             Err("styles.json would be 1572865 bytes, over the 1572864-byte limit".to_string())
+        );
+    }
+}
+
+#[cfg(test)]
+mod tier_spread_tests {
+    use super::*;
+    use augur_core::pack::{Augment, Rarity};
+
+    #[test]
+    fn the_tier_spread_counts_the_letters_that_came_from_fewer_games() {
+        let aug = |id| Augment { id, name: format!("A{id}"), rarity: Rarity::Silver, tags: vec![] };
+        let pack = DataPack {
+            patch: "16.24".into(),
+            aramhex_seq: 27,
+            augments: (1..=5).map(aug).collect(),
+            champions: vec![Champion { id: 1, name: "Annie".into(), alias: "Annie".into() }],
+            tiers: BTreeMap::from([(1, "SBD?-".to_string())]),
+            // B has no number: a letter from fewer games.
+            rates: BTreeMap::from([(1, vec![5420, 0, 4510, 0, 0])]),
+            spells: BTreeMap::new(),
+            champion_rates: BTreeMap::new(),
+        };
+        assert_eq!(
+            tier_spread(&pack),
+            "Tier spread: S 33.3%  A 0.0%  B 33.3%  C 0.0%  D 33.3%   (few games 1, no data 1, letters from fewer games 1)"
         );
     }
 }
