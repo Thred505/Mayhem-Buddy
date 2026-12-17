@@ -12,6 +12,7 @@ use augur_core::combo::{Combo, Progress, Track};
 use augur_core::geometry::{self, Layout, card_frames};
 use augur_core::icons::Icons;
 use augur_core::lobby::{LobbySpells, SpellPair};
+use augur_core::notes::DestinyChoice;
 use augur_core::overlay::{Card, Grade, Item, Look, Overlay};
 use augur_ui::fonts::UiFaces;
 use augur_ui::lobby;
@@ -61,6 +62,7 @@ fn on_cards(w: i32, h: i32, layout: Layout, marks: &[(Grade, Option<&str>)], und
             grade: *grade,
             win_rate: sample_rate(*grade),
             note: note.map(String::from),
+            destiny: vec![],
         })
         .collect();
     let under = under.iter().map(|l| l.to_string()).collect();
@@ -143,6 +145,27 @@ pub fn overlays(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
     ];
     let three =
         |marks: &[(Grade, Option<&str>)], under: &[&str]| on_cards(1920, 1080, Layout::Three, marks, under);
+    // Weapon of Destiny in the middle, its candidates in its note's place: Annie's Stormsurge and
+    // Rabadon's Deathcap; one item where both lists agree; on a few-games card.
+    let destiny = [
+        card("Infinite Recursion", "Gain 20 Ability Haste, plus 2 Ability Haste per takedown."),
+        card("Weapon of Destiny", "Your first Legendary item grows stronger with each takedown."),
+        card("Hand of Baron", "Gain 15% Adaptive Force. Nearby allied minions are greatly empowered."),
+    ];
+    let choice =
+        |id, name: &str, rate| DestinyChoice { item: Item { id, name: name.into() }, rate: Some(rate) };
+    let destined = |(w, h), grade, choices: Vec<DestinyChoice>| {
+        let first = augur_core::notes::first_item_line(&choices[0].item.name);
+        let marks = [
+            (Letter('A'), Some("Snowballs off your takedowns")),
+            (grade, Some(&first[..])),
+            (Letter('B'), None),
+        ];
+        let mut o = on_cards(w, h, Layout::Three, &marks, &[]);
+        o.cards[1].destiny = choices;
+        o
+    };
+    let two = || vec![choice(4646, "Stormsurge", 5290), choice(3089, "Rabadon's Deathcap", 5140)];
     let picks = [
         Pick {
             name: "overlay-gold",
@@ -193,6 +216,38 @@ pub fn overlays(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
             art: false,
             cards: &haste[..3],
             overlay: three(&held_marks, &held_under),
+        },
+        Pick {
+            name: "overlay-destiny",
+            size: (1920, 1080),
+            frame: PRISMATIC,
+            art: false,
+            cards: &destiny,
+            overlay: destined((1920, 1080), Letter('S'), two()),
+        },
+        Pick {
+            name: "overlay-destiny-576p",
+            size: (1024, 576),
+            frame: PRISMATIC,
+            art: false,
+            cards: &destiny,
+            overlay: destined((1024, 576), Letter('S'), two()),
+        },
+        Pick {
+            name: "overlay-destiny-one",
+            size: (1920, 1080),
+            frame: PRISMATIC,
+            art: false,
+            cards: &destiny,
+            overlay: destined((1920, 1080), Letter('S'), vec![choice(4645, "Shadowflame", 5360)]),
+        },
+        Pick {
+            name: "overlay-destiny-few",
+            size: (1920, 1080),
+            frame: PRISMATIC,
+            art: false,
+            cards: &destiny,
+            overlay: destined((1920, 1080), FewGames, two()),
         },
         Pick {
             name: "overlay-four-1440",

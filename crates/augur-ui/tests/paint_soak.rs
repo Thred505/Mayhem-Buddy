@@ -74,6 +74,7 @@ fn cards_scene(rate: f32, last_note: &str) -> Overlay {
         grade,
         win_rate,
         note: Some(note.into()),
+        destiny: vec![],
     };
     Overlay {
         client: CLIENT,
@@ -131,6 +132,7 @@ fn four_cards_scene() -> Overlay {
         grade: Grade::Letter('B'),
         win_rate: Some(50.1),
         note: Some("Strong with Goliath".into()),
+        destiny: vec![],
     };
     Overlay {
         client: CLIENT,

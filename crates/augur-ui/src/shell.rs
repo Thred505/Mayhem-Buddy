@@ -982,7 +982,7 @@ mod tests {
         Overlay {
             client,
             cards: if cards {
-                vec![Card { frame, grade: Grade::Letter('S'), win_rate: None, note: None }]
+                vec![Card { frame, grade: Grade::Letter('S'), win_rate: None, note: None, destiny: vec![] }]
             } else {
                 vec![]
             },

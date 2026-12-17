@@ -74,6 +74,13 @@ const LETTERS: [char; 6] = ['S', 'A', 'B', 'C', 'D', '?'];
 /// is smaller: 14 px on 19 px rows.
 const MINIMAL_RATE: (f32, f32) = (28.0, 32.0);
 const MINIMAL_NOTE: (f32, f32) = (14.0, 19.0);
+/// Weapon of Destiny's candidates in its note's place, on one note row: each item's icon (the row
+/// less 1 px, its top `DESTINY_ICON_DROP` down, `DESTINY_ICON_CORNER` corners), its win rate quiet
+/// `DESTINY_RATE_GAP` after it, and the next item `DESTINY_NEXT_GAP` after that.
+const DESTINY_ICON_DROP: f32 = 0.5;
+const DESTINY_ICON_CORNER: f32 = 3.0;
+const DESTINY_RATE_GAP: f32 = 4.0;
+const DESTINY_NEXT_GAP: f32 = 16.0;
 
 impl Outline {
     /// The 8 dark copies' offsets. Outlines keep their size whatever the part's (`Scale::fixed`).
@@ -150,7 +157,7 @@ fn paint_with(painter: &Painter, overlay: &Overlay, icons: &mut ItemIcons, shade
         paint_bench(painter, label, base);
     }
     for card in &overlay.cards {
-        paint_card(painter, card, s, look.card_look);
+        paint_card(painter, card, s, look.card_look, icons);
     }
     // Where the pick block fits beside the cards, it stands in for the lines above them.
     if let Some(block) = &overlay.pick {
@@ -306,7 +313,7 @@ pub(crate) fn balance(text: &str, max: f32, width: impl Fn(&str) -> f32) -> Stri
 }
 
 /// One card's marks in `look`. Every look draws the same marks on every card, in the same places.
-fn paint_card(painter: &Painter, card: &Card, s: Scale, look: CardLook) {
+fn paint_card(painter: &Painter, card: &Card, s: Scale, look: CardLook, icons: &mut ItemIcons) {
     let m = place::card(card.frame, s);
     painter.add(Shape::mesh(scrim(m.scrim, m.corner)));
     // A lettered grade is underlined in its own color; the "?" gets no stroke.
@@ -366,11 +373,31 @@ fn paint_card(painter: &Painter, card: &Card, s: Scale, look: CardLook) {
         let center = pos2(m.note.left() + s.len(NOTE_STAR / 2.0), top + row / 2.0 + s.len(NOTE_STAR_DY));
         star(painter, center, NOTE_STAR, QUIET, NOTE_STAR_OUTLINE, s);
     };
+    // Weapon of Destiny's candidates stand in for its note once every icon is there.
+    let textures: Option<Vec<TextureId>> =
+        card.destiny.iter().map(|c| icons.texture(painter.ctx(), c.item.id)).collect();
+    let destiny = textures.filter(|t| !t.is_empty());
+    let destiny_row = |top: f32, textures: &[TextureId]| {
+        let (side, mut x) = (row - s.len(1.0), m.note.left());
+        for (choice, texture) in card.destiny.iter().zip(textures) {
+            let pic = Rect::from_min_size(pos2(x, top + s.len(DESTINY_ICON_DROP)), vec2(side, side));
+            icon(painter, pic, *texture, DESTINY_ICON_CORNER, s);
+            x = pic.right() + s.len(DESTINY_RATE_GAP);
+            if let Some(rate) = choice.rate {
+                let galley = sans(percent(f32::from(rate) / 100.0), QUIET);
+                at(pos2(x, top), &galley, QUIET);
+                x += galley.size().x;
+            }
+            x += s.len(DESTINY_NEXT_GAP);
+        }
+    };
     match card.grade {
         // "few games" on line 1 and the note on line 2, each on one line.
         Grade::FewGames => {
             at(m.note.min, &sans(cut("few games", width, &measure), FADED), FADED);
-            if let Some((text, starred)) = card.note.as_deref().map(split_star) {
+            if let Some(textures) = &destiny {
+                destiny_row(m.note.top() + row, textures);
+            } else if let Some((text, starred)) = card.note.as_deref().map(split_star) {
                 if starred {
                     mark(m.note.top() + row);
                 }
@@ -388,7 +415,9 @@ fn paint_card(painter: &Painter, card: &Card, s: Scale, look: CardLook) {
                     outlined_at(painter, &line, rate_at, None, SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
                 }
             }
-            if let Some(note) = card.note.as_deref() {
+            if let Some(textures) = &destiny {
+                destiny_row(m.note.top(), textures);
+            } else if let Some(note) = card.note.as_deref() {
                 let (starred, text) = lettered_note(note, width, s, &measure);
                 if starred {
                     mark(m.note.top());
@@ -610,8 +639,9 @@ mod tests {
     use augur_core::bench::LABEL_GAP;
     use augur_core::combo::Combo;
     use augur_core::geometry::{Layout, card_frames};
+    use augur_core::notes::DestinyChoice;
     use augur_core::overlay::Item;
-    use augur_core::settings::CardLook;
+    use augur_core::settings::{CARD_SIZES, CardLook, STEP};
     use egui::{Context, FontId, RawInput, ViewportId};
 
     const CLIENT: geometry::Rect = geometry::Rect { x: 0, y: 0, w: 1920, h: 1080 };
@@ -624,7 +654,7 @@ mod tests {
         let frame = frames(Layout::Three)[1];
         Overlay {
             client: CLIENT,
-            cards: vec![Card { frame, grade, win_rate: None, note: note.map(String::from) }],
+            cards: vec![Card { frame, grade, win_rate: None, note: note.map(String::from), destiny: vec![] }],
             row: Some(geometry::Rect { x: 443, w: 1034, ..frame }),
             ..Overlay::default()
         }
@@ -1299,7 +1329,8 @@ mod tests {
             styles.push((name.into(), "a name too long".into(), name.into(), 3, false));
         }
         let frame = frames(Layout::Three)[1];
-        let card = |grade, note: String| Card { frame, grade, win_rate: None, note: Some(note) };
+        let card =
+            |grade, note: String| Card { frame, grade, win_rate: None, note: Some(note), destiny: vec![] };
         // Each card, and the style it's for: its id and whom.
         let mut cards: Vec<(Card, String)> = Vec::new();
         for (id, whom, style, full, star) in &styles {
@@ -1400,6 +1431,7 @@ mod tests {
             grade,
             win_rate,
             note: Some(note.into()),
+            destiny: vec![],
         };
         let overlay = Overlay {
             client: CLIENT,
@@ -1732,6 +1764,7 @@ mod tests {
             grade,
             win_rate,
             note: Some("✦ Unlocks Kamikaze".into()),
+            destiny: vec![],
         };
         let o = Overlay {
             client: CLIENT,
@@ -1968,12 +2001,14 @@ mod tests {
                     grade: Grade::Letter('B'),
                     win_rate: Some(50.1),
                     note: Some("Builds Ultimate Awakening chain (2 of 3)".into()),
+                    destiny: vec![],
                 },
                 Card {
                     frame,
                     grade: Grade::FewGames,
                     win_rate: None,
                     note: Some("✦ Walking statue (2 of 3)".into()),
+                    destiny: vec![],
                 },
             ],
             ..Overlay::default()
@@ -2007,6 +2042,7 @@ mod tests {
             grade,
             win_rate,
             note: Some(note.into()),
+            destiny: vec![],
         };
         let cards = Overlay {
             client: CLIENT,
@@ -2040,7 +2076,13 @@ mod tests {
         let cards = Overlay {
             client: CLIENT,
             cards: (0..3)
-                .map(|i| Card { frame: f[i], grade: Grade::Letter('B'), win_rate: Some(50.1), note: None })
+                .map(|i| Card {
+                    frame: f[i],
+                    grade: Grade::Letter('B'),
+                    win_rate: Some(50.1),
+                    note: None,
+                    destiny: vec![],
+                })
                 .collect(),
             row: Some(geometry::Rect { x: f[0].x, w: f[2].x + f[2].w - f[0].x, ..f[0] }),
             under: vec!["Archmage loop: alternate Q and E".into(), "haste 85 / 220".into()],
@@ -2095,7 +2137,13 @@ mod tests {
         let four = frames(Layout::Four);
         let o = Overlay {
             cards: (0..4)
-                .map(|i| Card { frame: four[i], grade: Grade::Letter('B'), win_rate: None, note: None })
+                .map(|i| Card {
+                    frame: four[i],
+                    grade: Grade::Letter('B'),
+                    win_rate: None,
+                    note: None,
+                    destiny: vec![],
+                })
                 .collect(),
             row: Some(geometry::Rect { x: four[0].x, w: four[3].x + four[3].w - four[0].x, ..four[0] }),
             under: vec!["Archmage loop: alternate Q and E".into(), "Every refund lands on the loop".into()],
@@ -2122,6 +2170,201 @@ mod tests {
             );
             let _shade = full.remove(at.expect("paint shades the lines"));
             assert_eq!(full, sample, "{look:?}: the same shapes, less the shade");
+        }
+    }
+
+    /// Weapon of Destiny's candidates: Cosmic Drive at 52.9 % and Malignance at `second`'s rate.
+    fn destinies(second: Option<u16>) -> Vec<DestinyChoice> {
+        let choice = |id, name: &str, rate| DestinyChoice { item: Item { id, name: name.into() }, rate };
+        vec![choice(4629, "Cosmic Drive", Some(5290)), choice(3118, "Malignance", second)]
+    }
+
+    /// Weapon of Destiny's card on `client` at `layout`'s second frame: `grade`, `win_rate`, its auto
+    /// line and `destiny`.
+    fn destiny_card(
+        client: geometry::Rect,
+        layout: Layout,
+        grade: Grade,
+        win_rate: Option<f32>,
+        destiny: Vec<DestinyChoice>,
+    ) -> Overlay {
+        let frame = card_frames(client, layout)[1];
+        let note = Some("First item: Cosmic Drive".to_string());
+        Overlay { client, cards: vec![Card { frame, grade, win_rate, note, destiny }], ..Overlay::default() }
+    }
+
+    /// What `paint` adds for `overlay` on a screen its client's size, at `ppp` pixels per point.
+    fn painted_on(overlay: &Overlay, ppp: f32, icons: &mut ItemIcons) -> Vec<Shape> {
+        let ctx = Context::default();
+        fonts::install(&ctx, UiFaces::default());
+        let size = vec2(overlay.client.w as f32, overlay.client.h as f32);
+        let mut input =
+            RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size / ppp)), ..Default::default() };
+        input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| paint(ui.painter(), overlay, icons));
+            out.textures_delta.clear();
+            shapes = out.shapes.into_iter().map(|c| c.shape).collect();
+        }
+        shapes
+    }
+
+    fn pictures(shapes: &[Shape]) -> Vec<&RectShape> {
+        rects(shapes).into_iter().filter(|r| r.brush.is_some()).collect()
+    }
+
+    /// The ink copy of the galley showing `text` (by its first row): drawn after its drop and outline.
+    fn galley_of<'a>(shapes: &'a [Shape], text: &str) -> Option<&'a TextShape> {
+        texts(shapes).into_iter().rfind(|t| shown(&t.galley).first().is_some_and(|r| r == text))
+    }
+
+    const LOOKS: [CardLook; 3] = [CardLook::RedPen, CardLook::Clean, CardLook::Minimal];
+    const SCREENS: [geometry::Rect; 2] = [CLIENT, geometry::Rect { x: 0, y: 0, w: 2560, h: 1440 }];
+
+    #[test]
+    fn weapon_of_destiny_s_note_is_each_candidate_s_icon_then_its_rate_on_one_row() {
+        for (look, client, ppp, layout) in LOOKS.into_iter().flat_map(|look| {
+            SCREENS.into_iter().flat_map(move |c| {
+                [1.0, 1.5]
+                    .into_iter()
+                    .flat_map(move |p| [Layout::Three, Layout::Four].map(move |l| (look, c, p, l)))
+            })
+        }) {
+            for cards in (CARD_SIZES.0..=CARD_SIZES.1).step_by(STEP as usize) {
+                // A lettered card with its rate, one with a letter but no number, and one from few
+                // games, whose row is the note's second line.
+                let grades =
+                    [(Grade::Letter('S'), Some(54.2)), (Grade::Letter('S'), None), (Grade::FewGames, None)];
+                for (grade, win_rate) in grades {
+                    let o = looked(
+                        destiny_card(client, layout, grade, win_rate, destinies(Some(5140))),
+                        look,
+                        cards,
+                    );
+                    let at =
+                        format!("{look:?} {}p {ppp} {layout:?} {cards} % {grade:?} {win_rate:?}", client.h);
+                    let shapes = painted_on(&o, ppp, &mut icons());
+                    let s = Scale::new(client.h, ppp).sized(cards);
+                    let m = place::card(o.cards[0].frame, s);
+                    let (_, row) = note_type(look, s);
+                    let top = m.note.top() + if grade == Grade::FewGames { row } else { 0.0 };
+                    let pics = pictures(&shapes);
+                    assert_eq!(pics.len(), 2, "{at}");
+                    let (one, two) = (pics[0].rect, pics[1].rect);
+                    let side = row - s.len(1.0);
+                    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+                    assert!(
+                        near(one.width(), side) && near(one.height(), side) && near(two.width(), side),
+                        "{at}: {one:?}"
+                    );
+                    assert!(
+                        near(one.left(), m.note.left()) && near(one.top(), top + s.len(0.5)),
+                        "{at}: {one:?} in {:?}",
+                        m.note
+                    );
+                    assert!(near(two.top(), one.top()), "{at}: one row");
+                    let first = galley_of(&shapes, "52.9%").unwrap_or_else(|| panic!("{at}: no 52.9%"));
+                    let second = galley_of(&shapes, "51.4%").unwrap_or_else(|| panic!("{at}: no 51.4%"));
+                    for (rate, pic) in [(first, one), (second, two)] {
+                        assert!(
+                            near(rate.pos.x, pic.right() + s.len(4.0)) && near(rate.pos.y, top),
+                            "{at}: {:?}",
+                            rate.pos
+                        );
+                        assert_eq!(rate.galley.job.sections[0].format.color, QUIET, "{at}");
+                    }
+                    assert!(
+                        near(two.left(), first.pos.x + first.galley.size().x + s.len(16.0)),
+                        "{at}: {two:?}"
+                    );
+                    assert!(
+                        texts(&shapes).iter().all(|t| !shown(&t.galley).concat().contains("First item")),
+                        "{at}: the text gives way"
+                    );
+                    let end = second.pos.x + second.galley.size().x;
+                    assert!(
+                        end - m.note.left() <= m.note.width() * 0.92,
+                        "{at}: {} of {}",
+                        end - m.note.left(),
+                        m.note.width()
+                    );
+                    // Each rate's line is `row` tall, as the note's own lines are; its galley's box
+                    // rounds up to whole pixels.
+                    let line = |t: &TextShape| Rect::from_min_size(t.pos, vec2(t.galley.size().x, row));
+                    for r in [one, two, line(first), line(second)] {
+                        assert!(m.note.expand(0.01).contains_rect(r), "{at}: {r:?} outside {:?}", m.note);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn one_candidate_is_one_icon_and_a_candidate_with_no_rate_is_its_icon_alone() {
+        let s = Scale::new(1080, 1.0);
+        let one = destiny_card(
+            CLIENT,
+            Layout::Three,
+            Grade::Letter('S'),
+            Some(54.2),
+            destinies(None)[..1].to_vec(),
+        );
+        let shapes = painted_on(&one, 1.0, &mut icons());
+        assert_eq!(pictures(&shapes).len(), 1);
+        assert!(galley_of(&shapes, "52.9%").is_some());
+        let no_rate = destiny_card(CLIENT, Layout::Three, Grade::Letter('S'), Some(54.2), destinies(None));
+        let shapes = painted_on(&no_rate, 1.0, &mut icons());
+        assert_eq!(pictures(&shapes).len(), 2);
+        let after = pictures(&shapes)[1].rect.right() + s.len(4.0);
+        assert!(texts(&shapes).iter().all(|t| (t.pos.x - after).abs() > 0.5), "no rate after Malignance");
+        let mut first_bare = destinies(Some(5140));
+        first_bare[0].rate = None;
+        let shapes = painted_on(
+            &destiny_card(CLIENT, Layout::Three, Grade::Letter('S'), Some(54.2), first_bare),
+            1.0,
+            &mut icons(),
+        );
+        let pics = pictures(&shapes);
+        assert!(
+            (pics[1].rect.left() - (pics[0].rect.right() + s.len(4.0 + 16.0))).abs() < 0.01,
+            "{:?}",
+            pics[1].rect
+        );
+        assert!(galley_of(&shapes, "51.4%").is_some());
+    }
+
+    #[test]
+    fn a_few_games_weapon_of_destiny_card_says_few_games_then_the_icons_on_the_next_row() {
+        let o = destiny_card(CLIENT, Layout::Three, Grade::FewGames, None, destinies(Some(5140)));
+        let shapes = painted_on(&o, 1.0, &mut icons());
+        let s = Scale::new(1080, 1.0);
+        let m = place::card(o.cards[0].frame, s);
+        let (_, row) = note_type(CardLook::RedPen, s);
+        let few = galley_of(&shapes, "few games").expect("few games");
+        assert_eq!(few.pos, m.note.min);
+        let pics = pictures(&shapes);
+        assert_eq!(pics.len(), 2);
+        assert!((pics[0].rect.top() - (m.note.top() + row + s.len(0.5))).abs() < 0.01, "{:?}", pics[0].rect);
+        assert!((galley_of(&shapes, "52.9%").unwrap().pos.y - (m.note.top() + row)).abs() < 0.01);
+    }
+
+    #[test]
+    fn without_every_icon_the_weapon_of_destiny_card_shows_its_note_as_today() {
+        for grade in [Grade::Letter('S'), Grade::FewGames] {
+            let today = painted_on(
+                &destiny_card(CLIENT, Layout::Three, grade, Some(54.2), vec![]),
+                1.0,
+                &mut icons(),
+            );
+            let mut some = ItemIcons::new(Icons { version: 1, png: BTreeMap::from([(4629, png(48))]) });
+            let o = destiny_card(CLIENT, Layout::Three, grade, Some(54.2), destinies(Some(5140)));
+            assert_eq!(painted_on(&o, 1.0, &mut some), today, "{grade:?}: Malignance's icon missing");
+            assert!(
+                today
+                    .iter()
+                    .any(|s| matches!(s, Shape::Text(t) if shown(&t.galley).concat().contains("First item")))
+            );
         }
     }
 }

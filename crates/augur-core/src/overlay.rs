@@ -6,9 +6,10 @@
 use crate::bench::Label;
 use crate::combo::{ChainCount, Combo};
 use crate::geometry::{Layout, PickAt, Rect, card_frames};
-use crate::notes::Scene;
+use crate::notes::{DestinyChoice, Note, Scene, first_item_line};
 use crate::pack::Tier;
 use crate::settings::CardLook;
+use crate::styles::WEAPON_OF_DESTINY;
 
 /// The tier mark on a card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +40,9 @@ pub struct Card {
     pub win_rate: Option<f32>,
     /// The margin note: "Strong with Goliath", "+60 haste → 145 / 220", …
     pub note: Option<String>,
+    /// The Weapon of Destiny candidates the note stands for: drawn as their icons and win rates in
+    /// its place (the note's text stays for the log, and where an icon is missing). Empty elsewhere.
+    pub destiny: Vec<DestinyChoice>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -149,10 +153,12 @@ impl Overlay {
                 let tier = scene.champion.map_or(Tier::NoData, |c| scene.pack.tier(c, id));
                 let win_rate = scene.champion.and_then(|c| scene.pack.win_rate(c, id));
                 let grade = Grade::of(tier);
+                let noted = scene.note(id);
+                let destiny =
+                    if id == WEAPON_OF_DESTINY { destiny_in_place_of(scene, noted.as_ref()) } else { vec![] };
                 // A few-games card has one line for its note.
-                let note =
-                    scene.note(id).map(|n| if grade == Grade::FewGames { n.narrow_text() } else { n.text() });
-                Some(Card { frame, grade, win_rate, note })
+                let note = noted.map(|n| if grade == Grade::FewGames { n.narrow_text() } else { n.text() });
+                Some(Card { frame, grade, win_rate, note, destiny })
             })
             .collect();
         let under = if cards.is_empty() { Vec::new() } else { scene.under() };
@@ -174,13 +180,33 @@ impl Overlay {
     }
 }
 
+/// The Weapon of Destiny candidates its card shows in place of `note`: where the note is the line
+/// the data writes for the first one (`notes::first_item_line`) or there's none (AramMeta's item alone
+/// gets no line: it isn't a first item). A hand line, another note, or a list from before the
+/// candidates keep the text.
+fn destiny_in_place_of(scene: &Scene, note: Option<&Note>) -> Vec<DestinyChoice> {
+    if !scene.destiny_listed() {
+        return vec![];
+    }
+    let choices = scene.destiny_choices();
+    let auto = match note {
+        None => true,
+        Some(Note::Reason { line }) => {
+            choices.first().is_some_and(|c| *line == first_item_line(&c.item.name))
+        }
+        Some(_) => false,
+    };
+    if auto { choices } else { vec![] }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pack::{Augment, Rarity};
     use crate::pack::{DataPack, sample_pack};
     use crate::reasons::Reasons;
     use crate::riot::Build;
-    use crate::styles::{StylePack, sample_styles};
+    use crate::styles::{DestinyItem, StylePack, sample_styles};
     use std::collections::BTreeMap;
     use std::sync::LazyLock;
 
@@ -399,5 +425,104 @@ mod tests {
         let label = crate::bench::Label { slot: Rect { x: 528, y: 16, w: 72, h: 72 }, rate: 50.03 };
         assert!(!Overlay { client: CLIENT, bench: vec![label], ..Overlay::default() }.is_empty());
         assert!(Overlay { client: CLIENT, ..Overlay::default() }.is_empty());
+    }
+
+    /// Annie (1) offered Weapon of Destiny at `tier` (with a rate), beside 1001; her `wod` Rabadon's
+    /// then Malignance, her candidates `list`, and the reasons with `line` as Weapon of Destiny's
+    /// line for her (augur-data writes "First item: Rabadon's Deathcap" from her `wod[0]`).
+    fn destiny_offer(
+        tier: char,
+        list: Vec<DestinyItem>,
+        line: Option<&str>,
+    ) -> (DataPack, StylePack, Reasons) {
+        let mut pack = sample_pack();
+        let name = "Weapon of Destiny".into();
+        pack.augments.push(Augment { id: WEAPON_OF_DESTINY, name, rarity: Rarity::Prismatic, tags: vec![] });
+        for (champion, letter, rate) in [(1, tier, 5300), (62, 'C', 4800)] {
+            pack.tiers.get_mut(&champion).unwrap().push(letter);
+            pack.rates.get_mut(&champion).unwrap().push(rate);
+        }
+        let mut styles = sample_styles(1);
+        styles.items.extend([(3089, "Rabadon's Deathcap".to_string()), (3118, "Malignance".to_string())]);
+        let annie = styles.champions.get_mut(&1).unwrap();
+        (annie.wod, annie.destiny) = (vec![3089, 3118], list);
+        let mut reasons = Reasons::default();
+        if let Some(line) = line {
+            reasons.strings.push(line.into());
+            reasons.strong.entry(1).or_default().insert(WEAPON_OF_DESTINY, 0);
+        }
+        (pack, styles, reasons)
+    }
+
+    const AUTO: Option<&str> = Some("First item: Rabadon's Deathcap");
+
+    fn two() -> Vec<DestinyItem> {
+        vec![
+            DestinyItem { id: 3089, rate: Some(5290), built: true, best: false },
+            DestinyItem { id: 3118, rate: Some(5140), built: false, best: true },
+        ]
+    }
+
+    /// The cards for 1001 (its note a style's), Weapon of Destiny and 1002 (no note), offered to Annie.
+    fn offered(pack: &DataPack, styles: &StylePack, reasons: &Reasons) -> Vec<Card> {
+        let s = Scene { reasons, ..scene(pack, styles, Some(1), &[], None) };
+        Overlay::new(&s, Some(&[Some(1001), Some(WEAPON_OF_DESTINY), Some(1002)]), CLIENT, false).cards
+    }
+
+    fn candidates(card: &Card) -> Vec<(i64, Option<u16>)> {
+        card.destiny.iter().map(|c| (c.item.id, c.rate)).collect()
+    }
+
+    #[test]
+    fn the_weapon_of_destiny_card_shows_its_candidates_where_its_note_names_the_first() {
+        let (pack, styles, reasons) = destiny_offer('S', two(), AUTO);
+        let cards = offered(&pack, &styles, &reasons);
+        assert_eq!(candidates(&cards[1]), vec![(3089, Some(5290)), (3118, Some(5140))]);
+        assert_eq!(cards[1].destiny[0].item.name, "Rabadon's Deathcap");
+        assert_eq!(cards[1].note.as_deref(), AUTO, "the text stays, for the log and without an icon");
+        assert_eq!((cards[0].destiny.clone(), cards[2].destiny.clone()), (vec![], vec![]), "other cards");
+        assert_eq!(cards[2].note, None, "the other cards' own: one with no note");
+        let (pack, styles, reasons) = destiny_offer('?', two(), AUTO);
+        let cards = offered(&pack, &styles, &reasons);
+        assert_eq!(cards[1].grade, Grade::FewGames);
+        assert_eq!(candidates(&cards[1]), vec![(3089, Some(5290)), (3118, Some(5140))], "few games too");
+    }
+
+    #[test]
+    fn the_weapon_of_destiny_card_keeps_its_text_for_any_other_note_or_an_older_list() {
+        let hand = Some("Rabadon's first, then Malignance");
+        let (pack, styles, reasons) = destiny_offer('S', two(), hand);
+        let cards = offered(&pack, &styles, &reasons);
+        assert_eq!((cards[1].destiny.clone(), cards[1].note.as_deref()), (vec![], hand), "a hand line");
+        let (pack, mut styles, reasons) = destiny_offer('S', two(), AUTO);
+        styles.items.insert(3089, "Rabadon's".into());
+        let cards = offered(&pack, &styles, &reasons);
+        assert_eq!((cards[1].destiny.clone(), cards[1].note.as_deref()), (vec![], AUTO), "renamed since");
+        let (pack, styles, reasons) = destiny_offer('S', vec![], AUTO);
+        let cards = offered(&pack, &styles, &reasons);
+        assert_eq!((cards[1].destiny.clone(), cards[1].note.as_deref()), (vec![], AUTO), "an older list");
+        let (pack, mut styles, reasons) = destiny_offer('S', two(), AUTO);
+        styles.styles[0].core.push(WEAPON_OF_DESTINY);
+        let cards = offered(&pack, &styles, &reasons);
+        assert_eq!(cards[1].note.as_deref(), Some("Unlocks Missile loop"), "a style's note comes first");
+        assert_eq!(cards[1].destiny, vec![], "a style's note");
+    }
+
+    #[test]
+    fn with_no_note_the_weapon_of_destiny_card_shows_its_candidates() {
+        let best = vec![DestinyItem { id: 3118, rate: Some(5140), built: false, best: true }];
+        let (pack, mut styles, reasons) = destiny_offer('S', best, None);
+        styles.champions.get_mut(&1).unwrap().wod.clear();
+        let cards = offered(&pack, &styles, &reasons);
+        assert_eq!(
+            (candidates(&cards[1]), cards[1].note.as_deref()),
+            (vec![(3118, Some(5140))], None),
+            "best only"
+        );
+        let (pack, styles, reasons) = destiny_offer('S', two(), None);
+        let cards = offered(&pack, &styles, &reasons);
+        assert_eq!(candidates(&cards[1]), vec![(3089, Some(5290)), (3118, Some(5140))], "its line left out");
+        let (pack, styles, reasons) = destiny_offer('S', vec![], None);
+        assert_eq!(offered(&pack, &styles, &reasons)[1].destiny, vec![], "an older list, no note");
     }
 }

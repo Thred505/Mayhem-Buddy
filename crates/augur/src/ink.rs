@@ -33,7 +33,7 @@ pub fn of(overlay: &Overlay) -> Vec<Rect> {
     let mut ink = Vec::new();
     for card in cards {
         // A card's strip holds all of its marks, whatever they say.
-        let Card { frame, grade: _, win_rate: _, note: _ } = card;
+        let Card { frame, grade: _, win_rate: _, note: _, destiny: _ } = card;
         let m = place::card(*frame, s);
         let grade = egui::Rect::from_center_size(m.grade, vec2(s.len(GRADE_CELL.x), s.len(GRADE_CELL.y)));
         let stroke = egui::Rect::from_min_size(m.stroke, vec2(s.len(STROKE_BOX.x), s.len(STROKE_BOX.y)));
@@ -158,6 +158,7 @@ mod tests {
     use augur_core::combo::{ChainCount, Progress, Track};
     use augur_core::geometry::{Layout, PickAt, band_rows, capture_rect, card_frames, click_areas};
     use augur_core::icons::Icons;
+    use augur_core::notes::DestinyChoice;
     use augur_core::overlay::{Grade, Item, PickWhy};
     use augur_core::presence::RIM_ROWS;
     use augur_core::settings::{CARD_SIZES, CardLook, Choice, STEP, TRACKER_SIZES};
@@ -175,11 +176,15 @@ mod tests {
         Rect { x: 0, y: 0, w, h }
     }
 
-    /// Cards up: every card lettered, rated and noted, and two lines above them.
+    /// Cards up: every card lettered, rated and noted, and two lines above them. The few-games card
+    /// and the last are Weapon of Destiny's, its two candidates' icons and rates in the note's place
+    /// (on the note's second row and its first).
     fn with_cards(c: Rect, layout: Layout) -> Overlay {
         let frames = card_frames(Rect { x: 0, y: 0, ..c }, layout);
-        let row =
-            Rect { w: frames[frames.len() - 1].x + frames[frames.len() - 1].w - frames[0].x, ..frames[0] };
+        let last = frames.len() - 1;
+        let row = Rect { w: frames[last].x + frames[last].w - frames[0].x, ..frames[0] };
+        let choice = |id, name: &str, rate| DestinyChoice { item: Item { id, name: name.into() }, rate };
+        let destiny = vec![choice(4629, "Cosmic Drive", Some(5290)), choice(3118, "Malignance", Some(5140))];
         let cards = frames
             .into_iter()
             .enumerate()
@@ -188,6 +193,7 @@ mod tests {
                 grade: if k == 1 { Grade::FewGames } else { Grade::Letter('S') },
                 win_rate: Some(54.2),
                 note: Some(NOTE.into()),
+                destiny: if k == 1 || k == last { destiny.clone() } else { vec![] },
             })
             .collect();
         Overlay {
