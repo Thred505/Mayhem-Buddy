@@ -262,8 +262,10 @@ BUILD_ROWS = [
      None),
     ("a champion never offered a style's card", r"^style \S+: .+ is never offered .+, a (core|support) card$",
      "list", None),
+    ("Destiny shows for champions but AramHex gave none of them a win rate (its wins field may be missing)",
+     r"^Destiny: [1-9]\d* champions; .*; rates AramHex 0, ", "stop", None),
     ("Destiny", r"^Destiny: \d+ champions; AramMeta's pick shows for \d+ \(\d+ the same item as AramHex's\); rates "
-     r"AramHex \d+, AramMeta \d+, none \d+; left out: under [0-9.]+: \d+, not sold: \d+$", "head", None),
+     r"AramHex \d+, (AramMeta \d+, )?none \d+; left out: under [0-9.]+: \d+, not sold: \d+$", "head", None),
     ("AramMeta's commit", r"^AramMeta [0-9a-f]{40} \(\S+\), patch [0-9.]+$", "head", None),
     ("AramMeta's picks", r"^AramMeta picks: \d+, carried over \d+, unread \d+$", "head", None),
     ("a data file written", r"^Wrote data/(styles\.json v\d+ \(|icons\.bin \(|reasons\.json v\d+ \(|starter\.json: )",

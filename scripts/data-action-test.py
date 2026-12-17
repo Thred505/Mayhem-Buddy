@@ -860,6 +860,22 @@ class Classify(unittest.TestCase):
                 else:
                     self.publishes(r)
 
+    def test_classify_21a_the_destiny_line(self):
+        old = "rates AramHex 171, AramMeta 87, none 0"
+        new = "rates AramHex 171, none 87"
+        r = Report(self)
+        r.replace("build.txt", old, new)
+        self.publishes(r)
+        for rates in ("rates AramHex 0, AramMeta 87, none 78", "rates AramHex 0, none 165"):
+            with self.subTest(rates=rates):
+                r = Report(self)
+                r.replace("build.txt", old, rates)
+                self.stops(r, "Destiny: 165 champions;", rates)
+        r = Report(self)
+        r.replace("build.txt", "Destiny: 165 champions;", "Destiny: 0 champions;")
+        r.replace("build.txt", old, "rates AramHex 0, none 0")
+        self.publishes(r)
+
     def test_classify_22_breaks(self):
         missing = os.path.join(tempfile.gettempdir(), "no-such-report-x")
         self.assertEqual(run("classify", missing, ACCEPTED).returncode, 2)
