@@ -455,16 +455,8 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
         }
     }
 
-    // What Augur will load must load whole, and the file's layout must change nothing in it.
     let json = file_text(&next);
-    let (mut check, warnings) = StylePack::from_json(&json)?;
-    if check != StylePack::from_json(&next.to_json())?.0 {
-        return Err("styles.json's layout changed what it holds".into());
-    }
-    let trimmed = check.retain_known(pack);
-    if let Some(w) = warnings.iter().chain(&trimmed).next() {
-        return Err(format!("the built list doesn't load cleanly: {w}"));
-    }
+    loads_cleanly(&json, &next, pack)?;
     let t = tally;
     let destiny_line = format!(
         "Destiny: {} champions; AramMeta's pick shows for {} ({} the same item as AramHex's); rates AramHex {}, \
@@ -472,6 +464,19 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
         t.champions, t.best, t.same, t.hex_rates, t.meta_rates, t.no_rates, t.thin, t.unsold
     );
     Ok(Built { styles: next, json, review, log, offered, held, fallback, destiny_line })
+}
+
+/// What Augur will load must load whole, and the file's layout must change nothing in it.
+fn loads_cleanly(json: &str, next: &StylePack, pack: &DataPack) -> Result<(), String> {
+    let (mut check, warnings) = StylePack::from_json(json)?;
+    if check != StylePack::from_json(&next.to_json())?.0 {
+        return Err("styles.json's layout changed what it holds".into());
+    }
+    let trimmed = check.retain_known(pack);
+    if let Some(w) = warnings.iter().chain(&trimmed).next() {
+        return Err(format!("the built list doesn't load cleanly: {w}"));
+    }
+    Ok(())
 }
 
 /// The list as `data/styles.json` holds it (`layout::one_line_lists`).
@@ -1818,6 +1823,31 @@ mod tests {
         f.starts.get_mut(&1).unwrap().on_path = false;
         let s = run_fixture(EDITS, None, &Auto::default(), &f).unwrap().styles;
         assert_eq!(s.champions[&1].starts, vec![sets[0].clone()]);
+    }
+
+    #[test]
+    fn a_built_list_that_loses_an_entry_on_load_doesnt_load_cleanly() {
+        let shipped = include_str!("../../../data/styles.json");
+        let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
+        let (list, _) = StylePack::from_json(shipped).unwrap();
+        assert_eq!(loads_cleanly(&file_text(&list), &list, &pack), Ok(()), "the shipped list");
+        // A path written in a shape the loader can't read, lost from the file and the list alike.
+        let mut v: serde_json::Value = serde_json::from_str(shipped).unwrap();
+        let (id, champion) = v["champions"]
+            .as_object_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|(_, c)| c["paths"].as_array().is_some_and(|p| !p.is_empty()))
+            .expect("a champion with paths");
+        let id = id.clone();
+        champion["paths"][0] = "3118".into();
+        let json = v.to_string();
+        let (lossy, _) = StylePack::from_json(&json).unwrap();
+        let e = loads_cleanly(&json, &lossy, &pack).unwrap_err();
+        let want = format!(
+            "the built list doesn't load cleanly: champion {id}: 1 item path(s) dropped (unreadable)"
+        );
+        assert_eq!(e, want);
     }
 
     #[test]
