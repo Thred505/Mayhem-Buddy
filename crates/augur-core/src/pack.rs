@@ -290,6 +290,17 @@ impl DataPack {
             .map_or(Tier::NoData, |b| Tier::from_char(*b as char))
     }
 
+    /// `tier`, but a letter with no number behind it (one from fewer games, `tiers::THIN_GAMES`)
+    /// reads as few games: for the data build, where some checks judge measured letters only. A pack
+    /// or champion without rates reads as `tier`, since there's nothing to tell them apart.
+    pub fn measured_tier(&self, champion_id: i64, augment_id: i64) -> Tier {
+        let tier = self.tier(champion_id, augment_id);
+        let letter = matches!(tier, Tier::S | Tier::A | Tier::B | Tier::C | Tier::D);
+        let row = self.rates.get(&champion_id);
+        let unnumbered = row.zip(self.augment_index(augment_id)).and_then(|(r, i)| r.get(i)) == Some(&0);
+        if letter && unnumbered { Tier::FewGames } else { tier }
+    }
+
     /// The win rate behind champion `champion_id`'s letter for `augment_id`, in percent (54.2).
     /// None without a letter (few games, no data), or without a number (a pack from before win
     /// rates, or a letter from fewer games).
@@ -501,6 +512,21 @@ mod tests {
         let loaded = DataPack::from_json(&json).unwrap();
         assert_eq!(loaded.win_rate(1, 1001), None);
         assert_eq!(loaded.tier(1, 1001), Tier::S);
+    }
+
+    #[test]
+    fn a_measured_tier_reads_a_letter_with_no_number_as_few_games() {
+        let mut pack = sample_pack();
+        assert_eq!(pack.measured_tier(1, 1001), Tier::S);
+        assert_eq!(
+            (pack.measured_tier(1, 1003), pack.measured_tier(1, 1004)),
+            (Tier::FewGames, Tier::NoData)
+        );
+        pack.rates.get_mut(&1).unwrap()[0] = 0;
+        assert_eq!((pack.tier(1, 1001), pack.measured_tier(1, 1001)), (Tier::S, Tier::FewGames));
+        // Without a rate row there's nothing to tell them apart.
+        pack.rates.remove(&1);
+        assert_eq!(pack.measured_tier(1, 1001), Tier::S);
     }
 
     #[test]

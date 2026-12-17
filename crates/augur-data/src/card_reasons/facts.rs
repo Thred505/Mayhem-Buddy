@@ -5,7 +5,7 @@
 use super::kit::{Kit, Slot};
 use super::tables::{self, ItemRow};
 use crate::deeparam::{DeepKit, Entry};
-use augur_core::pack::{self, DataPack};
+use augur_core::pack::{self, DataPack, Tier};
 use augur_core::styles::{ChampionData, Damage};
 use regex::Regex;
 use std::collections::BTreeMap;
@@ -246,20 +246,19 @@ impl Champion {
     }
 }
 
-/// Augment id -> the share of S and A among the champions with a letter (S to D) for it; 0 when
-/// none has one.
+/// Augment id -> the share of S and A among the champions with a measured letter (S to D with a
+/// number behind it, `DataPack::measured_tier`) for it; 0 when none has one.
 pub fn broad(pack: &DataPack) -> BTreeMap<i64, f64> {
     pack.augments
         .iter()
-        .enumerate()
-        .map(|(i, a)| {
-            let letters: Vec<u8> = pack
+        .map(|a| {
+            let letters: Vec<Tier> = pack
                 .tiers
-                .values()
-                .filter_map(|t| t.as_bytes().get(i).copied())
-                .filter(|b| b"SABCD".contains(b))
+                .keys()
+                .map(|&c| pack.measured_tier(c, a.id))
+                .filter(|t| matches!(t, Tier::S | Tier::A | Tier::B | Tier::C | Tier::D))
                 .collect();
-            let strong = letters.iter().filter(|b| matches!(b, b'S' | b'A')).count();
+            let strong = letters.iter().filter(|t| matches!(t, Tier::S | Tier::A)).count();
             (a.id, strong as f64 / letters.len().max(1) as f64)
         })
         .collect()
@@ -586,6 +585,21 @@ mod tests {
             archmage: None,
         });
         assert!(armored.armor_scaling && !armored.mr_scaling && !armored.moves_sure);
+    }
+
+    #[test]
+    fn broad_leaves_out_letters_from_fewer_games() {
+        // As below, with rates: C's D on One has no number (fewer games), so only S and A count.
+        let pack = DataPack::from_json(
+            r#"{"patch": "16.23", "aramhex_seq": 1,
+              "augments": [{"id": 1, "name": "One", "rarity": "gold"}, {"id": 2, "name": "Two", "rarity": "gold"}],
+              "champions": [{"id": 10, "name": "A", "alias": "A"}, {"id": 11, "name": "B", "alias": "B"},
+                            {"id": 12, "name": "C", "alias": "C"}],
+              "tiers": {"10": "S?", "11": "A-", "12": "D-"},
+              "rates": {"10": "5500 0", "11": "5200 0", "12": "0 0"}}"#,
+        )
+        .unwrap();
+        assert_eq!(broad(&pack)[&1], 1.0);
     }
 
     #[test]

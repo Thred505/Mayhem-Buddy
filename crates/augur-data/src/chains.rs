@@ -268,6 +268,35 @@ pub fn build(input: &Inputs) -> Auto {
         f.members.retain(|m| pack.tier(f.champion, *m) != Tier::NoData);
         f.dropped = before - f.members.len();
     }
+    // The chains the gate drops only for letters from fewer games (a D with no number behind it),
+    // named in the build log under its counts, sorted by champion; a chain two sources give in the
+    // same order is named once.
+    let fewer_games: BTreeSet<String> = found
+        .iter()
+        .filter(|f| f.members.len() >= 2)
+        .filter_map(|f| {
+            let failing: Vec<i64> =
+                f.members.iter().copied().filter(|m| !passes(pack, f.champion, *m)).collect();
+            let thin = |m: &i64| {
+                pack.tier(f.champion, *m) == Tier::D && pack.measured_tier(f.champion, *m) == Tier::FewGames
+            };
+            (!failing.is_empty() && failing.iter().all(thin)).then(|| {
+                let name = |id: &i64| pack.augment(*id).map_or(String::new(), |a| a.name.clone());
+                let champion = pack
+                    .champions
+                    .iter()
+                    .find(|c| c.id == f.champion)
+                    .map_or(String::new(), |c| c.name.clone());
+                let members: Vec<String> = f.members.iter().map(name).collect();
+                let weak: Vec<String> = failing.iter().map(|m| format!("{} D", name(m))).collect();
+                format!(
+                    "  Tier gate, letter from fewer games: {champion}: {} ({})",
+                    members.join(" + "),
+                    weak.join(", ")
+                )
+            })
+        })
+        .collect();
     let before = found.len();
     found.retain(|f| f.members.len() >= 2 && f.members.iter().all(|m| passes(pack, f.champion, *m)));
     let gated = before - found.len();
@@ -422,6 +451,7 @@ pub fn build(input: &Inputs) -> Auto {
              rescued {rescued} chains by dropping {never_offered} never-offered augments."
         ),
     ];
+    auto.log.extend(fewer_games);
     auto.log.extend(renamed);
     auto
 }
@@ -499,12 +529,15 @@ mod tests {
     }
 
     fn run(combos: &[Combo], aramkit: &[(i64, Vec<[i64; 2]>)]) -> Auto {
-        let pack = DataPack::from_json(PACK).unwrap();
+        run_on(&DataPack::from_json(PACK).unwrap(), combos, aramkit)
+    }
+
+    fn run_on(pack: &DataPack, combos: &[Combo], aramkit: &[(i64, Vec<[i64; 2]>)]) -> Auto {
         let roles = BTreeMap::from([(80, vec!["fighter".to_string()]), (22, vec!["marksman".to_string()])]);
         let aramkit: BTreeMap<i64, Vec<[i64; 2]>> = aramkit.iter().cloned().collect();
         let refs = |id: i64| format!("ak/{id}.json");
         build(&Inputs {
-            pack: &pack,
+            pack,
             roles: &roles,
             combos,
             aramkit: &aramkit,
@@ -552,6 +585,56 @@ mod tests {
         );
         assert_eq!(a.styles.iter().map(members).collect::<Vec<_>>(), vec![vec![2, 6]]);
         assert!(a.log[1].contains("2 chains by the tier gate"), "{:?}", a.log);
+    }
+
+    #[test]
+    fn the_log_names_the_chains_a_letter_from_fewer_games_drops() {
+        // Archmage (5) is D on Pantheon with no number behind it (fewer games); Tank Engine (2) is D
+        // on Tryndamere with a number. The gate drops both chains; only Pantheon's is named.
+        let mut pack = DataPack::from_json(PACK).unwrap();
+        pack.rates.insert(80, vec![5500, 5300, 5000, 4800, 0, 0]);
+        pack.rates.insert(23, vec![5200, 4500, 0, 0, 0, 0]);
+        let combos = [
+            combo(1, "Pantheon", &["Tank Engine", "Archmage"], &[]),
+            combo(2, "Tryndamere", &["Steel Your Heart", "Tank Engine"], &[]),
+        ];
+        let a = run_on(&pack, &combos, &[]);
+        assert!(a.styles.is_empty());
+        assert!(a.log[1].contains("2 chains by the tier gate"), "{:?}", a.log);
+        let named: Vec<&String> = a.log.iter().filter(|l| l.contains("letter from fewer games")).collect();
+        assert_eq!(
+            named,
+            ["  Tier gate, letter from fewer games: Pantheon: Tank Engine + Archmage (Archmage D)"]
+        );
+        assert_eq!(a.log.iter().position(|l| l == named[0]), Some(2), "right under the counts: {:?}", a.log);
+    }
+
+    #[test]
+    fn a_chain_with_two_letters_from_fewer_games_names_both() {
+        // Heavy Hitter (4) and Archmage (5) are both D on Pantheon with no number behind them.
+        let mut pack = DataPack::from_json(PACK).unwrap();
+        pack.tiers.insert(80, "SABDD?".into());
+        pack.rates.insert(80, vec![5500, 5300, 5000, 0, 0, 0]);
+        let a = run_on(&pack, &[combo(1, "Pantheon", &["Heavy Hitter", "Archmage"], &[])], &[]);
+        let named: Vec<&String> = a.log.iter().filter(|l| l.contains("letter from fewer games")).collect();
+        assert_eq!(
+            named,
+            [
+                "  Tier gate, letter from fewer games: Pantheon: Heavy Hitter + Archmage (Heavy Hitter D, Archmage D)"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_chain_with_a_numbered_d_besides_the_thin_one_is_not_named() {
+        // On Tryndamere, Tank Engine (2) is D with a number and Goliath (3) D without one: the
+        // chain drops whatever the thin letter says, so it isn't named.
+        let mut pack = DataPack::from_json(PACK).unwrap();
+        pack.tiers.insert(23, "ADD---".into());
+        pack.rates.insert(23, vec![5200, 4500, 0, 0, 0, 0]);
+        let a = run_on(&pack, &[combo(1, "Tryndamere", &["Tank Engine", "Goliath"], &[])], &[]);
+        assert!(a.styles.is_empty());
+        assert!(!a.log.iter().any(|l| l.contains("letter from fewer games")), "{:?}", a.log);
     }
 
     #[test]
