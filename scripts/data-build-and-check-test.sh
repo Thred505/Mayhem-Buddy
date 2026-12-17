@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# Tests for scripts/data-build-and-check.sh, on temp clones of this repo with a fake cargo, a fake
+# augur-data and a fake indexes script first on the path. No network. Run: bash scripts/data-build-and-check-test.sh
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/.." && pwd)
+fix="$here/testdata/data-action"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+passed=0
+failed=0
+ok() { passed=$((passed + 1)); }
+not_ok() {
+  failed=$((failed + 1))
+  printf 'not ok: %s\n' "$1"
+  [[ -n ${2:-} ]] && printf '%s\n' "$2" | head -30
+}
+# check <name> <command...>: ok when the command succeeds.
+check() {
+  local name=$1
+  shift
+  if "$@" > /dev/null 2>&1; then ok; else not_ok "$name"; fi
+}
+
+fakes="$tmp/fakes"
+mkdir -p "$fakes"
+cat > "$fakes/cargo" << FAKE
+#!/usr/bin/env bash
+echo "\$*" >> "\$FAKE_LOG"
+case \$1 in
+build)
+  if [[ -n \${FAKE_COMPILE_FAIL:-} ]]; then echo "error: could not compile"; exit 101; fi
+  echo "   Compiling augur-data v0.0.0"
+  echo "warning: something"
+  ;;
+test)
+  if [[ \$* == *"--test coverage"* ]]; then
+    cp "$fix/coverage.txt" "\$COVER_OUT"
+  elif [[ \$* == *"--workspace"* ]]; then
+    [[ -n \${FAKE_TOUCH:-} ]] && echo >> data/styles.json
+    echo "test result: ok. 1 passed"
+  fi
+  ;;
+*) exit 1 ;;
+esac
+FAKE
+# The fake build prints the fixture and changes data/ as the real one does: the list one version up,
+# the icons stamped with it.
+cat > "$fakes/augur-data" << FAKE
+#!/usr/bin/env bash
+cat "$fix/build.txt"
+[[ -n \${FAKE_BUILD_EXTRA:-} ]] && echo "\$FAKE_BUILD_EXTRA"
+if [[ -n \${FAKE_BUILD_FAIL:-} ]]; then echo "error: the build failed"; exit 1; fi
+python3 -I - << 'PY'
+import re, struct
+p = open("data/styles.json", encoding="utf-8").read()
+v = int(re.search(r'"version": (\d+)', p)[1]) + 1
+open("data/styles.json", "w", encoding="utf-8").write(re.sub(r'"version": \d+', f'"version": {v}', p, count=1))
+b = bytearray(open("data/icons.bin", "rb").read())
+b[4:12] = struct.pack("<Q", v)
+open("data/icons.bin", "wb").write(b)
+PY
+FAKE
+cat > "$fakes/indexes.sh" << FAKE
+#!/usr/bin/env bash
+n=\$(cat "\$FAKE_COUNT" 2> /dev/null || echo 0)
+echo \$((n + 1)) > "\$FAKE_COUNT"
+if [[ -n \${FAKE_MOVE:-} && \$n -ge 1 ]]; then echo "dd 16.24.2 | moved"; else cat "$fix/sources-before.txt"; fi
+FAKE
+chmod +x "$fakes"/*
+
+# mk <name>: a clean clone with the scripts under test committed, a report dir beside it.
+mk() {
+  local d="$tmp/$1"
+  mkdir -p "$d" && git clone -q "$repo" "$d/repo" || return 1
+  cp "$here/data-build-and-check.sh" "$here/data-build-and-check-test.sh" "$d/repo/scripts/" 2> /dev/null
+  (cd "$d/repo" && git add -A scripts && git -c user.name=t -c user.email=t@example.com commit -qm scripts --allow-empty) || return 1
+}
+# run <name> [VAR=value...]: runs the script in the clone; out.txt has stdout, code.txt its exit code.
+run() {
+  local d="$tmp/$1"
+  shift
+  (cd "$d/repo" && env PATH="$fakes:$PATH" AUGUR_DATA_BIN="$fakes/augur-data" FAKE_LOG="$d/cargo.log" \
+    FAKE_COUNT="$d/count" DECIDE_WHY="a new patch" "$@" \
+    bash scripts/data-build-and-check.sh "$d/report" "$fakes/indexes.sh" > "$d/out.txt" 2> "$d/err.txt"
+  echo $? > "$d/code.txt")
+}
+# expect <name> <got> <want> [detail]: ok when they match.
+expect() {
+  if [[ $2 == "$3" ]]; then ok; else not_ok "$1 (got '$2', wanted '$3')" "${4:-}"; fi
+}
+code() { cat "$tmp/$1/code.txt"; }
+verdict() { cat "$tmp/$1/report/verdict.txt" 2> /dev/null; }
+
+# 1. A clean run publishes.
+mk clean && run clean
+expect "clean run exits 0" "$(code clean)" 0  "$(cat "$tmp/clean/err.txt")"
+expect "clean run says publish" "$(verdict clean)" publish  "$(cat "$tmp/clean/report/report.md" 2> /dev/null)"
+check "build.txt is the builder's own output only" cmp "$fix/build.txt" "$tmp/clean/report/build.txt"
+check "manifest lists every data file, after the build" bash -c "
+  cd '$tmp/clean/repo' && find data -type f | sort | xargs sha256sum | cmp - '$tmp/clean/report/manifest.txt'"
+check "the manifest was taken after the build" bash -c "cd '$tmp/clean/repo' && sha256sum -c --quiet '$tmp/clean/report/manifest.txt' && ! grep -q \$(git show HEAD:data/styles.json | sha256sum | cut -c1-64) '$tmp/clean/report/manifest.txt'"
+check "data/ holds the new list" bash -c "[[ \$(jq .version '$tmp/clean/repo/data/styles.json') == 15 ]]"
+check "guards.txt has both the files and the paths rows" bash -c "grep -q '^PASS 6 JSON' '$tmp/clean/report/guards.txt' && grep -q '^PASS 5 only data/' '$tmp/clean/report/guards.txt'"
+check "the exit files are all 0" bash -c "cd '$tmp/clean/report' && cat build.exit guards.exit summary.exit coverage.exit uniq.exit renames.exit diff.exit tests.exit | grep -qv 0 && exit 1 || exit 0"
+check "same-after-tests says same" bash -c "[[ \$(cat '$tmp/clean/report/same-after-tests.txt') == same ]]"
+check "why.txt holds the reason" bash -c "[[ \$(cat '$tmp/clean/report/why.txt') == 'a new patch' ]]"
+check "key.txt holds a key" bash -c "[[ \$(cat '$tmp/clean/report/key.txt') =~ ^[0-9a-f]{64}$ ]]"
+check "sources.txt has the sources line and the AramMeta line" bash -c "[[ \$(wc -l < '$tmp/clean/report/sources.txt') == 2 ]]"
+check "the cargo runs are locked and crate-scoped" bash -c "grep -q 'build --release --locked -p augur-data' '$tmp/clean/cargo.log' && grep -q 'test --locked -p augur-data --test coverage' '$tmp/clean/cargo.log' && grep -q 'test --locked --workspace' '$tmp/clean/cargo.log'"
+
+# 2. A dirty checkout is exit 2, with nothing built.
+mk dirty && echo x >> "$tmp/dirty/repo/README.md" && run dirty
+expect "dirty checkout exits 2" "$(code dirty)" 2
+check "a dirty checkout built nothing" bash -c "[[ ! -e '$tmp/dirty/cargo.log' && ! -e '$tmp/dirty/report/build.txt' ]]"
+
+# 3. A compile error is exit 2.
+mk compile && run compile FAKE_COMPILE_FAIL=1
+expect "compile error exits 2" "$(code compile)" 2
+check "the compile error is printed between markers" bash -c "grep -q 'could not compile' '$tmp/compile/out.txt' && grep -q '^::stop-commands::' '$tmp/compile/out.txt'"
+
+# 4. A build that exits 1 stops, with no guards.
+mk fail && run fail FAKE_BUILD_FAIL=1
+expect "failed build still exits 0" "$(code fail)" 0
+expect "failed build says stop" "$(verdict fail)" stop
+check "a failed build has no guards.txt" bash -c "[[ ! -e '$tmp/fail/report/guards.txt' && ! -e '$tmp/fail/report/manifest.txt' ]]"
+check "a failed build ran no tests" bash -c "! grep -q test '$tmp/fail/cargo.log'"
+
+# 5. A source that moves during the build stops, as transient.
+mk moved && run moved FAKE_MOVE=1
+expect "a source that moved says stop" "$(verdict moved)" stop
+check "a moved source is transient" bash -c "[[ \$(cat '$tmp/moved/report/transient.txt') == true ]]"
+
+# 6. Tests that change data/ stop the run.
+mk touch && run touch FAKE_TOUCH=1
+expect "tests that touch data/ say stop" "$(verdict touch)" stop
+check "the reason is data changed during the tests" grep -q 'data/ changed during the tests' "$tmp/touch/report/reasons.txt"
+
+# 7. A workflow command in the build output is printed only between stop-commands markers.
+mk cmd && run cmd 'FAKE_BUILD_EXTRA=::warning::x'
+check "the command line is inside the markers" bash -c "
+  awk '/^::stop-commands::/ {on=1; next} /^::[0-9a-f]+::\$/ {on=0; next} /^::warning::x\$/ {print on ? \"in\" : \"out\"}' '$tmp/cmd/out.txt' | sort -u | grep -qx in &&
+  ! awk '/^::stop-commands::/ {on=1; next} /^::[0-9a-f]+::\$/ {on=0; next} /^::warning::x\$/ {print on ? \"in\" : \"out\"}' '$tmp/cmd/out.txt' | grep -qx out"
+check "the markers pair up" bash -c "[[ \$(grep -c '^::stop-commands::' '$tmp/cmd/out.txt') == \$(grep -c '^::[0-9a-f]\{16\}::\$' '$tmp/cmd/out.txt') ]]"
+
+printf 'data-build-and-check-test: %d passed, %d failed\n' "$passed" "$failed"
+((failed == 0))
