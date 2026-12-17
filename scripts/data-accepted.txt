@@ -1,0 +1,27 @@
+# Lines the data workflow may publish past. A build line no rule passes on its own stops the
+# publish unless its key is here, one key a line, compared exactly:
+#   a build line: the line without its leading and trailing blanks, each number written as #
+#   a coverage row: shared <auto id> ~ <hand id>: <cards>
+#   Start churn: start-churn <ARAMKit data path> rule <N>
+#   a weaker ARAMKit set: aramkit-set <ARAMKit data path>
+# A stopped run lists the keys that would accept it in accept-keys.txt; add one here only in a
+# reviewed commit. A line whose first non-blank character is # is a comment.
+
+# Yasuo's Start leans to AP over his AD build; the Start stays as the data has it.
+review: Start: Yasuo (AD) wins more with AP: Cloak of Agility, Amplifying Tome ×# (#) over B. F. Sword (#)
+
+# skip_auto ids no auto chain has now, kept so a chain that comes back stays out.
+skip_auto: no auto entry is called auto-lucian-big-shot-jeweled-bracelet any more
+skip_auto: no auto entry is called auto-rammus-armored-impact-the-boom-and-the-bass any more
+skip_auto: no auto entry is called auto-aatrox-infinite-recursion-one-hit-wonder any more
+skip_auto: no auto entry is called auto-varus-master-of-duality-marksmage any more
+skip_auto: no auto entry is called auto-cassiopeia-overflow-blue-barrier any more
+skip_auto: no auto entry is called auto-taric-protein-shake-enchanting-butterflies any more
+skip_auto: no auto entry is called auto-taliyah-eureka-one-hit-wonder any more
+skip_auto: no auto entry is called auto-aurora-don-t-blink-shadow-runner any more
+
+# No name fits Corki's chain on a card's note, so it stays out.
+auto-corki-jeweled-gauntlet-draw-your-sword: no name fits a card's note; left out
+
+# DeepARAM's catalog has no Surge Field; its card reasons come from its text.
+reasons: DeepARAM's catalog has no entry for Surge Field; it gets text facts only

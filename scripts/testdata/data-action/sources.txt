@@ -1,0 +1,2 @@
+dd 16.24.1 | cd 16.24.8469498+branch.releases-16-24.content.release | aramhex 16.24 seq 27 | aramkit data/16.24-20261215-9ef25a21d7a7 | rule 9
+AramMeta 6213ca62c25960210246437921148ee3a8a1255f (https://github.com/Lanternko/arammeta), patch 16.24

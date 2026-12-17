@@ -1,0 +1,62 @@
+COVER list v15: 307 styles (60 with a star)
+COVER star x star start overlaps (must be 0): 0
+COVER invisible (must be 0; re-check each by hand): 0
+COVER never star Unlocks: 36
+  NEVER Twisted Fate: pocket-slayer
+  NEVER Xin Zhao: duality-xin
+  NEVER Urgot: melee-urgot
+  NEVER Vladimir: speed-is-damage
+  NEVER Fiddlesticks: pocket-slayer
+  NEVER Alistar: armored-medic
+  NEVER Soraka: armored-medic
+  NEVER Tryndamere: pocket-slayer
+  NEVER Twitch: pocket-slayer
+  NEVER Karthus: ult-encore
+  NEVER Anivia: long-shot
+  NEVER Irelia: spell-blade-irelia
+  NEVER Janna: ult-encore
+  NEVER Gangplank: pocket-slayer
+  NEVER Caitlyn: pocket-slayer
+  NEVER Malphite: ult-encore
+  NEVER Katarina: spin-cycle
+  NEVER Rumble: pocket-slayer
+  NEVER Heimerdinger: pet-army
+  NEVER Udyr: pocket-slayer
+  NEVER Ezreal: pocket-slayer
+  NEVER Graves: pocket-slayer
+  NEVER Draven: pocket-slayer
+  NEVER Hecarim: ult-encore
+  NEVER Quinn: pocket-slayer
+  NEVER Kai'Sa: duality-loop
+  NEVER Senna: pocket-slayer
+  NEVER Ekko: pocket-slayer
+  NEVER Ekko: ult-encore
+  NEVER Yuumi: healing-hurts
+  NEVER Bard: pocket-slayer
+  NEVER Ambessa: pocket-slayer
+  NEVER Mel: pocket-slayer
+  NEVER Lillia: speed-is-damage
+  NEVER Lillia: one-big-spell
+  NEVER Gwen: pocket-slayer
+COVER auto x hand sharing 2+ members: 21
+  SHARED Sion [kept] auto-sion-apex-inventor-celestial-body ~ lethal-juggernaut: Goliath, Steel Your Heart
+  SHARED Soraka [kept] auto-soraka-critical-healing-all-for-you ~ healing-hurts: Critical Healing, Protein Shake
+  SHARED Miss Fortune [kept] auto-missfortune-eureka-ice-cold ~ mana-battery: Mind to Matter, Ocean Soul
+  SHARED Morgana [kept] auto-morgana-mind-to-matter-ocean-soul ~ mana-battery: Mind to Matter, Ocean Soul, Overflow
+  SHARED Karthus [kept] auto-karthus-mind-to-matter-ocean-soul ~ mana-battery: Mind to Matter, Ocean Soul
+  SHARED Anivia [kept] auto-anivia-eureka-recursion ~ one-big-spell: Recursion, Infinite Recursion
+  SHARED Irelia [kept] auto-irelia-dashing-ethereal-weapon ~ spell-blade-irelia: Ethereal Weapon, Mystic Punch
+  SHARED Veigar [kept] auto-veigar-eureka-recursion ~ stack-forever: Shrink Engine, Infinite Recursion
+  SHARED Veigar [kept] auto-veigar-eureka-recursion ~ one-big-spell: Recursion, Infinite Recursion
+  SHARED Trundle [kept] auto-trundle-recursion-shrink-engine ~ one-big-spell: Recursion, Infinite Recursion, Purist - Caster
+  SHARED Jarvan IV [kept] auto-jarvaniv-dive-bomber-from-beginning-to-end ~ kamikaze: Dive Bomber, Clown College
+  SHARED Ezreal [kept] auto-ezreal-mystic-punch-recursion ~ one-big-spell: Recursion, Infinite Recursion, Purist - Caster
+  SHARED Fizz [kept] auto-fizz-eureka-recursion ~ one-big-spell: Recursion, Infinite Recursion
+  SHARED Syndra [kept] auto-syndra-eureka-recursion ~ one-big-spell: Recursion, Infinite Recursion
+  SHARED Aurelion Sol [kept] auto-aurelionsol-recursion-shrink-engine ~ stack-forever: Shrink Engine, Infinite Recursion
+  SHARED Aurelion Sol [kept] auto-aurelionsol-recursion-shrink-engine ~ one-big-spell: Recursion, Infinite Recursion
+  SHARED Aurelion Sol [kept] auto-aurelionsol-mind-to-matter-ocean-soul ~ mana-battery: Mind to Matter, Ocean Soul
+  SHARED Kai'Sa [kept] auto-kaisa-ethereal-weapon-master-of-duality ~ duality-loop: Master of Duality, Marksmage
+  SHARED Seraphine [kept] auto-seraphine-recursion-slap-around ~ one-big-spell: Recursion, Infinite Recursion
+  SHARED Tahm Kench [kept] auto-tahmkench-eureka-goliath ~ big-tahm: Goliath, Mad Scientist
+  SHARED Ambessa [kept] auto-ambessa-dive-bomber-giant-slayer ~ kamikaze: Dive Bomber, Clown College

@@ -2,11 +2,14 @@
 """Tests for scripts/data-action.py, on fixtures written to temp dirs. Standard library only.
 
     python3 -I scripts/data-action-test.py
+The classify cases run on scripts/testdata/data-action/, a real build's report folder.
 """
 
+import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,6 +17,8 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "data-action.py")
+FIXTURES = os.path.join(HERE, "testdata", "data-action")
+ACCEPTED = os.path.join(HERE, "data-accepted.txt")
 PATH_OLD = "data/16.24-20261215-9ef25a21d7a7"
 PATH_NEW = "data/16.24-20261217-aaaaaaaaaaaa"
 TREE = "a" * 40
@@ -290,6 +295,575 @@ class Args(unittest.TestCase):
     def test_bad_argument(self):
         self.assertEqual(run("decide", "--age-days", "x").returncode, 2)
         self.assertEqual(run("nonsense").returncode, 2)
+
+
+def load_module():
+    sys.dont_write_bytecode = True  # no __pycache__ beside the scripts
+    spec = importlib.util.spec_from_file_location("data_action", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def word(*parts):
+    """A word the repo's commit scan refuses, put together here so this file doesn't hold it."""
+    return "".join(parts)
+
+
+# What the build-and-check script writes only once the build exited 0.
+POST_BUILD = ("guards.txt", "guards.exit", "summary.txt", "summary.exit", "coverage.txt", "coverage.exit", "uniq.txt",
+              "uniq.exit", "renames.txt", "renames.exit", "diff.txt", "diff.exit", "tests.txt", "tests.exit",
+              "same-after-tests.txt", "same-as-before.txt", "message.txt", "sources.txt", "after")
+OUTPUTS = ("verdict.txt", "transient.txt", "reasons.txt", "accept-keys.txt", "report.md", "body.txt", "notice.md")
+DATA_PATH = "data/16.24-20261215-9ef25a21d7a7"
+SOURCES_LINE = ("dd 16.24.1 | cd 16.24.8469498+branch.releases-16-24.content.release | aramhex 16.24 seq 27"
+                f" | aramkit {DATA_PATH} | rule 9")
+STAGES = ("Data Dragon and CommunityDragon versions…",
+          "Patch 16.24: Data Dragon 16.24.1, CommunityDragon's 16.24 folder.",
+          "CommunityDragon augment and champion lists…", "AramHex stats…")
+FENCED = re.compile(r"^```text\n(.*?)^```$", re.S | re.M)
+
+
+class Run:
+    """classify's exit code, printed values and the files it wrote."""
+
+    def __init__(self, p, folder):
+        self.code, self.out, self.stderr, self.files = p.returncode, parse(p.stdout), p.stderr, {}
+        for name in OUTPUTS:
+            path = os.path.join(folder, name)
+            if os.path.exists(path):
+                with open(path, encoding="utf-8") as h:
+                    self.files[name] = h.read()
+
+    def file(self, name):
+        return self.files.get(name, "")
+
+    def verdict(self):
+        return self.file("verdict.txt").strip()
+
+    def transient(self):
+        return self.file("transient.txt").strip()
+
+    def quoted(self, name="report.md"):
+        return "\n".join(FENCED.findall(self.file(name)))
+
+
+class Report:
+    """A copy of the fixture report folder in a temp dir, to change one thing in."""
+
+    def __init__(self, test):
+        tmp = tempfile.TemporaryDirectory()
+        test.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.dir = os.path.join(tmp.name, "report")
+        shutil.copytree(FIXTURES, self.dir)
+        self.accepted = ACCEPTED
+
+    def path(self, name):
+        return os.path.join(self.dir, name)
+
+    def read(self, name):
+        with open(self.path(name), encoding="utf-8") as h:
+            return h.read()
+
+    def write(self, name, text):
+        with open(self.path(name), "w", encoding="utf-8") as h:
+            h.write(text)
+
+    def append(self, name, *lines):
+        self.write(name, self.read(name) + "".join(line + "\n" for line in lines))
+
+    def replace(self, name, old, new):
+        text = self.read(name)
+        assert old in text, old
+        self.write(name, text.replace(old, new))
+
+    def remove(self, name):
+        path = self.path(name)
+        shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
+
+    def fail_build(self, *lines, code=1):
+        """What the build-and-check script leaves when the build exits non-zero: no check ran."""
+        self.write("build.txt", "".join(line + "\n" for line in STAGES + lines))
+        self.write("build.exit", f"{code}\n")
+        for name in POST_BUILD:
+            self.remove(name)
+
+    def accept(self, *keys, crlf=False):
+        with open(ACCEPTED, encoding="utf-8") as h:
+            text = h.read() + "".join(k + "\n" for k in keys)
+        self.accepted = os.path.join(self.tmp, "accepted.txt")
+        with open(self.accepted, "w", encoding="utf-8", newline="") as h:
+            h.write(text.replace("\n", "\r\n") if crlf else text)
+
+    def digest(self, where, **kw):
+        path = self.path(f"{where}/sources/aramkit.json")
+        with open(path, encoding="utf-8") as h:
+            d = json.load(h)
+        d.update(kw)
+        with open(path, "w", encoding="utf-8") as h:
+            json.dump(d, h)
+
+    def classify(self):
+        return Run(run("classify", self.dir, self.accepted), self.dir)
+
+
+class Classify(unittest.TestCase):
+    def stops(self, r, *want, transient="false"):
+        res = r.classify()
+        self.assertEqual((res.code, res.verdict(), res.out.get("verdict")), (1, "stop", "stop"),
+                         res.file("report.md") + res.stderr)
+        self.assertEqual((res.transient(), res.out.get("transient")), (transient, transient), res.file("report.md"))
+        for w in want:
+            self.assertIn(w, res.quoted())
+        return res
+
+    def publishes(self, r):
+        res = r.classify()
+        self.assertEqual((res.code, res.verdict(), res.out.get("verdict")), (0, "publish", "publish"),
+                         res.file("report.md") + res.stderr)
+        self.assertEqual((res.transient(), res.out.get("transient")), ("false", "false"))
+        return res
+
+    def test_classify_01_the_rehearsal_publishes(self):
+        res = self.publishes(Report(self))
+        body = res.file("body.txt")
+        lines = body.splitlines()
+        self.assertEqual(lines[0], "Data: refresh for patch 16.24 (AramHex seq 27)")
+        self.assertIn("styles v15, reasons v11", lines[1:4])
+        head, _, listed = body.partition("\nListed:\n")
+        for want in (SOURCES_LINE, "Destiny: 165 champions; AramMeta's pick shows for 136",
+                     "AramMeta 6213ca62c25960210246437921148ee3a8a1255f", "ARAMKit set: " + DATA_PATH,
+                     "Tier spread: S 8.4%"):
+            self.assertIn(want, head)
+        count = lambda pattern: len(re.findall(pattern, listed, re.M))
+        self.assertEqual(count(r"^  review: archmage-loop: .+ \(.+\)$"), 23)
+        self.assertEqual(count(r"^  auto-\S+: \".+\" doesn't fit a card's note; named \".+\"$"), 2)
+        self.assertEqual(count(r"^  style \S+: .+ is never offered .+, a support card$"), 17)
+        self.assertEqual(count(r"^  Tier gate, letter from fewer games: "), 3)
+        self.assertEqual(count(r"^  SHARED .+ \[kept\] "), 21)
+        self.assertEqual(count(r"^  NEVER "), 36)
+        self.assertEqual(count(r" -> "), 0)  # no other name changes in the fixture
+        for accepted in ("Yasuo", "skip_auto", "auto-corki", "Surge Field"):
+            self.assertNotIn(accepted, body)
+        self.assertEqual(res.out["notice"], "false")
+        self.assertNotIn("notice.md", res.files)
+        self.assertEqual((res.file("reasons.txt"), res.file("accept-keys.txt")), ("", ""))
+        self.assertIn(SOURCES_LINE, res.quoted())
+        self.assertIn("ARAMKit rule 8 -> 9", res.quoted())
+
+    def test_classify_01_every_build_line_has_a_row(self):
+        r = Report(self)
+        r.accepted = os.path.join(r.tmp, "none.txt")
+        with open(r.accepted, "w", encoding="utf-8") as h:
+            h.write("# nothing accepted\n")
+        res = self.stops(r)
+        with open(ACCEPTED, encoding="utf-8") as h:
+            want = [x.strip() for x in h if x.strip() and not x.lstrip().startswith("#")]
+        self.assertEqual(len(want), 11)
+        self.assertCountEqual(res.file("accept-keys.txt").splitlines(), want)
+        unknown = load_module().BUILD_ROWS[-1][0]
+        self.assertNotIn(unknown, res.file("reasons.txt"))
+
+    def test_classify_01_unchanged_and_a_starter_only_change(self):
+        r = Report(self)
+        r.write("same-as-before.txt", "same\n")
+        res = r.classify()
+        self.assertEqual((res.code, res.verdict(), res.transient(), res.out["verdict"]),
+                         (0, "unchanged", "false", "unchanged"))
+        r.write("same-as-before.txt", "changed\n")
+        shutil.copy(r.path("before/styles.json"), r.path("after/styles.json"))
+        shutil.copy(r.path("before/sources/aramkit.json"), r.path("after/sources/aramkit.json"))
+        self.publishes(r)
+
+    def test_classify_02_download_errors(self):
+        url = "https://ddragon.leagueoflegends.com/api/versions.json"
+        bin_url = "https://raw.communitydragon.org/16.24/game/data/characters/ahri/ahri.bin.json"
+        for line, transient in (
+            (f"error: {url}: http status: 503", "true"),
+            (f"error: {url}: http status: 429", "true"),
+            (f"error: {url}: http status: 408", "true"),
+            (f"error: {url}: http status: 404", "false"),
+            (f"error: {url}: 2000000 bytes, over the 1048576-byte cap", "false"),
+            (f"error: {url}: io: larger than request limit", "false"),
+            (f"error: {url}: timeout: global", "false"),
+            ("error: ARAMKit champion 103: https://example.org/data/103.json: http status: 404 (what was read is "
+             "saved; the next build resumes)", "false"),
+            (f"error: CommunityDragon champion file for Ahri: {bin_url}: http status: 403; stopping (only a missing "
+             "file is skipped)", "false"),
+            (f"error: CommunityDragon champion file for Ahri: {bin_url}: http status: 503; stopping (only a missing "
+             "file is skipped)", "true"),
+            ("error: arammeta: https://example.org/refs: http status: 404; arammeta: "
+             "https://example.org/tier-list.json: http status: 503 (pinned with --arammeta-commit, so the build stops)",
+             "true"),
+        ):
+            with self.subTest(line=line):
+                r = Report(self)
+                r.fail_build(line)
+                self.stops(r, "the build stopped", line[:40], transient=transient)
+        r = Report(self)
+        r.fail_build(f"  {url}: http status: 503; trying again in 5 s",
+                     "error: ARAMKit data/16.24-20261212-e5df6e1fdb40: strong pairs for 45 champions, down from 105. "
+                     "Its format may have changed, so the digest isn't saved. If ARAMKit really has this little, "
+                     "delete data/sources/aramkit.json and build again to take it")
+        self.stops(r, "strong pairs for 45 champions", transient="false")
+
+    def test_classify_03_keyed_unless_every_reason_is_transient(self):
+        r = Report(self)
+        r.fail_build("error: AramHex hero_augments.json: champion 1, augment 2 has a win rate of 1.5 (3 wins in 2 "
+                     "games); not taking it")
+        self.stops(r, "has a win rate of", transient="false")
+        r = Report(self)
+        r.append("build.txt", "reasons: Ahri: no spell tags (https://example.org/ahri.bin.json: http status: 404); "
+                              "only hand lines for it")
+        r.append("coverage.txt", "  SHARED Lucian [NEW] auto-lucian-vulnerability-big-shot ~ lucian-crit-culling: "
+                                 "Vulnerability, Big Shot")
+        self.stops(r, "no spell tags", "auto-lucian-vulnerability-big-shot", transient="false")
+        r = Report(self)
+        r.fail_build("Spell pairs: 99", "error: https://example.org/x.json: http status: 503")
+        self.stops(r, "Spell pairs: 99", transient="false")
+        r = Report(self)
+        r.fail_build("error: https://example.org/x.json: http status: 503")
+        r.write("sources-after.txt", SOURCES_LINE.replace("seq 27", "seq 28") + "\n")
+        self.stops(r, "a source moved during the build", transient="true")
+
+    def test_classify_04_a_crash_and_odd_exits(self):
+        r = Report(self)
+        r.fail_build("Augment text (about 45 MB)…", "thread 'main' panicked at crates/augur-data/src/chains.rs:303:10:",
+                     "members are known augments",
+                     "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace", code=101)
+        self.stops(r, "the build crashed (exit 101)", transient="false")
+        r = Report(self)
+        r.fail_build("AramHex stats…", code=1)
+        self.stops(r, "no error line", transient="false")
+        r = Report(self)
+        r.append("build.txt", "error: x")
+        self.stops(r, "error: x")
+        r = Report(self)
+        r.remove("build.exit")
+        self.stops(r, "build.exit")
+
+    def test_classify_05_card_text(self):
+        r = Report(self)
+        r.replace("build.txt", "Card text: every hand style's cards read as confirmed (62 styles).\n",
+                  "Card text changed: bowling (Slap Around: no text); its tip is held\n"
+                  "Re-read those cards: see target/card-text.md (not committed).\n")
+        self.assertEqual(self.stops(r, "Card text changed: bowling").file("accept-keys.txt"), "")
+
+    def test_classify_06_a_ninth_skip_auto(self):
+        r = Report(self)
+        line = "skip_auto: no auto entry is called auto-ahri-x-y any more"
+        r.append("build.txt", line)
+        self.assertEqual(self.stops(r, "auto-ahri-x-y").file("accept-keys.txt"), line + "\n")
+
+    def test_classify_07_yasuo_at_other_numbers(self):
+        r = Report(self)
+        r.replace("build.txt", "(+1.0) over B. F. Sword (+0.3)", "(+1.4) over B. F. Sword (+0.2)")
+        self.publishes(r)
+
+    def test_classify_08_start_churn(self):
+        r = Report(self)
+        r.replace("build.txt", "changed for 0 of 173", "changed for 60 of 173")
+        key = f"start-churn {DATA_PATH} rule 9"
+        self.assertEqual(self.stops(r, key).file("accept-keys.txt"), key + "\n")
+        r.accept(key)
+        self.publishes(r)
+        r = Report(self)
+        r.replace("build.txt", "changed for 0 of 173", "changed for 50 of 173")
+        self.publishes(r)
+
+    def test_classify_09_shared_rows(self):
+        key = "shared auto-x ~ hand-y: A, B"
+        r = Report(self)
+        r.append("coverage.txt", "  SHARED X [NEW] auto-x ~ hand-y: A, B")
+        self.assertEqual(self.stops(r, key).file("accept-keys.txt"), key + "\n")
+        r.accept(key)
+        self.publishes(r)
+        r = Report(self)
+        r.append("coverage.txt", "  SHARED X [CHANGED] auto-x ~ hand-y: A, B")
+        self.stops(r, key)
+        r = Report(self)
+        r.append("coverage.txt", "  SHARED X [kept] auto-x ~ hand-y: A, B")
+        self.assertIn("\n  SHARED X [kept] auto-x ~ hand-y: A, B\n", self.publishes(r).file("body.txt"))
+
+    def test_classify_10_coverage_uniq_renames(self):
+        r = Report(self)
+        r.replace("coverage.txt", "overlaps (must be 0): 0\n", "overlaps (must be 0): 1\n  OVERLAP Ahri: a x b\n")
+        self.stops(r, "OVERLAP Ahri: a x b")
+        r = Report(self)
+        r.replace("coverage.txt", "by hand): 0\n", "by hand): 1\n  INVISIBLE Hwei: pocket-slayer\n")
+        self.stops(r, "INVISIBLE Hwei: pocket-slayer")
+        r = Report(self)
+        r.replace("uniq.txt", "60 ✦", "INSIDE GENERIC champion 136: auto-aurora-x sits inside speed-is-damage\n60 ✦")
+        self.stops(r, "INSIDE GENERIC champion 136")
+        r = Report(self)
+        r.replace("uniq.txt", "60 ✦", "SAME CORE champion 1: a and b share core [2]\n60 ✦")
+        self.stops(r, "SAME CORE champion 1")
+        r = Report(self)
+        r.replace("uniq.txt", ": 0 finding(s)", ": 1 finding(s)")
+        self.stops(r, "1 finding(s)")
+        r = Report(self)
+        r.replace("renames.txt", "LONE RENAMED (must be none): none\n", "LONE RENAMED (must be none): ['auto-x']\n")
+        self.stops(r, "LONE RENAMED (must be none): ['auto-x']")
+        r = Report(self)
+        r.replace("renames.txt", "LONE RENAMED (must be none): none\n", "")
+        self.stops(r, "LONE RENAMED (must be none): none")
+        r = Report(self)
+        r.replace("renames.txt", "OTHER NAME CHANGES (a merge, a renamed card): 0\n",
+                  "OTHER NAME CHANGES (a merge, a renamed card): 1\n  Ahri: auto-ahri-a-b: A chain -> B chain\n")
+        self.assertIn("\n  Ahri: auto-ahri-a-b: A chain -> B chain\n", self.publishes(r).file("body.txt"))
+        r = Report(self)
+        r.replace("diff.txt", "AUGMENTS added: none", "AUGMENTS added: [(9001, 'New Card')]")
+        self.assertIn("AUGMENTS added: [(9001, 'New Card')]", self.publishes(r).file("body.txt"))
+
+    def test_classify_11_guards(self):
+        for line, kind in (
+            ("FAIL 4 no deletion: gone: icons.bin", "stop"),
+            ("WARN 12 change share: 261 of 533 list entries changed (over 40%)", "list"),
+            ("WARN 2 size: styles.json is 600000 bytes, over 524288: Augur older than 0.6.0 keeps its old data",
+             "stop"),
+            ("WARN 7 counts: styles.json champions with an AramMeta Destiny item fell from 136 to 90 (more than 25%)",
+             "notice"),
+            ("WARN 3 version: styles.json v14 -> v16 is more than one up", "stop"),
+            ("WARN 14 held tips: hand styles shipping their card names, not their tip: bowling", "stop"),
+            ("WARN 99 something new", "stop"),
+            ("Stopped: the other checks compare the same files.", "stop"),
+        ):
+            with self.subTest(line=line):
+                r = Report(self)
+                r.append("guards.txt", line)
+                if kind == "stop":
+                    self.stops(r, line)
+                    continue
+                res = self.publishes(r)
+                self.assertIn(line, res.file("body.txt"))
+                self.assertEqual(res.out["notice"], "true" if kind == "notice" else "false")
+                if kind == "notice":
+                    self.assertIn(line, res.quoted("notice.md"))
+        r = Report(self)
+        r.write("guards.exit", "1\n")
+        self.stops(r, "the guards exited 1")
+
+    def test_classify_12_review_notices(self):
+        for line in (
+            "review: arammeta: its file is for patch 16.23, the build's is 16.24; Destiny shows AramHex's item alone",
+            "review: item transform: Manamune (3004) turns into Muramana (3042) on the Abyss, and the app's table "
+            "(augur_core::builds::TRANSFORMS) doesn't have it: owning Muramana asks for Manamune again until an app "
+            "release adds it",
+        ):
+            with self.subTest(line=line):
+                r = Report(self)
+                r.append("build.txt", line)
+                res = self.publishes(r)
+                self.assertEqual(res.out["notice"], "true")
+                self.assertIn(line, res.quoted("notice.md"))
+                self.assertIn(line, res.file("body.txt"))
+
+    def test_classify_13_summary(self):
+        r = Report(self)
+        r.replace("summary.txt", "  ad: 49 / 1035 -> 49 / 1035", "  ad: 49 / 1035 -> 30 / 600")
+        res = self.publishes(r)
+        self.assertEqual(res.out["notice"], "true")
+        self.assertIn("ad: 49 / 1035 -> 30 / 600", res.quoted("notice.md"))
+        r = Report(self)
+        r.replace("summary.txt", "  ad: 49 / 1035 -> 49 / 1035", "  ad: 49 / 1035 -> 49 / 1000")
+        self.assertEqual(self.publishes(r).out["notice"], "false")
+        r = Report(self)
+        r.append("summary.txt", "PROBLEM: the digest isn't complete")
+        self.stops(r, "PROBLEM: the digest isn't complete")
+        r = Report(self)
+        r.replace("summary.txt", "Checks: all pass\n", "")
+        self.stops(r, "Checks: all pass")
+        r = Report(self)
+        r.write("summary.exit", "1\n")
+        self.stops(r, "the summary exited 1")
+
+    def test_classify_14_a_weaker_aramkit_set(self):
+        r = Report(self)
+        with open(r.path("before/sources/aramkit.json"), encoding="utf-8") as h:
+            strong = json.load(h)["strong"]
+        fewer = dict(list(strong.items())[:-5])
+        path = "data/16.24-20261218-bbbbbbbbbbbb"
+        r.digest("after", strong=fewer, data_path=path)
+        key = f"aramkit-set {path}"
+        self.assertEqual(self.stops(r, key, "63", "68").file("accept-keys.txt"), key + "\n")
+        r.accept(key)
+        self.publishes(r)
+        r = Report(self)
+        r.digest("after", strong=fewer)
+        self.publishes(r)
+
+    def test_classify_15_sources_and_tests(self):
+        r = Report(self)
+        r.write("sources-after.txt", SOURCES_LINE.replace("seq 27", "seq 28") + "\n")
+        self.stops(r, "a source moved during the build", "seq 28", transient="true")
+        r = Report(self)
+        r.write("sources-before.txt", "")
+        r.write("sources-after.txt", "")
+        self.stops(r, transient="true")
+        r = Report(self)
+        r.write("same-after-tests.txt", "changed\n")
+        self.stops(r, "data/ changed during the tests")
+        r = Report(self)
+        r.write("tests.exit", "101\n")
+        r.append("tests.txt", "test the_shipped_list_x ... FAILED")
+        self.stops(r, "the tests exited 101", "the_shipped_list_x ... FAILED")
+
+    def test_classify_16_default_deny(self):
+        r = Report(self)
+        r.append("build.txt", "warning: x")
+        self.stops(r, "warning: x")
+        r = Report(self)
+        r.append("build.txt", "Spell pairs: 99")
+        self.assertEqual(self.stops(r, "Spell pairs: 99").file("accept-keys.txt"), "Spell pairs: #\n")
+
+    def test_classify_17_a_check_that_did_not_run(self):
+        r = Report(self)
+        r.remove("uniq.txt")
+        self.stops(r, "uniq didn't run")
+        for name in ("renames.exit", "diff.exit", "coverage.txt", "coverage.exit", "guards.exit", "summary.txt",
+                     "tests.exit", "same-after-tests.txt", "same-as-before.txt", "message.txt", "sources.txt",
+                     "after", "sources-before.txt"):
+            with self.subTest(name=name):
+                r = Report(self)
+                r.remove(name)
+                self.stops(r, transient="true" if name.startswith("sources-") else "false")
+        r = Report(self)
+        r.write("diff.exit", "1\n")
+        self.stops(r, "the augment diff exited 1")
+        r = Report(self)
+        r.write("renames.exit", "x\n")
+        self.stops(r, "renames.exit")
+
+    def test_classify_18_quoted_text_is_defused(self):
+        r = Report(self)
+        r.append("build.txt", "review: archmage-loop: Te`e`mo @someone #12 (no plain cooldown on E)")
+        want = "review: archmage-loop: Te'e'mo (at)someone # 12 (no plain cooldown on E)"
+        res = self.publishes(r)
+        self.assertIn(want, res.quoted())
+        self.assertIn(want, res.file("body.txt"))
+        for name in ("report.md", "body.txt"):
+            for bad in ("`e`", "@", "#12"):
+                self.assertNotIn(bad, res.file(name))
+        r = Report(self)
+        r.append("build.txt", "An odd line ``` with a fence\u202e and a control\x1b[31m")
+        res = self.stops(r, "An odd line ''' with a fence")
+        self.assertEqual(res.file("report.md").count("```"), 2)
+        self.assertNotIn("\u202e", res.file("report.md"))
+        self.assertNotIn("\x1b", res.file("report.md"))
+
+    def test_classify_19_the_commit_text_scan(self):
+        for held in ("/home/runner/work", "/tmp/augur-build", "/Users/runner", word("Co-", "authored-by: x"),
+                     word("an L", "LM said so"), word("the ", "A", "I said so"), word("Cla", "ude")):
+            with self.subTest(held=held):
+                r = Report(self)
+                r.append("build.txt", f"review: archmage-loop: Ahri ({held})")
+                self.stops(r, "the commit text would carry")
+        r = Report(self)
+        r.append("coverage.txt", *[f"  NEVER Champion {i}: style-{i}" for i in range(4000)])
+        res = self.publishes(r)
+        self.assertLessEqual(len(res.file("body.txt").encode()), 60_000)
+        self.assertRegex(res.file("body.txt"), r"\n  … and \d+ more\n")
+        self.assertLessEqual(len(res.file("report.md")), 60_000)
+        r = Report(self)
+        r.append("build.txt", *[f"An unknown line {i} " + "x" * 300 for i in range(2000)])
+        res = self.stops(r)
+        self.assertLessEqual(len(res.file("report.md")), 60_000)
+        self.assertRegex(res.quoted(), r"… and \d+ more")
+
+    def test_classify_20_reasons_keys_and_the_accepted_file(self):
+        da = load_module()
+        self.assertEqual(da.norm("x (+0.3) over y"), da.norm("x (-0.2) over y"))
+        self.assertEqual(da.norm("  a 12,5 b 1.234.5 c-3 ×2 "), "a # b # c# ×#")
+        r = Report(self)
+        r.append("build.txt", "Zeta 12 (+0.3)", "Alpha 7 (-0.2)")
+        r.replace("build.txt", "changed for 0 of 173", "changed for 60 of 173")
+        res = self.stops(r)
+        reasons = res.file("reasons.txt").splitlines()
+        self.assertEqual(reasons, sorted(reasons))
+        self.assertEqual(len(reasons), 3)
+        self.assertFalse([x for x in reasons if re.search("[0-9]", x)], reasons)
+        self.assertCountEqual(res.file("accept-keys.txt").splitlines(),
+                              ["Zeta # (#)", "Alpha # (#)", f"start-churn {DATA_PATH} rule 9"])
+        r = Report(self)
+        r.append("build.txt", "A note <!-- stopped " + "a" * 64 + " -->")
+        res = self.stops(r)
+        self.assertNotIn("<!--", res.file("report.md"))
+        self.assertNotIn("-->", res.file("report.md"))
+        r = Report(self)
+        r.append("build.txt", "Spell pairs: 99", "Alpha 7 (-0.2)")
+        r.accept("  # a comment", "Spell pairs: #", "   Alpha # (#)   ", crlf=True)
+        self.publishes(r)
+
+    def test_classify_21_count_rows(self):
+        for line, stops in (
+            ("AramHex augment ids outside the Mayhem list: 3", True),
+            ("AramHex champions missing from CommunityDragon's list (tiers dropped): 2", True),
+            ('Augments without text: 2 ["A", "B"]', True),
+            ('Champions missing from Data Dragon: ["Zaahen"]', True),
+            ("hand entry auto-x: no auto entry has this id any more; check it still applies", True),
+            ("style bowling: every champion it names is skipped", True),
+            ("PATCH MIX (--patch-mix): Data Dragon is on 16.25 and CommunityDragon on 16.24. Building anyway.", True),
+            ("reasons: DeepARAM's catalog lists Foo, which no Mayhem augment matches", True),
+            ("reasons: card reasons, PAIRS: augment 1 (Foo) isn't in Mayhem any more", True),
+            ("reasons: Ahri: no kit facts (Data Dragon, CommunityDragon or the style list lacks it); hand lines only",
+             True),
+            ("reasons: Ahri: Weapon of Destiny's line left out: too long", True),
+            ('reasons: no champion called "Foo"; its lines are skipped', True),
+            ("AramHex augment ids outside the Mayhem list: 0   ", False),
+            ("AramHex champions missing from CommunityDragon's list (tiers dropped): 0", False),
+            ("Augments without text: 0 []", False),
+            ("  https://example.org/x.json: http status: 503; trying again in 5 s", False),
+        ):
+            with self.subTest(line=line):
+                r = Report(self)
+                r.append("build.txt", line)
+                if stops:
+                    self.assertEqual(self.stops(r, line.strip()[:30]).file("accept-keys.txt"), "")
+                else:
+                    self.publishes(r)
+
+    def test_classify_22_breaks(self):
+        missing = os.path.join(tempfile.gettempdir(), "no-such-report-x")
+        self.assertEqual(run("classify", missing, ACCEPTED).returncode, 2)
+        r = Report(self)
+        r.accepted = os.path.join(r.tmp, "missing.txt")
+        self.assertEqual(r.classify().code, 2)
+
+
+class Notes(unittest.TestCase):
+    def legs(self, *legs):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        for i, (leg, note) in enumerate(legs):
+            with open(os.path.join(d.name, f"ol-{i}.txt"), "w", encoding="utf-8") as h:
+                h.write(f"{leg} exit 0, 4 of 4 OK\n")
+            if note is not None:
+                with open(os.path.join(d.name, f"notes-{i}.txt"), "w", encoding="utf-8") as h:
+                    h.write(note + ("\n" if note else ""))
+        p = run("notes", d.name)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout
+
+    def test_notes(self):
+        note = lambda v, n, names: f"OLD-LOADER NOTE (augur-core {v}): the built-in pack drops {n} cards: {names}"
+        base = "c" * 40
+        out = self.legs(("v0.4.1", note("0.4.1", 1, "Surge Field")), ("v0.6.9", note("0.6.9", 1, "Surge Field")),
+                        ("v0.6.10", ""), (base, ""))
+        self.assertEqual(out.count("Augur before v0.6.10 drops 1 cards: Surge Field"), 1)
+        fenced = FENCED.findall(out)
+        self.assertEqual(len(fenced), 1)
+        self.assertIn("Augur before v0.6.10 drops 1 cards: Surge Field", fenced[0])
+        out = self.legs(("v0.4.1", note("0.4.1", 2, "Surge Field, Odd @x `y`")),
+                        ("v0.6.9", note("0.6.9", 1, "Surge Field")), (base, None))
+        self.assertIn("Augur before this release drops 2 cards: Odd (at)x 'y', Surge Field", FENCED.findall(out)[0])
+        self.assertNotIn("@", out)
+        out = self.legs(("v0.4.1", note("0.4.1", 1, "Surge Field")), ("v0.5.0", ""),
+                        ("v0.6.9", note("0.6.9", 1, "Surge Field")), ("v0.6.10", None), (base, ""))
+        self.assertIn("Augur before v0.6.10 drops 1 cards: Surge Field", out)
+        self.assertEqual(self.legs(("v0.4.1", ""), ("v0.6.9", None), (base, "")), "")
+        p = run("notes", os.path.join(tempfile.gettempdir(), "no-such-legs-x"))
+        self.assertEqual((p.returncode, p.stdout), (0, ""))
 
 
 if __name__ == "__main__":

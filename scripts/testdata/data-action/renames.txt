@@ -1,0 +1,31 @@
+RENAMED 27 of 245 autos; longest 27
+  Blitzcrank: auto-blitzcrank-eureka-mind-to-matter: Mind to Matter chain -> Mind to Matter chain
+  Blitzcrank: auto-blitzcrank-eureka-soul-eater: Soul Eater chain -> Soul Eater chain
+  Fizz: auto-fizz-eureka-bread-and-cheese: Bread and Cheese chain -> Bread and Cheese chain
+  Fizz: auto-fizz-eureka-recursion: Recursion chain -> Recursion chain
+  Gangplank: auto-gangplank-back-to-basics-bouncing-bees: Bouncing Bees chain -> Bouncing Bees chain
+  Gangplank: auto-gangplank-back-to-basics-soul-siphon: Soul Siphon chain -> Soul Siphon chain
+  Graves: auto-graves-back-to-basics-zealot: Zealot chain -> Zealot chain
+  Kai'Sa: auto-kaisa-ethereal-weapon-master-of-duality: Master of Duality chain -> Master of Duality chain
+  Kai'Sa: auto-kaisa-ethereal-weapon-wooglet-s-witchcap: Wooglet's Witchcap chain -> Wooglet's Witchcap chain
+  Katarina: auto-katarina-ultimate-unstoppable-spin-to-win: Spin To Win chain -> Spin To Win chain
+  Miss Fortune: auto-missfortune-eureka-ice-cold: Ice Cold chain -> Ice Cold chain
+  Miss Fortune: auto-missfortune-eureka-overflow: Overflow chain -> Overflow chain
+  Pyke: auto-pyke-goliath-mad-scientist: Mad Scientist chain -> Mad Scientist chain
+  Pyke: auto-pyke-goliath-slap-around: Slap Around chain -> Slap Around chain
+  Ryze: auto-ryze-mind-to-matter-lich-brain: Lich Brain chain -> Lich Brain chain
+  Ryze: auto-ryze-mind-to-matter-wooglet-s-witchcap: Wooglet's Witchcap chain -> Wooglet's Witchcap chain
+  Sion: auto-sion-steel-your-heart-icathia-s-fall: Icathia's Fall chain -> Icathia's Fall chain
+  Sion: auto-sion-steel-your-heart-pressure-cooker: Pressure Cooker chain -> Pressure Cooker chain
+  Smolder: auto-smolder-jeweled-gauntlet-big-shot: Big Shot chain -> Big Shot chain
+  Smolder: auto-smolder-jeweled-gauntlet-scopier-weapons: Scopier Weapons chain -> Scopier Weapons chain
+  Teemo: auto-teemo-eureka-mad-scientist: Mad Scientist chain -> Mad Scientist chain
+  Teemo: auto-teemo-eureka-one-hit-wonder: One Hit Wonder chain -> One Hit Wonder chain
+  Trundle: auto-trundle-ultimate-awakening-zealot: Zealot chain -> Zealot chain
+  Volibear: auto-volibear-mystic-punch-clown-college: Clown College chain -> Clown College chain
+  Volibear: auto-volibear-mystic-punch-steel-your-heart: Steel Your Heart chain -> Steel Your Heart chain
+  Yasuo: auto-yasuo-mystic-punch-bouncing-bees: Bouncing Bees chain -> Bouncing Bees chain
+  Yasuo: auto-yasuo-mystic-punch-the-boom-and-the-bass: The Boom and the Bass chain -> The Boom and the Bass chain
+FIT RENAMED (the build's own line): 2
+LONE RENAMED (must be none): none
+OTHER NAME CHANGES (a merge, a renamed card): 0

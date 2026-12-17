@@ -1,0 +1,41 @@
+PASS 6 JSON: every file parses
+PASS 4 no deletion
+PASS 5 only known files
+PASS 5 hand file: styles.edits.json unchanged
+PASS 5 hand file: tags.edits.json unchanged
+PASS 5 hand file: sources/card-text.json unchanged
+PASS 2 size: styles.json 380087 bytes (cap 2097152)
+PASS 2 size: icons.bin 895990 bytes (cap 2097152)
+PASS 2 size: reasons.json 200912 bytes (cap 1048576)
+PASS 2 size: starter.json 242745 bytes (cap 1048576)
+PASS 2 size: tags.auto.json 19156 bytes (cap 262144)
+PASS 2 size: sources/aramkit.json 201860 bytes (cap 262144)
+PASS 2 size: sources/card-text.json 41663 bytes (cap 262144)
+PASS 2 size: starter.json growth 242745 -> 242745 bytes
+PASS 3 version: styles.json v14 -> v15
+PASS 3 version: reasons.json v10 -> v11
+PASS 3 version: icons.bin matches styles.json v15
+PASS 7 counts: starter.json .champions | length 173 -> 173
+PASS 7 counts: starter.json .tiers | length 173 -> 173
+PASS 7 counts: starter.json .augments | length 243 -> 243
+PASS 7 counts: starter.json .champion_rates | length 173 -> 173
+PASS 7 counts: styles.json .styles | length 310 -> 307
+PASS 7 counts: styles.json .champions | length 173 -> 173
+PASS 7 counts: styles.json champions with roles 173 -> 173
+PASS 7 counts: styles.json champions with core_items 173 -> 173
+PASS 7 counts: styles.json champions with cooldowns 173 -> 173
+PASS 7 counts: styles.json champions with builds 173 -> 173
+PASS 7 counts: styles.json champions with wod 162 -> 162
+PASS 7 counts: styles.json champions with paths 173 -> 173
+PASS 7 counts: styles.json champions with fourth 173 -> 173
+PASS 7 counts: styles.json champions with starts 173 -> 173
+PASS 7 counts: styles.json champions with destiny 0 -> 165
+PASS 7 counts: styles.json champions with an AramMeta Destiny item 0 -> 136
+PASS 7 counts: reasons.json card lines 6047 -> 6943
+PASS 7 counts: every hand style is in styles.json
+PASS 8 no going back: AramHex seq 27 -> 27
+PASS 8 no going back: patch 16.24 -> 16.24
+PASS 12 change share: 3 of 310 old styles removed or changed
+PASS 12 change share: 168 of 483 list entries changed
+PASS 13 no local paths
+PASS 14 held tips: every hand style ships its own tip

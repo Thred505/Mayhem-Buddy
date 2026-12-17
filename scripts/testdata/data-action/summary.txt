@@ -1,0 +1,73 @@
+Files:
+  icons.bin: v14, 160 icons, 895990 bytes -> v15, 160 icons, 895990 bytes
+  reasons.json: v10, 180171 bytes -> v11, 200912 bytes
+  sources/aramkit.json: 201860 bytes -> 201860 bytes
+  sources/card-text.json: 41663 bytes -> 41663 bytes
+  starter.json: 242745 bytes -> 242745 bytes
+  styles.edits.json: 40810 bytes -> 40810 bytes
+  styles.json: v14, 367369 bytes -> v15, 380087 bytes
+  tags.auto.json: 19156 bytes -> 19156 bytes
+  tags.edits.json: 3 bytes -> 3 bytes
+Starter: patch 16.24 -> 16.24, AramHex seq 27 -> 27, augments 243 -> 243, champions 173 -> 173, champions with tiers 173 -> 173
+Styles: 310 -> 307
+Builds: champions with builds 173 -> 173, with two or more 36 -> 36
+ARAMKit data set: data/16.24-20261215-9ef25a21d7a7 -> data/16.24-20261215-9ef25a21d7a7
+Card leans (cards / champion-card pairs):
+  tank: 15 / 391 -> 15 / 391
+  ap: 68 / 455 -> 68 / 455
+  ad: 49 / 1035 -> 49 / 1035
+Damage moved: none
+Core items moved: none
+Card reasons: strong lines 3651 -> 3784, weak lines 1459 -> 2222, pair lines 128 -> 128, feed lines 809 -> 809, 896 changed
+  ADAPt on Rakan (weak): None -> 'Converts your bonus AD into AP'
+  ADAPt on Rammus (weak): None -> "Turns your AD into AP; you're AD"
+  ADAPt on Senna (weak): None -> "Turns your AD into AP; you're AD"
+  ADAPt on Zeri (weak): None -> "Turns your AD into AP; you're AD"
+  Adaptive Ward on Nilah (weak): None -> "One spell's hits give armor or MR"
+  Apex Inventor on Azir (weak): None -> 'Item haste for your item actives'
+  Apex Inventor on Kindred (weak): None -> 'Item haste for your item actives'
+  Apex Inventor on Samira (weak): None -> 'Item haste for your item actives'
+  Apex Inventor on Sivir (weak): None -> 'Item haste for your item actives'
+  Apex Inventor on Tristana (weak): None -> 'Item haste for your item actives'
+  Apex Inventor on Viego (weak): None -> 'Item haste for your item actives'
+  Arcane Axiom on Anivia (weak): None -> 'Your ult is already up often'
+  Arcane Axiom on Briar (weak): None -> 'Kills on foes you hit refund your ult'
+  Arcane Axiom on Samira (weak): None -> 'Your ult is already up often'
+  Archmage on Bel'Veth (weak): None -> "Suits AP casters; you're AD"
+  Archmage on Kled (weak): None -> "Suits AP casters; you're AD"
+  Archmage on Nilah (weak): None -> "Suits AP casters; you're AD"
+  Archmage on Olaf (weak): None -> "Suits AP casters; you're AD"
+  Archmage on Rek'Sai (weak): None -> "Suits AP casters; you're AD"
+  Archmage on Vayne (weak): None -> 'Spell refunds; your damage is autos'
+  Archmage on Zeri (weak): None -> 'Spell refunds; your damage is autos'
+  Back To Basics on Amumu (weak): None -> 'Costs you Curse of the Sad Mummy'
+  Back To Basics on Anivia (weak): None -> 'Costs you Glacial Storm'
+  Back To Basics on Bel'Veth (weak): None -> 'Costs you Endless Banquet'
+  Back To Basics on Dr. Mundo (weak): None -> 'Costs you Maximum Dosage'
+  Back To Basics on Katarina (weak): None -> 'Costs you Death Lotus'
+  Back To Basics on Kayle (weak): None -> 'Costs you Divine Judgment'
+  Back To Basics on Malphite (weak): None -> 'Costs you Unstoppable Force'
+  Back To Basics on Teemo (weak): None -> 'Costs you Noxious Trap'
+  Back To Basics on Tryndamere (weak): None -> 'Costs you Undying Rage'
+  Big Brain on Bard (strong): None -> 'A shield that grows with your AP'
+  Big Brain on Elise (strong): None -> 'A shield that grows with your AP'
+  Big Brain on Nautilus (weak): None -> 'A shield that scales with AP'
+  Big Brain on Sejuani (weak): None -> "AP augment, you're AD"
+  Big Brain on Yuumi (weak): None -> 'A shield that scales with AP'
+  Big Brain on Zac (weak): None -> "AP augment, you're AD"
+  Biggest Snowball Ever on Kalista (weak): None -> 'A huge knock-up snowball'
+  Blade Waltz on Braum (strong): None -> 'Summoner: untargetable blink strikes'
+  Blade Waltz on Sejuani (strong): None -> 'Summoner: untargetable blink strikes'
+  Blade Waltz on Nilah (weak): None -> 'Summoner: untargetable blink strikes'
+  Blade Waltz on Zoe (weak): None -> 'Wants autos; you cast spells'
+  Blue Barrier on Naafiri (strong): None -> 'Your mana spend becomes shields'
+  Blue Barrier on Vi (strong): None -> 'Your mana spend becomes shields'
+  Blue Barrier on Zaahen (strong): None -> 'Your mana spend becomes shields'
+  Blunt Force on Nidalee (weak): None -> "AD augment, you're AP"
+  Brass Blast on Aatrox (weak): None -> 'Costs you a summoner spell'
+  Brass Blast on Ambessa (weak): None -> 'Costs you a summoner spell'
+  Brass Blast on Amumu (weak): None -> 'Costs you a summoner spell'
+  Brass Blast on Aphelios (weak): None -> 'Costs you a summoner spell'
+  Brass Blast on Azir (weak): None -> 'Costs you a summoner spell'
+  ... and 846 more
+Checks: all pass

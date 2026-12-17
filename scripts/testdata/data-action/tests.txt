@@ -1,0 +1,16 @@
+== tests on the after list (data/ = after)
+-- augur-core exit 0
+      1 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+      1 test result: ok. 687 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 12.47s
+-- augur-data exit 0
+      1 test result: ok. 303 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.07s
+      1 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+-- the_shipped exit 0
+      1 test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 290 filtered out; finished in 0.23s
+      1 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+-- ui fit exit 0
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 294 filtered out; finished in 3.37s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+-- data-guards-test exit 0
+data-guards-test: 99 passed, 0 failed

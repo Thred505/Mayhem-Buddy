@@ -1,0 +1,107 @@
+Data Dragon and CommunityDragon versions…
+Patch 16.24: Data Dragon 16.24.1, CommunityDragon's 16.24 folder.
+CommunityDragon augment and champion lists…
+Augment text (about 45 MB)…
+AramHex stats…
+
+Play styles: Data Dragon items and champions, AramHex core builds, averages and Weapon of Destiny items…
+
+AramMeta's Weapon of Destiny picks…
+AramMeta 6213ca62c25960210246437921148ee3a8a1255f (https://github.com/Lanternko/arammeta), patch 16.24
+AramMeta picks: 153, carried over 17, unread 0
+arammayhem combos…
+ARAMKit pairs (each champion file a second apart, only for a new ARAMKit data set)…
+Auto chains: 268 (224 with arammayhem, 48 with ARAMKit, 4 with both), 27 traps, 21 candidates.
+Dropped: 54 chains by the tier gate, 33 with under 2 known augments; 293 augment names not in Mayhem; 0 unknown champions; 0 trap augments kept out of their champion's chains; rescued 49 chains by dropping 65 never-offered augments.
+  Tier gate, letter from fewer games: Kassadin: Ice Cold + Mind to Matter (Ice Cold D)
+  Tier gate, letter from fewer games: Qiyana: Juiced + Ocean Soul + Dashing + Shrink Engine (Juiced D)
+  Tier gate, letter from fewer games: Veigar: Marksmage + Thread the Needle + Upgrade Sheen (Upgrade Sheen D)
+  auto-corki-jeweled-gauntlet-draw-your-sword: no name fits a card's note; left out
+  auto-trundle-ultimate-awakening-zealot: "Ultimate Awakening chain" doesn't fit a card's note; named "Zealot chain"
+  auto-katarina-ultimate-unstoppable-spin-to-win: "Ultimate Unstoppable chain" doesn't fit a card's note; named "Spin To Win chain"
+Card leans and reasons: DeepARAM's augment catalog and kit numbers (commit 0347a6b)…
+CommunityDragon champion files for 173 champions (one a second)…
+Icons for 152 items and 8 summoner spells…
+reasons: DeepARAM's catalog has no entry for Surge Field; it gets text facts only
+reasons: weak lines left out, the card leaning to the build of the other damage type: 6
+Destiny: 165 champions; AramMeta's pick shows for 136 (40 the same item as AramHex's); rates AramHex 171, AramMeta 87, none 0; left out: under 0.2: 17, not sold: 0
+skip_auto: no auto entry is called auto-lucian-big-shot-jeweled-bracelet any more
+skip_auto: no auto entry is called auto-rammus-armored-impact-the-boom-and-the-bass any more
+skip_auto: no auto entry is called auto-aatrox-infinite-recursion-one-hit-wonder any more
+skip_auto: no auto entry is called auto-varus-master-of-duality-marksmage any more
+skip_auto: no auto entry is called auto-cassiopeia-overflow-blue-barrier any more
+skip_auto: no auto entry is called auto-taric-protein-shake-enchanting-butterflies any more
+skip_auto: no auto entry is called auto-taliyah-eureka-one-hit-wonder any more
+skip_auto: no auto entry is called auto-aurora-don-t-blink-shadow-runner any more
+style archmage-loop: 115 of 120 suiting champions are offered every core card
+style bowling: Syndra is never offered Slap Around, a support card
+style kamikaze: 73 of 80 suiting champions are offered every core card
+style chaos-roll: 173 of 173 suiting champions are offered every core card
+style snowball-cannon: 80 of 80 suiting champions are offered every core card
+style pocket-slayer: 155 of 155 suiting champions are offered every core card
+style mana-battery: 55 of 70 suiting champions are offered every core card
+style ult-encore: 99 of 114 suiting champions are offered every core card
+style flash-dance: 105 of 173 suiting champions are offered every core card
+style speed-is-damage: 42 of 97 suiting champions are offered every core card
+style speed-is-damage: Janna is never offered Tap Dancer, a support card
+style speed-is-damage: Janna is never offered Shadow Runner, a support card
+style speed-is-damage: Brand is never offered Tap Dancer, a support card
+style speed-is-damage: Brand is never offered Shadow Runner, a support card
+style speed-is-damage: Syndra is never offered Shadow Runner, a support card
+style speed-is-damage: Miss Fortune is never offered Shadow Runner, a support card
+style speed-is-damage: Ashe is never offered Shadow Runner, a support card
+style speed-is-damage: Caitlyn is never offered Shadow Runner, a support card
+style speed-is-damage: Cassiopeia is never offered Tap Dancer, a support card
+style speed-is-damage: Cassiopeia is never offered Shadow Runner, a support card
+style speed-is-damage: Kennen is never offered Shadow Runner, a support card
+style speed-is-damage: Lux is never offered Tap Dancer, a support card
+style speed-is-damage: Lux is never offered Shadow Runner, a support card
+style speed-is-damage: Draven is never offered Shadow Runner, a support card
+style speed-is-damage: Jhin is never offered Shadow Runner, a support card
+style speed-is-damage: Bard is never offered Shadow Runner, a support card
+style long-shot: 56 of 75 suiting champions are offered every core card
+style one-big-spell: 77 of 154 suiting champions are offered every core card
+style autopilot: 46 of 46 suiting champions are offered every core card
+Wrote target/style-candidates.json (21 generic candidates) and target/style-auto-sources.json (not committed).
+review: archmage-loop: Twisted Fate (no plain cooldown on E)
+review: archmage-loop: Urgot (no plain cooldown on W)
+review: archmage-loop: Ryze (his passive resets cooldowns)
+review: archmage-loop: Teemo (no plain cooldown on E)
+review: archmage-loop: Warwick (no plain cooldown on W)
+review: archmage-loop: Singed (no plain cooldown on Q)
+review: archmage-loop: Karthus (no plain cooldown on Q)
+review: archmage-loop: Amumu (no plain cooldown on Q)
+review: archmage-loop: Veigar (no plain cooldown on W)
+review: archmage-loop: Elise (transforms)
+review: archmage-loop: Rumble (no plain cooldown on E)
+review: archmage-loop: Heimerdinger (no plain cooldown on Q)
+review: archmage-loop: Nidalee (transforms)
+review: archmage-loop: Zyra (no plain cooldown on W)
+review: archmage-loop: Gnar (transforms)
+review: archmage-loop: Vel'Koz (no plain cooldown on W)
+review: archmage-loop: Jhin (no plain cooldown on E)
+review: archmage-loop: Azir (no plain cooldown on W)
+review: archmage-loop: Yuumi (no plain cooldown on W)
+review: archmage-loop: Ivern (no plain cooldown on W)
+review: archmage-loop: Bard (no plain cooldown on W)
+review: archmage-loop: Rakan (no plain cooldown on E)
+review: archmage-loop: Milio (no plain cooldown on E)
+review: Start: Yasuo (AD) wins more with AP: Cloak of Agility, Amplifying Tome ×2 (+1.0) over B. F. Sword (+0.3)
+
+Wrote data/styles.json v15 (patch 16.24, 371 KB): 307 styles, 97 champion targets (61 with held ranks, 53 saving 50+ haste), 152 items, 8 summoner spells, 2 grants.
+Builds: 173 champions, 36 with two or more (11 AP and AD); gold for 149 items, 41 of them parts.
+Starting items: 212 of 212 builds, and 173 of 173 main builds.
+Start: 56 champions with two rows, 117 with one; 164 follow the first item path; changed for 0 of 173 since the last list.
+Weapon of Destiny: a first item for 162 of 173 champions; their games are in target/wod-items.md (not committed).
+Item paths: 173 of 173 champions with builds have two or more, and 173 have 4th items; 0 take AramHex's paths; ARAMKit and AramHex disagree on 15 best paths. See target/item-paths.md (not committed).
+Wrote data/icons.bin (874 KB).
+Wrote data/reasons.json v11 (196 KB): 6006 card lines in 920 wordings. Review: target/reasons-review.md (not committed).
+
+Wrote data/starter.json: patch 16.24, AramHex seq 27, 243 augments, 173 champions, 173 with tiers.
+Spell pairs: 96 champions with three, 77 with two, 0 with one; 0 with tiers have none.
+Champion win rates: 173 champions; 0 with tiers have none.
+Tier spread: S 8.4%  A 15.7%  B 44.7%  C 20.7%  D 10.4%   (few games 2283, no data 17443, letters from fewer games 2921)
+Augments without text: 0 []
+Augments without tags: 90 (add some in data/tags.edits.json)
+AramHex augment ids outside the Mayhem list: 0
+Card text: every hand style's cards read as confirmed (62 styles).
