@@ -16,7 +16,7 @@ use crate::pack::{DataPack, Tier};
 use crate::reasons::Reasons;
 use crate::riot::Build;
 use crate::styles::{
-    ChampionData, Damage, Goal, Hold, ItemPath, Kind, SLOTS, Source, Style, StylePack, Target,
+    ChampionData, Damage, Goal, Hold, ItemPath, Kind, MAX_DESTINY, SLOTS, Source, Style, StylePack, Target,
     WEAPON_OF_DESTINY,
 };
 use std::collections::BTreeSet;
@@ -637,8 +637,8 @@ impl Scene<'_> {
     }
 
     /// Your champion's Weapon of Destiny candidates (`ChampionData::destiny`): the most built first,
-    /// each one the list names, at most two, each once. A list from before them: `wod[0]` alone,
-    /// with no rate.
+    /// each one the list names, at most `MAX_DESTINY`, each once. A list from before them: `wod[0]`
+    /// alone, with no rate.
     pub fn destiny_choices(&self) -> Vec<DestinyChoice> {
         let Some(data) = self.data() else { return vec![] };
         let named = |id: i64, rate| {
@@ -649,7 +649,7 @@ impl Scene<'_> {
         }
         let mut out: Vec<DestinyChoice> = Vec::new();
         for d in &data.destiny {
-            if out.len() < 2 && !out.iter().any(|c| c.item.id == d.id) {
+            if out.len() < MAX_DESTINY && !out.iter().any(|c| c.item.id == d.id) {
                 out.extend(named(d.id, d.rate));
             }
         }
@@ -1993,6 +1993,21 @@ mod tests {
     }
 
     #[test]
+    fn destiny_choices_keep_as_many_candidates_as_the_list_does() {
+        // One more named, flagged, distinct candidate than a list keeps, set past the loader's cut.
+        let ids: Vec<i64> = destined().items.keys().copied().take(MAX_DESTINY + 1).collect();
+        assert_eq!(ids.len(), MAX_DESTINY + 1, "the fixture names enough items");
+        let styles = candidates(ids.iter().map(|&id| candidate(id, Some(5000), false, true)).collect());
+        let (pack, none) = (sample_pack(), owning(&[]));
+        let choices = scene(&pack, &styles, 1, &WOD, Some(&none)).destiny_choices();
+        let shown: Vec<i64> = choices.iter().map(|c| c.item.id).collect();
+        assert_eq!(shown, ids[..MAX_DESTINY], "as many as the list keeps");
+        let (loaded, _) = StylePack::from_json(&styles.to_json()).unwrap();
+        let kept: Vec<i64> = loaded.champions[&1].destiny.iter().map(|d| d.id).collect();
+        assert_eq!(kept, shown, "the loader keeps the same ones");
+    }
+
+    #[test]
     fn the_destiny_choices_are_the_list_s_built_then_best_each_with_its_rate() {
         let pack = sample_pack();
         let none = owning(&[]);
@@ -2033,11 +2048,8 @@ mod tests {
             candidate(3157, Some(5000), false, true),
         ]);
         let annie = scene(&pack, &three, 1, &WOD, Some(&none));
-        assert_eq!(
-            chosen(&annie.destiny_choices()),
-            vec![(3089, Some(5290)), (3118, Some(5140))],
-            "two at most"
-        );
+        let all = [(3089, Some(5290)), (3118, Some(5140)), (3157, Some(5000))];
+        assert_eq!(chosen(&annie.destiny_choices()), all[..MAX_DESTINY.min(3)], "as many as the list keeps");
         let before = destined();
         let annie = scene(&pack, &before, 1, &WOD, Some(&none));
         assert_eq!(
