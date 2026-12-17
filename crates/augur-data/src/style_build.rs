@@ -1226,27 +1226,61 @@ mod tests {
     }
 
     #[test]
-    fn destiny_s_rules_fail_on_a_second_built_entry_and_pass_on_a_good_one() {
+    fn destiny_s_rules_fail_on_each_broken_rule_and_pass_on_a_good_entry() {
         let (mut styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
         let icons = augur_core::icons::Icons::decode(include_bytes!("../../../data/icons.bin")).unwrap();
-        // Two items the shipped list already names, with icons and gold.
+        // Items the shipped list already names, with icons and gold.
         let ids: Vec<i64> =
-            styles.items.keys().copied().filter(|id| shown(&styles, &icons, *id)).take(2).collect();
+            styles.items.keys().copied().filter(|id| shown(&styles, &icons, *id)).take(3).collect();
         let d = |id, built, best| augur_core::styles::DestinyItem { id, rate: Some(5000), built, best };
         let champion = *styles.champions.keys().next().unwrap();
-        styles.champions.values_mut().for_each(|c| c.wod.clear());
-        styles.champions.get_mut(&champion).unwrap().wod = vec![ids[0]];
-        styles.champions.get_mut(&champion).unwrap().destiny =
-            vec![d(ids[0], true, false), d(ids[1], false, true)];
-        assert_eq!(destiny_rules(&styles, &icons), Ok(()));
-        styles.champions.get_mut(&champion).unwrap().wod.clear();
-        let err = destiny_rules(&styles, &icons).unwrap_err();
-        assert!(err.contains("a built entry is wod's first item"), "built with no wod: {err}");
-        styles.champions.get_mut(&champion).unwrap().wod = vec![ids[0]];
-        styles.champions.get_mut(&champion).unwrap().destiny =
-            vec![d(ids[0], true, false), d(ids[1], true, false)];
-        let err = destiny_rules(&styles, &icons).unwrap_err();
-        assert!(err.contains("a second is the best alone"), "{err}");
+        // Whatever the shipped list carries, start clean: give every champion a built entry as a list with
+        // Destiny items would, then clear both fields.
+        styles.champions.values_mut().for_each(|c| {
+            c.wod = vec![ids[0]];
+            c.destiny = vec![d(ids[0], true, false)];
+        });
+        styles.champions.values_mut().for_each(|c| {
+            c.wod.clear();
+            c.destiny.clear();
+        });
+        let set = |styles: &mut StylePack, wod: &[i64], destiny: Vec<augur_core::styles::DestinyItem>| {
+            let c = styles.champions.get_mut(&champion).unwrap();
+            c.wod = wod.to_vec();
+            c.destiny = destiny;
+            destiny_rules(styles, &icons)
+        };
+        let broken = |styles: &mut StylePack, wod: &[i64], destiny, rule: &str| {
+            let err = set(styles, wod, destiny).unwrap_err();
+            assert!(err.contains(rule), "wanted {rule:?}: {err}");
+        };
+        assert_eq!(set(&mut styles, &[ids[0]], vec![d(ids[0], true, false), d(ids[1], false, true)]), Ok(()));
+        assert_eq!(set(&mut styles, &[], vec![d(ids[1], false, true)]), Ok(()), "AramMeta's alone");
+        broken(&mut styles, &[], vec![d(ids[0], true, false)], "a built entry is wod's first item");
+        broken(
+            &mut styles,
+            &[ids[0]],
+            vec![d(ids[0], true, false), d(ids[1], true, false)],
+            "a second is the best alone",
+        );
+        broken(
+            &mut styles,
+            &[ids[0]],
+            vec![d(ids[0], true, false), d(ids[1], false, true), d(ids[2], false, true)],
+            "at most two, each once",
+        );
+        broken(
+            &mut styles,
+            &[ids[0]],
+            vec![d(ids[0], true, false), d(ids[0], false, true)],
+            "at most two, each once",
+        );
+        broken(&mut styles, &[ids[0]], vec![d(ids[1], false, true)], "wod's first leads");
+        broken(&mut styles, &[], vec![d(ids[1], false, false)], "every entry is one or the other");
+        let mut over = d(ids[1], false, true);
+        over.rate = Some(10_001);
+        broken(&mut styles, &[], vec![over], "rates are shares");
+        broken(&mut styles, &[], vec![d(i64::MAX, false, true)], "lacks a name, an icon or gold");
     }
 
     #[test]

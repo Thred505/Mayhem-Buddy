@@ -307,8 +307,8 @@ if grep -qxF "PASS $bestrow $n -> $n" <<<"$(files)"; then ok; else not_ok "the P
 destiny_case "$n" "$n" "$low" "$low"
 expect_fail "champions with Destiny items down 30 %" 7 files
 if grep -qxF "FAIL 7 counts: styles.json champions with destiny fell from $n to $low (more than 25%)" <<<"$(files || true)"; then ok; else not_ok "the FAIL names destiny" "$(files || true)"; fi
-# An old list without the field (0 before and after): PASS on both rows.
-fresh
+# An old list without the field (0 before and after, whatever data/ carries): PASS on both rows.
+destiny_case 0 0 0 0
 out=$(files)
 if grep -qxF "PASS $bestrow 0 -> 0" <<<"$out" && grep -qxF "PASS 7 counts: styles.json champions with destiny 0 -> 0" <<<"$out"; then ok; else not_ok "an old list without destiny" "$out"; fi
 # The first build that writes destiny: 0 -> many is a PASS on both rows, no warning.
