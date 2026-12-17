@@ -1773,6 +1773,22 @@ mod tests {
     }
 
     #[test]
+    fn a_destiny_item_without_a_rate_is_its_name_alone() {
+        let s = Scale::new(1080, 1.0);
+        let mut c = destiny_start(false);
+        c.leads[1].rate = None;
+        let (shapes, p) = (painted(&c, 1.0), place::combo(&c, 0, s));
+        let rabadon = lines(&shapes).into_iter().find(|t| t.pos == p.leads[1].name.min).expect("its line");
+        assert_eq!(
+            sections(rabadon),
+            vec![("Rabadon's Deathcap".into(), TEXT, BODY)],
+            "no number, never 0.0%"
+        );
+        assert_eq!(rabadon.override_text_color, Some(TEXT), "the whole line in the name's color");
+        assert_eq!(line(&shapes, "Stormsurge52.9%").pos, p.leads[0].name.min, "the other keeps its rate");
+    }
+
+    #[test]
     fn a_destiny_item_or_part_without_its_icon_is_named_in_the_icon_s_place_on_its_row() {
         let mut c = destiny_start(false);
         // No icon for Rabadon's Deathcap, nor for its part.

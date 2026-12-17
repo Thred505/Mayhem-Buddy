@@ -2322,6 +2322,21 @@ mod tests {
         assert_eq!(pictures(&shapes).len(), 2);
         let after = pictures(&shapes)[1].rect.right() + s.len(4.0);
         assert!(texts(&shapes).iter().all(|t| (t.pos.x - after).abs() > 0.5), "no rate after Malignance");
+        // A card with the pick alone and no rate for it: its icon, then nothing. Such a card has no
+        // note (it isn't a first item).
+        let mut pick_alone = destiny_card(
+            CLIENT,
+            Layout::Three,
+            Grade::Letter('S'),
+            Some(54.2),
+            destinies(None)[1..].to_vec(),
+        );
+        pick_alone.cards[0].note = None;
+        let shapes = painted_on(&pick_alone, 1.0, &mut icons());
+        assert_eq!(pictures(&shapes).len(), 1);
+        let after = pictures(&shapes)[0].rect.right() + s.len(4.0);
+        assert!(texts(&shapes).iter().all(|t| (t.pos.x - after).abs() > 0.5), "no rate after the pick");
+        assert!(galley_of(&shapes, "0.0%").is_none(), "never 0 %");
         let mut first_bare = destinies(Some(5140));
         first_bare[0].rate = None;
         let shapes = painted_on(
