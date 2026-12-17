@@ -5,7 +5,8 @@
 #   Start churn: start-churn <ARAMKit data path> rule <N>
 #   a weaker ARAMKit set: aramkit-set <ARAMKit data path>
 # A stopped run lists the keys that would accept it in accept-keys.txt; add one here only in a
-# reviewed commit. A line whose first non-blank character is # is a comment.
+# reviewed commit. A line whose first non-blank character is # is a comment, so a key can't start with #
+# (a build line that starts with a number can't be accepted; it needs a row in scripts/data-action.py).
 
 # Yasuo's Start leans to AP over his AD build; the Start stays as the data has it.
 review: Start: Yasuo (AD) wins more with AP: Cloak of Agility, Amplifying Tome ×# (#) over B. F. Sword (#)

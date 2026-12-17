@@ -184,7 +184,9 @@ def over(n):
 
 def churn(m, ctx):
     changed, of = int(m[1]), int(m[2])
-    return "judge" if of and changed / of > START_CHURN else "head"
+    if not (of and changed / of > START_CHURN):
+        return "head"
+    return "judge" if ctx["data_path"] else ("stop", "and the new ARAMKit data set couldn't be read for its key")
 
 
 def under_section(header, kind):
@@ -193,17 +195,20 @@ def under_section(header, kind):
 
 
 def leans(m, ctx):
-    was, now = int(m[2]), int(m[4])
+    was, now = int(m[3]), int(m[5])  # champion-card pairs: `cards / pairs -> cards / pairs`
     return "notice" if ctx["section"] == "card leans" and now < LEANS_FLOOR * was else "info"
 
 
 by_line = lambda line, m, ctx: norm(line)
+# The styles with a spell_loop goal in data/styles.edits.json: the build prints `review: <id>: <Champion> (<why>)`
+# for each champion one can't loop. A new one goes here; until then its lines stop as review lines no row knows.
+LOOP_STYLES = ("archmage-loop",)
 
 # (name, pattern on a build.txt line with its trailing blanks dropped, kind, key). Every line the build
 # prints needs a row here: the last one stops on any other line until it has one.
 BUILD_ROWS = [
     ("the build's error, read with its exit code", r"^error: ", "info", None),
-    ("a Rust panic, read with the exit code", r"^thread '[^']*' panicked at ", "info", None),
+    ("a Rust panic", r"^thread '[^']*' panicked at ", "stop", None),
     ("a Rust panic's backtrace hint", r"^note: run with `RUST_BACKTRACE=1` ", "info", None),
     ("a hand style's card text changed, so it ships card names, not its tip", r"^Card text changed: ", "stop",
      None),
@@ -252,7 +257,7 @@ BUILD_ROWS = [
     ("an item transform the app's table doesn't match", r"^review: item transform( gone| chain)?: ", "notice",
      None),
     ("AramMeta unread; Destiny shows AramHex's item", r"^review: arammeta: ", "notice", None),
-    ("a loop style without a target", r"^review: [a-z0-9-]+: .+ \(.+\)$", "list", None),
+    ("a loop style without a target", rf"^review: ({'|'.join(LOOP_STYLES)}): .+ \(.+\)$", "list", None),
     ("an auto chain renamed to fit a card's note", r"^  \S+: \".*\" doesn't fit a card's note; named \".*\"$", "list",
      None),
     ("a champion never offered a style's card", r"^style \S+: .+ is never offered .+, a (core|support) card$",
@@ -354,9 +359,26 @@ DIFF_ROWS = [
 for table in (BUILD_ROWS, GUARD_ROWS, SUMMARY_ROWS, COVER_ROWS, UNIQ_ROWS, RENAME_ROWS, DIFF_ROWS):
     table[:] = [(name, re.compile(p), kind, key) for name, p, kind, key in table]
 
+# The lines every build that exits 0 prints (main.rs: report, the Wrote lines, Destiny, the card-text lines).
+BUILD_REQUIRED = [
+    (r"^AramHex augment ids outside the Mayhem list: \d+$", "AramHex augment ids outside the Mayhem list: N"),
+    (r"^Augments without text: \d+ ", "Augments without text: N […]"),
+    (r"^Start: .+; changed for \d+ of \d+ since the last list\.$", "Start: … changed for C of N since the last list."),
+    (r"^Card text: every hand style's cards read as confirmed |^Card text changed: ",
+     "Card text: every hand style's cards read as confirmed (N styles). / Card text changed: …"),
+    (r"^Tier spread: ", "Tier spread: …"),
+    (r"^Destiny: ", "Destiny: …"),
+    (r"^Wrote data/styles\.json v\d+ ", "Wrote data/styles.json vN …"),
+]
+# One row of each guard the guards print on every run that gets past their first checks (files, then paths).
+GUARD_REQUIRED = [(rf"^(PASS|WARN|FAIL) {n} ", f"PASS {n} …") for n in (6, 4, 5, 2, 3, 7, 8, 12, 13, 14)] + [
+    (r"^(PASS|FAIL) 5 only data/", "PASS 5 only data/"),
+    (r"^(PASS|FAIL) 4 no deletion \(git\)", "PASS 4 no deletion (git)"),
+]
+
 # (file stem, what it's called, its rows, the lines it prints when it ran to its end)
 CHECKS = [
-    ("guards", "the guards", GUARD_ROWS, []),
+    ("guards", "the guards", GUARD_ROWS, GUARD_REQUIRED),
     ("summary", "the summary", SUMMARY_ROWS, [(r"^Checks: all pass$", "Checks: all pass")]),
     ("coverage", "the coverage check", COVER_ROWS,
      [(r"^COVER star x star start overlaps \(must be 0\): \d+$", "COVER star x star start overlaps (must be 0): N"),
@@ -374,6 +396,7 @@ CHECKS = [
     ("tests", "the tests", None, []),
 ]
 STATUS = re.compile(r"http status: ([0-9]{3})\b")
+PANIC = re.compile(r"^thread '[^']*' panicked at ")
 CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
 PATHS = re.compile(r"/home/|/tmp/|/Users/", re.I)
 # The words the repo's commit scan refuses, as (length, first 16 hex of sha256) so this public file
@@ -457,19 +480,21 @@ def sort_lines(name, rows, lines, ctx, found):
         else:  # every table ends with a row for any other line
             raise ValueError(f"{name}: no row for a line")
         kind = kind(m, ctx) if callable(kind) else kind
+        kind, why = kind if isinstance(kind, tuple) else (kind, "")
         if not line.startswith(" "):
             ctx["section"] = row
         if kind != "info":
-            found.append(Item(kind, f"{row} ({name})", line.strip(), key(line, m, ctx) if key else None))
+            found.append(Item(kind, f"{row}{', ' + why if why else ''} ({name})", line.strip(),
+                              key(line, m, ctx) if key and kind == "judge" else None))
 
 
 def is_transient(error):
-    """retry.rs's is_final, turned round: a download that another try may fix (the last status counts)."""
-    status = STATUS.findall(error)
-    if not status or not re.search(r"https?://", error):
+    """retry.rs's is_final, turned round: a download error (`<url>: <error>`) another day may fix. Only a final
+    status (the last one counts: a 4xx but 408 and 429) or a body over its cap keeps it."""
+    if not re.search(r"https?://[^\s\"']+: ", error):
         return False
-    s = int(status[-1])
-    final = 400 <= s < 500 and s not in (408, 429)
+    status = [int(s) for s in STATUS.findall(error)]
+    final = bool(status) and 400 <= status[-1] < 500 and status[-1] not in (408, 429)
     return not (final or "larger than request limit" in error or "-byte cap" in error)
 
 
@@ -480,18 +505,44 @@ def check_build(r, ctx, found):
         found.append(Item("stop", "the build didn't run", why or "build.txt is missing"))
         return None
     errors = [x for x in lines if x.startswith("error: ")]
+    lines, panics = panic_blocks(lines)
     if code == 101:
-        panic = [x for x in lines if " panicked at " in x]
-        found.append(Item("stop", "the build crashed (exit 101)", panic[-1] if panic else ""))
-    elif code and errors:
-        found.append(Item("stop", f"the build stopped (exit {code})", errors[-1].strip(),
-                          transient=code == 1 and is_transient(errors[-1])))
-    elif code:
-        found.append(Item("stop", f"the build ended with exit {code} and no error line"))
-    elif errors:
-        found.append(Item("stop", "the build printed an error line but exited 0", errors[-1].strip()))
+        found.append(Item("stop", "the build crashed (exit 101)", panics[-1] if panics else ""))
+    else:
+        found.extend(Item("stop", f"a Rust panic in a build that exited {code}", x) for x in panics)
+        if code and errors:
+            found.append(Item("stop", f"the build stopped (exit {code})", errors[-1].strip(),
+                              transient=code == 1 and is_transient(errors[-1])))
+        elif code:
+            found.append(Item("stop", f"the build ended with exit {code} and no error line"))
+        elif errors:
+            found.append(Item("stop", "the build printed an error line but exited 0", errors[-1].strip()))
+    if code == 0:
+        required("the build", BUILD_REQUIRED, lines, found)
     sort_lines("build.txt", BUILD_ROWS, lines, ctx, found)
     return code
+
+
+def panic_blocks(lines):
+    """The lines without their panics, and each panic folded into one line: where, then its message (up to the
+    backtrace hint, five lines at most)."""
+    rest, panics, block = [], [], None
+    for x in lines:
+        if PANIC.search(x):
+            block = [x.strip()]
+            panics.append(block)
+        elif block is not None and len(block) < 6 and not x.startswith("note: run with `RUST_BACKTRACE=1` "):
+            block.append(x.strip())
+        else:
+            block = None
+            rest.append(x)
+    return rest, [" ".join(b) for b in panics]
+
+
+def required(called, wants, lines, found):
+    for want, shown in wants:
+        if not any(re.search(want, x.rstrip()) for x in lines):
+            found.append(Item("stop", f"{called} printed no line like this", shown))
 
 
 def check_sources(r, found):
@@ -506,7 +557,7 @@ def check_sources(r, found):
 
 def check_after(r, ctx, found):
     """What only a build that exited 0 has: each check's output, the tests, and what data/ became."""
-    for stem, called, rows, required in CHECKS:
+    for stem, called, rows, wants in CHECKS:
         lines = lines_of(os.path.join(r, f"{stem}.txt"))
         code, why = exit_of(r, stem)
         if lines is None:
@@ -519,9 +570,7 @@ def check_after(r, ctx, found):
             if stem == "tests":
                 failed = [x for x in lines if re.search(r"FAILED|panicked| [1-9][0-9]* failed|^error", x)]
                 found.extend(Item("stop", "a failed test (tests.txt)", x.strip()) for x in failed[:20])
-        for want, shown in required:
-            if not any(re.search(want, x.rstrip()) for x in lines):
-                found.append(Item("stop", f"{called} printed no line like this", shown))
+        required(called, wants, lines, found)
         if rows:
             sort_lines(f"{stem}.txt", rows, lines, ctx, found)
     got = lines_of(os.path.join(r, "same-after-tests.txt"))
@@ -631,8 +680,9 @@ def report_text(verdict, found, r, why):
     if not src:
         src = [defuse(" ".join(lines_of(os.path.join(r, "sources-before.txt")) or []).strip())]
     tail = ["Sources: " + (src[0] or "(unread)")] + src[1:] + [f"Why it built: {defuse(why or '(not given)')}"]
-    intro = {"stop": "A check stopped the publish. Each reason is quoted below; one with an accept key stops "
-                     "no more once a reviewed commit adds that key to scripts/data-accepted.txt.",
+    intro = {"stop": "A check stopped the publish. Each reason is quoted below; one with an accept key stops no "
+                     "more once a reviewed commit adds that key to scripts/data-accepted.txt. The keys shown are "
+                     "defused: paste them from accept-keys.txt, which holds them exactly.",
              "publish": "Every check passed. The commit lists what is below.",
              "unchanged": "The build changed nothing in data/, so there is nothing to publish."}[verdict]
     return fenced(f"### Data build: {verdict}", intro,
@@ -650,7 +700,9 @@ def classify(r, accepted_file):
         raise SystemExit(2)
     acc = accepted(accepted_file)
     ctx = {"before": digest_at(r, "before"), "after": digest_at(r, "after")}
-    ctx.update(data_path=(ctx["after"] or {}).get("data_path", "?"), rule=(ctx["after"] or {}).get("rule", "?"))
+    path = (ctx["after"] or {}).get("data_path")
+    ctx.update(data_path=path if isinstance(path, str) and PATTERNS["data_path"].fullmatch(path) else None,
+               rule=(ctx["after"] or {}).get("rule"))
     found = []
     code = check_build(r, ctx, found)
     check_sources(r, found)
@@ -686,18 +738,15 @@ def classify(r, accepted_file):
 
 def notes(folder):
     """The old-loader legs' notes: which old Augur releases drop which cards of the new list."""
+    note = re.compile(r"OLD-LOADER NOTE \([^)]*\): the built-in pack drops \d+ cards: (.*)")
     legs = []
     for path in sorted(glob.glob(os.path.join(folder, "ol-*.txt"))):
         i = path[len(os.path.join(folder, "ol-")):-len(".txt")]
         leg = ((lines_of(path) or [""])[0].split() or [""])[0]
-        got = [x.strip() for x in lines_of(os.path.join(folder, f"notes-{i}.txt")) or [] if x.strip()]
+        got = [m[1] for x in lines_of(os.path.join(folder, f"notes-{i}.txt")) or [] if (m := note.fullmatch(x.strip()))]
         v = re.fullmatch(r"v([0-9]+)\.([0-9]+)\.([0-9]+)", leg)
         legs.append((tuple(int(x) for x in v.groups()) if v else None, leg, got))
-    names = set()
-    for _, _, got in legs:
-        for x in got:
-            m = re.fullmatch(r"OLD-LOADER NOTE \([^)]*\): the built-in pack drops \d+ cards: (.*)", x)
-            names.update(n for n in (m[1].split(", ") if m else [x]) if n.strip())
+    names = {n for _, _, got in legs for x in got for n in x.split(", ") if n.strip()}
     if not names:
         return ""
     tags = sorted((v, leg, got) for v, leg, got in legs if v)

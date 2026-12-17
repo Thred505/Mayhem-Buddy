@@ -472,7 +472,6 @@ class Classify(unittest.TestCase):
         self.assertEqual((res.code, res.verdict(), res.transient(), res.out["verdict"]),
                          (0, "unchanged", "false", "unchanged"))
         r.write("same-as-before.txt", "changed\n")
-        shutil.copy(r.path("before/styles.json"), r.path("after/styles.json"))
         shutil.copy(r.path("before/sources/aramkit.json"), r.path("after/sources/aramkit.json"))
         self.publishes(r)
 
@@ -486,7 +485,11 @@ class Classify(unittest.TestCase):
             (f"error: {url}: http status: 404", "false"),
             (f"error: {url}: 2000000 bytes, over the 1048576-byte cap", "false"),
             (f"error: {url}: io: larger than request limit", "false"),
-            (f"error: {url}: timeout: global", "false"),
+            (f"error: {url}: timeout: global", "true"),
+            (f"error: {url}: io: Connection reset by peer (os error 104)", "true"),
+            (f"error: {url}: not asked, past the time limit", "true"),
+            ('error: arammayhem combos.json: the license is now "https://example.org/other"; check its terms before '
+             "using it", "false"),
             ("error: ARAMKit champion 103: https://example.org/data/103.json: http status: 404 (what was read is "
              "saved; the next build resumes)", "false"),
             (f"error: CommunityDragon champion file for Ahri: {bin_url}: http status: 403; stopping (only a missing "
@@ -532,7 +535,13 @@ class Classify(unittest.TestCase):
         r.fail_build("Augment text (about 45 MB)…", "thread 'main' panicked at crates/augur-data/src/chains.rs:303:10:",
                      "members are known augments",
                      "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace", code=101)
-        self.stops(r, "the build crashed (exit 101)", transient="false")
+        res = self.stops(r, "the build crashed (exit 101):\n  thread 'main' panicked at "
+                            "crates/augur-data/src/chains.rs:303:10: members are known augments\n", transient="false")
+        self.assertEqual(res.file("accept-keys.txt"), "")
+        r = Report(self)
+        r.append("build.txt", "thread 'worker' panicked at crates/augur-data/src/bins.rs:9:5:", "index out of bounds")
+        res = self.stops(r, "a Rust panic in a build that exited 0", "index out of bounds")
+        self.assertEqual(res.file("accept-keys.txt"), "")
         r = Report(self)
         r.fail_build("AramHex stats…", code=1)
         self.stops(r, "no error line", transient="false")
@@ -571,6 +580,12 @@ class Classify(unittest.TestCase):
         r = Report(self)
         r.replace("build.txt", "changed for 0 of 173", "changed for 50 of 173")
         self.publishes(r)
+        r = Report(self)
+        r.replace("build.txt", "changed for 0 of 173", "changed for 60 of 173")
+        r.digest("after", data_path=None)
+        res = self.stops(r, "the new ARAMKit data set couldn't be read")
+        self.assertEqual(res.file("accept-keys.txt"), "")
+        self.assertNotIn("start-churn", res.file("report.md"))
 
     def test_classify_09_shared_rows(self):
         key = "shared auto-x ~ hand-y: A, B"
@@ -666,8 +681,12 @@ class Classify(unittest.TestCase):
         self.assertEqual(res.out["notice"], "true")
         self.assertIn("ad: 49 / 1035 -> 30 / 600", res.quoted("notice.md"))
         r = Report(self)
-        r.replace("summary.txt", "  ad: 49 / 1035 -> 49 / 1035", "  ad: 49 / 1035 -> 49 / 1000")
-        self.assertEqual(self.publishes(r).out["notice"], "false")
+        r.replace("summary.txt", "  ad: 49 / 1035 -> 49 / 1035", "  ad: 49 / 1035 -> 49 / 150")
+        self.assertIn("ad: 49 / 1035 -> 49 / 150", self.publishes(r).quoted("notice.md"))
+        for now in ("49 / 1000", "30 / 1035"):
+            r = Report(self)
+            r.replace("summary.txt", "  ad: 49 / 1035 -> 49 / 1035", f"  ad: 49 / 1035 -> {now}")
+            self.assertEqual(self.publishes(r).out["notice"], "false", now)
         r = Report(self)
         r.append("summary.txt", "PROBLEM: the digest isn't complete")
         self.stops(r, "PROBLEM: the digest isn't complete")
@@ -714,6 +733,10 @@ class Classify(unittest.TestCase):
         r.append("build.txt", "warning: x")
         self.stops(r, "warning: x")
         r = Report(self)
+        r.append("build.txt", "review: destiny: Ahri (no item sold)")
+        res = self.stops(r, "another review line (build.txt):", "review: destiny: Ahri (no item sold)")
+        self.assertEqual(res.file("accept-keys.txt"), "review: destiny: Ahri (no item sold)\n")
+        r = Report(self)
         r.append("build.txt", "Spell pairs: 99")
         self.assertEqual(self.stops(r, "Spell pairs: 99").file("accept-keys.txt"), "Spell pairs: #\n")
 
@@ -728,6 +751,19 @@ class Classify(unittest.TestCase):
                 r = Report(self)
                 r.remove(name)
                 self.stops(r, transient="true" if name.startswith("sources-") else "false")
+        r = Report(self)
+        r.write("build.txt", "")
+        self.stops(r, "the build printed no line like this", "AramHex augment ids outside the Mayhem list: N",
+                   "Wrote data/styles.json vN")
+        r = Report(self)
+        r.write("build.txt", "".join(x + "\n" for x in r.read("build.txt").splitlines()[:-10]))
+        res = self.stops(r, "AramHex augment ids outside the Mayhem list: N", "Augments without text: N",
+                         "Card text: every hand style's cards read as confirmed")
+        self.assertNotIn("Destiny: …", res.quoted())
+        r = Report(self)
+        r.write("guards.txt", "")
+        self.stops(r, "the guards printed no line like this", "PASS 6 …", "PASS 14 …", "PASS 5 only data/",
+                   "PASS 4 no deletion (git)")
         r = Report(self)
         r.write("diff.exit", "1\n")
         self.stops(r, "the augment diff exited 1")
@@ -785,6 +821,7 @@ class Classify(unittest.TestCase):
         self.assertFalse([x for x in reasons if re.search("[0-9]", x)], reasons)
         self.assertCountEqual(res.file("accept-keys.txt").splitlines(),
                               ["Zeta # (#)", "Alpha # (#)", f"start-churn {DATA_PATH} rule 9"])
+        self.assertIn("paste them from accept-keys.txt", res.file("report.md"))
         r = Report(self)
         r.append("build.txt", "A note <!-- stopped " + "a" * 64 + " -->")
         res = self.stops(r)
@@ -861,6 +898,11 @@ class Notes(unittest.TestCase):
         out = self.legs(("v0.4.1", note("0.4.1", 1, "Surge Field")), ("v0.5.0", ""),
                         ("v0.6.9", note("0.6.9", 1, "Surge Field")), ("v0.6.10", None), (base, ""))
         self.assertIn("Augur before v0.6.10 drops 1 cards: Surge Field", out)
+        out = self.legs(("v0.4.1", note("0.4.1", 1, "Surge Field") + "\nsomething else on its own line"),
+                        ("v0.6.9", "not a note"), (base, ""))
+        self.assertIn("Augur before v0.6.9 drops 1 cards: Surge Field", out)
+        self.assertNotIn("something else", out)
+        self.assertEqual(self.legs(("v0.4.1", ""), ("v0.6.9", "a line that isn't a note"), (base, None)), "")
         self.assertEqual(self.legs(("v0.4.1", ""), ("v0.6.9", None), (base, "")), "")
         p = run("notes", os.path.join(tempfile.gettempdir(), "no-such-legs-x"))
         self.assertEqual((p.returncode, p.stdout), (0, ""))

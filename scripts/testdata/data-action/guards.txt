@@ -39,3 +39,5 @@ PASS 12 change share: 3 of 310 old styles removed or changed
 PASS 12 change share: 168 of 483 list entries changed
 PASS 13 no local paths
 PASS 14 held tips: every hand style ships its own tip
+PASS 5 only data/
+PASS 4 no deletion (git)
