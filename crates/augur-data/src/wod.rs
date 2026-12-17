@@ -77,7 +77,8 @@ pub fn read(json: &str) -> Result<BTreeMap<i64, Vec<Row>>, String> {
 }
 
 /// `target/wod-items.md`: every champion's Weapon of Destiny items with their games, which ones the
-/// list left out, and AramMeta's pick: its share and where the rate came from, or why it was left out.
+/// list left out, and AramMeta's pick: its share and whether it shows with AramHex's rate, or why it was
+/// left out.
 pub fn report(
     pack: &DataPack,
     rows: &BTreeMap<i64, Vec<Row>>,
@@ -113,27 +114,19 @@ pub fn report(
             _ if picks.carried.contains(&c.id) => "; AramMeta: left out (carried over)".to_string(),
             None => String::new(),
             Some(p) => {
+                // As shipped: every rate there is AramHex's.
                 let shown =
-                    styles.champions.get(&c.id).is_some_and(|d| d.destiny.iter().any(|e| e.id == p.item));
+                    styles.champions.get(&c.id).and_then(|d| d.destiny.iter().find(|e| e.id == p.item));
                 let share = p.pick * 100.0;
-                if p.pick < crate::arammeta::MIN_BEST_PICK {
-                    format!("; AramMeta: {} left out ({share:.1} %, under the floor)", name(p.item))
-                } else if !shown {
-                    format!("; AramMeta: {} left out (not sold)", name(p.item))
-                } else {
-                    let hex = rows
-                        .get(&c.id)
-                        .into_iter()
-                        .flatten()
-                        .any(|r| r.item == p.item && r.wins.and_then(|w| rate_bp(w, r.games)).is_some());
-                    let source = if hex {
-                        "AramHex"
-                    } else if crate::arammeta::rate_bp(p.wr).is_some() {
-                        "AramMeta"
-                    } else {
-                        "none"
-                    };
-                    format!("; AramMeta: {} ({share:.1} %, rate from {source})", name(p.item))
+                match shown {
+                    _ if p.pick < crate::arammeta::MIN_BEST_PICK => {
+                        format!("; AramMeta: {} left out ({share:.1} %, under the floor)", name(p.item))
+                    }
+                    None => format!("; AramMeta: {} left out (not sold)", name(p.item)),
+                    Some(e) => {
+                        let rate = if e.rate.is_some() { "rate from AramHex" } else { "no rate" };
+                        format!("; AramMeta: {} ({share:.1} %, {rate})", name(p.item))
+                    }
                 }
             }
         };
@@ -210,6 +203,50 @@ mod tests {
         ] {
             assert!(report.contains(want), "{want:?} in\n{report}");
         }
+    }
+
+    #[test]
+    fn the_report_names_whether_a_shown_pick_has_a_rate() {
+        let pack = DataPack::from_json(
+            r#"{"patch": "16.24", "aramhex_seq": 27, "augments": [],
+                "champions": [{"id": 1, "name": "Annie", "alias": "Annie"}, {"id": 10, "name": "Kayle", "alias": "Kayle"},
+                              {"id": 22, "name": "Ashe", "alias": "Ashe"}, {"id": 99, "name": "Lux", "alias": "Lux"},
+                              {"id": 234, "name": "Viego", "alias": "Viego"}],
+                "tiers": {}}"#,
+        )
+        .unwrap();
+        let mut styles = StylePack::from_json(r#"{"schema": 1, "version": 1}"#).unwrap().0;
+        let annie = r#"{"damage": "ap", "wod": [4646, 4645], "destiny": [[4646, 5294, true, true]]}"#;
+        let kayle = r#"{"damage": "ad", "wod": [3087], "destiny": [[3087, null, true, false], [3302, null, false, true]]}"#;
+        styles.champions.insert(1, serde_json::from_str(annie).unwrap());
+        styles.champions.insert(10, serde_json::from_str(kayle).unwrap());
+        styles.items = BTreeMap::from([
+            (3087, "Statikk Shiv".into()),
+            (3302, "Terminus".into()),
+            (4646, "Stormsurge".into()),
+        ]);
+        let pick = |item, pick| crate::arammeta::Pick { item, pick };
+        let picks = crate::arammeta::Picks {
+            by_champion: BTreeMap::from([
+                (1, pick(4646, 0.55)),
+                (10, pick(3302, 0.3)),
+                (22, pick(3153, 0.5)),
+                (234, pick(4646, 0.1)),
+            ]),
+            carried: [99].into(),
+            unread: 0,
+        };
+        let report = report(&pack, &read(FILE).unwrap(), &styles, &picks);
+        for want in [
+            "; AramMeta: Stormsurge (55.0 %, rate from AramHex)",
+            "; AramMeta: Terminus (30.0 %, no rate)",
+            "- Ashe: 4005 70505 (left out), 3153 38425 (left out); AramMeta: 3153 left out (not sold)",
+            "- Lux: none; AramMeta: left out (carried over)",
+            "- Viego: none; AramMeta: Stormsurge left out (10.0 %, under the floor)",
+        ] {
+            assert!(report.contains(want), "{want:?} in\n{report}");
+        }
+        assert_eq!(report.matches("no rate)").count(), 1, "only Kayle's pick ships without one:\n{report}");
     }
 
     #[test]

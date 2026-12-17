@@ -3,7 +3,7 @@
 //! champion, so Augur only looks things up during a game.
 
 use crate::aramkit::Family;
-use crate::arammeta::{self, MIN_BEST_PICK};
+use crate::arammeta::MIN_BEST_PICK;
 use crate::builds::{ChampionBuilds, same_items};
 use crate::card_text;
 use crate::chains::Auto;
@@ -207,8 +207,8 @@ struct DestinyTally {
     same: usize,
     thin: usize,
     unsold: usize,
+    /// Items shown with AramHex's rate, and with none.
     hex_rates: usize,
-    meta_rates: usize,
     no_rates: usize,
 }
 
@@ -254,7 +254,7 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
             .collect();
         // Destiny's items to show: AramHex's most built first, then AramMeta's pick when it's another item
         // that clears the share floor and is a finished item the Abyss sells. Each rate is AramHex's when
-        // one of its rows has the item, else AramMeta's.
+        // one of its rows has a rate for the item; none otherwise (AramMeta's pick then shows without one).
         let rows = game.wod.get(&c.id).map(Vec::as_slice).unwrap_or(&[]);
         let hex =
             |id: i64| rows.iter().find(|r| r.item == id).and_then(|r| crate::wod::rate_bp(r.wins?, r.games));
@@ -271,25 +271,21 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
                 match destiny.first_mut() {
                     Some(first) if first.id == p.item => {
                         first.best = true;
-                        first.rate = first.rate.or(arammeta::rate_bp(p.wr));
                         tally.same += 1;
                     }
-                    _ => destiny.push(DestinyItem {
-                        id: p.item,
-                        rate: hex(p.item).or(arammeta::rate_bp(p.wr)),
-                        built: false,
-                        best: true,
-                    }),
+                    _ => {
+                        destiny.push(DestinyItem { id: p.item, rate: hex(p.item), built: false, best: true })
+                    }
                 }
             }
             None => {}
         }
         tally.champions += usize::from(!destiny.is_empty());
         for e in &destiny {
-            match (hex(e.id), e.rate) {
-                (Some(_), _) => tally.hex_rates += 1,
-                (None, Some(_)) => tally.meta_rates += 1,
-                (None, None) => tally.no_rates += 1,
+            if e.rate.is_some() {
+                tally.hex_rates += 1;
+            } else {
+                tally.no_rates += 1;
             }
         }
         // A digest can be older than this patch's items: a path stays only while all three of
@@ -460,8 +456,8 @@ pub fn build(edits: &Edits, game: &GameData, previous: Option<&str>) -> Result<B
     let t = tally;
     let destiny_line = format!(
         "Destiny: {} champions; AramMeta's pick shows for {} ({} the same item as AramHex's); rates AramHex {}, \
-         AramMeta {}, none {}; left out: under {MIN_BEST_PICK}: {}, not sold: {}",
-        t.champions, t.best, t.same, t.hex_rates, t.meta_rates, t.no_rates, t.thin, t.unsold
+         none {}; left out: under {MIN_BEST_PICK}: {}, not sold: {}",
+        t.champions, t.best, t.same, t.hex_rates, t.no_rates, t.thin, t.unsold
     );
     Ok(Built { styles: next, json, review, log, offered, held, fallback, destiny_line })
 }
@@ -1937,7 +1933,7 @@ mod tests {
     }
 
     #[test]
-    fn destiny_shows_aramhex_s_most_built_then_arammeta_s_pick_each_with_a_rate() {
+    fn destiny_shows_aramhex_s_most_built_then_arammeta_s_pick_each_with_aramhex_s_rate_or_none() {
         let mut sample: serde_json::Value = serde_json::from_str(BUILD_ITEMS).unwrap();
         let data = sample["data"].as_object_mut().unwrap();
         data.insert(
@@ -1951,18 +1947,20 @@ mod tests {
                                "gold": {"purchasable": true, "total": 2700}}),
         );
         let row = |item, games, wins| crate::wod::Row { item, games, wins: Some(wins) };
-        let pick = |item, pick, wr| crate::arammeta::Pick { item, pick, wr };
+        let pick = |item, pick| crate::arammeta::Pick { item, pick };
         let d = |id, rate, built, best| DestinyItem { id, rate, built, best };
         let f = Fixture {
             items: Items::parse(&sample.to_string()).unwrap(),
             wod: BTreeMap::from([
                 (1, vec![row(4629, 20_000, 11_000), row(3118, 15_000, 8_000)]),
                 (12, vec![row(4646, 3_000, 1_500)]),
+                (21, vec![crate::wod::Row { item: 3118, games: 2_000, wins: None }]),
             ]),
             best: picks(&[
-                (1, pick(3118, 0.5, 0.6)),
-                (12, pick(4646, 0.9, 0.7)),
-                (122, pick(3065, 0.3, 0.55)),
+                (1, pick(3118, 0.5)),
+                (12, pick(4646, 0.9)),
+                (21, pick(3118, 0.4)),
+                (122, pick(3065, 0.3)),
             ]),
             ..with_builds()
         };
@@ -1975,9 +1973,14 @@ mod tests {
         );
         assert_eq!(c[&12].destiny, vec![d(4646, Some(5000), true, true)], "the same item: one entry");
         assert_eq!(
+            c[&21].destiny,
+            vec![d(3118, None, true, true)],
+            "the same item, AramHex's row without wins: no rate, never AramMeta's"
+        );
+        assert_eq!(
             c[&122].destiny,
-            vec![d(3065, Some(5500), false, true)],
-            "no AramHex row: AramMeta's rate"
+            vec![d(3065, None, false, true)],
+            "no AramHex row: the pick shows without a rate"
         );
         assert_eq!(
             built.styles.items.get(&3065).map(String::as_str),
@@ -1993,22 +1996,22 @@ mod tests {
         assert_eq!(c[&1].wod, vec![4629, 3118], "wod as before");
         assert_eq!(
             built.destiny_line,
-            "Destiny: 3 champions; AramMeta's pick shows for 3 (1 the same item as AramHex's); \
-             rates AramHex 3, AramMeta 1, none 0; left out: under 0.2: 0, not sold: 0"
+            "Destiny: 4 champions; AramMeta's pick shows for 4 (2 the same item as AramHex's); \
+             rates AramHex 3, none 2; left out: under 0.2: 0, not sold: 0"
         );
     }
 
     #[test]
     fn a_thin_or_unsold_pick_leaves_aramhex_s_item_alone() {
         let row = |item, games, wins| crate::wod::Row { item, games, wins: Some(wins) };
-        let pick = |item, pick, wr| crate::arammeta::Pick { item, pick, wr };
+        let pick = |item, pick| crate::arammeta::Pick { item, pick };
         let f = Fixture {
             wod: BTreeMap::from([
                 (1, vec![row(4629, 20_000, 11_000)]),
                 (12, vec![row(3118, 3_000, 1_500)]),
                 (122, vec![crate::wod::Row { item: 3161, games: 2_000, wins: None }]),
             ]),
-            best: picks(&[(1, pick(3161, 0.19, 0.6)), (12, pick(9999, 0.9, 0.7))]),
+            best: picks(&[(1, pick(3161, 0.19)), (12, pick(9999, 0.9))]),
             ..with_builds()
         };
         let built = run_fixture(EDITS, None, &Auto::default(), &f).unwrap();

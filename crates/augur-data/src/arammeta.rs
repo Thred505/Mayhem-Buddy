@@ -1,10 +1,9 @@
 //! AramMeta (github.com/Lanternko/arammeta; credit "Data: AramMeta"), read from GitHub only, never
 //! arammeta.com, and lightly: one build reads main's commit from git's ref list, then
 //! tier-list.json at that commit (`Repo::fetch`), and parses it once for every reader. Destiny's
-//! reader (`Repo::destiny`) takes each champion's Weapon of Destiny pick: the item, the share of the
-//! champion's Weapon of Destiny games that hold it and those games' win rate. Another reader adds its
-//! files at `Repo::commit` (`file_url`), read only when it asks. The list keeps the chosen items and
-//! the rates it shows; nothing else ships.
+//! reader (`Repo::destiny`) takes each champion's Weapon of Destiny pick: the item and the share of the
+//! champion's Weapon of Destiny games that hold it. Another reader adds its files at `Repo::commit`
+//! (`file_url`), read only when it asks. The list keeps the chosen items; nothing else ships.
 
 use crate::items::base_id;
 use augur_core::fetch::Fetch;
@@ -101,9 +100,10 @@ impl Repo {
                 continue;
             }
             let share = |key: &str| d.get(key).and_then(Value::as_f64).filter(|x| (0.0..=1.0).contains(x));
+            // The win rate never shows, but a row without one in 0..=1 is broken, its item unsure too.
             match (d.get("id").and_then(Value::as_i64), share("pick"), share("wr")) {
-                (Some(id), Some(pick), Some(wr)) => {
-                    out.by_champion.insert(champion, Pick { item: base_id(id), pick, wr });
+                (Some(id), Some(pick), Some(_)) => {
+                    out.by_champion.insert(champion, Pick { item: base_id(id), pick });
                 }
                 _ => out.unread += 1,
             }
@@ -115,13 +115,12 @@ impl Repo {
     }
 }
 
-/// A champion's pick: the item (by `base_id`, so copies and transformed items are the item you buy),
-/// its share of the champion's Weapon of Destiny games, and those games' win rate (both 0..=1).
+/// A champion's pick: the item (by `base_id`, so copies and transformed items are the item you buy)
+/// and its share of the champion's Weapon of Destiny games (0..=1).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pick {
     pub item: i64,
     pub pick: f64,
-    pub wr: f64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -131,11 +130,6 @@ pub struct Picks {
     pub carried: BTreeSet<i64>,
     /// Picks that don't read (no item id, a share or rate outside 0..=1): left out.
     pub unread: usize,
-}
-
-/// A share as basis points (0.6025 → 6025); `None` outside 0..=1.
-pub fn rate_bp(share: f64) -> Option<u16> {
-    (0.0..=1.0).contains(&share).then(|| (share * 10_000.0).round() as u16)
 }
 
 /// The picks Destiny uses from `repo` for the build's `patch`, and the review lines (each starts
@@ -186,6 +180,7 @@ mod tests {
       "777": {"destinyItem": {"id": 123430, "lift": 0.05, "wr": 0.55, "pick": 0.1084}},
       "43": {"destinyItem": {"id": 2530, "lift": 0.1, "wr": 0.58, "pick": 0.6, "prev": true}},
       "1": {"destinyItem": {"id": 4646, "wr": 1.7, "pick": 0.5}},
+      "5": {"destinyItem": {"id": 4646, "pick": 0.5}},
       "2": {"destinyItem": {"id": "x"}},
       "3": {"name_en": "no pick"}}}"#;
     const SHA: &str = "b534d04c0dc4cb9a4ace8c74d0958e07436c0888";
@@ -229,17 +224,13 @@ mod tests {
         let repo = repo(TIER_LIST_JSON).unwrap();
         assert_eq!((repo.commit.as_str(), repo.patch.as_str()), (SHA, "16.24"));
         let p = repo.destiny().unwrap();
-        assert_eq!(
-            p.by_champion[&13],
-            Pick { item: 3003, pick: 0.9534, wr: 0.6025 },
-            "Seraph's is Archangel's"
-        );
+        assert_eq!(p.by_champion[&13], Pick { item: 3003, pick: 0.9534 }, "Seraph's is Archangel's");
         assert_eq!(p.by_champion[&777].item, 3430, "Rite of Ruin's Abyss copy");
         assert_eq!(p.by_champion.len(), 2);
         assert_eq!(
             (p.carried, p.unread),
-            (BTreeSet::from([43]), 2),
-            "Karma carried over; a rate past 1 and a bad id"
+            (BTreeSet::from([43]), 3),
+            "Karma carried over; a win rate past 1, none at all and a bad id: a broken row, its item unsure too"
         );
     }
 
@@ -340,11 +331,5 @@ mod tests {
             let e = picks_for(r, patch, true).unwrap_err();
             assert!(e.starts_with("arammeta: ") && e.ends_with("so the build stops)"), "{e}");
         }
-    }
-
-    #[test]
-    fn a_rate_is_a_share_in_basis_points() {
-        assert_eq!((rate_bp(0.6025), rate_bp(0.0), rate_bp(1.0)), (Some(6025), Some(0), Some(10000)));
-        assert_eq!((rate_bp(-0.1), rate_bp(1.01), rate_bp(f64::NAN)), (None, None, None));
     }
 }
