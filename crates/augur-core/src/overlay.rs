@@ -34,8 +34,8 @@ pub struct Card {
     /// The card's frame, in client-area pixels.
     pub frame: Rect,
     pub grade: Grade,
-    /// The win rate the letter came from, in percent (54.2): none with few games or no data, or
-    /// with a pack from before win rates.
+    /// The win rate the letter came from, in percent (54.2): none with few games or no data, with
+    /// a pack from before win rates, or for a letter from fewer games.
     pub win_rate: Option<f32>,
     /// The margin note: "Strong with Goliath", "+60 haste → 145 / 220", …
     pub note: Option<String>,
@@ -267,7 +267,8 @@ mod tests {
         assert_eq!(notes(&styles, &[]), [some("Unlocks Missile loop"), None, some("Unlocks Missile loop")]);
         styles.styles[0].fun = true;
         assert_eq!(notes(&styles, &[]), [some("✦ Unlocks Missile loop"), None, some("✦ Missile loop")]);
-        // A pack from before win rates: the S card has a letter but no rate, and keeps the wide form.
+        // A letter with no rate (here a pack from before win rates; a letter from fewer games is the
+        // same): the S card keeps the wide form.
         let old = DataPack { rates: BTreeMap::new(), ..sample_pack() };
         let o = Overlay::new(&scene(&old, &styles, Some(1), &[], None), Some(&[Some(1001)]), CLIENT, false);
         assert_eq!(o.cards[0].note.as_deref(), Some("✦ Unlocks Missile loop"), "a letter, no rate");

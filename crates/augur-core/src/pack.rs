@@ -94,8 +94,9 @@ pub struct DataPack {
     /// Champion id -> one tier char per entry of `augments`, in the same order.
     pub tiers: BTreeMap<i64, String>,
     /// Champion id -> the win rate behind each tier letter, in basis points (5420 = 54.2 %), one
-    /// per entry of `augments` in the same order; 0 where there's no number. Written as one string
-    /// of numbers per champion. Packs from before win rates have none.
+    /// per entry of `augments` in the same order; 0 where there's no letter, or where the letter
+    /// came from fewer games (`tiers::THIN_GAMES`). Written as one string of numbers per champion.
+    /// Packs from before win rates have none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "rate_rows")]
     pub rates: BTreeMap<i64, Vec<u16>>,
     /// Champion id -> its best summoner-spell pairs in Mayhem, best first, at most
@@ -290,7 +291,8 @@ impl DataPack {
     }
 
     /// The win rate behind champion `champion_id`'s letter for `augment_id`, in percent (54.2).
-    /// None without a letter (few games, no data) or without a number (a pack from before win rates).
+    /// None without a letter (few games, no data), or without a number (a pack from before win
+    /// rates, or a letter from fewer games).
     pub fn win_rate(&self, champion_id: i64, augment_id: i64) -> Option<f32> {
         if !matches!(self.tier(champion_id, augment_id), Tier::S | Tier::A | Tier::B | Tier::C | Tier::D) {
             return None;
@@ -420,18 +422,21 @@ mod tests {
     }
 
     #[test]
-    fn the_built_in_starter_has_a_win_rate_behind_every_letter() {
+    fn the_built_in_starter_has_no_win_rate_without_a_letter_and_most_letters_have_one() {
         let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
         assert_eq!(pack.rates.len(), pack.tiers.len(), "a rate row for every tier row");
+        let (mut letters, mut numbered) = (0, 0);
         for (id, tiers) in &pack.tiers {
             for (t, r) in tiers.bytes().zip(&pack.rates[id]) {
-                assert_eq!(
-                    b"SABCD".contains(&t),
-                    *r > 0,
-                    "champion {id}: a number exactly behind each letter"
-                );
+                let letter = b"SABCD".contains(&t);
+                assert!(letter || *r == 0, "champion {id}: a number without a letter");
+                letters += usize::from(letter);
+                numbered += usize::from(*r > 0);
             }
         }
+        // A letter from fewer games (`tiers::THIN_GAMES`) has no number: 13 % of the letters on
+        // 16.24, a quarter to a third on a young patch.
+        assert!(numbered * 2 >= letters, "{numbered} of {letters} letters have a number");
     }
 
     #[test]

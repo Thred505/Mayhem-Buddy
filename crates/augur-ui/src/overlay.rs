@@ -346,7 +346,8 @@ fn paint_card(painter: &Painter, card: &Card, s: Scale, look: CardLook) {
         }
         CardLook::Minimal => match (card.grade, card.win_rate) {
             (Grade::Letter(_), Some(_)) => {}
-            // Few games: a faded "?" in the rate's place. A pack before win rates: the letter there.
+            // Few games: a faded "?" in the rate's place. A letter with no number (fewer games, or a
+            // pack before win rates): the letter there.
             _ => minimal(mark_line(painter, &letter.to_string(), color, s)),
         },
     }
@@ -1716,7 +1717,8 @@ mod tests {
             (outlined(&shapes)[1].ink.pos - m.note.min).length() < 0.01,
             "few games on the note's line 1"
         );
-        // A pack from before win rates: the letter takes the rate's place, so no card goes bare.
+        // A letter with no number (fewer games, or a pack from before win rates): the letter takes
+        // the rate's place, so no card goes bare.
         let old = painted(&looked(one_card(Grade::Letter('A'), None), CardLook::Minimal, 100), 1.0);
         assert_eq!(inked(&old), vec![("A".into(), INK)]);
         assert!((outlined(&old)[0].ink.pos.x - mark.pos.x).abs() < 0.01);
