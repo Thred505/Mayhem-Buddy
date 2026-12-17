@@ -178,7 +178,9 @@ impl Ocr for WinOcr {
     }
 
     fn ready(&self) -> Ready {
-        // No stuck check here: a read checks (`still_stuck`), and a new engine isn't the stuck one's.
+        // A stranded read that has ended is let go (and said) first, so only one still running keeps
+        // the slot, and a slow warm-up can take it. A new engine isn't the stuck one's.
+        self.still_stuck();
         ready_with(
             &self.engine,
             &self.tried,
