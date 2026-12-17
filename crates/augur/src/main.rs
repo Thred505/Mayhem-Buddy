@@ -110,7 +110,11 @@ fn main() -> ExitCode {
     let loop_failed = Arc::new(AtomicBool::new(false));
     let result = match ask(&args) {
         #[cfg(windows)]
-        Ask::Window => app::run(pack, list, reasons, icons, loaded, &paths::logs_dir(), loop_failed.clone()),
+        Ask::Window => {
+            // What memory holds before eframe and GL, for the game loop to say once.
+            resources::keep_before_windows(win::memory());
+            app::run(pack, list, reasons, icons, loaded, &paths::logs_dir(), loop_failed.clone())
+        }
         #[cfg(not(windows))]
         Ask::Window => {
             summary(pack, list);

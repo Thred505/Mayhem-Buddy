@@ -2,6 +2,7 @@
 //! run show whether anything grows: a leak shows as a count that climbs game after game.
 
 use augur_core::reader::{Ready, Warm};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -165,14 +166,16 @@ pub struct Memory {
     pub handles: u32,
     /// The font atlas, as the overlay window last saw it; `None` before its first pass.
     pub atlas: Option<(u32, u32)>,
+    /// This process's private memory in RAM: Task Manager's figure. `None` when Windows can't say.
+    pub ram: Option<u64>,
     /// How long the reading took.
     pub read: Duration,
 }
 
 impl Memory {
-    /// "Memory after the trim: …". `last_ocr` is how long before the game's end the last OCR ran;
-    /// `None` when none ran this game.
-    pub fn line(&self, last_ocr: Option<Duration>) -> String {
+    /// The views, in the lines' order: the walk, Task Manager's figure, the process heap, the counts,
+    /// and with `atlas` the font atlas.
+    pub fn parts(&self, atlas: bool) -> Vec<String> {
         let mut parts = Vec::new();
         // The walk: nothing when it found nothing.
         if self.private > 0 || !self.largest.is_empty() {
@@ -193,6 +196,9 @@ impl Memory {
             }
             parts.push(walk);
         }
+        if let Some(ram) = self.ram {
+            parts.push(format!("Task Manager shows {} MB", mb(ram)));
+        }
         if let Some((used, held)) = self.heap {
             parts.push(format!("the heap uses {} MB and holds {} MB", mb(used), mb(held)));
         }
@@ -205,10 +211,19 @@ impl Memory {
         if !counts.is_empty() {
             parts.push(counts.join(", "));
         }
-        parts.push(match self.atlas {
-            Some((w, h)) => format!("font atlas {w}x{h}"),
-            None => "font atlas not made yet".to_string(),
-        });
+        if atlas {
+            parts.push(match self.atlas {
+                Some((w, h)) => format!("font atlas {w}x{h}"),
+                None => "font atlas not made yet".to_string(),
+            });
+        }
+        parts
+    }
+
+    /// "Memory after the trim: …". `last_ocr` is how long before the game's end the last OCR ran;
+    /// `None` when none ran this game.
+    pub fn line(&self, last_ocr: Option<Duration>) -> String {
+        let mut parts = self.parts(true);
         parts.push(match last_ocr {
             Some(before) => format!("the last OCR run was {} s before the end", before.as_secs_f64().round()),
             None => "no OCR ran this game".to_string(),
@@ -216,6 +231,48 @@ impl Memory {
         parts.push(format!("read in {} ms", ms(self.read)));
         format!("Memory after the trim: {}", parts.join("; "))
     }
+
+    /// "<head>: …": a startup walk's line. No atlas: no pass has drawn yet.
+    pub fn line_as(&self, head: &str) -> String {
+        let mut parts = self.parts(false);
+        parts.push(format!("read in {} ms", ms(self.read)));
+        format!("{head}: {}", parts.join("; "))
+    }
+}
+
+/// "Windows OCR's library: +12 MB private in all; …the walk with it, read in 7 ms": the walk after
+/// the library came in (its first engine let go) against the walk just before.
+pub fn ocr_library_line(before: &Memory, with: &Memory) -> String {
+    let change = mb(with.private) as i64 - mb(before.private) as i64;
+    let mut parts = vec![format!("{change:+} MB private in all")];
+    parts.extend(with.parts(false));
+    parts.push(format!("read in {} ms", ms(with.read)));
+    format!("Windows OCR's library: {}", parts.join("; "))
+}
+
+/// "Idle for 5 min: 92 MB of private memory; 84 MB after the heaps' caches were trimmed (1 ms);
+/// 1 ms in all; …what memory is made of, read in 7 ms": `idle` (whole minutes) with no game and
+/// no champion select, the trims (`Trim::steps`) and the walk after them.
+pub fn idle_line(idle: Duration, trim: &Trim, memory: Option<&Memory>) -> String {
+    let mut parts = trim.steps();
+    if let Some(m) = memory {
+        parts.extend(m.parts(true));
+        parts.push(format!("read in {} ms", ms(m.read)));
+    }
+    format!("Idle for {} min: {}", idle.as_secs() / 60, parts.join("; "))
+}
+
+/// The walk `main` made before the windows, for the game loop to say.
+static BEFORE_WINDOWS: OnceLock<Memory> = OnceLock::new();
+
+/// Keep `m` as what memory held before the windows: the first one kept stays.
+pub fn keep_before_windows(m: Memory) {
+    let _ = BEFORE_WINDOWS.set(m);
+}
+
+/// What memory held before the windows, if `main` kept it.
+pub fn before_windows() -> Option<Memory> {
+    BEFORE_WINDOWS.get().cloned()
 }
 
 /// The font atlas's size as the overlay window last saw it: 0 before its first pass, else width in
@@ -286,6 +343,7 @@ mod tests {
             heaps: 3,
             handles: 412,
             atlas: Some((16384, 64)),
+            ram: None,
             read: Duration::from_micros(3_400),
         }
     }
@@ -369,6 +427,64 @@ mod tests {
             trim(false).line(),
             "Trim at the game's end: 140 MB of private memory; 111 MB after the heaps' caches were trimmed (6 ms); 7 ms in all"
         );
+    }
+
+    #[test]
+    fn task_manager_s_figure_follows_the_walk() {
+        let m = Memory { ram: Some(62 * MB), ..memory() };
+        assert!(
+            m.line(None).starts_with("Memory after the trim: 111 MB private in all, the largest blocks 20, 8, 4, 2 and 2 MB (3 of 4 MB or more); Task Manager shows 62 MB; the heap uses 61 MB"),
+            "{}",
+            m.line(None)
+        );
+    }
+
+    #[test]
+    fn a_startup_walk_s_line_has_no_atlas_and_no_ocr_run() {
+        let m = Memory { ram: Some(20 * MB), atlas: None, ..memory() };
+        assert_eq!(
+            m.line_as("Memory before the windows"),
+            "Memory before the windows: 111 MB private in all, the largest blocks 20, 8, 4, 2 and 2 MB (3 of 4 MB or more); Task Manager shows 20 MB; the heap uses 61 MB and holds 70 MB; 3 heaps, 412 handles; read in 3 ms"
+        );
+    }
+
+    #[test]
+    fn the_ocr_library_line_gives_its_share_then_the_walk_with_it() {
+        let before = Memory { private: 99 * MB, ..memory() };
+        assert_eq!(
+            ocr_library_line(&before, &memory()),
+            "Windows OCR's library: +12 MB private in all; 111 MB private in all, the largest blocks 20, 8, 4, 2 and 2 MB (3 of 4 MB or more); the heap uses 61 MB and holds 70 MB; 3 heaps, 412 handles; read in 3 ms"
+        );
+    }
+
+    #[test]
+    fn the_idle_line_gives_its_minutes_the_trim_then_what_is_held() {
+        let trim = Trim {
+            released: false,
+            after_ocr: None,
+            after_heaps: Some(84 * MB),
+            before: 92 * MB,
+            ..trim(false)
+        };
+        let m = Memory { ram: Some(61 * MB), ..memory() };
+        assert_eq!(
+            idle_line(Duration::from_secs(300) + Duration::from_millis(4_900), &trim, Some(&m)),
+            "Idle for 5 min: 92 MB of private memory; 84 MB after the heaps' caches were trimmed (6 ms); 7 ms in all; 111 MB private in all, the largest blocks 20, 8, 4, 2 and 2 MB (3 of 4 MB or more); Task Manager shows 61 MB; the heap uses 61 MB and holds 70 MB; 3 heaps, 412 handles; font atlas 16384x64; read in 3 ms"
+        );
+        // Without the walk: the trim alone; the minutes are whole minutes idle.
+        assert_eq!(
+            idle_line(Duration::from_secs(7_859), &trim, None),
+            "Idle for 130 min: 92 MB of private memory; 84 MB after the heaps' caches were trimmed (6 ms); 7 ms in all"
+        );
+    }
+
+    #[test]
+    fn what_memory_held_before_the_windows_is_kept_once() {
+        // One test owns the static, so no other test races it.
+        assert_eq!(before_windows(), None);
+        keep_before_windows(Memory { private: 24 * MB, ..Memory::default() });
+        keep_before_windows(Memory { private: 99 * MB, ..Memory::default() });
+        assert_eq!(before_windows().map(|m| m.private), Some(24 * MB), "the first one");
     }
 
     #[test]

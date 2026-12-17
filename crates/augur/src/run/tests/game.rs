@@ -597,6 +597,7 @@ fn split() -> Memory {
         heaps: 3,
         handles: 412,
         atlas: Some((16384, 64)),
+        ram: None,
         read: Duration::from_millis(3),
     }
 }

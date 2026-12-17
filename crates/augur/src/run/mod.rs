@@ -122,6 +122,16 @@ const BENCH_EVERY: Duration = Duration::from_millis(300);
 /// After a click on a pair, its row says "Set" or "Couldn't set" this long.
 pub const SET_SHOWN: Duration = Duration::from_secs(2);
 
+/// How long with no Mayhem game and no Mayhem champion select before the first idle trim and its
+/// line, then how long between the next ones in the same spell.
+pub const IDLE_AFTER: Duration = Duration::from_secs(5 * 60);
+pub const IDLE_AGAIN: Duration = Duration::from_secs(60 * 60);
+
+/// An idle spell's `n`th mark: `IDLE_AFTER`, then each full `IDLE_AGAIN`.
+fn idle_mark(n: u32) -> Duration {
+    if n == 0 { IDLE_AFTER } else { IDLE_AGAIN * n }
+}
+
 const SESSION: &str = "/lol-gameflow/v1/session";
 const GAME_SETTINGS: &str = "/lol-game-settings/v1/game-settings";
 const GAME_VERSION: &str = "/lol-patch/v1/game-version";
@@ -350,6 +360,10 @@ pub struct Runner<'a> {
     last_end: Option<Resources>,
     /// When a look last ran OCR this game.
     last_ocr: Option<Instant>,
+    /// Since when no Mayhem game and no Mayhem champion select has been up, and how many of its
+    /// marks (`idle_mark`) this spell has passed (`follow_idle`).
+    idle_since: Option<Instant>,
+    idle_marks: u32,
     /// The client's id for the game counted last: a game started again with the same id (its session
     /// lost for a moment during the loading screen, or the client restarted) still counts once. A game
     /// counted before its id came takes the id when it comes.
@@ -512,6 +526,8 @@ impl<'a> Runner<'a> {
             resources_said: None,
             last_end: None,
             last_ocr: None,
+            idle_since: None,
+            idle_marks: 0,
             counted: None,
             fields_saved: false,
             whys_shown: BTreeSet::new(),
@@ -864,6 +880,7 @@ impl<'a> Runner<'a> {
         }
         self.follow_pick();
         self.check_history(env, now);
+        self.follow_idle(env, now);
         let status = self.status();
         if self.shown != Some(status) {
             self.shown = Some(status);
@@ -874,6 +891,30 @@ impl<'a> Runner<'a> {
         let published = self.overlay();
         self.ink.at(&published, now);
         self.next_due(now)
+    }
+
+    /// Count the time with no Mayhem game and no Mayhem champion select up; at each of its marks
+    /// (`idle_mark`), give back what can be (`trim_steps`: an engine still held, then the heaps) and
+    /// say what's held. A game or a champion select ends the spell. Every mark passed counts before
+    /// the reads, so a spell that skipped some (the PC slept) says one line, and a system that can't
+    /// say costs one read a mark.
+    fn follow_idle(&mut self, env: &mut dyn Env, now: Instant) {
+        if self.watcher.game().is_some() || self.champ_select {
+            (self.idle_since, self.idle_marks) = (None, 0);
+            return;
+        }
+        let since = *self.idle_since.get_or_insert(now);
+        let idle = now.saturating_duration_since(since);
+        if idle < idle_mark(self.idle_marks) {
+            return;
+        }
+        while idle_mark(self.idle_marks) <= idle {
+            self.idle_marks += 1;
+        }
+        let Some(held) = env.resources() else { return };
+        let (trim, _) = self.trim_steps(env, held);
+        let memory = env.memory();
+        self.say(&crate::resources::idle_line(idle, &trim, memory.as_ref()));
     }
 
     /// The tracker shows expanded: while you're dead, and for `AFTER_RESPAWN` after you respawn.

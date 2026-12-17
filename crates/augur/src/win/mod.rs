@@ -166,6 +166,9 @@ pub fn memory() -> crate::resources::Memory {
         GetProcessHeap, GetProcessHeaps, HEAP_SUMMARY, MEM_COMMIT, MEM_PRIVATE, MEMORY_BASIC_INFORMATION,
         VirtualQuery,
     };
+    use windows::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2,
+    };
     use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
     use windows::core::{BOOL, s, w};
     let started = std::time::Instant::now();
@@ -214,6 +217,17 @@ pub fn memory() -> crate::resources::Memory {
     let mut handles = 0u32;
     if unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut handles) }.is_ok() {
         m.handles = handles;
+    }
+    // Task Manager's figure, the private working set, where Windows fills it; else none.
+    let mut c = PROCESS_MEMORY_COUNTERS_EX2 {
+        cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32,
+        ..Default::default()
+    };
+    let read = unsafe {
+        K32GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut c).cast::<PROCESS_MEMORY_COUNTERS>(), c.cb)
+    };
+    if read.as_bool() && c.PrivateWorkingSetSize > 0 {
+        m.ram = Some(c.PrivateWorkingSetSize as u64);
     }
     m.atlas = crate::resources::atlas();
     m.read = started.elapsed();

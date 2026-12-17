@@ -129,11 +129,20 @@ pub fn run(
     crate::win::init_winrt();
     // The engine's own lines: when it's stuck, and when it answers again.
     let (ocr_log, ocr_said) = std::sync::mpsc::channel();
+    // The first frames drawn (the overlay window's first pass, at most 2 s on), so GL's start is in
+    // the walk before Windows' OCR library and not in its share.
+    let asked = Instant::now();
+    while windows.overlay_pass().is_none() && asked.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // What memory holds now, with the windows drawn, before Windows' OCR library comes in.
+    let before_ocr = crate::win::memory();
     let ocr = crate::win::ocr::WinOcr::english(ocr_log);
     // The engine `english` made told the language: it goes now, and each game makes its own.
     if let Some(o) = &ocr {
         o.release();
     }
+    let with_ocr = crate::win::memory();
     let mut env = crate::win::env::WinEnv::new();
     let engine: &dyn Ocr = match &ocr {
         Some(o) => o,
@@ -149,6 +158,15 @@ pub fn run(
         runner.reading_off();
     }
     runner.say_loaded(loaded, icons_version);
+    // The floor's shares, once a run, before the first pass: before the windows (main's walk), with
+    // them, and what Windows' OCR library added.
+    if let Some(m) = crate::resources::before_windows() {
+        runner.say(&m.line_as("Memory before the windows"));
+    }
+    runner.say(&before_ocr.line_as("Memory before Windows OCR"));
+    if ocr.is_some() {
+        runner.say(&crate::resources::ocr_library_line(&before_ocr, &with_ocr));
+    }
     runner.swap_styles(styles, &loaded.styles, &loaded.style_warnings);
     runner.swap_reasons(reasons, &loaded.reasons);
     let mut shown = None;

@@ -84,6 +84,7 @@ fn with_memory() -> Counted {
         heaps: 3,
         handles: 412,
         atlas: Some((16384, 64)),
+        ram: None,
         read: std::time::Duration::from_millis(3),
     });
     e.env.trim = Some(std::time::Duration::from_millis(1));

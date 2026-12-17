@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 
 mod client;
 mod game;
+mod idle;
 mod labels;
 mod overlay;
 mod pace;
