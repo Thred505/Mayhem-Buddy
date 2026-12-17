@@ -117,6 +117,9 @@ pub struct Combo {
     /// On the Start with Weapon of Destiny's candidates from the list (`Scene::destiny_listed`): each
     /// one with a part starting gold buys, the most built first. Empty elsewhere.
     pub leads: Vec<Lead>,
+    /// Weapon of Destiny's candidates (`Scene::destiny_items`) while its item shows: on the death
+    /// screen, a path row after the first glows where it leads with the other one. Empty elsewhere.
+    pub destiny_ids: Vec<i64>,
 }
 
 /// A Weapon of Destiny candidate on the Start: the finished item, its win rate with Destiny in basis
@@ -171,6 +174,7 @@ impl Combo {
             destiny,
             counts: vec![],
             leads: vec![],
+            destiny_ids: scene.destiny_items().iter().map(|c| c.item.id).collect(),
         })
     }
 
@@ -297,6 +301,7 @@ fn start_combo() -> Combo {
         destiny: false,
         counts: vec![],
         leads: vec![],
+        destiny_ids: vec![],
     }
 }
 
@@ -817,6 +822,32 @@ mod tests {
 
     fn ids(items: &[Item]) -> Vec<i64> {
         items.iter().map(|i| i.id).collect()
+    }
+
+    #[test]
+    fn the_tracker_names_both_destiny_items_for_the_death_screen_s_rows() {
+        let pack = sample_pack();
+        let mut styles = sample_styles(1);
+        styles.items.extend([(3089, "Rabadon's Deathcap".to_string()), (3157, "Zhonya's Hourglass".into())]);
+        styles.item_gold = BTreeMap::from([(3089, 3500), (3118, 2700), (3157, 3250)]);
+        let annie = styles.champions.get_mut(&1).unwrap();
+        (annie.core_items, annie.wod) = (vec![3118, 3157], vec![3089]);
+        annie.destiny = vec![
+            DestinyItem { id: 3089, rate: Some(5290), built: true, best: false },
+            DestinyItem { id: 3157, rate: Some(5000), built: false, best: true },
+        ];
+        let wod = [WEAPON_OF_DESTINY];
+        let (dead, alive) = (build(0.0, true), build(0.0, false));
+        let c = Combo::new(&scene(&pack, &styles, 1, &wod, Some(&dead)), true).unwrap();
+        assert_eq!((c.destiny, c.destiny_ids.clone()), (true, vec![3089, 3157]));
+        let fight =
+            Combo::new(&scene(&pack, &styles, 1, &[1001, WEAPON_OF_DESTINY], Some(&alive)), false).unwrap();
+        assert_eq!(fight.destiny_ids, vec![3089, 3157], "the fight keeps them; it draws no rows");
+        let none = Combo::new(&scene(&pack, &styles, 1, &[], Some(&dead)), true).unwrap();
+        assert_eq!(none.destiny_ids, Vec::<i64>::new(), "not picked");
+        let owned = Build { items: vec![3118], ..build(0.0, true) };
+        let done = Combo::new(&scene(&pack, &styles, 1, &wod, Some(&owned)), true).unwrap();
+        assert_eq!(done.destiny_ids, Vec::<i64>::new(), "a finished item owned");
     }
 
     #[test]
@@ -1558,6 +1589,73 @@ mod tests {
         assert_eq!(Combo::new(&s, true).map(|c| c.leads.len()), Some(0), "the death screen");
         let picking = scene(&pack, &styles, 1, &[1001, WEAPON_OF_DESTINY], Some(&b));
         assert_eq!(Combo::at_pick(&picking, true).map(|c| c.leads.len()), Some(0), "the pick");
+    }
+
+    /// `sample_pack()` with Weapon of Destiny offered at S to Annie.
+    fn destiny_offered() -> DataPack {
+        let mut pack = sample_pack();
+        let name = "Weapon of Destiny".into();
+        pack.augments.push(Augment { id: WEAPON_OF_DESTINY, name, rarity: Rarity::Prismatic, tags: vec![] });
+        for (champion, letter, rate) in [(1, 'S', 5300), (62, 'C', 4800)] {
+            pack.tiers.get_mut(&champion).unwrap().push(letter);
+            pack.rates.get_mut(&champion).unwrap().push(rate);
+        }
+        pack
+    }
+
+    /// Weapon of Destiny's card for Annie on a 1080p client, with `reasons`.
+    fn destiny_card(pack: &DataPack, styles: &StylePack, reasons: &Reasons) -> crate::overlay::Card {
+        let b = build(0.0, false);
+        let s = Scene { reasons, ..scene(pack, styles, 1, &[], Some(&b)) };
+        let client = crate::geometry::Rect { x: 0, y: 0, w: 1920, h: 1080 };
+        crate::overlay::Overlay::new(&s, Some(&[Some(WEAPON_OF_DESTINY)]), client, false).cards.remove(0)
+    }
+
+    #[test]
+    fn a_best_only_champion_s_item_is_its_destiny_item_everywhere() {
+        let pack = destiny_offered();
+        let mut styles = destined_starts(vec![best(3089, Some(5140))]);
+        styles.champions.get_mut(&1).unwrap().wod.clear();
+        // Offered: no "First item" line for it, so the card shows its icon and rate where no note is.
+        let card = destiny_card(&pack, &styles, &NO_REASONS);
+        let shown: Vec<(i64, Option<u16>)> = card.destiny.iter().map(|c| (c.item.id, c.rate)).collect();
+        assert_eq!((card.note, shown), (None, vec![(3089, Some(5140))]));
+        let wod = [WEAPON_OF_DESTINY];
+        let dead = build(0.0, true);
+        let c = Combo::new(&scene(&pack, &styles, 1, &wod, Some(&dead)), true).unwrap();
+        assert_eq!(
+            (c.destiny, c.items[0].id, c.destiny_ids),
+            (true, 3089, vec![3089]),
+            "dead: it leads, marked"
+        );
+        let c = start(&scene(&pack, &styles, 1, &wod, Some(&build(0.0, false))), &[]).unwrap();
+        assert_eq!((c.destiny, leads(&c)), (true, vec![(3089, Some(5140), 1058)]), "the Start: its part");
+    }
+
+    #[test]
+    fn an_older_list_without_destiny_s_items_works_as_before() {
+        let json = destined_starts(vec![]).to_json();
+        assert!(!json.contains("\"destiny\""), "an older list has no field");
+        let (styles, _) = StylePack::from_json(&json).unwrap();
+        let pack = destiny_offered();
+        let mut reasons = Reasons::default();
+        reasons.strings.push("First item: Stormsurge".into());
+        reasons.strong.entry(1).or_default().insert(WEAPON_OF_DESTINY, 0);
+        let card = destiny_card(&pack, &styles, &reasons);
+        assert_eq!(
+            (card.note.as_deref(), card.destiny.len()),
+            (Some("First item: Stormsurge"), 0),
+            "its text"
+        );
+        let wod = [WEAPON_OF_DESTINY];
+        let alive = build(0.0, false);
+        let s = scene(&pack, &styles, 1, &wod, Some(&alive));
+        assert_eq!(s.destiny(), Some(4646));
+        let c = start(&s, &[]).unwrap();
+        assert_eq!((c.destiny, counted(&c), c.leads.len()), (true, names(&[("Hextech Alternator", 1)]), 0));
+        let dead = build(0.0, true);
+        let c = Combo::new(&scene(&pack, &styles, 1, &wod, Some(&dead)), true).unwrap();
+        assert_eq!((c.destiny, c.items[0].id, c.destiny_ids), (true, 4646, vec![4646]), "dead: as before");
     }
 
     #[test]

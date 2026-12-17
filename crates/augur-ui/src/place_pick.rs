@@ -77,6 +77,7 @@ fn archmage() -> Combo {
         destiny: false,
         counts: vec![],
         leads: vec![],
+        destiny_ids: vec![],
     }
 }
 

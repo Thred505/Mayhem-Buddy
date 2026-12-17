@@ -344,6 +344,7 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         destiny: false,
         counts: vec![],
         leads: vec![],
+        destiny_ids: vec![],
     };
     let tahm = |expanded| Combo {
         title: "Big Tahm".into(),
@@ -362,6 +363,7 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         destiny: false,
         counts: vec![],
         leads: vec![],
+        destiny_ids: vec![],
     };
     let ezreal = Combo {
         title: "AP build".into(),
@@ -380,6 +382,7 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         destiny: false,
         counts: vec![],
         leads: vec![],
+        destiny_ids: vec![],
     };
     // Urgot dead after picking Weapon of Destiny, no style started: its item first, with its label,
     // then his core build.
@@ -400,6 +403,7 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         destiny: true,
         counts: vec![],
         leads: vec![],
+        destiny_ids: vec![],
     };
     // Hecarim after his first pick: his main build's starting items, two Long Swords.
     let start = Combo {
@@ -414,6 +418,7 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         destiny: false,
         counts: vec![1, 2, 1],
         leads: vec![],
+        destiny_ids: vec![],
     };
     // Corki after his first pick: the better-winning start, then the most played, popular.
     let start_rows = {
@@ -515,9 +520,9 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
 
 /// The expanded tracker with item path rows, dead at the shop: a style's items then a path; two
 /// paths; one path; owned items done; a lift near zero and a negative one; and Weapon of Destiny's
-/// item glowing, with its label, on a "+10.0%" row. Every case at 1080p, and the two-path, owned and
-/// Destiny cases at 150 % and at 1440p too; Destiny's also at 1024x576, the floor, where only its
-/// ring fits. Returns how many.
+/// item glowing, with its label, on a "+10.0%" row; its two items, the second glowing where it leads
+/// row 2. Every case at 1080p, and the two-path, owned and Destiny cases at 150 % and at 1440p too;
+/// Destiny's also at 1024x576, the floor, where only its ring fits. Returns how many.
 pub fn paths(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
     let icons = Icons::decode(ICONS).expect("the built-in icons are valid");
     let row = |items: &[(i64, bool)], lift: Option<i16>| PathRow {
@@ -542,6 +547,7 @@ pub fn paths(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         destiny: false,
         counts: vec![],
         leads: vec![],
+        destiny_ids: vec![],
     };
     let mut ashe = block(
         "Archmage loop",
@@ -565,6 +571,15 @@ pub fn paths(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         ],
     );
     destiny.destiny = true;
+    // Annie's two Weapon of Destiny items: Stormsurge leads row 1, Rabadon's Deathcap row 2.
+    let mut destiny_two = block(
+        "Core build",
+        vec![
+            row(&[n(4646), n(3157), n(3089), n(3135)], Some(31)),
+            row(&[n(3089), n(4646), n(3157), n(3135)], Some(18)),
+        ],
+    );
+    (destiny_two.destiny, destiny_two.destiny_ids) = (true, vec![4646, 3089]);
     let cases = [
         ("style-then-path", ashe),
         (
@@ -599,6 +614,7 @@ pub fn paths(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
             ),
         ),
         ("destiny", destiny),
+        ("destiny-two", destiny_two),
     ];
     let sizes = [
         ("", 1920u32, 1080u32, 1.0f32),
@@ -610,10 +626,10 @@ pub fn paths(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
     let mut shown = 0;
     for (name, combo) in &cases {
         for (size, w, h, ppp) in sizes {
-            if !size.is_empty() && !matches!(*name, "two" | "owned" | "destiny") {
+            if !size.is_empty() && !matches!(*name, "two" | "owned" | "destiny" | "destiny-two") {
                 continue;
             }
-            if size == "-576p" && *name != "destiny" {
+            if size == "-576p" && !matches!(*name, "destiny" | "destiny-two") {
                 continue;
             }
             let mut items = ItemIcons::new(icons.clone());
@@ -698,6 +714,7 @@ pub fn stars(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         destiny: false,
         counts: vec![],
         leads: vec![],
+        destiny_ids: vec![],
     };
     let sizes = [
         ("", 1920u32, 1080u32, 1.0f32),

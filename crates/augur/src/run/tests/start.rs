@@ -611,6 +611,15 @@ fn a_stacked_item_counts_as_owned_once_in_the_tracker_and_the_logs() {
 /// Hourglass follows Malignance in her core build, and the list has each item's gold: the
 /// overlay, and the "Live stats:" and "Dead:" lines, as `dead_holding_malignance` gives them.
 fn dead_after_weapon_of_destiny(name: &str, held: &[(i64, u32)]) -> (Overlay, Vec<String>) {
+    dead_after_weapon_of_destiny_with(name, held, |_| {})
+}
+
+/// `dead_after_weapon_of_destiny` with the list changed by `edit` first.
+fn dead_after_weapon_of_destiny_with(
+    name: &str,
+    held: &[(i64, u32)],
+    edit: impl Fn(&mut StylePack),
+) -> (Overlay, Vec<String>) {
     let dir = logs_dir(name);
     let ocr = Script(std::cell::RefCell::new(vec![
         line("Weapon of Destiny", 0.26),
@@ -630,6 +639,7 @@ fn dead_after_weapon_of_destiny(name: &str, held: &[(i64, u32)]) -> (Overlay, Ve
         (1058, "Needlessly Large Rod".to_string()),
     ]);
     list.item_gold.extend([(3089, 3500), (3118, 2700), (3157, 3250), (1058, 1200)]);
+    edit(&mut list);
     let mut r = Runner::new(&ocr, pack, &dir, t0);
     r.swap_styles(list, "built in", &[]);
     let mut env = FakeEnv::default();
@@ -674,6 +684,26 @@ fn the_dead_line_names_the_weapon_of_destiny_item() {
     // A finished item held: Weapon of Destiny has done its work, and nothing is marked.
     let (_, lines) = dead_after_weapon_of_destiny("wod-dead-done", &[(3118, 1)]);
     assert_eq!(lines[1], "Dead: Core build; buy Zhonya's Hourglass");
+}
+
+#[test]
+fn a_destiny_item_from_the_best_alone_is_marked_on_the_dead_and_start_lines() {
+    let (_, lines) = dead_after_weapon_of_destiny_with("wod-dead-best", &[], |list| {
+        let annie = list.champions.get_mut(&1).unwrap();
+        annie.wod.clear();
+        annie.destiny = vec![DestinyItem { id: 3157, rate: Some(5000), built: false, best: true }];
+    });
+    assert_eq!(lines[1], "Dead: Core build; buy Zhonya's Hourglass (Destiny), Malignance");
+    let ocr = Script(std::cell::RefCell::new(destiny_cards()));
+    let mut styles = with_destiny_part(start_styles());
+    let annie = styles.champions.get_mut(&1).unwrap();
+    annie.wod.clear();
+    annie.destiny = vec![DestinyItem { id: 4645, rate: Some(5360), built: false, best: true }];
+    let (mut r, mut env, dir, t0) = destiny_game("start-destiny-best", &ocr, styles);
+    pick_first_and_close(&mut r, &mut env, t0, 6_000);
+    let game = read_log(&dir, "game-");
+    assert!(game.contains("Start: Needlessly Large Rod (Destiny) (at 0:16 of the game)"), "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A path row of `items`, each (id, name, owned), with `lift`.

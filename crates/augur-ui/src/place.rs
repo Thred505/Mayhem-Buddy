@@ -607,6 +607,7 @@ static LARGEST: LazyLock<[Combo; 2]> = LazyLock::new(|| {
         destiny: true,
         counts: vec![],
         leads: vec![],
+        destiny_ids: vec![],
     };
     let row = || PathRow {
         items: (0..ITEMS as i64).map(|id| RowItem { item: item(id), owned: false }).collect(),
@@ -1003,6 +1004,7 @@ static PICK_LARGEST: LazyLock<Combo> = LazyLock::new(|| {
         destiny: true,
         counts: vec![],
         leads: vec![],
+        destiny_ids: vec![],
     }
 });
 
@@ -1189,6 +1191,7 @@ mod tests {
             destiny: false,
             counts: vec![],
             leads: vec![],
+            destiny_ids: vec![],
         }
     }
 

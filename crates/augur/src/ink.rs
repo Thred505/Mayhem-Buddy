@@ -68,6 +68,7 @@ pub fn of(overlay: &Overlay) -> Vec<Rect> {
             destiny: _,
             counts: _,
             leads: _,
+            destiny_ids: _,
         } = tracker;
         // Its shade too, which runs off the screen's left edge; `in_capture` cuts it.
         ink.push(at(place::combo_bounds_at(tracker, base.sized(tracker_size), tracker_at)));
@@ -262,6 +263,7 @@ mod tests {
                 destiny: false,
                 counts: vec![],
                 leads: vec![],
+                destiny_ids: vec![],
             }),
             ..Overlay::default()
         }

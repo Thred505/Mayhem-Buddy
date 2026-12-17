@@ -209,8 +209,13 @@ pub(crate) fn paint_body_at(
             painter.layout_job(LayoutJob::single_section(DESTINY.into(), sans(font, ink, rect.height())));
         outlined_at(painter, &label, rect.min, Some(ink), SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
     }
+    // Row 1 leads with the Weapon of Destiny item; a later row glows where it leads with the other
+    // one (`Combo::destiny_ids`), never with row 1's again.
+    let lead = |row: &PathRow| row.items.first().map(|i| i.item.id);
+    let first = combo.rows.first().and_then(lead);
     for (k, (row, at)) in combo.rows.iter().zip(&p.rows).enumerate() {
-        path_row(painter, row, at, s, icons, glows && k == 0);
+        let other = lead(row).is_some_and(|id| Some(id) != first && combo.destiny_ids.contains(&id));
+        path_row(painter, row, at, s, icons, glows && (k == 0 || other));
     }
 }
 
@@ -1004,6 +1009,7 @@ mod tests {
             destiny: false,
             counts: vec![],
             leads: vec![],
+            destiny_ids: vec![],
         }
     }
 
@@ -1444,6 +1450,80 @@ mod tests {
         }
     }
 
+    /// `jinx()` dead with Weapon of Destiny's items `ids` (row 1 leads with 3032, row 2 with 6676) and
+    /// row 2 leading with `second`.
+    fn destined_rows(ids: &[i64], second: i64) -> Combo {
+        let mut c = jinx();
+        c.rows[1].items[0].item.id = second;
+        (c.destiny, c.destiny_ids) = (true, ids.to_vec());
+        c
+    }
+
+    /// How many glow strokes go round `icon`.
+    fn glows_round(shapes: &[Shape], icon: Rect) -> usize {
+        glows(shapes).iter().filter(|(_, r)| r.rect.contains_rect(icon) && r.rect != icon).count()
+    }
+
+    #[test]
+    fn on_the_death_screen_the_other_destiny_item_glows_where_it_leads_row_two() {
+        for ppp in [1.0, 1.5] {
+            let c = destined_rows(&[3032, 6676], 6676);
+            // Row 1's "Destiny" label moves row 2 down.
+            let p = place::combo(&c, 0, Scale::new(1080, ppp));
+            let (one, two) = (p.rows[0].icons[0], p.rows[1].icons[0]);
+            let shapes = painted(&c, ppp);
+            assert_eq!((glows_round(&shapes, one), glows_round(&shapes, two)), (3, 3), "@{ppp}: both");
+            assert_eq!(
+                lines(&shapes).iter().filter(|t| t.galley.text() == "Destiny").count(),
+                1,
+                "row 1's label"
+            );
+            for (ids, second, why) in [
+                (&[3032, 6676][..], 3032, "row 2 leading with row 1's item"),
+                (&[3032][..], 6676, "one item"),
+                (&[3032, 4005][..], 6676, "row 2 leads with something else"),
+            ] {
+                let shapes = painted(&destined_rows(ids, second), ppp);
+                assert_eq!((glows_round(&shapes, one), glows_round(&shapes, two)), (3, 0), "@{ppp}: {why}");
+            }
+            // An item inside a row never glows, nor does the row it's in.
+            let shapes = painted(&destined_rows(&[3032, 3085], 6676), ppp);
+            let inside = [p.rows[1].icons[0], p.rows[1].icons[1], p.rows[0].icons[1]];
+            assert_eq!(inside.map(|icon| glows_round(&shapes, icon)), [0, 0, 0], "@{ppp}");
+            // Not the death screen: no glow on any row.
+            let mut start = destined_rows(&[3032, 6676], 6676);
+            start.title = "Start".into();
+            assert!(glows(&painted(&start, ppp)).is_empty(), "@{ppp}: the Start");
+        }
+    }
+
+    #[test]
+    fn row_two_s_glow_never_reaches_its_or_and_stays_inside_the_ink_at_every_size() {
+        use augur_core::settings::TRACKER_SIZES;
+        let c = destined_rows(&[3032, 6676], 6676);
+        for h in [576, 720, 768, 900, 1080, 1440] {
+            for size in (TRACKER_SIZES.0..=TRACKER_SIZES.1).step_by(5) {
+                for ppp in [1.0, 1.5] {
+                    let s = Scale::new(h, ppp).sized(size);
+                    let p = place::combo(&c, 0, s);
+                    let (two, or) = (p.rows[1].icons[0], p.rows[1].or.expect("row 2's or"));
+                    let shapes = painted_scaled(&c, s, &mut icons());
+                    let round: Vec<Rect> = glows(&shapes)
+                        .iter()
+                        .filter(|(_, r)| r.rect.contains_rect(two) && r.rect != two)
+                        .map(|(_, r)| r.rect)
+                        .collect();
+                    let at = format!("{h}p {size} % @{ppp}");
+                    assert!(!round.is_empty(), "{at}: the ring at least");
+                    for r in round {
+                        assert!(r.left() >= or.right(), "{at}: {r:?} into {or:?}");
+                        assert!(p.ink.contains_rect(r), "{at}: {r:?} outside {:?}", p.ink);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_glow_stops_a_pixel_before_the_next_icon_and_inside_the_ink_at_every_size() {
         // (client height, tracker size) → how many steps fit on row 1 at today's spot (the ring
@@ -1589,6 +1669,7 @@ mod tests {
             destiny: false,
             counts: vec![1, 2, 1],
             leads: vec![],
+            destiny_ids: vec![],
         }
     }
 
