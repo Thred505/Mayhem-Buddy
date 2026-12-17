@@ -318,7 +318,8 @@ pub struct DestinyItem {
     /// The item, by the id the list knows it by (`builds::list_id`).
     pub id: i64,
     /// Its win rate with Weapon of Destiny in basis points (5293 = 52.93 %), as `champion_rates`:
-    /// AramHex's when AramHex has one for it, else AramMeta's; none without either.
+    /// AramHex's for that item; none when AramHex has no rate for it (AramMeta's pick then shows without
+    /// one).
     pub rate: Option<u16>,
     /// AramHex's most built first with Weapon of Destiny (`wod`'s first).
     pub built: bool,
