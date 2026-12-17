@@ -4,15 +4,18 @@
 
 Augment, summoner-spell and champion stats: AramHex (github.com/czgreat/aramhex-data), CC BY-NC 4.0
 (https://creativecommons.org/licenses/by-nc/4.0/). Augur turns its champion × augment win rates
-into tier letters and shows each letter's win rate beside it. It also ranks AramHex's champion ×
-spell-pair win rates (pairs with 3,000 games or more, by win rate) to show each champion's best
-three pairs with their win rates, and takes each champion's most-played item build as its core
-build, the first items champions build most with Weapon of Destiny, and the win rates of Weapon of
-Destiny items. For a champion ARAMKit has no item paths for, it takes AramHex's core builds as the
-paths, each with its win-rate lift against the champion's AramHex average, rounded to a tenth of a
-point. In champion select it shows each champion's own win rate in the casual band (champions with
-3,000 games or more), rounded to a tenth of a point, under its portrait on the bench. Augur is free
-and non-commercial.
+into tier letters and shows each letter's win rate beside it. A champion × augment AramHex marks as
+low sample, with 1,000 games or more, can get a letter from its win rate pulled toward (a little
+under) the median of that champion's augments of the same rarity that AramHex doesn't mark as low
+sample; Augur shows that letter without a number. It also ranks AramHex's champion × spell-pair win
+rates (pairs with 3,000 games or more, by win rate) to show each champion's best three pairs with
+their win rates, and takes each champion's most-played item build as its core build, the first
+items champions build most with Weapon of Destiny, and the win rates of Weapon of Destiny items.
+For a champion ARAMKit has no item paths for, it takes AramHex's core builds as the paths, each
+with its win-rate lift against the champion's AramHex average, rounded to a tenth of a point. In
+champion select it shows each champion's own win rate in the casual band (champions with 3,000
+games or more), rounded to a tenth of a point, under its portrait on the bench. Augur is free and
+non-commercial.
 
 ## arammayhem.com
 
