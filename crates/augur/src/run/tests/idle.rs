@@ -1,6 +1,7 @@
 //! With no Mayhem game and no Mayhem champion select: the heaps trimmed and what's held said at 5
 //! minutes, then at each hour of the same spell.
 
+use super::game::MADE;
 use super::*;
 
 const MB: u64 = 1 << 20;
@@ -177,5 +178,76 @@ fn an_idle_trim_that_fails_is_said() {
         ),
         "{lines:?}"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_game_then_five_idle_minutes_then_the_next_game_makes_a_new_engine() {
+    let dir = logs_dir("idle-between-games");
+    let ocr = Engine::new(FakeOcr(Some(vec![])), &[], MADE);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = idle_env();
+    // A game to its end: its engine is made at the start and let go at the end's trim.
+    env.session("InProgress", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 0, 4_000);
+    env.session("EndOfGame", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 4_000, 6_000);
+    assert_eq!((ocr.readies.get(), ocr.releases.get(), env.trims), (1, 1, 1));
+    // Five idle minutes after it: the idle trim, with no engine held to let go.
+    env.session("Lobby", 2400, 0);
+    tick_until(&mut r, &mut env, t0, 6_000, 6_000 + 5 * MIN + 10_000);
+    let lines = idle_lines(&dir);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with("Idle for 5 min: "), "{lines:?}");
+    assert!(!lines[0].contains("the OCR engine was let go"), "{lines:?}");
+    // The idle mark asked for a release (a call) and found nothing to let go.
+    assert_eq!((ocr.readies.get(), ocr.releases.get(), ocr.made.get(), env.trims), (1, 2, false, 2));
+    // The next game makes a new engine.
+    let next = 6_000 + 5 * MIN + 10_000;
+    env.session("InProgress", 2400, 78);
+    tick_until(&mut r, &mut env, t0, next, next + 4_000);
+    assert_eq!((ocr.readies.get(), ocr.releases.get(), ocr.made.get()), (2, 2, true));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_dodged_champion_select_ends_the_spell_and_the_next_one_counts_from_it() {
+    let dir = logs_dir("idle-dodge");
+    let ocr = FakeOcr(Some(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = idle_env();
+    env.session("Lobby", 2400, 0);
+    tick_until(&mut r, &mut env, t0, 0, 200_000);
+    // A Mayhem champion select from 200 s to 260 s, then the lobby again with no game.
+    env.session("ChampSelect", 2400, 0);
+    tick_until(&mut r, &mut env, t0, 200_000, 260_000);
+    env.session("Lobby", 2400, 0);
+    // Not 5 min since the lobby began at 200 s (nor since the select's end): none at 300 s.
+    tick_until(&mut r, &mut env, t0, 260_000, 300_000);
+    assert_eq!(idle_lines(&dir).len(), 0);
+    tick_until(&mut r, &mut env, t0, 300_000, 550_000);
+    assert_eq!(idle_lines(&dir).len(), 0, "5 min count from the select's end");
+    tick_until(&mut r, &mut env, t0, 550_000, 600_000);
+    let lines = idle_lines(&dir);
+    assert!(lines.len() == 1 && lines[0].starts_with("Idle for 5 min: "), "{lines:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_champion_select_in_another_queue_counts_as_idle() {
+    let dir = logs_dir("idle-other-queue");
+    let ocr = FakeOcr(Some(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = idle_env();
+    // Draft pick (queue 400), not Mayhem: the spell goes on through it.
+    env.session("ChampSelect", 400, 0);
+    tick_until(&mut r, &mut env, t0, 0, 5 * MIN - 1_000);
+    assert_eq!(idle_lines(&dir).len(), 0);
+    tick_until(&mut r, &mut env, t0, 5 * MIN - 1_000, 5 * MIN + 10_000);
+    let lines = idle_lines(&dir);
+    assert!(lines.len() == 1 && lines[0].starts_with("Idle for 5 min: "), "{lines:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }

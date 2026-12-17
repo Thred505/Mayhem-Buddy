@@ -1009,7 +1009,7 @@ fn fifty_games_with_restarts_stay_bounded() {
     assert!(e.starts >= 100 && !e.hooked, "{} hook starts", e.starts);
     // Each game's end lets its engine go and trims once; each start made one.
     assert_eq!((RELEASES.with(Cell::get), e.env.trims), (50, 50));
-    assert!(READIES.with(Cell::get) >= 50);
+    assert_eq!(READIES.with(Cell::get), 50);
     // augur.log's growth for games 1 to 49, each within 10 % of its kind's mean: the games that
     // start with a client restart log a few more lines.
     let growth: Vec<(u64, u64)> = sizes.windows(2).zip(1..).map(|(w, g)| (g, w[1] - w[0])).collect();

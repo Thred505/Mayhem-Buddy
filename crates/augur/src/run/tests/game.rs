@@ -821,7 +821,7 @@ fn the_last_ocr_run_resets_at_a_game_s_start() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-const MADE: Ready =
+pub(super) const MADE: Ready =
     Ready::Made { made: Duration::from_millis(60), warm: Warm::Done(Duration::from_millis(25)) };
 
 /// A game from `from` ms: started, a few seconds in, ended, and two seconds after. Returns its end.
