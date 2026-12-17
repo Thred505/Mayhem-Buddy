@@ -82,13 +82,13 @@ SOFTWARE.
 Weapon of Destiny's best item held with it, per champion: AramMeta (github.com/Lanternko/arammeta),
 credited "Data: AramMeta, https://arammeta.com/?ref=mayhem-buddy". Once per data build Augur reads
 main's commit from the repo's ref list, then `docs/api/tier-list.json` at that commit; the build
-prints the commit. Per champion it keeps the chosen item and the rate shown: AramHex's win rate for
-that item when AramHex has one, else AramMeta's. It keeps a champion's pick only when it is in at
-least 20 % of that champion's Weapon of Destiny games and is a finished item the Abyss sells, and
-leaves out picks carried over from the previous patch. AramMeta's data terms ask for credit, no
-republished raw tables, light access and no implied endorsement: Augur reads git's ref list and one
-file per build and keeps no raw tables. AramMeta's author agreed to this use and to no link in the
-overlay (2026-12-16). AramMeta doesn't endorse Augur. No AramMeta code is copied.
+prints the commit. Per champion it keeps the chosen item, and shows AramHex's win rate for it when
+AramHex has one, else no number. It keeps a champion's pick only when it is in at least 20 % of
+that champion's Weapon of Destiny games and is a finished item the Abyss sells, and leaves out
+picks carried over from the previous patch. AramMeta's data terms ask for credit, no republished
+raw tables, light access and no implied endorsement: Augur reads git's ref list and one file per
+build and keeps no raw tables. AramMeta's author agreed to this use and to no link in the overlay
+(2026-12-16). AramMeta doesn't endorse Augur. No AramMeta code is copied.
 
 ## CommunityDragon
 

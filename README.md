@@ -117,9 +117,9 @@ and `style-auto-sources.json` (where each auto entry came from).
 The build also reads from AramMeta (github.com/Lanternko/arammeta) once per build: git's ref list for
 main's commit, then one file, `docs/api/tier-list.json`, at that commit. From it the list
 keeps each champion's Weapon of Destiny item (the best legendary item held with it) when it is in at
-least 20 % of that champion's Weapon of Destiny games and is a finished item the Abyss sells, with a
-win rate for it: AramHex's when AramHex has one for that item, else AramMeta's. Picks carried over
-from the previous patch are left out. The build prints the commit it read.
+least 20 % of that champion's Weapon of Destiny games and is a finished item the Abyss sells, with
+AramHex's win rate for it when AramHex has one; without one, the item shows with no number. Picks
+carried over from the previous patch are left out. The build prints the commit it read.
 
 After a build, push `data/` to main: Augur fetches `data/styles.json` and `data/icons.bin` from
 this repo at startup and takes them when their version is higher than the copy it has.
@@ -246,14 +246,14 @@ missing, add English (United States) in Windows Settings > Time & language > Lan
 
 Augur isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games and all associated properties are trademarks or registered trademarks of Riot Games, Inc.
 
-The tier letters, the summoner-spell pairs, the win rates beside them and the bench's champion win rates come from AramHex's public stats (credited below). Weapon of Destiny's item win rates come from AramHex too, or from AramMeta where AramHex has none.
+The tier letters, the summoner-spell pairs, the win rates beside them and the bench's champion win rates come from AramHex's public stats (credited below). Weapon of Destiny's item win rates come from AramHex too; an item AramHex has no rate for shows without a number.
 
 Data credits (each line includes what `augur.exe --data` prints):
 
 - Augment, summoner-spell and champion stats: AramHex (github.com/czgreat/aramhex-data), CC BY-NC 4.0
 - Augment chains: Data: arammayhem.com (CC BY 4.0), https://arammayhem.com/data/
 - Augment pairs, build items, item paths and card-to-item links: Data: aramkit.com, https://aramkit.com
-- Weapon of Destiny's best item held with it, and its win rate where AramHex has none: Data: AramMeta, https://arammeta.com/?ref=mayhem-buddy (github.com/Lanternko/arammeta)
+- Weapon of Destiny's best item held with it: Data: AramMeta, https://arammeta.com/?ref=mayhem-buddy (github.com/Lanternko/arammeta)
 - Card reasons, and Ashe's Archmage target: DeepARAM (MIT), https://github.com/nicothomas02/DeepARAM
 
 See `THIRD-PARTY-NOTICES.md` for data and art credits.
