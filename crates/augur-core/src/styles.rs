@@ -358,8 +358,9 @@ pub struct ChampionData {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wod: Vec<i64>,
     /// Weapon of Destiny's items to show with their win rates: AramHex's most built first (`wod`'s
-    /// first), then AramMeta's best when it's another item; one entry when they're the same; at most
-    /// `MAX_DESTINY`. Lists from before it have none, and older Augurs skip the field.
+    /// first), then AramMeta's best when it's another item; one entry when they're the same; a champion
+    /// without `wod` shows AramMeta's alone; at most `MAX_DESTINY`. Lists from before it have none, and
+    /// older Augurs skip the field.
     #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_list")]
     pub destiny: Vec<DestinyItem>,
     /// The champion's measured 3-item paths, best lift first (ARAMKit; AramHex's core builds for a

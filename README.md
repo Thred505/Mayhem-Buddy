@@ -113,8 +113,8 @@ the lifts of item paths and 4th items, and a stopped download resumes from there
 `style-candidates.json` (augment pairs on eight or more champions' chains, ideas for hand entries)
 and `style-auto-sources.json` (where each auto entry came from).
 
-The build also reads one file from AramMeta (github.com/Lanternko/arammeta) once per build: main's
-commit from the repo's ref list, then `docs/api/tier-list.json` at that commit. From it the list
+The build also reads from AramMeta (github.com/Lanternko/arammeta) once per build: git's ref list for
+main's commit, then one file, `docs/api/tier-list.json`, at that commit. From it the list
 keeps each champion's Weapon of Destiny item (the best legendary item held with it) when it is in at
 least 20 % of that champion's Weapon of Destiny games and is a finished item the Abyss sells, with a
 win rate for it: AramHex's when AramHex has one for that item, else AramMeta's. Picks carried over
