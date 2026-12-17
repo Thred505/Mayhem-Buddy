@@ -8,7 +8,7 @@ use crate::raster;
 use crate::stand_in::{self, GOLD, PRISMATIC, StandIn};
 use augur_core::bench::{self, Label};
 use augur_core::builds::{PathRow, RowItem};
-use augur_core::combo::{Combo, Progress, Track};
+use augur_core::combo::{Combo, Lead, Progress, Track};
 use augur_core::geometry::{self, Layout, card_frames};
 use augur_core::icons::Icons;
 use augur_core::lobby::{LobbySpells, SpellPair};
@@ -343,6 +343,7 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         expanded,
         destiny: false,
         counts: vec![],
+        leads: vec![],
     };
     let tahm = |expanded| Combo {
         title: "Big Tahm".into(),
@@ -360,6 +361,7 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         expanded,
         destiny: false,
         counts: vec![],
+        leads: vec![],
     };
     let ezreal = Combo {
         title: "AP build".into(),
@@ -377,6 +379,7 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         expanded: true,
         destiny: false,
         counts: vec![],
+        leads: vec![],
     };
     // Urgot dead after picking Weapon of Destiny, no style started: its item first, with its label,
     // then his core build.
@@ -396,6 +399,7 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         expanded: true,
         destiny: true,
         counts: vec![],
+        leads: vec![],
     };
     // Hecarim after his first pick: his main build's starting items, two Long Swords.
     let start = Combo {
@@ -409,6 +413,7 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         expanded: true,
         destiny: false,
         counts: vec![1, 2, 1],
+        leads: vec![],
     };
     // Corki after his first pick: the better-winning start, then the most played, popular.
     let start_rows = {
@@ -427,6 +432,33 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
             ..start.clone()
         }
     };
+    // Annie with Weapon of Destiny: two items, each from its part; two sharing one part; long names.
+    let destiny_start = |leads: [(i64, &str, u16); 2], parts: &[(i64, &str)], of: [usize; 2]| Combo {
+        items: parts.iter().map(|(id, n)| item(*id, n)).collect(),
+        counts: vec![1; parts.len()],
+        destiny: true,
+        leads: leads
+            .iter()
+            .zip(of)
+            .map(|((id, n, rate), part)| Lead { item: item(*id, n), rate: Some(*rate), part })
+            .collect(),
+        ..start.clone()
+    };
+    let destiny_two = destiny_start(
+        [(4646, "Stormsurge", 5290), (3089, "Rabadon's Deathcap", 5140)],
+        &[(3145, "Hextech Alternator"), (1058, "Needlessly Large Rod")],
+        [0, 1],
+    );
+    let destiny_shared = destiny_start(
+        [(4645, "Shadowflame", 5360), (3089, "Rabadon's Deathcap", 5220)],
+        &[(1058, "Needlessly Large Rod")],
+        [0, 0],
+    );
+    let destiny_long = destiny_start(
+        [(3153, "Blade of The Ruined King", 5310), (6672, "Kraken Slayer", 5240)],
+        &[(1053, "Vampiric Scepter"), (3051, "Hearthbound Axe")],
+        [0, 1],
+    );
     let mut tahm_two_left = tahm(false);
     tahm_two_left.track =
         Some(Track::Needs { picks: vec!["Tank Engine".into(), "Goliath".into()], progress: Progress::Far });
@@ -445,6 +477,9 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         ("combo-destiny-expanded", urgot, true, true, false),
         ("combo-start", start, false, true, false),
         ("combo-start-two-rows", start_rows, false, true, false),
+        ("combo-start-destiny-two", destiny_two, false, true, false),
+        ("combo-start-destiny-shared", destiny_shared, false, true, false),
+        ("combo-start-destiny-long", destiny_long, false, true, false),
     ];
     for (name, combo, grey, shop, timer) in &shots {
         let mut icons = ItemIcons::new(icons.clone());
@@ -461,7 +496,21 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         });
         img.save(out.join(format!("{name}.png"))).expect("save the PNG");
     }
-    shots.len()
+    // Weapon of Destiny's two-item Start at the other sizes: 150 %, 1440p and 1024x576, the floor.
+    let sizes =
+        [("-1080p-150", 1920u32, 1080u32, 1.5f32), ("-1440p", 2560, 1440, 1.0), ("-576p", 1024, 576, 1.0)];
+    let destiny = &shots.iter().find(|s| s.0 == "combo-start-destiny-two").expect("the Destiny start").1;
+    for (size, w, h, ppp) in sizes {
+        let mut icons = ItemIcons::new(icons.clone());
+        let (pw, ph) = (w as f32 / ppp, h as f32 / ppp);
+        let img = raster::render_screen_at(w, h, ppp, Color32::BLACK, faces(), |ui| {
+            stand_in::backdrop(ui.painter(), pw, ph, false);
+            stand_in::hud(ui.painter(), ph);
+            augur_ui::combo::paint(ui.painter(), destiny, Scale::new(h as i32, ppp), &mut icons);
+        });
+        img.save(out.join(format!("combo-start-destiny-two{size}.png"))).expect("save the PNG");
+    }
+    shots.len() + sizes.len()
 }
 
 /// The expanded tracker with item path rows, dead at the shop: a style's items then a path; two
@@ -492,6 +541,7 @@ pub fn paths(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         expanded: true,
         destiny: false,
         counts: vec![],
+        leads: vec![],
     };
     let mut ashe = block(
         "Archmage loop",
@@ -647,6 +697,7 @@ pub fn stars(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         expanded: false,
         destiny: false,
         counts: vec![],
+        leads: vec![],
     };
     let sizes = [
         ("", 1920u32, 1080u32, 1.0f32),

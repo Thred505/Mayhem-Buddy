@@ -371,12 +371,21 @@ pub fn destiny_set(styles: &StylePack, destiny: i64) -> Option<StartSet> {
 }
 
 /// What the Start shows and judges buys against now, and whether it's Weapon of Destiny's: with
-/// Weapon of Destiny's item still to buy (`Scene::destiny`) and a part of it that fits
-/// (`destiny_set`), that part alone, in place of any other set; else the champion's own (`sets`).
-/// Empty without the champion in the list.
+/// Weapon of Destiny's items still to buy (`Scene::destiny_items`), each one's part that fits
+/// (`destiny_set`) as a set of its own, a part two share once, in place of any other set; holding
+/// either is the start done. Without a part that fits, the champion's own (`sets`). Empty without
+/// the champion in the list.
 pub fn scene_sets(scene: &Scene) -> (Vec<StartSet>, bool) {
-    if let Some(set) = scene.destiny().and_then(|d| destiny_set(scene.styles, d)) {
-        return (vec![set], true);
+    let mut parts: Vec<StartSet> = Vec::new();
+    for choice in scene.destiny_items() {
+        if let Some(set) = destiny_set(scene.styles, choice.item.id)
+            && !parts.contains(&set)
+        {
+            parts.push(set);
+        }
+    }
+    if !parts.is_empty() {
+        return (parts, true);
     }
     let data = scene.champion.and_then(|c| scene.styles.champions.get(&c));
     (data.map(sets).unwrap_or_default(), false)

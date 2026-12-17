@@ -67,6 +67,7 @@ pub fn of(overlay: &Overlay) -> Vec<Rect> {
             expanded: _,
             destiny: _,
             counts: _,
+            leads: _,
         } = tracker;
         // Its shade too, which runs off the screen's left edge; `in_capture` cuts it.
         ink.push(at(place::combo_bounds_at(tracker, base.sized(tracker_size), tracker_at)));
@@ -155,7 +156,7 @@ impl Ink {
 mod tests {
     use super::*;
     use augur_core::builds::{PathRow, RowItem};
-    use augur_core::combo::{ChainCount, Progress, Track};
+    use augur_core::combo::{ChainCount, Lead, Progress, Track};
     use augur_core::geometry::{Layout, PickAt, band_rows, capture_rect, card_frames, click_areas};
     use augur_core::icons::Icons;
     use augur_core::notes::DestinyChoice;
@@ -260,6 +261,7 @@ mod tests {
                 expanded,
                 destiny: false,
                 counts: vec![],
+                leads: vec![],
             }),
             ..Overlay::default()
         }
@@ -408,8 +410,9 @@ mod tests {
     }
 
     /// The "Start" tracker with two starting sets: the better-winning row, then the popular one with
-    /// four items and the widest ±; and Weapon of Destiny's Start, its part alone with its label.
-    fn starts(c: Rect) -> [Overlay; 2] {
+    /// four items and the widest ±; Weapon of Destiny's Start from an older list, its part alone with
+    /// its label; and its Start with two items, from two parts and from one part both share.
+    fn starts(c: Rect) -> [Overlay; 4] {
         let row = |ids: &[i64], lift, popular| PathRow {
             items: ids
                 .iter()
@@ -425,7 +428,23 @@ mod tests {
         let mut destiny = start(c);
         let combo = destiny.combo.as_mut().unwrap();
         (combo.items, combo.counts, combo.destiny) = (combo.items[..1].to_vec(), vec![], true);
-        [two, destiny]
+        [two, destiny, destiny_leads(c, [0, 1]), destiny_leads(c, [0, 0])]
+    }
+
+    /// Weapon of Destiny's Start with its two items, long-named, each from the part `parts` names
+    /// (two parts, or one both share), of the Start's first items.
+    fn destiny_leads(c: Rect, parts: [usize; 2]) -> Overlay {
+        let mut o = start(c);
+        let combo = o.combo.as_mut().unwrap();
+        let n = parts[1] + 1;
+        let lead =
+            |id, name: &str, part| Lead { item: Item { id, name: name.into() }, rate: Some(5310), part };
+        (combo.items, combo.counts, combo.destiny) = (combo.items[..n].to_vec(), vec![1; n], true);
+        combo.leads = vec![
+            lead(3089, "Blade of The Ruined King", parts[0]),
+            lead(3157, "Rabadon's Deathcap", parts[1]),
+        ];
+        o
     }
 
     /// Every tracker the tests draw: expanded at its largest, compact, with Destiny, the "Start"

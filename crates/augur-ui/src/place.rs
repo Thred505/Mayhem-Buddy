@@ -297,6 +297,12 @@ const COMBO_NAME_GAP: f32 = 8.0;
 /// The "Destiny" label under the first expanded icon, as (gap, row): 3 px below it, on a 15 px row
 /// (its 12 px type is the floor, so the row keeps the earlier 1.25 to its type).
 const COMBO_DESTINY: (f32, f32) = (3.0, 15.0);
+/// The row the Start's "Destiny weapon" tag is set on: the label's.
+pub const COMBO_DESTINY_ROW: f32 = COMBO_DESTINY.1;
+/// On the Start with Weapon of Destiny's items, each part a size down: a 22 px icon centred on its
+/// row at the items' name column, its name 6 px after it.
+const PART_ICON: f32 = 22.0;
+const PART_NAME_GAP: f32 = 6.0;
 /// Path rows: the first 1 px under where the first item row would be, 7 px apart; icons 4 px apart,
 /// the 4th 10 px after the 3rd.
 const COMBO_ROW_GAP: f32 = 7.0;
@@ -336,10 +342,21 @@ pub struct ComboPlace {
     pub destiny: Option<Rect>,
     /// Expanded with path rows (`Combo::rows`): each row's marks, in place of `icons` and `names`.
     pub rows: Vec<RowPlace>,
+    /// The Start with Weapon of Destiny's items (`Combo::leads`): each one's icon and name row, in
+    /// lead order; `icons` and `names` are then their parts', a size down under them.
+    pub leads: Vec<LeadPlace>,
     /// The ellipse the shade fills.
     pub shade: Rect,
     /// Everything inked, outlines and drops included (not the shade).
     pub ink: Rect,
+}
+
+/// Where a Weapon of Destiny item on the Start goes: its icon, and the line box its name and win
+/// rate share.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeadPlace {
+    pub icon: Rect,
+    pub name: Rect,
 }
 
 /// Where one path row's marks go.
@@ -398,6 +415,7 @@ fn stack_combo(c: &Combo, tip_lines: usize, s: Scale, spot: Pos2, title: f32, fr
         (c.tip.is_some() && tip_lines > 0).then(|| next(s.row(COMBO_LINE * tip_lines as f32, BODY), 0.0));
     let inset = left + s.len(COMBO_INSET);
     let (mut icons, mut names, mut destiny, mut rows) = (Vec::new(), Vec::new(), None, Vec::new());
+    let mut leads = Vec::new();
     if c.expanded && !c.rows.is_empty() {
         let mut gap = COMBO_GAPS[2] + COMBO_ROW_FIRST;
         for (k, path) in c.rows.iter().enumerate() {
@@ -430,6 +448,27 @@ fn stack_combo(c: &Combo, tip_lines: usize, s: Scale, spot: Pos2, title: f32, fr
                 destiny = Some(Rect::from_min_max(pos2(inset, r.top()), r.max));
             }
         }
+    } else if c.expanded && !c.leads.is_empty() {
+        let side = s.len(COMBO_ICON);
+        let column = inset + side + s.len(COMBO_NAME_GAP);
+        let mut parts = vec![None; c.items.len()];
+        for row in start_rows(c) {
+            let r = next(side, COMBO_GAPS[2]);
+            match row {
+                StartRow::Lead => {
+                    let icon = Rect::from_min_size(pos2(inset, r.top()), Vec2::splat(side));
+                    leads.push(LeadPlace { icon, name: Rect::from_min_max(pos2(column, r.top()), r.max) });
+                }
+                StartRow::Part(k) => {
+                    let part = s.len(PART_ICON);
+                    let icon =
+                        Rect::from_min_size(pos2(column, r.center().y - part / 2.0), Vec2::splat(part));
+                    let name = Rect::from_min_max(pos2(icon.right() + s.len(PART_NAME_GAP), r.top()), r.max);
+                    parts[k] = Some((icon, name));
+                }
+            }
+        }
+        (icons, names) = parts.into_iter().flatten().unzip();
     } else if c.expanded {
         for k in 0..c.items.len() {
             let r = next(s.len(COMBO_ICON), COMBO_GAPS[2]);
@@ -478,9 +517,39 @@ fn stack_combo(c: &Combo, tip_lines: usize, s: Scale, spot: Pos2, title: f32, fr
         names,
         destiny,
         rows,
+        leads,
         shade,
         ink: ink.expand(s.fixed(COMBO_INK_MARGIN)),
     }
+}
+
+/// One row of the Start with Weapon of Destiny's items: the next item, or the part in `items` at
+/// this index.
+enum StartRow {
+    Lead,
+    Part(usize),
+}
+
+/// The Start's rows with Weapon of Destiny's items (`Combo::leads`): each item, then its part,
+/// unless the next item starts from the same one (a part two share shows once, after both). Every
+/// part gets its row: one no item names (no list gives one) goes last.
+fn start_rows(c: &Combo) -> Vec<StartRow> {
+    let mut rows = Vec::new();
+    let mut shown = vec![false; c.items.len()];
+    for (k, lead) in c.leads.iter().enumerate() {
+        rows.push(StartRow::Lead);
+        let next_shares = c.leads.get(k + 1).is_some_and(|n| n.part == lead.part);
+        if !next_shares && shown.get(lead.part) == Some(&false) {
+            shown[lead.part] = true;
+            rows.push(StartRow::Part(lead.part));
+        }
+    }
+    for (k, done) in shown.iter().enumerate() {
+        if !done {
+            rows.push(StartRow::Part(k));
+        }
+    }
+    rows
 }
 
 /// Everything the tracker `combo` changes on screen at today's spot, its shade included.
@@ -537,6 +606,7 @@ static LARGEST: LazyLock<[Combo; 2]> = LazyLock::new(|| {
         expanded: true,
         destiny: true,
         counts: vec![],
+        leads: vec![],
     };
     let row = || PathRow {
         items: (0..ITEMS as i64).map(|id| RowItem { item: item(id), owned: false }).collect(),
@@ -932,6 +1002,7 @@ static PICK_LARGEST: LazyLock<Combo> = LazyLock::new(|| {
         expanded: false,
         destiny: true,
         counts: vec![],
+        leads: vec![],
     }
 });
 
@@ -1117,6 +1188,7 @@ mod tests {
             expanded,
             destiny: false,
             counts: vec![],
+            leads: vec![],
         }
     }
 
@@ -1682,7 +1754,8 @@ mod tests {
     }
 
     /// The Start's shapes: its two starting rows, the second the popular one, four items at most; one
-    /// set of three items, counted; Weapon of Destiny's part alone, with its label.
+    /// set of three items, counted; Weapon of Destiny's part alone, with its label; its two items, each
+    /// with its part; its two items sharing one part.
     fn starts() -> Vec<Combo> {
         let mut start = ashe(true);
         (start.title, start.track, start.condition) = ("Start".into(), None, None);
@@ -1690,8 +1763,83 @@ mod tests {
         two.rows = vec![path_row(&[1036, 3177], Some(28)), path_row(&[1042, 1042, 1036, 3177], Some(-327))];
         two.rows[1].popular = true;
         let one = Combo { items: start.items[..3].to_vec(), counts: vec![2, 1, 2], ..start.clone() };
-        let destiny = Combo { items: start.items[..1].to_vec(), destiny: true, ..start };
-        vec![two, one, destiny]
+        let destiny = Combo { items: start.items[..1].to_vec(), destiny: true, ..start.clone() };
+        vec![two, one, destiny, two_leads(&start, [0, 1]), two_leads(&start, [0, 0])]
+    }
+
+    /// `start` as Weapon of Destiny's Start: two items (Stormsurge, Rabadon's Deathcap), each from the
+    /// part `parts` names, of its first two items.
+    fn two_leads(start: &Combo, parts: [usize; 2]) -> Combo {
+        use augur_core::combo::Lead;
+        use augur_core::overlay::Item;
+        let n = parts[1] + 1;
+        let lead = |id, name: &str, rate, part| Lead {
+            item: Item { id, name: name.into() },
+            rate: Some(rate),
+            part,
+        };
+        Combo {
+            items: start.items[..n].to_vec(),
+            counts: vec![1; n],
+            destiny: true,
+            leads: vec![
+                lead(4646, "Stormsurge", 5290, parts[0]),
+                lead(3089, "Rabadon's Deathcap", 5140, parts[1]),
+            ],
+            ..start.clone()
+        }
+    }
+
+    #[test]
+    fn with_destiny_items_the_start_lays_each_item_then_its_part_a_size_down_at_the_name_column() {
+        let mut start = ashe(true);
+        (start.title, start.track, start.condition) = ("Start".into(), None, None);
+        for (w, h) in SCREENS {
+            for (size, ppp) in [(75, 1.0), (100, 1.0), (100, 1.5), (145, 1.0)] {
+                let s = Scale::new(h, ppp).sized(size);
+                let at = format!("{w}x{h} {size} {ppp}");
+                let p = combo(&two_leads(&start, [0, 1]), 0, s);
+                let (icon, part, gap) = (s.len(COMBO_ICON), s.len(22.0), s.len(6.0));
+                assert_eq!((p.leads.len(), p.icons.len(), p.names.len(), p.destiny), (2, 2, 2, None), "{at}");
+                let inset = p.title.left() + s.len(COMBO_INSET);
+                for l in &p.leads {
+                    assert!(
+                        near(l.icon.left(), inset)
+                            && near(l.icon.width(), icon)
+                            && near(l.icon.height(), icon),
+                        "{at}"
+                    );
+                    assert!(
+                        near(l.name.left(), l.icon.right() + s.len(COMBO_NAME_GAP))
+                            && near(l.name.top(), l.icon.top()),
+                        "{at}"
+                    );
+                    assert!(near(l.name.right(), p.title.right()) && near(l.name.height(), icon), "{at}");
+                }
+                for (k, (pic, name)) in p.icons.iter().zip(&p.names).enumerate() {
+                    assert!(near(pic.width(), part) && near(pic.height(), part), "{at}");
+                    assert!(near(pic.left(), p.leads[k].name.left()), "{at}: at the name column");
+                    assert!(
+                        near(name.left(), pic.right() + gap) && near(name.right(), p.title.right()),
+                        "{at}"
+                    );
+                    assert!(near(name.center().y, pic.center().y) && near(name.height(), icon), "{at}");
+                }
+                // Item 1, its part, item 2, its part: rows a row and a gap apart.
+                let row = icon + s.len(COMBO_GAPS[2]);
+                let tops = [p.leads[0].icon.top(), p.names[0].top(), p.leads[1].icon.top(), p.names[1].top()];
+                assert!(tops.windows(2).all(|t| near(t[1] - t[0], row)), "{at}: {tops:?}");
+                assert!(near(tops[0], p.title.bottom() + s.len(COMBO_GAPS[2])), "{at}");
+                for r in p.leads.iter().flat_map(|l| [l.icon, l.name]).chain(p.icons.iter().copied()) {
+                    assert!(p.ink.contains_rect(r), "{at}: {r:?} outside {:?}", p.ink);
+                }
+                // A part both share: after both items.
+                let p = combo(&two_leads(&start, [0, 0]), 0, s);
+                assert_eq!((p.leads.len(), p.icons.len()), (2, 1), "{at}");
+                assert!(near(p.leads[1].icon.top() - p.leads[0].icon.top(), row), "{at}");
+                assert!(near(p.names[0].top() - p.leads[1].icon.top(), row), "{at}");
+            }
+        }
     }
 
     #[test]

@@ -145,6 +145,7 @@ pub(super) fn combo(c: &Combo, tip_lines: usize, s: Scale) -> ComboPlace {
         rows,
         shade,
         ink: ink.expand(s.len(COMBO_INK_MARGIN)),
+        leads: vec![],
     }
 }
 

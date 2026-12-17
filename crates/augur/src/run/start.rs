@@ -116,8 +116,8 @@ impl<'a> Runner<'a> {
         }
     }
 
-    /// The sets the Start judges buys against (`start::scene_sets`): Weapon of Destiny's part, or your
-    /// champion's starting sets. The scene is as the last answer left it (`got_build` stores the new
+    /// The sets the Start judges buys against (`start::scene_sets`): Weapon of Destiny's parts, a set
+    /// each, or your champion's starting sets. The scene is as the last answer left it (`got_build` stores the new
     /// build after this), so owned items are one answer behind; no start buys a finished item, so
     /// Weapon of Destiny's check can't differ in the Start's window.
     fn starts(&self) -> (Vec<Vec<i64>>, bool) {
@@ -301,11 +301,16 @@ fn rows_text(rows: &[PathRow], item: impl Fn(usize, &RowItem) -> String) -> Stri
 }
 
 /// The Start tracker's items (Weapon of Destiny's part marked), a repeated one with how many are left:
-/// "Doran's Ring, Dagger ×2"; or, with two sets, its rows (`rows_text`). With `more` held back past
-/// `ITEMS`, it ends ", and N more as you buy".
+/// "Doran's Ring, Dagger ×2"; or, with two sets, its rows (`rows_text`); with two Destiny parts, each
+/// marked, the second after "; or" (either one is the start). With `more` held back past `ITEMS`, it
+/// ends ", and N more as you buy".
 fn start_items(start: &Combo, more: usize) -> String {
     if !start.rows.is_empty() {
         return rows_text(&start.rows, |_, i| i.item.name.clone());
+    }
+    if start.destiny && start.items.len() > 1 {
+        let parts: Vec<String> = start.items.iter().map(|i| format!("{} (Destiny)", i.name)).collect();
+        return parts.join("; or ");
     }
     let mark =
         |k: usize, name: String| if k == 0 && start.destiny { format!("{name} (Destiny)") } else { name };

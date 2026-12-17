@@ -54,6 +54,7 @@ fn archmage() -> Combo {
         expanded: false,
         destiny: false,
         counts: vec![],
+        leads: vec![],
     }
 }
 

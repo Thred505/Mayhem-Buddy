@@ -997,6 +997,7 @@ mod tests {
                 expanded: true,
                 destiny: false,
                 counts: vec![],
+                leads: vec![],
             }),
             ..Overlay::default()
         }
@@ -1547,6 +1548,7 @@ mod spells_window_tests {
                 expanded: true,
                 destiny: false,
                 counts: vec![],
+                leads: vec![],
             }),
             ..Overlay::default()
         };

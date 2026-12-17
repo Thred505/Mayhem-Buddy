@@ -1073,6 +1073,7 @@ mod tests {
             expanded,
             destiny: false,
             counts: vec![],
+            leads: vec![],
         };
         Overlay { client: CLIENT, combo: Some(combo), ..Overlay::default() }
     }
@@ -1466,6 +1467,7 @@ mod tests {
                 expanded: true,
                 destiny: false,
                 counts: vec![],
+                leads: vec![],
             }),
             bench: Vec::new(),
             look: augur_core::overlay::Look::default(),

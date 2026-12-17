@@ -4,7 +4,7 @@
 
 use augur_core::bench::{self, Label};
 use augur_core::builds::{PathRow, RowItem};
-use augur_core::combo::{ChainCount, Combo, Progress, Track};
+use augur_core::combo::{ChainCount, Combo, Lead, Progress, Track};
 use augur_core::geometry::{Layout, Rect, card_frames};
 use augur_core::icons::Icons;
 use augur_core::lobby::LobbySpells;
@@ -172,6 +172,7 @@ fn tracker_scene(item_ids: &[i64], haste: u32, expanded: bool) -> Overlay {
             expanded,
             destiny: false,
             counts: vec![],
+            leads: vec![],
         }),
         ..Overlay::default()
     }
@@ -299,6 +300,17 @@ fn two_thousand_passes_keep_textures_galleys_memory_and_heap_flat() {
     combo.title = "Start".into();
     combo.rows[1].popular = true;
     soak("Start, two rows, the second popular", |_, ui, icons| paint(ui.painter(), &start, icons));
+
+    // Weapon of Destiny's Start: two items, each with its win rate and its part under it.
+    let mut destiny = tracker_scene(&item_ids, 85, true);
+    let combo = destiny.combo.as_mut().expect("the tracker");
+    let lead =
+        |k: usize, part| Lead { item: combo.items[k + 2].clone(), rate: Some(5290 - 150 * k as u16), part };
+    let leads = vec![lead(0, 0), lead(1, 1)];
+    (combo.title, combo.track, combo.condition, combo.tip) = ("Start".into(), None, None, None);
+    (combo.items, combo.counts, combo.destiny, combo.leads) =
+        (combo.items[..2].to_vec(), vec![1, 1], true, leads);
+    soak("Start with Weapon of Destiny's two items", |_, ui, icons| paint(ui.painter(), &destiny, icons));
 
     // Alive, the haste goes up as you buy: a new number, and a new colour now and then.
     soak("compact tracker, haste changing every pass", |pass, ui, icons| {

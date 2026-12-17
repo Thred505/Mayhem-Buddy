@@ -1,4 +1,5 @@
 use super::*;
+use augur_core::styles::DestinyItem;
 
 /// A Mayhem game from `t0` with `styles`: League in front at `CLIENT` with no cards up, the game's
 /// clock at `clock` s in its answers, holding `held`. One pass at `t0`, which reads the game's first
@@ -1033,6 +1034,43 @@ fn a_weapon_of_destiny_pick_on_the_first_cards_starts_with_its_part_once_the_pic
     let game = read_log(&dir, "game-");
     assert_eq!(game.matches("Start gone: all bought").count(), 1, "{game}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `styles` with two Weapon of Destiny items for Annie, each with a part that fits: Shadowflame (the
+/// most built) from Needlessly Large Rod, then Stormsurge from Hextech Alternator.
+fn with_two_destiny_parts(styles: StylePack) -> StylePack {
+    let mut styles = with_destiny_part(styles);
+    styles.items.extend([(4646, "Stormsurge".to_string()), (3145, "Hextech Alternator".to_string())]);
+    styles.item_gold.extend([(4646, 2900), (3145, 1100)]);
+    styles.parts.insert(3145, vec![4646]);
+    styles.champions.get_mut(&1).unwrap().destiny = vec![
+        DestinyItem { id: 4645, rate: Some(5360), built: true, best: false },
+        DestinyItem { id: 4646, rate: Some(5290), built: false, best: true },
+    ];
+    styles
+}
+
+#[test]
+fn with_two_destiny_items_the_start_says_both_parts_and_either_one_bought_ends_it() {
+    for (name, part) in [("start-destiny-two-rod", 1058), ("start-destiny-two-alternator", 3145)] {
+        let ocr = Script(std::cell::RefCell::new(destiny_cards()));
+        let (mut r, mut env, dir, t0) = destiny_game(name, &ocr, with_two_destiny_parts(start_styles()));
+        pick_first_and_close(&mut r, &mut env, t0, 6_000);
+        let combo = r.overlay().combo.expect("the Start once the pick lands");
+        assert_eq!((combo.title.as_str(), combo.destiny, combo.leads.len()), ("Start", true, 2));
+        assert_eq!(start_left(&r), left(&[("Needlessly Large Rod", 1), ("Hextech Alternator", 1)]));
+        let game = read_log(&dir, "game-");
+        let said =
+            "Start: Needlessly Large Rod (Destiny); or Hextech Alternator (Destiny) (at 0:16 of the game)";
+        assert!(game.contains(said), "{game}");
+        env.build_with(3, false, &[(part, 1)]);
+        tick_at(&mut r, &mut env, ms(t0, 9_000));
+        assert_eq!(r.overlay(), Overlay::default(), "{name}");
+        let game = read_log(&dir, "game-");
+        assert_eq!(game.matches("Start gone: all bought").count(), 1, "{name}: {game}");
+        assert!(!game.contains("Start gone: bought"), "{name}: either part is the Start done: {game}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// Click the first card, and let the cards go and the pick land: from `from` ms, the click's pass,

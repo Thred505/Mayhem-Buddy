@@ -6,7 +6,7 @@
 //! Pure: the overlay paints what this returns.
 
 use crate::builds::{PathRow, RowItem};
-use crate::notes::{ITEMS, Scene, amount, base_item, label, shown, still_to_buy};
+use crate::notes::{DestinyChoice, ITEMS, Scene, amount, base_item, label, shown, still_to_buy};
 use crate::overlay::Item;
 use crate::start::{self, POTIONS};
 use crate::styles::{Kind, Source, StartSet};
@@ -106,13 +106,26 @@ pub struct Combo {
     pub rows: Vec<PathRow>,
     /// While dead and for `AFTER_RESPAWN` after: the items with their names, or the rows.
     pub expanded: bool,
-    /// The first item is your Weapon of Destiny item (`Scene::destiny`), or on the Start the part of
-    /// it you start with (`start::destiny_set`). Expanded, the tracker writes "Destiny" under it: on
-    /// the death screen in red, its icon glowing red; on the Start quiet (`is_start`).
+    /// The first item is your Weapon of Destiny item (`Scene::destiny`), or on the Start the parts its
+    /// candidates start from (`start::scene_sets`). Expanded, the tracker writes "Destiny" under it: on
+    /// the death screen in red, its icon glowing red; on the Start quiet (`is_start`), or, with
+    /// `leads`, "Destiny weapon" after the title instead.
     pub destiny: bool,
     /// How many of each item to buy, by its place in `items`: the "Start" tracker's, where a
     /// repeated starting item shows once. Empty elsewhere, which means one of each.
     pub counts: Vec<u8>,
+    /// On the Start with Weapon of Destiny's candidates from the list (`Scene::destiny_listed`): each
+    /// one with a part starting gold buys, the most built first. Empty elsewhere.
+    pub leads: Vec<Lead>,
+}
+
+/// A Weapon of Destiny candidate on the Start: the finished item, its win rate with Destiny in basis
+/// points, and the place in `Combo::items` of the part it starts from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lead {
+    pub item: Item,
+    pub rate: Option<u16>,
+    pub part: usize,
 }
 
 impl Combo {
@@ -157,6 +170,7 @@ impl Combo {
             expanded,
             destiny,
             counts: vec![],
+            leads: vec![],
         })
     }
 
@@ -193,8 +207,9 @@ impl Combo {
     }
 }
 
-/// The "Start" tracker: your champion's starting sets (`start::sets`). With Weapon of Destiny's item
-/// to buy and a part of it that starting gold buys, that part alone, marked (`start::scene_sets`).
+/// The "Start" tracker: your champion's starting sets (`start::sets`). With Weapon of Destiny's items
+/// to buy and parts of them that starting gold buys, those parts alone, each once, marked, until you
+/// hold one of them (`start::scene_sets`).
 /// One set: its items you don't hold yet, in buying order, a repeated one once with how many copies
 /// are left, at most `ITEMS` at a time. Two: two path rows, the better-winning set first with its ±,
 /// then the most-played one, "popular"; two rows down to the same items left, in the same order, show
@@ -211,9 +226,13 @@ pub fn start(scene: &Scene, held: &[i64]) -> Option<Combo> {
 pub fn start_with_more(scene: &Scene, held: &[i64]) -> Option<(Combo, usize)> {
     scene.build?;
     let (sets, destiny) = start::scene_sets(scene);
+    // Weapon of Destiny's parts are one Start, never two rows to pick from.
+    if destiny {
+        return destiny_start(scene, &sets, held);
+    }
     match sets.as_slice() {
         [] => None,
-        [one] => one_start(scene, &one.items, held).map(|(c, more)| (Combo { destiny, ..c }, more)),
+        [one] => one_start(scene, &one.items, held),
         [popular, best, ..] => {
             match (start_row(scene, best, held, false), start_row(scene, popular, held, true)) {
                 // Two rows down to the same items left, in the same order, say one set twice: the
@@ -231,6 +250,32 @@ pub fn start_with_more(scene: &Scene, held: &[i64]) -> Option<(Combo, usize)> {
             }
         }
     }
+}
+
+/// Weapon of Destiny's Start: each of its parts (`sets`, one part each from `start::scene_sets`)
+/// once; with the list's candidates (`Scene::destiny_listed`), each one that has a part, and which.
+/// `None` once you've held any of the parts: the Start is done.
+fn destiny_start(scene: &Scene, sets: &[StartSet], held: &[i64]) -> Option<(Combo, usize)> {
+    let parts: Vec<i64> = sets.iter().filter_map(|s| s.items.first().copied()).collect();
+    if parts.iter().any(|p| copies(held, *p) > 0) {
+        return None;
+    }
+    let items: Vec<Item> = parts
+        .iter()
+        .filter_map(|id| Some(Item { id: *id, name: scene.styles.items.get(id)?.clone() }))
+        .collect();
+    let leads = if scene.destiny_listed() {
+        let lead = |c: DestinyChoice| {
+            let part = start::destiny_set(scene.styles, c.item.id)?.items[0];
+            let part = items.iter().position(|i| i.id == part)?;
+            Some(Lead { item: c.item, rate: c.rate, part })
+        };
+        scene.destiny_items().into_iter().filter_map(lead).collect()
+    } else {
+        vec![]
+    };
+    let counts = vec![1; items.len()];
+    (!items.is_empty()).then(|| (Combo { items, counts, leads, destiny: true, ..start_combo() }, 0))
 }
 
 /// How many copies of `id` `list` holds, by base id.
@@ -251,6 +296,7 @@ fn start_combo() -> Combo {
         expanded: true,
         destiny: false,
         counts: vec![],
+        leads: vec![],
     }
 }
 
@@ -315,7 +361,9 @@ mod tests {
     use crate::pack::{Augment, DataPack, Rarity, sample_pack};
     use crate::reasons::Reasons;
     use crate::riot::Build;
-    use crate::styles::{BuildOption, Family, Hold, StylePack, WEAPON_OF_DESTINY, sample_styles};
+    use crate::styles::{
+        BuildOption, DestinyItem, Family, Hold, StylePack, WEAPON_OF_DESTINY, sample_styles,
+    };
     use std::collections::BTreeMap;
     use std::sync::LazyLock;
 
@@ -1407,6 +1455,111 @@ mod tests {
         assert_eq!((c.destiny, c.rows.len()), (false, 2));
     }
 
+    /// `two_starts()` with Weapon of Destiny's items and their parts: Stormsurge from Hextech
+    /// Alternator, Rabadon's Deathcap and Shadowflame from Needlessly Large Rod (the costlier of its
+    /// two that fit), and Zhonya's Hourglass with no part that starting gold buys. Annie's `wod` is
+    /// Stormsurge and her candidates `list`.
+    fn destined_starts(list: Vec<DestinyItem>) -> StylePack {
+        let mut styles = two_starts();
+        for (id, name, gold) in [
+            (4646, "Stormsurge", 2900),
+            (3089, "Rabadon's Deathcap", 3500),
+            (4645, "Shadowflame", 3200),
+            (3157, "Zhonya's Hourglass", 3250),
+            (3145, "Hextech Alternator", 1100),
+            (1058, "Needlessly Large Rod", 1250),
+            (3191, "Seeker's Armguard", 1600),
+        ] {
+            styles.items.insert(id, name.into());
+            styles.item_gold.insert(id, gold);
+        }
+        styles.parts.extend([(3145, vec![4646, 4645]), (1058, vec![3089, 4645]), (3191, vec![3157])]);
+        let annie = styles.champions.get_mut(&1).unwrap();
+        (annie.wod, annie.destiny) = (vec![4646], list);
+        styles
+    }
+
+    fn built(id: i64, rate: u16) -> DestinyItem {
+        DestinyItem { id, rate: Some(rate), built: true, best: false }
+    }
+
+    fn best(id: i64, rate: Option<u16>) -> DestinyItem {
+        DestinyItem { id, rate, built: false, best: true }
+    }
+
+    /// A Start's leads as (item, rate, part's id).
+    fn leads(c: &Combo) -> Vec<(i64, Option<u16>, i64)> {
+        c.leads.iter().map(|l| (l.item.id, l.rate, c.items[l.part].id)).collect()
+    }
+
+    #[test]
+    fn with_two_destiny_items_the_start_is_both_parts_each_under_its_item() {
+        let (pack, b) = (sample_pack(), build(0.0, false));
+        let wod = [WEAPON_OF_DESTINY];
+        let styles = destined_starts(vec![built(4646, 5290), best(3089, Some(5140))]);
+        let s = scene(&pack, &styles, 1, &wod, Some(&b));
+        assert_eq!(
+            crate::start::scene_sets(&s),
+            (vec![StartSet { items: vec![3145], lift: 0 }, StartSet { items: vec![1058], lift: 0 }], true)
+        );
+        let (c, more) = start_with_more(&s, &[]).unwrap();
+        assert_eq!((c.title.as_str(), c.destiny, c.rows.is_empty(), more), ("Start", true, true, 0));
+        assert_eq!(counted(&c), names(&[("Hextech Alternator", 1), ("Needlessly Large Rod", 1)]));
+        assert_eq!(leads(&c), vec![(4646, Some(5290), 3145), (3089, Some(5140), 1058)]);
+        assert_eq!(c.leads[1].item.name, "Rabadon's Deathcap");
+        assert!(c.is_start());
+        // Either part held: the Start is done.
+        assert_eq!(start_with_more(&s, &[3145]), None, "Hextech Alternator held");
+        assert_eq!(start_with_more(&s, &[1058]), None, "Needlessly Large Rod held");
+        // The same part for both: once, under both.
+        let shared = destined_starts(vec![built(3089, 5220), best(4645, Some(5360))]);
+        let s = scene(&pack, &shared, 1, &wod, Some(&b));
+        assert_eq!(crate::start::scene_sets(&s).0, vec![StartSet { items: vec![1058], lift: 0 }]);
+        let c = start(&s, &[]).unwrap();
+        assert_eq!(counted(&c), names(&[("Needlessly Large Rod", 1)]));
+        assert_eq!(leads(&c), vec![(3089, Some(5220), 1058), (4645, Some(5360), 1058)]);
+    }
+
+    #[test]
+    fn a_destiny_item_with_no_part_that_fits_stays_off_the_start() {
+        let (pack, b) = (sample_pack(), build(0.0, false));
+        let wod = [WEAPON_OF_DESTINY];
+        let styles = destined_starts(vec![built(4646, 5290), best(3157, Some(5000))]);
+        let c = start(&scene(&pack, &styles, 1, &wod, Some(&b)), &[]).unwrap();
+        assert_eq!(
+            (counted(&c), leads(&c)),
+            (names(&[("Hextech Alternator", 1)]), vec![(4646, Some(5290), 3145)])
+        );
+        // Neither fits: the champion's own start, unmarked.
+        let mut dear = destined_starts(vec![built(4646, 5290), best(3157, Some(5000))]);
+        dear.item_gold.insert(3145, 1600);
+        let c = start(&scene(&pack, &dear, 1, &wod, Some(&b)), &[]).unwrap();
+        assert_eq!((c.destiny, c.rows.len(), c.leads.len()), (false, 2, 0));
+        assert!(!crate::start::scene_sets(&scene(&pack, &dear, 1, &wod, Some(&b))).1, "not Destiny's");
+    }
+
+    #[test]
+    fn an_older_list_s_destiny_start_is_today_s_and_a_best_only_item_starts_from_its_part() {
+        let (pack, b) = (sample_pack(), build(0.0, false));
+        let wod = [WEAPON_OF_DESTINY];
+        let older = destined_starts(vec![]);
+        let c = start(&scene(&pack, &older, 1, &wod, Some(&b)), &[]).unwrap();
+        assert_eq!((c.destiny, counted(&c), c.leads.len()), (true, names(&[("Hextech Alternator", 1)]), 0));
+        let mut alone = destined_starts(vec![best(3089, Some(5140))]);
+        alone.champions.get_mut(&1).unwrap().wod.clear();
+        let c = start(&scene(&pack, &alone, 1, &wod, Some(&b)), &[]).unwrap();
+        assert_eq!((c.destiny, leads(&c)), (true, vec![(3089, Some(5140), 1058)]));
+        // Not picked, and every other tracker: no leads.
+        let styles = destined_starts(vec![built(4646, 5290), best(3089, Some(5140))]);
+        let c = start(&scene(&pack, &styles, 1, &[], Some(&b)), &[]).unwrap();
+        assert_eq!((c.destiny, c.rows.len(), c.leads.len()), (false, 2, 0));
+        let dead = build(0.0, true);
+        let s = scene(&pack, &styles, 1, &wod, Some(&dead));
+        assert_eq!(Combo::new(&s, true).map(|c| c.leads.len()), Some(0), "the death screen");
+        let picking = scene(&pack, &styles, 1, &[1001, WEAPON_OF_DESTINY], Some(&b));
+        assert_eq!(Combo::at_pick(&picking, true).map(|c| c.leads.len()), Some(0), "the pick");
+    }
+
     #[test]
     fn only_the_start_is_the_start() {
         let (pack, b) = (sample_pack(), build(0.0, false));
@@ -1443,33 +1596,43 @@ mod tests {
         let b = build(0.0, false);
         let wod = [WEAPON_OF_DESTINY];
         let (mut destined, mut usual) = (0, 0);
-        for (&champion, data) in &styles.champions {
-            let Some(&item) = data.wod.first() else { continue };
-            let picked = start(&scene(&pack, &styles, champion, &wod, Some(&b)), &[]);
+        for &champion in styles.champions.keys() {
+            let on = scene(&pack, &styles, champion, &wod, Some(&b));
+            let candidates = on.destiny_items();
+            if candidates.is_empty() {
+                continue;
+            }
+            let picked = start(&on, &[]);
             let not = start(&scene(&pack, &styles, champion, &[], Some(&b)), &[]);
-            match crate::start::destiny_set(&styles, item).filter(|_| styles.items.contains_key(&item)) {
-                Some(set) => {
-                    let c = picked.expect("a Destiny start");
-                    assert_eq!((c.destiny, ids(&c.items)), (true, set.items.clone()), "champion {champion}");
-                    assert!(styles.parts[&set.items[0]].contains(&item));
-                    assert!(styles.item_gold[&set.items[0]] <= crate::start::START_GOLD);
-                    assert!(crate::builds::named(&styles, set.items[0]));
-                    // The costliest part starting gold buys, named or not: a part left unnamed would
-                    // make the start a cheaper one.
-                    let costliest = styles
-                        .parts
-                        .iter()
-                        .filter(|(_, into)| into.contains(&item))
-                        .filter_map(|(part, _)| styles.item_gold.get(part))
-                        .filter(|gold| **gold <= crate::start::START_GOLD)
-                        .max();
-                    assert_eq!(costliest, Some(&styles.item_gold[&set.items[0]]), "champion {champion}");
-                    destined += 1;
+            // Each candidate's part, once, in the candidates' order; one with none stays off.
+            let mut parts: Vec<i64> = Vec::new();
+            for item in candidates.iter().map(|c| c.item.id) {
+                let Some(set) = crate::start::destiny_set(&styles, item) else { continue };
+                let part = set.items[0];
+                assert!(styles.parts[&part].contains(&item));
+                assert!(styles.item_gold[&part] <= crate::start::START_GOLD);
+                assert!(crate::builds::named(&styles, part));
+                // The costliest part starting gold buys, named or not: a part left unnamed would
+                // make the start a cheaper one.
+                let costliest = styles
+                    .parts
+                    .iter()
+                    .filter(|(_, into)| into.contains(&item))
+                    .filter_map(|(part, _)| styles.item_gold.get(part))
+                    .filter(|gold| **gold <= crate::start::START_GOLD)
+                    .max();
+                assert_eq!(costliest, Some(&styles.item_gold[&part]), "champion {champion}");
+                if !parts.contains(&part) {
+                    parts.push(part);
                 }
-                None => {
-                    assert_eq!(picked, not, "champion {champion}: no part fits, the usual start");
-                    usual += 1;
-                }
+            }
+            if parts.is_empty() {
+                assert_eq!(picked, not, "champion {champion}: no part fits, the usual start");
+                usual += 1;
+            } else {
+                let c = picked.expect("a Destiny start");
+                assert_eq!((c.destiny, ids(&c.items)), (true, parts), "champion {champion}");
+                destined += 1;
             }
         }
         // On 16.24's list: 162 Destiny starts and none usual; a later list may move these, never to

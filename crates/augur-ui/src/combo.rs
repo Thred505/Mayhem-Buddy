@@ -18,8 +18,9 @@ use crate::place::{self, ComboPlace, Scale};
 use crate::theme::{CONDITION, FAR, INK, NEAR, OUTLINE, QUIET, REACHED, TEXT};
 use crate::{brand, fonts};
 use augur_core::builds::{PathRow, lift_number};
-use augur_core::combo::{ChainCount, Combo, Progress, Track};
+use augur_core::combo::{ChainCount, Combo, Lead, Progress, Track};
 use augur_core::overlay::PickBlock;
+use augur_core::pack::percent;
 use egui::emath::GuiRounding;
 use egui::epaint::{Mesh, RectShape};
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
@@ -54,6 +55,12 @@ const RULE_WIDTH: (f32, f32) = (3.6, 1.5);
 /// The Weapon of Destiny item's label, under its icon while expanded: red on the death screen, quiet
 /// on the Start.
 const DESTINY: &str = "Destiny";
+/// On the Start with Weapon of Destiny's items: the title's tag, quiet, `TAG_GAP` after "Start" and
+/// `TAG_DROP` below its row's middle; each item's win rate `LEAD_RATE_GAP` after its name.
+const TAG: &str = "Destiny weapon";
+const TAG_GAP: f32 = 10.0;
+const TAG_DROP: f32 = 1.0;
+const LEAD_RATE_GAP: f32 = 6.0;
 /// The Weapon of Destiny item's glow on the death screen, in the title's red, as alphas from the
 /// icon out: a ring one step wide hard against it, then two fading steps (`glow`).
 const GLOW: [u8; 3] = [255, 82, 43];
@@ -121,6 +128,9 @@ pub(crate) fn paint_body_at(
     let (tip, suffix, needs) = match body {
         Body::Fight { tip } => {
             title(painter, combo, p, s);
+            if !combo.leads.is_empty() {
+                destiny_tag(painter, combo, p, s);
+            }
             (tip, None, None)
         }
         Body::Pick { head, count, suffix, needs } => {
@@ -162,9 +172,13 @@ pub(crate) fn paint_body_at(
                 glow(painter, *at, step, 0..n, s);
             }
         }
-        // Expanded, the name: beside its icon, or alone at the icon's place without one.
+        // Expanded, the name: beside its icon, or alone from the icon's left without one, on its row.
         if let Some(rect) = p.names.get(k) {
-            let rect = if texture.is_some() { *rect } else { Rect::from_min_max(at.min, rect.max) };
+            let rect = if texture.is_some() {
+                *rect
+            } else {
+                Rect::from_min_max(pos2(at.left(), rect.top()), rect.max)
+            };
             // More than one to buy: " ×2" after the name, quiet, and the name is cut to leave it room.
             let count = (combo.count(k) > 1).then(|| format!(" ×{}", combo.count(k)));
             let room = rect.width() - count.as_deref().map_or(0.0, measure(painter, &body));
@@ -178,6 +192,15 @@ pub(crate) fn paint_body_at(
             let ink = count.is_none().then_some(TEXT);
             outlined_at(painter, &line, rect.min, ink, SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
         }
+    }
+    for (lead, at) in combo.leads.iter().zip(&p.leads) {
+        let texture = icons.texture(painter.ctx(), lead.item.id);
+        if let Some(texture) = texture {
+            icon(painter, at.icon, texture, CORNER, s);
+        }
+        // Without its icon, the name in the icon's place.
+        let rect = if texture.is_some() { at.name } else { Rect::from_min_max(at.icon.min, at.name.max) };
+        lead_line(painter, lead, rect, s);
     }
     if let Some(rect) = p.destiny {
         let font = fonts::strong(s.text(LABEL));
@@ -317,6 +340,40 @@ fn title(painter: &Painter, combo: &Combo, p: &ComboPlace, s: Scale) {
         let center = pos2(p.title.left(), p.title.center().y) + STAR_AT * s.len(1.0);
         star(painter, center, STAR, INK, TITLE_STAR, s);
     }
+}
+
+/// The Start's tag after its title, quiet: it starts from Weapon of Destiny's items (`Combo::leads`).
+fn destiny_tag(painter: &Painter, combo: &Combo, p: &ComboPlace, s: Scale) {
+    let font = fonts::brush(s.text(TITLE));
+    let start = measure(painter, &font)(&combo.title);
+    let tag = painter.layout_job(LayoutJob::single_section(
+        TAG.into(),
+        sans(fonts::strong(s.text(LABEL)), QUIET, s.row(place::COMBO_DESTINY_ROW, LABEL)),
+    ));
+    let at = pos2(
+        p.title.left() + start + s.len(TAG_GAP),
+        p.title.center().y + s.len(TAG_DROP) - tag.size().y / 2.0,
+    );
+    outlined_at(painter, &tag, at, Some(QUIET), SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
+}
+
+/// A Weapon of Destiny item's line in `rect`: its name, then its win rate quiet, the name cut to
+/// leave the rate whole.
+fn lead_line(painter: &Painter, lead: &Lead, rect: Rect, s: Scale) {
+    let body = fonts::strong(s.text(BODY));
+    let width = measure(painter, &body);
+    let rate = lead.rate.map(|r| percent(f32::from(r) / 100.0));
+    let room = rect.width() - rate.as_deref().map_or(0.0, |r| width(r) + s.len(LEAD_RATE_GAP));
+    let mut job = LayoutJob::single_section(
+        cut(&lead.item.name, room, &width),
+        sans(body.clone(), TEXT, rect.height()),
+    );
+    if let Some(rate) = &rate {
+        job.append(rate, s.len(LEAD_RATE_GAP), sans(body.clone(), QUIET, rect.height()));
+    }
+    let line = painter.layout_job(job);
+    let ink = rate.is_none().then_some(TEXT);
+    outlined_at(painter, &line, rect.min, ink, SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
 }
 
 /// The progress line in `rect`: "haste 85 / 255" or "needs Tank Engine", the words quiet and the
@@ -946,6 +1003,7 @@ mod tests {
             expanded,
             destiny: false,
             counts: vec![],
+            leads: vec![],
         }
     }
 
@@ -1530,6 +1588,125 @@ mod tests {
             expanded: true,
             destiny: false,
             counts: vec![1, 2, 1],
+            leads: vec![],
+        }
+    }
+
+    /// The Start with Weapon of Destiny's two items, Stormsurge at 52.9 % and Rabadon's Deathcap at
+    /// 51.4 % (on two test icons), each from its part; with `shared`, one part for both.
+    fn destiny_start(shared: bool) -> Combo {
+        let item = |id, name: &str| Item { id, name: name.into() };
+        let lead = |id, name, rate, part| Lead { item: item(id, name), rate, part };
+        let parts = if shared {
+            vec![item(4005, "Needlessly Large Rod")]
+        } else {
+            vec![item(4005, "Hextech Alternator"), item(3032, "Needlessly Large Rod")]
+        };
+        Combo {
+            counts: vec![1; parts.len()],
+            items: parts,
+            destiny: true,
+            leads: vec![
+                lead(4629, "Stormsurge", Some(5290), 0),
+                lead(3118, "Rabadon's Deathcap", Some(5140), usize::from(!shared)),
+            ],
+            ..start()
+        }
+    }
+
+    /// What `paint` adds for `combo` at `s` (its size and pixels per point) on a 1920 × 1080 screen.
+    fn painted_scaled(combo: &Combo, s: Scale, icons: &mut ItemIcons) -> Vec<Shape> {
+        let ctx = Context::default();
+        fonts::install(&ctx, UiFaces::default());
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0) / s.ppp)),
+            ..Default::default()
+        };
+        input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(s.ppp);
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| paint(ui.painter(), combo, s, icons));
+            out.textures_delta.clear();
+            shapes = out.shapes.into_iter().map(|c| c.shape).collect();
+        }
+        shapes
+    }
+
+    #[test]
+    fn the_destiny_start_tags_its_title_and_shows_each_item_with_its_rate_and_its_part_under_it() {
+        let s = Scale::new(1080, 1.0);
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+        let c = destiny_start(false);
+        let (shapes, p) = (painted(&c, 1.0), place::combo(&c, 0, s));
+        let (title, tag) = (line(&shapes, "Start"), line(&shapes, "Destiny weapon"));
+        assert_eq!(tag.override_text_color, Some(QUIET));
+        // The tilted title turns about its left middle: its row's left is where it starts.
+        assert!(near(tag.pos.x, p.title.left() + title.galley.size().x + s.len(10.0)), "{:?}", tag.pos);
+        assert!(
+            near(tag.pos.y + tag.galley.size().y / 2.0, p.title.center().y + s.len(1.0)),
+            "{:?}",
+            tag.pos
+        );
+        let storm = line(&shapes, "Stormsurge52.9%");
+        assert_eq!(sections(storm), vec![("Stormsurge".into(), TEXT, BODY), ("52.9%".into(), QUIET, BODY)]);
+        assert_eq!(storm.pos, p.leads[0].name.min);
+        assert_eq!(line(&shapes, "Rabadon's Deathcap51.4%").pos, p.leads[1].name.min);
+        assert_eq!(line(&shapes, "Hextech Alternator").pos, p.names[0].min);
+        assert_eq!(line(&shapes, "Needlessly Large Rod").pos, p.names[1].min);
+        let pics: Vec<Rect> = pictures(&shapes).iter().map(|r| r.rect).collect();
+        let want = [p.leads[0].icon, p.icons[0], p.leads[1].icon, p.icons[1]];
+        assert!(pics.len() == 4 && want.iter().all(|w| pics.contains(w)), "{pics:?}");
+        assert!(lines(&shapes).iter().all(|t| t.galley.text() != "Destiny"), "the tag says it, no label");
+        assert!(glows(&shapes).is_empty(), "no glow on the Start");
+        let c = destiny_start(true);
+        let (shapes, p) = (painted(&c, 1.0), place::combo(&c, 0, s));
+        assert_eq!(line(&shapes, "Needlessly Large Rod").pos, p.names[0].min, "a shared part once");
+        assert_eq!(pictures(&shapes).len(), 3);
+    }
+
+    #[test]
+    fn a_long_destiny_item_name_is_cut_before_its_rate_which_stays_whole() {
+        // The longest name on the list, and one too long for the column at any size (the test font is
+        // narrower than the game's, so a real name may fit whole here).
+        for name in
+            ["Blade of The Ruined King", "Blade of The Ruined King, Sword of the Divine and Essence Reaver"]
+        {
+            let mut c = destiny_start(false);
+            c.leads[0].item.name = name.into();
+            c.leads[0].rate = Some(5310);
+            for size in (75..=145).step_by(5) {
+                for ppp in [1.0, 1.5] {
+                    let s = Scale::new(1080, ppp).sized(size);
+                    let (shapes, p) = (painted_scaled(&c, s, &mut icons()), place::combo(&c, 0, s));
+                    let blade =
+                        lines(&shapes).into_iter().find(|t| t.pos == p.leads[0].name.min).expect("the name");
+                    let parts = sections(blade);
+                    let at = format!("{name:?} {size} {ppp}: {parts:?}");
+                    assert_eq!(parts.last().map(|p| p.0.as_str()), Some("53.1%"), "{at}: the rate whole");
+                    assert!(parts[0].0 == name || parts[0].0.ends_with('…'), "{at}");
+                    assert!(name.len() < 30 || parts[0].0.ends_with('…'), "{at}: cut");
+                    assert!(blade.pos.x + blade.galley.size().x <= p.leads[0].name.right() + 0.01, "{at}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_destiny_item_or_part_without_its_icon_is_named_in_the_icon_s_place_on_its_row() {
+        let mut c = destiny_start(false);
+        // No icon for Rabadon's Deathcap, nor for its part.
+        (c.leads[1].item.id, c.items[1].id) = (9001, 9002);
+        for (size, ppp) in [(100, 1.0), (75, 1.0), (145, 1.5)] {
+            let s = Scale::new(1080, ppp).sized(size);
+            let (shapes, p) = (painted_scaled(&c, s, &mut icons()), place::combo(&c, 0, s));
+            assert_eq!(pictures(&shapes).len(), 2, "{size} {ppp}: Stormsurge's and Hextech Alternator's");
+            let lead = lines(&shapes).into_iter().find(|t| t.galley.text().starts_with("Rabadon"));
+            assert_eq!(lead.expect("the name").pos, p.leads[1].icon.min, "{size} {ppp}");
+            let part = lines(&shapes).into_iter().find(|t| t.galley.text() == "Needlessly Large Rod");
+            // At the icon's left, on its name's row like the other part's name.
+            let want = pos2(p.icons[1].left(), p.names[1].top());
+            assert_eq!(part.expect("the part").pos, want, "{size} {ppp}");
+            assert_eq!(line(&shapes, "Hextech Alternator").pos, p.names[0].min, "{size} {ppp}");
         }
     }
 
