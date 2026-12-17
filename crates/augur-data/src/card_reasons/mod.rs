@@ -201,7 +201,7 @@ fn destiny_line(styles: &StylePack, c: &pack::Champion, log: &mut Vec<String>) -
         log.push(format!("{}: Weapon of Destiny's item {first} has no name; no first-item line", c.name));
         return None;
     };
-    let text = format!("First item: {name}");
+    let text = augur_core::notes::first_item_line(name);
     match rules::check_line(&text) {
         Ok(()) => Some(text),
         Err(e) => {

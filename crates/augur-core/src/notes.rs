@@ -125,6 +125,19 @@ pub struct Why {
     pub why: String,
 }
 
+/// One Weapon of Destiny candidate: the item and its win rate with Destiny, in basis points
+/// (5290 = 52.90 %).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DestinyChoice {
+    pub item: Item,
+    pub rate: Option<u16>,
+}
+
+/// Weapon of Destiny's note as the data writes it: the champion's most built first item.
+pub fn first_item_line(name: &str) -> String {
+    format!("First item: {name}")
+}
+
 /// The Live Client's name for a goal stat ("haste" is `abilityHaste`). `None` for a stat Augur
 /// doesn't know how to read.
 pub fn live_stat(stat: &str) -> Option<&'static str> {
@@ -623,8 +636,44 @@ impl Scene<'_> {
         !owned.contains(&id) && builds::named(self.styles, id)
     }
 
-    /// The champion's `wod[0]`, while Weapon of Destiny is in your picks and you own no finished item
-    /// yet (`builds::finished`), and the list has its name.
+    /// Your champion's Weapon of Destiny candidates (`ChampionData::destiny`): the most built first,
+    /// each one the list names, at most two, each once. A list from before them: `wod[0]` alone,
+    /// with no rate.
+    pub fn destiny_choices(&self) -> Vec<DestinyChoice> {
+        let Some(data) = self.data() else { return vec![] };
+        let named = |id: i64, rate| {
+            Some(DestinyChoice { item: Item { id, name: self.styles.items.get(&id)?.clone() }, rate })
+        };
+        if data.destiny.is_empty() {
+            return data.wod.first().and_then(|id| named(*id, None)).into_iter().collect();
+        }
+        let mut out: Vec<DestinyChoice> = Vec::new();
+        for d in &data.destiny {
+            if out.len() < 2 && !out.iter().any(|c| c.item.id == d.id) {
+                out.extend(named(d.id, d.rate));
+            }
+        }
+        out
+    }
+
+    /// `destiny_choices` while `destiny` shows (picked, no finished item owned yet), else none.
+    pub fn destiny_items(&self) -> Vec<DestinyChoice> {
+        if self.destiny().is_none() {
+            return vec![];
+        }
+        self.destiny_choices()
+    }
+
+    /// Whether the list gives your champion its Destiny candidates (`ChampionData::destiny`); with a
+    /// list from before them the card keeps its text and the Start is today's.
+    pub fn destiny_listed(&self) -> bool {
+        self.data().is_some_and(|d| !d.destiny.is_empty())
+    }
+
+    /// Your champion's Weapon of Destiny item: the list's first candidate it names
+    /// (`ChampionData::destiny`: the most built, else AramMeta's best), or `wod[0]` from a list
+    /// before them; while Weapon of Destiny is in your picks and you own no finished item yet
+    /// (`builds::finished`).
     pub fn destiny(&self) -> Option<i64> {
         if !self.picks.contains(&WEAPON_OF_DESTINY) {
             return None;
@@ -634,8 +683,12 @@ impl Scene<'_> {
         if !builds::finished(self.styles, &self.owned()).is_empty() {
             return None;
         }
-        let id = *self.data()?.wod.first()?;
-        self.styles.items.contains_key(&id).then_some(id)
+        let data = self.data()?;
+        let named = |id: &i64| self.styles.items.contains_key(id);
+        if data.destiny.is_empty() {
+            return data.wod.first().copied().filter(named);
+        }
+        data.destiny.iter().map(|d| d.id).find(named)
     }
 
     /// Up to `ITEMS` items you don't own yet, in order: the Weapon of Destiny item while it shows
@@ -805,7 +858,7 @@ mod tests {
     use crate::overlay::{PickBlock, PickWhy};
     use crate::pack::{Augment, DataPack, Rarity, sample_pack};
     use crate::reasons::{Reasons, sample_reasons};
-    use crate::styles::sample_styles;
+    use crate::styles::{DestinyItem, sample_styles};
     use std::collections::BTreeMap;
     use std::sync::LazyLock;
 
@@ -1921,6 +1974,149 @@ mod tests {
         assert_eq!(unknown.destiny(), Some(3089), "no fresh answer: you own nothing yet");
     }
 
+    /// A Weapon of Destiny candidate as the list writes it: `id` with its win rate in basis points,
+    /// AramHex's most built (`built`), AramMeta's best (`best`), or both.
+    fn candidate(id: i64, rate: Option<u16>, built: bool, best: bool) -> DestinyItem {
+        DestinyItem { id, rate, built, best }
+    }
+
+    /// `destined()` with Annie's Destiny candidates `list` (her `wod` stays Rabadon's, Malignance).
+    fn candidates(list: Vec<DestinyItem>) -> StylePack {
+        let mut styles = destined();
+        styles.champions.get_mut(&1).unwrap().destiny = list;
+        styles
+    }
+
+    /// The candidates' ids and rates, in order.
+    fn chosen(choices: &[DestinyChoice]) -> Vec<(i64, Option<u16>)> {
+        choices.iter().map(|c| (c.item.id, c.rate)).collect()
+    }
+
+    #[test]
+    fn the_destiny_choices_are_the_list_s_built_then_best_each_with_its_rate() {
+        let pack = sample_pack();
+        let none = owning(&[]);
+        let two =
+            candidates(vec![candidate(3089, Some(5290), true, false), candidate(3118, None, false, true)]);
+        assert_eq!(
+            scene(&pack, &two, 1, &WOD, Some(&none)).destiny_choices(),
+            vec![
+                DestinyChoice {
+                    item: Item { id: 3089, name: "Rabadon's Deathcap".into() },
+                    rate: Some(5290)
+                },
+                DestinyChoice { item: Item { id: 3118, name: "Malignance".into() }, rate: None },
+            ]
+        );
+        let agree = candidates(vec![candidate(3089, Some(5290), true, true)]);
+        let annie = scene(&pack, &agree, 1, &WOD, Some(&none));
+        assert_eq!(chosen(&annie.destiny_choices()), vec![(3089, Some(5290))], "both lists agree: one");
+        let twice = candidates(vec![
+            candidate(3089, Some(5290), true, false),
+            candidate(3089, Some(5100), false, true),
+        ]);
+        let annie = scene(&pack, &twice, 1, &WOD, Some(&none));
+        assert_eq!(chosen(&annie.destiny_choices()), vec![(3089, Some(5290))], "the same item once");
+        let unnamed = candidates(vec![
+            candidate(9999, Some(5000), true, false),
+            candidate(3118, Some(5140), false, true),
+        ]);
+        let annie = scene(&pack, &unnamed, 1, &WOD, Some(&none));
+        assert_eq!(
+            chosen(&annie.destiny_choices()),
+            vec![(3118, Some(5140))],
+            "an item with no name is left out"
+        );
+        let three = candidates(vec![
+            candidate(3089, Some(5290), true, false),
+            candidate(3118, Some(5140), false, true),
+            candidate(3157, Some(5000), false, true),
+        ]);
+        let annie = scene(&pack, &three, 1, &WOD, Some(&none));
+        assert_eq!(
+            chosen(&annie.destiny_choices()),
+            vec![(3089, Some(5290)), (3118, Some(5140))],
+            "two at most"
+        );
+        let before = destined();
+        let annie = scene(&pack, &before, 1, &WOD, Some(&none));
+        assert_eq!(
+            chosen(&annie.destiny_choices()),
+            vec![(3089, None)],
+            "a list from before them: wod's first"
+        );
+        let nobody = scene(&pack, &two, 999, &WOD, Some(&none));
+        assert_eq!(nobody.destiny_choices(), vec![], "a champion the list doesn't know");
+    }
+
+    #[test]
+    fn destiny_items_follow_today_s_destiny_rule() {
+        let pack = sample_pack();
+        let two =
+            candidates(vec![candidate(3089, Some(5290), true, false), candidate(3118, None, false, true)]);
+        let none = owning(&[]);
+        let unpicked = scene(&pack, &two, 1, &[], Some(&none));
+        assert_eq!((unpicked.destiny(), unpicked.destiny_items()), (None, vec![]), "not picked");
+        let picked = scene(&pack, &two, 1, &WOD, Some(&none));
+        assert_eq!(picked.destiny(), Some(3089));
+        assert_eq!(chosen(&picked.destiny_items()), vec![(3089, Some(5290)), (3118, None)]);
+        let zhonyas = owning(&[3157]);
+        let done = scene(&pack, &two, 1, &WOD, Some(&zhonyas));
+        assert_eq!((done.destiny(), done.destiny_items()), (None, vec![]), "a finished item owned");
+    }
+
+    #[test]
+    fn destiny_reads_the_candidates_first_and_wod_only_without_them() {
+        let pack = sample_pack();
+        let none = owning(&[]);
+        let mut best_only = candidates(vec![candidate(3118, Some(5140), false, true)]);
+        best_only.champions.get_mut(&1).unwrap().wod.clear();
+        let annie = scene(&pack, &best_only, 1, &WOD, Some(&none));
+        assert_eq!(annie.destiny(), Some(3118), "AramMeta's best alone is the Destiny item");
+        assert_eq!(chosen(&annie.destiny_items()), vec![(3118, Some(5140))]);
+        assert!(annie.destiny_listed());
+        let built = candidates(vec![candidate(3157, Some(5000), true, false)]);
+        let annie = scene(&pack, &built, 1, &WOD, Some(&none));
+        assert_eq!(annie.destiny(), Some(3157), "the candidates, not wod's Rabadon's");
+        assert!(annie.destiny_listed());
+        let unnamed = candidates(vec![
+            candidate(9999, Some(5000), true, false),
+            candidate(3118, Some(5140), false, true),
+        ]);
+        let annie = scene(&pack, &unnamed, 1, &WOD, Some(&none));
+        assert_eq!(annie.destiny(), Some(3118), "the first the list names");
+        assert!(annie.destiny_listed());
+        let before = destined();
+        let annie = scene(&pack, &before, 1, &WOD, Some(&none));
+        assert_eq!(annie.destiny(), Some(3089), "a list from before them: wod's first");
+        assert!(!annie.destiny_listed());
+        assert!(
+            !scene(&pack, &built, 999, &WOD, Some(&none)).destiny_listed(),
+            "a champion the list doesn't know"
+        );
+    }
+
+    #[test]
+    fn the_first_item_line_is_the_one_the_data_writes() {
+        assert_eq!(first_item_line("Stormsurge"), "First item: Stormsurge");
+    }
+
+    #[test]
+    fn on_the_shipped_list_destiny_is_wod_s_first_wherever_there_is_one() {
+        // The list's candidates lead with `wod[0]`, built (augur-data's `destiny_rules`), so reading
+        // them first moves `destiny` only for a champion with AramMeta's best alone.
+        let (shipped, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        let pack = sample_pack();
+        let mut checked = 0;
+        for (champion, data) in &shipped.champions {
+            let Some(first) = data.wod.first().filter(|id| shipped.items.contains_key(*id)) else { continue };
+            let annie = scene(&pack, &shipped, *champion, &WOD, None);
+            assert_eq!(annie.destiny(), Some(*first), "champion {champion}");
+            checked += 1;
+        }
+        assert!(checked > 100, "{checked} champions with a Weapon of Destiny item");
+    }
+
     #[test]
     fn without_the_pick_or_a_named_item_of_its_own_the_list_is_the_usual_one() {
         let (pack, mut styles) = (sample_pack(), destined());
@@ -1961,7 +2157,11 @@ mod tests {
         let (shipped, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
         let pack = sample_pack();
         let mut without = shipped.clone();
-        without.champions.values_mut().for_each(|d| d.wod.clear());
+        // `wod` drives `destiny` here: with no candidates in the way.
+        without.champions.values_mut().for_each(|d| {
+            d.wod.clear();
+            d.destiny.clear();
+        });
         let mut with = without.clone();
         let finished: Vec<i64> = (shipped.item_gold.iter())
             .filter(|(id, gold)| **gold >= builds::FINISHED_GOLD && shipped.items.contains_key(*id))
