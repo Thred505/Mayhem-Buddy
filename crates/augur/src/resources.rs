@@ -157,13 +157,11 @@ pub fn ready_line(
             vec![match warm {
                 Warm::Done(took) => format!("made in {} ms, warmed in {} ms", ms(made), ms(took)),
                 Warm::Failed => format!("made in {} ms; its warm-up failed, {later}", ms(made)),
-                Warm::Slow(took) => {
-                    format!(
-                        "made in {} ms; its warm-up was cut short after {} ms, {later}",
-                        ms(made),
-                        ms(took)
-                    )
-                }
+                Warm::Slow(took) => format!(
+                    "made in {} ms; its warm-up was still running after {} ms, so card reading waits until it answers",
+                    ms(made),
+                    ms(took)
+                ),
             }]
         }
     };
@@ -578,9 +576,9 @@ mod tests {
             )
         );
         assert_eq!(
-            line(made(Warm::Slow(Duration::from_millis(152))), Some(97 * MB), None).as_deref(),
+            line(made(Warm::Slow(Duration::from_millis(1_002))), Some(97 * MB), None).as_deref(),
             Some(
-                "OCR engine for this game: made in 0 ms; its warm-up was cut short after 152 ms, so the first cards may be read a moment later"
+                "OCR engine for this game: made in 0 ms; its warm-up was still running after 1002 ms, so card reading waits until it answers"
             )
         );
         assert_eq!(

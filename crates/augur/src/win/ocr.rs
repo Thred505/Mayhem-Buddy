@@ -3,7 +3,10 @@
 
 use augur_core::band::shrink_to_fit;
 use augur_core::matcher::Line;
-use augur_core::reader::{Ocr, Ready, WARM_LIMIT, WARM_SIZE, engine_for_read, ready_with, warm_up_image};
+use augur_core::reader::{
+    ANSWERING_AGAIN, AtStart, LEFT_TO_END, Ocr, Ready, StuckCheck, StuckRead, WARM_LIMIT, WARM_SIZE, Warm,
+    engine_for_read, gave_up_line, off_line, over_line, ready_with, warm_up_image,
+};
 use std::cell::{Cell, RefCell};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
@@ -16,14 +19,15 @@ use windows_future::{AsyncStatus, IAsyncOperation};
 
 /// The engine refuses a bitmap with a longer side than this when it can't say.
 const FALLBACK_MAX_DIMENSION: u32 = 2600;
-/// How long one recognition may take before it is given up.
+/// How long one recognition may take before it is watched as stuck.
 const OCR_TIMEOUT: Duration = Duration::from_secs(3);
 /// How often a running recognition is looked at.
 const OCR_POLL: Duration = Duration::from_millis(10);
 
 pub struct WinOcr {
-    /// Made for a game (`ready`, or a read when that couldn't) and let go at its end (`release`):
-    /// none between games. Without a language tag no other could be made, so the first one stays.
+    /// Made for a game (`ready`, or a read when that couldn't) and let go at its end (`release`), or
+    /// kept by a lost session's end for the same game; without a language tag no other could be
+    /// made, so the first one stays.
     engine: RefCell<Option<OcrEngine>>,
     /// When the last try to make one failed, or a read last tried: a read waits `RETRY` from it.
     tried: Cell<Option<Instant>>,
@@ -31,9 +35,10 @@ pub struct WinOcr {
     /// The recognizer's language tag, for each new engine; `None` when Windows didn't say.
     tag: Option<HSTRING>,
     language: String,
-    /// The recognition that timed out and was asked to cancel, kept until the engine lets go of it.
-    stranded: RefCell<Option<IAsyncOperation<OcrResult>>>,
-    /// Lines for the log: when a recognition is stranded, and when it ends.
+    /// A recognition past its limit, watched to its real end: none starts while it runs.
+    stuck: StuckRead<IAsyncOperation<OcrResult>>,
+    /// Lines for the log: when a recognition is watched as stuck, when it ends, when it is given up
+    /// or left.
     log: Sender<String>,
 }
 
@@ -63,7 +68,7 @@ impl WinOcr {
             max_side,
             tag,
             language,
-            stranded: RefCell::new(None),
+            stuck: StuckRead::default(),
             log,
         })
     }
@@ -80,21 +85,33 @@ impl WinOcr {
 }
 
 impl WinOcr {
-    /// Whether an earlier recognition is still running after its timeout. Then no new one is
-    /// started, so a stuck engine can't pile up work and bitmaps. One that has ended is let go,
-    /// and said.
+    /// Whether an earlier recognition is still running past its limit. Then no new one is started,
+    /// so a stuck engine can't pile up work and bitmaps. One that has ended is let go, and said;
+    /// one that ran `GIVE_UP` is given up (once a game) with its engine, so the next read makes a
+    /// new one.
     fn still_stuck(&self) -> bool {
-        let mut stranded = self.stranded.borrow_mut();
-        let running =
-            stranded.as_ref().is_some_and(|op| op.Status().is_ok_and(|s| s == AsyncStatus::Started));
-        if !running && stranded.take().is_some() {
-            let _ = self.log.send("Windows OCR is answering again".into());
+        let running = |op: &IAsyncOperation<OcrResult>| op.Status().is_ok_and(|s| s == AsyncStatus::Started);
+        match self.stuck.check(Instant::now(), running) {
+            StuckCheck::Running => true,
+            StuckCheck::Ended => {
+                let _ = self.log.send(ANSWERING_AGAIN.into());
+                false
+            }
+            StuckCheck::GaveUp => {
+                let _ = self.log.send(gave_up_line());
+                self.release();
+                false
+            }
+            StuckCheck::Off => {
+                let _ = self.log.send(off_line());
+                true
+            }
+            StuckCheck::Clear => false,
         }
-        running
     }
 
     /// The engine's reading of `bmp`, or `None` when it fails, is cancelled, or isn't done within
-    /// `OCR_TIMEOUT` (then it is asked to cancel).
+    /// `OCR_TIMEOUT` (then it is watched until it ends).
     fn read(&self, bmp: &SoftwareBitmap) -> Option<OcrResult> {
         // Borrowed for the call alone: `release` takes the engine between games.
         let op = self.engine.borrow().as_ref()?.RecognizeAsync(bmp).ok()?;
@@ -106,12 +123,10 @@ impl WinOcr {
                 _ => return None, // Canceled or Error
             }
             if start.elapsed() >= OCR_TIMEOUT {
-                let _ = op.Cancel();
-                *self.stranded.borrow_mut() = Some(op);
-                let _ = self.log.send(format!(
-                    "Windows OCR took over {} s; card reading waits until it answers",
-                    OCR_TIMEOUT.as_secs()
-                ));
+                // Left to run and watched: a cancelled one would say it ended at once.
+                if self.stuck.park(op, Instant::now()) {
+                    let _ = self.log.send(over_line(false, OCR_TIMEOUT));
+                }
                 return None;
             }
             std::thread::sleep(OCR_POLL);
@@ -135,38 +150,27 @@ fn bitmap(bgra: &[u8], w: u32, h: u32) -> Option<SoftwareBitmap> {
 }
 
 /// One small recognition on a new `engine`, of a word, so it loads what it needs before the game's
-/// first read: how long it took, `None` when it failed. One still running at `WARM_LIMIT` is asked
-/// to cancel and kept in `stranded` as a stuck read, said on `log` (its engine stays, so no read may
-/// queue behind it), unless one is stuck already; it says its time so far, and the game's OCR line
-/// says so.
-fn warm(
-    engine: &OcrEngine,
-    stranded: &RefCell<Option<IAsyncOperation<OcrResult>>>,
-    log: &Sender<String>,
-) -> Option<Duration> {
+/// first read: done in its time, failed, or still running at `WARM_LIMIT`. Then it is left to run
+/// and watched in `stuck` (unless one is watched already), said on `log`, so no read starts behind it.
+fn warm(engine: &OcrEngine, stuck: &StuckRead<IAsyncOperation<OcrResult>>, log: &Sender<String>) -> Warm {
     let (w, h) = WARM_SIZE;
-    let bmp = bitmap(&warm_up_image(), w, h)?;
+    let Some(bmp) = bitmap(&warm_up_image(), w, h) else { return Warm::Failed };
     let start = Instant::now();
-    let op = engine.RecognizeAsync(&bmp).ok()?;
+    let Ok(op) = engine.RecognizeAsync(&bmp) else { return Warm::Failed };
     loop {
-        match op.Status().ok()? {
-            AsyncStatus::Started => {}
-            AsyncStatus::Completed => return op.GetResults().ok().map(|_| start.elapsed()),
-            _ => return None, // Canceled or Error
+        match op.Status() {
+            Ok(AsyncStatus::Started) => {}
+            Ok(AsyncStatus::Completed) => {
+                return if op.GetResults().is_ok() { Warm::Done(start.elapsed()) } else { Warm::Failed };
+            }
+            _ => return Warm::Failed, // Canceled or Error
         }
         if start.elapsed() >= WARM_LIMIT {
-            let _ = op.Cancel();
             let took = start.elapsed();
-            // A read stuck from the last game keeps reading waiting either way: that one stays.
-            let mut stuck = stranded.borrow_mut();
-            if stuck.is_none() {
-                *stuck = Some(op);
-                let _ = log.send(format!(
-                    "Windows OCR's warm-up took over {} s; card reading waits until it answers",
-                    WARM_LIMIT.as_secs()
-                ));
+            if stuck.park(op, Instant::now()) {
+                let _ = log.send(over_line(true, WARM_LIMIT));
             }
-            return Some(took);
+            return Warm::Slow(took);
         }
         std::thread::sleep(OCR_POLL);
     }
@@ -178,15 +182,25 @@ impl Ocr for WinOcr {
     }
 
     fn ready(&self) -> Ready {
-        // A stranded read that has ended is let go (and said) first, so only one still running keeps
-        // the slot, and a slow warm-up can take it. A new engine isn't the stuck one's.
-        self.still_stuck();
+        // A watched read that has ended is let go (and said) first. One still running from the
+        // last game is that engine's: a new engine leaves it to end on its own and reads. This
+        // start may give one up again.
+        let running = |op: &IAsyncOperation<OcrResult>| op.Status().is_ok_and(|s| s == AsyncStatus::Started);
+        match self.stuck.at_start(&self.engine, running) {
+            AtStart::Ended => {
+                let _ = self.log.send(ANSWERING_AGAIN.into());
+            }
+            AtStart::Left => {
+                let _ = self.log.send(LEFT_TO_END.into());
+            }
+            AtStart::Clear | AtStart::Kept => {}
+        }
         ready_with(
             &self.engine,
             &self.tried,
             Instant::now(),
             || self.make(),
-            |e| warm(e, &self.stranded, &self.log),
+            |e| warm(e, &self.stuck, &self.log),
         )
     }
 

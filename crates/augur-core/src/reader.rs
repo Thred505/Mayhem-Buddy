@@ -15,7 +15,7 @@ pub trait Ocr {
     /// The largest side the engine accepts.
     fn max_side(&self) -> u32;
     /// Make the engine for a game and warm it up, unless one is made. The game loop's engine lives
-    /// from a game's start to its end (`release`), so nothing of it is held between games. An `Ocr`
+    /// from a game's start to its end (`release`), so none is held between games, except one a lost session's end kept for the same game. An `Ocr`
     /// the game loop holds that wraps another must pass this and `release` on: the defaults do
     /// nothing. (One made for a single look, as the card watcher's is, needn't.)
     fn ready(&self) -> Ready {
@@ -32,7 +32,8 @@ pub trait Ocr {
 pub enum Warm {
     /// It read the word in this time.
     Done(Duration),
-    /// It was still reading at `WARM_LIMIT`, so it was cut short after this long.
+    /// It was still reading at `WARM_LIMIT`, after this long: left running and watched as a stuck
+    /// read (`StuckRead`), so card reading waits until it answers.
     Slow(Duration),
     /// It failed.
     Failed,
@@ -43,7 +44,8 @@ pub enum Warm {
 pub enum Ready {
     /// An engine was made in this time and warmed up as `warm` says; it's kept either way.
     Made { made: Duration, warm: Warm },
-    /// One is held already: it couldn't be let go (no language tag), so the first one stays.
+    /// One is held already: it couldn't be let go (no language tag), or a lost session's end kept it
+    /// for the same game.
     Already,
     /// None could be made: a read tries again, at most once a `RETRY`.
     Failed,
@@ -51,8 +53,9 @@ pub enum Ready {
     NotNeeded,
 }
 
-/// The longest a new engine's warm-up may take before it is cut short: it runs at a game's start,
-/// where the loading screen gives tens of seconds before the first cards.
+/// The longest the game loop waits for a new engine's warm-up: one still running then is left to
+/// run and watched; it runs at a game's start, where the loading screen gives tens of seconds
+/// before the first cards.
 pub const WARM_LIMIT: Duration = Duration::from_secs(1);
 
 /// How often a read may try to make an engine when there is none.
@@ -98,15 +101,15 @@ pub fn warm_up_image() -> Vec<u8> {
 }
 
 /// `Ocr::ready` for an engine kept in `current`: nothing when one is there; else `make` one, warm
-/// it with `warm` (one small recognition: its time, `None` when it failed; one still running at
-/// `WARM_LIMIT` is given up and says its time so far) and keep it, however the warm-up went. When
+/// it with `warm`: one small recognition, which says how it went (done, still running at
+/// `WARM_LIMIT` and left to run, or failed); the engine is kept however it went. When
 /// none can be made, `tried` is set to `now`, so a read waits `RETRY` before it tries.
 pub fn ready_with<E>(
     current: &RefCell<Option<E>>,
     tried: &Cell<Option<Instant>>,
     now: Instant,
     make: impl FnOnce() -> Option<E>,
-    warm: impl FnOnce(&E) -> Option<Duration>,
+    warm: impl FnOnce(&E) -> Warm,
 ) -> Ready {
     if current.borrow().is_some() {
         return Ready::Already;
@@ -117,13 +120,145 @@ pub fn ready_with<E>(
         return Ready::Failed;
     };
     let made = started.elapsed();
-    let warm = match warm(&new) {
-        None => Warm::Failed,
-        Some(took) if took >= WARM_LIMIT => Warm::Slow(took),
-        Some(took) => Warm::Done(took),
-    };
+    let warm = warm(&new);
     *current.borrow_mut() = Some(new);
     Ready::Made { made, warm }
+}
+
+/// How long a watched recognition may run before it is given up (once a game): left to end on its
+/// own, its engine let go, so a new one reads.
+pub const GIVE_UP: Duration = Duration::from_secs(20);
+
+/// What `StuckRead::check` found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StuckCheck {
+    /// None is watched: a read may start.
+    Clear,
+    /// The watched one still runs: no read starts.
+    Running,
+    /// The watched one has ended and is let go now: a read may start (`ANSWERING_AGAIN`).
+    Ended,
+    /// The watched one ran `GIVE_UP` and is let go of, to end on its own: its engine should go too,
+    /// and a read may start (`gave_up_line`). Once a game's start (`at_start`).
+    GaveUp,
+    /// A second one this game ran `GIVE_UP`: it isn't given up (one a game, so abandoned reads
+    /// can't pile up engines), so reads wait until the next game's start. Said once (`off_line`);
+    /// later checks say `Running`.
+    Off,
+}
+
+/// What `StuckRead::at_start` found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AtStart {
+    /// None was watched.
+    Clear,
+    /// The watched one had ended: let go now (`ANSWERING_AGAIN`).
+    Ended,
+    /// The watched one still runs and no engine is held: it was the last engine's, left to end on
+    /// its own (`LEFT_TO_END`), and the new engine reads.
+    Left,
+    /// The watched one still runs on the engine held (the same game again, or no language tag):
+    /// it stays, and reads wait for it.
+    Kept,
+}
+
+/// A recognition past its limit, left running and watched to its real end. It isn't cancelled:
+/// a cancelled one reports itself ended at once while its engine may still be busy. No read
+/// starts while it runs, so a stuck engine can't pile up work; one is watched at a time.
+pub struct StuckRead<Op> {
+    slot: RefCell<Option<(Op, Instant)>>,
+    /// One was given up since the game's start.
+    gave_up: Cell<bool>,
+    /// `Off` was said since the game's start.
+    off_said: Cell<bool>,
+}
+
+impl<Op> Default for StuckRead<Op> {
+    fn default() -> Self {
+        StuckRead { slot: RefCell::new(None), gave_up: Cell::new(false), off_said: Cell::new(false) }
+    }
+}
+
+impl<Op> StuckRead<Op> {
+    /// Whether the watched one still runs (`running`) at `now`: one that has ended is let go, and
+    /// one that ran `GIVE_UP` is given up, once a game.
+    pub fn check(&self, now: Instant, running: impl FnOnce(&Op) -> bool) -> StuckCheck {
+        let mut slot = self.slot.borrow_mut();
+        let Some((op, parked)) = slot.as_ref() else { return StuckCheck::Clear };
+        if !running(op) {
+            *slot = None;
+            return StuckCheck::Ended;
+        }
+        if now.saturating_duration_since(*parked) >= GIVE_UP {
+            if !self.gave_up.get() {
+                *slot = None;
+                self.gave_up.set(true);
+                return StuckCheck::GaveUp;
+            }
+            if !self.off_said.replace(true) {
+                return StuckCheck::Off;
+            }
+        }
+        StuckCheck::Running
+    }
+
+    /// Watch `op` from `now`, past its limit, unless one is watched already (that one keeps reads
+    /// waiting either way): whether `op` is watched now.
+    pub fn park(&self, op: Op, now: Instant) -> bool {
+        let mut slot = self.slot.borrow_mut();
+        if slot.is_some() {
+            return false;
+        }
+        *slot = Some((op, now));
+        true
+    }
+
+    /// A game's start, before its engine is made: one that has ended is let go; one still running
+    /// with no engine held is the old engine's, let go of to end on its own (its engine lives until
+    /// it does), so the new engine reads; with one held it stays. Never given up here, and this
+    /// start may give one up again.
+    pub fn at_start<E>(&self, engine: &RefCell<Option<E>>, running: impl FnOnce(&Op) -> bool) -> AtStart {
+        self.gave_up.set(false);
+        self.off_said.set(false);
+        let mut slot = self.slot.borrow_mut();
+        let Some((op, _)) = slot.as_ref() else { return AtStart::Clear };
+        if !running(op) {
+            *slot = None;
+            return AtStart::Ended;
+        }
+        if engine.borrow().is_none() {
+            *slot = None;
+            return AtStart::Left;
+        }
+        AtStart::Kept
+    }
+}
+
+/// Said when a watched recognition has ended.
+pub const ANSWERING_AGAIN: &str = "Windows OCR is answering again";
+/// Said when a game's start leaves the last engine's stuck read to end on its own.
+pub const LEFT_TO_END: &str = "Windows OCR's read stuck from the last game is left to end on its own";
+
+/// Said when a read (or a new engine's warm-up) passes its `limit` and is watched.
+pub fn over_line(warm_up: bool, limit: Duration) -> String {
+    let what = if warm_up { "Windows OCR's warm-up" } else { "Windows OCR" };
+    format!("{what} took over {} s; card reading waits until it answers", limit.as_secs())
+}
+
+/// Said once when a second watched recognition in a game runs `GIVE_UP`.
+pub fn off_line() -> String {
+    format!(
+        "Windows OCR's read didn't answer for {} s again: card reading stays off until the next game",
+        GIVE_UP.as_secs()
+    )
+}
+
+/// Said when a watched recognition is given up.
+pub fn gave_up_line() -> String {
+    format!(
+        "Windows OCR's read didn't answer for {} s: it is left to end on its own, and card reading goes on",
+        GIVE_UP.as_secs()
+    )
 }
 
 /// Whether a read at `now` has an engine in `current`: the one made, else one `make` makes now, at
@@ -361,7 +496,7 @@ mod tests {
                 made.set(true);
                 Some(Probe(2, dropped.clone()))
             },
-            |_| Some(Duration::ZERO),
+            |_| Warm::Done(Duration::ZERO),
         );
         assert_eq!(ready, Ready::Already);
         assert!(!made.get());
@@ -372,7 +507,7 @@ mod tests {
     fn an_engine_that_cant_be_made_leaves_none_and_marks_the_try() {
         let current: RefCell<Option<Probe>> = RefCell::new(None);
         let (tried, now) = (Cell::new(None), Instant::now());
-        let ready = ready_with(&current, &tried, now, || None, |_: &Probe| Some(Duration::ZERO));
+        let ready = ready_with(&current, &tried, now, || None, |_: &Probe| Warm::Done(Duration::ZERO));
         assert_eq!(ready, Ready::Failed);
         assert!(current.borrow().is_none());
         assert_eq!(tried.get(), Some(now), "a read waits `RETRY` from here");
@@ -391,7 +526,7 @@ mod tests {
             || Some(Probe(2, dropped.clone())),
             |e| {
                 assert_eq!(e.0, 2, "the new one is warmed");
-                Some(warmed)
+                Warm::Done(warmed)
             },
         );
         let Ready::Made { made, warm } = ready else { panic!("{ready:?}") };
@@ -402,7 +537,9 @@ mod tests {
 
     #[test]
     fn an_engine_whose_warm_up_fails_or_runs_long_is_kept_anyway() {
-        for (answer, want) in [(None, Warm::Failed), (Some(WARM_LIMIT), Warm::Slow(WARM_LIMIT))] {
+        let answers =
+            [Warm::Done(Duration::from_millis(11)), Warm::Failed, Warm::Slow(Duration::from_millis(1_002))];
+        for want in answers {
             let dropped = Rc::new(Cell::new(0));
             let current = RefCell::new(None);
             let ready = ready_with(
@@ -410,7 +547,7 @@ mod tests {
                 &Cell::new(None),
                 Instant::now(),
                 || Some(Probe(2, dropped.clone())),
-                |_| answer,
+                |_| want,
             );
             assert!(matches!(ready, Ready::Made { warm, .. } if warm == want), "{ready:?}");
             // No other engine to fall back on: this one stays, however its warm-up went.
@@ -863,5 +1000,98 @@ mod tests {
         let band = vec![line("Mystic Punch", 0.44, 0.5), line("Symphony of War", 0.8, 0.5)];
         assert_eq!(read(Some(band.clone()), None).slots, vec![None, Some(1), Some(3)]);
         assert_eq!(read(Some(band), whole()).slots, vec![Some(1), Some(2), Some(3)]);
+    }
+
+    /// A recognition in the test: running until the test says it ended.
+    struct Op(Rc<Cell<bool>>);
+
+    #[test]
+    fn a_stuck_read_keeps_reads_waiting_until_it_really_ends() {
+        let (stuck, t0) = (StuckRead::default(), Instant::now());
+        assert_eq!(stuck.check(t0, |_: &Op| true), StuckCheck::Clear);
+        let running = Rc::new(Cell::new(true));
+        assert!(stuck.park(Op(running.clone()), t0));
+        assert_eq!(stuck.check(t0, |op| op.0.get()), StuckCheck::Running);
+        assert_eq!(stuck.check(t0 + Duration::from_secs(5), |op| op.0.get()), StuckCheck::Running);
+        running.set(false);
+        assert_eq!(stuck.check(t0 + Duration::from_secs(6), |op| op.0.get()), StuckCheck::Ended, "said once");
+        assert_eq!(stuck.check(t0 + Duration::from_secs(6), |op| op.0.get()), StuckCheck::Clear);
+    }
+
+    #[test]
+    fn a_read_that_never_ends_is_given_up_once_a_game() {
+        let (stuck, t0) = (StuckRead::default(), Instant::now());
+        assert!(stuck.park(Op(Rc::new(Cell::new(true))), t0));
+        let just_before = t0 + GIVE_UP - Duration::from_millis(1);
+        assert_eq!(stuck.check(just_before, |op| op.0.get()), StuckCheck::Running);
+        assert_eq!(stuck.check(t0 + GIVE_UP, |op| op.0.get()), StuckCheck::GaveUp);
+        assert_eq!(stuck.check(t0 + GIVE_UP, |op| op.0.get()), StuckCheck::Clear, "let go of");
+        // A second one that game isn't given up: reading stays off until the next game's start,
+        // said once when it passes `GIVE_UP`.
+        let t1 = t0 + GIVE_UP;
+        assert!(stuck.park(Op(Rc::new(Cell::new(true))), t1));
+        assert_eq!(
+            stuck.check(t1 + GIVE_UP - Duration::from_millis(1), |op| op.0.get()),
+            StuckCheck::Running
+        );
+        assert_eq!(stuck.check(t1 + GIVE_UP, |op| op.0.get()), StuckCheck::Off, "said once");
+        assert_eq!(stuck.check(t1 + GIVE_UP * 3, |op| op.0.get()), StuckCheck::Running);
+        // The next start may give one up again (an engine held, so the read is kept).
+        let held = RefCell::new(Some(1));
+        assert_eq!(stuck.at_start(&held, |op| op.0.get()), AtStart::Kept);
+        assert_eq!(stuck.check(t1 + GIVE_UP * 3, |op| op.0.get()), StuckCheck::GaveUp);
+    }
+
+    #[test]
+    fn one_stuck_read_is_watched_at_a_time() {
+        let (stuck, t0) = (StuckRead::default(), Instant::now());
+        let (first, second) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(true)));
+        assert!(stuck.park(Op(first.clone()), t0));
+        assert!(!stuck.park(Op(second), t0), "the first keeps reads waiting");
+        first.set(false);
+        assert_eq!(stuck.check(t0, |op| op.0.get()), StuckCheck::Ended);
+    }
+
+    #[test]
+    fn a_game_s_start_leaves_the_last_engine_s_stuck_read_and_a_held_one_keeps_its_own() {
+        let (stuck, t0) = (StuckRead::default(), Instant::now());
+        let (held, none) = (RefCell::new(Some(1)), RefCell::new(None::<i32>));
+        assert_eq!(stuck.at_start(&none, |_: &Op| true), AtStart::Clear);
+        // Running 20 s and more from the last game: still left, never given up at a start.
+        assert!(stuck.park(Op(Rc::new(Cell::new(true))), t0));
+        // The engine is held (the same game again): the stuck read is its own, so it stays.
+        assert_eq!(stuck.at_start(&held, |op| op.0.get()), AtStart::Kept);
+        assert_eq!(stuck.check(t0, |op| op.0.get()), StuckCheck::Running);
+        // None held: a new engine comes, so the old one's stuck read is left to end on its own.
+        assert_eq!(stuck.at_start(&none, |op| op.0.get()), AtStart::Left);
+        assert_eq!(stuck.check(t0, |op| op.0.get()), StuckCheck::Clear);
+        // One that has ended is let go and said, held engine or not.
+        let ended = Rc::new(Cell::new(true));
+        assert!(stuck.park(Op(ended.clone()), t0));
+        ended.set(false);
+        assert_eq!(stuck.at_start(&held, |op| op.0.get()), AtStart::Ended);
+        assert_eq!(stuck.at_start(&held, |op| op.0.get()), AtStart::Clear);
+    }
+
+    #[test]
+    fn the_stuck_lines_say_what_waits() {
+        assert_eq!(
+            over_line(false, Duration::from_secs(3)),
+            "Windows OCR took over 3 s; card reading waits until it answers"
+        );
+        assert_eq!(
+            over_line(true, Duration::from_secs(1)),
+            "Windows OCR's warm-up took over 1 s; card reading waits until it answers"
+        );
+        assert_eq!(ANSWERING_AGAIN, "Windows OCR is answering again");
+        assert_eq!(LEFT_TO_END, "Windows OCR's read stuck from the last game is left to end on its own");
+        assert_eq!(
+            gave_up_line(),
+            "Windows OCR's read didn't answer for 20 s: it is left to end on its own, and card reading goes on"
+        );
+        assert_eq!(
+            off_line(),
+            "Windows OCR's read didn't answer for 20 s again: card reading stays off until the next game"
+        );
     }
 }
