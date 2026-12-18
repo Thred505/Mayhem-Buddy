@@ -461,6 +461,8 @@ pub struct Engine {
     pub then: Ready,
     /// Where each call is noted, as "ready" and "release".
     pub steps: Option<Steps>,
+    /// How long making an engine takes (slept in `ready` when it makes one); none by default.
+    pub warm_for: std::cell::Cell<std::time::Duration>,
 }
 
 impl Engine {
@@ -469,7 +471,17 @@ impl Engine {
         let (readies, releases, reads_without) =
             (std::cell::Cell::new(0), std::cell::Cell::new(0), std::cell::Cell::new(0));
         let made = std::cell::Cell::new(false);
-        Engine { ocr, readies, releases, made, reads_without, script, then, steps: None }
+        Engine {
+            ocr,
+            readies,
+            releases,
+            made,
+            reads_without,
+            script,
+            then,
+            steps: None,
+            warm_for: std::cell::Cell::new(Duration::ZERO),
+        }
     }
 }
 
@@ -492,6 +504,9 @@ impl Ocr for Engine {
         }
         let ready = self.script.borrow_mut().pop_front().unwrap_or(self.then);
         self.made.set(matches!(ready, Ready::Made { .. }));
+        if matches!(ready, Ready::Made { .. }) {
+            std::thread::sleep(self.warm_for.get());
+        }
         ready
     }
     fn release(&self) -> bool {

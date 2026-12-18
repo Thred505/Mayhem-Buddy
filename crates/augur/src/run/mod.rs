@@ -360,6 +360,11 @@ pub struct Runner<'a> {
     last_end: Option<Resources>,
     /// When a look last ran OCR this game.
     last_ocr: Option<Instant>,
+    /// The last game's session was lost and its OCR engine kept for the same game started again:
+    /// let go at the next idle mark or at another game's start.
+    engine_kept: bool,
+    /// This game's start held an engine (made or already held): only then can its end keep one.
+    engine_held: bool,
     /// Since when no Mayhem game and no Mayhem champion select has been up, and how many of its
     /// marks (`idle_mark`) this spell has passed (`follow_idle`).
     idle_since: Option<Instant>,
@@ -526,6 +531,8 @@ impl<'a> Runner<'a> {
             resources_said: None,
             last_end: None,
             last_ocr: None,
+            engine_kept: false,
+            engine_held: false,
             idle_since: None,
             idle_marks: 0,
             counted: None,
@@ -911,8 +918,14 @@ impl<'a> Runner<'a> {
         while idle_mark(self.idle_marks) <= idle {
             self.idle_marks += 1;
         }
-        let Some(held) = env.resources() else { return };
-        let (trim, _) = self.trim_steps(env, held);
+        let Some(held) = env.resources() else {
+            // Nothing to measure: a kept engine goes all the same.
+            if std::mem::take(&mut self.engine_kept) {
+                self.ocr.release();
+            }
+            return;
+        };
+        let (trim, _) = self.trim_steps(env, held, false);
         let memory = env.memory();
         self.say(&crate::resources::idle_line(idle, &trim, memory.as_ref()));
     }

@@ -211,6 +211,58 @@ fn a_game_then_five_idle_minutes_then_the_next_game_makes_a_new_engine() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A game up with its engine made, then its session lost until it ends: the engine is kept. The
+/// time the end was settled by.
+fn game_77_with_a_lost_session(r: &mut Runner, env: &mut FakeEnv, t0: Instant) -> u64 {
+    env.session("InProgress", 2400, 77);
+    tick_until(r, env, t0, 0, 4_000);
+    env.lcu.remove(SESSION);
+    tick_until(r, env, t0, 4_000, 11_000);
+    11_000
+}
+
+#[test]
+fn a_lost_session_s_kept_engine_goes_at_the_idle_mark() {
+    let dir = logs_dir("idle-lost-session");
+    let ocr = Engine::new(FakeOcr(Some(vec![])), &[], MADE);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = idle_env();
+    let end = game_77_with_a_lost_session(&mut r, &mut env, t0);
+    assert_eq!((ocr.readies.get(), ocr.releases.get(), ocr.made.get()), (1, 0, true), "kept at the end");
+    // Five idle minutes (the lobby): the mark lets the kept engine go and says so.
+    env.session("Lobby", 2400, 0);
+    tick_until(&mut r, &mut env, t0, end, end + 5 * MIN + 10_000);
+    let lines = idle_lines(&dir);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("after the OCR engine was let go"), "{lines:?}");
+    assert_eq!((ocr.releases.get(), ocr.made.get()), (1, false));
+    // The next game makes its own, and nothing is let go twice.
+    let next = end + 5 * MIN + 10_000;
+    env.session("InProgress", 2400, 78);
+    tick_until(&mut r, &mut env, t0, next, next + 4_000);
+    assert_eq!((ocr.readies.get(), ocr.releases.get()), (2, 1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_lost_session_s_kept_engine_goes_at_the_idle_mark_without_resources_too() {
+    let dir = logs_dir("idle-lost-session-blind");
+    let ocr = Engine::new(FakeOcr(Some(vec![])), &[], MADE);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = idle_env();
+    let end = game_77_with_a_lost_session(&mut r, &mut env, t0);
+    assert_eq!((ocr.releases.get(), ocr.made.get()), (0, true), "kept at the end");
+    // The system can't say what is held: no idle line, but the engine goes all the same.
+    env.resources = None;
+    env.session("Lobby", 2400, 0);
+    tick_until(&mut r, &mut env, t0, end, end + 5 * MIN + 10_000);
+    assert!(idle_lines(&dir).is_empty(), "{:?}", idle_lines(&dir));
+    assert_eq!((ocr.releases.get(), ocr.made.get()), (1, false));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_dodged_champion_select_ends_the_spell_and_the_next_one_counts_from_it() {
     let dir = logs_dir("idle-dodge");

@@ -75,6 +75,9 @@ pub struct Trim {
     pub before: u64,
     /// An OCR engine was let go (`Ocr::release`).
     pub released: bool,
+    /// The OCR engine was kept on purpose: the game's session was lost, and the same game may
+    /// start again.
+    pub kept: bool,
     /// After it went (`released` only).
     pub after_ocr: Option<u64>,
     /// How long the heaps' trim took, or why it failed.
@@ -93,6 +96,9 @@ impl Trim {
         if self.released {
             parts.push(format!("{}the OCR engine was let go", after(self.after_ocr)));
         }
+        if self.kept {
+            parts.push("the OCR engine kept, as the same game may start again".to_string());
+        }
         parts.push(match &self.heaps {
             Ok(took) => {
                 format!("{}the heaps' caches were trimmed ({} ms)", after(self.after_heaps), ms(*took))
@@ -110,17 +116,41 @@ impl Trim {
     }
 }
 
+/// What became of an engine a lost session's end kept, at this game's start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    /// None was kept.
+    No,
+    /// The same game started again: it reads with the kept one.
+    Reused,
+    /// Another game: the kept one was let go before this one was made.
+    LetGoFirst,
+}
+
 /// "OCR engine for this game: made in 0 ms, warmed in 11 ms; 99 MB of private memory with it (+2
 /// MB)", from `Ocr::ready` and the reads `before` and `after` it; `None` when nothing was made or
-/// tried (one was there, or no OCR this run).
-pub fn ready_line(ready: Ready, before: Option<&Resources>, after: Option<&Resources>) -> Option<String> {
+/// tried (one was there, or no OCR this run). `kept`: what became of an engine kept by a lost
+/// session's end.
+pub fn ready_line(
+    ready: Ready,
+    kept: Kept,
+    before: Option<&Resources>,
+    after: Option<&Resources>,
+) -> Option<String> {
+    let let_go = "the engine kept from the last game was let go first";
     let mut parts = match ready {
+        Ready::Already if kept == Kept::Reused => {
+            return Some("OCR engine for this game: the one kept when its session was lost".to_string());
+        }
         Ready::Already | Ready::NotNeeded => return None,
         Ready::Failed => {
             let every = augur_core::reader::RETRY.as_secs();
-            return Some(format!(
-                "OCR engine for this game: none could be made; a read tries again every {every} s"
-            ));
+            let mut line =
+                format!("OCR engine for this game: none could be made; a read tries again every {every} s");
+            if kept == Kept::LetGoFirst {
+                line.push_str(&format!("; {let_go}"));
+            }
+            return Some(line);
         }
         Ready::Made { made, warm } => {
             let later = "so the first cards may be read a moment later";
@@ -142,6 +172,9 @@ pub fn ready_line(ready: Ready, before: Option<&Resources>, after: Option<&Resou
             format!(" ({:+} MB)", mb(after.private) as i64 - mb(b.private) as i64)
         });
         parts.push(format!("{} MB of private memory with it{change}", mb(after.private)));
+    }
+    if kept == Kept::LetGoFirst {
+        parts.push(let_go.to_string());
     }
     Some(format!("OCR engine for this game: {}", parts.join("; ")))
 }
@@ -440,6 +473,7 @@ mod tests {
         Trim {
             before: 140 * MB,
             released,
+            kept: false,
             after_ocr: released.then_some(120 * MB),
             heaps: Ok(Duration::from_micros(6_400)),
             after_heaps: Some(111 * MB),
@@ -528,8 +562,9 @@ mod tests {
         let at = |private| Resources { private, ..Resources::default() };
         let made = |warm| Ready::Made { made: Duration::from_micros(400), warm };
         let line = |ready, before: Option<u64>, after: Option<u64>| {
-            ready_line(ready, before.map(at).as_ref(), after.map(at).as_ref())
+            ready_line(ready, Kept::No, before.map(at).as_ref(), after.map(at).as_ref())
         };
+        let kept = |kept, ready| ready_line(ready, kept, Some(&at(97 * MB)), Some(&at(99 * MB)));
         assert_eq!(
             line(made(Warm::Done(Duration::from_micros(10_600))), Some(97 * MB), Some(99 * MB)).as_deref(),
             Some(
@@ -554,6 +589,25 @@ mod tests {
         );
         assert_eq!(line(Ready::Already, Some(97 * MB), Some(97 * MB)), None);
         assert_eq!(line(Ready::NotNeeded, Some(97 * MB), Some(97 * MB)), None);
+        // An engine a lost session's end kept: the same game reads with it; another game lets it
+        // go first, whether its own engine is made or fails.
+        assert_eq!(
+            kept(Kept::Reused, Ready::Already).as_deref(),
+            Some("OCR engine for this game: the one kept when its session was lost")
+        );
+        assert_eq!(kept(Kept::No, Ready::Already), None);
+        assert_eq!(
+            kept(Kept::LetGoFirst, made(Warm::Done(Duration::from_micros(10_600)))).as_deref(),
+            Some(
+                "OCR engine for this game: made in 0 ms, warmed in 11 ms; 99 MB of private memory with it (+2 MB); the engine kept from the last game was let go first"
+            )
+        );
+        assert_eq!(
+            kept(Kept::LetGoFirst, Ready::Failed).as_deref(),
+            Some(
+                "OCR engine for this game: none could be made; a read tries again every 5 s; the engine kept from the last game was let go first"
+            )
+        );
     }
 
     #[test]

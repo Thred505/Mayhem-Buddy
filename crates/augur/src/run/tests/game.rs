@@ -867,6 +867,7 @@ fn a_game_s_start_makes_the_ocr_engine_and_its_end_lets_it_go_before_the_heaps_t
     let trim = crate::resources::Trim {
         before: 140 * MB,
         released: true,
+        kept: false,
         after_ocr: Some(120 * MB),
         heaps: Ok(Duration::from_millis(6)),
         after_heaps: Some(111 * MB),
@@ -1008,7 +1009,7 @@ fn a_game_whose_ocr_engine_couldn_t_be_made_reads_no_cards_until_an_engine_is_ma
 }
 
 #[test]
-fn the_same_game_started_again_lets_its_engine_go_and_makes_another() {
+fn the_same_game_started_again_keeps_its_engine_and_makes_none() {
     let dir = logs_dir("trim-again");
     let ocr = Engine::new(FakeOcr(Some(vec![])), &[], MADE);
     let t0 = Instant::now();
@@ -1017,18 +1018,120 @@ fn the_same_game_started_again_lets_its_engine_go_and_makes_another() {
         FakeEnv { lock: Some(lock()), resources: Some(held(97 * MB, 150 * MB)), ..FakeEnv::default() };
     env.session("InProgress", 2400, 77);
     tick_until(&mut r, &mut env, t0, 0, 2_000);
-    // The session lost for three reads during the loading screen, then back with the same id: the
-    // watcher ends the game and starts it again (one game), so its engine goes and a new one comes.
+    // The session lost for three reads, then back with the same id: the watcher ends the game and
+    // starts it again (one game). Its engine is kept through it: nothing made or warmed.
     let session = env.lcu.remove(SESSION).unwrap();
     tick_until(&mut r, &mut env, t0, 2_000, 9_000);
-    assert_eq!((ocr.readies.get(), ocr.releases.get(), ocr.made.get()), (1, 1, false), "let go at the end");
+    assert_eq!((ocr.readies.get(), ocr.releases.get(), ocr.made.get()), (1, 0, true), "kept at the end");
     env.lcu.insert(SESSION.into(), session);
     tick_until(&mut r, &mut env, t0, 9_000, 11_000);
-    assert_eq!((ocr.readies.get(), ocr.made.get()), (2, true), "made again at the start");
+    assert_eq!((ocr.readies.get(), ocr.releases.get(), ocr.made.get()), (2, 0, true), "the same engine");
     let augur = read_log(&dir, "augur.log");
     assert_eq!(augur.matches("Mayhem game started").count(), 2, "{augur}");
-    assert_eq!(augur.matches("OCR engine for this game: made").count(), 2, "{augur}");
+    assert_eq!(augur.matches("OCR engine for this game: made").count(), 1, "{augur}");
+    assert_eq!(
+        augur.matches("OCR engine for this game: the one kept when its session was lost").count(),
+        1,
+        "{augur}"
+    );
+    assert!(augur.contains("; the OCR engine kept, as the same game may start again; "), "{augur}");
     assert_eq!(r.games(), 1, "game 77 again");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn another_game_after_a_lost_session_lets_the_kept_engine_go_first_and_makes_its_own() {
+    let dir = logs_dir("trim-lost-other");
+    let ocr = Engine::new(FakeOcr(Some(vec![])), &[], MADE);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env =
+        FakeEnv { lock: Some(lock()), resources: Some(held(97 * MB, 150 * MB)), ..FakeEnv::default() };
+    env.session("InProgress", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 0, 2_000);
+    env.lcu.remove(SESSION);
+    tick_until(&mut r, &mut env, t0, 2_000, 9_000);
+    assert_eq!((ocr.releases.get(), ocr.made.get()), (0, true), "kept at the lost session's end");
+    // Another game before the idle mark: the kept engine goes first, and this game makes its own.
+    env.session("InProgress", 2400, 78);
+    tick_until(&mut r, &mut env, t0, 9_000, 11_000);
+    assert_eq!((ocr.readies.get(), ocr.releases.get(), ocr.made.get()), (2, 1, true));
+    let augur = read_log(&dir, "augur.log");
+    assert_eq!(augur.matches("OCR engine for this game: made").count(), 2, "{augur}");
+    assert_eq!(augur.matches("; the engine kept from the last game was let go first").count(), 1, "{augur}");
+    assert_eq!(r.games(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_game_ended_with_the_client_closed_lets_its_engine_go() {
+    // "Close client during game": the client gone, then the game quiet (as the soak's
+    // `a_closed_client_leaves_the_game_to_the_live_client` drives it). The end lets the engine go
+    // as for any end, with no "kept" in the trim line.
+    let dir = logs_dir("trim-client-closed");
+    let ocr = Engine::new(FakeOcr(Some(vec![])), &[], MADE);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env =
+        FakeEnv { lock: Some(lock()), resources: Some(held(97 * MB, 150 * MB)), ..FakeEnv::default() };
+    env.session("InProgress", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 0, 2_000);
+    assert_eq!((ocr.releases.get(), ocr.made.get()), (0, true), "the game holds its engine");
+    // The game answers once, then the client process and its lockfile go and the game goes quiet.
+    env.level(3);
+    tick_until(&mut r, &mut env, t0, 2_000, 4_000);
+    (env.lock, env.live) = (None, None);
+    env.lcu.clear();
+    tick_until(&mut r, &mut env, t0, 4_000, 30_000);
+    let augur = read_log(&dir, "augur.log");
+    assert!(augur.contains("Trim at the game's end: "), "the game ended\n{augur}");
+    assert_eq!((ocr.releases.get(), ocr.made.get()), (1, false), "{augur}");
+    assert!(!augur.contains("the OCR engine kept"), "{augur}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_lost_session_after_a_start_without_an_engine_keeps_none() {
+    // The start couldn't make an engine (and no read made one): its lost session's end has
+    // nothing to keep, so the trim says no "kept" and the engine step goes as today.
+    let dir = logs_dir("trim-lost-none");
+    let ocr = Engine::new(FakeOcr(Some(vec![])), &[Ready::Failed], MADE);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env =
+        FakeEnv { lock: Some(lock()), resources: Some(held(97 * MB, 150 * MB)), ..FakeEnv::default() };
+    env.session("InProgress", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 0, 2_000);
+    assert!(!ocr.made.get(), "the start made none");
+    env.lcu.remove(SESSION);
+    tick_until(&mut r, &mut env, t0, 2_000, 9_000);
+    let augur = read_log(&dir, "augur.log");
+    assert!(augur.contains("Trim at the game's end: "), "{augur}");
+    assert!(!augur.contains("the OCR engine kept"), "{augur}");
+    assert_eq!(ocr.releases.get(), 1, "{augur}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "a timing: run with --ignored --nocapture"]
+fn the_same_game_started_again_spends_no_warm_up_time() {
+    let dir = logs_dir("trim-again-timing");
+    let ocr = Engine::new(FakeOcr(Some(vec![])), &[], MADE);
+    ocr.warm_for.set(Duration::from_millis(300));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env =
+        FakeEnv { lock: Some(lock()), resources: Some(held(97 * MB, 150 * MB)), ..FakeEnv::default() };
+    env.session("InProgress", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 0, 2_000);
+    let session = env.lcu.remove(SESSION).unwrap();
+    tick_until(&mut r, &mut env, t0, 2_000, 9_000);
+    env.lcu.insert(SESSION.into(), session);
+    let started = Instant::now();
+    tick_until(&mut r, &mut env, t0, 9_000, 11_000);
+    let took = started.elapsed();
+    eprintln!("the same game started again: its passes took {} ms", took.as_millis());
+    assert!(took < Duration::from_millis(50), "{took:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

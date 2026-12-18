@@ -1,6 +1,7 @@
 //! A game's start and end, its field names, and the pick check against the match history after it.
 
 use super::*;
+use crate::resources::Kept;
 
 impl<'a> Runner<'a> {
     pub(super) fn game_started(&mut self, env: &mut dyn Env, now: Instant) {
@@ -21,16 +22,33 @@ impl<'a> Runner<'a> {
             }
         }
         self.say("Mayhem game started");
+        let id = self.watcher.game().and_then(|g| g.id);
+        // The same game started again (the client and the game lost a moment) isn't a new game, and
+        // has its field names already.
+        let again = id.is_some() && id == self.counted;
+        // An engine a lost session's end kept: the same game started again reads with it, so
+        // nothing is made or warmed; another game lets it go first (before its memory is read)
+        // and makes its own.
+        let kept = match (std::mem::take(&mut self.engine_kept), again) {
+            (false, _) => Kept::No,
+            (true, true) => Kept::Reused,
+            (true, false) => {
+                self.ocr.release();
+                Kept::LetGoFirst
+            }
+        };
         // What memory the game starts from: champion select's share shows against the last end.
         let before = env.resources();
         if let Some(held) = before {
             self.say(&crate::resources::start_line(&held, self.last_end.as_ref()));
         }
         // This game's OCR engine, made now, in the loading screen, so its first cards are read
-        // warm: none is held between games (`game_ended`).
+        // warm: none is held between games (`game_ended`), except one a lost session's end kept for
+        // the same game (above).
         let ready = self.ocr.ready();
+        self.engine_held = matches!(ready, Ready::Made { .. } | Ready::Already);
         let after = if matches!(ready, Ready::Made { .. }) { env.resources() } else { None };
-        if let Some(line) = crate::resources::ready_line(ready, before.as_ref(), after.as_ref()) {
+        if let Some(line) = crate::resources::ready_line(ready, kept, before.as_ref(), after.as_ref()) {
             self.say(&line);
         }
         self.last_ocr = None;
@@ -39,10 +57,6 @@ impl<'a> Runner<'a> {
         {
             g.say(CARD_READER_OFF);
         }
-        let id = self.watcher.game().and_then(|g| g.id);
-        // The same game started again (the client and the game lost a moment) isn't a new game, and
-        // has its field names already.
-        let again = id.is_some() && id == self.counted;
         if !again {
             self.games += 1;
         }
@@ -145,18 +159,23 @@ impl<'a> Runner<'a> {
         self.cleared_bands();
         // Said after the frame and the capture's objects are let go (above), so games compare like
         // for like. A game without a line keeps the last one's numbers.
+        // The session was lost while the client ran, not ended by its phase: the same game may
+        // start again in a moment (`again`), so the engine it held is kept for it.
+        let keep = id.is_some() && self.engine_held && self.watcher.session_lost();
+        self.engine_kept = keep;
         if let Some(held) = env.resources() {
             self.say(&held.line(self.resources_said.as_ref()));
             self.resources_said = Some(held);
-            let (trim, last) = self.trim_steps(env, held);
+            let (trim, last) = self.trim_steps(env, held, keep);
             self.say(&trim.line());
             self.last_end = Some(last);
             if let Some(memory) = env.memory() {
                 let last_ocr = self.last_ocr.map(|at| now.saturating_duration_since(at));
                 self.say(&memory.line(last_ocr));
             }
-        } else {
-            // Nothing to measure: the engine goes all the same, until the next game's start.
+        } else if !keep {
+            // Nothing to measure: the engine goes all the same (unless it is kept), until the next
+            // game's start.
             self.ocr.release();
         }
         (self.tracker, self.counts) = (Tracker::default(), Vec::new());
@@ -179,11 +198,13 @@ impl<'a> Runner<'a> {
 
     /// Give back what can be, from `held` (read before): the OCR engine, let go until the next
     /// game's start, then the heaps' caches, which then hold what the engine freed. The steps and
-    /// what each left (`Trim`), and the last read.
+    /// what each left (`Trim`), and the last read. `keep`: the engine stays, and the trim says it was
+    /// kept.
     pub(super) fn trim_steps(
         &mut self,
         env: &mut dyn Env,
         held: Resources,
+        keep: bool,
     ) -> (crate::resources::Trim, Resources) {
         let started = Instant::now();
         let mut last = held;
@@ -194,12 +215,26 @@ impl<'a> Runner<'a> {
             }
             now.map(|r| r.private)
         };
-        let released = self.ocr.release();
+        let released = !keep && self.ocr.release();
+        if released {
+            self.engine_kept = false;
+        }
         let after_ocr = if released { read(env) } else { None };
         let heaps = env.trim_heaps();
         let after_heaps = if heaps.is_ok() { read(env) } else { None };
         let took = started.elapsed();
-        (crate::resources::Trim { before: held.private, released, after_ocr, heaps, after_heaps, took }, last)
+        (
+            crate::resources::Trim {
+                before: held.private,
+                released,
+                kept: keep,
+                after_ocr,
+                heaps,
+                after_heaps,
+                took,
+            },
+            last,
+        )
     }
 
     pub(super) fn check_history(&mut self, env: &mut dyn Env, now: Instant) {

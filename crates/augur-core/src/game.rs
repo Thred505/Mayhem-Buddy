@@ -102,6 +102,13 @@ impl Watcher {
         self.game.as_ref()
     }
 
+    /// Read at an `Ended`: the game ended because the client's session was lost while the client
+    /// ran (failed reads or no session), not because its phase moved on or the client closed, so
+    /// the same game may start again. (Also true with no game at all and the client idle.)
+    pub fn session_lost(&self) -> bool {
+        self.client && self.game.is_none() && self.phase == Phase::None
+    }
+
     /// Ask the Live Client: a game is running, and it is Mayhem or its queue isn't known yet.
     pub fn wants_live(&self) -> bool {
         self.phase == Phase::InGame && self.queue.is_none_or(|q| q == MAYHEM_QUEUE)
@@ -403,6 +410,37 @@ mod tests {
         w.session(session(Phase::InGame, Some(2400), Some(77)));
         w.live(Some(&live(3, "KIWI")), pack);
         w
+    }
+
+    #[test]
+    fn a_lost_session_says_so_and_a_phase_or_a_closed_client_doesn_t() {
+        let pack = sample_pack();
+        // The session and the Live Client both lost, the client up (as in
+        // `a_game_ends_once_its_session_and_the_live_client_are_both_lost`): the same game may
+        // start again.
+        let mut w = in_game_77(&pack);
+        assert!(!w.session_lost(), "a game is up");
+        for _ in 0..SESSION_MISSES {
+            w.session(None);
+        }
+        for _ in 0..LIVE_MISSES {
+            w.live(None, &pack);
+        }
+        assert!(w.game().is_none(), "the game ended");
+        assert!(w.session_lost());
+        // Its phase moved on: over.
+        let mut w = in_game_77(&pack);
+        w.session(session(Phase::PostGame, Some(2400), Some(77)));
+        assert!(w.game().is_none() && !w.session_lost());
+        // The client closed and the game went quiet (as in
+        // `the_client_closing_after_the_game_quiet_ends_it`): the usual end with "Close client
+        // during game" on, so not a lost session.
+        let mut w = in_game_77(&pack);
+        for _ in 0..LIVE_MISSES {
+            w.live(None, &pack);
+        }
+        assert_eq!(w.no_client(), vec![Change::Ended { id: Some(77) }]);
+        assert!(!w.session_lost());
     }
 
     #[test]
