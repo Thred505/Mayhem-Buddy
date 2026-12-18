@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# The check job: may this run publish, and did a source move enough to build? Prints GITHUB_OUTPUT lines
+# only, each checked against a strict pattern; everything else goes to stderr.
+# Env: EVENT, REF, AUTOPUBLISH, IN_PUBLISH, IN_FORCE; GH_TOKEN and GITHUB_REPOSITORY to read the issue.
+# Run from the root of a full clone: it dates data/ by its last commit and lists the tags.
+# Tests: bash scripts/data-jobs-test.sh
+set -uo pipefail
+emit() {
+  [[ $2 =~ $3 ]] || {
+    echo "bad $1" >&2
+    exit 1
+  }
+  printf '%s=%s\n' "$1" "$2"
+}
+: "${EVENT:=}" "${REF:=}" "${AUTOPUBLISH:=}" "${IN_PUBLISH:=}" "${IN_FORCE:=}" # set -u: unset reads as empty
+# shellcheck source=scripts/data-intent.sh
+source scripts/data-intent.sh || exit 1
+publish=$(intent)
+emit publish "$publish" '^(true|false)$'
+if [[ $EVENT == schedule && $publish != true ]]; then # the HOLD: fetch nothing, build nothing
+  emit build false '^false$'
+  emit alarm false '^false$'
+  emit stale false '^false$'
+  exit 0
+fi
+ix=$(mktemp -d) || exit 1
+trap 'rm -rf "$ix"' EXIT
+bash scripts/data-indexes.sh "$ix" >&2 || true
+last=$(git log -1 --format=%ct -- data/) && [[ $last =~ ^[0-9]+$ ]] || {
+  echo "no commit of data/ to date it by" >&2
+  exit 1
+}
+age=$((($(date +%s) - last) / 86400))
+# The key the bot's open data-build issue stores, or nothing. Unreadable: decide without it, so a
+# stop on these sources builds once more and raises the same issue.
+stopped=$(bash scripts/data-issue.sh stopped-key) || {
+  echo "could not read the stopped key; deciding without it" >&2
+  stopped=""
+}
+force=""
+[[ $IN_FORCE == true ]] && force=--force
+tree=$(git rev-parse 'HEAD^{tree}') && base=$(git rev-parse HEAD) || exit 1
+d=$(python3 -I scripts/data-action.py decide --indexes "$ix" --data data --rule-file crates/augur-data/src/aramkit.rs \
+  --age-days "$age" --tree "$tree" ${stopped:+--stopped-key "$stopped"} ${force:+"$force"}) || exit 1
+v() { sed -n "s/^$1=//p" <<< "$d"; }
+emit build "$(v build)" '^(true|false)$'
+emit alarm "$(v alarm)" '^(true|false)$'
+emit stale "$(v stale)" '^(true|false)$'
+emit why "$(v why)" '^[A-Za-z0-9 ._:;,>/+|#-]{0,300}$'
+emit key "$(v key)" '^[0-9a-f]{64}$' # the report's when the build's own key.txt is missing
+emit base "$base" '^[0-9a-f]{40}$'
+git tag -l 'v*' > "$ix/tags" || exit 1
+t=$(python3 -I scripts/data-action.py tags --git-tags "$ix/tags" --base "$base") || exit 1
+emit tags "$t" '^\["v[0-9.]+"(,"v[0-9.]+")*,"[0-9a-f]{40}"\]$'
+emit legs "$(grep -o '"' <<< "$t" | wc -l | awk '{print $1 / 2}')" '^[0-9]+$'

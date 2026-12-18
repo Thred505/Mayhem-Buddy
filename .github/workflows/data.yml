@@ -1,0 +1,249 @@
+# Every day: if a source the data is built from moved, rebuild data/ and run every check the manual refresh runs;
+# publish to main only when all pass. A stop publishes nothing and keeps one issue open saying why.
+# The repository variable DATA_AUTOPUBLISH: "true" lets the schedule publish; "false" stops every publish.
+name: Data
+
+on:
+  schedule:
+    - cron: "23 7 * * *"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish if every check passes (off: a dry run)"
+        type: boolean
+        default: false
+      force:
+        description: "Build even if no source moved (after a builder change)"
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: data-build
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      publish: ${{ steps.decide.outputs.publish }}
+      build: ${{ steps.decide.outputs.build }}
+      alarm: ${{ steps.decide.outputs.alarm }}
+      stale: ${{ steps.decide.outputs.stale }}
+      why: ${{ steps.decide.outputs.why }}
+      key: ${{ steps.decide.outputs.key }}
+      base: ${{ steps.decide.outputs.base }}
+      tags: ${{ steps.decide.outputs.tags }}
+      legs: ${{ steps.decide.outputs.legs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: decide
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          AUTOPUBLISH: ${{ vars.DATA_AUTOPUBLISH }}
+          IN_PUBLISH: ${{ inputs.publish }}
+          IN_FORCE: ${{ inputs.force }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/data-check-job.sh >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      # The same toolchain as build.yml. mise only reads a project's mise.toml once it is trusted.
+      MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+    outputs:
+      verdict: ${{ steps.run.outputs.verdict }}
+      transient: ${{ steps.run.outputs.transient }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.check.outputs.base }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: 1.97.1
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          version: 2026.12.5
+          cache: false
+      - id: run
+        shell: bash
+        env:
+          DECIDE_WHY: ${{ needs.check.outputs.why }}
+        run: |
+          r="$RUNNER_TEMP/report"
+          bash scripts/data-build-and-check.sh "$r" scripts/data-indexes.sh || exit 1
+          grep -xE 'publish|stop|unchanged' "$r/verdict.txt" | sed 's/^/verdict=/' >> "$GITHUB_OUTPUT"
+          grep -xE 'true|false' "$r/transient.txt" | sed 's/^/transient=/' >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/new" && cp -r data "$RUNNER_TEMP/new/" && cp scripts/old-loader/old_loader.rs "$RUNNER_TEMP/new/"
+          { echo '```text'; sed 's/`/'"'"'/g' "$r/report.md"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: data-report
+          path: ${{ runner.temp }}/report
+          retention-days: 30
+          overwrite: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: data-new
+          path: ${{ runner.temp }}/new
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+  old-loaders:
+    needs: [check, build]
+    if: needs.build.outputs.verdict == 'publish'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        ref: ${{ fromJSON(needs.check.outputs.tags) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: 1.97.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: data-new
+          path: ${{ runner.temp }}/new
+      - shell: bash
+        env:
+          LEG: ${{ matrix.ref }}
+          INDEX: ${{ strategy.job-index }}
+          BASE: ${{ needs.check.outputs.base }}
+        run: |
+          o="$RUNNER_TEMP/ol"; mkdir -p crates/augur-core/tests "$o"
+          cp "$RUNNER_TEMP/new/old_loader.rs" crates/augur-core/tests/old_loader.rs
+          leg=tag; [[ $LEG == "$BASE" ]] && leg=base
+          s=0
+          OLD_LOADER_LEG=$leg NEW_DATA="$RUNNER_TEMP/new/data" cargo test --locked -p augur-core --test old_loader -- \
+            --nocapture > "$o/log-$INDEX.txt" 2>&1 || s=$?
+          n=$(grep -c 'OLD-LOADER OK' "$o/log-$INDEX.txt" || true)
+          printf '%s exit %s, %s of 4 OK\n' "$LEG" "$s" "$n" > "$o/ol-$INDEX.txt"
+          { grep -o 'OLD-LOADER NOTE.*' "$o/log-$INDEX.txt" || true; } > "$o/notes-$INDEX.txt"
+          t=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n'); echo "::stop-commands::$t"; cat "$o/log-$INDEX.txt"; echo; echo "::$t::"
+          [[ $s == 0 && $n == 4 ]]
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: old-loader-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/ol
+          retention-days: 30
+          overwrite: true
+
+  publish:
+    needs: [check, build, old-loaders]
+    if: github.ref == 'refs/heads/main' && needs.check.outputs.publish == 'true' && needs.build.outputs.verdict == 'publish' && needs.old-loaders.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    outputs:
+      outcome: ${{ steps.push.outputs.outcome }}
+      commit: ${{ steps.push.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: data-new
+          path: ${{ runner.temp }}/new
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: data-report
+          path: ${{ runner.temp }}/report
+      - id: push
+        shell: bash
+        env:
+          BASE: ${{ needs.check.outputs.base }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          # read again as this job starts: a HOLD set after the check still holds
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          AUTOPUBLISH: ${{ vars.DATA_AUTOPUBLISH }}
+          IN_PUBLISH: ${{ inputs.publish }}
+        run: |
+          source scripts/data-intent.sh
+          if [[ $(intent) != true ]]; then echo "Publish: held (DATA_AUTOPUBLISH)" >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          s=0
+          bash scripts/data-publish.sh "$BASE" "$RUNNER_TEMP/new" "$RUNNER_TEMP/report" 3> "$RUNNER_TEMP/pub.out" || s=$?
+          grep -xE 'outcome=(published|moved|unverified|refused|failed|unchanged)|commit=[0-9a-f]{40}' "$RUNNER_TEMP/pub.out" >> "$GITHUB_OUTPUT" || true
+          sed -n 's/^outcome=/Publish: /p' "$RUNNER_TEMP/pub.out" >> "$GITHUB_STEP_SUMMARY" || true
+          [[ $s == 0 || $s == 3 || $s == 6 ]]
+
+  report:
+    needs: [check, build, old-loaders, publish]
+    if: always() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: data-report
+          path: ${{ runner.temp }}/report
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          pattern: old-loader-*
+          path: ${{ runner.temp }}/legs
+      - shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/report/old-loaders"
+          find "$RUNNER_TEMP/legs" -type f -name '*.txt' -exec cp {} "$RUNNER_TEMP/report/old-loaders/" \; 2>/dev/null || true
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          AUTOPUBLISH: ${{ vars.DATA_AUTOPUBLISH }}
+          IN_PUBLISH: ${{ inputs.publish }}
+          CHECK: ${{ needs.check.result }}
+          BUILD_WANTED: ${{ needs.check.outputs.build }}
+          ALARM: ${{ needs.check.outputs.alarm }}
+          STALE: ${{ needs.check.outputs.stale }}
+          WHY: ${{ needs.check.outputs.why }}
+          KEY: ${{ needs.check.outputs.key }}
+          LEGS: ${{ needs.check.outputs.legs }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          VERDICT: ${{ needs.build.outputs.verdict }}
+          TRANSIENT: ${{ needs.build.outputs.transient }}
+          LOADERS: ${{ needs.old-loaders.result }}
+          PUBLISH: ${{ needs.publish.result }}
+          OUTCOME: ${{ needs.publish.outputs.outcome }}
+          COMMIT: ${{ needs.publish.outputs.commit }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash scripts/data-report-job.sh "$RUNNER_TEMP/report"

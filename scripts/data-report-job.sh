@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# The report job: one issue for a stop (the next publish closes it), one for a publish's notes. Exits 0
+# unless it breaks; a failed issue call is a break, so the run goes red and GitHub mails the owner.
+#   data-report-job.sh <report-dir>
+# <report-dir> holds the build's files (key.txt, reasons.txt, report.md, notice.md) and old-loaders/, with
+# each leg's ol-<index>.txt, log-<index>.txt and notes-<index>.txt. Env: EVENT, REF, AUTOPUBLISH,
+# IN_PUBLISH, CHECK, BUILD_WANTED, ALARM, STALE, WHY, KEY, LEGS, BUILD_RESULT, VERDICT, TRANSIENT, LOADERS,
+# PUBLISH, OUTCOME, COMMIT, RUN_URL; GH_TOKEN and GITHUB_REPOSITORY for the issues.
+# Tests: bash scripts/data-jobs-test.sh
+set -uo pipefail
+r=${1:?usage: data-report-job.sh <report-dir>}
+: "${CHECK:=}" "${BUILD_WANTED:=}" "${ALARM:=}" "${STALE:=}" "${WHY:=}" "${BUILD_RESULT:=}" "${VERDICT:=}" \
+  "${TRANSIENT:=}" "${LOADERS:=}" "${PUBLISH:=}" "${OUTCOME:=}" "${COMMIT:=}" "${KEY:=}" "${LEGS:=}" "${RUN_URL:=}"
+# shellcheck source=scripts/data-intent.sh
+source scripts/data-intent.sh || exit 1
+[[ $(intent) == true ]] || exit 0 # a dry run or the HOLD: no issues
+text=$(mktemp) || exit 1
+trap 'rm -f "$text"' EXIT
+summary() { printf '%s\n' "$1" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"; }
+norm() { sed -E 's/[+-]?[0-9]+([.,][0-9]+)*/#/g'; }
+# legkey: a failing leg as the hash sees it: which leg failed (its tag, or the base commit), not its exit
+# code or how many checks passed.
+legkey() { sed -E 's/ exit [^ ]*, [0-9]+ of 4 OK$/ failed/; s/[0-9]+ (leg\(s\) left no result)$/# \1/'; }
+rhash() { # the stop text with its digits normalized, classify's reasons and the failing legs; never the run URL
+  {
+    printf '%s\n' "$1" | norm
+    [[ -f $r/reasons.txt ]] && cat "$r/reasons.txt"
+    legs | legkey
+  } | sort | sha256sum | cut -c1-64
+}
+legs() { # every leg that isn't a clean pass, and every leg with no result file; nothing when the matrix didn't run
+  case $LOADERS in success | failure | cancelled) ;; *) return 0 ;; esac
+  local n=0 f
+  for f in "$r"/old-loaders/ol-*.txt; do
+    [[ -f $f ]] || continue
+    n=$((n + 1))
+    grep -vE ' exit 0, 4 of 4 OK$' "$f" | sed 's/^/- old loader: /'
+  done
+  [[ $n == "${LEGS:-$n}" ]] || echo "- old loader: $((${LEGS:-$n} - n)) leg(s) left no result"
+}
+legs_transient() { # true only when every failing leg failed before cargo compiled or tested (a download, a runner)
+  local f i
+  for f in "$r"/old-loaders/ol-*.txt; do
+    [[ -f $f ]] || continue
+    grep -qE ' exit 0, 4 of 4 OK$' "$f" && continue
+    i=${f##*/ol-}
+    i=${i%.txt}
+    grep -qE '^test result:|could not compile|error\[E[0-9]+\]' "$r/old-loaders/log-$i.txt" 2> /dev/null &&
+      {
+        echo false
+        return
+      }
+  done
+  echo true
+}
+stop() { # <text> <transient true|false>: the data-build issue; a key only when no reason is transient
+  {
+    echo "## Data build stopped"
+    echo
+    printf '%s\n\n' "$1"
+    legs
+    echo
+    [[ -f $r/report.md ]] && cat "$r/report.md"
+    echo
+    echo "Run: $RUN_URL"
+  } > "$text"
+  local key=""
+  if [[ $2 == false ]]; then # the build's own key; the check job's when the report folder didn't download
+    key=$(grep -xE '[0-9a-f]{64}' "$r/key.txt" 2> /dev/null || true)
+    [[ -n $key || ! $KEY =~ ^[0-9a-f]{64}$ || $KEY =~ ^0{64}$ ]] || key=$KEY
+  fi
+  summary "Stopped: $1"
+  bash scripts/data-issue.sh stopped "$text" "$(rhash "$1")" "$key" || exit 1
+  exit 0
+}
+quiet() { # <text>: a run that ends without a publish and without a stop
+  summary "$1"
+  [[ ${STALE:-false} == true ]] && stop "No data published for 7 days or more. This run: $1" true
+  exit 0
+}
+[[ $CHECK == success ]] || stop "The check job failed." true
+if [[ $BUILD_WANTED != true ]]; then
+  [[ $ALARM == true ]] && stop "Waiting: $WHY" true
+  quiet "No build: $WHY"
+fi
+case $BUILD_RESULT in
+  success) ;;
+  cancelled) stop "The build job was cancelled." true ;;
+  *) stop "The build job ended: $BUILD_RESULT." true ;;
+esac
+case $VERDICT in
+  publish) ;;
+  unchanged) quiet "The build changed nothing in data/." ;;
+  *) stop "A check stopped the publish." "${TRANSIENT:-true}" ;;
+esac
+case $LOADERS in
+  success) ;;
+  cancelled) stop "The old-loader legs were cancelled." true ;;
+  *) stop "An old Augur couldn't read the new data." "$(legs_transient)" ;;
+esac
+case $PUBLISH in success | failure) ;; *) stop "The publish job ended: $PUBLISH." true ;; esac
+# refused is keyed: the same main and sources would be refused again, so a person fixes the rule on main
+# and dispatches with force.
+case ${OUTCOME:-} in
+  published)
+    summary "Published $COMMIT."
+    bash scripts/data-issue.sh published "$COMMIT" || exit 1
+    python3 -I scripts/data-action.py notes "$r/old-loaders" >> "$r/notice.md" || exit 1
+    if [[ -s $r/notice.md ]]; then
+      bash scripts/data-issue.sh notice "$r/notice.md" "$(norm < "$r/notice.md" | sha256sum | cut -c1-64)" || exit 1
+    fi
+    ;;
+  moved) quiet "Main moved during the run; nothing published; the next run builds on the new main." ;;
+  unchanged) quiet "data/ already equals main's; nothing published." ;;
+  refused) stop "The push to main failed (a rule on main, or the network). After fixing a rule, dispatch with force." false ;;
+  unverified) stop "Pushed $COMMIT, but a raw file didn't read back with its sha256." true ;;
+  failed) stop "The publish failed before the push; nothing published." true ;;
+  *)
+    if [[ -n ${COMMIT:-} ]]; then stop "Pushed $COMMIT; the read-back didn't finish." true; fi
+    stop "The publish ended without an outcome (${OUTCOME:-none}); nothing published." true
+    ;;
+esac
+exit 0

@@ -32,6 +32,17 @@ champion lists), shows what it downloads, and keeps it in `%LOCALAPPDATA%\Augur\
 
 Rebuild once per patch, then commit `data/`.
 
+### How the data updates
+
+Once a day, GitHub checks whether AramHex, ARAMKit, Data Dragon or CommunityDragon has moved on from
+what `data/` was built from. When one has, it rebuilds `data/`, runs every check and test a rebuild by
+hand runs, and checks that older Augur releases still read the new files. Only when all of them pass
+does it commit the new `data/` to main, and every Augur takes it at its next start. When anything stops
+it, nothing is published and an issue on this repo says why; the next publish closes it. The repository
+variable `DATA_AUTOPUBLISH` turns the daily publish on (`true`) or off (`false`). The workflow is
+`.github/workflows/data.yml`; a run started by hand from the Actions tab only checks, unless you tick
+publish.
+
 ### Tags
 
 Synergy tags are drafted from each augment's text by keyword rules into `data/tags.auto.json`.

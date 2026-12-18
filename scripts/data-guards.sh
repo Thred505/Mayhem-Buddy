@@ -64,6 +64,8 @@
 #
 # Rolling back a bad push. Augur takes a file only when its version is higher than the copy it has,
 # so the last good files must come back one version above the bad ones.
+#   0. Set the repository variable DATA_AUTOPUBLISH to false, and cancel any Data run in progress
+#      (Actions tab): the Data workflow must not publish over the rollback.
 #   1. Branch from main (it has the bad data) as in step 1 above, but as .worktrees/rollback-<patch>
 #      on data/rollback-<patch>: the refresh's own branch may still be there.
 #   2. Keep main's copy and the last good copy, then bring back the last good files:
@@ -118,6 +120,8 @@
 #      all of ARAMKit again, not only what changed: expected, just slower.
 #   7. One commit, then send the tip and summary.txt for review as in step 8:
 #        git add data && git commit -m "Data: back to the data from <good-commit>, above main's versions"
+#   8. Once the rollback is on main and the cause of the bad data is fixed, set DATA_AUTOPUBLISH back
+#      to true.
 set -euo pipefail
 
 # Limits. Change them only in a reviewed commit. Sizes with the item paths (patch 16.23, AramHex
