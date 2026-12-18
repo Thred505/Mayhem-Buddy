@@ -156,9 +156,10 @@ echo x > "$art/data/extra.json"
 go
 if [[ $rc -eq 1 ]]; then ok; else not_ok "unlisted file: exit 1"; fi
 
-# an improper manifest line (plain sha256sum -c would only warn)
+# an improper manifest line for a present, listed file (plain sha256sum -c would only warn and skip it)
 setup improper
-echo 'not a checksum line' >> "$rep/manifest.txt"
+sed -i "s/^[0-9a-f]\{64\}  data\/a.json\$/$(printf 'z%.0s' {1..64})  data\/a.json/" "$rep/manifest.txt"
+grep -q '^zzzz.*  data/a.json$' "$rep/manifest.txt" || echo "test setup: manifest not edited"
 go
 if [[ $rc -eq 1 && $(origin_head) == "$base" ]]; then ok; else not_ok "improper manifest line: exit 1, nothing pushed"; fi
 
