@@ -275,13 +275,19 @@ impl Memory {
 }
 
 /// "Windows OCR's library: +12 MB private in all; …the walk with it, read in 7 ms": the walk after
-/// the library came in (its first engine let go) against the walk just before.
-pub fn ocr_library_line(before: &Memory, with: &Memory) -> String {
+/// the library came in (its first engine let go) against the walk just before. `let_go`: its first
+/// engine was let go, else (no language tag) it stays and is in the figure.
+pub fn ocr_library_line(before: &Memory, with: &Memory, let_go: bool) -> String {
+    let head = if let_go {
+        "Windows OCR's library"
+    } else {
+        "Windows OCR's library with its engine (kept: Windows named no language)"
+    };
     let change = mb(with.private) as i64 - mb(before.private) as i64;
     let mut parts = vec![format!("{change:+} MB private in all")];
     parts.extend(with.parts(false));
     parts.push(format!("read in {} ms", ms(with.read)));
-    format!("Windows OCR's library: {}", parts.join("; "))
+    format!("{head}: {}", parts.join("; "))
 }
 
 /// The startup walks' lines, once a run and in this order: before the windows (when main read it),
@@ -291,6 +297,7 @@ pub fn startup_lines(
     before_windows: Option<&Memory>,
     before_ocr: &Memory,
     with_ocr: Option<&Memory>,
+    let_go: bool,
 ) -> Vec<String> {
     let mut lines = Vec::new();
     if let Some(m) = before_windows {
@@ -298,7 +305,7 @@ pub fn startup_lines(
     }
     lines.push(before_ocr.line_as("Memory before Windows OCR"));
     if let Some(with) = with_ocr {
-        lines.push(ocr_library_line(before_ocr, with));
+        lines.push(ocr_library_line(before_ocr, with, let_go));
     }
     lines
 }
@@ -405,15 +412,18 @@ mod tests {
     fn the_startup_lines_come_in_order_and_only_for_what_was_read() {
         let (before, with) = (memory(), memory());
         assert_eq!(
-            startup_lines(Some(&before), &before, Some(&with)),
+            startup_lines(Some(&before), &before, Some(&with), true),
             vec![
                 before.line_as("Memory before the windows"),
                 before.line_as("Memory before Windows OCR"),
-                ocr_library_line(&before, &with),
+                ocr_library_line(&before, &with, true),
             ]
         );
         // Main kept no walk and card reading is off: only the walk before Windows' OCR library.
-        assert_eq!(startup_lines(None, &before, None), vec![before.line_as("Memory before Windows OCR")]);
+        assert_eq!(
+            startup_lines(None, &before, None, true),
+            vec![before.line_as("Memory before Windows OCR")]
+        );
     }
 
     #[test]
@@ -521,9 +531,22 @@ mod tests {
     fn the_ocr_library_line_gives_its_share_then_the_walk_with_it() {
         let before = Memory { private: 99 * MB, ..memory() };
         assert_eq!(
-            ocr_library_line(&before, &memory()),
+            ocr_library_line(&before, &memory(), true),
             "Windows OCR's library: +12 MB private in all; 111 MB private in all, the largest blocks 20, 8, 4, 2 and 2 MB (3 of 4 MB or more); the heap uses 61 MB and holds 70 MB; 3 heaps, 412 handles; read in 3 ms"
         );
+    }
+
+    #[test]
+    fn the_library_line_says_when_its_engine_stayed() {
+        let before = Memory { private: 99 * MB, ..memory() };
+        let with = Memory { private: 111 * MB, ..memory() };
+        let line = ocr_library_line(&before, &with, false);
+        assert!(
+            line.starts_with("Windows OCR's library with its engine (kept: Windows named no language): +12 MB private in all; "),
+            "{line}"
+        );
+        let lines = startup_lines(None, &before, Some(&with), false);
+        assert_eq!(lines.last(), Some(&line));
     }
 
     #[test]

@@ -139,9 +139,8 @@ pub fn run(
     let before_ocr = crate::win::memory();
     let ocr = crate::win::ocr::WinOcr::english(ocr_log);
     // The engine `english` made told the language: it goes now, and each game makes its own.
-    if let Some(o) = &ocr {
-        o.release();
-    }
+    // Without a language tag it stays, and the library's line says it's in the figure.
+    let let_go = ocr.as_ref().is_some_and(|o| o.release());
     let with_ocr = ocr.as_ref().map(|_| crate::win::memory());
     let mut env = crate::win::env::WinEnv::new();
     let engine: &dyn Ocr = match &ocr {
@@ -164,6 +163,7 @@ pub fn run(
         crate::resources::before_windows().as_ref(),
         &before_ocr,
         with_ocr.as_ref(),
+        let_go,
     ) {
         runner.say(&line);
     }
