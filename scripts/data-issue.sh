@@ -10,9 +10,11 @@ set -uo pipefail
 repo=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}
 footer='Closing this issue makes the next run build again.'
 
-# The names gh shows for the Actions bot in an issue's author.login. A first dry run on the real
-# repository confirms which of these it uses; anything else is treated as a person.
-BOT_LOGINS='github-actions github-actions[bot] app/github-actions'
+# The names gh shows for the Actions bot in an issue's author.login. The first two are trusted by name;
+# the plain "github-actions" only when gh also says author.is_bot is true (a person can register that
+# name). A first dry run on the real repository confirms which one it uses; anything else is a person.
+BOT_LOGINS='github-actions[bot] app/github-actions'
+BOT_PLAIN_LOGIN='github-actions'
 
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
@@ -25,11 +27,15 @@ find_issue() {
   local label=$1 json out
   json=$(gh issue list --repo "$repo" --label "$label" --state open --limit 100 \
     --json number,author,body) || die "gh issue list failed"
-  out=$(BOT_LOGINS=$BOT_LOGINS REST=$tmp/body-rest.txt python3 -I -c '
+  out=$(BOT_LOGINS=$BOT_LOGINS BOT_PLAIN_LOGIN=$BOT_PLAIN_LOGIN REST=$tmp/body-rest.txt python3 -I -c '
 import json, os, re, sys
 bots = os.environ["BOT_LOGINS"].split()
 items = json.load(sys.stdin)
-mine = [i for i in items if (i.get("author") or {}).get("login") in bots]
+def is_bot(i):
+    a = i.get("author") or {}
+    login = a.get("login")
+    return login in bots or (login == os.environ["BOT_PLAIN_LOGIN"] and a.get("is_bot") is True)
+mine = [i for i in items if is_bot(i)]
 mine.sort(key=lambda i: i["number"])
 if not mine:
     print("number=")

@@ -62,6 +62,7 @@ go() {
   (cd "$run" && RAW_BASE="file://$served" READBACK_SECONDS=${READBACK_SECONDS:-5} RUN_URL=${RUN_URL:-} \
     bash "$pub" "$base" "$art" "$rep" 3> "$fd3" > "$stdout" 2> "$err")
   rc=$?
+  if [[ ! -s $stdout ]]; then ok; else not_ok "stdout is not empty"; fi
 }
 origin_head() { git -C "$origin" rev-parse main; }
 has() { grep -qx "$1" "$fd3"; }
@@ -75,6 +76,9 @@ head=$(origin_head)
 if has "commit=$head"; then ok; else not_ok "happy: commit line"; fi
 if [[ $(git -C "$origin" rev-list --count "$base..$head") -eq 1 ]]; then ok; else not_ok "happy: one commit on seed"; fi
 if [[ $(git -C "$origin" log -1 --format='%an <%ae>' "$head") == 'github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>' ]]; then ok; else not_ok "happy: bot author"; fi
+if [[ $(git -C "$origin" log -1 --format='%cn <%ce>' "$head") == 'github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>' ]]; then ok; else not_ok "happy: bot committer"; fi
+if [[ $(cat "$fd3") == "commit=$head
+outcome=published" ]]; then ok; else not_ok "happy: fd 3 holds exactly commit and outcome"; fi
 msg=$(git -C "$origin" log -1 --format=%B "$head")
 if [[ $msg == *'A body line.'* && $msg == *'Built and checked by the Data workflow: https://github.com/o/r/actions/runs/123'* ]]; then ok; else not_ok "happy: body and run line"; fi
 outside=$(git -C "$origin" diff --name-only "$base" "$head" | grep -v '^data/' || true)
@@ -108,8 +112,8 @@ setup moved3
 go
 if [[ $rc -eq 3 ]]; then ok; else not_ok "base not ancestor: exit 3"; fi
 
-# the push loses a race: the hook-less trick, origin moves between fetch and push
-setup race
+# a push refused with the stale-push wording (a hook answers every push that way)
+setup refused-stale
 cat > "$origin/hooks/pre-receive" << 'HOOK'
 #!/usr/bin/env bash
 echo "! [remote rejected] main -> main (fetch first)" >&2
@@ -118,6 +122,18 @@ HOOK
 chmod +x "$origin/hooks/pre-receive"
 go
 if [[ $rc -eq 3 ]]; then ok; else not_ok "push rejected as stale: exit 3"; fi
+
+# a real race: the fetch sees the base, origin moves, the push is refused as non-fast-forward
+setup race
+git clone -q "$origin" "$tmp/race/stale" 2> /dev/null
+git -C "$run" remote set-url origin "$tmp/race/stale"
+git -C "$run" remote set-url --push origin "$origin"
+(cd "$seed" && echo more >> README.md && git commit -qam readme && git push -q origin main 2> /dev/null)
+moved=$(origin_head)
+go
+if [[ $rc -eq 3 ]]; then ok; else not_ok "real race: exit 3"; fi
+if has outcome=moved; then ok; else not_ok "real race: outcome moved"; fi
+if [[ $(origin_head) == "$moved" ]]; then ok; else not_ok "real race: origin untouched"; fi
 
 # manifest line that doesn't match
 setup badsum
@@ -139,6 +155,57 @@ setup extra
 echo x > "$art/data/extra.json"
 go
 if [[ $rc -eq 1 ]]; then ok; else not_ok "unlisted file: exit 1"; fi
+
+# an improper manifest line (plain sha256sum -c would only warn)
+setup improper
+echo 'not a checksum line' >> "$rep/manifest.txt"
+go
+if [[ $rc -eq 1 && $(origin_head) == "$base" ]]; then ok; else not_ok "improper manifest line: exit 1, nothing pushed"; fi
+
+# an ignored file listed in the manifest never reaches the commit: refuse
+setup ignored
+printf '/data/**/*.tmp\n' > "$run/.gitignore"
+(cd "$run" && git add .gitignore && git commit -qm ignore && git push -q origin main 2> /dev/null)
+base=$(git -C "$run" rev-parse HEAD)
+echo x > "$art/data/x.tmp" && mkmanifest
+go
+if [[ $rc -eq 1 && $(origin_head) == "$base" ]]; then ok; else not_ok "ignored file in the manifest: exit 1, nothing pushed"; fi
+
+# a bad READBACK_SECONDS stops before the push
+setup badsecs
+READBACK_SECONDS=abc go
+if [[ $rc -eq 1 && $(origin_head) == "$base" ]]; then ok; else not_ok "bad READBACK_SECONDS: exit 1, nothing pushed"; fi
+
+# no RAW_BASE and no repository: stops before the push
+setup noraw
+(cd "$run" && env -u GITHUB_REPOSITORY -u RAW_BASE bash "$pub" "$base" "$art" "$rep" 3> /dev/null 2> /dev/null > /dev/null)
+rc=$?
+if [[ $rc -eq 1 && $(origin_head) == "$base" ]]; then ok; else not_ok "no read-back address: exit 1, nothing pushed"; fi
+
+# relative artifact and report paths work from a subdirectory of the checkout
+setup relative
+mkdir "$run/data/sub" 2> /dev/null || true
+fd3=$tmp/fd3; : > "$fd3"
+(cd "$run/data" && RAW_BASE="file://$served" READBACK_SECONDS=5 bash "$pub" "$base" "$(realpath --relative-to="$run/data" "$art")" "$(realpath --relative-to="$run/data" "$rep")" 3> "$fd3" > /dev/null 2> /dev/null)
+rc=$?
+if [[ $rc -eq 0 ]]; then ok; else not_ok "relative paths from a subdirectory: published"; fi
+
+# the push reports a failure after it landed (a git wrapper fails the client): read-back goes on
+setup landed
+realgit=$(command -v git)
+mkdir "$tmp/landed/bin"
+cat > "$tmp/landed/bin/git" << WRAP
+#!/usr/bin/env bash
+if [[ \$1 == push ]]; then
+  "$realgit" "\$@"
+  echo "fatal: the remote end hung up unexpectedly" >&2
+  exit 128
+fi
+exec "$realgit" "\$@"
+WRAP
+chmod +x "$tmp/landed/bin/git"
+PATH="$tmp/landed/bin:$PATH" go
+if [[ $rc -eq 0 ]] && has outcome=published && grep -q '^commit=' "$fd3"; then ok; else not_ok "landed push reported as failed: published"; fi
 
 # body with a local path
 setup path
@@ -208,7 +275,8 @@ if [[ $rc -eq 0 ]]; then ok; else not_ok "dropped file: published"; fi
 if ! git -C "$origin" cat-file -e main:data/sources/s.txt 2> /dev/null; then ok; else not_ok "dropped file: gone from main"; fi
 
 # the script never forces
-if ! grep -qE -- '--force|git push.*[[:space:]]-f|git push.*[[:space:]]\+' "$pub"; then ok; else not_ok "no force in the script"; fi
+pushlines=$(grep 'git push' "$pub")
+if ! grep -qE -- '--force|--mirror|[[:space:]]-[a-zA-Z]*f|"\+|[[:space:]]\+' <<< "$pushlines"; then ok; else not_ok "no force in the script"; fi
 
 printf 'data-publish-test: %d passed, %d failed\n' "$passed" "$failed"
 [[ $failed -eq 0 ]]

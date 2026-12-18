@@ -15,8 +15,11 @@ check() { # <name> <condition exit code>
   if [[ $2 -eq 0 ]]; then ok; else not_ok "$1"; fi
 }
 
-cat > "$tmp/bin/gh" <<'PY'
-#!/usr/bin/env python3
+cat > "$tmp/bin/gh" << 'SH'
+#!/bin/sh
+exec python3 -I "$0.py" "$@"
+SH
+cat > "$tmp/bin/gh.py" <<'PY'
 import json, os, sys
 a = sys.argv[1:]
 state_path, log = os.environ["GH_STATE"], os.environ["GH_LOG"]
@@ -43,7 +46,7 @@ elif a[:2] == ["issue", "create"]:
     n = state.get("next", 100)
     state["next"] = n + 1
     record("create", n, opt("--body-file"))
-    items.append({"number": n, "author": {"login": "github-actions[bot]"}, "body": body_of(opt("--body-file"))})
+    items.append({"number": n, "author": {"login": "github-actions[bot]", "is_bot": True}, "body": body_of(opt("--body-file"))})
     save()
 elif a[:2] == ["issue", "edit"]:
     n = int(a[2])
@@ -73,13 +76,14 @@ printf 'The build stopped: reason two\n' > "$tmp/t2.txt"
 reset() { echo '{}' > "$GH_STATE"; : > "$GH_LOG"; : > "$GH_LOG.bodies"; unset GH_FAIL; }
 calls() { grep -c "^$1" "$GH_LOG" || true; }
 run() { bash "$issue" "$@" 2> "$tmp/err" > "$tmp/out"; }
-# mkissue <label> <number> <login> <body>
+# mkissue <label> <number> <login> <body> [is_bot: true|false, default true unless the login is "someone"]
 mkissue() {
-  python3 -I - "$GH_STATE" "$1" "$2" "$3" "$4" << 'PY'
+  python3 -I - "$GH_STATE" "$1" "$2" "$3" "$4" "${5:-}" << 'PY'
 import json, sys
-p, label, n, login, body = sys.argv[1:]
+p, label, n, login, body, bot = sys.argv[1:]
+isbot = (bot == "true") if bot else login != "someone"
 s = json.load(open(p))
-s.setdefault(label, []).append({"number": int(n), "author": {"login": login}, "body": body.replace("\\r", "\r").replace("\\n", "\n")})
+s.setdefault(label, []).append({"number": int(n), "author": {"login": login, "is_bot": isbot}, "body": body.replace("\\r", "\r").replace("\\n", "\n")})
 json.dump(s, open(p, "w"))
 PY
 }
@@ -103,13 +107,13 @@ if [[ $(cat "$tmp/out") == "$k1" ]]; then ok; else not_ok "stopped-key prints th
 run stopped "$tmp/t1.txt" "$h1" "$k1"
 if [[ $(grep -vc '^issue list' "$GH_LOG") -eq 0 ]]; then ok; else not_ok "same hash and key: only a list"; fi
 # same hash, new key: edit only
-: > "$GH_LOG"
+: > "$GH_LOG"; : > "$GH_LOG.bodies"
 run stopped "$tmp/t1.txt" "$h1" "$k2"
+if grep -q 'reason one' "$GH_LOG.bodies" && grep -q "stopped $k2" "$GH_LOG.bodies"; then ok; else not_ok "key-only edit keeps the text and writes the new key"; fi
 if [[ $(calls 'issue edit') -eq 1 ]]; then ok; else not_ok "new key: one edit"; fi
 if [[ $(calls 'issue comment') -eq 0 ]]; then ok; else not_ok "new key: no comment"; fi
 run stopped-key
 if [[ $(cat "$tmp/out") == "$k2" ]]; then ok; else not_ok "stopped-key prints the new key"; fi
-if grep -q 'reason one' "$GH_LOG.bodies"; then ok; else not_ok "edit keeps the old text"; fi
 # different hash: comment + edit
 : > "$GH_LOG"
 run stopped "$tmp/t2.txt" "$h2" "$k2"
@@ -182,6 +186,21 @@ GH_FAIL="issue comment" run stopped "$tmp/t2.txt" "$h2" "$k1"; rc=$?
 if [[ $rc -ne 0 ]]; then ok; else not_ok "failing comment exits non-zero"; fi
 GH_FAIL="issue close" run published abc123; rc=$?
 if [[ $rc -ne 0 ]]; then ok; else not_ok "failing close exits non-zero"; fi
+
+# a user named github-actions (is_bot false) is ignored; with is_bot true it counts
+reset
+mkissue data-build 7 github-actions "x\n\n<!-- stopped $k1 -->\n" false
+run stopped-key
+if [[ ! -s $tmp/out ]]; then ok; else not_ok "plain login with is_bot false: ignored"; fi
+run stopped "$tmp/t1.txt" "$h1" "$k2"
+if [[ $(calls 'issue create') -eq 1 ]] && ! grep -qE '^issue (comment|edit) 7' "$GH_LOG"; then ok; else not_ok "plain login is_bot false: the bot creates its own, #7 untouched"; fi
+# the list asks for no comments; a person's issue gets no comment or edit
+listcalls=$(grep '^issue list' "$GH_LOG")
+if ! grep -q comments <<< "$listcalls"; then ok; else not_ok "issue list asks for comments"; fi
+reset
+mkissue data-build 7 someone "x\n"
+run stopped "$tmp/t2.txt" "$h2" "$k1"
+if ! grep -qE '^issue (comment|edit|close) 7' "$GH_LOG"; then ok; else not_ok "a person's issue is touched"; fi
 
 # published
 reset
