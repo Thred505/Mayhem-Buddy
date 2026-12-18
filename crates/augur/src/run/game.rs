@@ -157,12 +157,12 @@ impl<'a> Runner<'a> {
         self.frame = Vec::new();
         env.release_capture();
         self.cleared_bands();
-        // Said after the frame and the capture's objects are let go (above), so games compare like
-        // for like. A game without a line keeps the last one's numbers.
         // The session was lost while the client ran, not ended by its phase: the same game may
         // start again in a moment (`again`), so the engine it held is kept for it.
         let keep = id.is_some() && self.engine_held && self.watcher.session_lost();
         self.engine_kept = keep;
+        // Said after the frame and the capture's objects are let go (above), so games compare like
+        // for like. A game without a line keeps the last one's numbers.
         if let Some(held) = env.resources() {
             self.say(&held.line(self.resources_said.as_ref()));
             self.resources_said = Some(held);
@@ -216,7 +216,7 @@ impl<'a> Runner<'a> {
             now.map(|r| r.private)
         };
         let released = !keep && self.ocr.release();
-        if released {
+        if !keep {
             self.engine_kept = false;
         }
         let after_ocr = if released { read(env) } else { None };

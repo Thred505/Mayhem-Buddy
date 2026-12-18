@@ -463,6 +463,8 @@ pub struct Engine {
     pub steps: Option<Steps>,
     /// How long making an engine takes (slept in `ready` when it makes one); none by default.
     pub warm_for: std::cell::Cell<std::time::Duration>,
+    /// An engine `release` can't let go (as with no language tag): it is asked, says no, and stays.
+    pub holds_on: std::cell::Cell<bool>,
 }
 
 impl Engine {
@@ -481,6 +483,7 @@ impl Engine {
             then,
             steps: None,
             warm_for: std::cell::Cell::new(Duration::ZERO),
+            holds_on: std::cell::Cell::new(false),
         }
     }
 }
@@ -512,6 +515,9 @@ impl Ocr for Engine {
     fn release(&self) -> bool {
         note(&self.steps, "release");
         self.releases.set(self.releases.get() + 1);
+        if self.holds_on.get() {
+            return false;
+        }
         self.made.replace(false)
     }
 }

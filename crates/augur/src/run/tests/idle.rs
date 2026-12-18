@@ -264,6 +264,30 @@ fn a_lost_session_s_kept_engine_goes_at_the_idle_mark_without_resources_too() {
 }
 
 #[test]
+fn a_kept_engine_the_idle_mark_could_not_let_go_is_not_called_kept_by_the_next_game() {
+    let dir = logs_dir("idle-lost-session-stays");
+    let ocr = Engine::new(FakeOcr(Some(vec![])), &[], MADE);
+    ocr.holds_on.set(true);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = idle_env();
+    let end = game_77_with_a_lost_session(&mut r, &mut env, t0);
+    assert_eq!((ocr.releases.get(), ocr.made.get()), (0, true), "kept at the end");
+    // The mark's trim doesn't keep it: it asks to let it go, which can't be, and the kept state ends.
+    env.session("Lobby", 2400, 0);
+    tick_until(&mut r, &mut env, t0, end, end + 5 * MIN + 10_000);
+    assert_eq!((ocr.releases.get(), ocr.made.get()), (1, true), "asked, and it stayed");
+    // Another game: no kept engine is left to be let go first.
+    let next = end + 5 * MIN + 10_000;
+    env.session("InProgress", 2400, 78);
+    tick_until(&mut r, &mut env, t0, next, next + 4_000);
+    assert_eq!(ocr.releases.get(), 1, "nothing let go at the start");
+    let augur = read_log(&dir, "augur.log");
+    assert!(!augur.contains("let go first"), "{augur}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_dodged_champion_select_ends_the_spell_and_the_next_one_counts_from_it() {
     let dir = logs_dir("idle-dodge");
     let ocr = FakeOcr(Some(vec![]));

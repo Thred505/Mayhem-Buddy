@@ -88,7 +88,7 @@ impl WinOcr {
     /// Whether an earlier recognition is still running past its limit. Then no new one is started,
     /// so a stuck engine can't pile up work and bitmaps. One that has ended is let go, and said;
     /// one that ran `GIVE_UP` is given up (once a game) with its engine, so the next read makes a
-    /// new one.
+    /// new one. Without a language tag the engine can't be let go, so the same engine reads on.
     fn still_stuck(&self) -> bool {
         let running = |op: &IAsyncOperation<OcrResult>| op.Status().is_ok_and(|s| s == AsyncStatus::Started);
         match self.stuck.check(Instant::now(), running) {

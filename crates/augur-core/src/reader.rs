@@ -15,9 +15,10 @@ pub trait Ocr {
     /// The largest side the engine accepts.
     fn max_side(&self) -> u32;
     /// Make the engine for a game and warm it up, unless one is made. The game loop's engine lives
-    /// from a game's start to its end (`release`), so none is held between games, except one a lost session's end kept for the same game. An `Ocr`
-    /// the game loop holds that wraps another must pass this and `release` on: the defaults do
-    /// nothing. (One made for a single look, as the card watcher's is, needn't.)
+    /// from a game's start to its end (`release`), so none is held between games, except one a lost
+    /// session's end kept for the same game. An `Ocr` the game loop holds that wraps another must
+    /// pass this and `release` on: the defaults do nothing. (One made for a single look, as the card
+    /// watcher's is, needn't.)
     fn ready(&self) -> Ready {
         Ready::NotNeeded
     }
@@ -126,7 +127,8 @@ pub fn ready_with<E>(
 }
 
 /// How long a watched recognition may run before it is given up (once a game): left to end on its
-/// own, its engine let go, so a new one reads.
+/// own, its engine let go, so a new one reads. Without a language tag the engine can't be let go,
+/// so the same engine reads on.
 pub const GIVE_UP: Duration = Duration::from_secs(20);
 
 /// What `StuckRead::check` found.
@@ -1040,6 +1042,11 @@ mod tests {
         let held = RefCell::new(Some(1));
         assert_eq!(stuck.at_start(&held, |op| op.0.get()), AtStart::Kept);
         assert_eq!(stuck.check(t1 + GIVE_UP * 3, |op| op.0.get()), StuckCheck::GaveUp);
+        // The start reset the said-once off state too: another read past its limit says it again.
+        let t2 = t1 + GIVE_UP * 3;
+        assert!(stuck.park(Op(Rc::new(Cell::new(true))), t2));
+        assert_eq!(stuck.check(t2 + GIVE_UP, |op| op.0.get()), StuckCheck::Off);
+        assert_eq!(stuck.check(t2 + GIVE_UP, |op| op.0.get()), StuckCheck::Running);
     }
 
     #[test]

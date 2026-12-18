@@ -1065,7 +1065,8 @@ fn another_game_after_a_lost_session_lets_the_kept_engine_go_first_and_makes_its
 
 #[test]
 fn a_game_ended_with_the_client_closed_lets_its_engine_go() {
-    // "Close client during game": the client gone, then the game quiet (as the soak's
+    // "Close client during game": the game answers once, then the client's lockfile and process
+    // and the game's own answers all go in one pass (as the soak's
     // `a_closed_client_leaves_the_game_to_the_live_client` drives it). The end lets the engine go
     // as for any end, with no "kept" in the trim line.
     let dir = logs_dir("trim-client-closed");
@@ -1077,7 +1078,7 @@ fn a_game_ended_with_the_client_closed_lets_its_engine_go() {
     env.session("InProgress", 2400, 77);
     tick_until(&mut r, &mut env, t0, 0, 2_000);
     assert_eq!((ocr.releases.get(), ocr.made.get()), (0, true), "the game holds its engine");
-    // The game answers once, then the client process and its lockfile go and the game goes quiet.
+    // The game answers once, then the client process, its lockfile and the game's answers go together.
     env.level(3);
     tick_until(&mut r, &mut env, t0, 2_000, 4_000);
     (env.lock, env.live) = (None, None);
@@ -1109,6 +1110,25 @@ fn a_lost_session_after_a_start_without_an_engine_keeps_none() {
     assert!(augur.contains("Trim at the game's end: "), "{augur}");
     assert!(!augur.contains("the OCR engine kept"), "{augur}");
     assert_eq!(ocr.releases.get(), 1, "{augur}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_lost_session_s_end_without_resources_keeps_its_engine() {
+    // The system can't say what is held at the end: nothing is measured, and the engine is still
+    // kept for the same game.
+    let dir = logs_dir("trim-lost-blind");
+    let ocr = Engine::new(FakeOcr(Some(vec![])), &[], MADE);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv { lock: Some(lock()), resources: None, ..FakeEnv::default() };
+    env.session("InProgress", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 0, 2_000);
+    assert!(ocr.made.get(), "the start made its engine");
+    env.lcu.remove(SESSION);
+    tick_until(&mut r, &mut env, t0, 2_000, 9_000);
+    assert!(!read_log(&dir, "augur.log").contains("Trim at the game's end: "), "no resources, no trim");
+    assert_eq!((ocr.releases.get(), ocr.made.get()), (0, true), "kept at the end");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
