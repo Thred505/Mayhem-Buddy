@@ -128,9 +128,10 @@ pub enum Kept {
 }
 
 /// "OCR engine for this game: made in 0 ms, warmed in 11 ms; 99 MB of private memory with it (+2
-/// MB)", from `Ocr::ready` and the reads `before` and `after` it; `None` when nothing was made or
-/// tried (one was there, or no OCR this run). `kept`: what became of an engine kept by a lost
-/// session's end.
+/// MB)", from `Ocr::ready` and the reads `before` and `after` it. Said when an engine was made, when
+/// none could be made, and when the same game reuses an engine a lost session's end kept ("the one
+/// kept when its session was lost"); `None` otherwise (one was held with none kept, or no OCR this
+/// run). `kept`: what became of an engine kept by a lost session's end.
 pub fn ready_line(
     ready: Ready,
     kept: Kept,
