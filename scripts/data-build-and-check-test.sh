@@ -104,7 +104,8 @@ check "build.txt is the builder's own output only" cmp "$fix/build.txt" "$tmp/cl
 check "manifest lists every data file, after the build" bash -c "
   cd '$tmp/clean/repo' && find data -type f | sort | xargs sha256sum | cmp - '$tmp/clean/report/manifest.txt'"
 check "the manifest was taken after the build" bash -c "cd '$tmp/clean/repo' && sha256sum -c --quiet '$tmp/clean/report/manifest.txt' && ! grep -q \$(git show HEAD:data/styles.json | sha256sum | cut -c1-64) '$tmp/clean/report/manifest.txt'"
-check "data/ holds the new list" bash -c "[[ \$(jq .version '$tmp/clean/repo/data/styles.json') == 15 ]]"
+check "data/ holds the new list, one version up" bash -c "cd '$tmp/clean/repo' &&
+  [[ \$(jq .version data/styles.json) == \$((\$(git show HEAD:data/styles.json | jq .version) + 1)) ]]"
 check "guards.txt has both the files and the paths rows" bash -c "grep -q '^PASS 6 JSON' '$tmp/clean/report/guards.txt' && grep -q '^PASS 5 only data/' '$tmp/clean/report/guards.txt'"
 all_zero() {
   local f
