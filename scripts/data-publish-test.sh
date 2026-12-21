@@ -275,6 +275,22 @@ go
 if [[ $rc -eq 0 ]]; then ok; else not_ok "dropped file: published"; fi
 if ! git -C "$origin" cat-file -e main:data/sources/s.txt 2> /dev/null; then ok; else not_ok "dropped file: gone from main"; fi
 
+# hooks in the checkout don't run: a pre-commit or pre-push hook there can neither stop nor change the publish
+setup hooks
+for h in post-checkout pre-commit commit-msg post-commit pre-push reference-transaction; do
+  printf '#!/usr/bin/env bash\ntouch "%s/ran-%s"\nexit 1\n' "$tmp/hook-marks" "$h" > "$run/.git/hooks/$h"
+  chmod +x "$run/.git/hooks/$h"
+done
+mkdir -p "$tmp/hook-marks"
+go
+if [[ $rc -eq 0 ]] && has outcome=published; then ok; else not_ok "hooks in the checkout: published (rc $rc)"; fi
+ran=$(find "$tmp/hook-marks" -type f -printf '%f ')
+if [[ -z $ran ]]; then ok; else not_ok "hooks in the checkout: none ran ($ran)"; fi
+
+# the read-back stays on https through redirects
+# shellcheck disable=SC2016 # $raw is the script's own text, matched as it is written
+if grep -qE 'curl [^|]*--proto-redir =https [^|]*"\$raw/' "$pub"; then ok; else not_ok "read-back curl: --proto-redir =https"; fi
+
 # the script never forces
 pushlines=$(grep 'git push' "$pub")
 if ! grep -qE -- '--force|--mirror|[[:space:]]-[a-zA-Z]*f|"\+|[[:space:]]\+' <<< "$pushlines"; then ok; else not_ok "no force in the script"; fi

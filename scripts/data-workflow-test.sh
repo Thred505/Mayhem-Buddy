@@ -187,6 +187,16 @@ case $pub_run in
   *) not_ok "publish reads the intent again before it pushes" ;;
 esac
 none "no merge-multiple: true" "$(grep -n 'merge-multiple: true' "$wf" || true)"
+# Only report runs whatever came before; the rest run only when every job they need succeeded.
+for j in build old-loaders publish; do
+  case $(cond "$j") in
+    *always\(\)* | *cancelled\(\)* | *failure\(\)* | *success\(\)*) not_ok "$j's if: names no status function" "$(cond "$j")" ;;
+    *) ok ;;
+  esac
+done
+# bash -e doesn't stop at a failing command inside an && list: such a line must end with || exit 1.
+chains=$(awk -F'\t' '$3 == "run" { l = $4; gsub(/\[\[[^]]*\]\]/, "[[]]", l); if (l ~ / && / && l !~ /\|\| exit 1$/) print $1 ": " $4 }' "$view")
+none "no run line chains commands with && unless it ends with || exit 1" "$chains"
 
 # 9. The publish job outlasts its read-back: the deadline, then up to one slow fetch a file on each of
 # the two refs, then five minutes for the checkout, the downloads and the push.

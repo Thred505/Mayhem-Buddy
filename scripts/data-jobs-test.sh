@@ -541,7 +541,8 @@ stops "report, a failing leg with no log" "- old loader: v0.5.0 exit 101, 0 of 4
 mkreport
 stops "report, legs cancelled" "The old-loader legs were cancelled." "" LOADERS=cancelled PUBLISH=skipped OUTCOME= COMMIT=
 stops "report, publish skipped" "The publish job ended: skipped." "" PUBLISH=skipped OUTCOME= COMMIT=
-stops "report, publish cancelled" "The publish job ended: cancelled." "" PUBLISH=cancelled OUTCOME= COMMIT=
+stops "report, publish cancelled" \
+  "The publish job was cancelled; check main for a Data commit before dispatching again." "" PUBLISH=cancelled OUTCOME= COMMIT=
 
 rep
 expect "report, published: exit 0" $rc 0

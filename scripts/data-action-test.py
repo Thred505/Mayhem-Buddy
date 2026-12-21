@@ -433,9 +433,10 @@ class Classify(unittest.TestCase):
         self.assertIn("styles v15, reasons v11", lines[1:4])
         head, _, listed = body.partition("\nListed:\n")
         for want in (SOURCES_LINE, "Destiny: 165 champions; AramMeta's pick shows for 136",
-                     "AramMeta 6213ca62c25960210246437921148ee3a8a1255f", "ARAMKit set: " + DATA_PATH,
+                     "AramMeta 6213ca62c25960210246437921148ee3a8a1255f, patch 16.24", "ARAMKit set: " + DATA_PATH,
                      "Tier spread: S 8.4%"):
             self.assertIn(want, head)
+        self.assertNotIn("https://", body)  # the commit text names sources; it links to none
         count = lambda pattern: len(re.findall(pattern, listed, re.M))
         self.assertEqual(count(r"^  review: archmage-loop: .+ \(.+\)$"), 23)
         self.assertEqual(count(r"^  auto-\S+: \".+\" doesn't fit a card's note; named \".+\"$"), 2)

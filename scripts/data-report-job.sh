@@ -104,7 +104,12 @@ case $LOADERS in
   cancelled) stop "The old-loader legs were cancelled." true ;;
   *) stop "An old Augur couldn't read the new data." "$(legs_transient)" ;;
 esac
-case $PUBLISH in success | failure) ;; *) stop "The publish job ended: $PUBLISH." true ;; esac
+# A cancelled publish may have pushed before it stopped.
+case $PUBLISH in
+  success | failure) ;;
+  cancelled) stop "The publish job was cancelled; check main for a Data commit before dispatching again." true ;;
+  *) stop "The publish job ended: $PUBLISH." true ;;
+esac
 # refused is keyed: the same main and sources would be refused again, so a person fixes the rule on main
 # and dispatches with force.
 case ${OUTCOME:-} in

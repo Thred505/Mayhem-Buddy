@@ -638,7 +638,9 @@ def fit(fixed, sections, limit, size):
 def body_text(r, ctx, found, why):
     """The commit message: message.txt's subject and versions, the header, then the notes and the listed lines."""
     msg = [defuse(x.rstrip()) for x in lines_of(os.path.join(r, "message.txt")) or []][:5]
-    top = (msg or ["Data: refresh"]) + [""] + [defuse(x) for x in header(r, ctx, found)]
+    # The commit text names its sources and links to none (GitHub would make a URL a link).
+    head = [re.sub(r" \(https?://[^\s()]+\)", "", x) for x in header(r, ctx, found)]
+    top = (msg or ["Data: refresh"]) + [""] + [defuse(x) for x in head]
     if why:
         top.append(f"Built because: {defuse(why)}")
     notes, listed = (grouped([it for it in found if it.kind == k]) for k in ("notice", "list"))

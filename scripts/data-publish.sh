@@ -12,6 +12,8 @@ out() { printf '%s=%s\n' "$1" "$2" >&3; }
 fail() { echo "$1" >&2; out outcome "${2:-failed}"; exit "${3:-1}"; }
 
 export LC_ALL=C
+# No hook in the checkout runs: git here holds the job's write token.
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null
 [[ $base =~ ^[0-9a-f]{40}$ ]] || fail "bad base"
 [[ -d $art/data && -r $r/manifest.txt && -r $r/body.txt ]] || fail "the artifact or the report is missing"
 art=$(cd "$art" && pwd) || fail "the artifact is missing"
@@ -79,7 +81,7 @@ deadline=$((SECONDS + seconds))
 readback() {
   local sum f got left
   while read -r sum f; do
-    until got=$(curl -sSfL --max-time 30 "$raw/$1/$f" 2>/dev/null | sha256sum | cut -c1-64) && [[ $got == "$sum" ]]; do
+    until got=$(curl -sSfL --proto-redir =https --max-time 30 "$raw/$1/$f" 2>/dev/null | sha256sum | cut -c1-64) && [[ $got == "$sum" ]]; do
       left=$((deadline - SECONDS))
       ((left > 0)) || { echo "read-back: $1/$f doesn't match" >&2; return 1; }
       sleep $((left < 15 ? left : 15))
