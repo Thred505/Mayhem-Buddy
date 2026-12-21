@@ -112,19 +112,19 @@ impl Cleared {
     }
 }
 
-/// Delete the files Augur writes in its logs folder `dir`, except those in `keep`: the last run's
-/// log, the game logs, the saved title bands, the Live Client field names and the watch logs, each
-/// with its rolled-over copy. augur.log is never deleted (the game loop empties it). Nothing else is
+/// Delete the files Augur writes in its logs folder `dir`: augur.log's old copies, the saved title
+/// bands, the Live Client field names, the watch logs with their old copy, and the game logs an
+/// earlier version wrote. augur.log is never deleted (the game loop empties it). Nothing else is
 /// touched: not a name Augur doesn't make, not a folder, not the launcher's log. A missing folder
 /// has nothing to clear, and a file that can't be deleted stays and isn't counted.
-pub fn clear_logs(dir: &Path, keep: &[PathBuf]) -> Cleared {
+pub fn clear_logs(dir: &Path) -> Cleared {
     let Ok(entries) = std::fs::read_dir(dir) else { return Cleared::default() };
     let mut cleared = Cleared::default();
     for entry in entries.filter_map(Result::ok) {
         let path = entry.path();
         let ours = path.file_name().and_then(|n| n.to_str()).is_some_and(augur_made);
         let file = entry.file_type().is_ok_and(|t| t.is_file());
-        if !ours || !file || keep.contains(&path) {
+        if !ours || !file {
             continue;
         }
         let bytes = entry.metadata().map_or(0, |m| m.len());
@@ -145,6 +145,7 @@ fn augur_made(name: &str) -> bool {
             .is_some_and(|time| !time.is_empty() && time.bytes().all(|b| b.is_ascii_digit()))
     };
     matches!(name, "augur.old.log" | "watch.log" | "watch.old.log")
+        // Game logs: an earlier version's.
         || stamped("game-", ".log")
         || stamped("game-", ".old.log")
         || stamped("band-", ".png")
@@ -220,7 +221,7 @@ fn civil_from_days(days: i64) -> (u32, u32, u32) {
     (year, month, day)
 }
 
-/// The size at which `augur.log`, each game log and `watch.log` are rolled over.
+/// The size at which `augur.log` and `watch.log` are rolled over.
 pub const LOG_CAP: u64 = 5 * 1024 * 1024;
 
 /// A log looks for its file at most this often, and makes it and its folder again when they're
@@ -292,9 +293,10 @@ impl Log {
         self
     }
 
-    /// Where the log is written.
-    pub fn path(&self) -> &Path {
-        &self.path
+    /// Look for the file at the next line, however soon: the folder may have been deleted since the
+    /// last look, and that line then goes to the file made again.
+    pub fn look_again(&mut self) {
+        self.looked = None;
     }
 
     /// Empty the file in place, the way `roll_over` clears one. It's closed first, then cut to
@@ -439,23 +441,39 @@ mod tests {
     }
 
     #[test]
-    fn keeps_the_newest_game_logs_with_their_old_parts() {
-        let dir = crate::testkit::fresh_dir("keep-old");
+    fn keeps_the_newest_field_files() {
+        let dir = crate::testkit::fresh_dir("keep-fields");
         std::fs::create_dir_all(&dir).unwrap();
-        // Games 3 and 5 passed the cap: each has an old part too.
-        let games = ["001.log", "002.log", "003.old.log", "003.log", "004.log", "005.old.log", "005.log"];
-        for name in games.iter().map(|n| format!("game-{n}")) {
+        for name in (1..=5).map(|i| format!("live-fields-00{i}.txt")) {
             std::fs::write(dir.join(name), "x").unwrap();
         }
         for name in ["augur.log", "augur.old.log"] {
             std::fs::write(dir.join(name), "x").unwrap();
         }
-        keep_newest(&dir, "game-", ".log", 3).unwrap();
+        keep_newest(&dir, "live-fields-", ".txt", 3).unwrap();
         let mut left: Vec<String> =
             std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         left.sort();
-        // An old part counts as a file: the folder holds at most `keep` game files, the newest.
-        assert_eq!(left, ["augur.log", "augur.old.log", "game-004.log", "game-005.log", "game-005.old.log"]);
+        assert_eq!(
+            left,
+            [
+                "augur.log",
+                "augur.old.log",
+                "live-fields-003.txt",
+                "live-fields-004.txt",
+                "live-fields-005.txt"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_stamp_after_a_clock_set_back_still_sorts_last() {
+        let dir = crate::testkit::fresh_dir("stamp-after");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(stamp_after(&dir, "x-").len(), 15, "none yet: now");
+        // A file from later than now: the clock was set back since.
+        std::fs::write(dir.join("x-900000000000000.txt"), "").unwrap();
+        assert_eq!(stamp_after(&dir, "x-"), "900000000000001");
     }
 
     #[test]
@@ -712,6 +730,23 @@ mod tests {
     }
 
     #[test]
+    fn a_log_asked_to_look_again_makes_its_deleted_folder_again_at_once() {
+        let root = crate::testkit::fresh_dir("look-again");
+        let dir = root.join("logs");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.log");
+        let mut log = Log::at(&path, true, false).unwrap();
+        let t0 = Instant::now();
+        log.say_at("one", t0);
+        std::fs::remove_dir_all(&root).unwrap();
+        log.look_again();
+        log.say_at("two", t0 + Duration::from_millis(1));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().map(|l| &l[20..]).collect();
+        assert_eq!(lines, ["two"], "{text}");
+    }
+
+    #[test]
     fn a_log_whose_folder_cant_be_made_again_tries_only_now_and_then() {
         let root = crate::testkit::fresh_dir("remake-blocked");
         let dir = root.join("logs");
@@ -781,7 +816,7 @@ mod tests {
     }
 
     #[test]
-    fn clearing_takes_only_the_files_augur_makes_and_keeps_the_ones_asked() {
+    fn clearing_takes_only_the_files_augur_makes() {
         let dir = crate::testkit::fresh_dir("clear-logs");
         // A folder with a log's name is never deleted.
         std::fs::create_dir_all(dir.join("game-000000000000009.log")).unwrap();
@@ -793,6 +828,8 @@ mod tests {
             "game-000000000000001.old.log",
             "band-000000000000002.png",
             "live-fields-000000000000003.txt",
+            "game-000000000000004.log",
+            "game-000000000000004.old.log",
         ];
         let stay = [
             "augur.log",
@@ -802,14 +839,11 @@ mod tests {
             "band-12a.png",
             "live-fields-1.txt.bak",
             "notes.txt",
-            "game-000000000000004.log",
-            "game-000000000000004.old.log",
         ];
         for (i, name) in gone.iter().chain(stay.iter()).enumerate() {
             std::fs::write(dir.join(name), vec![b'x'; 10 * (i + 1)]).unwrap();
         }
-        let keep = [dir.join("game-000000000000004.log"), dir.join("game-000000000000004.old.log")];
-        let cleared = clear_logs(&dir, &keep);
+        let cleared = clear_logs(&dir);
         let bytes: u64 = (1..=gone.len() as u64).map(|i| 10 * i).sum();
         assert_eq!(cleared, Cleared { files: gone.len(), bytes });
         for name in gone {
@@ -819,7 +853,7 @@ mod tests {
             assert!(dir.join(name).exists(), "{name} stays");
         }
         assert!(dir.join("game-000000000000009.log").is_dir());
-        assert_eq!(clear_logs(&dir.join("missing"), &[]), Cleared::default(), "no folder, nothing to clear");
+        assert_eq!(clear_logs(&dir.join("missing")), Cleared::default(), "no folder, nothing to clear");
     }
 
     #[test]
@@ -842,7 +876,6 @@ mod tests {
         log.say("two");
         let held = std::fs::metadata(&path).unwrap().len();
         assert_eq!(log.clear(), Some(held));
-        assert_eq!(log.path(), path.as_path());
         log.say("three");
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(text.lines().count(), 1, "{text:?}");

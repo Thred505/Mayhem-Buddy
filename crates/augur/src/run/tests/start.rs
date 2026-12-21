@@ -58,7 +58,7 @@ fn two_starts_show_two_rows_and_either_set_bought_or_an_item_in_neither_ends_the
         env.build_with(3, false, held);
         tick_until(&mut r, &mut env, t0, 12_000, 14_000);
         assert!(r.overlay().combo.is_none_or(|c| c.title != "Start"), "{name}");
-        let game = read_log(&dir, "game-");
+        let game = this_game(&dir);
         assert_eq!(game.matches(line).count(), 1, "{game}");
         assert!(
             game.contains(
@@ -93,7 +93,7 @@ fn a_first_answer_without_your_entry_is_left_out_of_the_start() {
     assert_eq!(start_left(&r), None);
     tick_until(&mut r, &mut env, t0, 10_999, 11_000);
     assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Dagger", 2)]));
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert_eq!(game.matches("Start baseline: holding nothing").count(), 1, "{game}");
     assert!(game.contains("Start: Doran's Ring, Dagger ×2 (at 0:11 of the game)\n"), "{game}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -123,11 +123,11 @@ fn the_start_shows_10_s_into_the_game_on_its_clock_on_the_answer_that_says_so() 
     let combo = r.overlay().combo.expect("the Start tracker on the pass whose answer says 10 s");
     assert_eq!((combo.title.as_str(), combo.expanded, combo.track.is_none()), ("Start", true, true));
     assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Dagger", 2)]));
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert_eq!(game.matches("Start baseline: holding nothing").count(), 1, "{game}");
     assert_eq!(game.matches("Start: Doran's Ring, Dagger ×2 (at 0:10 of the game)").count(), 1, "{game}");
     tick_until(&mut r, &mut env, t0, 8_000, 20_000);
-    assert_eq!(read_log(&dir, "game-").matches("Start:").count(), 1, "said once");
+    assert_eq!(this_game(&dir).matches("Start:").count(), 1, "said once");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -158,7 +158,7 @@ fn the_first_cards_up_at_10_s_hold_the_start_until_they_go_and_its_90_s_count_fr
     assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Dagger", 2)]));
     assert_eq!(r.start.shown_into(), Some(Duration::from_millis(15_400)), "10 s, then 5.4 s of cards");
     assert_eq!(r.start.ends(), Some(ms(t0, 96_400)));
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert_eq!(game.matches("Start: Doran's Ring, Dagger ×2 (at 0:15 of the game)").count(), 1, "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -185,7 +185,7 @@ fn a_starter_bought_leaves_the_start_and_the_last_one_ends_it() {
     env.build_with(3, false, &[(1042, 1), (1056, 1)]);
     tick_until(&mut r, &mut env, t0, 16_000, 18_000);
     assert_eq!(r.overlay(), Overlay::default(), "all bought: gone, and nothing else to track");
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert_eq!(game.matches("Start gone: all bought").count(), 1, "{game}");
     assert_eq!(game.matches("Start:").count(), 1, "{game}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -208,7 +208,7 @@ fn a_whole_start_bought_at_once_or_an_item_off_its_list_ends_the_start() {
         env.build_with(3, false, held);
         tick_until(&mut r, &mut env, t0, 10_000, 12_000);
         assert_eq!(r.overlay(), Overlay::default(), "{name}");
-        let game = read_log(&dir, "game-");
+        let game = this_game(&dir);
         assert_eq!(game.matches(line).count(), 1, "{game}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -248,7 +248,7 @@ fn a_free_item_and_one_without_a_price_or_a_name_end_nothing_and_a_priced_one_is
     // Once it's over, nothing more is said of free items.
     env.build_facts(3, false, &[(9003, 1, r#","price":0,"displayName":"Late charm""#)]);
     tick_until(&mut r, &mut env, t0, 16_000, 18_000);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     let lines: Vec<&str> = game.lines().map(|l| &l[20..]).filter(|l| l.starts_with("Item ")).collect();
     assert_eq!(
         lines,
@@ -282,7 +282,7 @@ fn a_potion_is_never_named_by_the_start_and_one_bought_ends_nothing() {
     env.build_with(3, false, &[(2003, 3), (1056, 1), (1042, 1), (1042, 1)]);
     tick_until(&mut r, &mut env, t0, 14_000, 16_000);
     assert_eq!(r.overlay(), Overlay::default());
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(game.contains("Start baseline: holding Health Potion\n"), "{game}");
     assert!(game.contains("Start: Doran's Ring, Dagger ×2 (at 0:10 of the game)\n"), "{game}");
     assert_eq!(game.matches("Start gone: all bought").count(), 1, "{game}");
@@ -305,7 +305,7 @@ fn a_start_of_only_potions_never_shows_and_the_answer_that_would_make_it_due_say
     env.build(3, false);
     tick_until(&mut r, &mut env, t0, 0, 20_000);
     assert_eq!(r.overlay(), Overlay::default());
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert_eq!(game.matches("Start not shown: the starting items are only potions").count(), 1, "{game}");
     assert_eq!(game.matches("; GameStart 0.00; only potions at game 10.00\n").count(), 1, "{game}");
     assert!(!game.contains("Start:") && !game.contains("Start gone"), "{game}");
@@ -323,7 +323,7 @@ fn what_you_hold_at_the_first_answer_leaves_the_start_and_a_start_ended_first_sa
     start_game(&mut r, &mut env, t0, 0.0, &[(1042, 1)]);
     tick_until(&mut r, &mut env, t0, 0, 10_000);
     assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Dagger", 1)]));
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(game.contains("Start baseline: holding Dagger\n"), "{game}");
     assert!(game.contains("Start: Doran's Ring, Dagger (at 0:10 of the game)"), "{game}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -334,7 +334,7 @@ fn what_you_hold_at_the_first_answer_leaves_the_start_and_a_start_ended_first_sa
     start_game(&mut r, &mut env, t0, 0.0, &[(1056, 1), (1042, 1), (1042, 1)]);
     tick_until(&mut r, &mut env, t0, 0, 20_000);
     assert_eq!(r.overlay(), Overlay::default());
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(game.contains("Start baseline: holding Doran's Ring, Dagger ×2"), "{game}");
     assert_eq!(game.matches("Start not shown: all bought before it showed").count(), 1, "{game}");
     assert!(!game.contains("Start:") && !game.contains("Start gone"), "{game}");
@@ -347,7 +347,7 @@ fn what_you_hold_at_the_first_answer_leaves_the_start_and_a_start_ended_first_sa
     env.build_with(3, false, &[(1001, 1)]);
     tick_until(&mut r, &mut env, t0, 0, 20_000);
     assert_eq!(r.overlay(), Overlay::default());
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert_eq!(game.matches("Start not shown: bought Boots first").count(), 1, "{game}");
     assert!(!game.contains("Start:"), "{game}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -372,7 +372,7 @@ fn augur_started_mid_game_never_shows_the_start_and_says_when_it_came_in() {
     tick_at(&mut r, &mut env, t0);
     tick_until(&mut r, &mut env, t0, 0, 20_000);
     assert_eq!(r.overlay(), Overlay::default());
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(game.contains("Start baseline: holding Doran's Ring, Dagger ×2"), "{game}");
     assert_eq!(game.matches("Start not shown: Augur came in at 2:33 of the game").count(), 1, "{game}");
     let clock = "Clock: first answer 151.00 at 0.0 s; running from 153.00 at 2.0 s; GameStart 0.00; came in at game 153.00\n";
@@ -399,7 +399,7 @@ fn the_start_goes_90_s_after_it_shows_on_a_wake_of_its_own() {
     let asked = tick_until(&mut r, &mut env, t0, 99_000, 100_300);
     assert!(asked.contains(&100_000), "a wake at the end, 10 + 90 s: {asked:?}");
     assert_eq!(r.overlay(), Overlay::default());
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert_eq!(game.matches("Start gone: 90 s").count(), 1, "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -427,7 +427,7 @@ fn a_game_left_with_the_start_showing_logs_nothing_more_of_it() {
     let asked = tick_until(&mut r, &mut env, t0, at, 110_000);
     assert_eq!(start_left(&r), None);
     assert!(!asked.contains(&100_000), "no wake for the cap of a game that is over: {asked:?}");
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert_eq!(game.matches("Clock:").count(), 1, "said when it showed, not again at the end: {game}");
     let log = read_log(&dir, "augur.log");
     assert!(!log.contains("Start gone"), "{log}");
@@ -499,7 +499,7 @@ fn the_start_wins_over_the_dead_tracker_the_cards_over_the_start_and_no_starters
     env.build(3, true);
     tick_until(&mut r, &mut env, t0, 10_000, 12_000);
     assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Dagger", 2)]), "over the dead one");
-    assert!(read_log(&dir, "game-").contains("Dead: Core build; buy Malignance"));
+    assert!(this_game(&dir).contains("Dead: Core build; buy Malignance"));
     env.build(3, false);
     *ocr.0.borrow_mut() = three_cards().0.unwrap();
     env.screen = Some(capture_of(&screen_with_cards(true)).0);
@@ -523,7 +523,7 @@ fn the_start_wins_over_the_dead_tracker_the_cards_over_the_start_and_no_starters
     assert!(!r.start.open() && r.start.seen().crossed.is_some(), "settled at 10 s: nothing to show");
     env.session("EndOfGame", 2400, 77);
     tick_until(&mut r, &mut env, t0, 20_000, 22_000);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(game.contains("Start baseline: holding nothing"), "{game}");
     assert!(game.contains("; GameStart 0.00; no starting items at game 10.00\n"), "{game}");
     assert!(
@@ -562,7 +562,7 @@ fn a_start_the_list_names_none_of_leaves_the_usual_tracker_and_says_nothing() {
     assert_eq!(punch_loop(&r), Some(("Punch loop".to_string(), false)), "while it shows");
     tick_until(&mut r, &mut env, t0, 20_000, 98_000);
     assert_eq!(punch_loop(&r), Some(("Punch loop".to_string(), false)), "after its 90 s");
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(!game.contains("Start:") && !game.contains("Start gone"), "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -584,7 +584,7 @@ fn dead_holding_malignance(copies: u32) -> (Overlay, Vec<String>) {
     env.build_with(3, true, &[(3118, copies)]);
     tick_at(&mut r, &mut env, t0);
     let overlay = r.overlay();
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     let lines = game
         .lines()
         .filter_map(|l| l.find("Live stats:").or_else(|| l.find("Dead:")).map(|at| l[at..].to_string()))
@@ -655,7 +655,7 @@ fn dead_after_weapon_of_destiny_with(
     let copies = held.iter().map(|(_, n)| *n as usize).sum();
     assert_eq!(r.build.as_ref().map(|(b, _)| b.items.len()), Some(copies), "each copy held");
     let overlay = r.overlay();
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(game.contains("Picked Weapon of Destiny"), "{game}");
     let lines = game
         .lines()
@@ -701,7 +701,7 @@ fn a_destiny_item_from_the_best_alone_is_marked_on_the_dead_and_start_lines() {
     annie.destiny = vec![DestinyItem { id: 4645, rate: Some(5360), built: false, best: true }];
     let (mut r, mut env, dir, t0) = destiny_game("start-destiny-best", &ocr, styles);
     pick_first_and_close(&mut r, &mut env, t0, 6_000);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(game.contains("Start: Needlessly Large Rod (Destiny) (at 0:16 of the game)"), "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -809,7 +809,7 @@ fn without_rows_the_dead_line_is_as_before() {
 }
 
 #[test]
-fn dead_with_item_paths_the_game_log_names_both_rows() {
+fn dead_with_item_paths_the_log_names_both_rows() {
     let dir = logs_dir("dead-paths");
     let ocr = three_cards();
     let t0 = Instant::now();
@@ -821,7 +821,7 @@ fn dead_with_item_paths_the_game_log_names_both_rows() {
     tick_at(&mut r, &mut env, t0);
     let combo = r.overlay().combo.expect("the tracker while dead");
     assert_eq!(combo.rows.len(), 2, "{combo:?}");
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     let dead: Vec<&str> = game.lines().filter_map(|l| l.find("Dead:").map(|at| &l[at..])).collect();
     assert_eq!(
         dead,
@@ -834,7 +834,7 @@ fn dead_with_item_paths_the_game_log_names_both_rows() {
 }
 
 #[test]
-fn dead_with_both_paths_down_to_the_same_items_the_game_log_names_one_row() {
+fn dead_with_both_paths_down_to_the_same_items_the_log_names_one_row() {
     let dir = logs_dir("dead-same-rows");
     let ocr = three_cards();
     let t0 = Instant::now();
@@ -851,7 +851,7 @@ fn dead_with_both_paths_down_to_the_same_items_the_game_log_names_one_row() {
     tick_at(&mut r, &mut env, t0);
     let combo = r.overlay().combo.expect("the tracker while dead");
     assert_eq!(combo.rows.len(), 1, "{combo:?}");
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     let dead: Vec<&str> = game.lines().filter_map(|l| l.find("Dead:").map(|at| &l[at..])).collect();
     assert_eq!(
         dead,
@@ -880,14 +880,14 @@ fn a_loading_screen_whose_clock_stands_still_keeps_the_start_away_until_10_s_int
     env.build_facts(3, false, &[(9001, 1, r#","price":0,"displayName":"Mayhem charm""#)]);
     tick_until(&mut r, &mut env, t0, 10_000, 40_000);
     assert_eq!(start_left(&r), None, "not on the loading screen");
-    assert!(!read_log(&dir, "game-").contains("Item 9001"), "nothing of free items before it's due");
+    assert!(!this_game(&dir).contains("Item 9001"), "nothing of free items before it's due");
     // Landed at 40 s: the clock runs from 0.5 s, and the answer at 50 s says 10.5 s.
     env.running(ms(t0, 40_000), 0.5);
     tick_until(&mut r, &mut env, t0, 40_000, 49_999);
     assert_eq!(start_left(&r), None);
     tick_until(&mut r, &mut env, t0, 49_999, 50_000);
     assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Dagger", 2)]));
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(game.contains("Start: Doran's Ring, Dagger ×2 (at 0:10 of the game)\n"), "{game}");
     let clock =
         "Clock: first answer 0.03 at 0.0 s; running from 2.50 at 42.0 s; GameStart 0.00; due at game 10.50\n";
@@ -913,7 +913,7 @@ fn a_game_whose_events_never_list_its_start_shows_none_and_says_so_at_its_end() 
     assert_eq!(start_left(&r), None);
     env.session("EndOfGame", 2400, 77);
     tick_until(&mut r, &mut env, t0, 30_000, 32_000);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(game.contains("Game over"), "{game}");
     let clock =
         "Clock: first answer 0.00 at 0.0 s; running from 2.00 at 2.0 s; GameStart not listed; not due\n";
@@ -941,7 +941,7 @@ fn a_game_back_from_a_reconnect_past_a_minute_says_so_and_shows_no_start() {
     env.running(ms(t0, 128_000), 128.0);
     tick_until(&mut r, &mut env, t0, 128_000, 132_000);
     assert_eq!(start_left(&r), None);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert_eq!(game.matches("Start not shown: the game came back at 2:10 of the game").count(), 1, "{game}");
     let clock = "Clock: first answer 0.00 at 0.0 s; running from 2.00 at 2.0 s; GameStart 0.00; came back at game 130.00\n";
     assert_eq!(game.matches(clock).count(), 1, "{game}");
@@ -965,7 +965,7 @@ fn a_start_due_but_held_by_cards_to_the_game_s_end_says_it_was_due() {
     assert!(r.start.open() && r.start.shown_into().is_none() && start_left(&r).is_none(), "due, held");
     env.session("EndOfGame", 2400, 77);
     tick_until(&mut r, &mut env, t0, 12_000, 14_000);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(game.contains("Game over"), "{game}");
     assert_eq!(game.matches("; GameStart 0.00; due at game 10.00\n").count(), 1, "{game}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -1046,7 +1046,7 @@ fn a_weapon_of_destiny_pick_on_the_first_cards_starts_with_its_part_once_the_pic
     env.screen = Some(capture_of(&screen_with_cards(false)).0);
     tick_at(&mut r, &mut env, ms(t0, 6_400));
     assert_eq!((r.overlay().cards.len(), r.overlay().combo), (0, None), "no Start before the pick");
-    assert!(!read_log(&dir, "game-").contains("Start:"), "no Start line yet");
+    assert!(!this_game(&dir).contains("Start:"), "no Start line yet");
     for at in [6_600, 6_800, 7_000, 7_200] {
         tick_at(&mut r, &mut env, ms(t0, at));
     }
@@ -1054,14 +1054,14 @@ fn a_weapon_of_destiny_pick_on_the_first_cards_starts_with_its_part_once_the_pic
     let combo = r.overlay().combo.expect("the Start once the pick lands");
     assert_eq!((combo.title.as_str(), combo.destiny), ("Start", true));
     assert_eq!(start_left(&r), left(&[("Needlessly Large Rod", 1)]));
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     let picked = game.find("Picked Weapon of Destiny").expect(&game);
     let said = game.find("Start: Needlessly Large Rod (Destiny) (at 0:16 of the game)").expect(&game);
     assert!(picked < said, "the pick, then the Start: {game}");
     env.build_with(3, false, &[(1058, 1)]);
     tick_at(&mut r, &mut env, ms(t0, 9_000));
     assert_eq!(r.overlay(), Overlay::default());
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert_eq!(game.matches("Start gone: all bought").count(), 1, "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1089,14 +1089,14 @@ fn with_two_destiny_items_the_start_says_both_parts_and_either_one_bought_ends_i
         let combo = r.overlay().combo.expect("the Start once the pick lands");
         assert_eq!((combo.title.as_str(), combo.destiny, combo.leads.len()), ("Start", true, 2));
         assert_eq!(start_left(&r), left(&[("Needlessly Large Rod", 1), ("Hextech Alternator", 1)]));
-        let game = read_log(&dir, "game-");
+        let game = this_game(&dir);
         let said =
             "Start: Needlessly Large Rod (Destiny); or Hextech Alternator (Destiny) (at 0:16 of the game)";
         assert!(game.contains(said), "{game}");
         env.build_with(3, false, &[(part, 1)]);
         tick_at(&mut r, &mut env, ms(t0, 9_000));
         assert_eq!(r.overlay(), Overlay::default(), "{name}");
-        let game = read_log(&dir, "game-");
+        let game = this_game(&dir);
         assert_eq!(game.matches("Start gone: all bought").count(), 1, "{name}: {game}");
         assert!(!game.contains("Start gone: bought"), "{name}: either part is the Start done: {game}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -1126,11 +1126,11 @@ fn with_the_destiny_start_another_buy_ends_it() {
     assert_eq!(start_left(&r), left(&[("Needlessly Large Rod", 1)]));
     // Passes with the Start showing and nothing changed: the `Start:` line already said the part.
     tick_until(&mut r, &mut env, t0, at, at + 1_000);
-    assert!(!read_log(&dir, "game-").contains("Start now:"), "{}", read_log(&dir, "game-"));
+    assert!(!this_game(&dir).contains("Start now:"), "{}", this_game(&dir));
     env.build_with(3, false, &[(1056, 1)]);
     tick_until(&mut r, &mut env, t0, at + 1_000, at + 3_500);
     assert_eq!(r.overlay().combo.filter(|c| c.title == "Start"), None);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert_eq!(game.matches("Start gone: bought Doran's Ring").count(), 1, "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1150,10 +1150,10 @@ fn a_priced_buy_before_the_destiny_pick_lands_ends_the_start_on_that_pass() {
     for at in [6_400, 6_600, 6_800, 7_000] {
         tick_at(&mut r, &mut env, ms(t0, at));
     }
-    assert!(!read_log(&dir, "game-").contains("Start not shown"), "the pick hasn't landed");
+    assert!(!this_game(&dir).contains("Start not shown"), "the pick hasn't landed");
     tick_at(&mut r, &mut env, ms(t0, 7_200));
     assert_eq!(r.tracker.known(), vec![augur_core::styles::WEAPON_OF_DESTINY]);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert_eq!(game.matches("Start not shown: bought Doran's Ring first").count(), 1, "{game}");
     assert!(!game.contains("Start:"), "no Start line: {game}");
     assert_eq!(r.overlay().combo.filter(|c| c.title == "Start"), None);
@@ -1172,7 +1172,7 @@ fn destiny_game_hidden<'a>(
     let at = hide(&mut r, &mut env, ocr, t0, 1_200);
     tick_until(&mut r, &mut env, t0, at, 3_000);
     assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Dagger", 2)]), "the usual Start");
-    assert!(read_log(&dir, "game-").contains("Start: Doran's Ring, Dagger ×2"));
+    assert!(this_game(&dir).contains("Start: Doran's Ring, Dagger ×2"));
     (r, env, dir, t0, 3_000)
 }
 
@@ -1188,7 +1188,7 @@ fn a_usual_start_with_a_priced_buy_then_a_late_destiny_pick_ends_on_that_pass() 
     tick_until(&mut r, &mut env, t0, 5_000, 6_000);
     let at = pick_first_and_close(&mut r, &mut env, t0, 6_000);
     assert_eq!(r.tracker.known(), vec![augur_core::styles::WEAPON_OF_DESTINY], "{at}");
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert_eq!(game.matches("Start gone: bought Doran's Ring").count(), 1, "{game}");
     assert!(!game.contains("Start now:"), "{game}");
     assert_eq!(r.overlay().combo.filter(|c| c.title == "Start"), None);
@@ -1207,11 +1207,11 @@ fn on_a_destiny_start_a_small_buy_leaves_the_part_to_buy() {
     env.build_with(3, false, &[(1036, 1)]);
     tick_until(&mut r, &mut env, t0, at, at + 2_500);
     assert_eq!(start_left(&r), left(&[("Needlessly Large Rod", 1)]), "still the Start with the part");
-    assert!(!read_log(&dir, "game-").contains("Start gone"), "{}", read_log(&dir, "game-"));
+    assert!(!this_game(&dir).contains("Start gone"), "{}", this_game(&dir));
     env.build_with(3, false, &[(1036, 1), (1058, 1)]);
     tick_until(&mut r, &mut env, t0, at + 2_500, at + 5_000);
     assert_eq!(r.overlay().combo.filter(|c| c.title == "Start"), None);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert_eq!(game.matches("Start gone: all bought").count(), 1, "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1228,7 +1228,7 @@ fn a_small_buy_before_the_destiny_pick_leaves_the_destiny_start() {
     tick_until(&mut r, &mut env, t0, at, at + 1_000);
     assert_eq!(r.tracker.known(), vec![augur_core::styles::WEAPON_OF_DESTINY]);
     assert_eq!(start_left(&r), left(&[("Needlessly Large Rod", 1)]));
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(game.contains("Start: Needlessly Large Rod (Destiny) (at "), "{game}");
     assert!(!game.contains("Start not shown") && !game.contains("Start gone"), "{game}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -1249,7 +1249,7 @@ fn without_a_destiny_pick_an_unpriced_buy_off_the_usual_sets_ends_the_start() {
     env.build_with(3, false, &[(1001, 1)]);
     tick_until(&mut r, &mut env, t0, at, at + 2_500);
     assert_eq!(r.overlay().combo.filter(|c| c.title == "Start"), None);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert_eq!(game.matches("Start gone: bought Boots").count(), 1, "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1264,12 +1264,12 @@ fn a_destiny_pick_that_lands_after_the_start_line_says_what_it_shows_now_once() 
     tick_until(&mut r, &mut env, t0, at, at + 4_000);
     assert_eq!(start_left(&r), left(&[("Needlessly Large Rod", 1)]));
     assert!(r.overlay().combo.is_some_and(|c| c.destiny));
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert_eq!(game.matches("Start now: Needlessly Large Rod (Destiny)").count(), 1, "{game}");
     assert_eq!(game.matches("Start: ").count(), 1, "the one Start line: {game}");
     env.build_with(3, false, &[(1058, 1)]);
     tick_until(&mut r, &mut env, t0, at + 4_000, at + 6_500);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert_eq!(game.matches("Start gone: all bought").count(), 1, "{game}");
     assert_eq!(game.matches("Start now:").count(), 1, "{game}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -1285,10 +1285,10 @@ fn with_two_sets_and_destiny_the_start_judges_only_destiny_s_part() {
     assert_eq!((combo.title.as_str(), combo.destiny, combo.rows.is_empty()), ("Start", true, true));
     assert_eq!(start_left(&r), left(&[("Needlessly Large Rod", 1)]));
     tick_until(&mut r, &mut env, t0, at, at + 1_000);
-    assert!(!read_log(&dir, "game-").contains("Start now:"), "{}", read_log(&dir, "game-"));
+    assert!(!this_game(&dir).contains("Start now:"), "{}", this_game(&dir));
     env.build_with(3, false, &[(1036, 1)]);
     tick_until(&mut r, &mut env, t0, at + 1_000, at + 3_500);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(!game.contains("Start now:"), "{game}");
     assert_eq!(game.matches("Start gone: bought Long Sword").count(), 1, "{game}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -1306,7 +1306,7 @@ fn destiny_picked_after_the_start_was_bought_changes_nothing() {
     assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Dagger", 2)]));
     env.build_with(3, false, &[(1056, 1), (1042, 2)]);
     tick_until(&mut r, &mut env, t0, at, 10_000);
-    assert!(read_log(&dir, "game-").contains("Start gone: all bought"));
+    assert!(this_game(&dir).contains("Start gone: all bought"));
     // Later cards: Weapon of Destiny shared with the first, the others new.
     *ocr.0.borrow_mut() =
         vec![line("Weapon of Destiny", 0.26), line("Mystic Punch", 0.5), line("Blade Waltz", 0.74)];
@@ -1316,7 +1316,7 @@ fn destiny_picked_after_the_start_was_bought_changes_nothing() {
     tick_until(&mut r, &mut env, t0, at, at + 3_000);
     assert!(r.tracker.known().contains(&augur_core::styles::WEAPON_OF_DESTINY));
     assert_eq!(r.overlay().combo.filter(|c| c.title == "Start"), None);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert_eq!(game.matches("Start: ").count(), 1, "{game}");
     assert_eq!(game.matches("Start gone").count(), 1, "{game}");
     assert!(!game.contains("Start now:") && !game.contains("Start not shown"), "{game}");
@@ -1339,7 +1339,7 @@ fn a_start_past_four_items_says_how_many_more_come_as_you_buy() {
     styles.champions.get_mut(&1).unwrap().builds[0].starters = vec![1001, 1056, 1042, 1042, 1036, 1054, 1055];
     start_game_with(&mut r, &mut env, t0, 0.0, &[], styles);
     tick_until(&mut r, &mut env, t0, 0, 10_000);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     let line =
         "Start: Boots, Doran's Ring, Dagger ×2, Long Sword, and 2 more as you buy (at 0:10 of the game)\n";
     assert!(game.contains(line), "{game}");

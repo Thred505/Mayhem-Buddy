@@ -8,19 +8,7 @@ impl<'a> Runner<'a> {
         if let Some(h) = self.history.take() {
             self.say(&format!("A new game started before the match history had game {}", h.game_id));
         }
-        // The folder may have been deleted while Augur ran; a failure shows as the log's.
-        let _ = std::fs::create_dir_all(&self.logs);
-        let path = self.logs.join(format!("game-{}.log", stamp_after(&self.logs, "game-")));
-        match Log::at(&path, false, false) {
-            Ok(log) => {
-                self.game_log = Some(log.capped(self.log_cap));
-                let _ = keep_newest(&self.logs, "game-", ".log", GAME_LOGS);
-            }
-            Err(e) => {
-                self.game_log = None;
-                self.say(&format!("Couldn't start a game log: {e}"));
-            }
-        }
+        self.logs_for_game();
         self.say("Mayhem game started");
         let id = self.watcher.game().and_then(|g| g.id);
         // The same game started again (the client and the game lost a moment) isn't a new game, and
@@ -185,10 +173,7 @@ impl<'a> Runner<'a> {
             Some(game_id) => {
                 self.history = Some(HistoryCheck { game_id, picks, tries: 0, at: now + HISTORY_TRIES[0] })
             }
-            None => {
-                self.say("The client gave no game id, so there is no match history check");
-                self.game_log = None;
-            }
+            None => self.say("The client gave no game id, so there is no match history check"),
         }
     }
 
@@ -281,7 +266,6 @@ impl<'a> Runner<'a> {
             self.say(line);
         }
         self.history = None;
-        self.game_log = None;
     }
 
     /// The pick check's lines: how many match, one per recorded pick, and the history's picks left

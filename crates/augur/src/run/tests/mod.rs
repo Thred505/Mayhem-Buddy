@@ -434,6 +434,15 @@ pub fn read_log(dir: &Path, prefix: &str) -> String {
     files.last().map(|p| std::fs::read_to_string(p).unwrap()).unwrap_or_default()
 }
 
+/// This game's lines in augur.log: from its last "Mayhem game started" line on. Empty before a
+/// game has started.
+pub fn this_game(dir: &Path) -> String {
+    let augur = read_log(dir, "augur.log");
+    let Some(at) = augur.rfind(" Mayhem game started\n") else { return String::new() };
+    let start = augur[..at].rfind('\n').map_or(0, |n| n + 1);
+    augur[start..].to_string()
+}
+
 fn lock() -> Lockfile {
     Lockfile { port: 52314, password: "pw".into() }
 }

@@ -50,12 +50,12 @@ fn hidden_cards_say_so_and_keep_the_hook() {
     let at = hide(&mut r, &mut env, &ocr, t0, 0);
     assert!(r.tracker.hidden() && env.listening, "hidden keeps the hook");
     assert_eq!(r.tracker.picks(), &[]);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(game.contains("Cards hidden with no card clicked (0 clicks elsewhere): not a pick"), "{game}");
     assert!(!game.contains("unknown pick"), "{game}");
     unhide(&mut env, &ocr);
     tick_until(&mut r, &mut env, t0, at, at + 300);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(game.contains("The same cards are back") && !game.contains("that close wasn't a pick"), "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -98,7 +98,7 @@ fn a_click_long_into_a_hide_counts_at_the_next_look() {
     assert_eq!(looks(&env), before, "no look before the pace's");
     tick_until(&mut r, &mut env, t0, hidden + 30_450, hidden + 30_550);
     assert_eq!(looks(&env) - before, 1);
-    assert!(read_log(&dir, "game-").contains("Clicked card 2"));
+    assert!(this_game(&dir).contains("Clicked card 2"));
     ocr.0.borrow_mut().clear();
     close_cards(&mut r, &mut env, t0, hidden + 30_550);
     assert_eq!(r.tracker.picks(), &[Pick::Known(2)]);
@@ -117,7 +117,7 @@ fn a_click_as_the_cards_go_is_the_pick_after_twenty_seconds_and_their_return_und
     r.tick(&mut env, ms(t0, 200));
     env.clicks = vec![(960, 450)];
     let gone = close_cards(&mut r, &mut env, t0, 200);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(
         game.contains("Cards hidden right after a click on card 2: that's the pick unless they come back"),
         "{game}"
@@ -125,7 +125,7 @@ fn a_click_as_the_cards_go_is_the_pick_after_twenty_seconds_and_their_return_und
     assert_eq!(r.tracker.picks(), &[]);
     // The watch ends with no Back: that click was the pick, for the notes; the hook stays on.
     tick_until(&mut r, &mut env, t0, gone, 21_500);
-    assert!(read_log(&dir, "game-").contains("Picked Sneakerhead (clicked as the cards went out of view)"));
+    assert!(this_game(&dir).contains("Picked Sneakerhead (clicked as the cards went out of view)"));
     assert_eq!(r.tracker.picks(), &[Pick::Known(2)]);
     assert!(r.tracker.hidden() && env.listening, "still hidden, the hook on");
     // Past the fast window, at the heartbeat: find a look, then click 100 ms after it, with the
@@ -143,7 +143,7 @@ fn a_click_as_the_cards_go_is_the_pick_after_twenty_seconds_and_their_return_und
     assert_eq!(looks(&env), before, "no look within half a second of the last");
     tick_until(&mut r, &mut env, t0, at + 450, at + 550);
     assert_eq!(looks(&env) - before, 1, "the click's look, at the floor");
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(
         game.contains("The same cards are back: that close wasn't a pick") && game.contains("Clicked card 1"),
         "{game}"
@@ -210,7 +210,7 @@ fn a_failed_capture_while_hidden_drops_the_click_held_for_the_next_look() {
     tick_until(&mut r, &mut env, t0, at, at + 250);
     unhide(&mut env, &ocr);
     tick_until(&mut r, &mut env, t0, at + 250, at + 700);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(game.contains("The same cards are back") && !game.contains("Clicked card 2"), "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -227,7 +227,7 @@ fn hidden_cards_that_never_come_back_are_an_unknown_pick_at_the_game_s_end() {
     env.hook_late = 16;
     env.session("EndOfGame", 2400, 77);
     tick_until(&mut r, &mut env, t0, at, at + 2_000);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     let unknown =
         game.find("Cards closed without a click on a card (0 clicks elsewhere): unknown pick").expect(&game);
     assert!(unknown < game.find("Game over").expect(&game), "{game}");
@@ -240,15 +240,9 @@ fn hidden_cards_that_never_come_back_are_an_unknown_pick_at_the_game_s_end() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The lines of `text` past their date and time.
-fn said(text: &str) -> Vec<&str> {
-    text.lines().map(|l| l.get(20..).unwrap_or(l)).collect()
-}
-
 #[test]
-fn every_line_of_a_game_s_log_is_in_augur_log_too() {
-    // A game with a hide and the hook's counts (no match history here: its tries just run out),
-    // then one with card reading off.
+fn a_game_s_lines_are_all_in_augur_log_and_no_game_log_is_written() {
+    // A game with a hide and the hook's counts, then one with card reading off.
     let dir = logs_dir("run-game-log-in-augur");
     let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
     let t0 = Instant::now();
@@ -257,32 +251,26 @@ fn every_line_of_a_game_s_log_is_in_augur_log_too() {
     (env.hook_events, env.hook_late) = (1234, 16);
     env.session("EndOfGame", 2400, 77);
     tick_until(&mut r, &mut env, t0, at, at + 2_000);
-    let first = read_log(&dir, "game-");
+    let first = this_game(&dir);
+    let over = first.find("Game over.").expect(&first);
+    for line in ["Cards hidden: 1 time, ", "Mouse hook: 1234 mouse events, the slowest reached Augur 16 ms"] {
+        assert!(first.find(line).expect(line) > over, "{line:?} after the game's end: {first}");
+    }
     r.reading_off();
-    // A running time: the session is read every 2 s, so each phase gets its own 2 s.
     let mut at = at + 2_000;
     for (phase, id) in [("Lobby", 0), ("InProgress", 78), ("EndOfGame", 78)] {
         env.session(phase, 2400, id);
         tick_until(&mut r, &mut env, t0, at, at + 2_000);
         at += 2_000;
     }
-    let second = read_log(&dir, "game-");
-    assert!(second.contains(" Mouse hook: no mouse events this game\n"), "game 2 ended: {second}");
-    assert_ne!(first, second, "two games, two logs");
-    let augur = read_log(&dir, "augur.log");
-    let augur = said(&augur);
-    for game in [&first, &second] {
-        // Each game log line is in augur.log, in the same order.
-        let mut rest = augur.iter();
-        for line in said(game) {
-            assert!(rest.any(|l| *l == line), "{line:?} isn't in augur.log after the lines before it");
-        }
-    }
-    for line in
-        ["Cards hidden: 1 time, ", "Mouse hook: 1234 mouse events", "Card reader: off (no English OCR)"]
-    {
-        assert!(augur.iter().any(|l| l.starts_with(line)), "{line:?} in augur.log");
-    }
+    let second = this_game(&dir);
+    assert!(second.contains(" Card reader: off (no English OCR)\n"), "{second}");
+    assert!(
+        second.contains(" Cards hidden: never\n")
+            && second.contains(" Mouse hook: no mouse events this game\n")
+    );
+    let names = names(&dir);
+    assert!(names.iter().all(|n| !n.starts_with("game-")), "no game log: {names:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -300,7 +288,7 @@ fn the_new_reader_lines_read_as_planned() {
     env.clicks = vec![(10, 10)];
     unhide(&mut env, &ocr);
     tick_until(&mut r, &mut env, t0, 400, 1_000);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(
         game.contains(
             "Click outside the cards at x 0.005, y 0.009 of the game window, made while they were out of view"
@@ -314,7 +302,7 @@ fn the_new_reader_lines_read_as_planned() {
     env.clicks = vec![(960, 450)];
     unhide(&mut env, &ocr);
     tick_until(&mut r, &mut env, t0, 1_600, 5_000);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(
         game.contains(
             "Clicked card 2 at x 0.500, y 0.417 of the game window, made while they were out of view\n"
@@ -325,7 +313,7 @@ fn the_new_reader_lines_read_as_planned() {
     // The game ends with the hook having seen nothing.
     env.session("EndOfGame", 2400, 77);
     tick_until(&mut r, &mut env, t0, 5_000, 7_000);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(game.contains("Mouse hook: no mouse events this game"), "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -338,7 +326,7 @@ fn a_game_without_a_hide_says_so() {
     let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
     env.session("EndOfGame", 2400, 77);
     tick_until(&mut r, &mut env, t0, 0, 2_000);
-    assert!(read_log(&dir, "game-").contains("Cards hidden: never"));
+    assert!(this_game(&dir).contains("Cards hidden: never"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -354,7 +342,7 @@ fn hidden_cards_followed_by_other_cards_are_an_unknown_pick_before_the_new_cards
         vec![line("Blade Waltz", 0.26), line("Mystic Punch", 0.5), line("Sneakerhead", 0.74)];
     env.screen = Some(capture_of(&screen_with_cards(true)).0);
     tick_until(&mut r, &mut env, t0, at, at + 400);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(game.find("unknown pick").expect(&game) < game.rfind("Cards: ").unwrap(), "{game}");
     assert_eq!(r.tracker.picks(), &[Pick::Unknown]);
     let _ = std::fs::remove_dir_all(&dir);
@@ -370,14 +358,14 @@ fn clicks_outside_the_cards_say_where_they_landed_five_times_a_screen() {
     // five more.
     env.clicks = vec![(1301, 712), (10, 10), (20, 10), (30, 10), (40, 10), (50, 10), (60, 10)];
     tick_until(&mut r, &mut env, t0, 0, 300);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(game.contains("Click outside the cards at x 0.678, y 0.659 of the game window"), "{game}");
     assert_eq!(game.matches("Click outside the cards").count(), 5, "{game}");
     env.clicks = vec![(960, 450)];
     tick_until(&mut r, &mut env, t0, 300, 500);
     ocr.0.borrow_mut().clear();
     close_cards(&mut r, &mut env, t0, 500);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     let more = game.find("…and 2 more clicks outside the cards").expect(&game);
     assert!(more < game.find("Picked Sneakerhead").expect(&game), "{game}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -395,7 +383,7 @@ fn a_click_on_a_card_s_edge_chooses_it() {
     tick_until(&mut r, &mut env, t0, 0, 300);
     ocr.0.borrow_mut().clear();
     close_cards(&mut r, &mut env, t0, 300);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert_eq!(game.matches("Clicked card 2").count(), 2, "{game}");
     assert!(
         game.contains(
@@ -418,7 +406,7 @@ fn card_clicks_say_where_they_landed_and_how_they_were_made() {
     let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
     env.clicks = vec![(592, 450)];
     tick_until(&mut r, &mut env, t0, 0, 200);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(game.contains("Clicked card 1 at x 0.308, y 0.417 of the game window\n"), "{game}");
     let _ = std::fs::remove_dir_all(&dir);
     // After an unread look (a tooltip over the titles: one name read), card 3's center.
@@ -431,7 +419,7 @@ fn card_clicks_say_where_they_landed_and_how_they_were_made() {
     tick_until(&mut r, &mut env, t0, 0, 200);
     env.clicks = vec![(1328, 450)];
     tick_until(&mut r, &mut env, t0, 200, 400);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(
         game.contains("Clicked card 3 at x 0.692, y 0.417 of the game window, with the cards unread\n"),
         "{game}"
@@ -462,7 +450,7 @@ fn a_click_on_the_shop_after_a_pick_doesnt_change_it() {
     env.clicks = vec![(960, 450)];
     tick_until(&mut r, &mut env, t0, 1_000, 1_200);
     close_cards(&mut r, &mut env, t0, 1_200);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(game.contains("Click outside the cards at x 0.625, y 0.975 of the game window\n"), "{game}");
     assert!(
         game.contains(
@@ -483,10 +471,10 @@ fn a_card_read_late_is_logged_once() {
     let ocr = Script(std::cell::RefCell::new(vec![line("Mystic Punch", 0.26), line("Sneakerhead", 0.5)]));
     let t0 = Instant::now();
     let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
-    assert!(read_log(&dir, "game-").contains("| (unread)"));
+    assert!(this_game(&dir).contains("| (unread)"));
     *ocr.0.borrow_mut() = three_cards().0.unwrap();
     tick_until(&mut r, &mut env, t0, 0, 12_000);
-    assert_eq!(read_log(&dir, "game-").matches("Card 3 read: Symphony of War").count(), 1);
+    assert_eq!(this_game(&dir).matches("Card 3 read: Symphony of War").count(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -518,7 +506,7 @@ fn reads_the_cards_tracks_a_click_and_records_the_pick() {
     r.tick(&mut env, ms(t0, 1200));
     assert!(!env.listening);
     assert_eq!(r.status(), Status::InGame);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     for line in [
         "Cards: S 54.2% Mystic Punch | B 49.8% Sneakerhead | few games Symphony of War",
         "Clicked card 2",
@@ -531,7 +519,7 @@ fn reads_the_cards_tracks_a_click_and_records_the_pick() {
     assert_eq!(r.tick(&mut env, ms(t0, 2000)), ms(t0, 2500));
     env.session("EndOfGame", 2400, 77);
     r.tick(&mut env, ms(t0, 4000));
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(game.contains("Card reader: 8 looks ("), "{game}");
     assert!(game.contains("), 1 of them read text ("), "{game}");
     assert!(
@@ -566,7 +554,7 @@ fn a_reroll_clears_the_click_and_a_close_without_a_choice_is_unknown() {
     *ocr.0.borrow_mut() = vec![line("Blade Waltz", 0.26), line("Mystic Punch", 0.5)];
     env.screen = Some(capture_of(&screen_with_cards(true)).0);
     tick_until(&mut r, &mut env, t0, at, at + 500);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     for line in [
         "Clicked card 2",
         "Reroll, card 2: Sneakerhead -> Blade Waltz. Cards: S Mystic Punch | A Blade Waltz | few games Symphony of War",
@@ -611,7 +599,7 @@ fn play_styles_add_notes_the_lines_above_the_cards_and_what_to_buy_while_dead() 
     env.build(7, true);
     r.tick(&mut env, ms(t0, level7 + 2000));
     r.tick(&mut env, ms(t0, level7 + 4000)); // still dead: said once
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     for line in [
         "Live stats: abilityHaste, critChance",
         "Cards: S Mystic Punch, unlocks Punch loop | B Sneakerhead | few games Symphony of War",
@@ -646,7 +634,7 @@ fn the_card_reasons_add_why_a_card_stands_out_on_your_champion() {
     in_mayhem_game(&mut env);
     env.screen = Some(capture_of(&screen_with_cards(true)).0);
     r.tick(&mut env, t0);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     let line = format!("Cards: S Eureka, {why} | B Sneakerhead | few games Symphony of War");
     assert!(game.contains(&line), "{line:?} in\n{game}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -665,7 +653,7 @@ fn live_stats_wait_for_an_answer_that_has_them() {
     env.build(3, false);
     r.tick(&mut env, ms(t0, 4000));
     r.tick(&mut env, ms(t0, 6000));
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert_eq!(game.matches("Live stats: none yet").count(), 1, "{game}");
     assert_eq!(game.matches("Live stats: abilityHaste, critChance").count(), 1, "{game}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -699,7 +687,7 @@ fn a_stale_build(client: Rect) {
     for step in 0..3 {
         r.tick(&mut env, ms(t0, later + step * 200));
     }
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(game.contains("Cards: B Sneakerhead, builds Punch loop (2 of 2) | A Blade Waltz"), "{game}");
     assert!(!game.contains("+60 haste → 145"), "{game}");
     let said = if block { "Plan on the left:" } else { "Above the cards:" };
@@ -751,7 +739,7 @@ fn saved_card_images_are_removed_at_startup_and_when_a_game_ends() {
     env.session("EndOfGame", 2400, 77);
     r.tick(&mut env, ms(t0, 2000));
     assert!(!dir.join("band-003.png").exists(), "this game's images go when it ends");
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(game.contains("Removed 1 saved card image"), "{game}");
     assert!(!game.contains("Removed 1 saved card images"));
     let _ = std::fs::remove_dir_all(&dir);
@@ -775,7 +763,7 @@ fn four_cards_are_shown_and_their_fourth_frame_takes_a_click() {
     env.clicks = vec![(1512, 450)];
     r.tick(&mut env, ms(t0, 500));
     close_cards(&mut r, &mut env, t0, 500);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     for line in [
         "Cards: S Mystic Punch | B Sneakerhead | few games Symphony of War | A Blade Waltz",
         "Clicked card 4",
@@ -802,7 +790,7 @@ fn clicks_made_while_league_is_behind_are_dropped() {
     r.tick(&mut env, ms(t0, 500));
     env.window = front;
     close_cards(&mut r, &mut env, t0, 500);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(game.contains("Cards hidden with no card clicked (0 clicks elsewhere): not a pick"), "{game}");
     assert!(!game.contains("Clicked card"), "{game}");
     assert_eq!(r.tracker.picks(), &[]);
@@ -825,7 +813,7 @@ fn says_once_per_game_that_the_mouse_hook_was_refused() {
     // Hidden cards keep the cards-up pace for a while.
     r.tick(&mut env, ms(t0, at + 500));
     assert!(r.tracker.cards_up(), "the same cards back");
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     let line = "The mouse hook was refused, so picks will be unknown";
     assert_eq!(game.matches(line).count(), 1, "{game}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -862,7 +850,7 @@ fn says_once_per_game_that_a_full_read_found_cards_the_pixel_check_missed() {
     }
     assert!(r.tracker.cards_up(), "the next full read found them too");
     let said = "Cards read though the pixel check missed them";
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert_eq!(game.matches(said).count(), 1, "{game}");
     // The game ends and another starts, on the same screen: said again, once.
     env.session("EndOfGame", 2400, 77);
@@ -874,12 +862,9 @@ fn says_once_per_game_that_a_full_read_found_cards_the_pixel_check_missed() {
         now = r.tick(&mut env, now);
     }
     assert!(r.tracker.cards_up(), "the second game's full read found them");
-    let games = std::fs::read_dir(&dir)
-        .unwrap()
-        .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("game-"))
-        .count();
+    let games = read_log(&dir, "augur.log").matches(" Mayhem game started\n").count();
     assert_eq!(games, 2);
-    let second = read_log(&dir, "game-");
+    let second = this_game(&dir);
     assert_eq!(second.matches(said).count(), 1, "{second}");
 }
 
@@ -900,7 +885,7 @@ fn the_unknown_pick_line_counts_the_clicks_outside_the_cards() {
     *ocr.0.borrow_mut() = vec![line("Blade Waltz", 0.26), line("Mystic Punch", 0.5)];
     env.screen = Some(capture_of(&screen_with_cards(true)).0);
     tick_until(&mut r, &mut env, t0, at, at + 500);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(
         game.contains("Cards closed without a click on a card (2 clicks elsewhere): unknown pick"),
         "{game}"
@@ -943,7 +928,7 @@ fn a_full_read_that_finds_nothing_counts_as_reading_text() {
     tick_until(&mut r, &mut env, t0, 0, 31_000);
     env.session("EndOfGame", 2400, 77);
     tick_until(&mut r, &mut env, t0, 31_000, 32_000);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(game.contains("), 1 of them read text ("), "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -963,7 +948,7 @@ fn the_game_s_end_puts_a_slow_capture_under_capture() {
     tick_until(&mut r, &mut env, t0, 4_000, 10_000);
     env.session("EndOfGame", 2400, 77);
     tick_until(&mut r, &mut env, t0, 10_000, 12_000);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     let line = game.lines().find_map(|l| l.find("Card reader time: ").map(|at| &l[at..])).expect(&game);
     let average = |what: &str| -> f64 {
         let after = line.split(&format!("{what} ")).nth(1).expect(line);
@@ -985,7 +970,7 @@ fn a_new_game_does_not_start_with_the_last_game_s_capture_failure() {
     in_mayhem_game(&mut env);
     env.screen = None;
     tick_until(&mut r, &mut env, t0, 0, 2_000);
-    assert!(read_log(&dir, "game-").contains("Capture failed"));
+    assert!(this_game(&dir).contains("Capture failed"));
     env.session("EndOfGame", 2400, 77);
     tick_until(&mut r, &mut env, t0, 2_000, 4_000);
     // Captures work again before the next game.
@@ -997,7 +982,7 @@ fn a_new_game_does_not_start_with_the_last_game_s_capture_failure() {
         at += 2_000;
     }
     tick_until(&mut r, &mut env, t0, at, at + 2_000);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(game.contains("Mayhem game started"), "{game}");
     assert!(!game.contains("Capture failed") && !game.contains("Capture working again"), "{game}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -1017,7 +1002,7 @@ fn a_window_too_small_for_a_capture_area_is_a_failed_capture_not_a_look() {
     tick_until(&mut r, &mut env, t0, 0, 2_000);
     assert!(!env.asked.iter().any(|a| a == "capture"), "{:?}", env.asked);
     assert!(r.tracker.slots().is_none(), "no cards read from it");
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert_eq!(game.matches("Capture failed").count(), 1, "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }

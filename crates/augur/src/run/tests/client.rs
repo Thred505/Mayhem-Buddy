@@ -238,11 +238,11 @@ fn fullscreen_chosen_mid_game_hides_the_overlay_and_says_so() {
     assert_eq!(r.status(), Status::SetBorderless);
     assert_eq!(r.overlay(), Overlay::default());
     assert_eq!(env.asked.iter().filter(|a| *a == GAME_SETTINGS).count(), 2);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     let line = "League is in Fullscreen now. Set it to Borderless (Settings > Video > Window Mode) so Augur can read the cards";
     assert_eq!(game.matches(line).count(), 1, "{game}");
     r.tick(&mut env, ms(t0, 20_000));
-    assert_eq!(read_log(&dir, "game-").matches(line).count(), 1, "said once");
+    assert_eq!(this_game(&dir).matches(line).count(), 1, "said once");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -399,10 +399,9 @@ fn says_once_a_game_that_league_took_too_long_to_answer() {
     let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
     env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));
     let line = "The game's data took over 0.75 s to answer; Augur keeps trying";
-    let said = |dir: &Path| {
-        (read_log(dir, "game-").matches(line).count(), read_log(dir, "augur.log").matches(line).count())
-    };
-    // No game id, so each game's log closes at its end.
+    let said =
+        |dir: &Path| (this_game(dir).matches(line).count(), read_log(dir, "augur.log").matches(line).count());
+    // No game id, so neither game waits for a pick check after its end.
     env.session("InProgress", 2400, 0);
     r.tick(&mut env, t0);
     // The Live Client refuses at first: that's no slow answer.
@@ -448,7 +447,7 @@ fn the_game_s_end_counts_its_requests_and_the_ones_that_ran_out_their_deadlines(
     let unconnected = lives(&env) - before;
     env.unconnected.clear();
     // A connect that runs out isn't the deadline's "took over" line.
-    let so_far = read_log(&dir, "game-");
+    let so_far = this_game(&dir);
     assert!(!so_far.contains("took over"), "{so_far}");
     env.timed_out = vec![LIVE_DATA.into()];
     for s in 3..=5 {
@@ -459,7 +458,7 @@ fn the_game_s_end_counts_its_requests_and_the_ones_that_ran_out_their_deadlines(
     env.session("EndOfGame", 2400, 0);
     r.tick(&mut env, ms(t0, 12_000));
     assert!(timed_out >= 1 && unconnected >= 1);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     let line = game.lines().find_map(|l| l.find("Game data: ").map(|at| &l[at..])).expect(&game);
     let end = format!(", {timed_out} timed out at 750 ms, {unconnected} couldn't connect within 250 ms");
     assert!(line.ends_with(&end), "{line}");

@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn a_mayhem_game_gets_its_own_log_and_a_pick_check_afterwards() {
+fn a_mayhem_game_is_logged_with_a_pick_check_afterwards() {
     let dir = logs_dir("game");
     let ocr = FakeOcr(None);
     let t0 = Instant::now();
@@ -33,9 +33,9 @@ fn a_mayhem_game_gets_its_own_log_and_a_pick_check_afterwards() {
         ),
     );
     r.tick(&mut env, ms(t0, 15_999));
-    assert!(read_log(&dir, "game-").contains("Game over"), "the check waits for its 10 s");
+    assert!(this_game(&dir).contains("Game over"), "the check waits for its 10 s");
     r.tick(&mut env, ms(t0, 16_000));
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     for line in [
         "Mayhem game started",
         "Champion: Annie",
@@ -115,7 +115,7 @@ fn gives_up_on_the_match_history_after_five_tries() {
     }
     let tries = env.asked.iter().filter(|a| a.as_str() == "/lol-match-history/v1/games/77").count();
     assert_eq!(tries, 5);
-    assert!(read_log(&dir, "game-").contains("The match history didn't have game 77; no pick check"));
+    assert!(this_game(&dir).contains("The match history didn't have game 77; no pick check"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -324,7 +324,7 @@ fn field_names_that_can_t_be_written_are_said_once() {
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
     let mut env = FakeEnv::default();
-    // The game's logs are open by the pick; the folder then takes no new file.
+    // augur.log is open by the pick; the folder then takes no new file.
     let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
     let mode = |m| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap();
     mode(0o555);
@@ -375,7 +375,7 @@ fn the_match_history_check_waits_out_a_client_that_is_restarting() {
     while now < ms(t0, 30_000) {
         now = r.tick(&mut env, now);
     }
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(game.contains("Pick check, game 77"), "{game}");
     assert!(!game.contains("didn't have game"), "{game}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -405,7 +405,7 @@ fn each_game_s_pick_check_looks_for_the_account_that_played_it() {
         while now < ms(t0, at + 8000) {
             now = r.tick(&mut env, now);
         }
-        let game = read_log(&dir, "game-");
+        let game = this_game(&dir);
         assert!(game.contains(&format!("Pick check, game {id}: 0 of 0 picks match")), "game {id}:\n{game}");
     }
     let reads = env.asked.iter().filter(|a| *a == CURRENT_SUMMONER).count();
@@ -414,12 +414,12 @@ fn each_game_s_pick_check_looks_for_the_account_that_played_it() {
 }
 
 #[test]
-fn clearing_the_logs_keeps_this_games_log_and_leaves_augur_log_one_line() {
+fn clearing_the_logs_takes_every_file_augur_made_and_leaves_augur_log_one_line() {
     let dir = logs_dir("clear");
     let ocr = FakeOcr(None);
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
-    // Earlier runs' and games' files, and one Augur doesn't make.
+    // An earlier version's game log, the last run's augur.log, a band, and a file Augur doesn't make.
     for (name, bytes) in [
         ("game-000000000000001.log", 1000),
         ("augur.old.log", 500),
@@ -431,20 +431,10 @@ fn clearing_the_logs_keeps_this_games_log_and_leaves_augur_log_one_line() {
     let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
     env.session("InProgress", 2400, 0);
     r.tick(&mut env, t0);
-    let games = || -> Vec<String> {
-        let mut v: Vec<String> = std::fs::read_dir(&dir)
-            .unwrap()
-            .filter_map(|e| e.ok()?.file_name().into_string().ok())
-            .filter(|n| n.starts_with("game-"))
-            .collect();
-        v.sort();
-        v
-    };
-    let this_game = games().pop().expect("this game's log");
-    assert_ne!(this_game, "game-000000000000001.log");
     assert_eq!(r.view().cleared, 0);
     r.clear_logs();
-    assert_eq!(games(), std::slice::from_ref(&this_game), "only this game's log is left");
+    let names = names(&dir);
+    assert!(names.iter().all(|n| !n.starts_with("game-")), "no game log is left: {names:?}");
     assert!(dir.join("notes.txt").exists() && !dir.join("augur.old.log").exists());
     assert!(!dir.join("band-000000000000002.png").exists());
     let augur = std::fs::read_to_string(dir.join("augur.log")).unwrap();
@@ -452,10 +442,10 @@ fn clearing_the_logs_keeps_this_games_log_and_leaves_augur_log_one_line() {
     // Three deleted, and augur.log emptied.
     assert!(augur.trim_end().ends_with("Logs cleared: 4 files, 0.0 MB"), "{augur}");
     assert_eq!(r.view().cleared, 1, "the main window sees it");
-    // This game's log goes on, and so does augur.log.
+    // augur.log goes on.
     r.say("After the clear");
-    assert!(read_log(&dir, &this_game).contains("After the clear"));
-    assert_eq!(std::fs::read_to_string(dir.join("augur.log")).unwrap().lines().count(), 2);
+    let augur = std::fs::read_to_string(dir.join("augur.log")).unwrap();
+    assert!(augur.ends_with(" After the clear\n") && augur.lines().count() == 2, "{augur}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -481,7 +471,7 @@ fn clear_logs_leaves_the_options_file_alone() {
 }
 
 #[test]
-fn keeps_twenty_game_logs() {
+fn games_leave_no_file_but_augur_log() {
     let dir = logs_dir("keep");
     let ocr = FakeOcr(None);
     let t0 = Instant::now();
@@ -494,11 +484,7 @@ fn keeps_twenty_game_logs() {
         r.tick(&mut env, ms(t0, g * 10_000 + 2000));
         std::thread::sleep(Duration::from_millis(2));
     }
-    let games = std::fs::read_dir(&dir)
-        .unwrap()
-        .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("game-"))
-        .count();
-    assert_eq!(games, 20);
+    assert_eq!(names(&dir), ["augur.log"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -521,12 +507,48 @@ fn a_logs_folder_that_cant_be_made_leaves_the_logs_off_and_the_game_followed() {
     env.screen = Some(capture_of(&screen_with_cards(true)).0);
     r.tick(&mut env, t0);
     assert_eq!(r.status(), Status::ReadingCards);
-    assert!(r.game_log.is_none(), "no game log either");
     env.clicks = vec![(960, 450)];
     r.tick(&mut env, ms(t0, 200));
     close_cards(&mut r, &mut env, t0, 200);
     assert_eq!(r.tracker.picks(), &[Pick::Known(2)]);
     assert!(!dir.exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn logs_off_at_startup_come_on_at_a_game_s_start_once_they_can() {
+    let root = logs_dir("logs-later");
+    std::fs::create_dir_all(&root).unwrap();
+    // A regular file in the logs folder's path: the folder can't be made, for now.
+    std::fs::write(root.join("file"), "not a folder").unwrap();
+    let dir = root.join("file").join("logs");
+    let ocr = FakeOcr(None);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    assert!(!r.view().logs_on);
+    let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+    env.session("InProgress", 2400, 0);
+    tick_until(&mut r, &mut env, t0, 0, 10_000);
+    assert!(!r.view().logs_on, "still can't: the game goes on");
+    // The way is clear mid-game: no tick tries again (one try a game's start), so the logs stay
+    // off, and nothing is made, until the next game starts.
+    std::fs::remove_file(root.join("file")).unwrap();
+    tick_until(&mut r, &mut env, t0, 10_000, 20_000);
+    assert!(!r.view().logs_on && !dir.exists(), "tried once a game, not once a tick");
+    env.session("EndOfGame", 2400, 0);
+    tick_until(&mut r, &mut env, t0, 20_000, 22_000);
+    assert!(!dir.exists());
+    env.session("InProgress", 2400, 0);
+    tick_until(&mut r, &mut env, t0, 22_000, 24_000);
+    assert!(r.view().logs_on, "the next game's start opened augur.log");
+    let augur = read_log(&dir, "augur.log");
+    let late = format!(
+        " Augur {}: following League. Logs on from this game: augur.log couldn't be made at startup\n",
+        env!("CARGO_PKG_VERSION")
+    );
+    let (on, started) =
+        (augur.find(&late).expect(&augur), augur.find(" Mayhem game started\n").expect(&augur));
+    assert!(on < started, "the version first: {augur}");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -578,7 +600,7 @@ fn a_game_s_end_says_its_resources_and_their_change_since_the_last_game() {
     env.session("EndOfGame", 2400, 77);
     tick_until(&mut r, &mut env, t0, 4_000, 6_000);
     let line = first.line(None);
-    let (game, augur) = (read_log(&dir, "game-"), read_log(&dir, "augur.log"));
+    let (game, augur) = (this_game(&dir), read_log(&dir, "augur.log"));
     assert_eq!((game.matches(&line).count(), augur.matches(&line).count()), (1, 1), "{game}");
     // After the reader's lines.
     assert!(game.find("Card reader: ").unwrap() < game.find(&line).unwrap(), "{game}");
@@ -684,7 +706,7 @@ fn the_start_line_follows_mayhem_game_started_and_is_said_once_a_game() {
     env.session("InProgress", 2400, 77);
     tick_until(&mut r, &mut env, t0, 0, 2_000);
     let line = crate::resources::start_line(&first, None);
-    let (game, augur) = (read_log(&dir, "game-"), read_log(&dir, "augur.log"));
+    let (game, augur) = (this_game(&dir), read_log(&dir, "augur.log"));
     assert_eq!((game.matches(&line).count(), augur.matches(&line).count()), (1, 1), "{augur}");
     // Right after the game's start.
     let after =
@@ -725,7 +747,7 @@ fn the_memory_line_follows_the_resources_line_once_a_game() {
     tick_until(&mut r, &mut env, t0, 0, 4_000);
     env.session("EndOfGame", 2400, 77);
     tick_until(&mut r, &mut env, t0, 4_000, 6_000);
-    let (game, augur) = (read_log(&dir, "game-"), read_log(&dir, "augur.log"));
+    let (game, augur) = (this_game(&dir), read_log(&dir, "augur.log"));
     for log in [&game, &augur] {
         assert_eq!(log.matches("Memory after the trim: ").count(), 1, "{log}");
         let at = |text: &str| log.find(text).unwrap_or_else(|| panic!("{text:?} in {log}"));
@@ -878,7 +900,7 @@ fn a_game_s_start_makes_the_ocr_engine_and_its_end_lets_it_go_before_the_heaps_t
         "OCR engine for this game: made in 60 ms, warmed in 25 ms; 99 MB of private memory with it (+2 MB)";
     assert_eq!(augur.matches(made).count(), 1, "{augur}");
     assert!(augur.find("Memory at the game's start").unwrap() < augur.find(made).unwrap(), "{augur}");
-    assert!(read_log(&dir, "game-").contains(made), "the game's log has it too");
+    assert!(this_game(&dir).contains(made), "in this game's lines");
     // The end's reads: before the trims, after the engine went, after the heaps' trim.
     let steps = [held(140 * MB, 150 * MB), held(120 * MB, 150 * MB), held(111 * MB, 150 * MB)];
     env.resources_after = steps.into_iter().collect();
@@ -897,7 +919,7 @@ fn a_game_s_start_makes_the_ocr_engine_and_its_end_lets_it_go_before_the_heaps_t
     let said = trim.line();
     let said = said.strip_suffix("; 0 ms in all").expect("the line ends with its time");
     assert!(said.contains("; 120 MB after the OCR engine was let go; 111 MB after the heaps'"), "{said}");
-    let (game, augur) = (read_log(&dir, "game-"), read_log(&dir, "augur.log"));
+    let (game, augur) = (this_game(&dir), read_log(&dir, "augur.log"));
     for log in [&game, &augur] {
         assert_eq!(log.matches(said).count(), 1, "{log}");
         let at = |text: &str| log.find(text).unwrap_or_else(|| panic!("{text:?} in {log}"));
@@ -1019,12 +1041,12 @@ fn a_game_whose_ocr_engine_couldn_t_be_made_reads_no_cards_until_an_engine_is_ma
         augur.contains("OCR engine for this game: none could be made; a read tries again every 5 s"),
         "{augur}"
     );
-    assert!(!read_log(&dir, "game-").contains("Cards: "), "no engine, no cards read");
+    assert!(!this_game(&dir).contains("Cards: "), "no engine, no cards read");
     env.session("EndOfGame", 2400, 77);
     tick_until(&mut r, &mut env, t0, 4_000, 6_000);
     env.session("InProgress", 2400, 78);
     tick_until(&mut r, &mut env, t0, 6_000, 10_000);
-    assert!(read_log(&dir, "game-").contains("Cards: "), "game 78 read its cards");
+    assert!(this_game(&dir).contains("Cards: "), "game 78 read its cards");
     assert_eq!(ocr.readies.get(), 2);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1186,7 +1208,7 @@ fn the_engine_is_made_before_the_game_s_first_read() {
     // In a game with the cards up from the first pass: that pass both starts the game and looks.
     overlay_game(&mut r, &mut env, true, false);
     tick_until(&mut r, &mut env, t0, 0, 4_000);
-    assert!(read_log(&dir, "game-").contains("Cards: "), "the cards were read");
+    assert!(this_game(&dir).contains("Cards: "), "the cards were read");
     assert_eq!(ocr.reads_without.get(), 0, "no read before the engine was made");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1213,59 +1235,6 @@ fn each_game_s_end_trims_once() {
     let augur = read_log(&dir, "augur.log");
     assert_eq!(augur.matches("Trim at the game's end").count(), 2, "{augur}");
     assert_eq!((ocr.readies.get(), ocr.releases.get(), env.trims), (2, 2, 2));
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn a_clock_set_back_keeps_the_new_games_logs() {
-    let dir = logs_dir("clock-back");
-    std::fs::create_dir_all(&dir).unwrap();
-    // Twenty game logs from later than now: the clock was set back since.
-    let later: Vec<String> = (0..20).map(|i| format!("game-9{i:014}.log")).collect();
-    for name in &later {
-        std::fs::write(dir.join(name), "later\n").unwrap();
-    }
-    let ocr = FakeOcr(None);
-    let t0 = Instant::now();
-    let mut r = Runner::new(&ocr, pack(), &dir, t0);
-    let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
-    // Two games, each with no game id, so its log closes at its end.
-    for g in 0..2 {
-        env.session("InProgress", 2400, 0);
-        r.tick(&mut env, ms(t0, g * 10_000));
-        env.session("EndOfGame", 2400, 0);
-        r.tick(&mut env, ms(t0, g * 10_000 + 2000));
-    }
-    let games: Vec<String> = names(&dir).into_iter().filter(|n| n.starts_with("game-")).collect();
-    assert_eq!(games.len(), 20, "{games:?}");
-    assert_eq!(games[..18], later[2..], "the two oldest went");
-    // The two games' logs sort last, in the order they were made, each from its first line.
-    for name in &games[18..] {
-        let game = std::fs::read_to_string(dir.join(name)).unwrap();
-        assert_eq!(game.lines().next().map(|l| &l[20..]), Some("Mayhem game started"), "{name}: {game}");
-        assert!(game.contains("Game over"), "{name}: {game}");
-    }
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn a_game_log_rolls_over_at_the_cap_like_augur_log() {
-    let dir = logs_dir("game-cap");
-    let ocr = FakeOcr(None);
-    let t0 = Instant::now();
-    let mut r = Runner::new(&ocr, pack(), &dir, t0).with_log_cap(300);
-    let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
-    env.session("InProgress", 2400, 77);
-    r.tick(&mut env, t0);
-    for i in 0..40 {
-        r.say(&format!("a line in the game, number {i:02}"));
-    }
-    let games: Vec<String> = names(&dir).into_iter().filter(|n| n.starts_with("game-")).collect();
-    assert_eq!(games.len(), 2, "{games:?}");
-    assert!(games[1].ends_with(".old.log") && games[1].starts_with(games[0].trim_end_matches(".log")));
-    let text = std::fs::read_to_string(dir.join(&games[0])).unwrap();
-    assert!(text.len() < 300 + 60, "{} bytes", text.len());
-    assert!(text.ends_with(" a line in the game, number 39\n"), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

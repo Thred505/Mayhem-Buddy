@@ -14,7 +14,7 @@ pub struct CardView {
 }
 
 impl CardView {
-    /// The grade as the game log writes it: "S 54.2%", "S" without a number, or "few games".
+    /// The grade as augur.log writes it: "S 54.2%", "S" without a number, or "few games".
     pub fn label(&self) -> String {
         match (self.tier, self.win_rate) {
             (Tier::FewGames | Tier::NoData, _) => "few games".to_string(),

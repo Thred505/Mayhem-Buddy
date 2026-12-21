@@ -888,7 +888,7 @@ mod tests {
     /// keeps between them (its resumption cache) fills in the first few and stays. Measured +0 B
     /// from request 20 to 100, in about 5 s in a debug build: on Linux each request waits ~45 ms for
     /// the server's delayed ack (the client's socket keeps Nagle on), which a Windows PC doesn't
-    /// (about 7 ms a request in its game logs). A leak of 256 bytes a request fails it at 20 KB.
+    /// (about 7 ms a request in its logs). A leak of 256 bytes a request fails it at 20 KB.
     #[test]
     fn a_hundred_requests_hold_nothing_more() {
         let api = LocalApi::with_root(&fixture("root.pem")).unwrap();

@@ -2,7 +2,7 @@
 //! mode switched mid-game, cards that can't be read or seen, a deleted logs folder, and fifty games
 //! in a row. Each test ticks the loop at the times it asks for, as `run` does.
 
-use super::tests::{CLIENT_576, FakeEnv, bench_pack, logs_dir, ms, pack, read_log};
+use super::tests::{CLIENT_576, FakeEnv, bench_pack, logs_dir, ms, pack, read_log, this_game};
 use super::*;
 use crate::watch::tests::{bands_differ, capture_of, line, retitled, screen_sized, screen_with_cards};
 use augur_core::matcher::Line;
@@ -444,8 +444,13 @@ fn files_in(dir: &Path) -> Vec<(String, u64)> {
     files
 }
 
-/// A name the app writes in the logs folder: augur.log and the last one, game logs with their
-/// rolled-over parts, saved title bands, and the Live Client's field names.
+/// The names in the logs folder, but the Live Client's field names.
+fn names_but_fields(dir: &Path) -> Vec<String> {
+    files_in(dir).into_iter().map(|(name, _)| name).filter(|n| !n.starts_with("live-fields-")).collect()
+}
+
+/// A name the app writes in the logs folder: augur.log and the last one, saved title bands, and the
+/// Live Client's field names.
 fn ours(name: &str) -> bool {
     let stamped = |rest: Option<&str>, ends: &[&str]| {
         rest.is_some_and(|rest| {
@@ -455,7 +460,6 @@ fn ours(name: &str) -> bool {
         })
     };
     matches!(name, "augur.log" | "augur.old.log")
-        || stamped(name.strip_prefix("game-"), &[".log", ".old.log"])
         || stamped(name.strip_prefix("band-"), &[".png"])
         || stamped(name.strip_prefix("live-fields-"), &[".txt"])
 }
@@ -485,7 +489,6 @@ fn three_failed_session_reads_keep_the_game() {
     assert_eq!(augur.matches("Mayhem game started").count(), 1, "{augur}");
     assert!(!augur.contains("Game over"), "{augur}");
     assert_eq!(r.tracker.picks(), &[Pick::Known(2)]);
-    assert_eq!(count(&dir, "game-"), 1);
     assert_eq!(r.status(), Status::InGame);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -522,7 +525,7 @@ fn a_closed_client_leaves_the_game_to_the_live_client() {
     e.env.session("EndOfGame", 2400, 77);
     history(&mut e.env, 77, &[2]);
     run_until(&mut r, &mut e, t0, &mut at, 80_000);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     for line in [
         "League client closed",
         "Cards: S Mystic Punch | B Sneakerhead | few games Symphony of War",
@@ -533,8 +536,8 @@ fn a_closed_client_leaves_the_game_to_the_live_client() {
     ] {
         assert!(game.contains(line), "{line:?} in\n{game}");
     }
-    assert_eq!(game.matches("Mayhem game started").count(), 1, "{game}");
-    assert_eq!(count(&dir, "game-"), 1);
+    let starts = read_log(&dir, "augur.log").matches("Mayhem game started").count();
+    assert_eq!(starts, 1, "the game didn't start again");
     assert!(!e.hooked);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -563,7 +566,7 @@ fn borderless_mid_game_starts_reading() {
     // Read every 10 s in a game: at 0, 10, 20, 30, 40 and 50 s.
     run_until(&mut r, &mut e, t0, &mut at, 60_000);
     assert_eq!(settings_reads(&e), 6);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert_eq!(game.matches("League is in Borderless now").count(), 1, "{game}");
     assert!(!e.hooked && !r.tracker.cards_up(), "no cards came up:\n{game}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -643,7 +646,7 @@ fn an_unreadable_first_look_is_read_again_at_the_next_look() {
     let mut at = 0;
     run_until(&mut r, &mut e, t0, &mut at, 1);
     assert!(r.reader.reads() == 1 && !r.tracker.cards_up(), "the first look was read, and failed");
-    assert!(!read_log(&dir, "game-").contains("Cards up but unread"), "one unread look is no evidence");
+    assert!(!this_game(&dir).contains("Cards up but unread"), "one unread look is no evidence");
     // The cards have faded in.
     *ocr.0.borrow_mut() = three_names();
     e.env.screen = Some(cards());
@@ -678,7 +681,7 @@ fn one_unreadable_look_keeps_the_cards_up() {
     *ocr.0.borrow_mut() = three_names();
     e.env.screen = Some(cards());
     run_until(&mut r, &mut e, t0, &mut at, 4_000);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(r.tracker.cards_up() && e.hooked && e.stops == 0, "{game}");
     assert!(r.tracker.picks().is_empty() && !game.contains("Cards closed"), "{game}");
     assert!(!game.contains("Cards up but unread"), "one unread look is no evidence:\n{game}");
@@ -709,7 +712,7 @@ fn a_popup_over_the_cards_then_a_pick_as_they_come_back_is_a_known_pick() {
     // The next look (the cards pace, in the watch) still finds them: the pick's animation. A click
     // in the watch brings no look sooner: the click check's tests are in run/tests/reader.rs.
     run_until(&mut r, &mut e, t0, &mut at, 3_300);
-    assert!(read_log(&dir, "game-").contains("Clicked card 2"));
+    assert!(this_game(&dir).contains("Clicked card 2"));
     e.env.screen = Some(no_cards());
     ocr.0.borrow_mut().clear();
     run_until(&mut r, &mut e, t0, &mut at, 5_000);
@@ -878,7 +881,7 @@ fn fullscreen_with_the_cards_up_stops_the_hook_and_drops_its_clicks() {
     assert!(e.hooked && e.starts == 2, "the hook is back with the cards");
     e.env.screen = Some(no_cards());
     run_until(&mut r, &mut e, t0, &mut at, 23_000);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(!game.contains("Clicked card") && !game.contains("Picked"), "{game}");
     assert!(game.contains("Cards hidden with no card clicked (0 clicks elsewhere): not a pick"), "{game}");
     assert_eq!(r.tracker.picks(), &[]);
@@ -886,18 +889,20 @@ fn fullscreen_with_the_cards_up_stops_the_hook_and_drops_its_clicks() {
 }
 
 #[test]
-fn deleted_logs_folder_gets_game_logs() {
+fn a_deleted_logs_folder_is_made_again_at_a_game_s_start() {
     let dir = logs_dir("deleted");
     let ocr = Lines(RefCell::new(three_names()));
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    // A line sets augur.log's last look, in real time: the game starts well inside the next one.
+    r.say("before the clean-up");
     std::fs::remove_dir_all(&dir).unwrap();
     let mut e = Counted::default();
     in_game(&mut e.env, 77);
     let mut at = 0;
     run_until(&mut r, &mut e, t0, &mut at, 1_000);
-    assert_eq!(count(&dir, "game-"), 1);
-    assert!(read_log(&dir, "game-").contains("Mayhem game started"));
+    assert!(read_log(&dir, "augur.log").contains(" Mayhem game started\n"));
+    assert_eq!(count(&dir, "game-"), 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -981,23 +986,20 @@ fn fifty_games_with_restarts_stay_bounded() {
         run_for(&mut r, &mut e, t0, &mut at, 5_000);
         history(&mut e.env, id, &[2, 4]);
         run_for(&mut r, &mut e, t0, &mut at, 15_000);
-        assert!(
-            r.history.is_none() && r.game_log.is_none(),
-            "game {g}: the check finished and closed its log"
-        );
-        let game = read_log(&dir, "game-");
+        assert!(r.history.is_none(), "game {g}: the check finished");
+        let game = this_game(&dir);
         assert!(game.contains(&format!("Pick check, game {id}: 2 of 2 picks match")), "game {g}:\n{game}");
         assert_eq!(game.matches("Live Client fields:").count(), 1, "game {g}:\n{game}");
+        assert_eq!(names_but_fields(&dir), ["augur.log"], "game {g}: no game log, no band");
         e.env.session("Lobby", 2400, 0);
         run_for(&mut r, &mut e, t0, &mut at, 4_000);
         sizes.push(std::fs::metadata(dir.join("augur.log")).unwrap().len());
         e.env.asked.clear();
     }
-    let last = read_log(&dir, "game-");
+    let last = this_game(&dir);
     for line in ["Reroll, card 2: Goliath -> Mystic Punch", "Clicked card 1", "Pick check, game 1049"] {
         assert!(last.contains(line), "{line:?} in\n{last}");
     }
-    assert_eq!(count(&dir, "game-"), 20);
     assert_eq!(count(&dir, "live-fields-"), 20);
     // The overlay: card marks and the panel while dead both came up, and never in one value.
     let published = &e.published;
@@ -1018,7 +1020,8 @@ fn fifty_games_with_restarts_stay_bounded() {
     // game window`), and the memory lines: 140 for `Memory at the game's start`, 120 for `OCR
     // engine for this game`, 190 for `Resources at the game's end`, 210 for `Trim at the game's
     // end` and 270 for `Memory after the trim` (131, 117, 186, 174 and 262 measured), and 160 for
-    // `Cards hidden: …` and `Mouse hook: …` (40 and 58 measured here, with no hide and no mouse events).
+    // `Cards hidden: …` and `Mouse hook: …`, measured on their short forms (no hide, no mouse events:
+    // 40 and 58).
     let most = 2304 + 80 + 160 + 80 + 140 + 120 + 190 + 210 + 270 + 160;
     for restart in [false, true] {
         let kind: Vec<(u64, u64)> =
@@ -1120,7 +1123,7 @@ fn the_loop_s_heap_is_flat_over_twelve_games() {
         run_for(&mut r, &mut e, t0, &mut at, 15_000);
         e.env.session("Lobby", 2400, 0);
         run_for(&mut r, &mut e, t0, &mut at, 4_000);
-        assert!(r.history.is_none() && r.game_log.is_none(), "game {g}: the check finished");
+        assert!(r.history.is_none(), "game {g}: the check finished");
         // The fake's own records, which grow with every request: not the loop's.
         e.env.lcu.remove(&format!("/lol-match-history/v1/games/{id}"));
         (e.env.asked, e.published, e.lobbies) = (Vec::new(), Vec::new(), Vec::new());
@@ -1287,7 +1290,7 @@ fn a_settled_hide_through_a_fight_of_clicks_keeps_to_the_hidden_budget() {
     ocr.0.borrow_mut().clear();
     e.env.screen = Some(small_no_cards());
     run_like_app(&mut r, &mut e, t0, &mut at, 2_000);
-    assert!(read_log(&dir, "game-").contains("The same cards are back: that close wasn't a pick"));
+    assert!(this_game(&dir).contains("The same cards are back: that close wasn't a pick"));
     assert_eq!(r.tracker.picks(), &[Pick::Known(1)]);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1438,7 +1441,7 @@ fn the_start_tracker_wakes_at_the_overlay_s_tick_and_goes_with_the_last_buy() {
     let (wakes, captures, published) = a_minute(&mut r, &mut e, t0, &mut at);
     assert!(wakes <= ALIVE_COMPACT_WAKES && published == 0, "after: {wakes} wakes, {published} published");
     assert!(captures <= ALIVE_COMPACT_CAPTURES, "{captures} captures");
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert_eq!(game.matches("Start: Doran's Ring, Dagger ×2").count(), 1, "{game}");
     assert_eq!(game.matches("Start gone: all bought").count(), 1, "{game}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -1605,7 +1608,7 @@ fn fifty_games_moving_fullscreen_and_swapping() {
         e.env.screen = Some(small_cards());
         let up = run_like_app_until(&mut r, &mut e, t0, &mut at, 600, |r, _| r.tracker.cards_up());
         assert!(up && e.hooked, "game {g}");
-        let game = read_log(&dir, "game-");
+        let game = this_game(&dir);
         let cards = format!(
             "Cards: S Mystic Punch, unlocks Punch loop | A Blade Waltz, {why} | few games Symphony of War"
         );
@@ -1644,7 +1647,7 @@ fn fifty_games_moving_fullscreen_and_swapping() {
         run_like_app(&mut r, &mut e, t0, &mut at, 1_500);
         assert_eq!(r.tracker.picks(), &[Pick::Known(pick)], "game {g}");
         // One click counted: none from Fullscreen.
-        let game = read_log(&dir, "game-");
+        let game = this_game(&dir);
         assert_eq!(game.matches("Clicked card").count(), 1, "game {g}:\n{game}");
         assert!(!game.contains("stays chosen"), "game {g}:\n{game}");
         // Dead (the next 2 s poll tells): the tracker expanded, the style's or the core build.
@@ -1675,7 +1678,7 @@ fn fifty_games_moving_fullscreen_and_swapping() {
         run_like_app(&mut r, &mut e, t0, &mut at, 7_000);
         e.env.session("Lobby", 2400, 0);
         run_like_app(&mut r, &mut e, t0, &mut at, 2_000);
-        assert!(r.history.is_none() && r.game_log.is_none(), "game {g}: checked, and its log closed");
+        assert!(r.history.is_none(), "game {g}: checked");
         assert_eq!(e.client_reads, reads, "game {g}: no client-window reads in or after the game");
         assert!(
             r.lobby().is_none() && r.spells.is_none() && r.client.is_none() && r.set.is_none(),
@@ -1685,18 +1688,16 @@ fn fifty_games_moving_fullscreen_and_swapping() {
         assert!(r.tracker.picks().is_empty() && !r.tracker.cards_up(), "game {g}");
         assert!(!e.hooked && e.env.clicks.is_empty() && r.bands_saved <= BANDS_PER_GAME, "game {g}");
         assert_eq!(count(&dir, "band-"), 0, "game {g}");
-        assert!(count(&dir, "game-") <= GAME_LOGS, "game {g}");
-        let game = read_log(&dir, "game-");
+        assert_eq!(count(&dir, "game-"), 0, "game {g}");
+        let game = this_game(&dir);
         assert!(game.contains(&format!("Pick check, game {id}: 1 of 1 picks match")), "game {g}:\n{game}");
         if g % 4 == 1 {
             assert_eq!(game.matches("took over 0.75 s").count(), 1, "game {g}:\n{game}");
         }
-        // The logs folder holds only the app's files, within two augur.log's worth and twenty games.
+        // The logs folder holds only augur.log and the Live Client's field names.
         let files = files_in(&dir);
         assert!(files.iter().all(|(name, _)| ours(name)), "game {g}: {files:?}");
-        let largest = files.iter().filter(|(name, _)| name.starts_with("game-")).map(|f| f.1).max().unwrap();
-        let total: u64 = files.iter().map(|f| f.1).sum();
-        assert!(total <= 2 * LOG_CAP + 20 * largest, "game {g}: {total} bytes in {files:?}");
+        assert_eq!(names_but_fields(&dir), ["augur.log"], "game {g}: {files:?}");
         // What a game costs, the ones with Fullscreen the most: 9 to 13 overlays published, 42 to 69
         // requests to the local APIs and 42 to 90 captures (the looks each half second for 5 s after
         // the pick, and while dead).
@@ -1714,7 +1715,7 @@ fn fifty_games_moving_fullscreen_and_swapping() {
 #[test]
 fn fifty_games_with_a_small_log_cap_keep_each_log_and_its_last_part() {
     let dir = logs_dir("soak-rollover");
-    // Under one game's lines: augur.log and every game log roll over in every game.
+    // Under one game's lines: augur.log rolls over in every game.
     const CAP: u64 = 500;
     let ocr = Lines(RefCell::new(vec![]));
     let t0 = Instant::now();
@@ -1757,7 +1758,7 @@ fn fifty_games_with_a_small_log_cap_keep_each_log_and_its_last_part() {
         run_like_app(&mut r, &mut e, t0, &mut at, 7_000);
         e.env.session("Lobby", 2400, 0);
         run_like_app(&mut r, &mut e, t0, &mut at, 2_000);
-        assert!(r.game_log.is_none(), "game {g}: checked");
+        assert!(r.history.is_none(), "game {g}: checked");
         let files = files_in(&dir);
         let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
         for (name, _) in &files {
@@ -1775,16 +1776,11 @@ fn fifty_games_with_a_small_log_cap_keep_each_log_and_its_last_part() {
                 text.len()
             );
         }
-        // The newest lines are in the files being written, not in their last parts.
+        // The newest lines are in the file being written, not in its last part.
         let augur = read("augur.log");
         assert!(augur.ends_with(" Status: In lobby\n"), "game {g}: augur.log:\n{augur}");
-        let mut games =
-            files.iter().map(|f| &f.0).filter(|n| n.starts_with("game-") && !n.ends_with(".old.log"));
-        let game = read(games.next_back().unwrap());
-        assert!(game.ends_with(" 1. Sneakerhead: match\n"), "game {g}: its log:\n{game}");
-        // Twenty game logs and parts are kept at each game's start; then that game's log rolls over.
-        let games = files.iter().filter(|f| f.0.starts_with("game-")).count();
-        assert!(games <= GAME_LOGS + 1, "game {g}: {games} game logs");
+        let both = read("augur.old.log") + &augur;
+        assert!(both.contains(" 1. Sneakerhead: match\n"), "game {g}: the pick check:\n{both}");
         // A game writes more than the cap after it starts, so augur.log rolled over after its start
         // line. (Its last part's text can't tell: in the same second, two games' last parts can match.)
         rolled += usize::from(!augur.contains("Mayhem game started"));

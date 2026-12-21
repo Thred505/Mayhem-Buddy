@@ -1,12 +1,12 @@
 //! `augur.exe` with no arguments: wait for League, follow each Mayhem game, read the cards when a
 //! pick is due, track the picks, and check them against the match history afterwards. It runs on
-//! its own thread and publishes what the main window shows; the game logs carry the rest. The
+//! its own thread and publishes what the main window shows; augur.log carries the rest. The
 //! Windows calls sit behind `Env`, so the whole loop runs with fakes on Linux.
 
 use crate::api_log::ApiLog;
 use crate::ink::{self, Ink};
 use crate::reader_log::ReaderLog;
-use crate::report::{LOG_CAP, Log, clear_bands, clear_logs, keep_newest, old_path, save_band, stamp_after};
+use crate::report::{LOG_CAP, Log, clear_bands, clear_logs, keep_newest, save_band, stamp_after};
 use crate::resources::{Memory, Resources};
 use crate::watch::{Seen, Watch};
 use augur_core::bench;
@@ -79,12 +79,10 @@ const HISTORY_TRIES: [Duration; 5] = [
     Duration::from_secs(30),
     Duration::from_secs(60),
 ];
-/// Game logs kept in the logs folder, and title bands kept as evidence.
-const GAME_LOGS: usize = 20;
+/// Title bands kept as evidence.
 pub(crate) const BANDS_KEPT: usize = 20;
-/// The Live Client field-name files kept (`live-fields-*.txt`, one a game): as many as the game logs,
-/// so each game log's line names a file that is still there.
-const LIVE_FIELDS_KEPT: usize = GAME_LOGS;
+/// The Live Client field-name files kept (`live-fields-*.txt`).
+const LIVE_FIELDS_KEPT: usize = 20;
 /// Title bands saved per game; past them, an unread look is said at most this often, unsaved.
 const BANDS_PER_GAME: u32 = 5;
 const UNREAD_SAY_EVERY: Duration = Duration::from_secs(60);
@@ -247,14 +245,13 @@ pub struct Runner<'a> {
     pack: DataPack,
     matcher: Matcher,
     logs: PathBuf,
-    /// `augur.log`: everything, started fresh at each run; the last run's is `augur.old.log`.
-    /// `None` when the logs folder or the file couldn't be made: the logs are off for this run.
+    /// `augur.log`: everything, each game's lines too, started fresh at each run; the last run's is
+    /// `augur.old.log`. `None` when the logs folder or the file couldn't be made: the logs are off
+    /// until a game's start can make them.
     log: Option<Log>,
-    /// `game-<time>.log`: one game, from its start to its pick check.
-    game_log: Option<Log>,
     /// How many times the logs were cleared this run (`View::cleared`).
     cleared: u32,
-    /// The size at which augur.log and each game log roll over: `LOG_CAP`, smaller in tests.
+    /// The size at which augur.log rolls over: `LOG_CAP`, smaller in tests.
     log_cap: u64,
     watcher: Watcher,
     lock: Option<Lockfile>,
@@ -476,19 +473,13 @@ impl<'a> Runner<'a> {
     /// A loop that writes its logs to `logs`. Following League needs no file, so logs that can't
     /// be written are left off, and the main window says so.
     pub fn new(ocr: &'a dyn Ocr, pack: DataPack, logs: &Path, now: Instant) -> Runner<'a> {
-        // The last run's lines, which may say why it stopped, are kept in augur.old.log. Echoed to
-        // the terminal, except in tests, whose output stays readable.
-        let log = std::fs::create_dir_all(logs)
-            .ok()
-            .and_then(|()| Log::fresh(&logs.join("augur.log"), !cfg!(test)).ok())
-            .map(|log| log.capped(LOG_CAP));
+        let log = Runner::open_augur_log(logs, LOG_CAP);
         let mut runner = Runner {
             ocr,
             matcher: Matcher::from_pack(&pack),
             pack,
             logs: logs.to_path_buf(),
             log,
-            game_log: None,
             cleared: 0,
             log_cap: LOG_CAP,
             watcher: Watcher::default(),
@@ -596,7 +587,7 @@ impl<'a> Runner<'a> {
         runner
     }
 
-    /// Roll augur.log and the game logs over at `cap` bytes, so a test sees rollovers quickly.
+    /// Roll augur.log over at `cap` bytes, so a test sees rollovers quickly.
     #[cfg(test)]
     fn with_log_cap(mut self, cap: u64) -> Runner<'a> {
         self.log = self.log.map(|log| log.capped(cap));
@@ -626,6 +617,33 @@ impl<'a> Runner<'a> {
     fn with_look_for(mut self, look_for: fn(i32, i32, &Choice) -> Look) -> Runner<'a> {
         self.look_for = look_for;
         self
+    }
+
+    /// augur.log in `logs`, started fresh (the last run's lines, which may say why it stopped, moved
+    /// aside to augur.old.log), rolled over at `cap`; `None` when the folder or the file can't be
+    /// made. Echoed to the terminal, except in tests, whose output stays readable.
+    fn open_augur_log(logs: &Path, cap: u64) -> Option<Log> {
+        std::fs::create_dir_all(logs).ok()?;
+        Log::fresh(&logs.join("augur.log"), !cfg!(test)).ok().map(|log| log.capped(cap))
+    }
+
+    /// At a game's start: augur.log looks for its file at the game's first line, so a folder
+    /// deleted since is made again; when the logs are off (augur.log couldn't be made), they're tried
+    /// again.
+    pub(super) fn logs_for_game(&mut self) {
+        match self.log.as_mut() {
+            Some(log) => log.look_again(),
+            None => {
+                self.log = Runner::open_augur_log(&self.logs, self.log_cap);
+                if self.log.is_some() {
+                    // A run start for whoever reads the log: the startup's own line went nowhere.
+                    self.say(&format!(
+                        "Augur {}: following League. Logs on from this game: augur.log couldn't be made at startup",
+                        env!("CARGO_PKG_VERSION")
+                    ));
+                }
+            }
+        }
     }
 
     /// Delete the title bands saved as evidence of unread cards, and say how many went.
@@ -1057,9 +1075,6 @@ impl<'a> Runner<'a> {
         if let Some(log) = self.log.as_mut() {
             log.say(line);
         }
-        if let Some(g) = self.game_log.as_mut() {
-            g.say(line);
-        }
     }
 
     /// Say the lines sent from elsewhere: the window's failures and the OCR engine's, which have no
@@ -1070,13 +1085,10 @@ impl<'a> Runner<'a> {
         }
     }
 
-    /// Clear the logs at the main window's ask (`report::clear_logs`): this game's log and its
-    /// rolled-over copy stay, and augur.log is emptied to one line that says what went. Between
-    /// passes, on the game loop's thread, which holds every log.
+    /// Clear the logs at the Options window's ask (`report::clear_logs`): augur.log is emptied to one
+    /// line that says what went. Between passes, on the game loop's thread, which holds augur.log.
     pub fn clear_logs(&mut self) {
-        let keep: Vec<PathBuf> =
-            self.game_log.iter().flat_map(|g| [g.path().to_path_buf(), old_path(g.path())]).collect();
-        let mut cleared = clear_logs(&self.logs, &keep);
+        let mut cleared = clear_logs(&self.logs);
         // augur.log counts too: emptied rather than deleted, as the loop goes on writing to it.
         if let Some(bytes) = self.log.as_mut().and_then(|log| log.clear()) {
             cleared.files += 1;

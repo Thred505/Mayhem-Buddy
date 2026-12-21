@@ -21,7 +21,7 @@ fn the_game_s_end_logs_the_reader_s_looks_by_its_pace() {
     tick_until(&mut r, &mut env, t0, 44_000, 64_000);
     env.session("EndOfGame", 2400, 77);
     tick_until(&mut r, &mut env, t0, 64_000, 66_000);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     let lines: Vec<&str> = game.lines().filter_map(|l| l.find("Card reader").map(|at| &l[at..])).collect();
     assert_eq!(lines.len(), 3, "{game}");
     assert!(lines[0].starts_with("Card reader: "), "{}", lines[0]);
@@ -51,7 +51,7 @@ fn the_game_s_end_logs_the_reader_s_looks_by_its_pace() {
     tick_until(&mut r, &mut env, t0, at, at + 6_000);
     env.session("EndOfGame", 2400, 78);
     tick_until(&mut r, &mut env, t0, at + 6_000, at + 8_000);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(
         game.contains(
             "Card reader in 0.1 min of game: a pick owed alive 16 looks in 0.1 min (120 a minute); \
@@ -116,7 +116,7 @@ fn after_a_pick_the_reader_looks_each_half_second_for_5_s_then_at_the_heartbeat(
             ocr.0.borrow_mut().clear();
             assert_eq!(r.tracker.picks(), &[Pick::Unknown]);
             let unknown = "Cards closed after a click on card 3, whose name was never read: unknown pick";
-            assert!(read_log(&dir, "game-").contains(unknown));
+            assert!(this_game(&dir).contains(unknown));
             at
         };
         assert_eq!(r.tracker.picks().len(), picks_due(3));
@@ -159,7 +159,7 @@ fn a_pick_level_reached_alive_gets_a_look_in_the_pass_that_learns_it_then_one_ea
     let after: Vec<u64> = looks.iter().filter(|l| **l >= learned).map(|l| l - learned).collect();
     assert_eq!(after.first(), Some(&0), "{looks:?}");
     assert!(after.len() > 30 && gaps(&after).iter().all(|g| *g == 500), "{after:?}");
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert_eq!(game.matches("Level 7").count(), 1, "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }

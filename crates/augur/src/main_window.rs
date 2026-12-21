@@ -7,7 +7,7 @@
 use egui::{Context, ViewportCommand, ViewportId};
 use std::sync::mpsc;
 
-/// Said once for each game the main window is minimized for, in augur.log and the game's log.
+/// Said once for each game the main window is minimized for, in augur.log.
 pub const MINIMIZED: &str = "Main window: minimized for the game";
 
 /// Whether the main window minimizes for a game: once for each game started, never against you.
@@ -33,7 +33,7 @@ impl GameMinimize {
 }
 
 /// In the main window's `logic`: minimize it for a game that started, as `minimize` says, and say so
-/// on `log`, which the game loop writes to its logs.
+/// on `log`, which the game loop writes to augur.log.
 pub fn minimize_for_game(ctx: &Context, minimize: &mut GameMinimize, games: u64, log: &mpsc::Sender<String>) {
     let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
     if minimize.due(games, minimized) {

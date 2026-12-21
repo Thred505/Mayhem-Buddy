@@ -70,7 +70,7 @@ fn why_once_a_game(client: Rect) {
     } else {
         assert_eq!(r.overlay().under, ["Punch loop", "Each spell's punch refunds the loop."]);
     }
-    let log = read_log(&dir, "game-");
+    let log = this_game(&dir);
     let at = |line: &str| log.find(line).unwrap_or_else(|| panic!("{line:?} in\n{log}"));
     let said = if block {
         "Plan on the left: why Punch loop"
@@ -97,7 +97,7 @@ fn why_once_a_game(client: Rect) {
     // The level comes with the next Live Client answer; then the reader looks.
     tick_until(&mut r, &mut env, t0, level7, level7 + 3_000);
     assert!(r.tracker.cards_up());
-    let log = read_log(&dir, "game-");
+    let log = this_game(&dir);
     if block {
         assert_eq!(in_block(&r), Some(why_of(Some("Waltz"), WALTZ)));
         assert!(r.whys_shown.contains("waltz"));
@@ -126,7 +126,7 @@ fn why_once_a_game(client: Rect) {
     env.screen = Some(screen_of(&env, true));
     tick_until(&mut r, &mut env, t0, at, at + 3_000);
     assert!(r.tracker.cards_up());
-    assert_eq!(read_log(&dir, "game-").matches("Why: Punch loop").count(), 1, "the new game's log");
+    assert_eq!(this_game(&dir).matches("Why: Punch loop").count(), 1, "the new game's lines");
     assert_eq!(read_log(&dir, "augur.log").matches("Why: Punch loop").count(), 2);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -186,7 +186,7 @@ fn second_style_s_why(client: Rect) {
     tick_until(&mut r, &mut env, t0, level7 + 3_000, level7 + 3_200);
     let o = r.overlay();
     assert!(o.combo.is_some() && o.under.is_empty() && o.pick.is_none() && r.why_now.is_some(), "{o:?}");
-    let log = read_log(&dir, "game-");
+    let log = this_game(&dir);
     let said = if block {
         "Plan on the left: Punch loop: Weave autos between spells.; why Waltz"
     } else {
@@ -237,7 +237,7 @@ fn a_reroll_s_why(client: Rect) {
         vec![line("Sneakerhead", 0.26), line("Mystic Punch", 0.5), line("Blade Waltz", 0.74)],
     );
     r.tick(&mut env, ms(t0, 11_000));
-    let log = read_log(&dir, "game-");
+    let log = this_game(&dir);
     assert!(log.contains("Reroll, card 2: Symphony of War -> Mystic Punch"), "{log}");
     let punch = ["Punch loop", "Each spell's punch refunds the loop."];
     let shows_punch = |r: &Runner| {
@@ -267,7 +267,7 @@ fn a_reroll_s_why(client: Rect) {
     tick_until(&mut r, &mut env, t0, at, at + 2_000);
     assert!(r.tracker.cards_up() && r.tracker.picks().is_empty());
     shows_punch(&r);
-    let log = read_log(&dir, "game-");
+    let log = this_game(&dir);
     assert!(
         log.contains("Cards hidden with no card clicked") && log.contains("The same cards are back\n"),
         "{log}"
@@ -325,7 +325,7 @@ fn a_why_through_a_hide(client: Rect) {
     tick_until(&mut r, &mut env, t0, 21_500, 25_000);
     assert!(r.tracker.cards_up() && r.tracker.picks().is_empty());
     shows_punch(&r);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(game.contains("that close wasn't a pick"), "{game}");
     assert_eq!(game.matches("Why: ").count(), 1, "{game}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -418,7 +418,7 @@ fn a_new_screen_s_return(client: Rect) {
     *ocr.0.borrow_mut() = level7;
     env.screen = Some(screen_of(&env, true));
     tick_until(&mut r, &mut env, t0, at, at + 2_000);
-    assert!(read_log(&dir, "game-").contains("The same cards are back\n"));
+    assert!(this_game(&dir).contains("The same cards are back\n"));
     // Back with only its own line, or its plan in the block: Punch loop's why stayed with the
     // first screen.
     if block {
@@ -466,7 +466,7 @@ fn a_card_read_late(client: Rect) {
     }
     *ocr.0.borrow_mut() = read_on(client, three_cards().0.unwrap());
     tick_until(&mut r, &mut env, t0, 0, 12_000);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert_eq!(game.matches("Card 1 read: Mystic Punch").count(), 1, "{game}");
     if block {
         assert_eq!(in_block(&r), Some(why_of(Some("Punch loop"), PUNCH)));
@@ -519,7 +519,7 @@ fn a_why_stays_with_its_screen(client: Rect) {
         vec![line("Mystic Punch", 0.26), line("Symphony of War", 0.5), line("Blade Waltz", 0.74)],
     );
     r.tick(&mut env, ms(t0, 11_000));
-    assert!(read_log(&dir, "game-").contains("Reroll, card 2: Sneakerhead -> Symphony of War"));
+    assert!(this_game(&dir).contains("Reroll, card 2: Sneakerhead -> Symphony of War"));
     shows_punch(&r);
     // A click on Mystic Punch, the cards close, and the same cards come back: that wasn't a
     // pick, and the screen has its why back, not Waltz's.
@@ -531,7 +531,7 @@ fn a_why_stays_with_its_screen(client: Rect) {
     tick_until(&mut r, &mut env, t0, at, at + 2_000);
     assert!(r.tracker.cards_up() && r.tracker.picks().is_empty());
     shows_punch(&r);
-    let log = read_log(&dir, "game-");
+    let log = this_game(&dir);
     assert!(log.contains("that close wasn't a pick"), "{log}");
     assert_eq!(log.matches("Why: ").count(), 1, "{log}");
     let said =
@@ -626,7 +626,7 @@ fn a_flip_to_the_block_brings_the_why_the_lines_held_back_and_a_flip_back_drops_
     tick_at(&mut r, &mut env, between);
     assert_eq!(looks(&env), looked, "a pass without a look");
     assert_eq!(in_block(&r), Some(why_of(Some("Waltz"), WALTZ)));
-    let log = read_log(&dir, "game-");
+    let log = this_game(&dir);
     assert_eq!(log.matches("Why: Waltz").count(), 1);
     // The log says where the plan went now, after the why, as with the cards' first look.
     let lines = format!("{} / {}", plan[0], plan[1]);
@@ -646,7 +646,7 @@ fn a_flip_to_the_block_brings_the_why_the_lines_held_back_and_a_flip_back_drops_
     let o = r.overlay();
     assert_eq!((o.under, o.pick), (plan.map(String::from).to_vec(), None));
     assert!(r.why_now.is_some(), "still the screen's, with no room to show");
-    let log = read_log(&dir, "game-");
+    let log = this_game(&dir);
     assert_eq!(log.matches("Why: ").count(), 2, "{log}");
     assert_eq!((log.matches(&left).count(), log.matches(&above).count()), (1, 2), "{log}");
     assert!(log.rfind(&above) > log.find(&left), "the lines again, said last: {log}");
@@ -679,13 +679,13 @@ fn a_flip_while_the_marks_are_off_spends_no_why_until_the_cards_are_drawn_again(
     tick_at(&mut r, &mut env, between);
     assert_eq!(looks(&env), looked, "a pass without a look");
     assert!(r.why_now.is_none() && !r.whys_shown.contains("waltz"));
-    assert!(!read_log(&dir, "game-").contains("Why: Waltz"));
+    assert!(!this_game(&dir).contains("Why: Waltz"));
     // The cards drawn again, at 16:9: the block, and the why it has room for.
     let look = r.next_scan.expect("a look due");
     tick_at(&mut r, &mut env, look);
     assert!(!r.cards_gone && r.tracker.cards_up());
     assert_eq!(in_block(&r), Some(why_of(Some("Waltz"), WALTZ)));
-    let log = read_log(&dir, "game-");
+    let log = this_game(&dir);
     assert_eq!(log.matches("Why: Waltz").count(), 1, "{log}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -713,7 +713,7 @@ fn a_flip_with_a_why_up_keeps_it_and_brings_no_other() {
     tick_at(&mut r, &mut env, between);
     assert_eq!(r.why_now.as_ref().map(|w| w.name.as_str()), Some("Punch loop"));
     assert_eq!(in_block(&r), Some(why_of(Some("Punch loop"), PUNCH)));
-    let log = read_log(&dir, "game-");
+    let log = this_game(&dir);
     assert!(!r.whys_shown.contains("waltz") && !log.contains("Why: Waltz"), "{log}");
     assert_eq!(log.matches("Plan on the left: why Punch loop").count(), 1, "{log}");
     let _ = std::fs::remove_dir_all(&dir);

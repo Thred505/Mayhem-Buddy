@@ -46,7 +46,7 @@ fn the_overlay_marks_each_card_on_its_client_area_frame_with_the_logged_note() {
     let mut env = FakeEnv::default();
     overlay_game(&mut r, &mut env, true, false);
     r.tick(&mut env, t0);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     let logged = "Cards: S Mystic Punch, unlocks Punch loop | B Sneakerhead | few games Symphony of War";
     assert!(game.contains(logged), "{game}");
     let o = r.overlay();
@@ -72,7 +72,7 @@ fn an_offered_card_that_unlocks_an_archmage_loop_shows_and_logs_its_target() {
     // Punch loop with Archmage in its core and no row for Annie: Mystic Punch unlocks it at 220.
     r.swap_styles(no_target_styles(), "built in", &[]);
     r.tick(&mut env, t0);
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     let logged =
         "Cards: S Mystic Punch, unlocks Punch loop · haste 220 | B Sneakerhead | few games Symphony of War";
     assert!(game.contains(logged), "{game}");
@@ -130,7 +130,7 @@ fn the_marks_go_with_the_first_look_without_cards_and_stay_through_an_unread_one
     r.tick(&mut env, ms(t0, 11_000));
     assert_eq!(r.overlay().cards.len(), 3, "an unread look keeps them");
     r.tick(&mut env, ms(t0, 13_000));
-    assert!(read_log(&dir, "game-").contains("Cards up but unread"));
+    assert!(this_game(&dir).contains("Cards up but unread"));
     assert_eq!(r.overlay().cards.len(), 3, "a second unread look keeps them too");
     env.screen = Some(capture_of(&screen_with_cards(false)).0);
     r.tick(&mut env, ms(t0, 13_200));
@@ -241,7 +241,7 @@ fn cards_drawn(offsets: &[f32], rim: bool) -> Vec<u8> {
 }
 
 /// A reroll's flip under the overlay's marks, with the overlay in captures (`in_captures`) or
-/// kept out: the game log, and the marks left after it.
+/// kept out: the game's lines in augur.log, and the marks left after it.
 fn notes_under_a_flip(in_captures: bool) -> (String, usize) {
     let dir = logs_dir(&format!("ink-notes-{in_captures}"));
     let ocr = PixelOcr(vec![
@@ -270,7 +270,7 @@ fn notes_under_a_flip(in_captures: bool) -> (String, usize) {
     paint_at(&mut flip, 1536, note_block(Layout::Three, 2), NOTE_MP);
     env.screen = Some(flip);
     r.tick(&mut env, ms(t0, 200));
-    let (log, marks) = (read_log(&dir, "game-"), r.overlay().cards.len());
+    let (log, marks) = (this_game(&dir), r.overlay().cards.len());
     let _ = std::fs::remove_dir_all(&dir);
     (log, marks)
 }
@@ -328,7 +328,7 @@ fn marks_drawn_while_kept_out_are_blanked_once_the_overlay_falls_into_captures()
     }
     env.screen = Some(flip);
     r.tick(&mut env, ms(t0, 200));
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(!game.contains("Blade Waltz"), "the p1 notes are blanked: {game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -374,7 +374,7 @@ fn marks_published_between_two_looks_are_blanked_at_the_next_one() {
     }
     env.screen = Some(flip);
     r.tick(&mut env, ms(t0, 200));
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(!game.contains("Blade Waltz"), "the p1 notes are blanked: {game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -409,7 +409,7 @@ fn one_unread_look_with_the_marks_up_doesn_t_close_the_cards() {
         r.tick(&mut env, ms(t0, at));
         assert!(r.tracker.cards_up(), "still up at {at} ms");
     }
-    let game = read_log(&dir, "game-");
+    let game = this_game(&dir);
     assert!(!game.contains("Cards closed"), "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -460,7 +460,7 @@ fn the_overlay_shows_the_style_s_panel_while_dead_after_a_pick() {
     env.clicks = vec![(600, 500)];
     r.tick(&mut env, ms(t0, 200));
     let at = close_cards(&mut r, &mut env, t0, 200);
-    assert!(read_log(&dir, "game-").contains("Picked Mystic Punch"));
+    assert!(this_game(&dir).contains("Picked Mystic Punch"));
     env.build(3, true);
     r.tick(&mut env, ms(t0, at + 2000));
     let o = r.overlay();
@@ -964,7 +964,7 @@ fn titled(titles: [Option<[u8; 3]>; 3]) -> Vec<u8> {
 /// (Punch loop starts), then a second screen of three cards, all read, at level 7, looked at every
 /// 200 ms for four seconds. With `answered` the game answers with your build, so the plan goes in
 /// the block beside the cards; without (the build forgotten), in the lines above them. The OCR
-/// passes the second screen took, the game log and the overlay at its end.
+/// passes the second screen took, the game's lines in augur.log and the overlay at its end.
 fn a_second_screen(answered: bool) -> (usize, String, Overlay) {
     let dir = logs_dir(&format!("ink-block-{answered}"));
     let ocr = Counted {
@@ -1017,7 +1017,7 @@ fn a_second_screen(answered: bool) -> (usize, String, Overlay) {
     for ms_on in (idle + 200..idle + 4_000).step_by(200) {
         tick_at(&mut r, &mut env, ms(t0, ms_on));
     }
-    let (log, o) = (read_log(&dir, "game-"), r.overlay());
+    let (log, o) = (this_game(&dir), r.overlay());
     let _ = std::fs::remove_dir_all(&dir);
     (ocr.passes.get() - before, log, o)
 }
