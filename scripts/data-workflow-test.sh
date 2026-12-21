@@ -208,6 +208,10 @@ fi
 fmt="printf '%s exit %s, %s of 4 OK\\n'"
 expect "the leg step writes the result line" \
   "$(awk -F'\t' '$1 == "old-loaders" && $3 == "run"' "$view" | grep -cF "$fmt \"\$LEG\" \"\$s\" \"\$n\" > \"\$o/ol-\$INDEX.txt\"")" 1
+# shellcheck disable=SC2016 # the step's own text, matched as it is written
+expect "a leg passes only with exit 0 and all four checks" \
+  "$(awk -F'\t' '$1 == "old-loaders" && $3 == "run" { last = $4 } END { sub(/^ +/, "", last); print last }' "$view")" \
+  '[[ $s == 0 && $n == 4 ]]'
 expect "the tests' leg() writes the same line" "$(grep -cF "$fmt \"\$2\" \"\$3\" \"\$4\"" "$here/data-jobs-test.sh")" 1
 expect "the report reads a pass as the line" "$(grep -cF "' exit 0, 4 of 4 OK\$'" "$here/data-report-job.sh")" 2
 expect "the report's hash drops the exit and the count" "$(grep -cF "s/ exit [^ ]*, [0-9]+ of 4 OK\$/ failed/" "$here/data-report-job.sh")" 1
