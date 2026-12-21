@@ -423,8 +423,7 @@ mod tests {
 
     #[test]
     fn keeps_only_the_newest_bands() {
-        let dir = std::env::temp_dir().join(format!("augur-test-bands-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::testkit::fresh_dir("bands");
         let (w, h) = (1536u32, 712u32);
         let bgra = vec![40u8; (w * h * 4) as usize];
         let mut saved = Vec::new();
@@ -437,13 +436,11 @@ mod tests {
         assert!(!saved[0].exists() && saved[3].exists());
         let img = image::open(&saved[3]).unwrap();
         assert_eq!((img.width(), img.height()), (w, band_rows(h).1));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn keeps_the_newest_game_logs_with_their_old_parts() {
-        let dir = std::env::temp_dir().join(format!("augur-test-keep-old-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::testkit::fresh_dir("keep-old");
         std::fs::create_dir_all(&dir).unwrap();
         // Games 3 and 5 passed the cap: each has an old part too.
         let games = ["001.log", "002.log", "003.old.log", "003.log", "004.log", "005.old.log", "005.log"];
@@ -459,13 +456,11 @@ mod tests {
         left.sort();
         // An old part counts as a file: the folder holds at most `keep` game files, the newest.
         assert_eq!(left, ["augur.log", "augur.old.log", "game-004.log", "game-005.log", "game-005.old.log"]);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn clears_every_band_and_nothing_else() {
-        let dir = std::env::temp_dir().join(format!("augur-test-clear-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::testkit::fresh_dir("clear");
         std::fs::create_dir_all(&dir).unwrap();
         for name in ["band-001.png", "band-002.png", "game-001.log", "augur.log", "band-notes.txt"] {
             std::fs::write(dir.join(name), "x").unwrap();
@@ -477,13 +472,11 @@ mod tests {
         assert_eq!(left, ["augur.log", "band-notes.txt", "game-001.log"]);
         assert_eq!(clear_bands(&dir), 0);
         assert_eq!(clear_bands(&dir.join("missing")), 0);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_log_starts_fresh_or_appends() {
-        let dir = std::env::temp_dir().join(format!("augur-test-log-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::testkit::fresh_dir("log");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.log");
         Log::at(&path, false, false).unwrap().say("one");
@@ -493,13 +486,11 @@ mod tests {
         Log::at(&path, false, false).unwrap().say("three");
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(!text.contains("one") && text.ends_with(" three\n"), "{text}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_line_another_handle_adds_is_never_written_over() {
-        let dir = std::env::temp_dir().join(format!("augur-test-shared-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::testkit::fresh_dir("shared");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.log");
         std::fs::write(&path, "the last run\n").unwrap();
@@ -511,13 +502,11 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         let lines: Vec<&str> = text.lines().map(|l| &l[20..]).collect();
         assert_eq!(lines, ["one", "two", "three"], "{text}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_log_that_cant_be_opened_is_named_without_its_folder() {
-        let dir = std::env::temp_dir().join(format!("augur-test-unopened-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::testkit::fresh_dir("unopened");
         let Err(e) = Log::at(&dir.join("a.log"), true, false) else {
             panic!("a log opened in a missing folder")
         };
@@ -543,8 +532,7 @@ mod tests {
 
     #[test]
     fn a_panic_on_any_thread_goes_to_the_log_by_its_path() {
-        let dir = std::env::temp_dir().join(format!("augur-test-panic-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::testkit::fresh_dir("panic");
         // The logs folder isn't there yet: the hook makes it.
         let path = dir.join("logs").join("augur.log");
         // The test harness's own hook, to be put back after: `log_panics` takes it and calls it.
@@ -574,13 +562,11 @@ mod tests {
         let line = format!(" The test thread panicked at {}:", file!());
         let at = |end: &str| text.lines().position(|l| l.contains(&line) && l.ends_with(end));
         assert!(matches!((at(": on purpose"), at(": again")), (Some(a), Some(b)) if a < b), "{text}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_log_past_its_cap_rolls_over_to_an_old_file() {
-        let dir = std::env::temp_dir().join(format!("augur-test-cap-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::testkit::fresh_dir("cap");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.log");
         let mut log = Log::at(&path, false, false).unwrap().capped(100);
@@ -599,13 +585,11 @@ mod tests {
             std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         names.sort();
         assert_eq!(names, ["a.log", "a.old.log"]);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn an_appended_log_counts_what_was_already_in_it() {
-        let dir = std::env::temp_dir().join(format!("augur-test-capsize-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::testkit::fresh_dir("capsize");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.log");
         std::fs::write(&path, "x".repeat(500)).unwrap();
@@ -613,7 +597,6 @@ mod tests {
         let old = std::fs::read_to_string(dir.join("a.old.log")).unwrap();
         assert_eq!(old.len(), 500);
         assert!(std::fs::read_to_string(&path).unwrap().ends_with(" fresh\n"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Say 1,000 lines into a log capped at `cap` in `dir`, where a folder named `a.old.log` keeps
@@ -634,7 +617,7 @@ mod tests {
 
     #[test]
     fn a_full_log_that_cant_be_moved_aside_is_cleared_in_place() {
-        let dir = std::env::temp_dir().join(format!("augur-test-cant-move-{}", std::process::id()));
+        let dir = crate::testkit::fresh_dir("cant-move");
         let one_line = "2026-12-05 21:04:09 line number 999\n".len() as u64;
         let (most, _, text) = say_with_the_old_file_blocked(&dir, 100);
         assert!(most <= 2 * 100 + one_line, "{most} bytes");
@@ -644,13 +627,11 @@ mod tests {
         // With room for about 25 lines after its first, it's cleared about once in 25 lines.
         let (most, clears, _) = say_with_the_old_file_blocked(&dir, 1000);
         assert!(most <= 2 * 1000 + one_line && clears <= 50, "{most} bytes, cleared {clears} times");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_full_log_that_can_be_neither_moved_nor_cleared_is_tried_again_only_now_and_then() {
-        let dir = std::env::temp_dir().join(format!("augur-test-held-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::testkit::fresh_dir("held");
         let (path, old) = (dir.join("a.log"), dir.join("a.old.log"));
         // A folder in the old file's place: the full file can't be moved there.
         std::fs::create_dir_all(&old).unwrap();
@@ -681,13 +662,11 @@ mod tests {
         // Each line past its date and time.
         let lines: Vec<&str> = text.lines().map(|l| &l[20..]).collect();
         assert_eq!(lines, ["moved"], "{text}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_log_without_a_cap_keeps_growing() {
-        let dir = std::env::temp_dir().join(format!("augur-test-nocap-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::testkit::fresh_dir("nocap");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.log");
         let mut log = Log::at(&path, false, false).unwrap();
@@ -696,13 +675,11 @@ mod tests {
         }
         assert!(std::fs::metadata(&path).unwrap().len() > 1000);
         assert!(!dir.join("a.old.log").exists());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_log_whose_rollover_failed_writes_again_once_it_can() {
-        let dir = std::env::temp_dir().join(format!("augur-test-reopen-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::testkit::fresh_dir("reopen");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.log");
         let mut log = Log::at(&path, false, false).unwrap().capped(50);
@@ -713,13 +690,11 @@ mod tests {
         log.say("back again");
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.ends_with(" back again\n"), "{text}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_log_whose_folder_was_deleted_makes_it_again() {
-        let root = std::env::temp_dir().join(format!("augur-test-remake-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::testkit::fresh_dir("remake");
         let dir = root.join("logs");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.log");
@@ -734,13 +709,11 @@ mod tests {
         // Each line past its date and time.
         let lines: Vec<&str> = text.lines().map(|l| &l[20..]).collect();
         assert_eq!(lines, ["two", "three"], "{text}");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn a_log_whose_folder_cant_be_made_again_tries_only_now_and_then() {
-        let root = std::env::temp_dir().join(format!("augur-test-remake-blocked-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::testkit::fresh_dir("remake-blocked");
         let dir = root.join("logs");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.log");
@@ -761,7 +734,6 @@ mod tests {
         // Each line past its date and time.
         let lines: Vec<&str> = text.lines().map(|l| &l[20..]).collect();
         assert_eq!(lines, ["back"], "{text}");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -788,8 +760,7 @@ mod tests {
 
     #[test]
     fn a_log_line_starts_with_the_date_and_time() {
-        let dir = std::env::temp_dir().join(format!("augur-test-linetime-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::testkit::fresh_dir("linetime");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.log");
         Log::at(&path, false, false).unwrap().say("text");
@@ -807,13 +778,11 @@ mod tests {
             }
         }
         assert_eq!(&line[19..], " text");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn clearing_takes_only_the_files_augur_makes_and_keeps_the_ones_asked() {
-        let dir = std::env::temp_dir().join(format!("augur-test-clear-logs-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::testkit::fresh_dir("clear-logs");
         // A folder with a log's name is never deleted.
         std::fs::create_dir_all(dir.join("game-000000000000009.log")).unwrap();
         let gone = [
@@ -851,7 +820,6 @@ mod tests {
         }
         assert!(dir.join("game-000000000000009.log").is_dir());
         assert_eq!(clear_logs(&dir.join("missing"), &[]), Cleared::default(), "no folder, nothing to clear");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -865,8 +833,7 @@ mod tests {
 
     #[test]
     fn clearing_a_log_empties_it_and_its_next_line_starts_the_file() {
-        let dir = std::env::temp_dir().join(format!("augur-test-clear-one-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::testkit::fresh_dir("clear-one");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("augur.log");
         // Started fresh, as the game loop starts augur.log.
@@ -883,6 +850,5 @@ mod tests {
             text.ends_with(" three\n") && !text.contains('\0'),
             "no gap where the old lines were: {text:?}"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

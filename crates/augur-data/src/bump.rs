@@ -482,15 +482,14 @@ mod tests {
     }
 
     /// A throwaway repo with data/styles.json committed.
-    fn repo(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("augur-data-bump-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+    fn repo(name: &str) -> crate::testkit::TempDir {
+        let dir = crate::testkit::temp_dir(&format!("bump-{name}"));
         std::fs::create_dir_all(dir.join("data")).unwrap();
         std::fs::write(dir.join("data/styles.json"), "first").unwrap();
         let git = |args: &[&str]| {
             let ok = std::process::Command::new("git")
                 .arg("-C")
-                .arg(&dir)
+                .arg(&*dir)
                 .args(["-c", "user.name=test", "-c", "user.email=test@example.invalid"])
                 .args(["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"])
                 .args(args)
@@ -515,6 +514,5 @@ mod tests {
         assert_eq!(git_show(&data, "HEAD", "reasons.json").unwrap(), None);
         assert!(git_show(&data, "no-such-rev", "styles.json").unwrap_err().contains("isn't a commit"));
         assert!(git_show(&data, "--output=x", "styles.json").unwrap_err().contains("isn't a commit"));
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -1001,7 +1001,7 @@ fn destiny_game<'a>(
     name: &str,
     ocr: &'a Script,
     styles: StylePack,
-) -> (Runner<'a>, FakeEnv, std::path::PathBuf, Instant) {
+) -> (Runner<'a>, FakeEnv, crate::testkit::TempDir, Instant) {
     let (mut r, mut env, dir, t0) = destiny_start(name, ocr, styles);
     tick_until(&mut r, &mut env, t0, 0, 6_000);
     (r, env, dir, t0)
@@ -1013,7 +1013,7 @@ fn destiny_start<'a>(
     name: &str,
     ocr: &'a Script,
     styles: StylePack,
-) -> (Runner<'a>, FakeEnv, std::path::PathBuf, Instant) {
+) -> (Runner<'a>, FakeEnv, crate::testkit::TempDir, Instant) {
     let dir = logs_dir(name);
     let t0 = Instant::now();
     let mut pack = pack();
@@ -1166,7 +1166,7 @@ fn destiny_game_hidden<'a>(
     name: &str,
     ocr: &'a Script,
     styles: StylePack,
-) -> (Runner<'a>, FakeEnv, std::path::PathBuf, Instant, u64) {
+) -> (Runner<'a>, FakeEnv, crate::testkit::TempDir, Instant, u64) {
     let (mut r, mut env, dir, t0) = destiny_start(name, ocr, styles);
     tick_until(&mut r, &mut env, t0, 0, 1_200);
     let at = hide(&mut r, &mut env, ocr, t0, 1_200);

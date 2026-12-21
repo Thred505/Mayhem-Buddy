@@ -325,11 +325,10 @@ mod tests {
     use augur_core::settings::CardLook;
     use std::sync::mpsc::Receiver;
 
-    /// A fresh folder for one test.
-    fn folder(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("augur-test-settings-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+    /// A fresh folder for one test, gone when the guard drops.
+    fn folder(name: &str) -> crate::testkit::TempDir {
+        let dir = crate::testkit::fresh_dir(&format!("settings-{name}"));
+        fs::create_dir_all(&*dir).unwrap();
         dir
     }
 

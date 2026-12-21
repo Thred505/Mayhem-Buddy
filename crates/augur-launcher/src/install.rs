@@ -270,13 +270,27 @@ fn name(path: &Path) -> String {
 mod tests {
     use super::*;
     use crate::net::STOPPED;
-    use crate::testkit::{FakeNet, now_secs, signed, temp_dir, v, written_at};
+    use crate::testkit::{FakeNet, TempDir, now_secs, signed, temp_dir, v, written_at};
     use augur_sign::key::generate;
 
-    fn layout(name: &str) -> Layout {
-        let layout = Layout::new(temp_dir(name));
+    /// A test's layout in a folder of its own, which goes when this drops.
+    struct Laid {
+        layout: Layout,
+        _dir: TempDir,
+    }
+
+    impl std::ops::Deref for Laid {
+        type Target = Layout;
+        fn deref(&self) -> &Layout {
+            &self.layout
+        }
+    }
+
+    fn layout(name: &str) -> Laid {
+        let dir = temp_dir(name);
+        let layout = Layout::new(dir.to_path_buf());
         fs::create_dir_all(layout.app_dir()).unwrap();
-        layout
+        Laid { layout, _dir: dir }
     }
 
     /// The app as installed by `version`'s release.

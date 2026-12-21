@@ -321,7 +321,7 @@ mod tests {
     use super::*;
     use crate::install::{SKIP_FOR, Skipped};
     use crate::status::Phase;
-    use crate::testkit::{FakeNet, now_secs, signed, temp_dir, v, written_at};
+    use crate::testkit::{FakeNet, TempDir, now_secs, signed, temp_dir, v, written_at};
     use augur_sign::key::{KeyPair, generate};
     use std::collections::VecDeque;
     use std::ffi::OsString;
@@ -442,6 +442,8 @@ mod tests {
         log: Log,
         pair: KeyPair,
         keys: [[u8; 32]; 1],
+        /// Last, so it drops last: the folder goes once nothing in here uses it.
+        _dir: TempDir,
     }
 
     impl World {
@@ -450,9 +452,10 @@ mod tests {
             let pair = generate().unwrap();
             World {
                 log: Log::new(root.join("logs").join("launcher.log"), || "T".into()),
-                layout: Layout::new(root),
+                layout: Layout::new(root.to_path_buf()),
                 keys: [pair.public],
                 pair,
+                _dir: root,
             }
         }
 

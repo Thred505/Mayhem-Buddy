@@ -52,7 +52,8 @@ mod tests {
 
     #[test]
     fn lines_are_stamped_and_added_and_the_folder_is_made() {
-        let path = temp_dir("log").join("logs").join("launcher.log");
+        let dir = temp_dir("log");
+        let path = dir.join("logs").join("launcher.log");
         let log = Log::new(path.clone(), || "2026-12-06 08:00:00".into());
         log.line("Launcher 0.5.0 starting");
         log.line("up to date");
@@ -64,7 +65,8 @@ mod tests {
 
     #[test]
     fn past_the_cap_the_older_half_goes_at_a_line_boundary() {
-        let path = temp_dir("log-cap").join("launcher.log");
+        let dir = temp_dir("log-cap");
+        let path = dir.join("launcher.log");
         let log = Log::new(path.clone(), || "T".into());
         let line = "x".repeat(99);
         for n in 0..3000 {

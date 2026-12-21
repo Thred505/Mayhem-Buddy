@@ -303,8 +303,7 @@ mod tests {
 
     #[test]
     fn opens_png_and_jpeg_screenshots() {
-        let dir = std::env::temp_dir().join(format!("augur-test-shots-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::testkit::fresh_dir("shots");
         std::fs::create_dir_all(&dir).unwrap();
         let img = screen_with_cards(true);
         img.save(dir.join("shot.png")).unwrap();
@@ -316,7 +315,6 @@ mod tests {
         }
         let err = load_screenshot(&dir.join("bad.png")).unwrap_err();
         assert!(err.starts_with("can't open"), "{err}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -338,14 +336,12 @@ mod tests {
 
     #[test]
     fn a_folder_with_a_broken_file_gives_an_error_for_the_exit_code() {
-        let dir = std::env::temp_dir().join(format!("augur-test-check-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::testkit::fresh_dir("check");
         std::fs::create_dir_all(&dir).unwrap();
         screen_with_cards(true).save(dir.join("a.png")).unwrap();
         assert_eq!(check_folder(&dir, None, &pack()), Err("no screenshot was read".to_string()), "no OCR");
         std::fs::write(dir.join("b.png"), b"not an image").unwrap();
         assert_eq!(check_folder(&dir, None, &pack()), Err("1 screenshot(s) didn't pass".to_string()));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

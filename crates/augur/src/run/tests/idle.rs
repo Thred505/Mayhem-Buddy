@@ -29,7 +29,7 @@ fn idle_lines(dir: &Path) -> Vec<String> {
 
 #[test]
 fn five_minutes_in_the_lobby_trim_the_heaps_and_say_what_is_held() {
-    let dir = logs_dir("idle");
+    let dir = logs_dir("idle-lines");
     let ocr = FakeOcr(Some(vec![]));
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0);

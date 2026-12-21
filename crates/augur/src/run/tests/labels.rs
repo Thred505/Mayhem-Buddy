@@ -334,7 +334,7 @@ fn a_client_back_from_minimized_is_read_at_the_bench_pace_at_once() {
 
 #[test]
 fn no_champion_select_session_takes_the_labels_away() {
-    let dir = logs_dir("bench-404");
+    let dir = logs_dir("bench-404-labels");
     let ocr = three_cards();
     let t0 = Instant::now();
     let (mut r, mut env) = on_the_bench(&ocr, &dir, t0);

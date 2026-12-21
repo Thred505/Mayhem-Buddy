@@ -83,12 +83,39 @@ pub fn signed(pair: &KeyPair, version: &str, app: &[u8]) -> (Vec<u8>, String) {
     (manifest, augur_sign::manifest::signature_text(&sig))
 }
 
-/// An empty folder under the system temp dir, unique to this test name and process.
-pub fn temp_dir(name: &str) -> PathBuf {
+/// A test's own folder under the system temp dir, removed when this drops: when the test ends,
+/// and when it fails too (the panic unwinds through the drop). It derefs to its path. A folder
+/// that can't be removed (a file held open on Windows) stays, and the test isn't failed for it.
+#[derive(Debug)]
+#[must_use = "the folder goes when this drops"]
+pub struct TempDir(PathBuf);
+
+impl std::ops::Deref for TempDir {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl AsRef<std::path::Path> for TempDir {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// An empty folder under the system temp dir, unique to this test name and process, gone when
+/// the guard drops.
+pub fn temp_dir(name: &str) -> TempDir {
     let dir = std::env::temp_dir().join(format!("augur-launcher-test-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    dir
+    TempDir(dir)
 }
 
 /// Set `path`'s modified time to `at` (Unix seconds).
@@ -100,4 +127,28 @@ pub fn written_at(path: &std::path::Path, at: u64) {
 /// The time now, in Unix seconds, as `System::now` gives it.
 pub fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_temp_dir_goes_when_its_test_ends_and_when_it_fails() {
+        let dir = temp_dir("testkit-ends");
+        std::fs::write(dir.join("x"), "1").unwrap();
+        let path = dir.to_path_buf();
+        drop(dir);
+        assert!(!path.exists(), "left behind: {path:?}");
+        // A failing test unwinds through the guard: its folder goes too.
+        let failed = std::panic::catch_unwind(|| {
+            let dir = temp_dir("testkit-fails");
+            std::fs::create_dir_all(dir.join("logs")).unwrap();
+            std::panic::resume_unwind(Box::new("the test fails here"));
+        });
+        assert!(failed.is_err());
+        let path =
+            std::env::temp_dir().join(format!("augur-launcher-test-testkit-fails-{}", std::process::id()));
+        assert!(!path.exists(), "left behind: {path:?}");
+    }
 }

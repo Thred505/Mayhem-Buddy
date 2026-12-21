@@ -3,11 +3,39 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-fn temp_dir(name: &str) -> PathBuf {
+/// A test's own folder under the system temp dir, removed when this drops: when the test ends,
+/// and when it fails too (the panic unwinds through the drop). It derefs to its path. A folder
+/// that can't be removed (a file held open on Windows) stays, and the test isn't failed for it.
+#[derive(Debug)]
+#[must_use = "the folder goes when this drops"]
+struct TempDir(PathBuf);
+
+impl std::ops::Deref for TempDir {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TempDir {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// An empty folder under the system temp dir, unique to this test name and process, gone when
+/// the guard drops.
+fn temp_dir(name: &str) -> TempDir {
     let dir = std::env::temp_dir().join(format!("augur-sign-test-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    dir
+    TempDir(dir)
 }
 
 /// Runs the tool with `key` (or nothing) in AUGUR_SIGNING_KEY.
@@ -144,4 +172,22 @@ fn anything_else_prints_the_usage() {
     let out = run(&["sign"], None);
     assert!(!out.status.success());
     assert!(text(&out.stderr).contains("usage: augur-sign"));
+}
+
+#[test]
+fn a_temp_dir_goes_when_its_test_ends_and_when_it_fails() {
+    let dir = temp_dir("testkit-ends");
+    std::fs::write(dir.join("x"), "1").unwrap();
+    let path = dir.to_path_buf();
+    drop(dir);
+    assert!(!path.exists(), "left behind: {path:?}");
+    // A failing test unwinds through the guard: its folder goes too.
+    let failed = std::panic::catch_unwind(|| {
+        let dir = temp_dir("testkit-fails");
+        std::fs::write(dir.join("key"), "x").unwrap();
+        std::panic::resume_unwind(Box::new("the test fails here"));
+    });
+    assert!(failed.is_err());
+    let path = std::env::temp_dir().join(format!("augur-sign-test-testkit-fails-{}", std::process::id()));
+    assert!(!path.exists(), "left behind: {path:?}");
 }

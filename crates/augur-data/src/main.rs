@@ -32,6 +32,8 @@ mod starts;
 mod style_build;
 mod summoner;
 mod tags;
+#[cfg(test)]
+mod testkit;
 mod wod;
 
 use augur_core::fetch::{Fetch, Http, text};
@@ -839,14 +841,8 @@ fn loadable_icons(icons: &Icons) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod write_all_tests {
     use super::write_all;
-    use std::path::{Path, PathBuf};
-
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("augur-data-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use crate::testkit::temp_dir;
+    use std::path::Path;
 
     /// Every `*.tmp` under `dir`, files or folders, as paths below it.
     fn leftovers(dir: &Path) -> Vec<String> {
@@ -870,7 +866,6 @@ mod write_all_tests {
         assert_eq!(std::fs::read(dir.join("a.json")).unwrap(), b"one");
         assert_eq!(std::fs::read(dir.join("sources/b.json")).unwrap(), b"two");
         assert_eq!(leftovers(&dir), Vec::<String>::new());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -884,7 +879,6 @@ mod write_all_tests {
         assert_eq!(std::fs::read(dir.join("a.json")).unwrap(), b"old");
         assert_eq!(leftovers(&dir), vec![format!("b.bin.{}.tmp", std::process::id())], "only the folder");
         assert!(!dir.join("b.bin").exists());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 

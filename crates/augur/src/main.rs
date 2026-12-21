@@ -54,6 +54,8 @@ mod run;
 mod settings_file;
 #[cfg(windows)]
 mod spells_window;
+#[cfg(test)]
+mod testkit;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod watch;
 #[cfg(windows)]
@@ -361,7 +363,7 @@ mod tests {
 
     #[test]
     fn a_newer_skipped_version_beside_the_app_is_held_back_and_others_are_not() {
-        let dir = std::env::temp_dir().join(format!("augur-held-back-{}", std::process::id()));
+        let dir = crate::testkit::fresh_dir("held-back");
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join(augur_sign::contract::SKIP_FILE);
         assert_eq!(held_back_in(&dir), None);
@@ -373,7 +375,6 @@ mod tests {
         assert_eq!(held_back_in(&dir), None);
         std::fs::write(&file, "nonsense").unwrap();
         assert_eq!(held_back_in(&dir), None);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -433,18 +434,17 @@ mod tests {
 
     #[test]
     fn a_refused_styles_cache_is_said_and_the_built_in_list_used() {
-        let dir = std::env::temp_dir().join(format!("augur-loaded-{}", std::process::id()));
+        let dir = crate::testkit::fresh_dir("loaded");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(styles::STYLES_FILE), "not json").unwrap();
         let (_, loaded) = load_data(&dir);
         assert!(loaded.styles.starts_with("built in (cached styles.json refused"), "{loaded:?}");
         assert_eq!((loaded.pack.as_str(), loaded.reasons.as_str()), ("built in", "built in"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_cached_reasons_file_with_a_bad_line_is_used_and_says_what_it_dropped() {
-        let dir = std::env::temp_dir().join(format!("augur-loaded-bad-line-{}", std::process::id()));
+        let dir = crate::testkit::fresh_dir("loaded-bad-line");
         std::fs::create_dir_all(&dir).unwrap();
         let mut cached = built_in_reasons();
         cached.version += 1;
@@ -454,7 +454,6 @@ mod tests {
         let ((_, _, r, _), loaded) = load_data(&dir);
         assert_eq!(r.version, cached.version);
         assert!(loaded.reasons.starts_with("cached (reasons: dropped a line that has "), "{loaded:?}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

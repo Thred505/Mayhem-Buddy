@@ -414,10 +414,10 @@ pub fn bench_pack() -> DataPack {
     p
 }
 
-pub fn logs_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("augur-test-run-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
+/// A test's logs folder, `augur-test-run-{name}-{pid}` (`testkit::fresh_dir`): not made, gone
+/// when the guard drops.
+pub fn logs_dir(name: &str) -> crate::testkit::TempDir {
+    crate::testkit::fresh_dir(&format!("run-{name}"))
 }
 
 pub fn ms(base: Instant, ms: u64) -> Instant {
