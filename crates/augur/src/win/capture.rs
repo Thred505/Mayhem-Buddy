@@ -15,11 +15,14 @@ use windows::core::w;
 /// The smallest client area taken for a game window.
 const MIN_GAME: (i32, i32) = (640, 360);
 
-/// The League game window: where its client area is on screen, and whether it is the window in
-/// front.
+/// The League game window: where its client area is on screen, whether it is the window in front,
+/// and its handle.
 pub struct GameWindow {
     pub rect: Rect,
     pub foreground: bool,
+    /// Its handle. Each game opens a window of its own, so a new handle is a new game
+    /// (`watch::Games`).
+    pub id: isize,
 }
 
 /// The League game window, or `None` without one, while it is hidden or minimized, or when its
@@ -39,6 +42,7 @@ pub fn game_window() -> Option<GameWindow> {
         Some(GameWindow {
             rect: Rect { x: p.x, y: p.y, w: r.right, h: r.bottom },
             foreground: GetForegroundWindow() == hwnd,
+            id: hwnd.0 as isize,
         })
     }
 }

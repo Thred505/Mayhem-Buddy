@@ -5,7 +5,7 @@
 use augur_core::band::band_signature;
 use augur_core::matcher::Matcher;
 use augur_core::presence::cards_visible;
-use augur_core::reader::{Ocr, Reading, read_cards};
+use augur_core::reader::{Ocr, Reading, Ready, read_cards};
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
@@ -200,6 +200,30 @@ impl Ocr for Noted<'_> {
     }
 }
 
+/// Watch mode's game boundary. Each League game opens a game window of its own (`game_window`), so
+/// a window whose handle isn't the last one seen starts a game, the run's first included; the same
+/// window back after a minimize hid it doesn't. Then the card reader starts the game as the app's
+/// does: the last engine is let go (a read stuck on it is left to end on its own), and one is made
+/// and warmed for this game, with the stuck-read limit, one give-up a game, starting again
+/// (`Ocr::ready`). Without a language tag the engine can't be let go, so it reads on, as in the app,
+/// and the limit still starts again.
+#[derive(Default)]
+pub struct Games {
+    last: Option<isize>,
+}
+
+impl Games {
+    /// The game window `id` is up: what `Ocr::ready` gave when it starts a new game, else `None`.
+    pub fn window(&mut self, id: isize, ocr: &dyn Ocr) -> Option<Ready> {
+        let new = self.last != Some(id);
+        self.last = Some(id);
+        new.then(|| {
+            ocr.release();
+            ocr.ready()
+        })
+    }
+}
+
 #[cfg(windows)]
 pub fn run(pack: &augur_core::pack::DataPack, logs: &std::path::Path) -> Result<(), String> {
     use crate::report::{Log, describe, save_band};
@@ -216,6 +240,7 @@ pub fn run(pack: &augur_core::pack::DataPack, logs: &std::path::Path) -> Result<
         crate::paths::shown(logs)
     ));
     let mut watch = Watch::default();
+    let mut games = Games::default();
     // What was last logged, so each change is logged once.
     let mut waiting = false;
     let mut seen_rect: Option<Rect> = None;
@@ -238,6 +263,15 @@ pub fn run(pack: &augur_core::pack::DataPack, logs: &std::path::Path) -> Result<
             let r = game.rect;
             log.say(&format!("League window {}x{} at {},{}", r.w, r.h, r.x, r.y));
             seen_rect = Some(game.rect);
+        }
+        // A new game's window: the card reader starts it fresh, as the app's game start does.
+        if let Some(ready) = games.window(game.id, &ocr) {
+            for line in ocr_said.try_iter() {
+                log.say(&line);
+            }
+            if let Some(line) = crate::resources::ready_line(ready, crate::resources::Kept::No, None, None) {
+                log.say(&line);
+            }
         }
         if !game.foreground {
             if !background {
@@ -318,6 +352,7 @@ pub fn run(_pack: &augur_core::pack::DataPack, _logs: &std::path::Path) -> Resul
 pub(crate) mod tests {
     use super::*;
     use augur_core::matcher::Line;
+    use augur_core::reader::StuckRead;
     use std::cell::{Cell, RefCell};
 
     /// Answers every image with the same lines (or fails when `None`).
@@ -748,5 +783,93 @@ pub(crate) mod tests {
         assert!(matches!(look(&mut watch, &empty, 30, false), (Seen::Read { overruled: true, .. }, true)));
         ocr.answer(shop());
         assert_eq!(look(&mut watch, &empty, 41, false), (Seen::NoCards, true));
+    }
+
+    /// Says, in order, when the engine was let go and readied.
+    struct Starts(RefCell<Vec<&'static str>>);
+
+    impl Ocr for Starts {
+        fn recognize(&self, _bgra: &[u8], _w: u32, _h: u32) -> Option<Vec<Line>> {
+            None
+        }
+        fn max_side(&self) -> u32 {
+            2600
+        }
+        fn ready(&self) -> Ready {
+            self.0.borrow_mut().push("ready");
+            Ready::Made { made: Duration::ZERO, warm: augur_core::reader::Warm::Done(Duration::ZERO) }
+        }
+        fn release(&self) -> bool {
+            self.0.borrow_mut().push("release");
+            true
+        }
+    }
+
+    #[test]
+    fn a_new_game_window_starts_the_card_reader_again_and_the_same_one_doesn_t() {
+        let ocr = Starts(RefCell::new(Vec::new()));
+        let mut games = Games::default();
+        // The run's first window: `english`'s engine only found the language, so this game gets
+        // its own, as the app's games do.
+        assert!(matches!(games.window(7, &ocr), Some(Ready::Made { .. })));
+        assert_eq!(*ocr.0.borrow(), ["release", "ready"]);
+        // The same window on the next pass, or back after a minimize hid it.
+        assert_eq!(games.window(7, &ocr), None);
+        assert_eq!(games.window(7, &ocr), None);
+        // The next game's window: the last game's engine goes, then one is made for this game.
+        assert!(games.window(9, &ocr).is_some());
+        assert_eq!(games.window(9, &ocr), None);
+        // Any window that isn't the last one is another game, a handle seen before included.
+        assert!(games.window(7, &ocr).is_some());
+        assert_eq!(*ocr.0.borrow(), ["release", "ready", "release", "ready", "release", "ready"]);
+    }
+
+    /// An engine for its stuck reads alone: `ready` runs the real `StuckRead::at_start` and holds an
+    /// engine, and `release` lets it go, as `WinOcr`'s do. An op is a flag: still running while it's
+    /// true.
+    struct Stuck {
+        stuck: StuckRead<std::rc::Rc<Cell<bool>>>,
+        engine: RefCell<Option<()>>,
+    }
+
+    impl Ocr for Stuck {
+        fn recognize(&self, _bgra: &[u8], _w: u32, _h: u32) -> Option<Vec<Line>> {
+            None
+        }
+        fn max_side(&self) -> u32 {
+            2600
+        }
+        fn ready(&self) -> Ready {
+            self.stuck.at_start(&self.engine, |op| op.get());
+            *self.engine.borrow_mut() = Some(());
+            Ready::Already
+        }
+        fn release(&self) -> bool {
+            self.engine.borrow_mut().take().is_some()
+        }
+    }
+
+    #[test]
+    fn each_new_game_window_gives_one_stuck_read_up_and_the_same_game_still_only_one() {
+        use augur_core::reader::{GIVE_UP, StuckCheck};
+        let ocr = Stuck { stuck: StuckRead::default(), engine: RefCell::new(Some(())) };
+        let hang = || std::rc::Rc::new(Cell::new(true));
+        let t0 = Instant::now();
+        let mut games = Games::default();
+        games.window(1, &ocr);
+        // A game: the first read stuck 20 s is given up; a second stays off for the game.
+        ocr.stuck.park(hang(), t0);
+        assert_eq!(ocr.stuck.check(t0 + GIVE_UP, |op| op.get()), StuckCheck::GaveUp);
+        ocr.stuck.park(hang(), t0 + GIVE_UP);
+        assert_eq!(ocr.stuck.check(t0 + GIVE_UP * 2, |op| op.get()), StuckCheck::Off);
+        // The same window again (a minimize): still the same game, still off.
+        games.window(1, &ocr);
+        assert_eq!(ocr.stuck.check(t0 + GIVE_UP * 3, |op| op.get()), StuckCheck::Running);
+        // The next game's window: the read stuck on the last engine is left, and this game may
+        // give one up again.
+        assert!(games.window(2, &ocr).is_some());
+        assert_eq!(ocr.stuck.check(t0 + GIVE_UP * 3, |op| op.get()), StuckCheck::Clear);
+        ocr.stuck.park(hang(), t0 + GIVE_UP * 3);
+        assert_eq!(ocr.stuck.check(t0 + GIVE_UP * 4, |op| op.get()), StuckCheck::GaveUp);
     }
 }
