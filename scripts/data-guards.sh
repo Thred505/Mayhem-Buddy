@@ -118,7 +118,7 @@
 #      expected: "the ARAMKit digest's rule doesn't go back". Any other PROBLEM, or that line on a
 #      rollback that doesn't cross a rule change, stops the rollback. The next refresh then reads
 #      all of ARAMKit again, not only what changed: expected, just slower.
-#   7. One commit, then send the tip and summary.txt for review as in step 8:
+#   7. One commit, then send the tip and summary.txt for review as in the refresh's step 8 above:
 #        git add data && git commit -m "Data: back to the data from <good-commit>, above main's versions"
 #   8. Once the rollback is on main and the cause of the bad data is fixed, set DATA_AUTOPUBLISH back
 #      to true.

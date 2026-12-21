@@ -85,16 +85,21 @@ write_markers() {
   [[ -z $2 ]] || printf '<!-- stopped %s -->\n' "$2"
 }
 
+# ensure_label <label>: the label exists before anything lists by it, so a repo that never had it can't
+# fail the first stop or publish. "Already exists" is the usual answer, and it is fine.
+ensure_label() {
+  gh label create "$1" --repo "$repo" --description "Raised by the Data workflow" > /dev/null 2>&1 || true
+}
+
 # raise <label> <title> <text-file> <hash> <key>
 raise() {
-  local label=$1 title=$2 text=$3 hash=$4 key=$5 desc
+  local label=$1 title=$2 text=$3 hash=$4 key=$5
   [[ -r $text ]] || die "no text file: $text"
   [[ $hash =~ ^[0-9a-f]{64}$ ]] || die "bad reasons hash"
   [[ -z $key || $key =~ ^[0-9a-f]{64}$ ]] || die "bad stopped key"
+  ensure_label "$label"
   find_issue "$label"
   if [[ -z $number ]]; then
-    desc="Raised by the Data workflow"
-    gh label create "$label" --repo "$repo" --description "$desc" > /dev/null 2>&1 || true
     { defuse "$text"; printf '\n%s\n\n' "$footer"; write_markers "$hash" "$key"; } > "$tmp/body.txt"
     gh issue create --repo "$repo" --label "$label" --title "$title" --body-file "$tmp/body.txt" > /dev/null \
       || die "gh issue create failed"
@@ -125,6 +130,7 @@ case ${1:-} in
     raise data-notice "Data build notes" "$2" "$3" "" ;;
   published)
     [[ $# -eq 2 ]] || die "usage: published <commit>"
+    ensure_label data-build
     find_issue data-build
     if [[ -n $number ]]; then
       gh issue close "$number" --repo "$repo" --comment "Published in $2." > /dev/null \

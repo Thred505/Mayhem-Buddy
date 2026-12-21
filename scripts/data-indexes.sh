@@ -12,7 +12,7 @@ root=$(cd "$(dirname "$0")/.." && pwd) || exit 1
 
 # fetch <dir> <file> <url>: a cut or refused transfer leaves no file behind.
 fetch() {
-  curl -sSfL --max-time 60 --max-filesize 1048576 -A "Mayhem-Buddy data check" -o "$1/$2" "$3" >&2 || rm -f "$1/$2"
+  curl -sSfL --proto =https --proto-redir =https --max-time 60 --max-filesize 1048576 -A "Mayhem-Buddy data check" -o "$1/$2" "$3" >&2 || rm -f "$1/$2"
 }
 # fetch_all <dir>: the four at once, so the slowest bounds the wait.
 fetch_all() {

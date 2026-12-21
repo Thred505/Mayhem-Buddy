@@ -38,7 +38,12 @@ def body_of(path):
 def record(kind, n, path):
     with open(log + ".bodies", "a") as f:
         f.write("== %s %s\n%s\n" % (kind, n, body_of(path)))
+labels = state.setdefault("label names", {})  # a dict: the issue lists are the only list values
 if a[:2] == ["issue", "list"]:
+    # GH_LABELS_STRICT: listing by a label the repo doesn't have fails, as gh might
+    if os.environ.get("GH_LABELS_STRICT") and opt("--label") not in labels:
+        sys.stderr.write("could not find label %s\n" % opt("--label"))
+        sys.exit(1)
     print(json.dumps(state.get(opt("--label"), [])))
 elif a[:2] == ["issue", "create"]:
     label = opt("--label")
@@ -62,7 +67,11 @@ elif a[:2] == ["issue", "comment"]:
 elif a[:2] == ["issue", "close"]:
     pass
 elif a[:2] == ["label", "create"]:
-    pass
+    if a[2] in labels:
+        sys.stderr.write("label already exists\n")
+        sys.exit(1)
+    labels[a[2]] = True
+    save()
 else:
     sys.exit(2)
 PY
@@ -102,10 +111,10 @@ if [[ $(cat "$tmp/last2") == "$want" ]]; then ok; else not_ok "body ends with bo
 if grep -q 'Closing this issue makes the next run build again.' "$GH_LOG.bodies"; then ok; else not_ok "body has the footer"; fi
 run stopped-key
 if [[ $(cat "$tmp/out") == "$k1" ]]; then ok; else not_ok "stopped-key prints the key"; fi
-# same hash, same key: no call beyond list
+# same hash, same key: no call beyond the label check and the list
 : > "$GH_LOG"
 run stopped "$tmp/t1.txt" "$h1" "$k1"
-if [[ $(grep -vc '^issue list' "$GH_LOG") -eq 0 ]]; then ok; else not_ok "same hash and key: only a list"; fi
+if [[ $(grep -vcE '^(issue list|label create) ' "$GH_LOG") -eq 0 ]]; then ok; else not_ok "same hash and key: only the label check and a list"; fi
 # same hash, new key: edit only
 : > "$GH_LOG"; : > "$GH_LOG.bodies"
 run stopped "$tmp/t1.txt" "$h1" "$k2"
@@ -127,7 +136,7 @@ if [[ $(calls 'issue edit') -eq 1 && $(calls 'issue comment') -eq 1 ]]; then ok;
 # transient stop with the same hash: nothing
 : > "$GH_LOG"
 run stopped "$tmp/t1.txt" "$h1"
-if [[ $(grep -vc '^issue list' "$GH_LOG") -eq 0 ]]; then ok; else not_ok "transient repeat: no write"; fi
+if [[ $(grep -vcE '^(issue list|label create) ' "$GH_LOG") -eq 0 ]]; then ok; else not_ok "transient repeat: no issue write"; fi
 
 # CRLF body edited on the web
 reset
@@ -219,6 +228,25 @@ run notice "$tmp/t1.txt" "$h1"
 if [[ $(calls 'issue comment') -eq 0 ]]; then ok; else not_ok "notice same hash: no comment"; fi
 run notice "$tmp/t2.txt" "$h2"
 if [[ $(calls 'issue comment') -eq 1 ]]; then ok; else not_ok "notice new hash: one comment"; fi
+
+# A repo without the label yet, where listing by a missing label fails: the label comes first.
+reset
+GH_LABELS_STRICT=1 run stopped "$tmp/t1.txt" "$h1" "$k1"; rc=$?
+check "missing label: the first stop exits 0" $rc
+if [[ $(calls 'issue create') -eq 1 ]]; then ok; else not_ok "missing label: the first stop raises its issue"; fi
+first_label=$(grep -n '^label create data-build' "$GH_LOG" | head -1 | cut -d: -f1)
+first_list=$(grep -n '^issue list' "$GH_LOG" | head -1 | cut -d: -f1)
+if [[ -n $first_label && -n $first_list && $first_label -lt $first_list ]]; then ok; else not_ok "missing label: label create before the first list"; fi
+GH_LABELS_STRICT=1 run stopped "$tmp/t1.txt" "$h1" "$k1"; rc=$?
+check "missing label: the second stop, the label there, exits 0" $rc
+if [[ $(calls 'issue create') -eq 1 ]]; then ok; else not_ok "missing label: the second stop raises no second issue"; fi
+reset
+GH_LABELS_STRICT=1 run published abc123; rc=$?
+check "missing label: a publish that never stopped exits 0" $rc
+if [[ $(calls 'issue close') -eq 0 ]]; then ok; else not_ok "missing label: a publish closes nothing"; fi
+reset
+GH_LABELS_STRICT=1 run notice "$tmp/t1.txt" "$h1"; rc=$?
+check "missing label: the first notice exits 0" $rc
 
 printf 'data-issue-test: %d passed, %d failed\n' "$passed" "$failed"
 [[ $failed -eq 0 ]]

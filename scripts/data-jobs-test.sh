@@ -42,7 +42,7 @@ out="" url=""
 while (($#)); do
   case $1 in
     -o) out=$2; shift 2 ;;
-    -A | --max-time | --max-filesize) shift 2 ;;
+    -A | --max-time | --max-filesize | --proto | --proto-redir) shift 2 ;;
     -*) shift ;;
     *) url=$1; shift ;;
   esac
@@ -222,7 +222,7 @@ for f in aramhex.json aramkit.json ddragon.json cdragon.json; do
 done
 expect "indexes: four fetches" "$(grep -c . "$CURL_LOG")" 4
 expect "indexes: each fetch bounded and named" \
-  "$(grep -cF -- '-sSfL --max-time 60 --max-filesize 1048576 -A Mayhem-Buddy data check -o ' "$CURL_LOG")" 4
+  "$(grep -cF -- '-sSfL --proto =https --proto-redir =https --max-time 60 --max-filesize 1048576 -A Mayhem-Buddy data check -o ' "$CURL_LOG")" 4
 urls=$(grep -oE 'https://[^ ]+$' "$CURL_LOG" | sort | tr '\n' ' ')
 expect "indexes: the four URLs" "$urls" "https://data.aramkit.com/data/versions.json https://ddragon.leagueoflegends.com/api/versions.json https://raw.communitydragon.org/latest/content-metadata.json https://raw.githubusercontent.com/czgreat/aramhex-data/main/latest.json "
 expect "indexes: nothing on stdout" "$(cat "$tmp/ix.out")" ""
@@ -267,11 +267,13 @@ valid() {
 out() { sed -n "s/^$1=//p" "$tmp/check.out"; }
 # check_job [VAR=value...]: runs the check job in the temp repo, a scheduled run with the variable true
 # unless the arguments say otherwise.
+CSUM="$tmp/check-summary.md"
 check_job() {
   : > "$CURL_LOG"
   : > "$GH_LOG"
   : > "$ISSUE_LOG"
-  (cd "$W" && env EVENT=schedule REF=refs/heads/main AUTOPUBLISH=true IN_PUBLISH= IN_FORCE= "$@" \
+  : > "$CSUM"
+  (cd "$W" && env EVENT=schedule REF=refs/heads/main AUTOPUBLISH=true IN_PUBLISH= IN_FORCE= GITHUB_STEP_SUMMARY="$CSUM" "$@" \
     bash scripts/data-check-job.sh > "$tmp/check.out" 2> "$tmp/check.err")
   rc=$?
 }
@@ -286,6 +288,7 @@ build=false
 alarm=false
 stale=false"
   expect "check, HOLD '$v': no fetch" "$(grep -c . "$CURL_LOG")" 0
+  expect "check, HOLD '$v': the summary says held" "$(cat "$CSUM")" "Held: DATA_AUTOPUBLISH is not true"
 done
 (cd "$W" && env -u AUTOPUBLISH EVENT=schedule REF=refs/heads/main bash scripts/data-check-job.sh > "$tmp/check.out" 2> "$tmp/check.err")
 expect "check, HOLD with the variable unset: exit 0" $? 0
@@ -309,12 +312,14 @@ expect "check: legs" "$(out legs)" 3
 expect "check: the keys, in order" "$(cut -d= -f1 "$tmp/check.out" | tr '\n' ' ')" "publish build alarm stale why key base tags legs "
 expect "check: four fetches" "$(grep -c . "$CURL_LOG")" 4
 has "check: read the stopped key" "$ISSUE_LOG" "stopped-key"
+expect "check: the summary line" "$(cat "$CSUM")" "Check: build true: AramHex 16.24 seq 27 -> 16.24 seq 28"
 
 # A manual run without publish is a dry run that still builds.
 check_job EVENT=workflow_dispatch AUTOPUBLISH= IN_PUBLISH=false
 expect "check, dry run: publish" "$(out publish)" false
 expect "check, dry run: build" "$(out build)" true
 valid "check, dry run"
+expect "check, dry run: the summary line" "$(cat "$CSUM")" "Check: build true: AramHex 16.24 seq 27 -> 16.24 seq 28"
 
 # Third-party text can't reach the outputs: $(x) in the digest's path and in AramHex's patch.
 # shellcheck disable=SC2016 # the text is meant to stay unexpanded: it is what a hostile source would send
@@ -348,6 +353,8 @@ valid "check, Data Dragon unreadable"
 expect "check, Data Dragon unreadable: build" "$(out build)" false
 expect "check, Data Dragon unreadable: why" "$(out why)" "unreadable: Data Dragon"
 expect "check, Data Dragon unreadable: key" "$(out key)" "$ZERO"
+check_job FAKE_CURL_FAIL=ddragon.json EVENT=workflow_dispatch AUTOPUBLISH= IN_PUBLISH=false
+expect "check, dry run, Data Dragon unreadable: the summary says why" "$(cat "$CSUM")" "Check: build false: unreadable: Data Dragon"
 
 # The stopped key: the same sources and main build nothing; force builds anyway.
 K_NOW=$(key_of "$LINE")
@@ -360,6 +367,8 @@ check_job
 expect "check, stopped here: build" "$(out build)" false
 expect "check, stopped here: why" "$(out why)" "stopped on these sources and this main; waiting for one to move"
 valid "check, stopped here"
+expect "check, stopped here: the summary line" "$(cat "$CSUM")" \
+  "Check: build false: stopped on these sources and this main; waiting for one to move"
 check_job IN_FORCE=true
 expect "check, stopped here, force: build" "$(out build)" true
 expect "check, stopped here, force: why" "$(out why)" "AramHex 16.24 seq 27 -> 16.24 seq 28; asked"
@@ -506,6 +515,29 @@ stops "report, a leg that failed before cargo tested" "- old loader: v0.5.0 exit
 leg 1 v0.5.0 101 0 "error: could not compile \`augur-core\` (test \"old_loader\") due to 2 previous errors"
 stops "report, a leg that didn't compile" "- old loader: v0.5.0 exit 101, 0 of 4 OK" "$K" LOADERS=failure \
   PUBLISH=skipped OUTCOME= COMMIT=
+# legfails <name> <key, or empty> <log text>: one leg failing with that log; keyed or transient.
+legfails() {
+  leg 1 v0.5.0 101 0 "$3"
+  stops "report, a leg's log: $1" "- old loader: v0.5.0 exit 101, 0 of 4 OK" "$2" LOADERS=failure \
+    PUBLISH=skipped OUTCOME= COMMIT=
+}
+legfails "the lock file" "$K" "error: the lock file /w/Cargo.lock needs to be updated but --locked was passed to prevent this"
+legfails "no test target" "$K" "error: no test target named \`old_loader\` in \`augur-core\` package"
+legfails "no such package" "$K" "error: package ID specification \`augur-core\` did not match any packages"
+legfails "a crate that won't download" "" "error: failed to get \`serde\` as a dependency of package \`augur-core v0.4.1\`"
+legfails "a fetch that failed" "" "error: failed to fetch \`https://github.com/o/r\`"
+legfails "a spurious network error" "" "warning: spurious network error (2 tries remaining): [7] Couldn't connect to server
+error: failed to download from \`https://static.crates.io/crates/x/1.0.0/download\`"
+legfails "a host that didn't resolve" "" "error: [6] Couldn't resolve host name (Couldn't resolve host 'index.crates.io')"
+legfails "a timeout" "" "error: [28] Timeout was reached (Operation timed out after 30000 milliseconds)"
+legfails "a reset connection" "" "error: [56] Failure when receiving data from the peer (Connection reset by peer)"
+legfails "a network error, then a lock file error" "$K" "error: failed to download from \`https://index.crates.io/\`
+error: the lock file /w/Cargo.lock needs to be updated but --locked was passed to prevent this"
+legfails "no error line" "" "Updating crates.io index"
+leg 1 v0.5.0 101 0 "error: the lock file /w/Cargo.lock needs to be updated but --locked was passed to prevent this"
+rm "$R/old-loaders/log-1.txt"
+stops "report, a failing leg with no log" "- old loader: v0.5.0 exit 101, 0 of 4 OK" "" LOADERS=failure \
+  PUBLISH=skipped OUTCOME= COMMIT=
 mkreport
 stops "report, legs cancelled" "The old-loader legs were cancelled." "" LOADERS=cancelled PUBLISH=skipped OUTCOME= COMMIT=
 stops "report, publish skipped" "The publish job ended: skipped." "" PUBLISH=skipped OUTCOME= COMMIT=
@@ -536,9 +568,11 @@ stops "report, push refused" "The push to main failed" "$K" PUBLISH=failure OUTC
 stops "report, unverified" "Pushed $C, but a raw file didn't read back with its sha256." "" PUBLISH=failure OUTCOME=unverified
 stops "report, failed before the push" "The publish failed before the push; nothing published." "" PUBLISH=failure \
   OUTCOME=failed COMMIT=
-stops "report, no outcome" "The publish ended without an outcome (none); nothing published." "" OUTCOME= COMMIT=
+stops "report, no outcome" \
+  "The publish ended without an outcome (none); check main for a Data commit before dispatching again." "" OUTCOME= COMMIT=
 stops "report, no outcome, a commit" "Pushed $C; the read-back didn't finish." "" PUBLISH=failure OUTCOME=
-stops "report, an unknown outcome" "The publish ended without an outcome (sideways); nothing published." "" \
+stops "report, an unknown outcome" \
+  "The publish ended without an outcome (sideways); check main for a Data commit before dispatching again." "" \
   OUTCOME=sideways COMMIT=
 
 # Hashes: the same stop gives the same hash whatever the run; a different stop, another.
@@ -573,6 +607,16 @@ leg 2 "$(hex d | cut -c1-40)" 101 0 "$FAILED_LOG"
 rep LOADERS=failure PUBLISH=skipped OUTCOME= COMMIT=
 if [[ -n $h1 && $h1 != "$(stop_hash)" ]]; then ok; else not_ok "hash: the base leg failing on another main: another hash"; fi
 mkreport
+printf 'B reason\na reason\n_x reason\n' > "$R/reasons.txt"
+if [[ $(printf 'B\na\n' | LC_ALL=en_US.UTF-8 sort 2> /dev/null | head -1) == a ]]; then
+  rep VERDICT=stop TRANSIENT=false "${NOPUB[@]}" LC_ALL=C
+  h1=$(stop_hash)
+  rep VERDICT=stop TRANSIENT=false "${NOPUB[@]}" LC_ALL=en_US.UTF-8
+  if [[ -n $h1 && $h1 == "$(stop_hash)" ]]; then ok; else not_ok "hash: the same stop under two locales: one hash"; fi
+else
+  echo "note: no en_US.UTF-8 locale here, so the sort-locale check proves nothing on this machine"
+fi
+mkreport
 
 # The stale path keeps the stored key: the check stops on it, the report raises the stale alarm.
 mkrepo 9
@@ -594,7 +638,7 @@ expect "stale: no key passed" "$(stop_key)" ""
 (cd "$W" && bash scripts/data-issue.sh stopped-key > "$tmp/key.out" 2> /dev/null)
 expect "stale: the stored key stays" "$(cat "$tmp/key.out")" "$K_NOW"
 rep "${stale[@]}" RUN_URL=https://github.com/o/r/actions/runs/5
-expect "stale, again: no gh call but the list" "$(grep -vc '^issue list' "$GH_LOG")" 0
+expect "stale, again: no gh call but the label check and the list" "$(grep -vcE '^(issue list|label create) ' "$GH_LOG")" 0
 mkrepo 1
 gh_reset
 

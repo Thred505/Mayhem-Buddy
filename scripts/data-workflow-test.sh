@@ -188,5 +188,29 @@ case $pub_run in
 esac
 none "no merge-multiple: true" "$(grep -n 'merge-multiple: true' "$wf" || true)"
 
+# 9. The publish job outlasts its read-back: the deadline, then up to one slow fetch a file on each of
+# the two refs, then five minutes for the checkout, the downloads and the push.
+rb=$(grep -oE 'READBACK_SECONDS:-[0-9]+' "$here/data-publish.sh" | head -1 | cut -d- -f2)
+# shellcheck disable=SC2016 # $raw is data-publish.sh's text, matched as it is written
+ft=$(grep -oE 'curl [^|]*--max-time [0-9]+ "\$raw/' "$here/data-publish.sh" | grep -oE '[0-9]+' | head -1)
+nf=$(find "$here/../data" -type f | grep -c .)
+pt=$(awk -F'\t' '$1 == "publish" && $2 == 0 && $3 == "key" && $4 ~ /^    timeout-minutes: / { sub(/^ +timeout-minutes: */, "", $4); print $4 }' "$view")
+none "the workflow leaves the read-back deadline alone" "$(grep -n 'READBACK_SECONDS' "$wf" || true)"
+if [[ $rb =~ ^[0-9]+$ && $ft =~ ^[0-9]+$ && $nf -gt 0 && $pt =~ ^[0-9]+$ ]] &&
+  ((pt * 60 >= rb + 2 * nf * ft + 300)); then
+  ok
+else
+  not_ok "publish's timeout covers the read-back" "timeout ${pt:-?} min; deadline ${rb:-?} s, ${nf} files, ${ft:-?} s a fetch"
+fi
+
+# 10. The old-loader leg's result line: the leg step writes it, the tests' leg() fakes it and the report
+# job's patterns read it. One format in all three.
+fmt="printf '%s exit %s, %s of 4 OK\\n'"
+expect "the leg step writes the result line" \
+  "$(awk -F'\t' '$1 == "old-loaders" && $3 == "run"' "$view" | grep -cF "$fmt \"\$LEG\" \"\$s\" \"\$n\" > \"\$o/ol-\$INDEX.txt\"")" 1
+expect "the tests' leg() writes the same line" "$(grep -cF "$fmt \"\$2\" \"\$3\" \"\$4\"" "$here/data-jobs-test.sh")" 1
+expect "the report reads a pass as the line" "$(grep -cF "' exit 0, 4 of 4 OK\$'" "$here/data-report-job.sh")" 2
+expect "the report's hash drops the exit and the count" "$(grep -cF "s/ exit [^ ]*, [0-9]+ of 4 OK\$/ failed/" "$here/data-report-job.sh")" 1
+
 printf 'data-workflow-test: %d passed, %d failed\n' "$passed" "$failed"
 [[ $failed -eq 0 ]]

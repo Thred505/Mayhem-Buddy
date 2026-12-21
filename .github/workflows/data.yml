@@ -160,7 +160,9 @@ jobs:
     needs: [check, build, old-loaders]
     if: github.ref == 'refs/heads/main' && needs.check.outputs.publish == 'true' && needs.build.outputs.verdict == 'publish' && needs.old-loaders.result == 'success'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # The read-back's 12 minutes, then up to one 30 s fetch a file on each of two refs, then the setup.
+    # Cut short, the job never reports its commit.
+    timeout-minutes: 30
     permissions:
       contents: write
     outputs:

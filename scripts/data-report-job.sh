@@ -26,7 +26,7 @@ rhash() { # the stop text with its digits normalized, classify's reasons and the
     printf '%s\n' "$1" | norm
     [[ -f $r/reasons.txt ]] && cat "$r/reasons.txt"
     legs | legkey
-  } | sort | sha256sum | cut -c1-64
+  } | LC_ALL=C sort | sha256sum | cut -c1-64
 }
 legs() { # every leg that isn't a clean pass, and every leg with no result file; nothing when the matrix didn't run
   case $LOADERS in success | failure | cancelled) ;; *) return 0 ;; esac
@@ -38,18 +38,24 @@ legs() { # every leg that isn't a clean pass, and every leg with no result file;
   done
   [[ $n == "${LEGS:-$n}" ]] || echo "- old loader: $((${LEGS:-$n} - n)) leg(s) left no result"
 }
-legs_transient() { # true only when every failing leg failed before cargo compiled or tested (a download, a runner)
-  local f i
+# A failing leg whose log shows cargo testing or compiling, or any cargo error but a network one, would
+# fail the same way tomorrow (a lock file out of date, no such test target): it is keyed. A network
+# error, a leg with no log and a cancelled leg are transient.
+NET_ERRORS="failed to download|failed to get|failed to fetch|spurious network error|Couldn't resolve host|timed out|Connection reset"
+legs_transient() { # true only when no failing leg failed the way it would fail again
+  local f i log
   for f in "$r"/old-loaders/ol-*.txt; do
     [[ -f $f ]] || continue
     grep -qE ' exit 0, 4 of 4 OK$' "$f" && continue
     i=${f##*/ol-}
     i=${i%.txt}
-    grep -qE '^test result:|could not compile|error\[E[0-9]+\]' "$r/old-loaders/log-$i.txt" 2> /dev/null &&
-      {
-        echo false
-        return
-      }
+    log="$r/old-loaders/log-$i.txt"
+    [[ -f $log ]] || continue
+    if grep -qE '^test result:|could not compile|error\[E[0-9]+\]' "$log" ||
+      grep -E '^error: ' "$log" | grep -vE "$NET_ERRORS" > /dev/null; then # (no -q: it would cut the pipe short)
+      echo false
+      return
+    fi
   done
   echo true
 }
@@ -117,7 +123,7 @@ case ${OUTCOME:-} in
   failed) stop "The publish failed before the push; nothing published." true ;;
   *)
     if [[ -n ${COMMIT:-} ]]; then stop "Pushed $COMMIT; the read-back didn't finish." true; fi
-    stop "The publish ended without an outcome (${OUTCOME:-none}); nothing published." true
+    stop "The publish ended without an outcome (${OUTCOME:-none}); check main for a Data commit before dispatching again." true
     ;;
 esac
 exit 0

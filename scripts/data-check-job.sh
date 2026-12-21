@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The check job: may this run publish, and did a source move enough to build? Prints GITHUB_OUTPUT lines
-# only, each checked against a strict pattern; everything else goes to stderr.
+# only, each checked against a strict pattern; everything else goes to stderr. Every run also writes one
+# line to its summary (GITHUB_STEP_SUMMARY): what it decided and why, or that the HOLD held it.
 # Env: EVENT, REF, AUTOPUBLISH, IN_PUBLISH, IN_FORCE; GH_TOKEN and GITHUB_REPOSITORY to read the issue.
 # Run from the root of a full clone: it dates data/ by its last commit and lists the tags.
 # Tests: bash scripts/data-jobs-test.sh
@@ -12,6 +13,7 @@ emit() {
   }
   printf '%s=%s\n' "$1" "$2"
 }
+summary() { printf '%s\n' "$1" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"; }
 : "${EVENT:=}" "${REF:=}" "${AUTOPUBLISH:=}" "${IN_PUBLISH:=}" "${IN_FORCE:=}" # set -u: unset reads as empty
 # shellcheck source=scripts/data-intent.sh
 source scripts/data-intent.sh || exit 1
@@ -21,6 +23,7 @@ if [[ $EVENT == schedule && $publish != true ]]; then # the HOLD: fetch nothing,
   emit build false '^false$'
   emit alarm false '^false$'
   emit stale false '^false$'
+  summary "Held: DATA_AUTOPUBLISH is not true"
   exit 0
 fi
 ix=$(mktemp -d) || exit 1
@@ -53,3 +56,4 @@ git tag -l 'v*' > "$ix/tags" || exit 1
 t=$(python3 -I scripts/data-action.py tags --git-tags "$ix/tags" --base "$base") || exit 1
 emit tags "$t" '^\["v[0-9.]+"(,"v[0-9.]+")*,"[0-9a-f]{40}"\]$'
 emit legs "$(grep -o '"' <<< "$t" | wc -l | awk '{print $1 / 2}')" '^[0-9]+$'
+summary "Check: build $(v build): $(v why)" # both passed their patterns above
