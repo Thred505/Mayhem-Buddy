@@ -275,7 +275,7 @@ mod tests {
         let s = scene(&pack, &styles, Some(1), &[], None);
         let o = Overlay::new(&s, Some(&[Some(1001), Some(crate::goals::ARCHMAGE)]), CLIENT, false);
         let notes: Vec<Option<&str>> = o.cards.iter().map(|c| c.note.as_deref()).collect();
-        assert_eq!(notes, [Some("Unlocks Missile loop · haste 135"), Some("Unlocks Missile loop")]);
+        assert_eq!(notes, [Some("Unlocks Missile loop · haste 135"), Some("Missile loop")]);
     }
 
     #[test]
@@ -290,7 +290,7 @@ mod tests {
             o.cards.iter().map(|c| c.note.clone()).collect()
         };
         let some = |text: &str| Some(text.to_string());
-        assert_eq!(notes(&styles, &[]), [some("Unlocks Missile loop"), None, some("Unlocks Missile loop")]);
+        assert_eq!(notes(&styles, &[]), [some("Unlocks Missile loop"), None, some("Missile loop")]);
         styles.styles[0].fun = true;
         assert_eq!(notes(&styles, &[]), [some("✦ Unlocks Missile loop"), None, some("✦ Missile loop")]);
         // A letter with no rate (here a pack from before win rates; a letter from fewer games is the

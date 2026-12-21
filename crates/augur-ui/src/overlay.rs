@@ -1300,8 +1300,8 @@ mod tests {
         // UI Semibold, which isn't measured here: estimated between this sans and DejaVu Sans Bold,
         // nearer this one.
         // A lettered card: every style's Unlocks note and each Builds note, past full too. A
-        // few-games card: a ✦ style's narrow Unlocks and Builds notes (a plain note reads there as
-        // today, cut when long, and a ✦ note past full keeps its "Builds").
+        // few-games card: a ✦ style's narrow Unlocks and Builds notes (a plain unlock is its style's
+        // name alone there, cut when long, and a ✦ note past full keeps its "Builds").
         let (list, _) = augur_core::styles::StylePack::from_json(include_str!("../../../data/styles.json"))
             .expect("the shipped list loads");
         let pack = augur_core::pack::DataPack::from_json(include_str!("../../../data/starter.json"))
@@ -1885,7 +1885,7 @@ mod tests {
     }
 
     #[test]
-    fn an_offered_archmage_loop_s_target_shows_whole_at_1080p_and_576p_and_one_line_leaves_it_out() {
+    fn an_offered_archmage_loop_shows_whole_with_its_target_on_a_letter_and_by_name_on_few_games() {
         let (list, _) = augur_core::styles::StylePack::from_json(include_str!("../../../data/styles.json"))
             .expect("the shipped list loads");
         let archmage = list.style("archmage-loop").expect("the loop");
@@ -1897,10 +1897,12 @@ mod tests {
             star: false,
             target: Some(("haste".into(), widest)),
         };
-        assert_eq!(note.narrow_text(), format!("Unlocks {}", archmage.name), "one line: no target");
+        assert_eq!(note.narrow_text(), archmage.name, "one line: the name alone");
         let (text, ctx) = (note.text(), Context::default());
         fonts::install(&ctx, UiFaces::default());
         let mut checked = 0;
+        // The few-games card's one line, where it's cut: each height, look and size.
+        let mut few_cut: Vec<String> = Vec::new();
         for (w, h) in [(1920, 1080), (1024, 576)] {
             let client = geometry::Rect { x: 0, y: 0, w, h };
             let frame = card_frames(client, Layout::Three)[1];
@@ -1915,6 +1917,10 @@ mod tests {
                             let width = place::card(frame, s).note.width() * 0.92;
                             let (_, shown) = lettered_note(&text, width, s, &m);
                             assert!(!shown.contains('…'), "{h}p {} {size} %: {shown:?}", look.key());
+                            let few = narrow_note(&note.narrow_text(), false, width, s, &m);
+                            if few.contains('…') {
+                                few_cut.push(format!("{h}p {} {size} %: {few:?}", look.key()));
+                            }
                             checked += 1;
                         }
                     }
@@ -1923,6 +1929,7 @@ mod tests {
             }
         }
         assert_eq!(checked, 2 * CardLook::ALL.len() * 8);
+        assert!(few_cut.is_empty(), "few games, cut in {} of {checked}: {few_cut:#?}", few_cut.len());
         // The check is seen to fail: the same note on one line of a few-games card is cut, and so
         // are its two lines in half the box.
         let s = Scale::new(1080, 1.0);

@@ -147,7 +147,7 @@ pub fn overlays(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         (Letter('B'), Some("+60 haste → 145 / 220")),
         (Letter('A'), Some("Builds Archmage loop (2 of 3)")),
         (Letter('C'), None),
-        (FewGames, Some("Unlocks Archmage loop")),
+        (FewGames, Some("Archmage loop")),
     ];
     let three =
         |marks: &[(Grade, Option<&str>)], under: &[&str]| on_cards(1920, 1080, Layout::Three, marks, under);
