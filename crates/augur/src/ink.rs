@@ -271,8 +271,10 @@ mod tests {
 
     /// The expanded tracker with two path rows: Weapon of Destiny's item first on the first, two of
     /// its items owned and the widest ± ("+10.0%"); the second with three items and a ± below zero.
-    /// Then the same with a play style's own items, which have no ±, on the first row.
-    fn with_rows(c: Rect) -> [Overlay; 2] {
+    /// Then the same with a play style's own items, which have no ±, on the first row. Then the
+    /// first again with row two led by Weapon of Destiny's other candidate, not yet held, so both
+    /// rows' first icons glow.
+    fn with_rows(c: Rect) -> [Overlay; 3] {
         let row = |items: &[(i64, &str, bool)], lift| PathRow {
             items: items
                 .iter()
@@ -300,7 +302,11 @@ mod tests {
         let mut style = tracker(c, true);
         let combo = style.combo.as_mut().unwrap();
         combo.rows = vec![row(&first, None), paths[0].clone()];
-        [destiny, style]
+        let mut other = destiny.clone();
+        let combo = other.combo.as_mut().unwrap();
+        combo.rows[1].items[0].owned = false;
+        combo.destiny_ids = vec![4629, 3118];
+        [destiny, style, other]
     }
 
     /// The "Start" tracker after the first pick: the title and a row per item, two of them counted.
