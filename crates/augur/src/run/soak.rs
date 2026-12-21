@@ -444,9 +444,9 @@ fn files_in(dir: &Path) -> Vec<(String, u64)> {
     files
 }
 
-/// The names in the logs folder, but the Live Client's field names.
-fn names_but_fields(dir: &Path) -> Vec<String> {
-    files_in(dir).into_iter().map(|(name, _)| name).filter(|n| !n.starts_with("live-fields-")).collect()
+/// The names in the logs folder.
+fn names_in(dir: &Path) -> Vec<String> {
+    files_in(dir).into_iter().map(|(name, _)| name).collect()
 }
 
 /// A name the app writes in the logs folder: augur.log and its old copies, saved title bands, and the
@@ -990,7 +990,7 @@ fn fifty_games_with_restarts_stay_bounded() {
         let game = this_game(&dir);
         assert!(game.contains(&format!("Pick check, game {id}: 2 of 2 picks match")), "game {g}:\n{game}");
         assert_eq!(game.matches("Live Client fields:").count(), 1, "game {g}:\n{game}");
-        assert_eq!(names_but_fields(&dir), ["augur.log"], "game {g}: no game log, no band");
+        assert_eq!(names_in(&dir), ["augur.log"], "game {g}: no game log, no band, no field file");
         e.env.session("Lobby", 2400, 0);
         run_for(&mut r, &mut e, t0, &mut at, 4_000);
         sizes.push(std::fs::metadata(dir.join("augur.log")).unwrap().len());
@@ -1000,7 +1000,7 @@ fn fifty_games_with_restarts_stay_bounded() {
     for line in ["Reroll, card 2: Goliath -> Mystic Punch", "Clicked card 1", "Pick check, game 1049"] {
         assert!(last.contains(line), "{line:?} in\n{last}");
     }
-    assert_eq!(count(&dir, "live-fields-"), 20);
+    assert_eq!(count(&dir, "live-fields-"), 0);
     // The overlay: card marks and the panel while dead both came up, and never in one value.
     let published = &e.published;
     assert!(published.iter().all(|o| o.cards.is_empty() || o.combo.is_none()), "marks and panel at once");
@@ -1694,10 +1694,10 @@ fn fifty_games_moving_fullscreen_and_swapping() {
         if g % 4 == 1 {
             assert_eq!(game.matches("took over 0.75 s").count(), 1, "game {g}:\n{game}");
         }
-        // The logs folder holds only augur.log and the Live Client's field names.
+        // The logs folder holds only augur.log: no field file, since the game sends no augment field.
         let files = files_in(&dir);
         assert!(files.iter().all(|(name, _)| ours(name)), "game {g}: {files:?}");
-        assert_eq!(names_but_fields(&dir), ["augur.log"], "game {g}: {files:?}");
+        assert_eq!(names_in(&dir), ["augur.log"], "game {g}: {files:?}");
         // What a game costs, the ones with Fullscreen the most: 9 to 13 overlays published, 42 to 69
         // requests to the local APIs and 42 to 90 captures (the looks each half second for 5 s after
         // the pick, and while dead).

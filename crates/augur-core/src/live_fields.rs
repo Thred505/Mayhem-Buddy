@@ -145,17 +145,23 @@ impl Fields {
         text
     }
 
-    /// The log line for the names saved to `file`: how many, and those with "augment" in them.
-    pub fn line(&self, file: &str) -> String {
-        let augment: Vec<&str> =
-            self.names.iter().map(String::as_str).filter(|n| n.to_lowercase().contains("augment")).collect();
+    /// The names with "augment" in them, any case, in order.
+    pub fn augment_names(&self) -> Vec<&str> {
+        self.names.iter().map(String::as_str).filter(|n| n.to_lowercase().contains("augment")).collect()
+    }
+
+    /// The log line for the names: how many, saved to `file` or not saved, and those with
+    /// "augment" in them.
+    pub fn line(&self, file: Option<&str>) -> String {
+        let augment = self.augment_names();
         let listed = match augment.len() {
             0 => "none".to_string(),
             n if n <= 10 => augment.join(", "),
             n => format!("{} and {} more", augment[..10].join(", "), n - 10),
         };
+        let saved = file.map_or_else(|| ", not saved".to_string(), |file| format!(" saved to {file}"));
         let mut line = format!(
-            "Live Client fields: {} names saved to {file}; with \"augment\" in the name: {listed}",
+            "Live Client fields: {} names{saved}; with \"augment\" in the name: {listed}",
             self.names.len()
         );
         if self.left_out > 0 {
@@ -317,7 +323,7 @@ mod tests {
             cut: 0,
         };
         assert_eq!(
-            f.line("live-fields-1.txt"),
+            f.line(Some("live-fields-1.txt")),
             "Live Client fields: 2 names saved to live-fields-1.txt; with \"augment\" in the name: none"
         );
         let f = Fields {
@@ -330,7 +336,7 @@ mod tests {
             cut: 1,
         };
         assert_eq!(
-            f.line("live-fields-1.txt"),
+            f.line(Some("live-fields-1.txt")),
             "Live Client fields: 3 names saved to live-fields-1.txt; with \"augment\" in the name: \
              activePlayer.augments[].id, x.AugmentSlot; 3 keys left out; 1 cut"
         );
@@ -338,7 +344,7 @@ mod tests {
         let ten = Fields { names: (0..10).map(|k| format!("augment{k:02}")).collect(), left_out: 0, cut: 0 };
         let listed: Vec<String> = (0..10).map(|k| format!("augment{k:02}")).collect();
         assert_eq!(
-            ten.line("f.txt"),
+            ten.line(Some("f.txt")),
             format!(
                 "Live Client fields: 10 names saved to f.txt; with \"augment\" in the name: {}",
                 listed.join(", ")
@@ -347,11 +353,19 @@ mod tests {
         let eleven =
             Fields { names: (0..11).map(|k| format!("augment{k:02}")).collect(), left_out: 0, cut: 0 };
         assert_eq!(
-            eleven.line("f.txt"),
+            eleven.line(Some("f.txt")),
             format!(
                 "Live Client fields: 11 names saved to f.txt; with \"augment\" in the name: {} and 1 more",
                 listed.join(", ")
             )
         );
+        let none = Fields { names: vec!["activePlayer.level".into()], left_out: 2, cut: 0 };
+        assert_eq!(
+            none.line(None),
+            "Live Client fields: 1 names, not saved; with \"augment\" in the name: none; 2 keys left out"
+        );
+        assert!(none.augment_names().is_empty());
+        let one = Fields { names: vec!["a.AugmentSlot".into(), "b".into()], left_out: 0, cut: 0 };
+        assert_eq!(one.augment_names(), ["a.AugmentSlot"]);
     }
 }

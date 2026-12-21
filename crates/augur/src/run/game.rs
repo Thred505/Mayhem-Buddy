@@ -83,17 +83,22 @@ impl<'a> Runner<'a> {
     }
 
     /// Save the field names (never the values) of the Live Client answer `text` to a file in the logs
-    /// folder, and say so. Once a game, even when the file can't be written.
+    /// folder when one has "augment" in it (something the game didn't send before), and say what it
+    /// has. Once a game, even when the file isn't saved or can't be written.
     pub(super) fn save_fields(&mut self, text: &str) {
         let Some(fields) = live_fields::fields(text) else { return };
         self.fields_saved = true;
+        if fields.augment_names().is_empty() {
+            self.say(&fields.line(None));
+            return;
+        }
         // The folder may have been deleted while Augur ran.
         let _ = std::fs::create_dir_all(&self.logs);
         let name = format!("live-fields-{}.txt", stamp_after(&self.logs, "live-fields-"));
         let line = match std::fs::write(self.logs.join(&name), fields.text()) {
             Ok(()) => {
                 let _ = keep_newest(&self.logs, "live-fields-", ".txt", LIVE_FIELDS_KEPT);
-                fields.line(&name)
+                fields.line(Some(&name))
             }
             Err(e) => format!("Live Client fields: couldn't save them: {e}"),
         };

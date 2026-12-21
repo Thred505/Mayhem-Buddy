@@ -83,7 +83,7 @@ const HISTORY_TRIES: [Duration; 5] = [
 ];
 /// Title bands kept as evidence.
 pub(crate) const BANDS_KEPT: usize = 20;
-/// The Live Client field-name files kept (`live-fields-*.txt`).
+/// The Live Client field-name files kept (`live-fields-*.txt`, saved only when a name has "augment" in it).
 const LIVE_FIELDS_KEPT: usize = 20;
 /// Title bands saved per game; past them, an unread look is said at most this often, unsaved.
 const BANDS_PER_GAME: u32 = 5;
@@ -344,7 +344,7 @@ pub struct Runner<'a> {
     /// This game's names for the items you've held, as the game sends them, by base id: for an item
     /// the list doesn't name.
     game_names: BTreeMap<i64, String>,
-    /// This game's Live Client field names are saved (or couldn't be): once a game.
+    /// This game's Live Client field names were said (and saved, when one has "augment" in it): once a game.
     fields_saved: bool,
     /// The styles whose why line has shown this game, by id: each shows once a game.
     whys_shown: BTreeSet<String>,

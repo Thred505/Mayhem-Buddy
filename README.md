@@ -211,10 +211,10 @@ lines in it. Each start, and each time it passes 5 MB, moves it to `augur.old.lo
 before to `augur.old-2.log` and then `augur.old-3.log`, so the last three are kept.
 When it sees cards it can't read, it saves that title band as `band-<time>.png` in the same
 folder, at most 5 a game; those images are deleted when the game ends, and any left over from an
-earlier run are deleted at startup. Once a game, after your first pick, it saves
-`live-fields-<time>.txt`: the names, never the values, of the fields in the game's live data (the
-last 20 are kept). `augur.exe --check` also says whether the League client is
-running and answering, and its window mode. `augur.exe --data` prints the data summary.
+earlier run are deleted at startup. Once a game, after your first pick, it logs how many fields the
+game's live data has and which have "augment" in their name; only when one has does it save their
+names, never the values, as `live-fields-<time>.txt` in the same folder (the last 20 are kept).
+`augur.exe --check` also says whether the League client is running and answering, and its window mode. `augur.exe --data` prints the data summary.
 
 `--check`, `--watch` and `--data` print to the terminal they're started from. `augur.exe` has no
 console of its own, so cmd shows its prompt before the output; `start /wait augur.exe --check`

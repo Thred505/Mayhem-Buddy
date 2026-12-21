@@ -215,14 +215,40 @@ fn field_files(dir: &Path) -> Vec<String> {
     names
 }
 
+/// Give `env`'s Live Client answer an `augments` list under `activePlayer`: a field with "augment"
+/// in its name, as a game that listed the picks would send.
+fn with_augments(env: &mut FakeEnv) {
+    let (status, body) = env.live.take().expect("a Live Client answer");
+    let body = body.replacen(r#""activePlayer":{"#, r#""activePlayer":{"augments":[{"id":2}],"#, 1);
+    env.live = Some((status, body));
+}
+
 #[test]
-fn the_first_answer_after_a_game_s_first_pick_saves_its_field_names_once() {
+fn a_game_s_field_names_without_an_augment_field_are_said_and_not_saved() {
+    let dir = logs_dir("live-fields-none");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    tick_until(&mut r, &mut env, t0, picked, picked + 10_000);
+    assert!(field_files(&dir).is_empty(), "{:?}", field_files(&dir));
+    let log = read_log(&dir, "augur.log");
+    let line = "Live Client fields: 15 names, not saved; with \"augment\" in the name: none";
+    assert_eq!(log.matches("Live Client fields:").count(), 1, "{log}");
+    assert_eq!(log.matches(line).count(), 1, "{line:?} in\n{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_first_answer_after_a_game_s_first_pick_saves_its_field_names_once_when_one_has_augment_in_it() {
     let dir = logs_dir("live-fields");
     let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
     let mut env = FakeEnv::default();
     let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    with_augments(&mut env);
     // The cards came and went with answers before the pick: none saved yet.
     assert!(field_files(&dir).is_empty(), "{:?}", field_files(&dir));
     // The next answer after the pick (one `POLL_EVERY` on) is saved, and only that one.
@@ -232,14 +258,17 @@ fn the_first_answer_after_a_game_s_first_pick_saves_its_field_names_once() {
     tick_until(&mut r, &mut env, t0, picked + 2_000, picked + 10_000);
     assert_eq!(field_files(&dir), files);
     let text = std::fs::read_to_string(dir.join(&files[0])).unwrap();
-    assert!(text.starts_with("# Live Client field names, no values: 15\n"), "{text}");
+    assert!(text.starts_with("# Live Client field names, no values: 16\n"), "{text}");
+    assert!(text.contains("\nactivePlayer.augments[].id\n"), "{text}");
     assert!(text.contains("\nactivePlayer.level\n") && text.contains("\nallPlayers[].items[]\n"), "{text}");
     for value in ["Me#1", "Annie", "KIWI"] {
         assert!(!text.contains(value), "{value} in\n{text}");
     }
     let log = read_log(&dir, "augur.log");
-    let line =
-        format!("Live Client fields: 15 names saved to {}; with \"augment\" in the name: none", files[0]);
+    let line = format!(
+        "Live Client fields: 16 names saved to {}; with \"augment\" in the name: activePlayer.augments[].id",
+        files[0]
+    );
     assert_eq!(log.matches("Live Client fields:").count(), 1, "{log}");
     assert!(log.contains(&line), "{line:?} in\n{log}");
     // The client and the game lost a moment (a reconnect): the game starts again with its id, and a
@@ -291,6 +320,7 @@ fn an_unknown_pick_saves_no_field_names_and_the_known_one_after_it_does() {
     let mut env = FakeEnv::default();
     in_mayhem_game(&mut env);
     env.build_with(3, false, &[]);
+    with_augments(&mut env);
     env.window = Some(Window { rect: CLIENT, foreground: true });
     env.screen = Some(capture_of(&screen_with_cards(true)).0);
     r.tick(&mut env, t0);
@@ -326,6 +356,7 @@ fn field_names_that_can_t_be_written_are_said_once() {
     let mut env = FakeEnv::default();
     // augur.log is open by the pick; the folder then takes no new file.
     let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    with_augments(&mut env);
     let mode = |m| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap();
     mode(0o555);
     if std::fs::write(dir.join("probe"), "").is_ok() {
