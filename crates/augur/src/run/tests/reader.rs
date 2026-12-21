@@ -240,6 +240,52 @@ fn hidden_cards_that_never_come_back_are_an_unknown_pick_at_the_game_s_end() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The lines of `text` past their date and time.
+fn said(text: &str) -> Vec<&str> {
+    text.lines().map(|l| l.get(20..).unwrap_or(l)).collect()
+}
+
+#[test]
+fn every_line_of_a_game_s_log_is_in_augur_log_too() {
+    // A game with a hide and the hook's counts (no match history here: its tries just run out),
+    // then one with card reading off.
+    let dir = logs_dir("run-game-log-in-augur");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
+    let at = hide(&mut r, &mut env, &ocr, t0, 0);
+    (env.hook_events, env.hook_late) = (1234, 16);
+    env.session("EndOfGame", 2400, 77);
+    tick_until(&mut r, &mut env, t0, at, at + 2_000);
+    let first = read_log(&dir, "game-");
+    r.reading_off();
+    // A running time: the session is read every 2 s, so each phase gets its own 2 s.
+    let mut at = at + 2_000;
+    for (phase, id) in [("Lobby", 0), ("InProgress", 78), ("EndOfGame", 78)] {
+        env.session(phase, 2400, id);
+        tick_until(&mut r, &mut env, t0, at, at + 2_000);
+        at += 2_000;
+    }
+    let second = read_log(&dir, "game-");
+    assert!(second.contains(" Mouse hook: no mouse events this game\n"), "game 2 ended: {second}");
+    assert_ne!(first, second, "two games, two logs");
+    let augur = read_log(&dir, "augur.log");
+    let augur = said(&augur);
+    for game in [&first, &second] {
+        // Each game log line is in augur.log, in the same order.
+        let mut rest = augur.iter();
+        for line in said(game) {
+            assert!(rest.any(|l| *l == line), "{line:?} isn't in augur.log after the lines before it");
+        }
+    }
+    for line in
+        ["Cards hidden: 1 time, ", "Mouse hook: 1234 mouse events", "Card reader: off (no English OCR)"]
+    {
+        assert!(augur.iter().any(|l| l.starts_with(line)), "{line:?} in augur.log");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn the_new_reader_lines_read_as_planned() {
     let dir = logs_dir("run-reader-lines");
@@ -1009,8 +1055,8 @@ fn failing_captures_while_hidden_keep_the_slow_pace() {
 }
 
 #[test]
-fn with_card_reading_off_each_games_log_says_so_at_its_start() {
-    // A game log with no cards read says why; augur.log already has the startup line.
+fn with_card_reading_off_each_game_s_start_says_so_in_augur_log() {
+    // augur.log has the startup line once a run, and this one at each game's start.
     for off in [true, false] {
         let dir = logs_dir(if off { "run-reading-off-game-log" } else { "run-reading-on-game-log" });
         let ocr = three_cards();
@@ -1022,11 +1068,11 @@ fn with_card_reading_off_each_games_log_says_so_at_its_start() {
         let mut env = FakeEnv::default();
         in_mayhem_game(&mut env);
         tick_until(&mut r, &mut env, t0, 0, 2_000);
-        let game = read_log(&dir, "game-");
         let augur = read_log(&dir, "augur.log");
-        assert!(game.contains("Mayhem game started"), "{game}");
-        assert_eq!(game.matches("Card reader: off (no English OCR)").count(), usize::from(off), "{game}");
-        assert!(!augur.contains("Card reader: off"), "{augur}");
+        let started = augur.find(" Mayhem game started\n").expect(&augur);
+        let off_at = augur.find(" Card reader: off (no English OCR)\n");
+        assert_eq!(augur.matches("Card reader: off (no English OCR)").count(), usize::from(off), "{augur}");
+        assert!(off_at.is_none_or(|at| at > started), "said in the game: {augur}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

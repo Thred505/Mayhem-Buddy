@@ -52,10 +52,8 @@ impl<'a> Runner<'a> {
             self.say(&line);
         }
         self.last_ocr = None;
-        if self.reading_off
-            && let Some(g) = self.game_log.as_mut()
-        {
-            g.say(CARD_READER_OFF);
+        if self.reading_off {
+            self.say(CARD_READER_OFF);
         }
         if !again {
             self.games += 1;
@@ -149,10 +147,8 @@ impl<'a> Runner<'a> {
                 "Mouse hook: {events} mouse events, the slowest reached Augur {late} ms after it happened"
             ),
         };
-        if let Some(g) = self.game_log.as_mut() {
-            g.say(&hidden);
-            g.say(&hook);
-        }
+        self.say(&hidden);
+        self.say(&hook);
         // The frame and what the captures kept wait for the next game's first look.
         self.frame = Vec::new();
         env.release_capture();

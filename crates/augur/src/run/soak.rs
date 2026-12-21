@@ -1017,8 +1017,9 @@ fn fifty_games_with_restarts_stay_bounded() {
     // for `Game data: …`, 80 for where the game's two card clicks landed (`at x …, y … of the
     // game window`), and the memory lines: 140 for `Memory at the game's start`, 120 for `OCR
     // engine for this game`, 190 for `Resources at the game's end`, 210 for `Trim at the game's
-    // end` and 270 for `Memory after the trim` (131, 117, 186, 174 and 262 measured).
-    let most = 2304 + 80 + 160 + 80 + 140 + 120 + 190 + 210 + 270;
+    // end` and 270 for `Memory after the trim` (131, 117, 186, 174 and 262 measured), and 160 for
+    // `Cards hidden: …` and `Mouse hook: …` (40 and 58 measured here, with no hide and no mouse events).
+    let most = 2304 + 80 + 160 + 80 + 140 + 120 + 190 + 210 + 270 + 160;
     for restart in [false, true] {
         let kind: Vec<(u64, u64)> =
             growth.iter().copied().filter(|(g, _)| (g % 10 == 0) == restart).collect();
