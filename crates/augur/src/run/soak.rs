@@ -449,7 +449,7 @@ fn names_but_fields(dir: &Path) -> Vec<String> {
     files_in(dir).into_iter().map(|(name, _)| name).filter(|n| !n.starts_with("live-fields-")).collect()
 }
 
-/// A name the app writes in the logs folder: augur.log and the last one, saved title bands, and the
+/// A name the app writes in the logs folder: augur.log and its old copies, saved title bands, and the
 /// Live Client's field names.
 fn ours(name: &str) -> bool {
     let stamped = |rest: Option<&str>, ends: &[&str]| {
@@ -459,7 +459,7 @@ fn ours(name: &str) -> bool {
             })
         })
     };
-    matches!(name, "augur.log" | "augur.old.log")
+    matches!(name, "augur.log" | "augur.old.log" | "augur.old-2.log" | "augur.old-3.log")
         || stamped(name.strip_prefix("band-"), &[".png"])
         || stamped(name.strip_prefix("live-fields-"), &[".txt"])
 }
@@ -1713,7 +1713,7 @@ fn fifty_games_moving_fullscreen_and_swapping() {
 }
 
 #[test]
-fn fifty_games_with_a_small_log_cap_keep_each_log_and_its_last_part() {
+fn fifty_games_with_a_small_log_cap_keep_augur_log_and_its_three_old_copies() {
     let dir = logs_dir("soak-rollover");
     // Under one game's lines: augur.log rolls over in every game.
     const CAP: u64 = 500;
@@ -1739,7 +1739,7 @@ fn fifty_games_with_a_small_log_cap_keep_each_log_and_its_last_part() {
         if g == 0 {
             // The line the roll-over check below looks for is written at the game's start.
             let part = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
-            let start = part("augur.log") + &part("augur.old.log");
+            let start = part("augur.log") + &part("augur.old.log") + &part("augur.old-2.log");
             assert!(start.contains("Mayhem game started"), "the first game's start:\n{start}");
         }
         *ocr.0.borrow_mut() = three_names();
@@ -1761,6 +1761,7 @@ fn fifty_games_with_a_small_log_cap_keep_each_log_and_its_last_part() {
         assert!(r.history.is_none(), "game {g}: checked");
         let files = files_in(&dir);
         let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+        let read_or_empty = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
         for (name, _) in &files {
             assert!(ours(name) && !name.starts_with("band-"), "game {g}: {name}");
             if name.starts_with("live-fields-") {
@@ -1779,12 +1780,20 @@ fn fifty_games_with_a_small_log_cap_keep_each_log_and_its_last_part() {
         // The newest lines are in the file being written, not in its last part.
         let augur = read("augur.log");
         assert!(augur.ends_with(" Status: In lobby\n"), "game {g}: augur.log:\n{augur}");
-        let both = read("augur.old.log") + &augur;
-        assert!(both.contains(" 1. Sneakerhead: match\n"), "game {g}: the pick check:\n{both}");
+        let all =
+            ["augur.old-3.log", "augur.old-2.log", "augur.old.log"].map(read_or_empty).concat() + &augur;
+        assert!(
+            all.contains(&format!("Pick check, game {id}: 1 of 1 picks match")),
+            "game {g}: the pick check:\n{all}"
+        );
         // A game writes more than the cap after it starts, so augur.log rolled over after its start
         // line. (Its last part's text can't tell: in the same second, two games' last parts can match.)
         rolled += usize::from(!augur.contains("Mayhem game started"));
         assert!(read("augur.old.log").len() >= CAP as usize, "game {g}: augur.log's last part is a full one");
+        // Three old copies at most (all three from the third game on: each game rolls over), never a fourth.
+        let olds = files.iter().filter(|(n, _)| n.starts_with("augur.old")).count();
+        assert!(olds <= 3 && (g < 2 || olds == 3), "game {g}: {files:?}");
+        assert!(!dir.join("augur.old-4.log").exists(), "game {g}");
     }
     assert_eq!(rolled, 50, "augur.log rolled over in every game");
     let _ = std::fs::remove_dir_all(&dir);

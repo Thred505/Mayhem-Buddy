@@ -144,7 +144,8 @@ fn augur_made(name: &str) -> bool {
             .and_then(|rest| rest.strip_suffix(suffix))
             .is_some_and(|time| !time.is_empty() && time.bytes().all(|b| b.is_ascii_digit()))
     };
-    matches!(name, "augur.old.log" | "watch.log" | "watch.old.log")
+    matches!(name, "watch.log" | "watch.old.log")
+        || (1..=AUGUR_OLD_LOGS).any(|n| name == old_name("augur", n))
         // Game logs: an earlier version's.
         || stamped("game-", ".log")
         || stamped("game-", ".old.log")
@@ -228,6 +229,9 @@ pub const LOG_CAP: u64 = 5 * 1024 * 1024;
 /// gone or a line couldn't be written.
 const LOG_LOOK_EVERY: Duration = Duration::from_secs(5);
 
+/// augur.log's old copies kept: `augur.old.log` (the newest), `augur.old-2.log`, `augur.old-3.log`.
+pub const AUGUR_OLD_LOGS: usize = 3;
+
 /// The first line of a full log that couldn't be moved to `<name>.old.log`.
 const CLEARED: &str = "The previous log couldn't be moved aside, so it was cleared";
 
@@ -247,6 +251,8 @@ pub struct Log {
     /// When a full file could be neither moved aside nor cleared. Its lines are dropped until
     /// `LOG_LOOK_EVERY` later, when the rollover is tried again.
     held: Option<Instant>,
+    /// The old copies kept when the file is moved aside (`old_path` 1 to `kept`).
+    kept: usize,
 }
 
 impl Log {
@@ -274,20 +280,22 @@ impl Log {
             cap: None,
             looked: None,
             held: None,
+            kept: 1,
         })
     }
 
-    /// The log at `path`, started fresh, its last lines moved to `<name>.old.log` (replacing an
-    /// older one). Lines that can't be moved are cleared. Echoed or not; no size limit.
-    pub fn fresh(path: &Path, echo: bool) -> Result<Log, String> {
+    /// The log at `path`, started fresh, its last lines moved aside as its newest old copy (the
+    /// older ones each one down, `kept` in all, the oldest dropped). Lines that can't be moved are
+    /// cleared. Echoed or not; no size limit.
+    pub fn fresh(path: &Path, echo: bool, kept: usize) -> Result<Log, String> {
         // Once moved, the file is gone, so it's appended to: a line the panic hook adds in between
         // is kept. Only a file that stayed is cleared.
-        let moved = std::fs::rename(path, old_path(path)).is_ok();
-        Log::at(path, moved, echo)
+        let moved = move_aside(path, kept);
+        Ok(Log { kept, ..Log::at(path, moved, echo)? })
     }
 
-    /// Once the file passes `cap` bytes, the next line moves it to `<name>.old.log` (replacing an
-    /// older one) and starts a fresh file. A file that can't be moved is cleared instead.
+    /// Once the file passes `cap` bytes, the next line moves it aside the way `fresh` does and
+    /// starts a fresh file. A file that can't be moved is cleared instead.
     pub fn capped(mut self, cap: u64) -> Log {
         self.cap = Some(cap);
         self
@@ -366,7 +374,7 @@ impl Log {
         true
     }
 
-    /// Move the full file aside and start a new one. A file that can't be moved (another program
+    /// Move the full file aside (its old copies one down) and start a new one. A file that can't be moved (another program
     /// holds it open) is cleared instead, its first line saying so at `when`, so it stays near the
     /// cap. One that can be neither is held: left as it is, with its lines dropped, and tried again
     /// `LOG_LOOK_EVERY` later. Without a new file, lines are dropped until one can be opened.
@@ -377,7 +385,7 @@ impl Log {
         }
         // Closed first: Windows won't move a file that is open without sharing.
         self.file = None;
-        let moved = std::fs::rename(&self.path, old_path(&self.path)).is_ok();
+        let moved = move_aside(&self.path, self.kept);
         // Cleared through a handle of its own: on Windows, one that only appends can't change the
         // file's length.
         let cleared = !moved
@@ -402,10 +410,32 @@ impl Log {
     }
 }
 
-/// `augur.log` -> `augur.old.log`.
-pub(crate) fn old_path(path: &Path) -> PathBuf {
+/// Move the file at `path` to its newest old copy, each older copy one down first, `kept` in all:
+/// the oldest is replaced. The move-down stops at the first copy that's missing, so nothing past a
+/// gap is replaced, and a file tried again and again (it can't be moved) moves its copies down only
+/// once. A copy that can't be moved (another program holds it) stays, and the ones newer than it
+/// can't pass it: the newest is then replaced by the file. Whether `path` itself moved; nothing
+/// moves when it isn't there.
+fn move_aside(path: &Path, kept: usize) -> bool {
+    if !path.exists() {
+        return false;
+    }
+    let gap = (1..=kept).find(|&n| !old_path(path, n).exists()).unwrap_or(kept);
+    for n in (1..gap).rev() {
+        let _ = std::fs::rename(old_path(path, n), old_path(path, n + 1));
+    }
+    std::fs::rename(path, old_path(path, 1)).is_ok()
+}
+
+/// `augur`'s old copy `n`: 1 -> `augur.old.log`, 2 -> `augur.old-2.log`.
+fn old_name(stem: &str, n: usize) -> String {
+    if n <= 1 { format!("{stem}.old.log") } else { format!("{stem}.old-{n}.log") }
+}
+
+/// `augur.log` -> its old copy `n` (`old_name`).
+pub(crate) fn old_path(path: &Path, n: usize) -> PathBuf {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("log");
-    path.with_file_name(format!("{stem}.old.log"))
+    path.with_file_name(old_name(stem, n))
 }
 
 #[cfg(test)]
@@ -815,6 +845,136 @@ mod tests {
         assert_eq!(&line[19..], " text");
     }
 
+    /// The files in `dir`, by name, with their text.
+    fn texts(dir: &Path) -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .map(|p| {
+                (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read_to_string(&p).unwrap())
+            })
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn the_old_copies_are_named_newest_first() {
+        let p = Path::new("logs/augur.log");
+        assert_eq!(old_path(p, 1), Path::new("logs/augur.old.log"));
+        assert_eq!(old_path(p, 2), Path::new("logs/augur.old-2.log"));
+        assert_eq!(old_path(p, 3), Path::new("logs/augur.old-3.log"));
+    }
+
+    #[test]
+    fn a_fresh_log_moves_its_old_copies_down_and_keeps_three() {
+        let dir = crate::testkit::fresh_dir("fresh-kept");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("augur.log");
+        for (name, text) in [
+            ("augur.log", "run 4"),
+            ("augur.old.log", "run 3"),
+            ("augur.old-2.log", "run 2"),
+            ("augur.old-3.log", "run 1"),
+        ] {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        drop(Log::fresh(&path, false, AUGUR_OLD_LOGS).unwrap());
+        let got = texts(&dir);
+        let want = [
+            ("augur.log", ""),
+            ("augur.old-2.log", "run 3"),
+            ("augur.old-3.log", "run 2"),
+            ("augur.old.log", "run 4"),
+        ];
+        assert_eq!(got, want.map(|(n, t)| (n.to_string(), t.to_string())));
+        // No log yet (a first start): nothing moves.
+        std::fs::remove_file(&path).unwrap();
+        drop(Log::fresh(&path, false, AUGUR_OLD_LOGS).unwrap());
+        assert_eq!(std::fs::read_to_string(dir.join("augur.old.log")).unwrap(), "run 4");
+    }
+
+    #[test]
+    fn the_old_copies_move_down_only_to_the_first_missing_one() {
+        let dir = crate::testkit::fresh_dir("gap");
+        std::fs::create_dir_all(&dir).unwrap();
+        // The state a log that couldn't move leaves: its newest copy moved down, a gap at old-1.
+        for (name, text) in [("a.log", "now"), ("a.old-2.log", "two"), ("a.old-3.log", "three")] {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        assert!(move_aside(&dir.join("a.log"), 3));
+        let got = texts(&dir);
+        let want = [("a.old-2.log", "two"), ("a.old-3.log", "three"), ("a.old.log", "now")];
+        assert_eq!(got, want.map(|(n, t)| (n.to_string(), t.to_string())), "nothing past the gap moves");
+    }
+
+    #[test]
+    fn a_copy_that_can_t_move_stays_and_the_newest_is_replaced() {
+        let dir = crate::testkit::fresh_dir("held-copy");
+        // A folder in old-2's place: it can be neither moved onto old-3 nor replaced (as a copy
+        // another program holds on Windows).
+        std::fs::create_dir_all(dir.join("a.old-2.log").join("x")).unwrap();
+        for (name, text) in [("a.log", "now"), ("a.old.log", "last"), ("a.old-3.log", "oldest")] {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        assert!(move_aside(&dir.join("a.log"), 3));
+        assert_eq!(std::fs::read_to_string(dir.join("a.old.log")).unwrap(), "now", "the log moved");
+        assert_eq!(std::fs::read_to_string(dir.join("a.old-3.log")).unwrap(), "oldest");
+        assert!(dir.join("a.old-2.log").is_dir() && !dir.join("a.log").exists());
+    }
+
+    #[test]
+    fn a_log_past_its_cap_keeps_three_old_copies() {
+        let dir = crate::testkit::fresh_dir("cap-kept");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.log");
+        let mut log = Log::fresh(&path, false, 3).unwrap().capped(100);
+        for i in 0..40 {
+            log.say(&format!("line number {i:02}"));
+        }
+        let names: Vec<String> = texts(&dir).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, ["a.log", "a.old-2.log", "a.old-3.log", "a.old.log"]);
+        let text = |n: &str| std::fs::read_to_string(dir.join(n)).unwrap();
+        assert!(text("a.log").ends_with(" line number 39\n"));
+        // Newest first: each old copy's first line comes after the next older one's.
+        let first = |n: &str| text(n).lines().next().unwrap()[20..].to_string();
+        assert!(first("a.old-3.log") < first("a.old-2.log") && first("a.old-2.log") < first("a.old.log"));
+    }
+
+    #[test]
+    fn a_run_past_its_cap_again_and_again_pushes_the_older_runs_out_one_a_rollover() {
+        // A spamming run: three earlier runs' copies are there when it starts.
+        let dir = crate::testkit::fresh_dir("spam");
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, text) in [("a.old.log", "run 3\n"), ("a.old-2.log", "run 2\n"), ("a.old-3.log", "run 1\n")]
+        {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        let path = dir.join("a.log");
+        let text = |n: &str| std::fs::read_to_string(dir.join(n)).unwrap_or_default();
+        let mut log = Log::fresh(&path, false, 3).unwrap().capped(100);
+        // Up to the first rollover: run 1 goes, the others move down one.
+        let mut i = 0;
+        while text("a.old.log").starts_with("run") {
+            log.say(&format!("line number {i:03}"));
+            i += 1;
+        }
+        assert_eq!((text("a.old-2.log"), text("a.old-3.log")), ("run 3\n".into(), "run 2\n".into()));
+        // Many more: only this run's newest parts are left, three at most, and no fourth copy.
+        for j in i..i + 200 {
+            log.say(&format!("line number {j:03}"));
+        }
+        for name in ["a.old.log", "a.old-2.log", "a.old-3.log"] {
+            assert!(
+                !text(name).contains("run ") && text(name).contains("line number"),
+                "{name}: {}",
+                text(name)
+            );
+        }
+        assert!(!dir.join("a.old-4.log").exists());
+        assert!(text("a.log").ends_with(&format!(" line number {:03}\n", i + 199)));
+    }
+
     #[test]
     fn clearing_takes_only_the_files_augur_makes() {
         let dir = crate::testkit::fresh_dir("clear-logs");
@@ -822,6 +982,8 @@ mod tests {
         std::fs::create_dir_all(dir.join("game-000000000000009.log")).unwrap();
         let gone = [
             "augur.old.log",
+            "augur.old-2.log",
+            "augur.old-3.log",
             "watch.log",
             "watch.old.log",
             "game-000000000000001.log",
@@ -834,6 +996,8 @@ mod tests {
         let stay = [
             "augur.log",
             "launcher.log",
+            "augur.old-4.log",
+            "augur.old-x.log",
             "game-notes.log",
             "band-.png",
             "band-12a.png",
@@ -871,7 +1035,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("augur.log");
         // Started fresh, as the game loop starts augur.log.
-        let mut log = Log::fresh(&path, false).unwrap().capped(LOG_CAP);
+        let mut log = Log::fresh(&path, false, 1).unwrap().capped(LOG_CAP);
         log.say("one");
         log.say("two");
         let held = std::fs::metadata(&path).unwrap().len();

@@ -207,7 +207,8 @@ must be among them for goal numbers to show.
 
 It records each pick from your click on a card, and after the game it checks its picks against the
 match history. Everything goes to `%LOCALAPPDATA%\Augur\logs`: `augur.log` for the run, each game's
-lines in it (moved to `augur.old.log` once it passes 5 MB).
+lines in it. Each start, and each time it passes 5 MB, moves it to `augur.old.log`, and the one
+before to `augur.old-2.log` and then `augur.old-3.log`, so the last three are kept.
 When it sees cards it can't read, it saves that title band as `band-<time>.png` in the same
 folder, at most 5 a game; those images are deleted when the game ends, and any left over from an
 earlier run are deleted at startup. Once a game, after your first pick, it saves

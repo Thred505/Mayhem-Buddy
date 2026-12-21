@@ -6,7 +6,9 @@
 use crate::api_log::ApiLog;
 use crate::ink::{self, Ink};
 use crate::reader_log::ReaderLog;
-use crate::report::{LOG_CAP, Log, clear_bands, clear_logs, keep_newest, save_band, stamp_after};
+use crate::report::{
+    AUGUR_OLD_LOGS, LOG_CAP, Log, clear_bands, clear_logs, keep_newest, save_band, stamp_after,
+};
 use crate::resources::{Memory, Resources};
 use crate::watch::{Seen, Watch};
 use augur_core::bench;
@@ -245,9 +247,9 @@ pub struct Runner<'a> {
     pack: DataPack,
     matcher: Matcher,
     logs: PathBuf,
-    /// `augur.log`: everything, each game's lines too, started fresh at each run; the last run's is
-    /// `augur.old.log`. `None` when the logs folder or the file couldn't be made: the logs are off
-    /// until a game's start can make them.
+    /// `augur.log`: everything, each game's lines too, started fresh at each run; the last three
+    /// runs' are `augur.old.log`, `augur.old-2.log` and `augur.old-3.log`. `None` when the logs
+    /// folder or the file couldn't be made: the logs are off until a game's start can make them.
     log: Option<Log>,
     /// How many times the logs were cleared this run (`View::cleared`).
     cleared: u32,
@@ -620,11 +622,11 @@ impl<'a> Runner<'a> {
     }
 
     /// augur.log in `logs`, started fresh (the last run's lines, which may say why it stopped, moved
-    /// aside to augur.old.log), rolled over at `cap`; `None` when the folder or the file can't be
-    /// made. Echoed to the terminal, except in tests, whose output stays readable.
+    /// aside as augur.old.log, the two before as augur.old-2.log and augur.old-3.log), rolled over
+    /// at `cap`; `None` when the folder or the file can't be made. Echoed to the terminal, except in tests, whose output stays readable.
     fn open_augur_log(logs: &Path, cap: u64) -> Option<Log> {
         std::fs::create_dir_all(logs).ok()?;
-        Log::fresh(&logs.join("augur.log"), !cfg!(test)).ok().map(|log| log.capped(cap))
+        Log::fresh(&logs.join("augur.log"), !cfg!(test), AUGUR_OLD_LOGS).ok().map(|log| log.capped(cap))
     }
 
     /// At a game's start: augur.log looks for its file at the game's first line, so a folder

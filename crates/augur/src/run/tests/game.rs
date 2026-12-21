@@ -553,30 +553,30 @@ fn logs_off_at_startup_come_on_at_a_game_s_start_once_they_can() {
 }
 
 #[test]
-fn the_last_run_s_augur_log_is_kept_as_augur_old_log() {
+fn the_last_three_runs_augur_logs_are_kept() {
     let dir = logs_dir("last-run");
     std::fs::create_dir_all(&dir).unwrap();
-    let (log, old) = (dir.join("augur.log"), dir.join("augur.old.log"));
     // Each line past its date and time.
-    let lines = |p: &Path| -> Vec<String> {
-        std::fs::read_to_string(p).unwrap().lines().map(|l| l[20..].to_string()).collect()
+    let lines = |n: &str| -> Vec<String> {
+        std::fs::read_to_string(dir.join(n)).unwrap().lines().map(|l| l[20..].to_string()).collect()
     };
-    std::fs::write(&log, "2026-12-05 21:04:09 the last run stopped here\n").unwrap();
+    std::fs::write(dir.join("augur.log"), "2026-12-05 21:04:09 the last run stopped here\n").unwrap();
     let ocr = FakeOcr(None);
-    let mut r = Runner::new(&ocr, pack(), &dir, Instant::now());
-    r.say("this run");
-    assert_eq!(lines(&old), ["the last run stopped here"]);
-    assert_eq!(lines(&log), ["this run"]);
-    // The next start keeps this run's lines in its place.
-    drop(r);
-    Runner::new(&ocr, pack(), &dir, Instant::now()).say("the next run");
-    assert_eq!(lines(&old), ["this run"]);
-    assert_eq!(lines(&log), ["the next run"]);
+    // Five starts, each saying its number.
+    for n in 1..=5 {
+        let mut r = Runner::new(&ocr, pack(), &dir, Instant::now());
+        r.say(&format!("run {n}"));
+    }
+    assert_eq!(lines("augur.log"), ["run 5"]);
+    assert_eq!(lines("augur.old.log"), ["run 4"]);
+    assert_eq!(lines("augur.old-2.log"), ["run 3"]);
+    assert_eq!(lines("augur.old-3.log"), ["run 2"]);
+    assert!(!dir.join("augur.old-4.log").exists());
     // A last log that can't be moved aside (a folder in the way) is started over.
-    std::fs::remove_file(&old).unwrap();
-    std::fs::create_dir(&old).unwrap();
+    std::fs::remove_file(dir.join("augur.old.log")).unwrap();
+    std::fs::create_dir(dir.join("augur.old.log")).unwrap();
     Runner::new(&ocr, pack(), &dir, Instant::now()).say("a run after that");
-    assert_eq!(lines(&log), ["a run after that"]);
+    assert_eq!(lines("augur.log"), ["a run after that"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
