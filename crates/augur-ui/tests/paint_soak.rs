@@ -319,6 +319,21 @@ fn two_thousand_passes_keep_textures_galleys_memory_and_heap_flat() {
         paint(ui.painter(), &overlay, icons);
     });
 
+    // A chain whose first pick fits after "needs " only without the "…" after it.
+    let mut needs = tracker_scene(&item_ids, 85, false);
+    if let Some(c) = needs.combo.as_mut() {
+        (c.track, c.condition) = (
+            Some(Track::Needs {
+                picks: ["Empowered By The Faithful", "Goliath"].map(String::from).to_vec(),
+                progress: Progress::Far,
+            }),
+            None,
+        );
+    }
+    soak("compact tracker, a chain whose first pick fits only without its …", |_, ui, icons| {
+        paint(ui.painter(), &needs, icons)
+    });
+
     let panel = egui::Rect::from_min_size(pos2(1600.0, 100.0), augur_ui::lobby::panel_size(&spells));
     soak("lobby panel", |_, ui, icons| {
         ui.scope_builder(UiBuilder::new().max_rect(panel), |ui| {

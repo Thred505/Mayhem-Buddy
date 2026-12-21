@@ -617,6 +617,32 @@ fn needs_that_fit_one_row_or_none_draw_the_row_they_always_did() {
 }
 
 #[test]
+fn a_first_pick_that_fits_only_without_the_ellipsis_is_cut_so_the_picks_after_it_still_show() {
+    let s = Scale::new(1080, 1.0).glanced();
+    measured(|painter| {
+        let row = s.row(COMBO_TRACK, NUMBER);
+        let quiet = sans(fonts::strong(s.text(BODY)), QUIET, row);
+        let big = sans(fonts::strong(s.text(NUMBER)), FAR, row);
+        let w = |t: &str, f: &TextFormat| measure(painter, &f.font_id)(t);
+        let first = "Empowered By The Faithful";
+        let picks = vec![first.to_string(), "Goliath".to_string()];
+        // Room for "needs " and the first pick, not for the "…" after it.
+        let width = w("needs ", &quiet) + w(first, &big) + 1.0;
+        assert!(width < w("needs ", &quiet) + w(first, &big) + w("…", &quiet), "no room for the …");
+        let track = Track::Needs { picks: picks.clone(), progress: Progress::Far };
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(width, row));
+        let line = track_line(painter, &track, rect, s, None).expect("a row");
+        assert!(line.text().ends_with('…'), "Goliath goes unseen: {:?}", line.text());
+        assert!(line.size().x <= width + 0.01, "{} wide in {width}", line.size().x);
+        // As the pick block's one row cuts it.
+        let (one, rows) = needs_line(painter, &picks, &quiet, &big, width, 1);
+        assert_eq!((rows, format!("{:?}", line.job)), (1, format!("{:?}", one.job)));
+        Some(())
+    })
+    .expect("measured");
+}
+
+#[test]
 fn a_kept_build_s_block_paints_no_numbers_and_its_rows_below_stay_put() {
     let look = Look::default();
     let mut fresh = block(at(1920, 1080, &look), Some(archmage()));

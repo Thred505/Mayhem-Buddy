@@ -383,9 +383,10 @@ fn lead_line(painter: &Painter, lead: &Lead, rect: Rect, s: Scale) {
 
 /// The progress line in `rect`: "haste 85 / 255" or "needs Tank Engine", the words quiet and the
 /// number or picks a size up in the state's color. Picks that don't fit are cut after the last
-/// whole one, with "…". A stat's line goes on with `suffix` after its target, quiet (the pick
-/// block's " (510 maxed)" and " · " cooldowns; the fight passes none). `None` for a blank row
-/// (`Track::is_blank`): nothing is drawn on it.
+/// whole one, with "…"; a first pick that fits only without the "…" is cut inside, as
+/// `needs_line` cuts it, so none goes unseen. A stat's line goes on with `suffix` after its
+/// target, quiet (the pick block's " (510 maxed)" and " · " cooldowns; the fight passes none).
+/// `None` for a blank row (`Track::is_blank`): nothing is drawn on it.
 fn track_line(
     painter: &Painter,
     track: &Track,
@@ -428,12 +429,18 @@ fn track_line(
             };
             match (1..=picks.len()).rev().map(line).find(|g| g.size().x <= rect.width()) {
                 Some(fits) => fits,
-                // Not even the first pick fits: it's cut inside.
                 None => match picks.first() {
                     Some(first) => {
                         let width = rect.width() - measure(painter, &quiet.font_id)("needs ");
-                        let first = cut(first, width, measure(painter, &big.font_id));
-                        job(&[("needs ", &quiet), (&first, &big)])
+                        let shown = cut(first, width, measure(painter, &big.font_id));
+                        if picks.len() > 1 && shown == *first {
+                            // The first pick fits alone, not with the "…" that says more follow:
+                            // cut as the pick block cuts it on one row, so no pick goes unseen.
+                            needs_line(painter, picks, &quiet, &big, rect.width(), 1).0
+                        } else {
+                            // Not even the first pick fits: it's cut inside. Or it's the only one.
+                            job(&[("needs ", &quiet), (&shown, &big)])
+                        }
                     }
                     None => job(&[("needs", &quiet)]),
                 },
@@ -2258,9 +2265,9 @@ mod tests {
     }
 
     /// Every shape the fight's tracker takes: compact and expanded, a chain cut after its last
-    /// whole pick and one with no picks, a ✦ with Destiny, a tip on two rows and on one, a title
-    /// too long, every colour, the Start (also Weapon of Destiny's), path rows with an owned item and
-    /// an empty slot.
+    /// whole pick, one whose first pick fits only without its "…", and one with no picks, a ✦
+    /// with Destiny, a tip on two rows and on one, a title too long, every colour, the Start (also
+    /// Weapon of Destiny's), path rows with an owned item and an empty slot.
     fn fight_combos() -> Vec<Combo> {
         let needs = |picks: &[&str], progress| {
             Some(Track::Needs { picks: picks.iter().map(|p| p.to_string()).collect(), progress })
@@ -2272,6 +2279,9 @@ mod tests {
         none.track = needs(&[], Progress::Near);
         let mut inside = ashe(false);
         inside.track = needs(&[&"Supercalifragilistic".repeat(3)], Progress::Near);
+        // Today Goliath goes unseen here.
+        let mut dropped = ashe(false);
+        (dropped.track, dropped.condition) = (needs(&[DROPPED, "Goliath"], Progress::Far), None);
         let mut starred = ashe(true);
         (starred.star, starred.destiny) = (true, true);
         let mut tip = ashe(false);
@@ -2300,6 +2310,7 @@ mod tests {
             chain,
             none,
             inside,
+            dropped,
             starred,
             tip,
             short,
@@ -2312,6 +2323,52 @@ mod tests {
             owned,
             blank,
         ]
+    }
+
+    /// A first pick that fits after "needs " only without the "…" after it, at every point the
+    /// fight's pin paints.
+    const DROPPED: &str = "Empowered By The Faithful";
+
+    /// Each copy of the needs row: what it says, and the copy with its galley left out (its place,
+    /// colours, opacity, angle), to hold the rest of each copy to today's.
+    fn needs_rows(shapes: &[Shape]) -> Vec<(String, String)> {
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Text(t) if t.galley.text().starts_with("needs") => Some((
+                    t.galley.text().to_string(),
+                    format!(
+                        "{:?} {:?} {:?} {:?} {:?} {:?}",
+                        t.pos,
+                        t.underline,
+                        t.fallback_color,
+                        t.override_text_color,
+                        t.opacity_factor,
+                        t.angle
+                    ),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// How wide the needs row's widest copy is drawn.
+    fn needs_width(shapes: &[Shape]) -> f32 {
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Text(t) if t.galley.text().starts_with("needs") => Some(t.galley.size().x),
+                _ => None,
+            })
+            .fold(0.0, f32::max)
+    }
+
+    /// `shapes` without the needs row's copies.
+    fn unrowed(shapes: Vec<Shape>) -> Vec<Shape> {
+        shapes
+            .into_iter()
+            .filter(|s| !matches!(s, Shape::Text(t) if t.galley.text().starts_with("needs")))
+            .collect()
     }
 
     /// Where each copy of the "Destiny" label is drawn.
@@ -2352,7 +2409,39 @@ mod tests {
                         let now = frame(&ctx, ppp, &mut icons, |p, i| paint_at(p, c, s, at, i));
                         assert!(today.len() > 10, "{k} {size} {at:?} @{ppp}");
                         let case = format!("combo {k} ({}) at {size} % {at:?} @{ppp}", c.title);
-                        if c.expanded && c.destiny && !c.is_start() {
+                        let dropped = matches!(&c.track, Some(Track::Needs { picks, .. })
+                            if picks.first().is_some_and(|p| p == DROPPED));
+                        if dropped {
+                            // Today's row hid Goliath with no mark. Now the first pick is cut so the
+                            // "…" says more follow, as the pick block's one row says it. All the rest
+                            // is today's, and the row keeps its place and its copies.
+                            let (now_rows, today_rows) = (needs_rows(&now), needs_rows(&today));
+                            assert!(!today_rows.is_empty(), "{case}: a needs row");
+                            assert!(
+                                today_rows.iter().all(|(t, _)| *t == format!("needs {DROPPED}")),
+                                "{case}: {today_rows:?}"
+                            );
+                            assert!(
+                                now_rows
+                                    .iter()
+                                    .all(|(t, _)| t.starts_with("needs Empowered") && t.ends_with('…')),
+                                "{case}: {now_rows:?}"
+                            );
+                            // Today's row fit its rect; the cut one is no wider.
+                            assert!(
+                                needs_width(&now) <= needs_width(&today) + 0.01,
+                                "{case}: wider than today's row"
+                            );
+                            let rest = |rows: &[(String, String)]| {
+                                rows.iter().map(|r| r.1.clone()).collect::<Vec<_>>()
+                            };
+                            assert_eq!(
+                                rest(&now_rows),
+                                rest(&today_rows),
+                                "{case}: the row's copies, but for their text"
+                            );
+                            assert_eq!(unrowed(now), unrowed(today), "{case}");
+                        } else if c.expanded && c.destiny && !c.is_start() {
                             // The death screen's Destiny label turned red and its glow came: all the
                             // rest is today's, the label in today's place.
                             assert_eq!(labels_at(&now), labels_at(&today), "{case}: the label's place");
