@@ -623,7 +623,8 @@ impl<'a> Runner<'a> {
 
     /// augur.log in `logs`, started fresh (the last run's lines, which may say why it stopped, moved
     /// aside as augur.old.log, the two before as augur.old-2.log and augur.old-3.log), rolled over
-    /// at `cap`; `None` when the folder or the file can't be made. Echoed to the terminal, except in tests, whose output stays readable.
+    /// at `cap`; `None` when the folder or the file can't be made. Echoed to the terminal, except in
+    /// tests, whose output stays readable.
     fn open_augur_log(logs: &Path, cap: u64) -> Option<Log> {
         std::fs::create_dir_all(logs).ok()?;
         Log::fresh(&logs.join("augur.log"), !cfg!(test), AUGUR_OLD_LOGS).ok().map(|log| log.capped(cap))

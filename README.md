@@ -177,7 +177,8 @@ On Windows, with League in Borderless or Windowed mode, start `augur.exe` and le
 window checks for new game data and shows what it downloads; "Use saved data" skips that, and the
 download finishes in the background. Then the Augur window says what it's doing: waiting for
 League, League open, in lobby, in game, or reading cards. If League is in Fullscreen it asks for
-Borderless instead, because it can't see the cards then. "Open logs" opens the logs folder.
+Borderless instead, because it can't see the cards then. The Options window has "Open logs", which
+opens the logs folder.
 Closing the window stops Augur. Starting `augur.exe` again while it runs brings its window
 forward instead of opening a second one.
 
@@ -214,7 +215,8 @@ folder, at most 5 a game; those images are deleted when the game ends, and any l
 earlier run are deleted at startup. Once a game, after your first pick, it logs how many fields the
 game's live data has and which have "augment" in their name; only when one has does it save their
 names, never the values, as `live-fields-<time>.txt` in the same folder (the last 20 are kept).
-`augur.exe --check` also says whether the League client is running and answering, and its window mode. `augur.exe --data` prints the data summary.
+`augur.exe --check` also says whether the League client is running and answering, and its window
+mode. `augur.exe --data` prints the data summary.
 
 `--check`, `--watch` and `--data` print to the terminal they're started from. `augur.exe` has no
 console of its own, so cmd shows its prompt before the output; `start /wait augur.exe --check`

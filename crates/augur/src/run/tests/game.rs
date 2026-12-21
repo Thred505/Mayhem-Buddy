@@ -603,9 +603,13 @@ fn the_last_three_runs_augur_logs_are_kept() {
     assert_eq!(lines("augur.old-2.log"), ["run 3"]);
     assert_eq!(lines("augur.old-3.log"), ["run 2"]);
     assert!(!dir.join("augur.old-4.log").exists());
-    // A last log that can't be moved aside (a folder in the way) is started over.
-    std::fs::remove_file(dir.join("augur.old.log")).unwrap();
-    std::fs::create_dir(dir.join("augur.old.log")).unwrap();
+    // An augur.log that can't be moved aside is started over: with augur.old.log and augur.old-2.log
+    // folders that aren't empty (they can't be replaced) and augur.old-3.log a file, no move works.
+    for name in ["augur.old.log", "augur.old-2.log"] {
+        std::fs::remove_file(dir.join(name)).unwrap();
+        std::fs::create_dir(dir.join(name)).unwrap();
+        std::fs::write(dir.join(name).join("held"), "x").unwrap();
+    }
     Runner::new(&ocr, pack(), &dir, Instant::now()).say("a run after that");
     assert_eq!(lines("augur.log"), ["a run after that"]);
     let _ = std::fs::remove_dir_all(&dir);

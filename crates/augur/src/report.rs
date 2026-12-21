@@ -374,9 +374,10 @@ impl Log {
         true
     }
 
-    /// Move the full file aside (its old copies one down) and start a new one. A file that can't be moved (another program
-    /// holds it open) is cleared instead, its first line saying so at `when`, so it stays near the
-    /// cap. One that can be neither is held: left as it is, with its lines dropped, and tried again
+    /// Move the full file aside (its old copies one down) and start a new one. A file that can't be
+    /// moved (another program holds it open) is cleared instead, its first line saying so at `when`,
+    /// so it stays near the cap. One that can be neither is held: left as it is, with its lines
+    /// dropped, and tried again
     /// `LOG_LOOK_EVERY` later. Without a new file, lines are dropped until one can be opened.
     /// Whether the line at `now` can be written: `false` while the file is held.
     fn roll_over(&mut self, when: &str, now: Instant) -> bool {
@@ -414,8 +415,9 @@ impl Log {
 /// the oldest is replaced. The move-down stops at the first copy that's missing, so nothing past a
 /// gap is replaced, and a file tried again and again (it can't be moved) moves its copies down only
 /// once. A copy that can't be moved (another program holds it) stays, and the ones newer than it
-/// can't pass it: the newest is then replaced by the file. Whether `path` itself moved; nothing
-/// moves when it isn't there.
+/// can't pass it: the copy just newer than the held one is replaced. When augur.old.log itself is
+/// held, the file can't move: `fresh` clears it and `roll_over` clears or holds it. Whether `path`
+/// itself moved; nothing moves when it isn't there.
 fn move_aside(path: &Path, kept: usize) -> bool {
     if !path.exists() {
         return false;
