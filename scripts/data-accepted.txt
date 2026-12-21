@@ -26,3 +26,9 @@ auto-corki-jeweled-gauntlet-draw-your-sword: no name fits a card's note; left ou
 
 # DeepARAM's catalog has no Surge Field; its card reasons come from its text.
 reasons: DeepARAM's catalog has no entry for Surge Field; it gets text facts only
+
+# read 2026-12-21 on the AramHex 16.24 seq 28 / ARAMKit 16.24-20261220 build
+review: Start: Nasus (AP) wins more with AD: Long Sword, Guardian's Blade (#) over Ruby Crystal, Sheen (#)
+review: Start: Kalista (AD) wins more with AP: Boots, Amplifying Tome, Scout's Slingshot (#) over Pickaxe, Dagger ×# (#)
+shared auto-galio-soul-eater-infinite-recursion ~ durand-shield: Infinite Recursion, Steel Your Heart
+shared auto-syndra-eureka-recursion ~ one-big-spell: Recursion, Infinite Recursion

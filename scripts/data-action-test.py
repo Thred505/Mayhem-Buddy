@@ -459,9 +459,11 @@ class Classify(unittest.TestCase):
             h.write("# nothing accepted\n")
         res = self.stops(r)
         with open(ACCEPTED, encoding="utf-8") as h:
-            want = [x.strip() for x in h if x.strip() and not x.lstrip().startswith("#")]
-        self.assertEqual(len(want), 11)
-        self.assertCountEqual(res.file("accept-keys.txt").splitlines(), want)
+            listed = {x.strip() for x in h if x.strip() and not x.lstrip().startswith("#")}
+        # The list holds the fixture build's keys and the keys later builds were read and accepted for.
+        need = res.file("accept-keys.txt").splitlines()
+        self.assertEqual(len(need), 11)
+        self.assertEqual(sorted(k for k in need if k not in listed), [])
         unknown = load_module().BUILD_ROWS[-1][0]
         self.assertNotIn(unknown, res.file("reasons.txt"))
 
