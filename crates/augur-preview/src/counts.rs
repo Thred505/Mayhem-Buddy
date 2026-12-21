@@ -5,9 +5,10 @@
 
 use crate::scenes::ICONS;
 use augur_core::builds::{PathRow, RowItem};
-use augur_core::combo::{ChainCount, Combo, Progress, Track};
+use augur_core::combo::{ChainCount, Combo, Lead, Progress, Track};
 use augur_core::geometry::{Layout, Rect, card_frames};
 use augur_core::icons::Icons;
+use augur_core::notes::DestinyChoice;
 use augur_core::overlay::{Card, Grade, Item, Look, Overlay, PickBlock, PickWhy};
 use augur_ui::fonts::{self, UiFaces};
 use augur_ui::overlay::{ItemIcons, paint};
@@ -26,6 +27,10 @@ const TODAY: &[(&str, usize, usize)] = &[
     ("tracker-paths", 116, 6520),
     ("bench-1080", 100, 2000),
     ("pick-1080", 178, 9453),
+    ("destiny-cards-1080", 119, 3390),
+    ("destiny-start", 73, 3953),
+    ("destiny-paths", 116, 7112),
+    ("pick-needs-1080", 158, 8601),
 ];
 
 fn client(w: i32, h: i32) -> Rect {
@@ -128,6 +133,88 @@ fn tracker(paths: bool) -> Overlay {
     Overlay { client: client(1920, 1080), combo: Some(combo), ..Overlay::default() }
 }
 
+/// Weapon of Destiny's cards at 1080p: a lettered card with its rate and the two candidates' icons
+/// and rates in its note's place, a letter from fewer games (no number) with a note, and a
+/// few-games card with the candidates on its note's second row. A pick shows Weapon of Destiny on
+/// one card at most: two here is the most the paint can hold.
+fn destiny_cards() -> Overlay {
+    let frames = card_frames(client(1920, 1080), Layout::Three);
+    let choice = |id, name: &str, rate| DestinyChoice { item: Item { id, name: name.into() }, rate };
+    let destiny = vec![choice(4629, "Cosmic Drive", Some(5290)), choice(3118, "Malignance", Some(5140))];
+    let marks = [
+        (Grade::Letter('S'), Some(54.2), "First item: Cosmic Drive", destiny.clone()),
+        (Grade::Letter('B'), None, "Builds Archmage loop (2 of 3)", vec![]),
+        (Grade::FewGames, None, "First item: Cosmic Drive", destiny),
+    ];
+    let cards = frames
+        .iter()
+        .zip(marks)
+        .map(|(f, (grade, win_rate, note, destiny))| Card {
+            frame: *f,
+            grade,
+            win_rate,
+            note: Some(note.into()),
+            destiny,
+        })
+        .collect();
+    let last = frames[frames.len() - 1];
+    Overlay {
+        client: client(1920, 1080),
+        cards,
+        row: Some(Rect { w: last.x + last.w - frames[0].x, ..frames[0] }),
+        ..Overlay::default()
+    }
+}
+
+/// Weapon of Destiny's Start at 1080p, expanded: its two candidates, each with its win rate and the
+/// part it starts from under it.
+fn destiny_start() -> Overlay {
+    let item = |id, name: &str| Item { id, name: name.into() };
+    let lead = |id, name: &str, rate, part| Lead { item: item(id, name), rate: Some(rate), part };
+    let combo = Combo {
+        title: "Start".into(),
+        star: false,
+        track: None,
+        condition: None,
+        tip: None,
+        items: vec![item(1036, "Long Sword"), item(1052, "Amplifying Tome")],
+        rows: vec![],
+        expanded: true,
+        destiny: true,
+        counts: vec![1, 1],
+        leads: vec![lead(4646, "Stormsurge", 5290, 0), lead(3089, "Rabadon's Deathcap", 5140, 1)],
+        destiny_ids: vec![],
+    };
+    Overlay { client: client(1920, 1080), combo: Some(combo), ..Overlay::default() }
+}
+
+/// The death screen's tracker with two path rows (`tracker(true)`), neither row's first item held
+/// yet: row one's glows, and row two's, led by Weapon of Destiny's other candidate.
+fn destiny_paths() -> Overlay {
+    let mut o = tracker(true);
+    let combo = o.combo.as_mut().expect("a tracker");
+    for row in &mut combo.rows {
+        row.items[0].owned = false;
+    }
+    combo.destiny_ids = vec![4629, 3032];
+    o
+}
+
+/// A pick at 1080p whose chain has no play line: one of its six picks taken, the tracker's "needs"
+/// row names the other five and wraps onto rows of its own in the plan's room. A needs row comes
+/// without a goal, so there's no maxed target and no cooldowns. The block where `pick_fits` gives it.
+fn pick_needs() -> Overlay {
+    let mut o = pick();
+    let block = o.pick.as_mut().expect("a pick block");
+    let count = ChainCount { picked: 1, full: 6 };
+    (block.plan, block.maxed, block.cooldowns, block.count) = (None, None, vec![], Some(count));
+    let combo = block.combo.as_mut().expect("a tracker");
+    let picks = ["Tank Engine", "Goliath", "Mountain Soul", "Firebrand", "Juice of Haste"];
+    let picks = picks.iter().map(|p| p.to_string()).collect();
+    combo.track = Some(Track::Needs { picks, progress: count.progress() });
+    o
+}
+
 /// Champion select at 1080p: a win rate under each of the bench's ten portraits.
 fn bench() -> Overlay {
     let client = client(1920, 1080);
@@ -150,6 +237,10 @@ fn scenes() -> Vec<(&'static str, Overlay, f32)> {
         ("tracker-paths", tracker(true), 1.0),
         ("bench-1080", bench(), 1.0),
         ("pick-1080", pick(), 1.0),
+        ("destiny-cards-1080", destiny_cards(), 1.0),
+        ("destiny-start", destiny_start(), 1.0),
+        ("destiny-paths", destiny_paths(), 1.0),
+        ("pick-needs-1080", pick_needs(), 1.0),
     ]
 }
 
@@ -218,6 +309,55 @@ fn at_today_s_settings_each_scene_paints_today_s_shapes_and_vertices() {
         assert_eq!(name, today);
         assert_eq!(count(overlay, *ppp), (*shapes, *vertices), "{name}");
     }
+}
+
+/// The shapes `overlay` paints at `ppp`, after a pass that loads its icons, `Vec`s opened.
+fn shapes_of(overlay: &Overlay, ppp: f32) -> Vec<Shape> {
+    let ctx = context();
+    let mut icons = ItemIcons::new(Icons::decode(ICONS).expect("the built-in icons are valid"));
+    let mut shapes = Vec::new();
+    for _ in 0..2 {
+        let mut out = ctx.run_ui(input(overlay, ppp), |ui| paint(ui.painter(), overlay, &mut icons));
+        out.textures_delta.clear();
+        shapes = out.shapes.into_iter().map(|c| c.shape).collect();
+    }
+    fn open(shape: Shape, out: &mut Vec<Shape>) {
+        match shape {
+            Shape::Vec(shapes) => shapes.into_iter().for_each(|s| open(s, out)),
+            shape => out.push(shape),
+        }
+    }
+    let mut out = Vec::new();
+    shapes.into_iter().for_each(|s| open(s, &mut out));
+    out
+}
+
+#[test]
+fn the_destiny_and_needs_scenes_draw_what_they_are_named_for() {
+    let pictures = |o: &Overlay| {
+        shapes_of(o, 1.0).iter().filter(|s| matches!(s, Shape::Rect(r) if r.brush.is_some())).count()
+    };
+    // Both Destiny cards draw their two candidates' icons.
+    assert_eq!(pictures(&destiny_cards()), 4);
+    // Row two's glow is drawn on top of what the same rows draw without it.
+    let mut plain = destiny_paths();
+    plain.combo.as_mut().expect("a tracker").destiny_ids = vec![];
+    assert!(count(&destiny_paths(), 1.0).0 > count(&plain, 1.0).0, "row two glows");
+    let texts = |o: &Overlay| -> String {
+        shapes_of(o, 1.0)
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    // The Start is Weapon of Destiny's: each candidate's icon and its part's.
+    assert_eq!(pictures(&destiny_start()), 4);
+    assert!(texts(&destiny_start()).contains("Destiny weapon"), "{}", texts(&destiny_start()));
+    // With no play line, the needs row names every pick it still needs.
+    let needs = texts(&pick_needs());
+    assert!(needs.contains("Juice of Haste") && !needs.contains("every refund"), "{needs}");
 }
 
 mod sized {
