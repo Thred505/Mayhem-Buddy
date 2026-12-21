@@ -725,6 +725,10 @@ mod tests {
         Full,
         /// A chain of six: its count in words after the title.
         Over5,
+        /// A chain of thirteen, one in, with no play line: its twelve picks left fill every needs
+        /// row (`NEEDS_ROWS`, the last ending in "…"), then its cooldowns, the hold, four icons and
+        /// a long why.
+        Chain,
         /// The tracker alone, on a build kept from earlier: nothing under it.
         Kept,
         /// The tracker and its plan, no why.
@@ -739,6 +743,22 @@ mod tests {
         "Alternate your two loop spells; keep the others ready so every refund lands on the loop.";
     const WHY: &str = "Recursion and Shrink Engine both cut every cooldown, so the loop spells come back \
                        before the fight ends.";
+    /// The `Chain` block's picks left: each fits a row of its own at every client (a longer one
+    /// would be cut and end the list), and together they run past the last row.
+    const CHAIN: [&str; 12] = [
+        "Goliath",
+        "Tank Engine",
+        "Upgrade Immolate",
+        "Shield Bash",
+        "Mystic Punch",
+        "Giant Slayer",
+        "Magic Missile",
+        "Symphony of War",
+        "Blade Waltz",
+        "Draw Your Sword",
+        "Sneakerhead",
+        "Recursion",
+    ];
 
     /// Three or four cards on `c` and, beside them, `block`: as the game loop builds it, the cards'
     /// marks and the block's `at` from `place::pick_fits`, nothing above the cards. `None` where the
@@ -785,6 +805,22 @@ mod tests {
                 plan: Some(PLAY.into()),
                 ..empty
             },
+            Block::Chain => PickBlock {
+                combo: long.map(|t| Combo {
+                    track: Some(Track::Needs {
+                        picks: CHAIN.map(String::from).to_vec(),
+                        progress: Progress::Far,
+                    }),
+                    ..t
+                }),
+                count: Some(ChainCount { picked: 1, full: 13 }),
+                cooldowns: vec!["E 4.9 s".into(), "Q 5.4 s".into(), "W 7.6 s".into()],
+                why: Some(PickWhy {
+                    named: Some("Courage of the Colossus chain".into()),
+                    text: format!("{WHY} {WHY}"),
+                }),
+                ..empty
+            },
             Block::Kept => {
                 PickBlock { combo, count: Some(ChainCount { picked: 1, full: 3 }), fresh: false, ..empty }
             }
@@ -802,8 +838,8 @@ mod tests {
         Some(Overlay { under: vec![], look, pick: Some(pick), ..cards })
     }
 
-    const BLOCKS: [Block; 6] =
-        [Block::Full, Block::Over5, Block::Kept, Block::Plan, Block::Why, Block::Empty];
+    const BLOCKS: [Block; 7] =
+        [Block::Full, Block::Over5, Block::Chain, Block::Kept, Block::Plan, Block::Why, Block::Empty];
 
     /// Every client shape the tests judge a block on: 576p and 720p, 1080p and 1440p, 16:10 at three
     /// sizes, 4:3, 5:4 and 3:2, 21:9, and the two room-bound sizes (1366x768, 1600x900).
@@ -895,6 +931,29 @@ mod tests {
                         );
                         // The mask is what `ink::of` blanks, moved onto the screen.
                         assert!(of(&o).contains(&Rect { x: c.x + mask.x, y: c.y + mask.y, ..mask }));
+                        if matches!(block, Block::Chain) {
+                            // Its needs wrap: with one short pick the why stands higher.
+                            let mut short = alone.clone();
+                            let combo = short.pick.as_mut().unwrap().combo.as_mut().unwrap();
+                            combo.track =
+                                Some(Track::Needs { picks: vec!["Goliath".into()], progress: Progress::Far });
+                            let low = |s: &[egui::Rect]| s.iter().map(|r| r.max.y).fold(f32::MIN, f32::max);
+                            let one_row = paints.at(&short, ppp);
+                            assert!(
+                                low(&shapes) > low(&one_row),
+                                "{w}x{h} {layout:?} @{ppp}: the needs don't wrap"
+                            );
+                            // And its rows are full: twice the picks take no more room.
+                            let combo = short.pick.as_mut().unwrap().combo.as_mut().unwrap();
+                            let twice = [CHAIN, CHAIN].concat().into_iter().map(String::from).collect();
+                            combo.track = Some(Track::Needs { picks: twice, progress: Progress::Far });
+                            let full = paints.at(&short, ppp);
+                            assert_eq!(
+                                low(&full),
+                                low(&shapes),
+                                "{w}x{h} {layout:?} @{ppp}: room for more picks"
+                            );
+                        }
                     }
                 }
             }
