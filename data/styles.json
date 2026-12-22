@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 16,
+  "version": 17,
   "patch": "16.24",
   "styles": [
     {
@@ -11,7 +11,7 @@
       "core": [2087],
       "support": [1388, 1068, 1373, 1056],
       "full": 3,
-      "play": "Alternate your two loop spells; keep the others ready so every refund lands on the loop.",
+      "play": "Alternate your two loop spells; each cast cuts a random other spell's cooldown.",
       "items": {
         "ap": [4629, 3118],
         "ad": [3161, 6694]
@@ -777,7 +777,8 @@
             "value": 170.0
           }
         }
-      }
+      },
+      "why": "Archmage gives part of each cast's cooldown back to another random spell; the haste cards shorten every cooldown."
     },
     {
       "id": "big-tahm",
@@ -794,36 +795,6 @@
       },
       "fun": true,
       "why": "Goliath, Tank Engine and Heartsteel make you huge, size stretches Tongue Lash, and Riftmaker turns health into AP."
-    },
-    {
-      "id": "spark-veigar",
-      "name": "Spark Veigar",
-      "kind": "champion",
-      "champions": [221],
-      "core": [1390, 1129],
-      "support": [1133, 1030],
-      "full": 3,
-      "play": "Auto champions from max range: each attack counts as a spell and stacks AP.",
-      "champion_items": {
-        "221": [3118, 3089, 4645, 4646]
-      },
-      "fun": true,
-      "why": "Zeri's attacks are treated as spells, so Phenomenal Evil stacks on every auto and Marksmage pays the AP back on hits."
-    },
-    {
-      "id": "bloodlust-medic",
-      "name": "Bloodlust medic",
-      "kind": "champion",
-      "champions": [23],
-      "core": [1015],
-      "support": [1205, 1004, 1080],
-      "full": 3,
-      "play": "Fill Fury, then Bloodlust next to a foe; every heal also hits the nearest enemy.",
-      "champion_items": {
-        "23": [4633, 3065, 3089, 3083]
-      },
-      "fun": true,
-      "why": "Bloodlust heals more with AP, and Circle of Death makes that healing also deal magic damage to the closest enemy."
     },
     {
       "id": "double-snowball",
@@ -910,7 +881,7 @@
       "kind": "champion",
       "champions": [32],
       "core": [2062, 1088],
-      "support": [1413, 1011, 3055],
+      "support": [1413, 3055],
       "full": 3,
       "play": "If Echo Cast is on your ult: ult in, the clone ults too, then refresh it for two more.",
       "items": {
@@ -1043,7 +1014,7 @@
         "ad": []
       },
       "fun": true,
-      "why": "Ethereal Weapon puts on-hit effects on your spells, so Juiced, Mystic Punch and Dusk and Dawn ride on every Tongue Lash."
+      "why": "Ethereal Weapon puts on-hit on your spells, with a short wait per foe, so Juiced and Mystic Punch ride on Tongue Lash."
     },
     {
       "id": "heartsteel-pantheon",
@@ -1067,7 +1038,7 @@
       "kind": "champion",
       "champions": [157],
       "core": [1080],
-      "support": [1314, 1315, 1118, 1022],
+      "support": [1314, 1315, 1077, 1022],
       "full": 3,
       "play": "Dash through minions to refill Flow; shields and crit defense keep you in the fight.",
       "items": {
@@ -1161,7 +1132,7 @@
       "kind": "champion",
       "champions": [19],
       "core": [1349],
-      "support": [1015, 1388, 2087],
+      "support": [1015, 1388],
       "full": 3,
       "play": "Infinite Duress onto a target, then spam Q while the haste after your ult lasts.",
       "items": {
@@ -1173,22 +1144,6 @@
       },
       "fun": true,
       "why": "Ultimate Awakening refreshes your spells after R, and Circle of Death makes Jaws of the Beast's heal also deal damage."
-    },
-    {
-      "id": "javelin",
-      "name": "Javelin",
-      "kind": "champion",
-      "champions": [429],
-      "core": [1113],
-      "support": [1133, 1416, 2073],
-      "full": 3,
-      "play": "Throw Pierce from as far away as you can; a long hit hands back most of its cooldown.",
-      "items": {
-        "ap": [],
-        "ad": [3161, 6694, 6696, 3814]
-      },
-      "fun": true,
-      "why": "Skilled Sniper refunds cooldown on long-range hits, and Pierce is a long spear, so it is back almost at once."
     },
     {
       "id": "dash-bomb",
@@ -1223,50 +1178,19 @@
       "why": "Ethereal Weapon puts on-hit on Barrage's hits, with a short wait per foe; Mystic Punch cuts cooldowns on each on-hit."
     },
     {
-      "id": "buster-bowling",
-      "name": "Buster bowling",
-      "kind": "champion",
-      "champions": [18],
-      "core": [2078, 2054],
-      "support": [3159, 1211],
-      "full": 3,
-      "play": "Rocket Jump behind them, then Buster Shot them into a wall or their own team.",
-      "champion_items": {
-        "18": [3135, 4645, 4646, 3089]
-      },
-      "fun": true,
-      "why": "Chain Reaction knocks up whoever Buster Shot knocks into a wall or champion; if Tripleshot is on it, it hits more foes."
-    },
-    {
       "id": "impact-loop",
       "name": "Impact loop",
       "kind": "champion",
       "champions": [72],
       "core": [2123],
-      "support": [1323, 1349, 1006],
-      "full": 3,
+      "support": [1323],
+      "full": 2,
       "play": "If Overloaded is on Ixtal's Impact: charge one into a wall, cast Q or W, go again.",
       "champion_items": {
         "72": [3116, 6653, 4633, 4629]
       },
       "fun": true,
       "why": "If Overloaded is on Ixtal's Impact, casting another spell resets it, and its wall stuns drop Cruelty comets."
-    },
-    {
-      "id": "cocoon-turret",
-      "name": "Cocoon turret",
-      "kind": "champion",
-      "champions": [60],
-      "core": [2123],
-      "support": [2077, 1323],
-      "full": 3,
-      "play": "If Overloaded is on Cocoon: cast any spell or swap form, then Cocoon again.",
-      "items": {
-        "ap": [3116, 6653, 3118, 4633],
-        "ad": []
-      },
-      "fun": true,
-      "why": "If Overloaded is on Cocoon, another spell resets it; its stuns feed Cruelty, and Ravenous Bind if it names Cocoon."
     },
     {
       "id": "spiked-shell",
@@ -1300,22 +1224,6 @@
       "why": "Elastic Slingshot is a long dash with an AP ratio; Earthwake leaves a blast trail and Cruelty adds a comet."
     },
     {
-      "id": "whip-medic",
-      "name": "Whip medic",
-      "kind": "champion",
-      "champions": [895],
-      "core": [1118],
-      "support": [2104, 2004],
-      "full": 3,
-      "play": "Fight next to your team and ult into the crowd: its heal on nearby allies can crit.",
-      "items": {
-        "ap": [],
-        "ad": [3504, 6617, 6620, 3031]
-      },
-      "fun": true,
-      "why": "Nilah's ult heals her and nearby allies from its damage, and Critical Healing lets those heals crit off her crit chance."
-    },
-    {
       "id": "bravado-punch",
       "name": "Bravado punch",
       "kind": "champion",
@@ -1337,8 +1245,7 @@
       "kind": "champion",
       "champions": [39],
       "core": [1029, 1058],
-      "support": [2087],
-      "full": 3,
+      "full": 2,
       "play": "Mark them with E or R, then chain Bladesurge through them; spell hits cut cooldowns.",
       "champion_items": {
         "39": [3115, 4633, 3089, 3157]
@@ -1489,22 +1396,6 @@
       },
       "fun": true,
       "why": "Hecarim's passive turns bonus speed into AD, and Don't Blink adds damage per speed over the target."
-    },
-    {
-      "id": "lethal-juggernaut",
-      "name": "Lethal juggernaut",
-      "kind": "champion",
-      "champions": [14],
-      "core": [3063],
-      "support": [1204, 1041, 1152],
-      "full": 3,
-      "play": "Farm Soul Furnace kills for health, then charge Q: your bonus health is now lethality.",
-      "items": {
-        "ap": [],
-        "ad": [3084, 3083, 2501, 3748]
-      },
-      "fun": true,
-      "why": "Gift of the Drowned turns bonus health into lethality; Sion's W kills and Stackosaurus Rex keep adding health."
     },
     {
       "id": "pet-army",
@@ -1659,7 +1550,7 @@
       "kind": "generic",
       "roles": ["assassin", "fighter", "mage", "marksman", "support", "tank"],
       "core": [1116, 1187],
-      "support": [1348, 1347],
+      "support": [1348, 1315],
       "full": 3,
       "play": "Flash into fights on purpose: you get several, and Flashbang makes each one explode.",
       "fun": true,
@@ -1673,7 +1564,7 @@
       "champions": [40, 63, 134, 21, 22, 51, 69, 85, 99, 119, 202, 221, 432],
       "skip": [120],
       "core": [1026],
-      "support": [1081, 1305, 1105, 1073],
+      "support": [1098, 1305, 1105, 3078],
       "full": 3,
       "play": "Keep moving and stay faster than your target: every bit of speed over them adds damage.",
       "fun": true,
@@ -1709,16 +1600,16 @@
       "name": "Autopilot",
       "kind": "generic",
       "roles": ["tank"],
-      "core": [2091, 1308, 2139],
-      "support": [2115, 1421, 1301],
+      "core": [2091, 1308, 2139, 3262],
+      "support": [2115, 1421, 1301, 2102],
       "full": 3,
-      "play": "Stand in the fight and peel: your auto-cast cards fire on their own timers.",
+      "play": "Stand in the fight and peel: your cards fire on their own, on a timer or when you're hit.",
       "items": {
         "ap": [3084, 3068, 3083, 6665],
         "ad": [3084, 3068, 3083, 6665]
       },
       "fun": true,
-      "why": "Endless Decimation, FireFox and Porcupine each hit on their own, so stacking them adds damage without a button press."
+      "why": "Endless Decimation, FireFox, Slime Time and Porcupine each hit on their own: more damage without a button press."
     },
     {
       "id": "auto-annie-eureka-it-s-killing-time",
@@ -1801,22 +1692,22 @@
       "source": "auto"
     },
     {
-      "id": "auto-vladimir-eureka-infernal-conduit",
-      "name": "Eureka chain",
-      "kind": "champion",
-      "champions": [8],
-      "core": [1030, 1045, 1068, 1150],
-      "full": 4,
-      "play": "",
-      "source": "auto"
-    },
-    {
       "id": "auto-vladimir-steel-your-heart-adapt",
       "name": "Steel Your Heart chain",
       "kind": "champion",
       "champions": [8],
       "core": [1152, 1205, 1353, 1041],
       "full": 4,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-vladimir-eureka-recursion",
+      "name": "Eureka chain",
+      "kind": "champion",
+      "champions": [8],
+      "core": [1030, 1068, 1150],
+      "full": 3,
       "play": "",
       "source": "auto"
     },
@@ -2321,16 +2212,6 @@
       "source": "auto"
     },
     {
-      "id": "auto-singed-ethereal-weapon-tap-dancer",
-      "name": "Ethereal Weapon chain",
-      "kind": "champion",
-      "champions": [27],
-      "core": [1029, 1081],
-      "full": 2,
-      "play": "",
-      "source": "auto"
-    },
-    {
       "id": "auto-evelynn-recursion-shadow-runner",
       "name": "Recursion chain",
       "kind": "champion",
@@ -2501,16 +2382,6 @@
       "source": "auto"
     },
     {
-      "id": "auto-irelia-dashing-ethereal-weapon",
-      "name": "Dashing chain",
-      "kind": "champion",
-      "champions": [39],
-      "core": [1019, 1029, 1058, 1068],
-      "full": 4,
-      "play": "",
-      "source": "auto"
-    },
-    {
       "id": "auto-janna-circle-of-death-first-aid-kit",
       "name": "Circle of Death chain",
       "kind": "champion",
@@ -2621,22 +2492,22 @@
       "source": "auto"
     },
     {
-      "id": "auto-trundle-cruelty-infinite-recursion",
-      "name": "Cruelty chain",
-      "kind": "champion",
-      "champions": [48],
-      "core": [1323, 1388, 2016],
-      "full": 3,
-      "play": "",
-      "source": "auto"
-    },
-    {
       "id": "auto-trundle-ultimate-awakening-zealot",
       "name": "Zealot chain",
       "kind": "champion",
       "champions": [48],
       "core": [1349, 2009, 2018],
       "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-trundle-infinite-recursion-juiced",
+      "name": "Infinite Recursion chain",
+      "kind": "champion",
+      "champions": [48],
+      "core": [1388, 2016],
+      "full": 2,
       "play": "",
       "source": "auto"
     },
@@ -2751,16 +2622,6 @@
       "source": "auto"
     },
     {
-      "id": "auto-katarina-jeweled-gauntlet-vulnerability",
-      "name": "Jeweled Gauntlet chain",
-      "kind": "champion",
-      "champions": [55],
-      "core": [1048, 1092],
-      "full": 2,
-      "play": "",
-      "source": "auto"
-    },
-    {
       "id": "auto-katarina-ultimate-unstoppable-spin-to-win",
       "name": "Spin To Win chain",
       "kind": "champion",
@@ -2786,16 +2647,6 @@
       "kind": "champion",
       "champions": [56],
       "core": [2141, 3081],
-      "full": 2,
-      "play": "",
-      "source": "auto"
-    },
-    {
-      "id": "auto-maokai-circle-of-death-tank-engine",
-      "name": "Circle of Death chain",
-      "kind": "champion",
-      "champions": [57],
-      "core": [1015, 1353],
       "full": 2,
       "play": "",
       "source": "auto"
@@ -2861,12 +2712,12 @@
       "source": "auto"
     },
     {
-      "id": "auto-brand-jeweled-gauntlet-vulnerability",
+      "id": "auto-brand-jeweled-gauntlet-magic-missile",
       "name": "Jeweled Gauntlet chain",
       "kind": "champion",
       "champions": [63],
-      "core": [1048, 1092, 1133],
-      "full": 3,
+      "core": [1048, 1133],
+      "full": 2,
       "play": "",
       "source": "auto"
     },
@@ -2926,16 +2777,6 @@
       "kind": "champion",
       "champions": [68],
       "core": [1388, 3060],
-      "full": 2,
-      "play": "",
-      "source": "auto"
-    },
-    {
-      "id": "auto-heimerdinger-don-t-blink-minionmancer",
-      "name": "Don't Blink chain",
-      "kind": "champion",
-      "champions": [74],
-      "core": [1026, 1104],
       "full": 2,
       "play": "",
       "source": "auto"
@@ -3261,16 +3102,6 @@
       "source": "auto"
     },
     {
-      "id": "auto-fizz-goliath-tank-engine",
-      "name": "Goliath chain",
-      "kind": "champion",
-      "champions": [105],
-      "core": [1041, 1353],
-      "full": 2,
-      "play": "",
-      "source": "auto"
-    },
-    {
       "id": "auto-volibear-deft-master-of-duality",
       "name": "Deft chain",
       "kind": "champion",
@@ -3441,21 +3272,21 @@
       "source": "auto"
     },
     {
-      "id": "auto-ziggs-slap-around-adapt",
-      "name": "Slap Around chain",
-      "kind": "champion",
-      "champions": [115],
-      "core": [1136, 1205, 1373],
-      "full": 3,
-      "play": "",
-      "source": "auto"
-    },
-    {
       "id": "auto-ziggs-eureka-one-hit-wonder",
       "name": "One Hit Wonder chain",
       "kind": "champion",
       "champions": [115],
       "core": [1030, 3060],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-ziggs-adapt-shrink-engine",
+      "name": "ADAPt chain",
+      "kind": "champion",
+      "champions": [115],
+      "core": [1205, 1373],
       "full": 2,
       "play": "",
       "source": "auto"
@@ -3487,16 +3318,6 @@
       "champions": [120],
       "core": [1029, 1058, 1349],
       "full": 3,
-      "play": "",
-      "source": "auto"
-    },
-    {
-      "id": "auto-hecarim-infernal-conduit-ultimate-revolution",
-      "name": "Infernal Conduit chain",
-      "kind": "champion",
-      "champions": [120],
-      "core": [1045, 1088, 1118, 1214],
-      "full": 4,
       "play": "",
       "source": "auto"
     },
@@ -3536,6 +3357,16 @@
       "kind": "champion",
       "champions": [120],
       "core": [1058, 3078],
+      "full": 2,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-hecarim-ultimate-revolution-spin-to-win",
+      "name": "Spin To Win chain",
+      "kind": "champion",
+      "champions": [120],
+      "core": [1088, 1214],
       "full": 2,
       "play": "",
       "source": "auto"
@@ -3625,8 +3456,8 @@
       "name": "Eureka chain",
       "kind": "champion",
       "champions": [134],
-      "core": [1030, 1068, 1136, 1373, 1388],
-      "full": 5,
+      "core": [1030, 1068, 1373, 1388],
+      "full": 4,
       "play": "",
       "source": "auto"
     },
@@ -3647,16 +3478,6 @@
       "champions": [136],
       "core": [1068, 1373, 1388, 1390],
       "full": 4,
-      "play": "",
-      "source": "auto"
-    },
-    {
-      "id": "auto-aurelionsol-don-t-blink-ice-cold",
-      "name": "Don't Blink chain",
-      "kind": "champion",
-      "champions": [136],
-      "core": [1026, 1044],
-      "full": 2,
       "play": "",
       "source": "auto"
     },
@@ -3761,16 +3582,6 @@
       "source": "auto"
     },
     {
-      "id": "auto-yasuo-courage-of-the-colossus-critical-healing",
-      "name": "Courage of the Colossus chain",
-      "kind": "champion",
-      "champions": [157],
-      "core": [1018, 1118],
-      "full": 2,
-      "play": "",
-      "source": "auto"
-    },
-    {
       "id": "auto-yasuo-mystic-punch-bouncing-bees",
       "name": "Bouncing Bees chain",
       "kind": "champion",
@@ -3786,26 +3597,6 @@
       "kind": "champion",
       "champions": [157],
       "core": [1058, 3078],
-      "full": 2,
-      "play": "",
-      "source": "auto"
-    },
-    {
-      "id": "auto-yasuo-shadow-runner-critical-healing",
-      "name": "Shadow Runner chain",
-      "kind": "champion",
-      "champions": [157],
-      "core": [1073, 1118],
-      "full": 2,
-      "play": "",
-      "source": "auto"
-    },
-    {
-      "id": "auto-yasuo-critical-healing-upgrade-infinity-edge",
-      "name": "Critical Healing chain",
-      "kind": "champion",
-      "champions": [157],
-      "core": [1118, 1336],
       "full": 2,
       "play": "",
       "source": "auto"
@@ -4011,16 +3802,6 @@
       "source": "auto"
     },
     {
-      "id": "auto-yuumi-circle-of-death-tank-engine",
-      "name": "Circle of Death chain",
-      "kind": "champion",
-      "champions": [350],
-      "core": [1015, 1353],
-      "full": 2,
-      "play": "",
-      "source": "auto"
-    },
-    {
       "id": "auto-thresh-marksmage-adapt",
       "name": "Marksmage chain",
       "kind": "champion",
@@ -4151,28 +3932,18 @@
       "source": "auto"
     },
     {
-      "id": "auto-yone-deft-critical-healing",
+      "id": "auto-yone-deft-mighty-shield",
       "name": "Deft chain",
       "kind": "champion",
       "champions": [777],
-      "core": [1022, 1118, 1314],
-      "full": 3,
-      "play": "",
-      "source": "auto"
-    },
-    {
-      "id": "auto-yone-mystic-punch-critical-healing",
-      "name": "Critical Healing chain",
-      "kind": "champion",
-      "champions": [777],
-      "core": [1058, 1118],
+      "core": [1022, 1314],
       "full": 2,
       "play": "",
       "source": "auto"
     },
     {
       "id": "auto-yone-mystic-punch-bouncing-bees",
-      "name": "Bouncing Bees chain",
+      "name": "Mystic Punch chain",
       "kind": "champion",
       "champions": [777],
       "core": [1058, 3048],
@@ -4410,7 +4181,7 @@
       "wod": [4646, 4645],
       "destiny": [
         [4646, 5242, true, false],
-        [3089, null, false, true]
+        [3118, null, false, true]
       ],
       "paths": [
         [3118, 6653, 3116, 29],
@@ -4528,7 +4299,7 @@
       ],
       "wod": [3084, 4646],
       "destiny": [
-        [3084, 5210, true, false]
+        [3084, 5210, true, true]
       ],
       "paths": [
         [3084, 3083, 4633, 41],
@@ -4587,7 +4358,7 @@
       "wod": [4646, 4645, 3135],
       "destiny": [
         [4646, 5937, true, false],
-        [3089, null, false, true]
+        [6655, null, false, true]
       ],
       "paths": [
         [6655, 3100, 3089, 19],
@@ -4719,7 +4490,7 @@
       "wod": [2517],
       "destiny": [
         [2517, 4831, true, false],
-        [2501, null, false, true]
+        [3084, null, false, true]
       ],
       "paths": [
         [3084, 3083, 2501, 56],
@@ -4778,7 +4549,7 @@
       "wod": [4646, 4645],
       "destiny": [
         [4646, 4625, true, false],
-        [3089, null, false, true]
+        [6655, null, false, true]
       ],
       "paths": [
         [6655, 4646, 3089, 35],
@@ -4844,7 +4615,7 @@
       "wod": [4646, 4629, 3089],
       "destiny": [
         [4646, 5399, true, false],
-        [3089, 5431, false, true]
+        [4633, null, false, true]
       ],
       "paths": [
         [4633, 4645, 3089, 32],
@@ -4907,7 +4678,7 @@
       "wod": [4645, 4646, 3135],
       "destiny": [
         [4645, 4916, true, false],
-        [3089, null, false, true]
+        [3118, null, false, true]
       ],
       "paths": [
         [3118, 4645, 3089, 14],
@@ -4960,7 +4731,7 @@
       "wod": [3146, 3087],
       "destiny": [
         [3146, 5932, true, false],
-        [2510, null, false, true]
+        [3153, null, false, true]
       ],
       "paths": [
         [3115, 2510, 3089, 75],
@@ -5022,7 +4793,8 @@
       ],
       "wod": [2517, 3153, 6676],
       "destiny": [
-        [2517, 6229, true, true]
+        [2517, 6229, true, false],
+        [3153, 6050, false, true]
       ],
       "paths": [
         [6676, 6672, 6333, 39],
@@ -5080,8 +4852,7 @@
       ],
       "wod": [3084, 6665],
       "destiny": [
-        [3084, 5174, true, false],
-        [2502, null, false, true]
+        [3084, 5174, true, true]
       ],
       "paths": [
         [3084, 3083, 2502, 24],
@@ -5137,8 +4908,7 @@
       ],
       "wod": [6657, 4646, 3135],
       "destiny": [
-        [6657, 5985, true, false],
-        [3003, null, false, true]
+        [6657, 5985, true, true]
       ],
       "paths": [
         [6657, 3003, 3119, 28],
@@ -5195,8 +4965,7 @@
       ],
       "wod": [3084],
       "destiny": [
-        [3084, 4904, true, false],
-        [2501, null, false, true]
+        [3084, 4904, true, true]
       ],
       "paths": [
         [3084, 2502, 6664, 23],
@@ -5252,7 +5021,7 @@
       "wod": [3153, 2517],
       "destiny": [
         [3153, 5444, true, false],
-        [3031, null, false, true]
+        [3032, null, false, true]
       ],
       "paths": [
         [3032, 3031, 3036, 32],
@@ -5369,8 +5138,7 @@
       ],
       "wod": [3118, 6653, 3135],
       "destiny": [
-        [3118, 5174, true, false],
-        [3089, null, false, true]
+        [3118, 5174, true, true]
       ],
       "paths": [
         [3087, 3118, 3115, 29],
@@ -5502,7 +5270,7 @@
       ],
       "wod": [2517, 3153],
       "destiny": [
-        [2517, 5117, true, false]
+        [2517, 5117, true, true]
       ],
       "paths": [
         [3153, 6333, 3302, 73],
@@ -5575,7 +5343,7 @@
       ],
       "wod": [4646],
       "destiny": [
-        [4646, 4649, true, false]
+        [4646, 4649, true, true]
       ],
       "paths": [
         [4646, 4645, 3089, 9],
@@ -5644,7 +5412,7 @@
       "wod": [4628, 4646],
       "destiny": [
         [4628, 5264, true, false],
-        [3031, null, false, true]
+        [2503, null, false, true]
       ],
       "paths": [
         [2503, 6653, 3089, 31],
@@ -5717,8 +5485,7 @@
       ],
       "wod": [4005, 3153],
       "destiny": [
-        [4005, 4240, true, false],
-        [3085, null, false, true]
+        [4005, 4240, true, false]
       ],
       "paths": [
         [3032, 3085, 3031, 45],
@@ -5777,7 +5544,7 @@
       "wod": [2517, 3153, 3032],
       "destiny": [
         [2517, 5989, true, false],
-        [3031, null, false, true]
+        [3153, 6085, false, true]
       ],
       "paths": [
         [6698, 6696, 2512, 83],
@@ -5913,7 +5680,7 @@
       "wod": [4646, 3137],
       "destiny": [
         [4646, 5608, true, false],
-        [3089, null, false, true]
+        [2503, null, false, true]
       ],
       "paths": [
         [2503, 6653, 3089, 30],
@@ -6039,7 +5806,8 @@
       ],
       "wod": [6653, 4646, 3116],
       "destiny": [
-        [6653, 5598, true, true]
+        [6653, 5598, true, false],
+        [6657, null, false, true]
       ],
       "paths": [
         [3116, 3119, 4401, 47],
@@ -6095,8 +5863,7 @@
       ],
       "wod": [4646, 4645],
       "destiny": [
-        [4646, 5052, true, false],
-        [3089, null, false, true]
+        [4646, 5052, true, true]
       ],
       "paths": [
         [3100, 4645, 3089, 26],
@@ -6151,8 +5918,7 @@
       ],
       "wod": [3153, 2517, 6695],
       "destiny": [
-        [3153, 5812, true, false],
-        [3031, null, false, true]
+        [3153, 5812, true, true]
       ],
       "paths": [
         [3032, 3085, 3031, 29],
@@ -6205,8 +5971,7 @@
       ],
       "wod": [4645, 4646, 3135],
       "destiny": [
-        [4645, 4933, true, false],
-        [3089, null, false, true]
+        [4645, 4933, true, false]
       ],
       "paths": [
         [2503, 6653, 4645, 31],
@@ -6259,8 +6024,7 @@
       ],
       "wod": [3084],
       "destiny": [
-        [3084, 4872, true, false],
-        [2502, null, false, true]
+        [3084, 4872, true, true]
       ],
       "paths": [
         [3084, 3083, 2502, 15],
@@ -6391,7 +6155,8 @@
       ],
       "wod": [6665],
       "destiny": [
-        [6665, 4668, true, false]
+        [6665, 4668, true, false],
+        [3084, null, false, true]
       ],
       "paths": [
         [3084, 3083, 2502, 21],
@@ -6445,7 +6210,7 @@
       "wod": [4646],
       "destiny": [
         [4646, 4769, true, false],
-        [3003, null, false, true]
+        [6657, null, false, true]
       ],
       "paths": [
         [6657, 3003, 3118, 1],
@@ -6517,7 +6282,8 @@
       ],
       "wod": [4628, 4005],
       "destiny": [
-        [4628, 5601, true, false]
+        [4628, 5601, true, false],
+        [6697, null, false, true]
       ],
       "paths": [
         [2503, 6653, 3089, 105],
@@ -6575,8 +6341,7 @@
       ],
       "wod": [3084],
       "destiny": [
-        [3084, 5239, true, false],
-        [3083, null, false, true]
+        [3084, 5239, true, true]
       ],
       "paths": [
         [3084, 3083, 3065, 35],
@@ -6629,8 +6394,7 @@
       ],
       "wod": [6621, 2526],
       "destiny": [
-        [6621, 5769, true, false],
-        [6616, null, false, true]
+        [6621, 5769, true, true]
       ],
       "paths": [
         [6617, 2526, 6616, 42],
@@ -6688,8 +6452,7 @@
       ],
       "wod": [6657, 3118],
       "destiny": [
-        [6657, 5386, true, false],
-        [3003, null, false, true]
+        [6657, 5386, true, true]
       ],
       "paths": [
         [6657, 3003, 3089, 28],
@@ -6742,7 +6505,8 @@
       ],
       "wod": [2517, 3153],
       "destiny": [
-        [2517, 5997, true, true]
+        [2517, 5997, true, false],
+        [3153, 5496, false, true]
       ],
       "paths": [
         [3153, 6333, 3302, 51],
@@ -6798,7 +6562,7 @@
       ],
       "wod": [6621],
       "destiny": [
-        [6621, 5795, true, false]
+        [6621, 5795, true, true]
       ],
       "paths": [
         [6617, 2526, 6616, 58],
@@ -6871,7 +6635,7 @@
       ],
       "wod": [2517, 3036],
       "destiny": [
-        [2517, 5490, true, true]
+        [2517, 5490, true, false]
       ],
       "paths": [
         [3508, 3031, 3036, 32],
@@ -6933,7 +6697,7 @@
       ],
       "wod": [2517],
       "destiny": [
-        [2517, 6546, true, true]
+        [2517, 6546, true, false]
       ],
       "paths": [
         [6676, 3031, 3036, 7],
@@ -6993,7 +6757,8 @@
       ],
       "wod": [6621],
       "destiny": [
-        [6621, 5321, true, false]
+        [6621, 5321, true, false],
+        [3118, null, false, true]
       ],
       "paths": [
         [6617, 2526, 6616, 90],
@@ -7106,8 +6871,7 @@
       ],
       "wod": [4646, 3135, 3137],
       "destiny": [
-        [4646, 5158, true, false],
-        [3089, null, false, true]
+        [4646, 5158, true, false]
       ],
       "paths": [
         [6657, 3003, 3089, 19],
@@ -7195,7 +6959,7 @@
       ],
       "wod": [2517, 3153],
       "destiny": [
-        [2517, 5757, true, true]
+        [2517, 5757, true, false]
       ],
       "paths": [
         [3078, 3153, 6333, 66],
@@ -7269,7 +7033,7 @@
       "wod": [6665, 4633],
       "destiny": [
         [6665, 5274, true, false],
-        [2502, null, false, true]
+        [3084, null, false, true]
       ],
       "paths": [
         [3084, 2502, 4633, 0],
@@ -7328,7 +7092,7 @@
       "wod": [3153],
       "destiny": [
         [3153, 5595, true, false],
-        [3031, null, false, true]
+        [6676, null, false, true]
       ],
       "paths": [
         [3032, 3031, 3036, 14],
@@ -7524,8 +7288,7 @@
       ],
       "wod": [3153, 2517, 3302],
       "destiny": [
-        [3153, 5362, true, false],
-        [3302, 5407, false, true]
+        [3153, 5362, true, false]
       ],
       "paths": [
         [6672, 3073, 6333, 68],
@@ -7587,7 +7350,8 @@
       ],
       "wod": [2517, 6695],
       "destiny": [
-        [2517, 5952, true, false]
+        [2517, 5952, true, false],
+        [6697, null, false, true]
       ],
       "paths": [
         [6697, 6333, 2517, 51],
@@ -7664,7 +7428,8 @@
       ],
       "wod": [6665],
       "destiny": [
-        [6665, 5038, true, false]
+        [6665, 5038, true, false],
+        [3084, null, false, true]
       ],
       "paths": [
         [2503, 6653, 3089, 23],
@@ -7795,7 +7560,8 @@
       ],
       "wod": [2517],
       "destiny": [
-        [2517, 5119, true, true]
+        [2517, 5119, true, false],
+        [6697, null, false, true]
       ],
       "paths": [
         [6697, 6333, 2517, 56],
@@ -7857,8 +7623,7 @@
       ],
       "wod": [4646, 4645],
       "destiny": [
-        [4646, 5052, true, false],
-        [3089, null, false, true]
+        [4646, 5052, true, true]
       ],
       "paths": [
         [3100, 4645, 3089, 42],
@@ -7914,8 +7679,7 @@
       ],
       "wod": [4646],
       "destiny": [
-        [4646, 5309, true, false],
-        [3089, null, false, true]
+        [4646, 5309, true, false]
       ],
       "paths": [
         [2503, 4645, 3089, 19],
@@ -8042,7 +7806,7 @@
       "wod": [4646, 6653, 3135],
       "destiny": [
         [4646, 5195, true, false],
-        [6653, 5254, false, true]
+        [2503, null, false, true]
       ],
       "paths": [
         [2503, 6653, 8010, 21],
@@ -8157,8 +7921,7 @@
       ],
       "wod": [3153, 2517],
       "destiny": [
-        [3153, 5770, true, false],
-        [3302, null, false, true]
+        [3153, 5770, true, true]
       ],
       "paths": [
         [3153, 3124, 3302, 35],
@@ -8217,7 +7980,7 @@
       "wod": [4645, 4646, 6653],
       "destiny": [
         [4645, 5303, true, false],
-        [4646, 5242, false, true]
+        [6653, 5258, false, true]
       ],
       "paths": [
         [6653, 4633, 8010, 27],
@@ -8274,8 +8037,7 @@
       ],
       "wod": [4646],
       "destiny": [
-        [4646, 4838, true, false],
-        [3089, null, false, true]
+        [4646, 4838, true, false]
       ],
       "paths": [
         [2503, 6653, 3116, 17],
@@ -8392,7 +8154,7 @@
       "wod": [4645, 6653],
       "destiny": [
         [4645, 5372, true, false],
-        [3089, null, false, true]
+        [2503, null, false, true]
       ],
       "paths": [
         [2503, 6653, 3089, 33],
@@ -8474,8 +8236,7 @@
       ],
       "wod": [2517],
       "destiny": [
-        [2517, 5134, true, false],
-        [3078, null, false, true]
+        [2517, 5134, true, true]
       ],
       "paths": [
         [3078, 6333, 2517, 71],
@@ -8538,7 +8299,7 @@
       "wod": [4646],
       "destiny": [
         [4646, 4880, true, false],
-        [3089, null, false, true]
+        [6655, null, false, true]
       ],
       "paths": [
         [6655, 4646, 3089, 33],
@@ -8650,8 +8411,7 @@
       ],
       "wod": [3084, 6665],
       "destiny": [
-        [3084, 5165, true, false],
-        [6665, 5454, false, true]
+        [3084, 5165, true, false]
       ],
       "paths": [
         [3084, 2502, 6665, 25],
@@ -8719,8 +8479,7 @@
       ],
       "wod": [4646, 4645, 3137],
       "destiny": [
-        [4646, 5234, true, false],
-        [3089, null, false, true]
+        [4646, 5234, true, false]
       ],
       "paths": [
         [3100, 4645, 3089, 23],
@@ -8874,7 +8633,7 @@
       ],
       "wod": [2517, 3100],
       "destiny": [
-        [2517, 5305, true, true]
+        [2517, 5305, true, false]
       ],
       "paths": [
         [3078, 3004, 2517, 59],
@@ -8951,7 +8710,8 @@
       ],
       "wod": [6653],
       "destiny": [
-        [6653, 4869, true, false]
+        [6653, 4869, true, false],
+        [4633, null, false, true]
       ],
       "paths": [
         [3084, 4633, 6653, 28],
@@ -9024,7 +8784,7 @@
       ],
       "wod": [3084, 2517],
       "destiny": [
-        [3084, 4678, true, false]
+        [3084, 4678, true, true]
       ],
       "paths": [
         [3084, 3083, 2501, 51],
@@ -9082,8 +8842,7 @@
       ],
       "wod": [3146, 4646, 4645],
       "destiny": [
-        [3146, 4919, true, false],
-        [3089, null, false, true]
+        [3146, 4919, true, true]
       ],
       "paths": [
         [4646, 4645, 3089, 28],
@@ -9140,8 +8899,7 @@
       ],
       "wod": [4646, 4645],
       "destiny": [
-        [4646, 4679, true, false],
-        [3089, null, false, true]
+        [4646, 4679, true, true]
       ],
       "paths": [
         [4646, 4645, 3089, 33],
@@ -9207,7 +8965,8 @@
       ],
       "wod": [2517, 6631],
       "destiny": [
-        [2517, 5412, true, true]
+        [2517, 5412, true, false],
+        [6631, 4987, false, true]
       ],
       "paths": [
         [6697, 6631, 3046, 32],
@@ -9319,7 +9078,7 @@
       "wod": [4645, 4646, 6653],
       "destiny": [
         [4645, 5222, true, false],
-        [3089, null, false, true]
+        [2503, null, false, true]
       ],
       "paths": [
         [2503, 6653, 3089, 30],
@@ -9372,7 +9131,8 @@
       ],
       "wod": [2517, 6695],
       "destiny": [
-        [2517, 6001, true, true]
+        [2517, 6001, true, false],
+        [6697, null, false, true]
       ],
       "paths": [
         [6697, 6333, 2517, 56],
@@ -9434,8 +9194,7 @@
       ],
       "wod": [2517],
       "destiny": [
-        [2517, 5632, true, false],
-        [6333, null, false, true]
+        [2517, 5632, true, true]
       ],
       "paths": [
         [6697, 6696, 6333, 87],
@@ -9508,8 +9267,7 @@
       ],
       "wod": [3153, 4646],
       "destiny": [
-        [3153, 5410, true, false],
-        [3302, null, false, true]
+        [3153, 5410, true, true]
       ],
       "paths": [
         [3153, 3085, 6675, 32],
@@ -9571,8 +9329,7 @@
       ],
       "wod": [3084],
       "destiny": [
-        [3084, 5243, true, false],
-        [3083, null, false, true]
+        [3084, 5243, true, true]
       ],
       "paths": [
         [3084, 2502, 3083, 25],
@@ -9627,7 +9384,7 @@
       "wod": [4646, 3137],
       "destiny": [
         [4646, 5158, true, false],
-        [3089, null, false, true]
+        [6655, null, false, true]
       ],
       "paths": [
         [6655, 4645, 3089, -5],
@@ -9681,7 +9438,7 @@
       "wod": [4646, 4645, 3089],
       "destiny": [
         [4646, 5315, true, false],
-        [3089, 5117, false, true]
+        [6655, null, false, true]
       ],
       "paths": [
         [6655, 4645, 3089, -5],
@@ -9749,7 +9506,8 @@
       ],
       "wod": [2517, 2510],
       "destiny": [
-        [2517, 5687, true, false]
+        [2517, 5687, true, false],
+        [3084, null, false, true]
       ],
       "paths": [
         [3084, 2510, 2501, 45],
@@ -9808,7 +9566,7 @@
       "wod": [4646, 4645, 3089],
       "destiny": [
         [4646, 5472, true, false],
-        [3089, 5547, false, true]
+        [6655, null, false, true]
       ],
       "paths": [
         [2503, 4645, 3089, 19],
@@ -9861,7 +9619,7 @@
       ],
       "wod": [2517, 3036, 6695],
       "destiny": [
-        [2517, 6117, true, true]
+        [2517, 6117, true, false]
       ],
       "paths": [
         [6697, 6676, 2517, 23],
@@ -9922,8 +9680,7 @@
       ],
       "wod": [4646, 4645],
       "destiny": [
-        [4646, 5177, true, false],
-        [3089, null, false, true]
+        [4646, 5177, true, false]
       ],
       "paths": [
         [3100, 4645, 3089, 39],
@@ -9998,8 +9755,7 @@
       ],
       "wod": [3087, 2517, 3146],
       "destiny": [
-        [3087, 5372, true, false],
-        [2510, null, false, true]
+        [3087, 5372, true, true]
       ],
       "paths": [
         [3087, 2510, 3089, 61],
@@ -10057,7 +9813,8 @@
       ],
       "wod": [2517],
       "destiny": [
-        [2517, 5692, true, true]
+        [2517, 5692, true, false],
+        [6697, null, false, true]
       ],
       "paths": [
         [6697, 6333, 2517, 90],
@@ -10177,8 +9934,7 @@
       ],
       "wod": [3084, 6665],
       "destiny": [
-        [3084, 4864, true, false],
-        [2502, null, false, true]
+        [3084, 4864, true, true]
       ],
       "paths": [
         [3084, 3083, 2502, 10],
@@ -10231,8 +9987,7 @@
       ],
       "wod": [4646, 4645, 3135],
       "destiny": [
-        [4646, 5741, true, false],
-        [3089, null, false, true]
+        [4646, 5741, true, false]
       ],
       "paths": [
         [2503, 4645, 3089, 14],
@@ -10285,8 +10040,7 @@
       ],
       "wod": [3084, 6665],
       "destiny": [
-        [3084, 4896, true, false],
-        [3083, null, false, true]
+        [3084, 4896, true, true]
       ],
       "paths": [
         [3084, 3083, 2502, 21],
@@ -10396,8 +10150,7 @@
       ],
       "wod": [4646, 3135, 3089],
       "destiny": [
-        [4646, 5202, true, false],
-        [3089, 5055, false, true]
+        [4646, 5202, true, false]
       ],
       "paths": [
         [2503, 6653, 3089, 32],
@@ -10450,8 +10203,7 @@
       ],
       "wod": [6621],
       "destiny": [
-        [6621, 5148, true, false],
-        [2526, null, false, true]
+        [6621, 5148, true, true]
       ],
       "paths": [
         [6617, 2526, 6616, 40],
@@ -10505,7 +10257,8 @@
       ],
       "wod": [2517, 6695, 3153],
       "destiny": [
-        [2517, 5742, true, false]
+        [2517, 5742, true, false],
+        [6676, null, false, true]
       ],
       "paths": [
         [6697, 6676, 6696, 24],
@@ -10620,7 +10373,8 @@
       ],
       "wod": [2517],
       "destiny": [
-        [2517, 6002, true, false]
+        [2517, 6002, true, false],
+        [6697, null, false, true]
       ],
       "paths": [
         [6697, 2517, 6333, 104],
@@ -10755,7 +10509,8 @@
       ],
       "wod": [2517, 6695],
       "destiny": [
-        [2517, 5649, true, true]
+        [2517, 5649, true, false],
+        [6697, null, false, true]
       ],
       "paths": [
         [6699, 3004, 3036, 39],
@@ -10813,8 +10568,7 @@
       ],
       "wod": [4646, 4645],
       "destiny": [
-        [4646, 5240, true, false],
-        [3089, null, false, true]
+        [4646, 5240, true, false]
       ],
       "paths": [
         [3118, 4645, 3089, 16],
@@ -10882,8 +10636,7 @@
       ],
       "wod": [3084, 4645],
       "destiny": [
-        [3084, 5048, true, false],
-        [4633, null, false, true]
+        [3084, 5048, true, true]
       ],
       "paths": [
         [3084, 2502, 3083, 56],
@@ -10941,7 +10694,8 @@
       ],
       "wod": [3153, 2517, 3036],
       "destiny": [
-        [3153, 5687, true, false]
+        [3153, 5687, true, false],
+        [6676, null, false, true]
       ],
       "paths": [
         [3032, 6676, 3031, 24],
@@ -10999,8 +10753,7 @@
       ],
       "wod": [4646, 3137, 4628],
       "destiny": [
-        [4646, 5395, true, false],
-        [3089, null, false, true]
+        [4646, 5395, true, false]
       ],
       "paths": [
         [6655, 4646, 3089, 25],
@@ -11051,8 +10804,7 @@
       ],
       "wod": [3116, 4646, 6653],
       "destiny": [
-        [3116, 5415, true, false],
-        [6653, 5510, false, true]
+        [3116, 5415, true, false]
       ],
       "paths": [
         [2503, 3116, 6653, 29],
@@ -11168,7 +10920,7 @@
       "wod": [4646, 4645],
       "destiny": [
         [4646, 5104, true, false],
-        [3089, null, false, true]
+        [6655, null, false, true]
       ],
       "paths": [
         [6655, 4646, 3089, 27],
@@ -11221,7 +10973,7 @@
       "wod": [4646, 3137, 3135],
       "destiny": [
         [4646, 5236, true, false],
-        [3089, null, false, true]
+        [2503, null, false, true]
       ],
       "paths": [
         [2503, 6653, 3089, 37],
@@ -11274,8 +11026,7 @@
       ],
       "wod": [4645, 4646, 3153],
       "destiny": [
-        [4645, 4664, true, false],
-        [2510, null, false, true]
+        [4645, 4664, true, false]
       ],
       "paths": [
         [6655, 4628, 3089, 10],
@@ -11406,7 +11157,8 @@
       ],
       "wod": [2517, 3084],
       "destiny": [
-        [2517, 5043, true, true]
+        [2517, 5043, true, false],
+        [3084, 5023, false, true]
       ],
       "paths": [
         [3084, 3083, 2502, 68],
@@ -11464,8 +11216,7 @@
       ],
       "wod": [3084],
       "destiny": [
-        [3084, 4667, true, false],
-        [2502, null, false, true]
+        [3084, 4667, true, true]
       ],
       "paths": [
         [3084, 3083, 3065, 32],
@@ -11520,8 +11271,7 @@
       ],
       "wod": [3153, 3032],
       "destiny": [
-        [3153, 6191, true, false],
-        [3430, null, false, true]
+        [3153, 6191, true, true]
       ],
       "paths": [
         [3032, 3430, 6333, 68],
@@ -11583,8 +11333,7 @@
       ],
       "wod": [4646, 4645, 3089],
       "destiny": [
-        [4646, 5211, true, false],
-        [3089, 5185, false, true]
+        [4646, 5211, true, false]
       ],
       "paths": [
         [2503, 4645, 3089, -1],
@@ -11637,7 +11386,8 @@
       ],
       "wod": [4646, 4645],
       "destiny": [
-        [4646, 5440, true, false]
+        [4646, 5440, true, false],
+        [6655, null, false, true]
       ],
       "paths": [
         [2503, 4645, 3089, 17],
@@ -11743,7 +11493,8 @@
       ],
       "wod": [3153, 2517, 6695],
       "destiny": [
-        [3153, 5184, true, false]
+        [3153, 5184, true, false],
+        [6676, null, false, true]
       ],
       "paths": [
         [6672, 3153, 3036, 19],
@@ -11801,8 +11552,7 @@
       ],
       "wod": [3153, 2517, 3032],
       "destiny": [
-        [3153, 6045, true, false],
-        [2517, 6183, false, true]
+        [3153, 6045, true, true]
       ],
       "paths": [
         [3032, 6333, 3036, 70],
@@ -11860,7 +11610,7 @@
       ],
       "wod": [3084],
       "destiny": [
-        [3084, 4642, true, false]
+        [3084, 4642, true, true]
       ],
       "paths": [
         [3084, 3083, 2502, 16],
@@ -11913,7 +11663,8 @@
       ],
       "wod": [2517, 6695],
       "destiny": [
-        [2517, 5738, true, false]
+        [2517, 5738, true, false],
+        [6676, null, false, true]
       ],
       "paths": [
         [6697, 6676, 6696, 19],
@@ -11971,8 +11722,7 @@
       ],
       "wod": [3153, 2517],
       "destiny": [
-        [3153, 5433, true, false],
-        [3031, null, false, true]
+        [3153, 5433, true, true]
       ],
       "paths": [
         [6676, 3031, 3085, 34],
@@ -12031,7 +11781,7 @@
       "wod": [3153, 2517],
       "destiny": [
         [3153, 5542, true, false],
-        [3085, null, false, true]
+        [3032, null, false, true]
       ],
       "paths": [
         [3032, 3085, 3031, 34],
@@ -12093,8 +11843,7 @@
       ],
       "wod": [3153, 3032, 3036],
       "destiny": [
-        [3153, 5521, true, false],
-        [3085, null, false, true]
+        [3153, 5521, true, false]
       ],
       "paths": [
         [3032, 3085, 3031, 39],
@@ -12147,8 +11896,7 @@
       ],
       "wod": [3084],
       "destiny": [
-        [3084, 5845, true, false],
-        [4633, null, false, true]
+        [3084, 5845, true, true]
       ],
       "paths": [
         [3084, 3083, 2510, 40],
@@ -12206,7 +11954,7 @@
       ],
       "wod": [2517, 6676],
       "destiny": [
-        [2517, 5774, true, false]
+        [2517, 5774, true, true]
       ],
       "paths": [
         [6676, 6333, 2517, 46],
@@ -12336,8 +12084,7 @@
       ],
       "wod": [3153, 6621, 4011],
       "destiny": [
-        [3153, 5142, true, false],
-        [4011, 5654, false, true]
+        [3153, 5142, true, false]
       ],
       "paths": [
         [3087, 4011, 6620, 109],
@@ -12399,8 +12146,7 @@
       ],
       "wod": [2517, 3153],
       "destiny": [
-        [2517, 5940, true, false],
-        [6696, null, false, true]
+        [2517, 5940, true, false]
       ],
       "paths": [
         [6676, 3031, 6696, 62],
@@ -12458,7 +12204,8 @@
       ],
       "wod": [2517, 6695],
       "destiny": [
-        [2517, 5962, true, true]
+        [2517, 5962, true, false],
+        [6697, null, false, true]
       ],
       "paths": [
         [6697, 6696, 2517, 57],
@@ -12535,8 +12282,7 @@
       ],
       "wod": [3084],
       "destiny": [
-        [3084, 5209, true, false],
-        [2501, null, false, true]
+        [3084, 5209, true, true]
       ],
       "paths": [
         [3084, 3083, 2502, 48],
@@ -12594,8 +12340,7 @@
       ],
       "wod": [4646, 4645, 3135],
       "destiny": [
-        [4646, 5577, true, false],
-        [3089, null, false, true]
+        [4646, 5577, true, false]
       ],
       "paths": [
         [2510, 4645, 3089, 21],
@@ -12650,7 +12395,8 @@
       ],
       "wod": [2517, 6695],
       "destiny": [
-        [2517, 5594, true, true]
+        [2517, 5594, true, false],
+        [6697, null, false, true]
       ],
       "paths": [
         [6697, 2517, 6333, 107],
@@ -12708,8 +12454,7 @@
       ],
       "wod": [2517],
       "destiny": [
-        [2517, 5360, true, false],
-        [6333, null, false, true]
+        [2517, 5360, true, true]
       ],
       "paths": [
         [6697, 6333, 2517, 70],
@@ -12829,7 +12574,7 @@
       ],
       "wod": [6621],
       "destiny": [
-        [6621, 5348, true, false]
+        [6621, 5348, true, true]
       ],
       "paths": [
         [6617, 2526, 6616, 41],
@@ -12888,7 +12633,7 @@
       "wod": [4645, 4646],
       "destiny": [
         [4645, 5242, true, false],
-        [3089, null, false, true]
+        [3115, null, false, true]
       ],
       "paths": [
         [3115, 4645, 3089, 55],
@@ -12949,8 +12694,7 @@
       ],
       "wod": [6621, 2526],
       "destiny": [
-        [6621, 5568, true, false],
-        [2526, 5290, false, true]
+        [6621, 5568, true, true]
       ],
       "paths": [
         [6617, 2526, 6616, 43],
@@ -13061,7 +12805,7 @@
       ],
       "wod": [6665],
       "destiny": [
-        [6665, 5253, true, true]
+        [6665, 5253, true, false]
       ],
       "paths": [
         [3084, 3083, 6665, -4],
@@ -13129,7 +12873,8 @@
       ],
       "wod": [2517],
       "destiny": [
-        [2517, 5337, true, true]
+        [2517, 5337, true, false],
+        [3084, null, false, true]
       ],
       "paths": [
         [3084, 3083, 2501, 46],
@@ -13260,8 +13005,7 @@
       ],
       "wod": [6621],
       "destiny": [
-        [6621, 5814, true, false],
-        [6616, null, false, true]
+        [6621, 5814, true, true]
       ],
       "paths": [
         [6617, 2526, 6616, 77],
@@ -13433,7 +13177,7 @@
       ],
       "wod": [3084],
       "destiny": [
-        [3084, 4714, true, false]
+        [3084, 4714, true, true]
       ],
       "paths": [
         [3050, 3190, 3109, 82],
@@ -13488,7 +13232,7 @@
       "wod": [3153, 2517, 3036],
       "destiny": [
         [3153, 5522, true, false],
-        [3036, 5344, false, true]
+        [3032, null, false, true]
       ],
       "paths": [
         [3032, 3031, 3036, 34],
@@ -13547,8 +13291,7 @@
       ],
       "wod": [3084, 6665],
       "destiny": [
-        [3084, 4680, true, false],
-        [2502, null, false, true]
+        [3084, 4680, true, true]
       ],
       "paths": [
         [3084, 3083, 2502, 40],
@@ -13601,8 +13344,7 @@
       ],
       "wod": [4645, 4646, 3146],
       "destiny": [
-        [4645, 5120, true, false],
-        [3089, null, false, true]
+        [4645, 5120, true, false]
       ],
       "paths": [
         [3508, 3430, 6333, 73],
@@ -13714,7 +13456,7 @@
       "wod": [3153, 2517, 3036],
       "destiny": [
         [3153, 5392, true, false],
-        [3072, null, false, true]
+        [6676, null, false, true]
       ],
       "paths": [
         [6676, 3031, 3036, 28],
@@ -13824,7 +13566,7 @@
       "wod": [6695, 6696, 3142],
       "destiny": [
         [6695, 5199, true, false],
-        [6699, null, false, true]
+        [6697, null, false, true]
       ],
       "paths": [
         [6697, 6696, 6333, 35],
@@ -13884,7 +13626,8 @@
       ],
       "wod": [4646, 4645],
       "destiny": [
-        [4646, 5308, true, true]
+        [4646, 5308, true, false],
+        [6655, null, false, true]
       ],
       "paths": [
         [2503, 4645, 3089, 23],
@@ -13941,7 +13684,7 @@
       ],
       "wod": [3153, 3032],
       "destiny": [
-        [3153, 5680, true, false]
+        [3153, 5680, true, true]
       ],
       "paths": [
         [3032, 3430, 6333, 77],
@@ -14061,7 +13804,8 @@
       ],
       "wod": [4646, 3137, 3135],
       "destiny": [
-        [4646, 5352, true, false]
+        [4646, 5352, true, false],
+        [6655, null, false, true]
       ],
       "paths": [
         [2503, 4645, 3089, 8],
@@ -14113,8 +13857,7 @@
       ],
       "wod": [3153, 6672, 2517],
       "destiny": [
-        [3153, 5912, true, false],
-        [3085, null, false, true]
+        [3153, 5912, true, true]
       ],
       "paths": [
         [3087, 3085, 3153, 31],
@@ -14171,8 +13914,7 @@
       ],
       "wod": [4646, 4645],
       "destiny": [
-        [4646, 4833, true, false],
-        [3089, null, false, true]
+        [4646, 4833, true, true]
       ],
       "paths": [
         [3100, 4645, 3089, 24],
@@ -14242,8 +13984,7 @@
       ],
       "wod": [3084, 2517, 2501],
       "destiny": [
-        [3084, 5476, true, false],
-        [2501, 5398, false, true]
+        [3084, 5476, true, true]
       ],
       "paths": [
         [3084, 2501, 3083, 35],
@@ -14302,7 +14043,7 @@
       "wod": [4645, 6653, 3135],
       "destiny": [
         [4645, 5557, true, false],
-        [3089, null, false, true]
+        [2503, null, false, true]
       ],
       "paths": [
         [2503, 6653, 3089, 40],
@@ -14356,7 +14097,7 @@
       "wod": [4645, 2510, 3146],
       "destiny": [
         [4645, 5761, true, false],
-        [3089, null, false, true]
+        [2510, 5715, false, true]
       ],
       "paths": [
         [2510, 4645, 3089, 59],
@@ -14410,8 +14151,7 @@
       ],
       "wod": [4005, 6621],
       "destiny": [
-        [4005, 5079, true, false],
-        [2526, null, false, true]
+        [4005, 5079, true, false]
       ],
       "paths": [
         [6617, 2526, 3504, 53],
@@ -14469,8 +14209,7 @@
       ],
       "wod": [4646, 4645, 3135],
       "destiny": [
-        [4646, 5556, true, false],
-        [3089, null, false, true]
+        [4646, 5556, true, true]
       ],
       "paths": [
         [4646, 4645, 3089, 19],
@@ -14584,7 +14323,7 @@
       "wod": [6665],
       "destiny": [
         [6665, 4701, true, false],
-        [3075, null, false, true]
+        [3084, null, false, true]
       ],
       "paths": [
         [3084, 3083, 2502, 11],
@@ -14695,8 +14434,7 @@
       ],
       "wod": [6621],
       "destiny": [
-        [6621, 5534, true, false],
-        [2526, null, false, true]
+        [6621, 5534, true, true]
       ],
       "paths": [
         [6617, 2526, 6616, 68],
@@ -14754,7 +14492,7 @@
       ],
       "wod": [2517],
       "destiny": [
-        [2517, 5919, true, false]
+        [2517, 5919, true, true]
       ],
       "paths": [
         [6697, 6333, 2517, 51],
@@ -14817,7 +14555,7 @@
       "wod": [4646, 3135, 6653],
       "destiny": [
         [4646, 5545, true, false],
-        [3089, null, false, true]
+        [2503, null, false, true]
       ],
       "paths": [
         [2503, 6653, 3089, 21],
@@ -14870,7 +14608,8 @@
       ],
       "wod": [2517, 6695],
       "destiny": [
-        [2517, 5330, true, true]
+        [2517, 5330, true, false],
+        [6697, null, false, true]
       ],
       "paths": [
         [6697, 6696, 6699, 49],
