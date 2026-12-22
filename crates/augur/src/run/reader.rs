@@ -165,6 +165,12 @@ impl<'a> Runner<'a> {
         }
         self.reader.at(pace, now);
         self.report(events);
+        // After a click, cards this look couldn't read are another screen, and their marks went.
+        if let Some(k) = self.tracker.unread_after_choice()
+            && !std::mem::replace(&mut self.marks_off_said, true)
+        {
+            self.say(&format!("Cards unread after the click on card {}: marks off until they read", k + 1));
+        }
     }
 
     /// The card reader's pace at `level`: dead is the Live Client's, as for the tracker.
@@ -400,6 +406,7 @@ impl<'a> Runner<'a> {
             self.say(&line);
             match &event {
                 Event::Shown(slots) => {
+                    self.marks_off_said = false;
                     // A new screen, or the cards that came back (whose why is back already).
                     self.why_closed = None;
                     if self.why_now.is_none() {

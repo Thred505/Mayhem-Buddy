@@ -1,4 +1,5 @@
 use super::*;
+use crate::watch::tests::retitled;
 use augur_core::styles::DestinyItem;
 
 /// A Mayhem game from `t0` with `styles`: League in front at `CLIENT` with no cards up, the game's
@@ -160,6 +161,37 @@ fn the_first_cards_up_at_10_s_hold_the_start_until_they_go_and_its_90_s_count_fr
     assert_eq!(r.start.ends(), Some(ms(t0, 96_400)));
     let game = this_game(&dir);
     assert_eq!(game.matches("Start: Doran's Ring, Dagger ×2 (at 0:15 of the game)").count(), 1, "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_start_held_by_the_cards_shows_when_a_click_leaves_them_unread() {
+    // As the test above, but after the click their frame stays up unread (another screen): nothing is
+    // drawn on it, so the Start shows beside it at once, and the pick lands as it goes.
+    let dir = logs_dir("start-cards-unread");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    env.running(t0, 9.0);
+    r.swap_styles(start_styles(), "built in", &[]);
+    in_mayhem_game(&mut env);
+    env.build(3, false);
+    env.window = Some(Window { rect: CLIENT, foreground: true });
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    tick_until(&mut r, &mut env, t0, 0, 6_000);
+    assert_eq!(start_left(&r), None, "due, but the cards are drawn");
+    env.clicks = vec![(CLIENT.x + 1300, CLIENT.y + 450)];
+    tick_until(&mut r, &mut env, t0, 6_000, 6_200);
+    assert_eq!(start_left(&r), None, "the click's own look still reads them");
+    ocr.0.borrow_mut().clear();
+    let (cards, w, h) = capture_of(&screen_with_cards(true));
+    env.screen = Some(retitled(&cards, w, h, 255));
+    tick_until(&mut r, &mut env, t0, 6_200, 6_400);
+    assert!(r.overlay().cards.is_empty(), "no marks over the other screen");
+    assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Dagger", 2)]), "beside the other screen");
+    close_cards(&mut r, &mut env, t0, 6_400);
+    assert_eq!(r.tracker.known(), vec![3]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

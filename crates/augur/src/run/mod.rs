@@ -274,6 +274,9 @@ pub struct Runner<'a> {
     last_slots: Option<(Layout, Vec<Option<i64>>)>,
     /// The last look's pixel check found no cards: their marks go, though the pick waits.
     cards_gone: bool,
+    /// This screen's marks went for a look it couldn't read after a card was clicked, and the log said
+    /// so. Once a screen: a new one starts it again.
+    marks_off_said: bool,
     /// The overlay's marks show in screen captures, and what it drew lately: blanked from each
     /// capture while they show.
     ink_in_captures: bool,
@@ -498,6 +501,7 @@ impl<'a> Runner<'a> {
             watch: Watch::default(),
             last_slots: None,
             cards_gone: false,
+            marks_off_said: false,
             ink_in_captures: false,
             ink: Ink::default(),
             frame: Vec::new(),
@@ -848,7 +852,9 @@ impl<'a> Runner<'a> {
     /// League client's client area when `bench::labels` allows them; otherwise nothing without
     /// League in front, in Fullscreen or without a play-style list. With nothing to draw it's
     /// always the default, so a League window that moves meanwhile changes nothing. The marks go
-    /// on the first look without cards; a look that's unread while the cards are up keeps them.
+    /// on the first look without cards. A look that's unread while the cards are up keeps them (a
+    /// hover over the titles), unless a card was clicked: then it's another screen in their frame,
+    /// and they go until a look reads cards (`cards_drawn`).
     pub fn overlay(&self) -> Overlay {
         // The bench's labels in champion select. Once a game is followed, its marks take over.
         if self.watcher.game().is_none()
@@ -860,11 +866,12 @@ impl<'a> Runner<'a> {
         let Some(w) = self.game_window.filter(|w| w.foreground && !self.fullscreen) else {
             return Overlay::default();
         };
-        let slots = self.tracker.slots().filter(|_| !self.cards_gone);
+        let drawn = self.cards_drawn();
+        let slots = self.tracker.slots().filter(|_| drawn);
         let expanded = self.expanded();
         // The starting items take the tracker's place while they show and no cards are drawn. Here,
         // before the emptiness check: with no style started there's no tracker.
-        let held = (self.start.showing(self.clock) && !self.cards_drawn()).then(|| self.start.held());
+        let held = (self.start.showing(self.clock) && !drawn).then(|| self.start.held());
         let pick = self.pick_mode();
         self.with_scene(|s| {
             let mut o = Overlay::new(s, slots.as_deref(), w.rect, expanded);
@@ -914,9 +921,11 @@ impl<'a> Runner<'a> {
         pick_fits(w.rect, layout, &self.look(w.rect), Scale::new(w.rect.h, 1.0))
     }
 
-    /// Card slots are drawn: the tracker read cards, and the last look still saw some.
+    /// Card slots are drawn: the tracker read cards, and the last look still saw them. Not after a
+    /// pixel "no", and not after a look that couldn't read them once a card was clicked: that's
+    /// another screen in their frame (the shard cards that can follow a pick, the shop while dead).
     fn cards_drawn(&self) -> bool {
-        self.tracker.slots().is_some() && !self.cards_gone
+        self.tracker.cards_up() && !self.cards_gone && self.tracker.unread_after_choice().is_none()
     }
 
     /// What Augur is doing now.

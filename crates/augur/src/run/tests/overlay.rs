@@ -1,4 +1,5 @@
 use super::*;
+use crate::watch::tests::{bands_differ, retitled};
 use augur_core::settings::{CardLook, Choice};
 
 #[test]
@@ -141,6 +142,223 @@ fn the_marks_go_with_the_first_look_without_cards_and_stay_through_an_unread_one
     env.screen = Some(capture_of(&screen_with_cards(true)).0);
     r.tick(&mut env, ms(t0, 13_400));
     assert_eq!(r.overlay().cards.len(), 3);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A capture of League at `CLIENT` with the cards' frames up and a title band of `v`: the pixel check
+/// passes, and the band is never the plain capture's, so the band memo never answers a look at it.
+fn band_at_client(v: u8) -> (Vec<u8>, u32, u32) {
+    let (w, h) = CLIENT.pixel_size().unwrap();
+    let (cards, cw, ch) = capture_of(&screen_sized(w, h, true));
+    let out = retitled(&cards, cw, ch, v);
+    assert!(bands_differ(&cards, &out, cw, ch), "band {v}");
+    (out, cw, ch)
+}
+
+/// League at `CLIENT` with such a band and no names in it: OCR reads nothing (the shard cards that
+/// follow a pick, the shop while dead, a set going as the next comes).
+fn unreadable_at_client(env: &mut FakeEnv, ocr: &Script, v: u8) {
+    ocr.0.borrow_mut().clear();
+    env.screen = Some(band_at_client(v).0);
+}
+
+/// The line a screen unread after a click on card `n` gets.
+fn marks_off(n: usize) -> String {
+    format!("Cards unread after the click on card {n}: marks off until they read\n")
+}
+
+/// Level 7's cards as `Script` reads them: Sneakerhead, Blade Waltz and Symphony of War, two of them
+/// new against `three_cards()`, so a new screen.
+fn next_set() -> Vec<augur_core::matcher::Line> {
+    vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5), line("Symphony of War", 0.74)]
+}
+
+#[test]
+fn after_a_click_on_a_card_a_screen_it_can_t_read_has_no_marks() {
+    // Lillia's 20:07 pick (the 2026-12-21 log): card 2 clicked in view, the cards go, the shard cards
+    // come up in their frame (the pixel check passes, no augment names), one is clicked, they go. The
+    // old grades stayed drawn over the shards.
+    let dir = logs_dir("overlay-after-click");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, true, false);
+    r.tick(&mut env, t0);
+    assert_eq!(r.overlay().cards.len(), 3);
+    click_card(&mut env, CLIENT, 1);
+    tick_until(&mut r, &mut env, t0, 0, 200);
+    assert_eq!(r.overlay().cards.len(), 3, "the click's own look still reads them");
+    env.screen = Some(screen_of(&env, false));
+    tick_until(&mut r, &mut env, t0, 200, 600);
+    assert!(r.overlay().cards.is_empty(), "two looks without them");
+    unreadable_at_client(&mut env, &ocr, 255);
+    tick_until(&mut r, &mut env, t0, 600, 1_400);
+    let o = r.overlay();
+    assert!(o.cards.is_empty() && o.pick.is_none() && o.under.is_empty(), "no marks over the shards: {o:?}");
+    assert!(r.tracker.cards_up(), "the pick still waits for the close");
+    click_card(&mut env, CLIENT, 2);
+    tick_until(&mut r, &mut env, t0, 1_400, 1_800);
+    assert!(r.overlay().cards.is_empty(), "a click on a shard brings nothing back");
+    close_cards(&mut r, &mut env, t0, 1_800);
+    let game = this_game(&dir);
+    assert_eq!(game.matches(&marks_off(2)).count(), 1, "once a screen: {game}");
+    assert!(game.contains("stays chosen\n"), "{game}");
+    assert!(game.contains("Picked Sneakerhead\n"), "{game}");
+    assert_eq!(r.tracker.picks(), &[Pick::Known(2)]);
+    let _ = std::fs::remove_dir_all(&dir);
+    // Shards straight after the click, with no look without cards between: the marks go too.
+    let dir = logs_dir("overlay-after-click-no-gap");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, true, false);
+    r.tick(&mut env, t0);
+    click_card(&mut env, CLIENT, 0);
+    tick_until(&mut r, &mut env, t0, 0, 200);
+    unreadable_at_client(&mut env, &ocr, 255);
+    tick_until(&mut r, &mut env, t0, 200, 400);
+    assert!(r.overlay().cards.is_empty(), "no gap");
+    assert!(this_game(&dir).contains(&marks_off(1)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn after_a_pick_while_dead_the_shop_over_the_cards_has_no_marks() {
+    // Dead after a pick (earlier games): card 1 clicked, the cards go, the shop opens over their frame.
+    // What shows is what shows with no cards: the dead tracker, no card marks.
+    let dir = logs_dir("overlay-dead-shop");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, true, true);
+    r.tick(&mut env, t0);
+    assert_eq!(r.overlay().cards.len(), 3);
+    click_card(&mut env, CLIENT, 0);
+    tick_until(&mut r, &mut env, t0, 0, 200);
+    env.screen = Some(screen_of(&env, false));
+    tick_until(&mut r, &mut env, t0, 200, 600);
+    let without = r.overlay();
+    assert!(without.cards.is_empty());
+    unreadable_at_client(&mut env, &ocr, 255);
+    tick_until(&mut r, &mut env, t0, 600, 1_000);
+    assert_eq!(r.overlay(), without, "over the shop: what's drawn with no cards");
+    close_cards(&mut r, &mut env, t0, 1_000);
+    assert_eq!(r.tracker.picks(), &[Pick::Known(1)]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_second_set_right_after_a_pick_gets_its_own_marks() {
+    // Thresh's 22:20:28 (the 2026-12-21 log): Sap Magic clicked, and the next look read the next set.
+    let dir = logs_dir("overlay-second-set");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, true, false);
+    r.tick(&mut env, t0);
+    click_card(&mut env, CLIENT, 0);
+    tick_until(&mut r, &mut env, t0, 0, 200);
+    // The next set: names of its own, and a band of its own (with the old band, the memo would answer).
+    *ocr.0.borrow_mut() = next_set();
+    env.screen = Some(band_at_client(0).0);
+    tick_until(&mut r, &mut env, t0, 200, 400);
+    assert_eq!(r.tracker.slots(), Some(vec![Some(2), Some(4), Some(3)]));
+    assert_eq!(r.overlay().cards.len(), 3, "the next set's own marks at its first look");
+    let game = this_game(&dir);
+    assert!(game.contains("Picked Mystic Punch\n"), "{game}");
+    assert!(!game.contains("marks off"), "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+    // The next set's first look unread (fading in): no marks on it, then its own with the read.
+    let dir = logs_dir("overlay-second-set-fading");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, true, false);
+    r.tick(&mut env, t0);
+    click_card(&mut env, CLIENT, 0);
+    tick_until(&mut r, &mut env, t0, 0, 200);
+    unreadable_at_client(&mut env, &ocr, 255);
+    tick_until(&mut r, &mut env, t0, 200, 400);
+    assert!(r.overlay().cards.is_empty(), "no old marks over the set fading in");
+    *ocr.0.borrow_mut() = next_set();
+    env.screen = Some(screen_of(&env, true));
+    tick_until(&mut r, &mut env, t0, 400, 600);
+    assert_eq!(r.tracker.slots(), Some(vec![Some(2), Some(4), Some(3)]));
+    assert_eq!(r.overlay().cards.len(), 3, "the new set's own marks");
+    assert!(this_game(&dir).contains("Picked Mystic Punch\n"));
+    // Its own click and unread look get their own line: the flag starts again with each screen.
+    click_card(&mut env, CLIENT, 1);
+    tick_until(&mut r, &mut env, t0, 600, 800);
+    unreadable_at_client(&mut env, &ocr, 255);
+    tick_until(&mut r, &mut env, t0, 800, 1_000);
+    assert!(r.overlay().cards.is_empty());
+    let game = this_game(&dir);
+    assert_eq!(game.matches(&marks_off(1)).count(), 1, "{game}");
+    assert_eq!(game.matches(&marks_off(2)).count(), 1, "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn two_sets_back_to_back_the_second_gets_its_marks_as_soon_as_it_reads() {
+    // Two augment picks in a row: card 1 clicked, two looks as one set goes and the next comes
+    // (unread, each band different), then the next set. No marks until it reads, then its own at
+    // that very look. After two unread reads in a row the reader waits up to 2 s (`UNREAD_RETRY`)
+    // before it reads again: that sets when the read comes, not the marks' rule.
+    let dir = logs_dir("overlay-back-to-back");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, true, false);
+    r.tick(&mut env, t0);
+    click_card(&mut env, CLIENT, 0);
+    tick_until(&mut r, &mut env, t0, 0, 200);
+    let ((a, w, h), (b, _, _)) = (band_at_client(255), band_at_client(0));
+    assert!(bands_differ(&a, &b, w, h), "the two transition looks' bands differ");
+    for (at, v) in [(400, 255), (600, 0)] {
+        unreadable_at_client(&mut env, &ocr, v);
+        tick_until(&mut r, &mut env, t0, at - 200, at);
+        assert!(r.overlay().cards.is_empty(), "{at} ms: no old marks");
+    }
+    *ocr.0.borrow_mut() = next_set();
+    env.screen = Some(screen_of(&env, true));
+    let mut at = 600;
+    while r.tracker.slots() != Some(vec![Some(2), Some(4), Some(3)]) {
+        assert!(r.overlay().cards.is_empty(), "{at} ms: no marks while the next set isn't read");
+        assert!(at < 2_600, "read within 2 s of the last unread read (600 ms)");
+        tick_until(&mut r, &mut env, t0, at, at + 200);
+        at += 200;
+    }
+    assert_eq!(r.overlay().cards.len(), 3, "{at} ms: the next set's own marks at its read");
+    assert!(this_game(&dir).contains("Picked Mystic Punch\n"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn after_a_click_the_game_didn_t_take_the_marks_come_back_when_the_cards_read_again() {
+    // Thresh's 22:12:22 (the 2026-12-21 log): card 1 clicked and the cards stayed. Here a hover over the
+    // titles follows: no marks for its unread look, back with the next read.
+    let dir = logs_dir("overlay-click-not-taken");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, true, false);
+    r.tick(&mut env, t0);
+    click_card(&mut env, CLIENT, 0);
+    tick_until(&mut r, &mut env, t0, 0, 400);
+    assert_eq!(r.overlay().cards.len(), 3, "read after the click");
+    unreadable_at_client(&mut env, &ocr, 255);
+    tick_until(&mut r, &mut env, t0, 400, 600);
+    assert!(r.overlay().cards.is_empty());
+    *ocr.0.borrow_mut() = three_cards().0.unwrap();
+    env.screen = Some(screen_of(&env, true));
+    tick_until(&mut r, &mut env, t0, 600, 800);
+    assert_eq!(r.overlay().cards.len(), 3, "the same cards read: their marks are back");
+    assert!(r.tracker.picks().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
