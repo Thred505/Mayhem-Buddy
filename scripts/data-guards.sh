@@ -49,8 +49,9 @@
 #      4th item has a name and an icon (first items, paths and 4th items also finished-item gold);
 #      damage comes from the main build; no play style lists boots; and on the shipped list Weapon
 #      of Destiny leads and buying a path's items keeps the tracker's first row on a path that
-#      holds them; and every hand style has its cards confirmed (sources/card-text.json) and its
-#      words pass the build's checks. Alone:
+#      holds them; every hand style has its cards confirmed (sources/card-text.json) and its
+#      words pass the build's checks; and on the shipped cooldowns an Archmage loop never shows 50
+#      haste more than another pair it could loop. Alone:
 #        cargo test -p augur-data the_shipped
 #        cargo test -p augur-core -- on_the_shipped_list the_built_in_play_styles_list_no_boots
 #      When any test fails on the new data (a build that flaps, a champion without its items),

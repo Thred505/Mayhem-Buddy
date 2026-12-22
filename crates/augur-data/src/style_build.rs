@@ -108,7 +108,8 @@ pub enum EditGoal {
 pub struct Override {
     #[serde(default)]
     pub skip: bool,
-    /// The two loop spells, e.g. ["W", "E"], instead of the pair the build picks (`loop_spells`).
+    /// The two loop spells, e.g. ["W", "E"], instead of the pair the build picks (`loop_spells`; the
+    /// two fastest beside a hand-set `target`).
     #[serde(default)]
     pub spells: Option<Vec<String>>,
     /// Items instead of the style's AP/AD list.
@@ -717,7 +718,7 @@ fn build_style(
                         continue;
                     }
                     // A hand-set target keeps the two fastest as its spells; a computed one loops the
-                    // pair that needs least (`loop_spells`).
+                    // pair `loop_spells` picks.
                     (None, _) if hand.is_some() => two_fastest(&data.cooldowns).unwrap_or_default(),
                     (None, _) => loop_spells(&data.cooldowns, refund, *loop_s).unwrap_or_default(),
                 };
@@ -874,16 +875,16 @@ fn loop_spells(c: &Cooldowns, refund: f64, loop_s: f64) -> Option<Vec<String>> {
         let (value, hold) = loop_of(c, spells, refund, loop_s)?;
         Some((Target { spells: Vec::new(), value, hold }.shown_value(), value))
     };
-    let (now, now_max) = needs(&fastest)?;
+    let (fastest_shown, fastest_max) = needs(&fastest)?;
     let best = [["Q", "W"], ["Q", "E"], ["W", "E"]]
         .into_iter()
         .map(|p| by_speed(c, &p).into_iter().map(String::from).collect::<Vec<_>>())
         .filter_map(|p| Some((needs(&p)?, p)))
         // A pair that needs more than the two fastest at max ranks saves early and costs late.
-        .filter(|((_, max), _)| *max <= now_max)
+        .filter(|((_, max), _)| *max <= fastest_max)
         .min_by(|(a, _), (b, _)| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
     Some(match best {
-        Some(((shown, _), p)) if now - shown >= HOLD_MIN => p,
+        Some(((shown, _), p)) if fastest_shown - shown >= HOLD_MIN => p,
         _ => fastest,
     })
 }
@@ -2587,18 +2588,6 @@ mod tests {
     fn trundle() -> Cooldowns {
         ranked([3.5; 5], [18.0, 17.0, 16.0, 15.0, 14.0], [21.0, 19.5, 18.0, 16.5, 15.0])
     }
-
-    #[test]
-    fn a_loop_of_two_spells_is_its_max_rank_target_and_the_hold_that_needs_less() {
-        let spells = |s: &str| s.split('+').map(String::from).collect::<Vec<_>>();
-        let hold = Hold { ranks: BTreeMap::from([("W".to_string(), 4)]), value: 190.0 };
-        assert_eq!(loop_of(&trundle(), &spells("W+E"), 0.3, 0.75), Some((205.0, Some(hold))));
-        assert_eq!(loop_of(&trundle(), &spells("Q+W"), 0.3, 0.75), Some((680.0, None)));
-        let no_e = Cooldowns { e: vec![], ..trundle() };
-        assert_eq!(loop_of(&no_e, &spells("W+E"), 0.3, 0.75), None);
-        assert_eq!(loop_of(&trundle(), &spells("W"), 0.3, 0.75), None);
-    }
-
     fn blitzcrank() -> Cooldowns {
         ranked([20.0, 19.0, 18.0, 17.0, 16.0], [15.0; 5], [7.0, 6.5, 6.0, 5.5, 5.0])
     }
@@ -2613,6 +2602,17 @@ mod tests {
     }
     fn yorick() -> Cooldowns {
         ranked([6.0, 5.5, 5.0, 4.5, 4.0], [20.0, 18.0, 16.0, 14.0, 12.0], [12.0, 11.0, 10.0, 9.0, 8.0])
+    }
+
+    #[test]
+    fn a_loop_of_two_spells_is_its_max_rank_target_and_the_hold_that_needs_less() {
+        let spells = |s: &str| s.split('+').map(String::from).collect::<Vec<_>>();
+        let hold = Hold { ranks: BTreeMap::from([("W".to_string(), 4)]), value: 190.0 };
+        assert_eq!(loop_of(&trundle(), &spells("W+E"), 0.3, 0.75), Some((205.0, Some(hold))));
+        assert_eq!(loop_of(&trundle(), &spells("Q+W"), 0.3, 0.75), Some((680.0, None)));
+        let no_e = Cooldowns { e: vec![], ..trundle() };
+        assert_eq!(loop_of(&no_e, &spells("W+E"), 0.3, 0.75), None);
+        assert_eq!(loop_of(&trundle(), &spells("W"), 0.3, 0.75), None);
     }
 
     fn pair(c: &Cooldowns) -> Option<String> {
@@ -2641,7 +2641,7 @@ mod tests {
     }
 
     #[test]
-    fn a_loop_keeps_the_two_fastest_when_no_pair_saves_50() {
+    fn a_loop_keeps_the_two_fastest_when_no_pair_saves_50_without_needing_more_at_max_ranks() {
         // Annie (16.24): Q+W 260, W+E 255.
         assert_eq!(pair(&cd(4.0, 7.0, 10.0)), Some("Q+W".into()));
         // Kog'Maw: Q+E 325, E+W 295.
@@ -2734,7 +2734,10 @@ mod tests {
                 assert!(now - mine >= HOLD_MIN && mine_max <= now_max, "{id}: {fastest:?} → {chosen:?}");
             }
         }
-        assert!(switched > 0, "16.24 has champions whose two fastest spells loop badly (Trundle)");
+        assert!(
+            switched > 0,
+            "the shipped cooldowns have champions whose two fastest spells loop badly (Trundle in 16.24)"
+        );
     }
 
     #[test]
