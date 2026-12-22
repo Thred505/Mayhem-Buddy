@@ -219,10 +219,10 @@ impl Combo {
 /// One set: its items you don't hold yet, in buying order, a repeated one once with how many copies
 /// are left, at most `ITEMS` at a time. Two: two path rows, the better-winning set first with its ±,
 /// then the most-played one, "popular"; two rows down to the same items left, in any order (each copy
-/// counted), show as the better-winning set alone. Never a potion (`start::POTIONS`); expanded, with nothing to
-/// track. `held` is, per id, the most copies held at once since the game's start, one entry per copy;
-/// ids match by `notes::base_item`. `None` without a fresh answer from the game, or with no starting
-/// item left that the list has a name for.
+/// counted), show as the better-winning set alone. Never a potion (`start::POTIONS`); expanded, with
+/// nothing to track. `held` is, per id, the most copies held at once since the game's start, one entry
+/// per copy; ids match by `notes::base_item`. `None` without a fresh answer from the game, or with no
+/// starting item left that the list has a name for.
 pub fn start(scene: &Scene, held: &[i64]) -> Option<Combo> {
     start_with_more(scene, held).map(|(c, _)| c)
 }

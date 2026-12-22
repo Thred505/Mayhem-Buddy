@@ -765,7 +765,9 @@ impl Scene<'_> {
             && again(two, one)
         {
             if styled {
-                rows.remove(0);
+                // The path's row alone, measured as row 1 is: Weapon of Destiny's item first while it
+                // shows (the style's row led with it, and the items are the same).
+                rows = second.map(|p| row(p, destiny)).into_iter().collect();
             } else {
                 // The two shown are passed over without measuring them again.
                 let taken = |p: &&ItemPath| Some(*p) != first && Some(*p) != second;
@@ -2253,13 +2255,24 @@ mod tests {
                         let rest = usual.iter().copied().filter(|i| i != destiny);
                         let expect: Vec<i64> = std::iter::once(*destiny).chain(rest).take(ITEMS).collect();
                         assert_eq!(on.items_left(), expect, "{}", at());
+                        // The first row leads with it too, a style's row or a path's.
+                        let lead = on.rows().first().map(|r| r.items.first().map(|i| i.item.id));
+                        assert!(lead.is_none_or(|id| id == Some(*destiny)), "{}: row 1 leads {lead:?}", at());
                         let data = &with.champions[champion];
                         let paths = |s: &Scene| s.shown_rows().paths;
                         if on.active().is_some() || data.builds.len() < 2 || paths(&on) == paths(&off) {
                             assert_eq!(on.dead().map(|d| d.title), title, "{}", at());
                         } else {
                             // The title follows the rows, which Weapon of Destiny's item moved.
-                            assert_eq!(on.dead().map(|d| d.title), Some(on.build_title()), "{}", at());
+                            let families: Vec<_> =
+                                paths(&on).iter().map(|p| builds::family_of(&data.builds, p)).collect();
+                            let want = match families.split_first() {
+                                Some((Some(f), rest)) if rest.iter().all(|g| *g == Some(*f)) => {
+                                    format!("{} build", builds::family_name(*f))
+                                }
+                                _ => CORE_BUILD.to_string(),
+                            };
+                            assert_eq!(on.dead().map(|d| d.title), Some(want), "{}", at());
                         }
                     }
                 }
@@ -2860,7 +2873,8 @@ mod tests {
     fn a_second_row_with_the_first_rows_items_in_another_order_gives_way_to_the_next_path() {
         let (pack, mut styles) = (sample_pack(), fixtures::styles());
         // Ahri: Blackfire → Shadowflame → Rabadon's (+2.0) with Void Staff 4th, then Malignance's path
-        // (+0.8). Blackfire → Shadowflame → Void Staff (+1.5) takes Rabadon's as its 4th: row 1's items again.
+        // (+0.8). Blackfire → Shadowflame → Void Staff (+1.5) takes Rabadon's as its 4th: row 1's items
+        // again.
         let ahri = styles.champions.get_mut(&103).unwrap();
         ahri.paths.insert(1, fixtures::path([2503, 4645, 3135], 15));
         let none = dead_owning(&[]);
@@ -2942,6 +2956,57 @@ mod tests {
         let none = dead_owning(&[]);
         let rows = scene(&pack, &styles, 62, &[1002], Some(&none)).rows();
         assert_eq!(shape(&rows), vec![(vec![3118, 4629], Some(50))], "the path's row keeps its ±");
+    }
+
+    #[test]
+    fn under_a_style_the_paths_row_that_takes_its_place_still_leads_with_the_destiny_item() {
+        let (pack, mut styles) = (sample_pack(), fixtures::styles());
+        // Waltz Wukong's own item is Wukong's Weapon of Destiny item; his one path holds it second.
+        let wukong = styles.champions.get_mut(&62).unwrap();
+        (wukong.core_items, wukong.paths, wukong.fourth, wukong.wod) =
+            (vec![3118], vec![fixtures::path([3118, 4629, 9903], 50)], vec![], vec![4629]);
+        let none = dead_owning(&[]);
+        let s = scene(&pack, &styles, 62, &[1002, WEAPON_OF_DESTINY], Some(&none));
+        assert_eq!(s.destiny(), Some(4629));
+        assert_eq!(shape(&s.rows()), vec![(vec![4629, 3118], Some(50))], "the item that grows comes first");
+        assert!(Combo::new(&s, true).is_some_and(|c| c.destiny), "and the tracker marks it");
+    }
+
+    #[test]
+    fn on_the_shipped_list_with_any_style_and_weapon_of_destiny_row_1_leads_with_its_item() {
+        let (styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        let pack = sample_pack();
+        let none = dead_owning(&[]);
+        let mut checked = 0;
+        for (champion, data) in styles.champions.iter().filter(|(_, d)| !d.paths.is_empty()) {
+            let suits = |s: &&Style| scene(&pack, &styles, *champion, &[], None).suits(s);
+            for style in styles.styles.iter().filter(suits).filter(|s| s.core[0] != WEAPON_OF_DESTINY) {
+                let picks = [style.core[0], WEAPON_OF_DESTINY];
+                let s = scene(&pack, &styles, *champion, &picks, Some(&none));
+                let (Some(destiny), Some(row)) = (s.destiny(), s.rows().into_iter().next()) else { continue };
+                checked += 1;
+                let lead = row.items.first().map(|i| i.item.id);
+                assert_eq!(lead, Some(destiny), "champion {champion}, {}: {:?}", style.name, data.destiny);
+            }
+        }
+        assert!(checked > 1_000, "{checked} champion and style pairs with Destiny's item");
+    }
+
+    #[test]
+    fn after_a_reorder_gives_way_the_other_destiny_choice_may_take_row_2() {
+        let (pack, mut styles) = (sample_pack(), fixtures::styles());
+        let ahri = styles.champions.get_mut(&103).unwrap();
+        ahri.destiny = vec![candidate(2503, None, true, false), candidate(4645, None, false, true)];
+        // Rabadon's first holds row 1's items: it gives way. Shadowflame first holds them too, led by the
+        // other candidate: the other choice.
+        ahri.paths.insert(1, fixtures::path([3089, 2503, 4645], 15));
+        ahri.paths.insert(2, fixtures::path([4645, 2503, 3089], 12));
+        let none = dead_owning(&[]);
+        let rows = scene(&pack, &styles, 103, &WOD, Some(&none)).rows();
+        assert_eq!(
+            shape(&rows),
+            vec![(vec![2503, 4645, 3089, 3135], Some(20)), (vec![4645, 2503, 3089, 3135], Some(12))]
+        );
     }
 
     #[test]
