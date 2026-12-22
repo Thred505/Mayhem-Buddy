@@ -713,9 +713,10 @@ impl Scene<'_> {
     /// one is left to buy, else the best path that fits what you own; the second is the next path.
     /// Each path row holds the path's 3 items and a 4th (`builds::measured`), with Weapon of Destiny's
     /// item first on the first row while it shows. Only paths with an item the list names count
-    /// (`builds::named_paths`); empty without one. A second row with the same items left to buy as the
-    /// first, in the same order, doesn't show: the next path with other items left takes its place,
-    /// else one row shows; under a style's own row, the path's row shows alone.
+    /// (`builds::named_paths`); empty without one. A second row leaving the same items to buy as the
+    /// first, in any order (`same_to_buy`), doesn't show, unless it leads with the other Weapon of
+    /// Destiny candidate: the next path with other items left takes its place, else one row shows;
+    /// under a style's own row, the path's row shows alone.
     pub fn rows(&self) -> Vec<PathRow> {
         let Some(data) = self.data() else { return vec![] };
         let paths = builds::named_paths(self.styles, &data.paths);
@@ -741,12 +742,20 @@ impl Scene<'_> {
             .chain(first.map(|p| row(p, destiny)))
             .chain(second.map(|p| row(p, None)))
             .collect();
-        // Two rows that differ only in what you own leave the same items to buy: one says the other
-        // again. Of a style's row and a path's, the path's stays alone (it keeps its ±). Of two paths,
-        // the first stays and the next path with other items left takes row 2, picked as `chosen`
-        // picks it (the next that fits, else the next); one row when there is none.
+        // A row leading with the other Weapon of Destiny candidate is the other choice (the tracker makes
+        // it glow, `Combo::destiny_ids`): never row 1 again. Else two rows leaving the same items to buy,
+        // in any order, say one thing twice. Of a style's row and a path's, the path's stays alone (it
+        // keeps its ±). Of two paths, the first stays and the next path with other items left takes row
+        // 2, picked as `chosen` picks it (the next that fits, else the next); one row when there is none.
+        let candidates: Vec<i64> =
+            destiny.map_or_else(Vec::new, |_| self.destiny_choices().iter().map(|c| c.item.id).collect());
+        let lead = |r: &PathRow| r.items.first().map(|i| i.item.id);
+        let again = |r: &PathRow, first: &PathRow| {
+            let other = lead(r).is_some_and(|id| lead(first) != Some(id) && candidates.contains(&id));
+            !other && same_to_buy(r, first)
+        };
         if let [one, two] = rows.as_slice()
-            && still_to_buy(one).eq(still_to_buy(two))
+            && again(two, one)
         {
             if styled {
                 rows.remove(0);
@@ -756,7 +765,7 @@ impl Scene<'_> {
                 let next = (builds::fitting(&paths, &finished).into_iter().filter(taken))
                     .chain(paths.iter().filter(taken))
                     .map(|p| row(p, None))
-                    .find(|r| !still_to_buy(r).eq(still_to_buy(&rows[0])));
+                    .find(|r| !again(r, &rows[0]));
                 match next {
                     Some(r) => rows[1] = r,
                     None => rows.truncate(1),
@@ -808,10 +817,18 @@ impl Scene<'_> {
     }
 }
 
-/// A row's items you don't own, in order: what the `Dead:` line names after "buy", and what the Start's
-/// two rows are compared by (`combo::start`).
+/// A row's items you don't own, in order: what the `Dead:` line names after "buy", and what two rows
+/// are compared by (`same_to_buy`).
 pub(crate) fn still_to_buy(row: &PathRow) -> impl Iterator<Item = i64> + '_ {
     row.items.iter().filter(|i| !i.owned).map(|i| i.item.id)
+}
+
+/// Whether two rows leave the same items to buy (`still_to_buy`) in any order, each copy counted: one
+/// says the other again (the death screen's rows, the Start's).
+pub(crate) fn same_to_buy(a: &PathRow, b: &PathRow) -> bool {
+    let count = |r: &PathRow, id: i64| still_to_buy(r).filter(|i| *i == id).count();
+    still_to_buy(a).count() == still_to_buy(b).count()
+        && still_to_buy(a).all(|id| count(a, id) == count(b, id))
 }
 
 /// sample_styles with "Waltz chain" last, for the tests here and in the tracker: an auto chain of
@@ -2446,7 +2463,7 @@ mod tests {
     }
 
     #[test]
-    fn a_second_row_with_other_items_left_or_the_same_in_another_order_still_shows() {
+    fn a_second_row_with_the_same_items_left_in_another_order_gives_way_and_other_items_still_show() {
         let pack = sample_pack();
         let both = dead_owning(&[3032, 6676]);
         let rows_with = |second: [i64; 3]| {
@@ -2454,10 +2471,11 @@ mod tests {
             styles.champions.get_mut(&222).unwrap().paths[1].items = second;
             shape(&scene(&pack, &styles, 222, &[], Some(&both)).rows())
         };
-        // IE before Runaan's: the same three left, in another order. The order is the advice.
+        // IE before Runaan's: the same three left, in another order. An "or" with the same items reads as
+        // nothing new, so the next path takes row 2.
         assert_eq!(
             rows_with([6676, 3031, 3085]),
-            vec![(vec![3032, 3085, 3031, 2523], Some(34)), (vec![6676, 3031, 3085, 2523], Some(25))]
+            vec![(vec![3032, 3085, 3031, 2523], Some(34)), (vec![6676, 3031, 3036, 2523], Some(12))]
         );
         // Runaan's first on both, then other items: not the same.
         assert_eq!(
@@ -2724,6 +2742,94 @@ mod tests {
     }
 
     #[test]
+    fn a_second_row_with_the_first_rows_items_in_another_order_gives_way_to_the_next_path() {
+        let (pack, mut styles) = (sample_pack(), fixtures::styles());
+        // Ahri: Blackfire → Shadowflame → Rabadon's (+2.0) with Void Staff 4th, then Malignance's path
+        // (+0.8). Blackfire → Shadowflame → Void Staff (+1.5) takes Rabadon's as its 4th: row 1's items again.
+        let ahri = styles.champions.get_mut(&103).unwrap();
+        ahri.paths.insert(1, fixtures::path([2503, 4645, 3135], 15));
+        let none = dead_owning(&[]);
+        let rows = scene(&pack, &styles, 103, &[], Some(&none)).rows();
+        assert_eq!(
+            shape(&rows),
+            vec![(vec![2503, 4645, 3089, 3135], Some(20)), (vec![3118, 4645, 3089, 3135], Some(8))],
+            "the reordered path gives way to the next one"
+        );
+        // Owning Blackfire: both still leave Shadowflame, Rabadon's and Void Staff.
+        let torch = dead_owning(&[2503]);
+        let rows = scene(&pack, &styles, 103, &[], Some(&torch)).rows();
+        assert_eq!((rows.len(), rows[1].lift), (2, Some(8)), "owning one: still the same items left");
+        // With no other path: one row, no "or".
+        styles.champions.get_mut(&103).unwrap().paths.remove(2);
+        let rows = scene(&pack, &styles, 103, &[], Some(&none)).rows();
+        assert_eq!(shape(&rows), vec![(vec![2503, 4645, 3089, 3135], Some(20))]);
+    }
+
+    #[test]
+    fn rows_say_the_same_with_the_same_items_left_in_any_order_each_copy_counted() {
+        let row = |items: &[(i64, bool)]| PathRow {
+            items: (items.iter())
+                .map(|&(id, owned)| RowItem { item: Item { id, name: String::new() }, owned })
+                .collect(),
+            lift: None,
+            popular: false,
+        };
+        let abc = row(&[(1, false), (2, false), (3, false)]);
+        assert!(same_to_buy(&abc, &row(&[(3, false), (1, false), (2, false)])), "another order");
+        let owned = row(&[(9, true), (1, false), (2, false)]);
+        assert!(same_to_buy(&owned, &row(&[(2, false), (1, false)])), "what you own is left out");
+        let (two_ones, two_twos) =
+            (row(&[(1, false), (1, false), (2, false)]), row(&[(1, false), (2, false), (2, false)]));
+        assert!(!same_to_buy(&two_ones, &two_twos), "each copy counts");
+        assert!(same_to_buy(&two_ones, &row(&[(1, false), (2, false), (1, false)])));
+        assert!(!same_to_buy(&row(&[(1, false), (2, false)]), &abc), "one item fewer");
+        assert!(!same_to_buy(&abc, &row(&[(1, false), (2, false)])), "one item more");
+        assert!(same_to_buy(&row(&[(1, true)]), &row(&[])), "both all owned");
+    }
+
+    #[test]
+    fn a_row_leading_with_the_other_destiny_candidate_stays_though_it_holds_the_same_items() {
+        let (pack, mut styles) = (sample_pack(), fixtures::styles());
+        let both = vec![candidate(2503, None, true, false), candidate(4645, None, false, true)];
+        let ahri = styles.champions.get_mut(&103).unwrap();
+        // Blackfire and Shadowflame are Ahri's Weapon of Destiny candidates, Blackfire the most built.
+        ahri.destiny = both.clone();
+        // Shadowflame first, then Blackfire and Rabadon's.
+        ahri.paths.insert(1, fixtures::path([4645, 2503, 3089], 15));
+        let none = dead_owning(&[]);
+        let on = scene(&pack, &styles, 103, &WOD, Some(&none));
+        assert_eq!(on.destiny(), Some(2503));
+        assert_eq!(
+            shape(&on.rows()),
+            vec![(vec![2503, 4645, 3089, 3135], Some(20)), (vec![4645, 2503, 3089, 3135], Some(15))],
+            "the item that grows is the first one bought: the other candidate first is the other choice"
+        );
+        // Without Weapon of Destiny the two rows say one thing.
+        assert_eq!(scene(&pack, &styles, 103, &[], Some(&none)).rows()[1].lift, Some(8));
+        // A list with one Destiny item (`wod`): Shadowflame is no candidate, so leading with it is no choice.
+        let ahri = styles.champions.get_mut(&103).unwrap();
+        (ahri.destiny, ahri.wod) = (vec![], vec![2503]);
+        assert_eq!(scene(&pack, &styles, 103, &WOD, Some(&none)).rows()[1].lift, Some(8));
+        // With the candidates, the same first item in another order still gives way.
+        let ahri = styles.champions.get_mut(&103).unwrap();
+        (ahri.destiny, ahri.wod) = (both, vec![]);
+        ahri.paths[1] = fixtures::path([2503, 3089, 4645], 15);
+        assert_eq!(scene(&pack, &styles, 103, &WOD, Some(&none)).rows()[1].lift, Some(8));
+    }
+
+    #[test]
+    fn a_styles_row_with_the_paths_items_in_another_order_leaves_the_paths_row_alone() {
+        let (pack, mut styles) = (sample_pack(), fixtures::styles());
+        // Waltz Wukong's own item, then Wukong's core Malignance; his one path holds both, Malignance first.
+        let wukong = styles.champions.get_mut(&62).unwrap();
+        (wukong.core_items, wukong.paths, wukong.fourth) =
+            (vec![3118], vec![fixtures::path([3118, 4629, 9903], 50)], vec![]);
+        let none = dead_owning(&[]);
+        let rows = scene(&pack, &styles, 62, &[1002], Some(&none)).rows();
+        assert_eq!(shape(&rows), vec![(vec![3118, 4629], Some(50))], "the path's row keeps its ±");
+    }
+
+    #[test]
     fn on_the_shipped_list_buying_a_paths_items_keeps_the_first_row_on_a_path_holding_them() {
         let (mut styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
         // A list from before paths: each champion's build sets stand in for them, most played first.
@@ -2741,7 +2847,18 @@ mod tests {
         }
         let pack = sample_pack();
         let mut walks = 0;
+        // The items a row leaves to buy, in any order.
+        let left = |r: &PathRow| {
+            let mut ids: Vec<i64> = still_to_buy(r).collect();
+            ids.sort_unstable();
+            ids
+        };
         for (champion, data) in styles.champions.iter().filter(|(_, d)| !d.paths.is_empty()) {
+            // Owning nothing but potions: row 2 never says row 1's items again.
+            let potions = dead_owning(&[2003, 2003]);
+            let rows = scene(&pack, &styles, *champion, &[], Some(&potions)).rows();
+            let repeats = rows.len() == 2 && left(&rows[0]) == left(&rows[1]);
+            assert!(!repeats, "champion {champion}: row 2 says row 1's items again owning nothing");
             for path in &data.paths {
                 let mut on = false;
                 for n in 1..=3 {
@@ -2764,7 +2881,7 @@ mod tests {
                     // row 2 never repeats row 1.
                     let says_the_first = |p: &ItemPath| {
                         let row = builds::measured(&styles, p, &data.fourth, &owned, None);
-                        still_to_buy(&row).eq(still_to_buy(&rows[0]))
+                        left(&row) == left(&rows[0])
                     };
                     let met = rows.len() == 1
                         && builds::named_paths(&styles, &data.paths).iter().all(says_the_first);
@@ -2772,8 +2889,8 @@ mod tests {
                         rows.len() == 2 || data.paths.len() == 1 || met,
                         "champion {champion}: no second row"
                     );
-                    let repeats = rows.len() == 2 && still_to_buy(&rows[0]).eq(still_to_buy(&rows[1]));
-                    assert!(!repeats, "champion {champion}: row 2 repeats row 1 at {owned:?}");
+                    let repeats = rows.len() == 2 && left(&rows[0]) == left(&rows[1]);
+                    assert!(!repeats, "champion {champion}: row 2 says row 1's items again at {owned:?}");
                     for row in &rows {
                         let ids: Vec<i64> = row.items.iter().map(|i| base_item(i.item.id)).collect();
                         assert!(
