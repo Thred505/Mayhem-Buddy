@@ -16,10 +16,12 @@ pub const MAX_MEMBERS: usize = 5;
 pub const SHARED_TO_COMBINE: usize = 2;
 /// An augment pair in this many champions' chains is a generic candidate.
 pub const CANDIDATE_CHAMPIONS: usize = 8;
-/// A card the pack letters few games for a champion, held in fewer AramHex games than this in a
-/// whole patch, reached the champion some other way (a random card, a transmute): Mayhem doesn't
-/// offer it to that champion. AramHex's cells split there: on 16.24, 1,642 cells have under 30
-/// games and 66 have 30 to 299.
+/// A card the pack letters few games for a champion, held in fewer AramHex games than this,
+/// reached the champion some other way (a random card, a transmute): Mayhem doesn't offer it to
+/// that champion. The count is that of the AramHex file the build reads, a whole patch's games
+/// once the patch has run a while. AramHex's cells split there: on 16.24 seq 28, 1,642 cells have
+/// under 30 games and 66 have 30 to 299. Early in a patch a card that is offered but rarely taken
+/// can fall under it too; its chains then re-form under new ids, which the data checks stop on.
 pub const STRAY_GAMES: u64 = 30;
 
 pub struct Inputs<'a> {
@@ -90,7 +92,8 @@ struct Found {
     reference: String,
     /// Its place among every chain found, for "first seen".
     order: usize,
-    /// Members dropped because the champion is never offered them (`offered`).
+    /// Members dropped because the champion is never offered them: no cell, or a stray under
+    /// `STRAY_GAMES` (`offered`).
     dropped: usize,
 }
 
@@ -338,11 +341,11 @@ pub fn build(input: &Inputs) -> Result<Auto, String> {
         .iter()
         .zip(&failing)
         .filter(|(f, _)| f.members.len() >= 2)
-        .filter_map(|(f, failing)| {
+        .filter_map(|(f, fails)| {
             let thin = |m: &i64| {
                 pack.tier(f.champion, *m) == Tier::D && pack.measured_tier(f.champion, *m) == Tier::FewGames
             };
-            (!failing.is_empty() && failing.iter().all(thin)).then(|| {
+            (!fails.is_empty() && fails.iter().all(thin)).then(|| {
                 let name = |id: &i64| pack.augment(*id).map_or(String::new(), |a| a.name.clone());
                 let champion = pack
                     .champions
@@ -350,7 +353,7 @@ pub fn build(input: &Inputs) -> Result<Auto, String> {
                     .find(|c| c.id == f.champion)
                     .map_or(String::new(), |c| c.name.clone());
                 let members: Vec<String> = f.members.iter().map(name).collect();
-                let weak: Vec<String> = failing.iter().map(|m| format!("{} D", name(m))).collect();
+                let weak: Vec<String> = fails.iter().map(|m| format!("{} D", name(m))).collect();
                 format!(
                     "  Tier gate, letter from fewer games: {champion}: {} ({})",
                     members.join(" + "),
@@ -801,6 +804,8 @@ mod tests {
         assert!(passes_at(5, 80, 4), "C");
         assert!(!passes_at(5, 80, 5), "D");
         assert!(!passes_at(5, 1, 4), "no data (Annie, Heavy Hitter)");
+        // A D is a letter: offered without asking for games, though the gate fails it.
+        assert_eq!(offered(&pack, &|_, _| None, 80, 5), Ok(true), "D");
     }
 
     #[test]
