@@ -723,7 +723,7 @@ impl Scene<'_> {
 
     /// `rows`, and the paths their path rows measure (`ShownRows`).
     pub(crate) fn shown_rows(&self) -> ShownRows {
-        let none = || ShownRows { rows: vec![], paths: vec![] };
+        let none = || ShownRows { rows: vec![], paths: [None; 2] };
         let Some(data) = self.data() else { return none() };
         let paths = builds::named_paths(self.styles, &data.paths);
         if paths.is_empty() {
@@ -741,48 +741,52 @@ impl Scene<'_> {
         let destiny = self.destiny();
         let finished = builds::finished(self.styles, &owned);
         let (first, second) = builds::chosen(&paths, &finished, destiny, style.is_some());
-        let row = |path: &ItemPath, destiny| {
-            (builds::measured(self.styles, path, &data.fourth, &owned, destiny), Some(*path))
-        };
+        let row = |path, destiny| builds::measured(self.styles, path, &data.fourth, &owned, destiny);
         let styled = style.is_some();
-        let mut rows: Vec<(PathRow, Option<ItemPath>)> = (style.map(|r| (r, None)).into_iter())
-            .chain(first.map(|p| row(p, destiny)))
-            .chain(second.map(|p| row(p, None)))
-            .collect();
+        // The rows, at most two, and each one's path in its place (a style's row has none).
+        let (mut rows, mut measures) = (Vec::with_capacity(2), [None; 2]);
+        let picked = (style.map(|r| (r, None)).into_iter())
+            .chain(first.map(|p| (row(p, destiny), Some(*p))))
+            .chain(second.map(|p| (row(p, None), Some(*p))));
+        for ((r, path), slot) in picked.zip(&mut measures) {
+            rows.push(r);
+            *slot = path;
+        }
         // A row leading with the other Weapon of Destiny candidate is the other choice (the tracker makes
         // it glow, `Combo::destiny_ids`): never row 1 again. Else two rows leaving the same items to buy,
         // in any order, say one thing twice. Of a style's row and a path's, the path's stays alone (it
         // keeps its ±). Of two paths, the first stays and the next path with other items left takes row
         // 2, picked as `chosen` picks it (the next that fits, else the next); one row when there is none.
-        let candidates: Vec<i64> =
-            destiny.map_or_else(Vec::new, |_| self.destiny_choices().iter().map(|c| c.item.id).collect());
         let lead = |r: &PathRow| r.items.first().map(|i| i.item.id);
+        // Read only for two rows with the same items and other first items, while Destiny's item shows.
+        let candidate = |id| destiny.is_some() && self.destiny_choices().iter().any(|c| c.item.id == id);
         let again = |r: &PathRow, first: &PathRow| {
-            let other = lead(r).is_some_and(|id| lead(first) != Some(id) && candidates.contains(&id));
-            !other && same_to_buy(r, first)
+            same_to_buy(r, first) && !lead(r).is_some_and(|id| lead(first) != Some(id) && candidate(id))
         };
-        if let [(one, _), (two, _)] = rows.as_slice()
+        if let [one, two] = rows.as_slice()
             && again(two, one)
         {
             if styled {
                 // The path's row alone, measured as row 1 is: Weapon of Destiny's item first while it
                 // shows (the style's row led with it, and the items are the same).
                 rows = second.map(|p| row(p, destiny)).into_iter().collect();
+                measures = [second.copied(), None];
             } else {
                 // The two shown are passed over without measuring them again.
                 let taken = |p: &&ItemPath| Some(*p) != first && Some(*p) != second;
                 let next = (builds::fitting(&paths, &finished).into_iter().filter(taken))
                     .chain(paths.iter().filter(taken))
-                    .map(|p| row(p, None))
-                    .find(|(r, _)| !again(r, &rows[0].0));
+                    .find_map(|p| Some((row(p, None), *p)).filter(|(r, _)| !again(r, &rows[0])));
                 match next {
-                    Some(r) => rows[1] = r,
-                    None => rows.truncate(1),
+                    Some((r, p)) => (rows[1], measures[1]) = (r, Some(p)),
+                    None => {
+                        rows.truncate(1);
+                        measures[1] = None;
+                    }
                 }
             }
         }
-        let paths = rows.iter().filter_map(|(_, p)| *p).collect();
-        ShownRows { rows: rows.into_iter().map(|(row, _)| row).collect(), paths }
+        ShownRows { rows, paths: measures }
     }
 
     /// Up to `ITEMS` items to buy next: the first of `rows` (`Scene::rows`) without what you own, else
@@ -802,9 +806,9 @@ impl Scene<'_> {
     }
 
     /// `build_title` for the paths `shown_rows` gave: for the callers that draw the rows too.
-    pub(crate) fn title_for(&self, paths: &[ItemPath]) -> String {
+    pub(crate) fn title_for(&self, paths: &[Option<ItemPath>]) -> String {
         let family = self.data().filter(|d| d.builds.len() > 1).and_then(|d| {
-            let mut families = paths.iter().map(|p| builds::family_of(&d.builds, p));
+            let mut families = paths.iter().flatten().map(|p| builds::family_of(&d.builds, p));
             let first = families.next()??;
             families.all(|f| f == Some(first)).then_some(first)
         });
@@ -831,11 +835,11 @@ impl Scene<'_> {
     }
 }
 
-/// The rows `Scene::rows` gives, and the paths their path rows measure, in order (a style's own row
-/// measures none): what `Scene::title_for` names.
+/// The rows `Scene::rows` gives, at most two, and the path each one measures in its place (a style's
+/// own row, or no row, has none): what `Scene::title_for` names.
 pub(crate) struct ShownRows {
     pub rows: Vec<PathRow>,
-    pub paths: Vec<ItemPath>,
+    pub paths: [Option<ItemPath>; 2],
 }
 
 /// A row's items you don't own, in order: what the `Dead:` line names after "buy", and what two rows
@@ -847,9 +851,10 @@ pub(crate) fn still_to_buy(row: &PathRow) -> impl Iterator<Item = i64> + '_ {
 /// Whether two rows leave the same items to buy (`still_to_buy`) in any order, each copy counted: one
 /// says the other again (the death screen's rows, the Start's).
 pub(crate) fn same_to_buy(a: &PathRow, b: &PathRow) -> bool {
+    // How many and their sum, in one pass each, tell most rows apart; equal, each id's copies decide.
+    let sum = |r| still_to_buy(r).fold((0, 0i64), |(n, s), id| (n + 1, s.wrapping_add(id)));
     let count = |r: &PathRow, id: i64| still_to_buy(r).filter(|i| *i == id).count();
-    still_to_buy(a).count() == still_to_buy(b).count()
-        && still_to_buy(a).all(|id| count(a, id) == count(b, id))
+    sum(a) == sum(b) && still_to_buy(a).all(|id| count(a, id) == count(b, id))
 }
 
 /// sample_styles with "Waltz chain" last, for the tests here and in the tracker: an auto chain of
@@ -2264,8 +2269,11 @@ mod tests {
                             assert_eq!(on.dead().map(|d| d.title), title, "{}", at());
                         } else {
                             // The title follows the rows, which Weapon of Destiny's item moved.
-                            let families: Vec<_> =
-                                paths(&on).iter().map(|p| builds::family_of(&data.builds, p)).collect();
+                            let families: Vec<_> = paths(&on)
+                                .iter()
+                                .flatten()
+                                .map(|p| builds::family_of(&data.builds, p))
+                                .collect();
                             let want = match families.split_first() {
                                 Some((Some(f), rest)) if rest.iter().all(|g| *g == Some(*f)) => {
                                     format!("{} build", builds::family_name(*f))
@@ -2833,12 +2841,12 @@ mod tests {
                     assert_eq!(Combo::new(&s, true).map(|c| c.title), Some(dead.title.clone()), "{}", at());
                     let shown = s.shown_rows();
                     assert_eq!(shown.rows, dead.rows, "{}", at());
-                    let measured: Vec<PathRow> = (shown.paths.iter())
+                    let measured: Vec<PathRow> = (shown.paths.iter().flatten())
                         .map(|p| builds::measured(&styles, p, &data.fourth, owned, None))
                         .collect();
                     assert_eq!(measured, shown.rows, "{}: each row is its path's", at());
                     let families: Vec<_> =
-                        shown.paths.iter().map(|p| builds::family_of(&data.builds, p)).collect();
+                        shown.paths.iter().flatten().map(|p| builds::family_of(&data.builds, p)).collect();
                     if families.windows(2).any(|w| w[0] != w[1]) {
                         mixed += 1;
                         assert_eq!(dead.title, CORE_BUILD, "{}: two builds' rows", at());
@@ -2914,6 +2922,8 @@ mod tests {
         assert!(!same_to_buy(&row(&[(1, false), (2, false)]), &abc), "one item fewer");
         assert!(!same_to_buy(&abc, &row(&[(1, false), (2, false)])), "one item more");
         assert!(same_to_buy(&row(&[(1, true)]), &row(&[])), "both all owned");
+        let (one_four, two_three) = (row(&[(1, false), (4, false)]), row(&[(2, false), (3, false)]));
+        assert!(!same_to_buy(&one_four, &two_three), "as many items with the same sum: other items");
     }
 
     #[test]
