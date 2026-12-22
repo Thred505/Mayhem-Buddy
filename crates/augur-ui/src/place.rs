@@ -2018,6 +2018,17 @@ mod tests {
     }
 
     #[test]
+    fn a_spot_saved_on_a_bigger_screen_is_drawn_on_a_smaller_one_on_it_and_clear() {
+        // Moved to the far bottom-right on a 2560x1440 screen at 145 %, then the game on a 1366x768 one.
+        let choice = Choice { tracker_size: 145, tracker_at: Some([0.98, 0.98]), ..Choice::default() };
+        for (w, h) in [(1366, 768), (1280, 720), (1024, 768)] {
+            let look = look_for(w, h, &choice);
+            let at = look.tracker_at.expect("a moved spot");
+            assert!(clear_at(w, h, look.tracker, at), "{w}x{h}: {at:?} at {} %", look.tracker);
+        }
+    }
+
+    #[test]
     fn keep_clear_never_panics_and_answers_on_the_screen() {
         let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
         let mut next = |n: u64| {
