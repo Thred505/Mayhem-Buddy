@@ -177,10 +177,10 @@ const FULL: Moment = Moment {
     ..TAHM
 };
 
-/// Katarina's two-pick chain with both picked: nothing left to track, so the fight drops the
+/// Corki's two-pick chain with both picked: nothing left to track, so the fight drops the
 /// tracker; the pick keeps its title and icons.
 const NOTHING: Moment = Moment {
-    champion: "Katarina",
+    champion: "Corki",
     picks: &["Jeweled Gauntlet", "Vulnerability"],
     haste: 30.0,
     ranks: [3, 1, 2, 1],
