@@ -595,16 +595,17 @@ pub struct LogsRow {
     /// What the row showed at the last pass, and since when.
     shown: (Logs, Option<Instant>),
     /// Where the keyboard's focus goes at the next pass: No when a question shows, the button that
-    /// asked it when it ends.
+    /// asked it when it ends, the buttons again after "Logs cleared", and the next button when a
+    /// failed save takes Reset all away.
     focus: Option<Logs>,
     /// One of the row's controls had the keyboard's focus at the last pass.
     held: bool,
     /// The last question it asked (`Asking` or `Resetting`): when it ends, the focus goes back to
     /// the button that asked it.
     asked: Logs,
-    /// Reset all had the keyboard's focus at the last pass: a failed save that takes it away hands
-    /// the focus on to the next button.
-    reset_held: bool,
+    /// Reset all's id, once drawn: a failed save that takes it away while it holds the keyboard's
+    /// focus hands the focus on to the next button.
+    reset_id: Option<egui::Id>,
 }
 
 impl LogsRow {
@@ -619,7 +620,7 @@ impl LogsRow {
             focus: None,
             held: false,
             asked: Logs::Asking,
-            reset_held: false,
+            reset_id: None,
         }
     }
 
@@ -768,8 +769,9 @@ impl LogsRow {
                 // is skipped then, so Clear logs and Open logs keep theirs, and the focus with them.
                 if save_failed {
                     ui.skip_ahead_auto_ids(1);
-                    // Gone while it held the focus: the focus goes on to the next button.
-                    if std::mem::take(&mut self.reset_held) {
+                    // Gone while it holds the focus (egui drops a vanished control's focus only at the
+                    // pass's end): the focus goes on to the next button.
+                    if self.reset_id.is_some_and(|id| ui.memory(|m| m.has_focus(id))) {
                         self.focus = Some(Logs::Buttons);
                     }
                 } else {
@@ -782,14 +784,14 @@ impl LogsRow {
                     if r.clicked() && settled {
                         self.resetting = Some(now);
                     }
-                    self.reset_held = r.has_focus();
+                    self.reset_id = Some(r.id);
                 }
                 let clear = view.logs_on;
                 let room = theme::button_width(&ui, OPEN)
                     + if clear { theme::button_width(&ui, CLEAR) + theme::BUTTON_GAP } else { 0.0 };
                 ui.add_space((ui.available_width() - room).max(0.0));
-                // Where the focus comes back to Clear logs: after its question or "Logs cleared", and
-                // whenever Reset all isn't there to take it.
+                // Where the focus comes back to Clear logs (Open logs with the logs off): after its
+                // question or "Logs cleared", and whenever Reset all isn't there to take it.
                 let back = self.asked != Logs::Resetting || save_failed;
                 if clear {
                     let r = theme::quiet(&mut ui, CLEAR);
@@ -824,9 +826,6 @@ impl LogsRow {
         }
         if reset.is_some() {
             self.resetting = None;
-        }
-        if row != Logs::Buttons {
-            self.reset_held = false;
         }
         self.held = held;
         // A change made here is stamped now: the row settles from this pass.
@@ -2015,7 +2014,7 @@ mod tests {
     }
 
     #[test]
-    fn a_question_that_runs_out_leaves_the_focus_where_the_keyboard_took_it() {
+    fn a_question_that_runs_out_while_a_save_fails_leaves_the_focus_where_the_keyboard_took_it() {
         let mut w = Window::new(messy());
         for _ in 0..7 {
             w.key(0, Key::Tab);
