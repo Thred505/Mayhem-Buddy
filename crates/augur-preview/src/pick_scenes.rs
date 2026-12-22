@@ -468,6 +468,8 @@ mod tests {
         assert_eq!(tahm.why.as_ref().map(|w| w.named.is_none()), Some(true), "the block's own why");
 
         let other = block("pick-why-other-style-1080p");
+        let list = &Data::built_in().styles;
+        assert!(OTHER_WHY.shown.iter().all(|id| list.style(id).is_some()), "a shown id the list lacks");
         let named = other.why.as_ref().and_then(|w| w.named.as_deref()).expect("a named why");
         let title = other.combo.as_ref().map(|c| c.title.as_str());
         assert_eq!((named, title), ("Stack forever", Some("Archmage loop")), "the why for another style");

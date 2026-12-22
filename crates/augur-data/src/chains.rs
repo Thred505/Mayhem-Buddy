@@ -21,7 +21,8 @@ pub const CANDIDATE_CHAMPIONS: usize = 8;
 /// that champion. The count is that of the AramHex file the build reads, a whole patch's games
 /// once the patch has run a while. AramHex's cells split there: on 16.24 seq 28, 1,642 cells have
 /// under 30 games and 66 have 30 to 299. Early in a patch a card that is offered but rarely taken
-/// can fall under it too; its chains then re-form under new ids, which the data checks stop on.
+/// can fall under it too; its chains then re-form under new ids, and the data checks stop where a
+/// `skip_auto` entry or a hand style names one.
 pub const STRAY_GAMES: u64 = 30;
 
 pub struct Inputs<'a> {
