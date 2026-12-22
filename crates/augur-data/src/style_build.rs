@@ -108,7 +108,7 @@ pub enum EditGoal {
 pub struct Override {
     #[serde(default)]
     pub skip: bool,
-    /// The two loop spells, e.g. ["W", "E"], instead of the two fastest.
+    /// The two loop spells, e.g. ["W", "E"], instead of the pair the build picks (`loop_spells`).
     #[serde(default)]
     pub spells: Option<Vec<String>>,
     /// Items instead of the style's AP/AD list.
@@ -709,37 +709,27 @@ fn build_style(
                 let o = overrides.get(&id);
                 let spells = o.and_then(|o| o.spells.clone());
                 let why = odd.get(&id).cloned().or_else(|| odd_cooldowns(&data.cooldowns));
+                let hand = o.and_then(|o| o.target);
                 let spells = match (spells, why) {
                     (Some(s), _) => s,
-                    (None, Some(why)) if o.and_then(|o| o.target).is_none() => {
+                    (None, Some(why)) if hand.is_none() => {
                         review.push(format!("{}: {} ({why})", e.id, name_of(id)));
                         continue;
                     }
-                    (None, _) => two_fastest(&data.cooldowns).unwrap_or_default(),
+                    // A hand-set target keeps the two fastest as its spells; a computed one loops the
+                    // pair that needs least (`loop_spells`).
+                    (None, _) if hand.is_some() => two_fastest(&data.cooldowns).unwrap_or_default(),
+                    (None, _) => loop_spells(&data.cooldowns, refund, *loop_s).unwrap_or_default(),
                 };
-                let (value, hold) = match o.and_then(|o| o.target) {
+                let (value, hold) = match hand {
                     Some(t) => (t, holds.get(&id).cloned()),
-                    None => {
-                        // A loop spell's cooldowns by rank, and its max-rank one when that's above 0.
-                        let by_rank = |i: usize| {
-                            let c = data.cooldowns.slot(spells.get(i)?)?;
-                            Some((c, c.last().copied().filter(|x| *x > 0.0)?))
-                        };
-                        match (by_rank(0), by_rank(1)) {
-                            (Some((a, top_a)), Some((b, top_b))) => {
-                                let value = loop_target(top_a, top_b, refund, *loop_s);
-                                (value, loop_hold(&spells, a, b, value, refund, *loop_s))
-                            }
-                            _ => {
-                                review.push(format!(
-                                    "{}: {} (no cooldowns for {spells:?})",
-                                    e.id,
-                                    name_of(id)
-                                ));
-                                continue;
-                            }
+                    None => match loop_of(&data.cooldowns, &spells, refund, *loop_s) {
+                        Some(computed) => computed,
+                        None => {
+                            review.push(format!("{}: {} (no cooldowns for {spells:?})", e.id, name_of(id)));
+                            continue;
                         }
-                    }
+                    },
                 };
                 if spells.len() != 2 {
                     review.push(format!("{}: {} (a target needs two spells)", e.id, name_of(id)));
@@ -871,6 +861,45 @@ fn loop_hold(spells: &[String], a: &[f64], b: &[f64], maxed: f64, refund: f64, l
     Some(Hold { ranks: ranks.map(|((slot, rank), _)| (slot.clone(), rank)).collect(), value })
 }
 
+/// The two basic spells a loop should alternate: the two fastest (`two_fastest`), unless another
+/// pair of basic spells shows a target at least `HOLD_MIN` lower. Both sides count as
+/// `Target::shown_value`, so a hold that shows counts. Only a pair that needs no more than the two
+/// fastest at max ranks is tried. Between pairs that show the same, the lower max-rank target wins,
+/// then slot order. The faster spell of a pair leads. A pair with a spell that has no cooldown is
+/// never tried (`loop_of` gives it none).
+fn loop_spells(c: &Cooldowns, refund: f64, loop_s: f64) -> Option<Vec<String>> {
+    let fastest = two_fastest(c)?;
+    // (shown target, max-rank target) for `spells`.
+    let needs = |spells: &[String]| {
+        let (value, hold) = loop_of(c, spells, refund, loop_s)?;
+        Some((Target { spells: Vec::new(), value, hold }.shown_value(), value))
+    };
+    let (now, now_max) = needs(&fastest)?;
+    let best = [["Q", "W"], ["Q", "E"], ["W", "E"]]
+        .into_iter()
+        .map(|p| by_speed(c, &p).into_iter().map(String::from).collect::<Vec<_>>())
+        .filter_map(|p| Some((needs(&p)?, p)))
+        // A pair that needs more than the two fastest at max ranks saves early and costs late.
+        .filter(|((_, max), _)| *max <= now_max)
+        .min_by(|(a, _), (b, _)| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    Some(match best {
+        Some(((shown, _), p)) if now - shown >= HOLD_MIN => p,
+        _ => fastest,
+    })
+}
+
+/// A two-spell loop's target at max ranks, and the ranks that need less (`loop_hold`). `None`
+/// unless both spells have a cooldown above 0 at their top rank.
+fn loop_of(c: &Cooldowns, spells: &[String], refund: f64, loop_s: f64) -> Option<(f64, Option<Hold>)> {
+    let by_rank = |i: usize| {
+        let c = c.slot(spells.get(i)?)?;
+        Some((c, c.last().copied().filter(|x| *x > 0.0)?))
+    };
+    let ((a, top_a), (b, top_b)) = (by_rank(0)?, by_rank(1)?);
+    let value = loop_target(top_a, top_b, refund, loop_s);
+    Some((value, loop_hold(spells, a, b, value, refund, loop_s)))
+}
+
 /// Why a champion's basic spells can't feed the loop math, if they can't: a spell with no
 /// readable or non-zero cooldown (ammo, resource or passive-driven spells).
 fn odd_cooldowns(c: &Cooldowns) -> Option<String> {
@@ -881,13 +910,16 @@ fn odd_cooldowns(c: &Cooldowns) -> Option<String> {
 
 /// The two basic spells with the shortest max-rank cooldown, in slot order on a tie.
 fn two_fastest(c: &Cooldowns) -> Option<Vec<String>> {
-    let mut basic: Vec<(&str, f64)> = ["Q", "W", "E"]
-        .into_iter()
-        .filter_map(|s| Some((s, *c.slot(s)?.last()?)))
-        .filter(|(_, cd)| *cd > 0.0)
-        .collect();
-    basic.sort_by(|a, b| a.1.total_cmp(&b.1));
-    (basic.len() >= 2).then(|| basic[..2].iter().map(|(s, _)| s.to_string()).collect())
+    let basic = by_speed(c, &["Q", "W", "E"]);
+    (basic.len() >= 2).then(|| basic[..2].iter().map(|s| s.to_string()).collect())
+}
+
+/// `slots` that have a max-rank cooldown above 0, the shortest first, in slot order on a tie.
+fn by_speed<'a>(c: &Cooldowns, slots: &[&'a str]) -> Vec<&'a str> {
+    let mut timed: Vec<(&str, f64)> =
+        slots.iter().filter_map(|s| Some((*s, *c.slot(s)?.last()?))).filter(|(_, cd)| *cd > 0.0).collect();
+    timed.sort_by(|a, b| a.1.total_cmp(&b.1));
+    timed.into_iter().map(|(s, _)| s).collect()
 }
 
 #[cfg(test)]
@@ -2549,6 +2581,160 @@ mod tests {
         ammo.w.clear();
         assert_eq!(two_fastest(&ammo), None);
         assert_eq!(odd_cooldowns(&cd(1.0, 2.0, 3.0)), None);
+    }
+
+    // Cooldowns by rank, rank 1 first, from Data Dragon (16.24), as data/styles.json ships them.
+    fn trundle() -> Cooldowns {
+        ranked([3.5; 5], [18.0, 17.0, 16.0, 15.0, 14.0], [21.0, 19.5, 18.0, 16.5, 15.0])
+    }
+
+    #[test]
+    fn a_loop_of_two_spells_is_its_max_rank_target_and_the_hold_that_needs_less() {
+        let spells = |s: &str| s.split('+').map(String::from).collect::<Vec<_>>();
+        let hold = Hold { ranks: BTreeMap::from([("W".to_string(), 4)]), value: 190.0 };
+        assert_eq!(loop_of(&trundle(), &spells("W+E"), 0.3, 0.75), Some((205.0, Some(hold))));
+        assert_eq!(loop_of(&trundle(), &spells("Q+W"), 0.3, 0.75), Some((680.0, None)));
+        let no_e = Cooldowns { e: vec![], ..trundle() };
+        assert_eq!(loop_of(&no_e, &spells("W+E"), 0.3, 0.75), None);
+        assert_eq!(loop_of(&trundle(), &spells("W"), 0.3, 0.75), None);
+    }
+
+    fn blitzcrank() -> Cooldowns {
+        ranked([20.0, 19.0, 18.0, 17.0, 16.0], [15.0; 5], [7.0, 6.5, 6.0, 5.5, 5.0])
+    }
+    fn shen() -> Cooldowns {
+        ranked([8.0, 7.25, 6.5, 5.75, 5.0], [16.0, 14.5, 13.0, 11.5, 10.0], [18.0, 16.0, 14.0, 12.0, 10.0])
+    }
+    fn sejuani() -> Cooldowns {
+        ranked([18.0, 16.5, 15.0, 13.5, 12.0], [9.0, 8.0, 7.0, 6.0, 5.0], [1.5; 5])
+    }
+    fn volibear() -> Cooldowns {
+        ranked([12.0, 11.5, 11.0, 10.5, 10.0], [5.0; 5], [16.0; 5])
+    }
+    fn yorick() -> Cooldowns {
+        ranked([6.0, 5.5, 5.0, 4.5, 4.0], [20.0, 18.0, 16.0, 14.0, 12.0], [12.0, 11.0, 10.0, 9.0, 8.0])
+    }
+
+    fn pair(c: &Cooldowns) -> Option<String> {
+        loop_spells(c, 0.3, 0.75).map(|s| s.join("+"))
+    }
+
+    #[test]
+    fn a_loop_takes_the_pair_that_shows_50_or_more_less_haste_than_the_two_fastest() {
+        // Trundle: Q+W need 680; W+E 205.
+        assert_eq!(pair(&trundle()), Some("W+E".into()));
+        // Blitzcrank: E+W 570, 430 with E at rank 1; W+Q 205. W's 15 s leads Q's 16 s.
+        assert_eq!(pair(&blitzcrank()), Some("W+Q".into()));
+        // Shen: Q+W shows 220 (Q at rank 1); W+E 170 saves exactly 50, the least that switches.
+        assert_eq!(pair(&shen()), Some("W+E".into()));
+        // Volibear: W+Q 345; Q+E 330 maxed shows 270 with Q at rank 1. Its hold makes the switch, and
+        // it needs no more than W+Q at max ranks.
+        assert_eq!(pair(&volibear()), Some("Q+E".into()));
+        // Two pairs show 180: Q+E holding Q at rank 3 and E at rank 4 (235 maxed), and W+E at max
+        // ranks. The one that needs less once the hold is passed wins. Q+W shows 235.
+        let tie = ranked(
+            [15.5, 14.0, 12.5, 11.0, 9.5],
+            [18.0, 16.5, 15.0, 13.5, 12.0],
+            [14.0, 13.5, 13.0, 12.5, 12.0],
+        );
+        assert_eq!(pair(&tie), Some("W+E".into()));
+    }
+
+    #[test]
+    fn a_loop_keeps_the_two_fastest_when_no_pair_saves_50() {
+        // Annie (16.24): Q+W 260, W+E 255.
+        assert_eq!(pair(&cd(4.0, 7.0, 10.0)), Some("Q+W".into()));
+        // Kog'Maw: Q+E 325, E+W 295.
+        assert_eq!(pair(&cd(7.0, 17.0, 12.0)), Some("Q+E".into()));
+        // Yorick: Q+E 315 maxed shows 215 (Q at rank 1); E+W shows 180. 35 apart, so it keeps Q+E,
+        // though its max rank alone is 135 over E+W's shown 180.
+        assert_eq!(pair(&yorick()), Some("Q+E".into()));
+        // Sejuani: E+W 320. W+Q shows 250 with W at rank 1, but needs 435 once W is maxed. A pair
+        // that saves early and costs more late isn't tried.
+        assert_eq!(pair(&sejuani()), Some("E+W".into()));
+        // A kit with fewer than two plain basic cooldowns has no pair, as before.
+        let one = Cooldowns { q: vec![4.0; 5], w: vec![], e: vec![0.0; 5], r: vec![100.0; 3] };
+        assert_eq!(pair(&one), None);
+        // With one spell unreadable, the other two are the only pair.
+        let two = Cooldowns { q: vec![4.0; 5], w: vec![8.0; 5], e: vec![], r: vec![100.0; 3] };
+        assert_eq!(pair(&two), Some("Q+W".into()));
+    }
+
+    #[test]
+    fn a_loop_target_takes_the_cheaper_pair_and_a_hand_set_target_keeps_the_two_fastest() {
+        // Annie (1) given Trundle's cooldowns: W+E 205. W at rank 4 needs 190, which saves 15, so it
+        // ships, but Augur doesn't show it.
+        let mut f = fixture();
+        f.cooldowns.insert(1, trundle());
+        let built = run_fixture(EDITS, None, &Auto::default(), &f).unwrap();
+        let t = &built.styles.style("archmage-loop").unwrap().targets[&1];
+        let hold = Hold { ranks: BTreeMap::from([("W".to_string(), 4)]), value: 190.0 };
+        assert_eq!(t, &Target { spells: vec!["W".into(), "E".into()], value: 205.0, hold: Some(hold) });
+        // A hand-set target with no spells keeps the two fastest as its spells.
+        let edits = EDITS
+            .replace(r#""Wukong": {"skip": true}"#, r#""Wukong": {"skip": true}, "Annie": {"target": 300}"#);
+        let built = run_fixture(&edits, None, &Auto::default(), &f).unwrap();
+        let t = &built.styles.style("archmage-loop").unwrap().targets[&1];
+        assert_eq!((t.spells.join("+"), t.value, &t.hold), ("Q+W".to_string(), 300.0, &None));
+        // An override's spells win over the search: Q+W at its own 680.
+        let edits = EDITS.replace(
+            r#""Wukong": {"skip": true}"#,
+            r#""Wukong": {"skip": true}, "Annie": {"spells": ["Q", "W"]}"#,
+        );
+        let built = run_fixture(&edits, None, &Auto::default(), &f).unwrap();
+        let t = &built.styles.style("archmage-loop").unwrap().targets[&1];
+        assert_eq!((t.spells.join("+"), t.value, &t.hold), ("Q+W".to_string(), 680.0, &None));
+    }
+
+    #[test]
+    fn a_loop_without_two_spells_or_their_cooldowns_gets_a_review_line_and_no_target() {
+        // Wukong has no cooldowns in the fixture; Annie names three spells.
+        let edits = EDITS.replace(
+            r#""Wukong": {"skip": true}"#,
+            r#""Wukong": {"spells": ["Q", "W"]}, "Annie": {"spells": ["Q", "W", "E"]}"#,
+        );
+        let built = run(&edits, None).unwrap();
+        let style = built.styles.style("archmage-loop").unwrap();
+        assert_eq!((style.targets.get(&62), style.targets.get(&1)), (None, None));
+        for line in [
+            r#"archmage-loop: Wukong (no cooldowns for ["Q", "W"])"#,
+            "archmage-loop: Annie (a target needs two spells)",
+        ] {
+            assert!(built.review.iter().any(|l| l == line), "{line}: {:?}", built.review);
+        }
+    }
+
+    #[test]
+    fn on_the_shipped_cooldowns_a_loop_never_shows_50_more_than_another_pair() {
+        // From the shipped cooldowns, not its targets, so it holds before and after the next publish.
+        let (list, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        let goal = list.style("archmage-loop").unwrap().goal.clone();
+        let Some(Goal::SpellLoop { loop_s, refund }) = goal else { panic!("archmage-loop is a spell loop") };
+        // (shown target, max-rank target)
+        let needs = |c: &Cooldowns, spells: Vec<String>| {
+            let (value, hold) = loop_of(c, &spells, refund, loop_s).unwrap();
+            (Target { spells, value, hold }.shown_value(), value)
+        };
+        let mut switched = 0;
+        for (id, champion) in &list.champions {
+            let c = &champion.cooldowns;
+            if odd_cooldowns(c).is_some() {
+                continue;
+            }
+            let (fastest, chosen) = (two_fastest(c).unwrap(), loop_spells(c, refund, loop_s).unwrap());
+            let ((mine, mine_max), (now, now_max)) = (needs(c, chosen.clone()), needs(c, fastest.clone()));
+            for other in [["Q", "W"], ["Q", "E"], ["W", "E"]] {
+                let (other, other_max) = needs(c, other.map(String::from).to_vec());
+                if other_max <= now_max {
+                    assert!(mine - other < HOLD_MIN, "{id}: {chosen:?} shows {mine}, another pair {other}");
+                }
+            }
+            if chosen != fastest {
+                switched += 1;
+                assert!(now - mine >= HOLD_MIN && mine_max <= now_max, "{id}: {fastest:?} → {chosen:?}");
+            }
+        }
+        assert!(switched > 0, "16.24 has champions whose two fastest spells loop badly (Trundle)");
     }
 
     #[test]
