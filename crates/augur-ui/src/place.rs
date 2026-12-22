@@ -2019,7 +2019,7 @@ mod tests {
 
     #[test]
     fn a_spot_saved_on_a_bigger_screen_is_drawn_on_a_smaller_one_on_it_and_clear() {
-        // Moved to the far bottom-right on a 2560x1440 screen at 145 %, then the game on a 1366x768 one.
+        // Moved to the far bottom-right on a 2560x1440 screen at 145 %, then the game on smaller ones.
         let choice = Choice { tracker_size: 145, tracker_at: Some([0.98, 0.98]), ..Choice::default() };
         for (w, h) in [(1366, 768), (1280, 720), (1024, 768)] {
             let look = look_for(w, h, &choice);

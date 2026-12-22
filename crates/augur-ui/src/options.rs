@@ -1,7 +1,7 @@
 //! The Options window: where the tracker sits and how big it is, the card notes' size and look, the
-//! logs, and Reset all. Three groups set apart by space alone: no frames, headings or help. Every change shows
-//! at once in the window's screen and sample, and goes out in the pass's `changed`, for the app to
-//! draw with and save.
+//! logs, and Reset all. Three groups set apart by space alone: no frames, headings or help. Every
+//! change shows at once in the window's screen and sample, and goes out in the pass's `changed`, for
+//! the app to draw with and save.
 
 use crate::overlay::{self, ItemIcons};
 use crate::place::{self, COMBO_LEFT, COMBO_TOP, Scale};
@@ -20,7 +20,7 @@ use egui::{
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// How long "Delete all logs?" asks before the buttons come back.
+/// How long "Delete all logs?" and "Reset all options?" ask before the buttons come back.
 pub const ASK_FOR: Duration = Duration::from_secs(5);
 /// How long the row says "Logs cleared" once the game loop has cleared them.
 pub const CLEARED_FOR: Duration = Duration::from_secs(2);
@@ -572,7 +572,7 @@ fn looks(ui: &mut Ui, chosen: CardLook) -> CardLook {
 /// What the logs row shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Logs {
-    /// Clear logs (while the logs are on) and Open logs.
+    /// Reset all (unless a save failed), Clear logs (while the logs are on) and Open logs.
     #[default]
     Buttons,
     /// "Delete all logs?" Yes / No, after Clear logs.
@@ -594,14 +594,17 @@ pub struct LogsRow {
     cleared: (u32, Option<Instant>),
     /// What the row showed at the last pass, and since when.
     shown: (Logs, Option<Instant>),
-    /// Where the keyboard's focus goes at the next pass: No when the question shows, the row's first
-    /// button when it ends.
+    /// Where the keyboard's focus goes at the next pass: No when a question shows, the button that
+    /// asked it when it ends.
     focus: Option<Logs>,
     /// One of the row's controls had the keyboard's focus at the last pass.
     held: bool,
     /// The last question it asked (`Asking` or `Resetting`): when it ends, the focus goes back to
     /// the button that asked it.
     asked: Logs,
+    /// Reset all had the keyboard's focus at the last pass: a failed save that takes it away hands
+    /// the focus on to the next button.
+    reset_held: bool,
 }
 
 impl LogsRow {
@@ -616,6 +619,7 @@ impl LogsRow {
             focus: None,
             held: false,
             asked: Logs::Asking,
+            reset_held: false,
         }
     }
 
@@ -732,9 +736,9 @@ impl LogsRow {
     }
 
     /// The row in `ui` at `now`, right-aligned on the column, with "Couldn't save" at its left after
-    /// a failed save, and Reset all there otherwise. Its controls ignore clicks, Enter and Space until it has settled. Esc while it
-    /// asks is its No, and is taken, so it never closes the window. Gives the action for the app, and
-    /// whether Reset all's question had a Yes.
+    /// a failed save, and Reset all there otherwise. Its controls ignore clicks, Enter and Space
+    /// until it has settled. Esc while it asks is its No, and is taken, so it never closes the
+    /// window. Gives the action for the app, and whether Reset all's question had a Yes.
     fn draw(&mut self, ui: &mut Ui, view: &View, save_failed: bool, now: Instant) -> (Action, bool) {
         let row = self.row(view, now);
         let (rect, _) = ui.allocate_exact_size(vec2(COLUMN, ROW), Sense::hover());
@@ -764,6 +768,10 @@ impl LogsRow {
                 // is skipped then, so Clear logs and Open logs keep theirs, and the focus with them.
                 if save_failed {
                     ui.skip_ahead_auto_ids(1);
+                    // Gone while it held the focus: the focus goes on to the next button.
+                    if std::mem::take(&mut self.reset_held) {
+                        self.focus = Some(Logs::Buttons);
+                    }
                 } else {
                     let r = theme::quiet(&mut ui, RESET_ALL);
                     held |= if self.asked == Logs::Resetting {
@@ -774,12 +782,14 @@ impl LogsRow {
                     if r.clicked() && settled {
                         self.resetting = Some(now);
                     }
+                    self.reset_held = r.has_focus();
                 }
                 let clear = view.logs_on;
                 let room = theme::button_width(&ui, OPEN)
                     + if clear { theme::button_width(&ui, CLEAR) + theme::BUTTON_GAP } else { 0.0 };
                 ui.add_space((ui.available_width() - room).max(0.0));
-                // The focus back after Clear logs' question, or after "Logs cleared": Clear logs.
+                // Where the focus comes back to Clear logs: after its question or "Logs cleared", and
+                // whenever Reset all isn't there to take it.
                 let back = self.asked != Logs::Resetting || save_failed;
                 if clear {
                     let r = theme::quiet(&mut ui, CLEAR);
@@ -814,6 +824,9 @@ impl LogsRow {
         }
         if reset.is_some() {
             self.resetting = None;
+        }
+        if row != Logs::Buttons {
+            self.reset_held = false;
         }
         self.held = held;
         // A change made here is stamped now: the row settles from this pass.
@@ -1938,6 +1951,84 @@ mod tests {
             failed.ring().is_some_and(|r| r.contains(failed.text(CLEAR).center())),
             "still on Clear logs"
         );
+    }
+
+    #[test]
+    fn after_both_questions_the_focus_goes_back_to_the_button_that_asked_the_last_one() {
+        let mut w = Window::new(messy());
+        for _ in 0..7 {
+            w.key(0, Key::Tab);
+        }
+        w.key(0, Key::Enter);
+        w.key(600, Key::Enter);
+        let back = w.idle(600);
+        assert!(back.ring().is_some_and(|r| r.contains(back.text(RESET_ALL).center())), "No: Reset all");
+        w.key(600, Key::Tab);
+        w.key(1200, Key::Enter);
+        assert!(w.idle(1200).has(ASK));
+        w.key(1800, Key::Enter);
+        let back = w.idle(1800);
+        assert!(back.ring().is_some_and(|r| r.contains(back.text(CLEAR).center())), "No: Clear logs");
+    }
+
+    #[test]
+    fn a_question_that_runs_out_gives_the_focus_back_and_to_clear_logs_while_a_save_fails() {
+        for failed in [false, true] {
+            let mut w = Window::new(messy());
+            for _ in 0..7 {
+                w.key(0, Key::Tab);
+            }
+            w.key(0, Key::Enter);
+            assert!(w.idle(0).has(RESET_ASK));
+            w.save_failed = failed;
+            w.idle(5000);
+            let back = w.idle(5100);
+            let to = if failed { CLEAR } else { RESET_ALL };
+            assert!(
+                back.ring().is_some_and(|r| r.contains(back.text(to).center())),
+                "{to}: {:?}",
+                back.ring()
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_save_while_reset_all_holds_the_focus_moves_it_on() {
+        for logs_on in [true, false] {
+            let mut w = Window::new(messy());
+            w.view.logs_on = logs_on;
+            for _ in 0..7 {
+                w.key(0, Key::Tab);
+            }
+            let p = w.idle(0);
+            assert!(p.ring().is_some_and(|r| r.contains(p.text(RESET_ALL).center())), "logs on: {logs_on}");
+            w.save_failed = true;
+            w.idle(100);
+            let moved = w.idle(200);
+            let to = if logs_on { CLEAR } else { OPEN };
+            assert!(
+                moved.ring().is_some_and(|r| r.contains(moved.text(to).center())),
+                "{to}: {:?}",
+                moved.ring()
+            );
+        }
+    }
+
+    #[test]
+    fn a_question_that_runs_out_leaves_the_focus_where_the_keyboard_took_it() {
+        let mut w = Window::new(messy());
+        for _ in 0..7 {
+            w.key(0, Key::Tab);
+        }
+        w.key(0, Key::Enter);
+        w.idle(0);
+        // From No, round to the screen.
+        w.key(100, Key::Tab);
+        let screen = Rect::from_min_size(pos2(PAD_X, PAD_Y), SCREEN).expand(theme::FOCUS_GAP);
+        assert_eq!(w.idle(100).ring(), Some(screen));
+        w.save_failed = true;
+        w.idle(5000);
+        assert_eq!(w.idle(5100).ring(), Some(screen), "the question's end takes nothing from the screen");
     }
 
     #[test]
