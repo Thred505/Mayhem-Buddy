@@ -21,7 +21,7 @@ use crate::styles::{
 };
 use std::collections::BTreeSet;
 
-/// The title with no style started when there's no build family to name (`Scene::build_title`).
+/// The title with no style started when there's no one build family to name (`Scene::build_title`).
 pub const CORE_BUILD: &str = "Core build";
 /// The most items suggested at once, while fighting and while dead.
 pub const ITEMS: usize = 4;
@@ -718,10 +718,16 @@ impl Scene<'_> {
     /// Destiny candidate: the next path with other items left takes its place, else one row shows;
     /// under a style's own row, the path's row shows alone.
     pub fn rows(&self) -> Vec<PathRow> {
-        let Some(data) = self.data() else { return vec![] };
+        self.shown_rows().rows
+    }
+
+    /// `rows`, and the paths their path rows measure (`ShownRows`).
+    pub(crate) fn shown_rows(&self) -> ShownRows {
+        let none = || ShownRows { rows: vec![], paths: vec![] };
+        let Some(data) = self.data() else { return none() };
         let paths = builds::named_paths(self.styles, &data.paths);
         if paths.is_empty() {
-            return vec![];
+            return none();
         }
         let owned = self.owned();
         // A style's row stays while one of its own items is left to buy; then the paths take over.
@@ -735,10 +741,11 @@ impl Scene<'_> {
         let destiny = self.destiny();
         let finished = builds::finished(self.styles, &owned);
         let (first, second) = builds::chosen(&paths, &finished, destiny, style.is_some());
-        let row = |path, destiny| builds::measured(self.styles, path, &data.fourth, &owned, destiny);
+        let row = |path: &ItemPath, destiny| {
+            (builds::measured(self.styles, path, &data.fourth, &owned, destiny), Some(*path))
+        };
         let styled = style.is_some();
-        let mut rows: Vec<PathRow> = style
-            .into_iter()
+        let mut rows: Vec<(PathRow, Option<ItemPath>)> = (style.map(|r| (r, None)).into_iter())
             .chain(first.map(|p| row(p, destiny)))
             .chain(second.map(|p| row(p, None)))
             .collect();
@@ -754,7 +761,7 @@ impl Scene<'_> {
             let other = lead(r).is_some_and(|id| lead(first) != Some(id) && candidates.contains(&id));
             !other && same_to_buy(r, first)
         };
-        if let [one, two] = rows.as_slice()
+        if let [(one, _), (two, _)] = rows.as_slice()
             && again(two, one)
         {
             if styled {
@@ -765,14 +772,15 @@ impl Scene<'_> {
                 let next = (builds::fitting(&paths, &finished).into_iter().filter(taken))
                     .chain(paths.iter().filter(taken))
                     .map(|p| row(p, None))
-                    .find(|r| !again(r, &rows[0]));
+                    .find(|(r, _)| !again(r, &rows[0].0));
                 match next {
                     Some(r) => rows[1] = r,
                     None => rows.truncate(1),
                 }
             }
         }
-        rows
+        let paths = rows.iter().filter_map(|(_, p)| *p).collect();
+        ShownRows { rows: rows.into_iter().map(|(row, _)| row).collect(), paths }
     }
 
     /// Up to `ITEMS` items to buy next: the first of `rows` (`Scene::rows`) without what you own, else
@@ -784,15 +792,19 @@ impl Scene<'_> {
         }
     }
 
-    /// The title with no style started: "AD build" (or "AP", "Tank") when your champion has two
-    /// builds or more and its paths show, by the build that lists most of the first row's path
-    /// (`builds::family_of`); else "Core build".
+    /// The title with no style started: "AD build" (or "AP", "Tank") when your champion has two builds
+    /// or more and each path row that shows (`shown_rows`) is that build's, the build listing most of
+    /// its path (`builds::family_of`); else "Core build", also when the two rows are two builds' paths.
     pub fn build_title(&self) -> String {
+        self.title_for(&self.shown_rows().paths)
+    }
+
+    /// `build_title` for the paths `shown_rows` gave: for the callers that draw the rows too.
+    pub(crate) fn title_for(&self, paths: &[ItemPath]) -> String {
         let family = self.data().filter(|d| d.builds.len() > 1).and_then(|d| {
-            let finished = builds::finished(self.styles, &self.owned());
-            let paths = builds::named_paths(self.styles, &d.paths);
-            let (first, _) = builds::chosen(&paths, &finished, self.destiny(), false);
-            builds::family_of(&d.builds, first?)
+            let mut families = paths.iter().map(|p| builds::family_of(&d.builds, p));
+            let first = families.next()??;
+            families.all(|f| f == Some(first)).then_some(first)
         });
         family.map_or_else(|| CORE_BUILD.to_string(), |f| format!("{} build", builds::family_name(f)))
     }
@@ -803,18 +815,25 @@ impl Scene<'_> {
     pub fn dead(&self) -> Option<Dead> {
         self.build.filter(|b| b.dead)?;
         let style = self.active();
+        let ShownRows { rows, paths } = self.shown_rows();
         let title = match (style, self.goal_line()) {
             (Some(style), Some(goal)) => format!("{} · {goal}", style.name),
             (Some(style), None) => style.name.clone(),
-            (None, _) => self.build_title(),
+            (None, _) => self.title_for(&paths),
         };
-        let rows = self.rows();
         let items = self.next_items(&rows);
         if style.is_none() && items.is_empty() && rows.is_empty() {
             return None;
         }
         Some(Dead { title, items, rows })
     }
+}
+
+/// The rows `Scene::rows` gives, and the paths their path rows measure, in order (a style's own row
+/// measures none): what `Scene::title_for` names.
+pub(crate) struct ShownRows {
+    pub rows: Vec<PathRow>,
+    pub paths: Vec<ItemPath>,
 }
 
 /// A row's items you don't own, in order: what the `Dead:` line names after "buy", and what two rows
@@ -2235,15 +2254,11 @@ mod tests {
                         let expect: Vec<i64> = std::iter::once(*destiny).chain(rest).take(ITEMS).collect();
                         assert_eq!(on.items_left(), expect, "{}", at());
                         let data = &with.champions[champion];
-                        let row1 = |d: Option<i64>| builds::chosen(&data.paths, &[], d, false).0;
-                        if on.active().is_some()
-                            || data.builds.len() < 2
-                            || row1(Some(*destiny)) == row1(None)
-                        {
+                        let paths = |s: &Scene| s.shown_rows().paths;
+                        if on.active().is_some() || data.builds.len() < 2 || paths(&on) == paths(&off) {
                             assert_eq!(on.dead().map(|d| d.title), title, "{}", at());
                         } else {
-                            // The title follows row 1, which Weapon of Destiny's item moved to a path
-                            // starting with it.
+                            // The title follows the rows, which Weapon of Destiny's item moved.
                             assert_eq!(on.dead().map(|d| d.title), Some(on.build_title()), "{}", at());
                         }
                     }
@@ -2357,15 +2372,15 @@ mod tests {
     }
 
     #[test]
-    fn urgot_goes_tank_or_bruiser_by_what_he_owns_and_the_title_names_the_family() {
+    fn urgot_goes_tank_or_bruiser_by_what_he_owns() {
         let (pack, styles) = (sample_pack(), fixtures::styles());
         let none = dead_owning(&[]);
         let dead = scene(&pack, &styles, 6, &[], Some(&none)).dead().unwrap();
-        assert_eq!(dead.title, "Tank build", "both builds list the tank path: the most played");
+        assert_eq!(dead.title, "Core build", "the tank row and the bruiser row: two builds");
         assert_eq!(shape(&dead.rows)[0], (vec![3084, 3083, 2501, 6665], Some(59)));
         let cleaver = dead_owning(&[3084, 3071]);
         let dead = scene(&pack, &styles, 6, &[], Some(&cleaver)).dead().unwrap();
-        assert_eq!(dead.title, "AD build", "Black Cleaver is the AD build's");
+        assert_eq!(dead.title, "Core build", "the bruiser row first, the tank one after");
         assert_eq!(
             shape(&dead.rows),
             vec![(vec![3084, 3748, 3071, 6665], Some(30)), (vec![3084, 3083, 2501, 6665], Some(59))],
@@ -2705,7 +2720,7 @@ mod tests {
     }
 
     #[test]
-    fn the_build_title_names_the_path_row_one_shows() {
+    fn the_build_title_names_the_paths_the_rows_show_not_one_that_cant_show() {
         let (pack, mut styles) = (sample_pack(), fixtures::styles());
         // Only Urgot's AD build lists Black Cleaver, Death's Dance and Endless Hunger; with their
         // names gone, a path of the three shows nowhere.
@@ -2716,12 +2731,112 @@ mod tests {
         let none = dead_owning(&[]);
         let urgot = scene(&pack, &styles, 6, &[], Some(&none));
         assert_eq!(shape(&urgot.rows())[0], (vec![3084, 3083, 2501, 6665], Some(59)));
-        assert_eq!(urgot.build_title(), "Tank build", "the tank path shows first, not the AD one it can't");
+        assert_eq!(urgot.build_title(), "Core build", "the tank row, then the bruiser row");
         assert_eq!(
             shape(&urgot.rows())[1],
             (vec![3084, 3748, 6665], Some(30)),
             "a path with one unnamed item still shows"
         );
+        // With the AD path that can't show and the tank path alone: one tank row.
+        styles.champions.get_mut(&6).unwrap().paths.truncate(2);
+        let urgot = scene(&pack, &styles, 6, &[], Some(&none));
+        assert_eq!(shape(&urgot.rows()), vec![(vec![3084, 3083, 2501, 6665], Some(59))]);
+        assert_eq!(urgot.build_title(), "Tank build", "not the AD path that shows nowhere");
+    }
+
+    #[test]
+    fn the_title_names_a_build_only_when_both_rows_are_its_paths() {
+        let (pack, mut styles) = (sample_pack(), fixtures::styles());
+        let title = |styles: &StylePack, owned: &[i64]| {
+            let b = dead_owning(owned);
+            let s = scene(&pack, styles, 6, &[], Some(&b));
+            let dead = s.dead().unwrap();
+            assert_eq!(
+                Combo::new(&s, true).map(|c| c.title),
+                Some(dead.title.clone()),
+                "the tracker says it too"
+            );
+            dead.title
+        };
+        // Urgot as in the fixtures: the tank path, then the bruiser one (Black Cleaver).
+        assert_eq!(title(&styles, &[]), "Core build", "a tank row and an AD row");
+        assert_eq!(title(&styles, &[3084, 3071]), "Core build", "the AD row first, the tank one after");
+        styles.champions.get_mut(&6).unwrap().paths = vec![
+            fixtures::path([3084, 3083, 2501], 59),
+            fixtures::path([3084, 3083, 2502], 40),
+            fixtures::path([3084, 3748, 3071], 30),
+            fixtures::path([3084, 3748, 6333], 20),
+        ];
+        assert_eq!(title(&styles, &[]), "Tank build", "two tank rows");
+        assert_eq!(title(&styles, &[3084, 3748]), "AD build", "two AD rows");
+        assert_eq!(
+            title(&styles, &[3084, 3071]),
+            "Core build",
+            "one AD path fits; the tank one is the other"
+        );
+    }
+
+    #[test]
+    fn the_title_follows_the_row_that_takes_the_place_of_a_reordered_one() {
+        let (pack, mut styles) = (sample_pack(), fixtures::styles());
+        // Trundle (AP, AD, Tank): Heartsteel → Warmog's → Spirit Visage is the tank build's. Heartsteel →
+        // Blade of the Ruined King → Spirit Visage, with Warmog's as its 4th, holds the same items and is the
+        // AD build's (a tie with Tank, AD the more played).
+        styles.champions.get_mut(&48).unwrap().fourth = fixtures::fourth(&[(3153, 20), (3083, 10)]);
+        let set = |styles: &mut StylePack, second: [i64; 3], third: [i64; 3]| {
+            styles.champions.get_mut(&48).unwrap().paths = vec![
+                fixtures::path([3084, 3083, 3065], 40),
+                fixtures::path(second, 30),
+                fixtures::path(third, 20),
+            ];
+        };
+        let title = |styles: &StylePack| {
+            let none = dead_owning(&[]);
+            let s = scene(&pack, styles, 48, &[], Some(&none));
+            (s.rows()[1].lift, s.build_title())
+        };
+        // The AD reorder gives way to a tank path: two tank rows.
+        set(&mut styles, [3084, 3153, 3065], [3084, 3083, 2502]);
+        assert_eq!(title(&styles), (Some(20), "Tank build".to_string()), "not the AD path that gave way");
+        // A tank reorder gives way to an AD path: two builds.
+        set(&mut styles, [3084, 3065, 3083], [3078, 3153, 3074]);
+        assert_eq!(title(&styles), (Some(20), "Core build".to_string()), "the AD row that took its place");
+    }
+
+    #[test]
+    fn on_the_shipped_list_a_build_title_holds_only_over_its_own_paths_and_the_dead_line_and_tracker_agree() {
+        let (styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
+        let pack = sample_pack();
+        let (mut mixed, mut named) = (0, 0);
+        let many = styles.champions.iter().filter(|(_, d)| d.builds.len() > 1 && !d.paths.is_empty());
+        for (champion, data) in many {
+            for path in &data.paths {
+                for n in 0..=2 {
+                    let owned = &path.items[..n];
+                    let b = dead_owning(owned);
+                    let s = scene(&pack, &styles, *champion, &[], Some(&b));
+                    let Some(dead) = s.dead() else { continue };
+                    let at = || format!("champion {champion}, owning {owned:?}");
+                    assert_eq!(Combo::new(&s, true).map(|c| c.title), Some(dead.title.clone()), "{}", at());
+                    let shown = s.shown_rows();
+                    assert_eq!(shown.rows, dead.rows, "{}", at());
+                    let measured: Vec<PathRow> = (shown.paths.iter())
+                        .map(|p| builds::measured(&styles, p, &data.fourth, owned, None))
+                        .collect();
+                    assert_eq!(measured, shown.rows, "{}: each row is its path's", at());
+                    let families: Vec<_> =
+                        shown.paths.iter().map(|p| builds::family_of(&data.builds, p)).collect();
+                    if families.windows(2).any(|w| w[0] != w[1]) {
+                        mixed += 1;
+                        assert_eq!(dead.title, CORE_BUILD, "{}: two builds' rows", at());
+                    } else if let Some(Some(f)) = families.first() {
+                        named += 1;
+                        assert_eq!(dead.title, format!("{} build", builds::family_name(*f)), "{}", at());
+                    }
+                }
+            }
+        }
+        assert!(mixed > 0 && named > 0, "{mixed} mixed, {named} named: the list has both");
     }
 
     #[test]

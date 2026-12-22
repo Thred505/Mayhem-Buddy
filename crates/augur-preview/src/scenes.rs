@@ -570,7 +570,7 @@ pub fn paths(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
     });
     ashe.condition = Some("Keep E at rank 1".into());
     let mut destiny = block(
-        "Tank build",
+        "Core build",
         vec![
             row(&[n(2517), n(3083), n(2501), n(3084)], Some(100)),
             row(&[n(3084), n(3748), n(3071), n(6665)], Some(30)),
@@ -602,7 +602,7 @@ pub fn paths(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         (
             "owned",
             block(
-                "Tank build",
+                "Core build",
                 vec![
                     row(&[d(3084), d(3083), n(2501), n(6665)], Some(59)),
                     row(&[d(3084), n(3748), n(3071), n(3053)], Some(30)),

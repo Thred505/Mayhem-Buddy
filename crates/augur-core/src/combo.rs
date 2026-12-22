@@ -6,7 +6,9 @@
 //! Pure: the overlay paints what this returns.
 
 use crate::builds::{PathRow, RowItem};
-use crate::notes::{DestinyChoice, ITEMS, Scene, amount, base_item, label, same_to_buy, shown, still_to_buy};
+use crate::notes::{
+    DestinyChoice, ITEMS, Scene, ShownRows, amount, base_item, label, same_to_buy, shown, still_to_buy,
+};
 use crate::overlay::Item;
 use crate::start::{self, POTIONS};
 use crate::styles::{Kind, Source, StartSet};
@@ -142,7 +144,7 @@ impl Combo {
         if !expanded && track.is_none() {
             return None;
         }
-        let rows = scene.rows();
+        let ShownRows { rows, paths } = scene.shown_rows();
         let items: Vec<Item> = scene
             .next_items(&rows)
             .into_iter()
@@ -160,7 +162,7 @@ impl Combo {
             .map(|s| s.play.split_whitespace().collect::<Vec<_>>().join(" "))
             .filter(|play| !play.is_empty());
         Some(Combo {
-            title: style.map_or_else(|| scene.build_title(), |s| s.name.clone()),
+            title: style.map_or_else(|| scene.title_for(&paths), |s| s.name.clone()),
             star: style.is_some_and(|s| s.fun),
             track,
             // The goal's hold (or a fallback's tip) goes with the goal's numbers; without them, the
@@ -1387,7 +1389,7 @@ mod tests {
         let jinx = Combo::new(&scene(&pack, &styles, 222, &[], Some(&dead)), true).unwrap();
         assert_eq!((jinx.title.as_str(), ids(&jinx.items)), ("Core build", vec![3032, 3085, 3031, 2523]));
         let urgot = Combo::new(&scene(&pack, &styles, 6, &[], Some(&dead)), true).unwrap();
-        assert_eq!(urgot.title, "Tank build");
+        assert_eq!(urgot.title, "Core build", "a tank row and a bruiser row");
     }
 
     #[test]
