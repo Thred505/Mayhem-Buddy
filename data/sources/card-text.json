@@ -38,6 +38,10 @@
       }
     },
     "archmage-loop": {
+      "1030": {
+        "name": "Eureka",
+        "text": "gain ability haste equal to #% ability power ."
+      },
       "1056": {
         "name": "Mind to Matter",
         "text": "increase max health by half of your mana ."
@@ -45,6 +49,10 @@
       "1068": {
         "name": "Recursion",
         "text": "gain # ability haste."
+      },
+      "1349": {
+        "name": "Ultimate Awakening",
+        "text": "gain # ultimate ability haste. after using your ultimate , refresh your basic abilities and gain # basic ability haste for #s. (#s cooldown)"
       },
       "1373": {
         "name": "Shrink Engine",

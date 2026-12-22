@@ -21,7 +21,7 @@
       "kind": "generic",
       "roles": ["mage", "support", "tank"],
       "core": ["Archmage"],
-      "support": ["Infinite Recursion", "Recursion", "Shrink Engine", "Mind to Matter"],
+      "support": ["Infinite Recursion", "Recursion", "Shrink Engine", "Mind to Matter", "Eureka", "Ultimate Awakening"],
       "play": "Alternate your two loop spells; each cast cuts a random other spell's cooldown.",
       "items": {
         "ap": ["Cosmic Drive", "Malignance"],
