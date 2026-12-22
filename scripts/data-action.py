@@ -129,6 +129,13 @@ def decide(ix, data, rule, age_days, tree, stopped, force):
     return out
 
 
+# The old-loader legs: the newest TAG_LEGS releases, then main. The launcher (Augur 0.5.0 on) brings older Augurs up
+# to date at their next start; the two releases cover players who haven't restarted since an update or whose update
+# failed. Augur 0.4 never updates itself; only data-guards.sh's 512 KiB styles stop still speaks for it.
+# data-check-job.sh's tags pattern takes at most two: change both together.
+TAG_LEGS = 2
+
+
 def tags(path, base):
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base):
         raise SystemExit(2)
@@ -145,7 +152,7 @@ def tags(path, base):
             v = tuple(int(x) for x in m.groups())
             if v >= (0, 4, 1):
                 found.append((v, n))
-    return [n for _, n in sorted(set(found))] + [base]
+    return [n for _, n in sorted(set(found))[-TAG_LEGS:]] + [base]
 
 
 def rule_from(path):

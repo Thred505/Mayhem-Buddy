@@ -133,7 +133,7 @@ mkrepo() {
   printf 'pub const RULE: u32 = 9;\n' > "$W/crates/augur-data/src/aramkit.rs"
   (cd "$W" && "${g[@]}" init -q && "${g[@]}" add data crates &&
     GIT_AUTHOR_DATE="@$when +0000" GIT_COMMITTER_DATE="@$when +0000" "${g[@]}" commit -qm data &&
-    "${g[@]}" tag v0.4.0 && "${g[@]}" tag v0.4.1 && "${g[@]}" tag v0.5.0) || return 1
+    "${g[@]}" tag v0.4.0 && "${g[@]}" tag v0.4.1 && "${g[@]}" tag v0.5.0 && "${g[@]}" tag v0.6.0) || return 1
   cp "$here/data-intent.sh" "$here/data-indexes.sh" "$here/data-check-job.sh" "$here/data-report-job.sh" \
     "$here/data-action.py" "$W/scripts/" || return 1
   cat > "$W/scripts/data-issue.sh" << 'SH'
@@ -244,7 +244,7 @@ P_BOOL='^(true|false)$'
 P_WHY='^[A-Za-z0-9 ._:;,>/+|#-]{0,300}$'
 P_KEY='^[0-9a-f]{64}$'
 P_BASE='^[0-9a-f]{40}$'
-P_TAGS='^\["v[0-9.]+"(,"v[0-9.]+")*,"[0-9a-f]{40}"\]$'
+P_TAGS='^\["v[0-9.]+"(,"v[0-9.]+")?,"[0-9a-f]{40}"\]$'
 P_LEGS='^[0-9]+$'
 # valid <name>: every line of the check's stdout is key=value with a value its pattern takes.
 valid() {
@@ -307,12 +307,34 @@ expect "check: why" "$(out why)" "AramHex 16.24 seq 27 -> 16.24 seq 28"
 expect "check: key" "$(out key)" "$(key_of "$LINE")"
 base=$(git -C "$W" rev-parse HEAD)
 expect "check: base" "$(out base)" "$base"
-expect "check: tags" "$(out tags)" "[\"v0.4.1\",\"v0.5.0\",\"$base\"]"
+expect "check: tags" "$(out tags)" "[\"v0.5.0\",\"v0.6.0\",\"$base\"]"
 expect "check: legs" "$(out legs)" 3
 expect "check: the keys, in order" "$(cut -d= -f1 "$tmp/check.out" | tr '\n' ' ')" "publish build alarm stale why key base tags legs "
 expect "check: four fetches" "$(grep -c . "$CURL_LOG")" 4
 has "check: read the stopped key" "$ISSUE_LOG" "stopped-key"
 expect "check: the summary line" "$(cat "$CSUM")" "Check: build true: AramHex 16.24 seq 27 -> 16.24 seq 28"
+
+# The legs the check takes: one or two releases, then main. More, or main alone, fails it closed.
+cat > "$W/scripts/data-action.py" << PY
+import os, runpy, sys
+if sys.argv[1:2] == ["tags"]:
+    print(os.environ["FAKE_TAGS"])
+else:
+    sys.argv[0] = "$here/data-action.py"
+    runpy.run_path(sys.argv[0], run_name="__main__")
+PY
+check_job FAKE_TAGS="[\"v0.4.1\",\"v0.5.0\",\"v0.6.0\",\"$base\"]"
+expect "check, three tags: exit 1" $rc 1
+has "check, three tags: says bad tags" "$tmp/check.err" "bad tags"
+lacks "check, three tags: no tags line" "$tmp/check.out" "tags="
+check_job FAKE_TAGS="[\"$base\"]"
+expect "check, main alone: exit 1" $rc 1
+has "check, main alone: says bad tags" "$tmp/check.err" "bad tags"
+check_job FAKE_TAGS="[\"v0.6.0\",\"$base\"]"
+expect "check, one tag: exit 0" $rc 0
+valid "check, one tag"
+expect "check, one tag: legs" "$(out legs)" 2
+cp "$here/data-action.py" "$W/scripts/data-action.py"
 
 # A manual run without publish is a dry run that still builds.
 check_job EVENT=workflow_dispatch AUTOPUBLISH= IN_PUBLISH=false

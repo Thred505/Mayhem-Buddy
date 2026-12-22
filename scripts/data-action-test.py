@@ -275,7 +275,16 @@ class Tags(unittest.TestCase):
         base = "c" * 40
         p = self.tags("v0.3.0\nv0.4.1\nv0.6.10\nv0.6.9\nv1x\nv0.6.9-rc1\nfoo\n", base)
         self.assertEqual(p.returncode, 0)
-        self.assertEqual(json.loads(p.stdout), ["v0.4.1", "v0.6.9", "v0.6.10", base])
+        self.assertEqual(json.loads(p.stdout), ["v0.6.9", "v0.6.10", base])
+
+    def test_16_tags_the_newest_two(self):
+        base = "d" * 40
+        newest = lambda text: json.loads(self.tags(text, base).stdout)
+        self.assertEqual(newest("v0.7.1\nv0.7.0\nv0.7.1\nv0.6.17\n"), ["v0.7.0", "v0.7.1", base])
+        self.assertEqual(newest("v0.9.9\nv1.0.0\nv0.10.0\n"), ["v0.10.0", "v1.0.0", base])
+        self.assertEqual(newest("v0.3.0\nv0.4.1\n"), ["v0.4.1", base])
+        self.assertEqual(newest("v0.4.0\nv0.3.0\n"), [base])
+        self.assertEqual(newest(""), [base])
 
     def test_16_bad_base(self):
         self.assertEqual(self.tags("v0.4.1\n", "main; rm").returncode, 2)

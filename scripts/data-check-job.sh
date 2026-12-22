@@ -54,6 +54,6 @@ emit key "$(v key)" '^[0-9a-f]{64}$' # the report's when the build's own key.txt
 emit base "$base" '^[0-9a-f]{40}$'
 git tag -l 'v*' > "$ix/tags" || exit 1
 t=$(python3 -I scripts/data-action.py tags --git-tags "$ix/tags" --base "$base") || exit 1
-emit tags "$t" '^\["v[0-9.]+"(,"v[0-9.]+")*,"[0-9a-f]{40}"\]$'
+emit tags "$t" '^\["v[0-9.]+"(,"v[0-9.]+")?,"[0-9a-f]{40}"\]$'
 emit legs "$(grep -o '"' <<< "$t" | wc -l | awk '{print $1 / 2}')" '^[0-9]+$'
 summary "Check: build $(v build): $(v why)" # both passed their patterns above
