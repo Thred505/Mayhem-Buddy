@@ -45,17 +45,22 @@ test)
 esac
 FAKE
 # The fake build prints the fixture and changes data/ as the real one does: the list one version up,
-# the icons stamped with it.
+# each hand style's play as its edits write it, the icons stamped with the version. It writes the
+# list compact, smaller than the real build's, so the size cases live in data-guards-test.sh.
 cat > "$fakes/augur-data" << FAKE
 #!/usr/bin/env bash
 cat "$fix/build.txt"
 [[ -n \${FAKE_BUILD_EXTRA:-} ]] && echo "\$FAKE_BUILD_EXTRA"
 if [[ -n \${FAKE_BUILD_FAIL:-} ]]; then echo "error: the build failed"; exit 1; fi
 python3 -I - << 'PY'
-import re, struct
-p = open("data/styles.json", encoding="utf-8").read()
-v = int(re.search(r'"version": (\d+)', p)[1]) + 1
-open("data/styles.json", "w", encoding="utf-8").write(re.sub(r'"version": \d+', f'"version": {v}', p, count=1))
+import json, struct
+s = json.load(open("data/styles.json", encoding="utf-8"))
+plays = {h["id"]: h.get("play") for h in json.load(open("data/styles.edits.json", encoding="utf-8")).get("styles", [])}
+for style in s["styles"]:
+    if plays.get(style["id"]) is not None:
+        style["play"] = plays[style["id"]]
+v = s["version"] = s["version"] + 1
+open("data/styles.json", "w", encoding="utf-8").write(json.dumps(s, ensure_ascii=False, separators=(",", ":")))
 b = bytearray(open("data/icons.bin", "rb").read())
 b[4:12] = struct.pack("<Q", v)
 open("data/icons.bin", "wb").write(b)

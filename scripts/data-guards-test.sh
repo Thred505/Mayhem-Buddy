@@ -82,6 +82,14 @@ jqb() {
   jq -c "$2" "$tmp/before/$1" >"$tmp/x.json"
   mv "$tmp/x.json" "$tmp/before/$1"
 }
+# own_tips <dir>: every hand style's play in <dir>/styles.json as its edits write it, as a build
+# does, so a guard 14 case reads the same on the committed list and on a rebuilt one.
+own_tips() {
+  jq -c --slurpfile e "$1/styles.edits.json" \
+    '(($e[0].styles // []) | map({(.id): .play}) | add // {}) as $plays | .styles |= map(.play = ($plays[.id] // .play))' \
+    "$1/styles.json" >"$tmp/x.json"
+  mv "$tmp/x.json" "$1/styles.json"
+}
 # icons_v <n>: set after/icons.bin's version (bytes 4..11, little endian; n < 256).
 icons_v() {
   printf '%b' "\\x$(printf %02x "$1")\\0\\0\\0\\0\\0\\0\\0" |
@@ -181,15 +189,17 @@ fresh
 jqa sources/card-text.json '.confirmed["archmage-loop"]["2087"].text = "changed"'
 expect_fail "a changed card-text record" 5 files
 fresh
-# Every hand style's play as in its edits, whatever the real tree holds right now.
-jq -c --slurpfile e "$tmp/after/styles.edits.json" \
-  '(($e[0].styles // []) | map({(.id): .play}) | add // {}) as $plays | .styles |= map(.play = ($plays[.id] // .play))' \
-  "$tmp/after/styles.json" >"$tmp/x.json"
-mv "$tmp/x.json" "$tmp/after/styles.json"
+own_tips "$tmp/after"
 cp "$tmp/after/styles.json" "$tmp/before/styles.json"
+# The old list's tip differs, so the PASS shows the guard reads the edits, not the old list.
+jqb styles.json '(.styles[] | select(.id == "archmage-loop") | .play) = "An older tip."'
+jqa styles.json '.version += 1'
+icons_v "$(jq .version "$tmp/after/styles.json")"
 want="PASS 14 held tips: every hand style ships its own tip"
 if grep -qxF "$want" <<<"$(files)"; then ok; else not_ok "every hand style with its own tip" "$(files)"; fi
 fresh
+# The other hand styles' plays as their edits write them, so this one alone differs.
+own_tips "$tmp/after"
 jqa styles.json '(.styles[] | select(.id == "archmage-loop") | .play) = "Archmage, then Recursion" | .version += 1'
 icons_v "$(jq .version "$tmp/after/styles.json")"
 expect_warn "a hand style shipping its card names" 14 files
