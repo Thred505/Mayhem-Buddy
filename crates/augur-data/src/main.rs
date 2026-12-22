@@ -220,6 +220,7 @@ fn build(dir: &Path, args: &BuildArgs) -> Result<(), String> {
         &version,
         &folder,
         args.arammeta.as_deref(),
+        &total,
     )?;
     let starter = json + "\n";
     let mut files: Vec<(&str, &[u8])> =
@@ -246,7 +247,7 @@ struct Styled {
 
 /// `data/styles.json`, `data/icons.bin` and `data/reasons.json` from `data/styles.edits.json` and
 /// game data.
-#[allow(clippy::too_many_arguments)] // the build's inputs, then the two versions
+#[allow(clippy::too_many_arguments)] // the build's inputs, the two versions, the pin, AramHex's games
 fn build_styles(
     dir: &Path,
     http: &dyn Fetch,
@@ -257,6 +258,7 @@ fn build_styles(
     version: &str,
     folder: &str,
     pin: Option<&str>,
+    total: &aramhex::HeroAugments,
 ) -> Result<Styled, String> {
     let get = |url: &str, max: u64| -> Result<String, String> { text(http.get_capped(url, max)?) };
     let edits = style_build::load_edits(&read_or_empty(&dir.join("styles.edits.json"))?)?;
@@ -381,7 +383,8 @@ fn build_styles(
         left_out: &left_out,
         fits: &fits,
         fits_new: &fits_new,
-    });
+        games: &|champion, augment| aramhex::games(total, champion, augment),
+    })?;
     for line in &auto.log {
         println!("{line}");
     }

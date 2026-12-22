@@ -63,6 +63,12 @@ pub struct Stat {
 /// Champion id -> augment id -> stats.
 pub type HeroAugments = HashMap<i64, HashMap<i64, Stat>>;
 
+/// How many games champion `champion` held augment `augment` in, or `None` where AramHex has no
+/// cell for the pair.
+pub fn games(stats: &HeroAugments, champion: i64, augment: i64) -> Option<u64> {
+    stats.get(&champion)?.get(&augment).map(|s| s.games)
+}
+
 /// Champion id -> spell pair -> stats. AramHex writes a pair as its two spell ids, lower first,
 /// joined by "+" ("4+32" is Flash and Mark).
 pub type HeroSpells = HashMap<i64, HashMap<String, Stat>>;
@@ -209,6 +215,24 @@ mod tests {
         let s = stats[&1][&1001];
         assert_eq!((s.games, s.wins, s.low_sample), (10847, 5027, false));
         assert!(stats[&1][&1002].low_sample);
+    }
+
+    #[test]
+    fn games_reads_a_champions_cell_and_none_where_there_is_no_cell() {
+        let stats = parse_hero_augments(TOTAL).unwrap();
+        assert_eq!(games(&stats, 1, 1001), Some(10847));
+        assert_eq!(games(&stats, 1, 1002), Some(2830));
+        assert_eq!(games(&stats, 1, 1003), None, "no such augment for the champion");
+        assert_eq!(games(&stats, 2, 1001), None, "no such champion");
+    }
+
+    #[test]
+    fn games_takes_the_champion_first() {
+        // Champion 1001 has augment 1 once; read the other way round, there's nothing.
+        let stats =
+            parse_hero_augments(r#"{"1001": {"1": {"games": 7, "win_rate": 0.5, "wins": 3}}}"#).unwrap();
+        assert_eq!(games(&stats, 1001, 1), Some(7));
+        assert_eq!(games(&stats, 1, 1001), None);
     }
 
     #[test]

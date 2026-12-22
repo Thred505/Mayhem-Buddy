@@ -16,6 +16,11 @@ pub const MAX_MEMBERS: usize = 5;
 pub const SHARED_TO_COMBINE: usize = 2;
 /// An augment pair in this many champions' chains is a generic candidate.
 pub const CANDIDATE_CHAMPIONS: usize = 8;
+/// A card the pack letters few games for a champion, held in fewer AramHex games than this in a
+/// whole patch, reached the champion some other way (a random card, a transmute): Mayhem doesn't
+/// offer it to that champion. AramHex's cells split there: on 16.24, 1,642 cells have under 30
+/// games and 66 have 30 to 299.
+pub const STRAY_GAMES: u64 = 30;
 
 pub struct Inputs<'a> {
     pub pack: &'a DataPack,
@@ -36,6 +41,9 @@ pub struct Inputs<'a> {
     /// The same check with room to spare, for a name the naming rule gives a chain whose own name
     /// didn't fit, so that such a name never fits only just.
     pub fits_new: &'a dyn Fn(&str, u32) -> bool,
+    /// Champion id, augment id -> the games AramHex has for the pair (the file the pack's letters
+    /// came from), or `None` where it has no cell.
+    pub games: &'a dyn Fn(i64, i64) -> Option<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -82,7 +90,7 @@ struct Found {
     reference: String,
     /// Its place among every chain found, for "first seen".
     order: usize,
-    /// Members dropped because the champion is never offered them (`Tier::NoData`).
+    /// Members dropped because the champion is never offered them (`offered`).
     dropped: usize,
 }
 
@@ -163,10 +171,48 @@ fn augment(pack: &DataPack, name: &str) -> Option<i64> {
     found.map(|a| a.id)
 }
 
-/// C or better, or "few games". The rescue has already taken out each member the champion has no
-/// data for, so a no-data member never reaches here; it still fails, to be safe.
-fn passes(pack: &DataPack, champion: i64, augment: i64) -> bool {
-    matches!(pack.tier(champion, augment), Tier::S | Tier::A | Tier::B | Tier::C | Tier::FewGames)
+/// Whether the champion is offered the augment: it has a letter, or few games from `STRAY_GAMES`
+/// up. No data ("-") is never offered. A few-games cell AramHex has no games for is an error: the
+/// letters came from those games, so the two inputs don't match.
+fn offered(
+    pack: &DataPack,
+    games: &dyn Fn(i64, i64) -> Option<u64>,
+    champion: i64,
+    augment: i64,
+) -> Result<bool, String> {
+    match pack.tier(champion, augment) {
+        Tier::NoData => Ok(false),
+        Tier::FewGames => match games(champion, augment) {
+            Some(n) => Ok(n >= STRAY_GAMES),
+            None => {
+                let champion = pack
+                    .champions
+                    .iter()
+                    .find(|c| c.id == champion)
+                    .map_or(champion.to_string(), |c| c.name.clone());
+                let augment = pack.augment(augment).map_or(augment.to_string(), |a| a.name.clone());
+                Err(format!(
+                    "AramHex has no games for {champion} × {augment}, which the pack letters few games"
+                ))
+            }
+        },
+        Tier::S | Tier::A | Tier::B | Tier::C | Tier::D => Ok(true),
+    }
+}
+
+/// C or better, or few games the champion is offered. The rescue has already taken out each member
+/// the champion isn't offered, so such a member never reaches here; it still fails, to be safe.
+fn passes(
+    pack: &DataPack,
+    games: &dyn Fn(i64, i64) -> Option<u64>,
+    champion: i64,
+    augment: i64,
+) -> Result<bool, String> {
+    match pack.tier(champion, augment) {
+        Tier::S | Tier::A | Tier::B | Tier::C => Ok(true),
+        Tier::FewGames => offered(pack, games, champion, augment),
+        Tier::D | Tier::NoData => Ok(false),
+    }
 }
 
 fn slug(name: &str) -> String {
@@ -181,7 +227,7 @@ fn slug(name: &str) -> String {
     out.trim_end_matches('-').to_string()
 }
 
-pub fn build(input: &Inputs) -> Auto {
+pub fn build(input: &Inputs) -> Result<Auto, String> {
     let pack = input.pack;
     let mut auto = Auto::default();
     let mut found: Vec<Found> = Vec::new();
@@ -260,23 +306,39 @@ pub fn build(input: &Inputs) -> Auto {
     too_short += before - found.len();
     auto.candidates = candidates(input, &found);
 
-    // The rescue: a member the champion is never offered can't come up in a game, so it leaves the
-    // chain rather than taking the whole chain down. A chain left with fewer than two members is
-    // dropped, and counted with the gate's drops.
+    // The rescue: a member the champion is never offered (no data, or a stray's few games) can't
+    // come up in a game, so it leaves the chain rather than taking the whole chain down. A chain
+    // left with fewer than two members is dropped, and counted with the gate's drops.
     for f in &mut found {
         let before = f.members.len();
-        f.members.retain(|m| pack.tier(f.champion, *m) != Tier::NoData);
+        let mut kept = Vec::with_capacity(before);
+        for m in &f.members {
+            if offered(pack, input.games, f.champion, *m)? {
+                kept.push(*m);
+            }
+        }
+        f.members = kept;
         f.dropped = before - f.members.len();
+    }
+    // Each chain's members that fail the gate, worked out once, since the check can fail.
+    let mut failing: Vec<Vec<i64>> = Vec::with_capacity(found.len());
+    for f in &found {
+        let mut fails = Vec::new();
+        for m in &f.members {
+            if !passes(pack, input.games, f.champion, *m)? {
+                fails.push(*m);
+            }
+        }
+        failing.push(fails);
     }
     // The chains the gate drops only for letters from fewer games (a D with no number behind it),
     // named in the build log under its counts, sorted by champion; a chain two sources give in the
     // same order is named once.
     let fewer_games: BTreeSet<String> = found
         .iter()
-        .filter(|f| f.members.len() >= 2)
-        .filter_map(|f| {
-            let failing: Vec<i64> =
-                f.members.iter().copied().filter(|m| !passes(pack, f.champion, *m)).collect();
+        .zip(&failing)
+        .filter(|(f, _)| f.members.len() >= 2)
+        .filter_map(|(f, failing)| {
             let thin = |m: &i64| {
                 pack.tier(f.champion, *m) == Tier::D && pack.measured_tier(f.champion, *m) == Tier::FewGames
             };
@@ -298,7 +360,12 @@ pub fn build(input: &Inputs) -> Auto {
         })
         .collect();
     let before = found.len();
-    found.retain(|f| f.members.len() >= 2 && f.members.iter().all(|m| passes(pack, f.champion, *m)));
+    let found: Vec<Found> = found
+        .into_iter()
+        .zip(&failing)
+        .filter(|(f, fails)| f.members.len() >= 2 && fails.is_empty())
+        .map(|(f, _)| f)
+        .collect();
     let gated = before - found.len();
     let rescued = found.iter().filter(|f| f.dropped > 0).count();
     let never_offered: usize = found.iter().map(|f| f.dropped).sum();
@@ -453,7 +520,7 @@ pub fn build(input: &Inputs) -> Auto {
     ];
     auto.log.extend(fewer_games);
     auto.log.extend(renamed);
-    auto
+    Ok(auto)
 }
 
 /// Pairs that many champions' chains share, counted over every chain found (gated or not).
@@ -533,6 +600,16 @@ mod tests {
     }
 
     fn run_on(pack: &DataPack, combos: &[Combo], aramkit: &[(i64, Vec<[i64; 2]>)]) -> Auto {
+        run_with_games(pack, combos, aramkit, &|_, _| Some(10_000)).unwrap()
+    }
+
+    /// `run_on` with AramHex games of its own, so a "?" cell can be a stray.
+    fn run_with_games(
+        pack: &DataPack,
+        combos: &[Combo],
+        aramkit: &[(i64, Vec<[i64; 2]>)],
+        games: &dyn Fn(i64, i64) -> Option<u64>,
+    ) -> Result<Auto, String> {
         let roles = BTreeMap::from([(80, vec!["fighter".to_string()]), (22, vec!["marksman".to_string()])]);
         let aramkit: BTreeMap<i64, Vec<[i64; 2]>> = aramkit.iter().cloned().collect();
         let refs = |id: i64| format!("ak/{id}.json");
@@ -545,6 +622,7 @@ mod tests {
             left_out: &BTreeSet::new(),
             fits: &|_, _| true,
             fits_new: &|_, _| true,
+            games,
         })
     }
 
@@ -635,6 +713,94 @@ mod tests {
         let a = run_on(&pack, &[combo(1, "Tryndamere", &["Tank Engine", "Goliath"], &[])], &[]);
         assert!(a.styles.is_empty());
         assert!(!a.log.iter().any(|l| l.contains("letter from fewer games")), "{:?}", a.log);
+    }
+
+    /// AramHex games: Shrink Engine (6, few games on Pantheon) has `stray` games there; every other
+    /// cell has plenty.
+    fn stray_shrink_engine(stray: u64) -> impl Fn(i64, i64) -> Option<u64> {
+        move |champion, augment| Some(if (champion, augment) == (80, 6) { stray } else { 10_000 })
+    }
+
+    fn run_stray(combos: &[Combo], stray: u64) -> Auto {
+        run_with_games(&DataPack::from_json(PACK).unwrap(), combos, &[], &stray_shrink_engine(stray)).unwrap()
+    }
+
+    #[test]
+    fn a_stray_member_leaves_its_chain_and_the_chain_stays_with_two_or_more() {
+        // Shrink Engine reads few games on Pantheon, from 5 games in a patch: it came some other way.
+        let a = run_stray(&[combo(1, "Pantheon", &["Tank Engine", "Goliath", "Shrink Engine"], &[])], 5);
+        let kept: Vec<(&str, Vec<i64>)> = a.styles.iter().map(|s| (s.id.as_str(), members(s))).collect();
+        assert_eq!(kept, vec![("auto-pantheon-tank-engine-goliath", vec![2, 3])]);
+        assert!(
+            a.log[1].ends_with("; rescued 1 chains by dropping 1 never-offered augments."),
+            "{:?}",
+            a.log
+        );
+    }
+
+    #[test]
+    fn a_stray_shared_member_no_longer_joins_two_chains() {
+        // Shrink Engine is the second card the two chains share; without it they share one, so
+        // each ships on its own and takes its id from the cards it has left.
+        let combos = [
+            combo(1, "Pantheon", &["Tank Engine", "Shrink Engine", "Goliath"], &[]),
+            combo(2, "Pantheon", &["Tank Engine", "Shrink Engine", "Heavy Hitter"], &[]),
+        ];
+        let ids = |a: &Auto| a.styles.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&run_stray(&combos, 10_000)), ["auto-pantheon-tank-engine-shrink-engine"]);
+        assert_eq!(
+            ids(&run_stray(&combos, 5)),
+            ["auto-pantheon-tank-engine-goliath", "auto-pantheon-tank-engine-heavy-hitter"]
+        );
+    }
+
+    #[test]
+    fn a_chain_left_with_one_member_after_a_stray_goes() {
+        let a = run_stray(&[combo(1, "Pantheon", &["Tank Engine", "Shrink Engine"], &[])], 5);
+        assert!(a.styles.is_empty(), "{:?}", a.styles);
+        assert!(a.log[1].starts_with("Dropped: 1 chains by the tier gate,"), "{:?}", a.log);
+    }
+
+    #[test]
+    fn the_stray_floor_is_thirty_games() {
+        let chain = [combo(1, "Pantheon", &["Tank Engine", "Goliath", "Shrink Engine"], &[])];
+        assert_eq!(members(&run_stray(&chain, 29).styles[0]), [2, 3]);
+        assert_eq!(members(&run_stray(&chain, 30).styles[0]), [2, 3, 6]);
+    }
+
+    #[test]
+    fn a_few_games_card_without_games_fails_the_build() {
+        // Every "?" letter came from AramHex's games, so a missing cell is a mismatch, not a stray.
+        let none_for_shrink_engine =
+            |champion, augment| if (champion, augment) == (80, 6) { None } else { Some(10_000) };
+        let chain = [combo(1, "Pantheon", &["Tank Engine", "Goliath", "Shrink Engine"], &[])];
+        let err = run_with_games(&DataPack::from_json(PACK).unwrap(), &chain, &[], &none_for_shrink_engine)
+            .map(|a| a.styles.len())
+            .unwrap_err();
+        assert!(err.contains("Pantheon") && err.contains("Shrink Engine"), "{err}");
+    }
+
+    #[test]
+    fn a_lettered_member_stays_offered_whatever_its_games() {
+        // A letter needs far more than a stray's games, so a letter never asks for them.
+        let chain = [combo(1, "Pantheon", &["Steel Your Heart", "Tank Engine"], &[])];
+        for games in [&(|_, _| None) as &dyn Fn(i64, i64) -> Option<u64>, &|_, _| Some(0)] {
+            let a = run_with_games(&DataPack::from_json(PACK).unwrap(), &chain, &[], games).unwrap();
+            assert_eq!(a.styles.iter().map(members).collect::<Vec<_>>(), [vec![1, 2]]);
+        }
+    }
+
+    #[test]
+    fn the_gate_passes_c_or_better_and_few_games_from_the_stray_floor() {
+        let pack = DataPack::from_json(PACK).unwrap();
+        let passes_at = |stray: u64, champion: i64, augment: i64| {
+            passes(&pack, &stray_shrink_engine(stray), champion, augment).unwrap()
+        };
+        assert!(!passes_at(5, 80, 6), "few games from a stray's games");
+        assert!(passes_at(30, 80, 6), "few games at the floor");
+        assert!(passes_at(5, 80, 4), "C");
+        assert!(!passes_at(5, 80, 5), "D");
+        assert!(!passes_at(5, 1, 4), "no data (Annie, Heavy Hitter)");
     }
 
     #[test]
@@ -819,6 +985,7 @@ mod tests {
             left_out: &BTreeSet::new(),
             fits: &|_, _| true,
             fits_new: &|_, _| true,
+            games: &|_, _| Some(10_000),
         };
         let c = candidates(&input, &found);
         assert_eq!(c.len(), 1);
@@ -906,7 +1073,9 @@ mod tests {
             left_out: &left_out,
             fits,
             fits_new,
+            games: &|_, _| Some(10_000),
         })
+        .unwrap()
     }
 
     fn names(a: &Auto) -> Vec<(&str, &str)> {
