@@ -142,6 +142,7 @@ fn the_marks_go_with_the_first_look_without_cards_and_stay_through_an_unread_one
     env.screen = Some(capture_of(&screen_with_cards(true)).0);
     r.tick(&mut env, ms(t0, 13_400));
     assert_eq!(r.overlay().cards.len(), 3);
+    assert!(!this_game(&dir).contains("marks off"), "no click, so no marks-off line");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -167,8 +168,8 @@ fn marks_off(n: usize) -> String {
     format!("Cards unread after the click on card {n}: marks off until they read\n")
 }
 
-/// Level 7's cards as `Script` reads them: Sneakerhead, Blade Waltz and Symphony of War, two of them
-/// new against `three_cards()`, so a new screen.
+/// Level 7's cards as `Script` reads them: Sneakerhead, Blade Waltz and Symphony of War. Against
+/// `three_cards()` two slots changed, so it's a new screen.
 fn next_set() -> Vec<augur_core::matcher::Line> {
     vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5), line("Symphony of War", 0.74)]
 }
@@ -244,6 +245,7 @@ fn after_a_pick_while_dead_the_shop_over_the_cards_has_no_marks() {
     unreadable_at_client(&mut env, &ocr, 255);
     tick_until(&mut r, &mut env, t0, 600, 1_000);
     assert_eq!(r.overlay(), without, "over the shop: what's drawn with no cards");
+    assert!(this_game(&dir).contains(&marks_off(1)), "the shop was looked at, unread");
     close_cards(&mut r, &mut env, t0, 1_000);
     assert_eq!(r.tracker.picks(), &[Pick::Known(1)]);
     let _ = std::fs::remove_dir_all(&dir);

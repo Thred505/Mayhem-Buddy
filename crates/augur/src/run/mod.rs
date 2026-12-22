@@ -854,7 +854,7 @@ impl<'a> Runner<'a> {
     /// always the default, so a League window that moves meanwhile changes nothing. The marks go
     /// on the first look without cards. A look that's unread while the cards are up keeps them (a
     /// hover over the titles), unless a card was clicked: then it's another screen in their frame,
-    /// and they go until a look reads cards (`cards_drawn`).
+    /// or a hover the click came with, and they go until a look reads cards (`cards_drawn`).
     pub fn overlay(&self) -> Overlay {
         // The bench's labels in champion select. Once a game is followed, its marks take over.
         if self.watcher.game().is_none()
@@ -922,8 +922,9 @@ impl<'a> Runner<'a> {
     }
 
     /// Card slots are drawn: the tracker read cards, and the last look still saw them. Not after a
-    /// pixel "no", and not after a look that couldn't read them once a card was clicked: that's
-    /// another screen in their frame (the shard cards that can follow a pick, the shop while dead).
+    /// pixel "no", and not after a look that couldn't read them once a card was clicked: another
+    /// screen in their frame (the shard cards that can follow a pick, the shop while dead), or a
+    /// hover the click came with or that followed a click the game didn't take.
     fn cards_drawn(&self) -> bool {
         self.tracker.cards_up() && !self.cards_gone && self.tracker.unread_after_choice().is_none()
     }

@@ -165,7 +165,7 @@ impl<'a> Runner<'a> {
         }
         self.reader.at(pace, now);
         self.report(events);
-        // After a click, cards this look couldn't read are another screen, and their marks went.
+        // After a click, cards this look couldn't read (another screen, or a hover) lost their marks.
         if let Some(k) = self.tracker.unread_after_choice()
             && !std::mem::replace(&mut self.marks_off_said, true)
         {
