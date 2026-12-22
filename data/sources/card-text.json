@@ -94,6 +94,10 @@
         "name": "Endless Decimation",
         "text": "while in combat, autocast a circular axe that deals physical damage . enemies on the outer edge take additional damage and heal you."
       },
+      "2102": {
+        "name": "Pressure Cooker",
+        "text": "every second, apply a stacking burn to nearby enemy champions, scaling with your max health . quest: deal burn damage to enemy champions. reward : size and damage increase per quest level."
+      },
       "2115": {
         "name": "Squishy Slappy Grab",
         "text": "occasionally send out squishy, slappy hands towards all nearby enemy champions, tethering them. your next attack will pull in all tethered enemies."
@@ -101,6 +105,10 @@
       "2139": {
         "name": "Porcupine",
         "text": "taking damage from champions builds up a burst of needles that fly out of you, dealing damage and slowing nearby enemies."
+      },
+      "3262": {
+        "name": "Slime Time",
+        "text": "every few seconds, autocast a burst of slime from your body, dealing magic damage to nearby enemies. if you hit a champion, secrete a blob that heals you when walked over."
       }
     },
     "barrage-gun": {
@@ -163,24 +171,6 @@
       "3055": {
         "name": "Ultimate Recursion",
         "text": "gain # ultimate ability haste."
-      }
-    },
-    "bloodlust-medic": {
-      "1004": {
-        "name": "Back To Basics",
-        "text": "gain increased ability damage, healing , shielding , and ability haste , but you cannot use your ultimate ability ."
-      },
-      "1015": {
-        "name": "Circle of Death",
-        "text": "healing and health regen also deals magic damage to the nearest enemy champion."
-      },
-      "1080": {
-        "name": "Tank It Or Leave It",
-        "text": "you can critically defend using your crit chance (max #% chance) , giving you a chance to reduce damage. gain #% crit chance ."
-      },
-      "1205": {
-        "name": "ADAPt",
-        "text": "convert bonus attack damage to ability power . gain #% ability power ."
       }
     },
     "bonk-stacks": {
@@ -255,24 +245,6 @@
         "text": "your {{spellname}} deals damage in an area around it."
       }
     },
-    "buster-bowling": {
-      "1211": {
-        "name": "It's Killing Time",
-        "text": "after casting your ultimate, mark all enemies and store up damage you deal to them. when it ends, detonate the damage."
-      },
-      "2054": {
-        "name": "Tripleshot",
-        "text": "your {{spellname}} targets # additional enemies in front of you."
-      },
-      "2078": {
-        "name": "Chain Reaction",
-        "text": "if a target knocked back by {{spellname}} hits another champion, they are knocked up and dealt damage . when colliding with terrain, the knock up duration is extended and they are dealt bonus damage ."
-      },
-      "3159": {
-        "name": "RISE",
-        "text": "if you use {{spellname}} to kill an enemy champion, you may recast it. each subsequent recast deals additional damage."
-      }
-    },
     "chaos-roll": {
       "1237": {
         "name": "Transmute: Gold",
@@ -291,32 +263,18 @@
         "text": "transmute all of your augments into random prismatic augments ."
       }
     },
-    "cocoon-turret": {
-      "1323": {
-        "name": "Cruelty",
-        "text": "on immobilizing or grounding a champion, summon a comet that lands after a delay, dealing magic damage to nearby enemies."
-      },
-      "2077": {
-        "name": "Ravenous Bind",
-        "text": "immobilizing or grounding enemy champions with {{spellname}} deals extra damage and heals you ."
-      },
-      "2123": {
-        "name": "Overloaded",
-        "text": "using another ability resets the cooldown of {{spellname}}."
-      }
-    },
     "crit-shield": {
       "1022": {
         "name": "Deft",
         "text": "gain #% attack speed ."
       },
+      "1077": {
+        "name": "Soul Siphon",
+        "text": "heal for #% of damage done by critical strikes . gain #% crit chance ."
+      },
       "1080": {
         "name": "Tank It Or Leave It",
         "text": "you can critically defend using your crit chance (max #% chance) , giving you a chance to reduce damage. gain #% crit chance ."
-      },
-      "1118": {
-        "name": "Critical Healing",
-        "text": "your healing and shields can critically strike for #% bonus amount. gain #% crit chance."
       },
       "1314": {
         "name": "Mighty Shield",
@@ -458,9 +416,9 @@
         "name": "Flashbang",
         "text": "your flash causes an explosion that damages and slows (resets on death)."
       },
-      "1347": {
-        "name": "Poltergeist",
-        "text": "gain poltergeist as a summoner spell. poltergeist casts both barrier and ghost."
+      "1315": {
+        "name": "Swift and Safe",
+        "text": "gain a shield after a dash or blink."
       },
       "1348": {
         "name": "Flash 2",
@@ -468,10 +426,6 @@
       }
     },
     "four-sad-ults": {
-      "1011": {
-        "name": "Can't Touch This",
-        "text": "casting your ultimate makes you invulnerable for a short duration."
-      },
       "1088": {
         "name": "Ultimate Revolution",
         "text": "refresh your ultimate after casting it (# seconds cooldown or reset on death)."
@@ -544,39 +498,13 @@
       }
     },
     "impact-loop": {
-      "1006": {
-        "name": "Blade Waltz",
-        "text": "gain blade waltz as a summoner spell."
-      },
       "1323": {
         "name": "Cruelty",
         "text": "on immobilizing or grounding a champion, summon a comet that lands after a delay, dealing magic damage to nearby enemies."
       },
-      "1349": {
-        "name": "Ultimate Awakening",
-        "text": "gain # ultimate ability haste. after using your ultimate , refresh your basic abilities and gain # basic ability haste for #s. (#s cooldown)"
-      },
       "2123": {
         "name": "Overloaded",
         "text": "using another ability resets the cooldown of {{spellname}}."
-      }
-    },
-    "javelin": {
-      "1113": {
-        "name": "Skilled Sniper",
-        "text": "snipe an enemy with a non-ultimate ability refunds #% cooldown (#% for periodic abilities)."
-      },
-      "1133": {
-        "name": "Magic Missile",
-        "text": "dealing ability damage fires # missiles, each dealing percent max health true damage based on distance traveled."
-      },
-      "1416": {
-        "name": "Hextech Soul",
-        "text": "periodically your next damaging ability or attack triggers a lightning blast, chaining through enemies to deal damage and slow ."
-      },
-      "2073": {
-        "name": "Siphon",
-        "text": "damaging enemy champions with {{spellname}} heals you."
       }
     },
     "jaws-loop": {
@@ -591,10 +519,6 @@
       "1388": {
         "name": "Infinite Recursion",
         "text": "gain # ability haste, plus # ability haste per takedown."
-      },
-      "2087": {
-        "name": "Archmage",
-        "text": "casting a spell refunds another random spell's cost by #% of the original spell's cooldown."
       }
     },
     "kamikaze": {
@@ -617,24 +541,6 @@
       "2107": {
         "name": "Hellbent",
         "text": "damaging enemy champions with attacks or abilities grants stacks. at max stacks, you revive empowered upon death."
-      }
-    },
-    "lethal-juggernaut": {
-      "1041": {
-        "name": "Goliath",
-        "text": "become large, gaining #% health and #% adaptive force ."
-      },
-      "1152": {
-        "name": "Steel Your Heart",
-        "text": "quest: possess heartsteel with #+ stacks. reward: multiply your heartsteel stacks by #."
-      },
-      "1204": {
-        "name": "Stackosaurus Rex",
-        "text": "when you gain permanent stacks of an ability, gain #% more!"
-      },
-      "3063": {
-        "name": "Gift of the Drowned",
-        "text": "bonus health is converted into lethality . gain # lethality ."
       }
     },
     "long-arm": {
@@ -855,36 +761,14 @@
         "text": "gain # ability haste on your snowball. it deals additional magic damage when hitting an enemy. if you don't have one, gain a snowball."
       }
     },
-    "spark-veigar": {
-      "1030": {
-        "name": "Eureka",
-        "text": "gain ability haste equal to #% ability power ."
-      },
-      "1129": {
-        "name": "Marksmage",
-        "text": "your attacks deal additional physical damage equal to #% ability power ."
-      },
-      "1133": {
-        "name": "Magic Missile",
-        "text": "dealing ability damage fires # missiles, each dealing percent max health true damage based on distance traveled."
-      },
-      "1390": {
-        "name": "Phenomenal Evil",
-        "text": "permanently gain # ability power when you damage enemy champions with abilities. if taken as your second augment, starts with # ability power ."
-      }
-    },
     "speed-is-damage": {
       "1026": {
         "name": "Don't Blink",
         "text": "gain #% bonus damage per # move speed you have more than the target."
       },
-      "1073": {
-        "name": "Shadow Runner",
-        "text": "after using a dash, blink, or teleport ability or exiting stealth , gain movement speed ."
-      },
-      "1081": {
-        "name": "Tap Dancer",
-        "text": "your attacks grant you movement speed . gain attack speed based on your movement speed."
+      "1098": {
+        "name": "With Haste",
+        "text": "gain move speed equal to #% of your ability haste."
       },
       "1105": {
         "name": "Homeguard",
@@ -893,6 +777,10 @@
       "1305": {
         "name": "Leg Day",
         "text": "gain # movement speed and #% slow resist ."
+      },
+      "3078": {
+        "name": "The Boom and the Bass",
+        "text": "after casting an ability, your next attack is faster, deals bonus magic damage , and grants you decaying move speed ."
       }
     },
     "spell-blade-irelia": {
@@ -903,10 +791,6 @@
       "1058": {
         "name": "Mystic Punch",
         "text": "{{item_keyword_onhit}} reduce the cooldown of your abilities by # seconds ."
-      },
-      "2087": {
-        "name": "Archmage",
-        "text": "casting a spell refunds another random spell's cost by #% of the original spell's cooldown."
       }
     },
     "spiked-shell": {
@@ -1085,20 +969,6 @@
       "2123": {
         "name": "Overloaded",
         "text": "using another ability resets the cooldown of {{spellname}}."
-      }
-    },
-    "whip-medic": {
-      "1118": {
-        "name": "Critical Healing",
-        "text": "your healing and shields can critically strike for #% bonus amount. gain #% crit chance."
-      },
-      "2004": {
-        "name": "Empowered By The Faithful",
-        "text": "healing or shielding allies blesses them, causing their damage to fill you with devotion . when you have enough devotion , unleash a shockwave dealing magic damage and executes low health enemies."
-      },
-      "2104": {
-        "name": "Spirit Bomb",
-        "text": "healing and shielding allied champions builds up a spirit bomb. at max stacks, toss the bomb onto lowest health ally to heal and shield them and nearby allies."
       }
     }
   }

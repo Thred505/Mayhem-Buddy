@@ -9,10 +9,8 @@ const STYLES: &str = include_str!("../../../data/styles.json");
 const PACK: &str = include_str!("../../../data/starter.json");
 
 /// The hand styles that carry the ✦.
-const STARRED: [&str; 60] = [
+const STARRED: [&str; 53] = [
     "big-tahm",
-    "spark-veigar",
-    "bloodlust-medic",
     "double-snowball",
     "walking-statue",
     "waltz-stuns",
@@ -35,15 +33,11 @@ const STARRED: [&str; 60] = [
     "shield-mom",
     "whimsy-spam",
     "jaws-loop",
-    "javelin",
     "dash-bomb",
     "barrage-gun",
-    "buster-bowling",
     "impact-loop",
-    "cocoon-turret",
     "spiked-shell",
     "slingshot-shell",
-    "whip-medic",
     "bravado-punch",
     "spell-blade-irelia",
     "vital-waltz",
@@ -55,7 +49,6 @@ const STARRED: [&str; 60] = [
     "durand-shield",
     "big-tibbers",
     "warpath-sprint",
-    "lethal-juggernaut",
     "pet-army",
     "stack-forever",
     "armored-medic",

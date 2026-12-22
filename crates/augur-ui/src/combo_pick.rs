@@ -1174,7 +1174,8 @@ fn every_shipped_play_line_and_why_fits_whole_in_four_rows_at_1080p_and_576p_cut
         .filter(|s| !s.why.trim().is_empty())
         .map(|s| (s.name.clone(), s.why.clone()))
         .collect();
-    assert!(plans.len() >= 60 && whys.len() >= 60, "{} plans, {} whys", plans.len(), whys.len());
+    // The list ships 55 hand styles (seven dropped in 2026-12); 50 still measures every cut.
+    assert!(plans.len() >= 50 && whys.len() >= 50, "{} plans, {} whys", plans.len(), whys.len());
     // Each client's cuts: plans, whys alone, whys named by their style, the hold line, the control.
     let counts = |w: i32, h: i32| {
         let s = Scale::new(h, 1.0).glanced();
