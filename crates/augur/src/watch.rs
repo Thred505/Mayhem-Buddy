@@ -200,23 +200,28 @@ impl Ocr for Noted<'_> {
     }
 }
 
-/// Watch mode's game boundary. Each League game opens a game window of its own (`game_window`), so
-/// a window whose handle isn't the last one seen starts a game, the run's first included; the same
-/// window back after a minimize hid it doesn't. Then the card reader starts the game as the app's
-/// does: the last engine is let go (a read stuck on it is left to end on its own), and one is made
-/// and warmed for this game, with the stuck-read limit, one give-up a game, starting again
-/// (`Ocr::ready`). Without a language tag the engine can't be let go, so it reads on, as in the app,
-/// and the limit still starts again.
+/// Watch mode's game boundary. Each League game runs in a process of its own (`process_of`), so a
+/// game window whose process isn't the last one seen starts a game, the run's first included; the
+/// same game's window doesn't, whether it's back after a minimize hid it or a new one (a
+/// window-mode change may make one). A window whose process can't be read (0: it closed meanwhile)
+/// is no boundary. Then the card reader starts the game as the app's does: the last engine is let
+/// go (a read stuck on it is left to end on its own), and one is made and warmed for this game,
+/// with the stuck-read limit, one give-up a game, starting again (`Ocr::ready`). Without a language
+/// tag the engine can't be let go, so it reads on, as in the app, and the limit still starts again.
 #[derive(Default)]
 pub struct Games {
-    last: Option<isize>,
+    last: Option<u32>,
 }
 
 impl Games {
-    /// The game window `id` is up: what `Ocr::ready` gave when it starts a new game, else `None`.
-    pub fn window(&mut self, id: isize, ocr: &dyn Ocr) -> Option<Ready> {
-        let new = self.last != Some(id);
-        self.last = Some(id);
+    /// A game window of `process` is up: what `Ocr::ready` gave when it starts a new game, else
+    /// `None`.
+    pub fn window(&mut self, process: u32, ocr: &dyn Ocr) -> Option<Ready> {
+        if process == 0 {
+            return None;
+        }
+        let new = self.last != Some(process);
+        self.last = Some(process);
         new.then(|| {
             ocr.release();
             ocr.ready()
@@ -227,7 +232,7 @@ impl Games {
 #[cfg(windows)]
 pub fn run(pack: &augur_core::pack::DataPack, logs: &std::path::Path) -> Result<(), String> {
     use crate::report::{Log, describe, save_band};
-    use crate::win::capture::{Capturer, game_window};
+    use crate::win::capture::{Capturer, game_window, process_of};
     use augur_core::geometry::{Rect, capture_rect};
 
     // The engine's own lines: when it's stuck, and when it answers again.
@@ -264,8 +269,8 @@ pub fn run(pack: &augur_core::pack::DataPack, logs: &std::path::Path) -> Result<
             log.say(&format!("League window {}x{} at {},{}", r.w, r.h, r.x, r.y));
             seen_rect = Some(game.rect);
         }
-        // A new game's window: the card reader starts it fresh, as the app's game start does.
-        if let Some(ready) = games.window(game.id, &ocr) {
+        // A new game's process: the card reader starts it fresh, as the app's game start does.
+        if let Some(ready) = games.window(process_of(game.id), &ocr) {
             for line in ocr_said.try_iter() {
                 log.say(&line);
             }
@@ -806,22 +811,36 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_new_game_window_starts_the_card_reader_again_and_the_same_one_doesn_t() {
+    fn a_new_game_process_starts_the_card_reader_again_and_the_same_one_doesn_t() {
         let ocr = Starts(RefCell::new(Vec::new()));
         let mut games = Games::default();
-        // The run's first window: `english`'s engine only found the language, so this game gets
-        // its own, as the app's games do.
+        // The run's first game window: `english`'s engine only found the language, so this game
+        // gets its own, as the app's games do.
         assert!(matches!(games.window(7, &ocr), Some(Ready::Made { .. })));
         assert_eq!(*ocr.0.borrow(), ["release", "ready"]);
-        // The same window on the next pass, or back after a minimize hid it.
+        // The same game's window on the next pass, back after a minimize hid it, or a new window of
+        // the same game (a window-mode change may make one): the same process.
         assert_eq!(games.window(7, &ocr), None);
         assert_eq!(games.window(7, &ocr), None);
-        // The next game's window: the last game's engine goes, then one is made for this game.
+        // The next game's process: the last game's engine goes, then one is made for this game.
         assert!(games.window(9, &ocr).is_some());
         assert_eq!(games.window(9, &ocr), None);
-        // Any window that isn't the last one is another game, a handle seen before included.
+        // Any process that isn't the last one is another game, one seen before included.
         assert!(games.window(7, &ocr).is_some());
         assert_eq!(*ocr.0.borrow(), ["release", "ready", "release", "ready", "release", "ready"]);
+    }
+
+    #[test]
+    fn a_window_whose_process_can_t_be_read_is_no_new_game() {
+        let ocr = Starts(RefCell::new(Vec::new()));
+        let mut games = Games::default();
+        // 0: the window closed before its process was read. Before any game, and mid-game: no game
+        // starts, and the game goes on.
+        assert_eq!(games.window(0, &ocr), None);
+        assert!(games.window(7, &ocr).is_some());
+        assert_eq!(games.window(0, &ocr), None);
+        assert_eq!(games.window(7, &ocr), None);
+        assert_eq!(*ocr.0.borrow(), ["release", "ready"]);
     }
 
     /// An engine for its stuck reads alone: `ready` runs the real `StuckRead::at_start` and holds an

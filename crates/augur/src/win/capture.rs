@@ -8,7 +8,7 @@ use windows::Win32::Graphics::Gdi::{
     DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, HBITMAP, HDC, ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetClientRect, GetForegroundWindow, IsWindowVisible,
+    FindWindowW, GetClientRect, GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible,
 };
 use windows::core::w;
 
@@ -20,8 +20,7 @@ const MIN_GAME: (i32, i32) = (640, 360);
 pub struct GameWindow {
     pub rect: Rect,
     pub foreground: bool,
-    /// Its handle. Each game opens a window of its own, so a new handle is a new game
-    /// (`watch::Games`).
+    /// Its handle (`process_of` gives the process that owns it).
     pub id: isize,
 }
 
@@ -45,6 +44,16 @@ pub fn game_window() -> Option<GameWindow> {
             id: hwnd.0 as isize,
         })
     }
+}
+
+/// The process that owns the window `id` (a `GameWindow`'s), or 0 when Windows can't say: the
+/// window has closed since. A game may make a new window (a window-mode change may), but its
+/// process lasts the game, and each game starts one of its own (`watch::Games`).
+pub fn process_of(id: isize) -> u32 {
+    let mut process = 0u32;
+    // The call gives 0 when it fails; the process it wrote isn't to be trusted then.
+    let thread = unsafe { GetWindowThreadProcessId(HWND(id as *mut _), Some(&raw mut process)) };
+    if thread == 0 { 0 } else { process }
 }
 
 /// The memory DC and the bitmap a capture copies the screen into, kept from look to look while the
