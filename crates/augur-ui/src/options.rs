@@ -595,8 +595,8 @@ pub struct LogsRow {
     /// What the row showed at the last pass, and since when.
     shown: (Logs, Option<Instant>),
     /// Where the keyboard's focus goes at the next pass: No when a question shows, the button that
-    /// asked it when it ends, the buttons again after "Logs cleared", and the next button when a
-    /// failed save takes Reset all away.
+    /// asked it when it ends, the buttons again after "Logs cleared", the next button when a failed
+    /// save takes Reset all away, and Open logs when the logs going off take Clear logs away.
     focus: Option<Logs>,
     /// One of the row's controls had the keyboard's focus at the last pass.
     held: bool,
@@ -606,6 +606,9 @@ pub struct LogsRow {
     /// Reset all's id, once drawn: a failed save that takes it away while it holds the keyboard's
     /// focus hands the focus on to the next button.
     reset_id: Option<egui::Id>,
+    /// Clear logs' id, once drawn: the logs going off while it holds the keyboard's focus hand the
+    /// focus on to Open logs, its right neighbour.
+    clear_id: Option<egui::Id>,
 }
 
 impl LogsRow {
@@ -621,6 +624,7 @@ impl LogsRow {
             held: false,
             asked: Logs::Asking,
             reset_id: None,
+            clear_id: None,
         }
     }
 
@@ -793,15 +797,31 @@ impl LogsRow {
                 // Where the focus comes back to Clear logs (Open logs with the logs off): after its
                 // question or "Logs cleared", and whenever Reset all isn't there to take it.
                 let back = self.asked != Logs::Resetting || save_failed;
+                let mut hand_on = false;
                 if clear {
                     let r = theme::quiet(&mut ui, CLEAR);
                     held |= if back { self.take_focus(&r, Logs::Buttons) } else { r.has_focus() };
                     if r.clicked() && settled {
                         self.asking = Some(now);
                     }
+                    self.clear_id = Some(r.id);
+                } else {
+                    // Clear logs' id is skipped while the logs are off, so Open logs keeps its own,
+                    // and the focus with it, as the logs come on or go off.
+                    ui.skip_ahead_auto_ids(1);
+                    // Gone while it holds the focus (egui drops a vanished control's focus only at the
+                    // pass's end): Open logs takes it now, whatever button a question gave it back to.
+                    if self.clear_id.is_some_and(|id| ui.memory(|m| m.has_focus(id))) {
+                        self.focus = Some(Logs::Buttons);
+                        hand_on = true;
+                    }
                 }
                 let r = theme::filled(&mut ui, OPEN);
-                held |= if clear || !back { r.has_focus() } else { self.take_focus(&r, Logs::Buttons) };
+                held |= if hand_on || (!clear && back) {
+                    self.take_focus(&r, Logs::Buttons)
+                } else {
+                    r.has_focus()
+                };
                 if r.clicked() && settled {
                     action = Action::OpenLogs;
                 }
@@ -2011,6 +2031,87 @@ mod tests {
                 moved.ring()
             );
         }
+    }
+
+    /// The keyboard's ring is on `label`.
+    fn ring_on(p: &Painted, label: &str) -> bool {
+        p.ring().is_some_and(|r| r.contains(p.text(label).center()))
+    }
+
+    #[test]
+    fn open_logs_keeps_the_focus_when_the_logs_come_on_or_go_off() {
+        // The logs off (augur.log couldn't be made at startup), Open logs focused; a game's start
+        // turns them on, and Clear logs comes in at its left.
+        let mut w = Window::new(Choice::default());
+        w.view.logs_on = false;
+        for _ in 0..8 {
+            w.key(0, Key::Tab);
+        }
+        assert!(ring_on(&w.idle(0), OPEN), "Tab reaches Open logs");
+        w.view.logs_on = true;
+        w.idle(100);
+        let p = w.idle(200);
+        assert!(p.has(CLEAR) && ring_on(&p, OPEN), "Open logs keeps it as the logs come on: {:?}", p.ring());
+        // And off again: Clear logs goes, and Open logs still has it.
+        w.view.logs_on = false;
+        w.idle(300);
+        let p = w.idle(400);
+        assert!(!p.has(CLEAR) && ring_on(&p, OPEN), "and as they go off: {:?}", p.ring());
+    }
+
+    #[test]
+    fn clear_logs_going_while_it_holds_the_focus_hands_it_to_open_logs() {
+        // Straight from Tab, and after Reset all's question, whose end handed the focus back to
+        // Reset all, at the row's left.
+        for after_reset in [false, true] {
+            let mut w = Window::new(Choice::default());
+            if after_reset {
+                for _ in 0..7 {
+                    w.key(0, Key::Tab);
+                }
+                w.key(0, Key::Enter);
+                assert!(w.idle(0).has(RESET_ASK), "Reset all asks");
+                w.key(600, Key::Enter);
+                let p = w.idle(600);
+                assert!(!p.has(RESET_ASK) && ring_on(&p, RESET_ALL), "No: back on Reset all");
+                w.key(1200, Key::Tab);
+            } else {
+                for _ in 0..8 {
+                    w.key(0, Key::Tab);
+                }
+            }
+            assert!(ring_on(&w.idle(1200), CLEAR), "Clear logs has it (after Reset all: {after_reset})");
+            w.view.logs_on = false;
+            w.idle(1300);
+            let p = w.idle(1400);
+            assert!(ring_on(&p, OPEN), "Open logs took it (after Reset all: {after_reset}): {:?}", p.ring());
+            // The logs back on: it stays there.
+            w.view.logs_on = true;
+            w.idle(1500);
+            let p = w.idle(1600);
+            assert!(ring_on(&p, OPEN), "and keeps it (after Reset all: {after_reset}): {:?}", p.ring());
+        }
+    }
+
+    #[test]
+    fn the_logs_going_off_leave_a_focus_outside_the_row_where_it_is() {
+        let screen = Rect::from_min_size(pos2(PAD_X, PAD_Y), SCREEN).expand(theme::FOCUS_GAP);
+        // The logs on (Clear logs is drawn, never focused), the first Tab on the screen, then the
+        // logs off.
+        let mut w = Window::new(Choice::default());
+        assert_eq!(w.key(0, Key::Tab).1.ring(), Some(screen), "the first Tab: the screen");
+        w.view.logs_on = false;
+        w.idle(100);
+        assert_eq!(w.idle(200).ring(), Some(screen), "the screen keeps it");
+        // Round the window with the logs off: Open logs is the 7th Tab from the screen, and the next
+        // goes round to the screen, not back to Open logs.
+        for _ in 0..7 {
+            w.key(300, Key::Tab);
+        }
+        assert!(ring_on(&w.idle(300), OPEN), "Tab reaches Open logs");
+        w.key(400, Key::Tab);
+        w.idle(500);
+        assert_eq!(w.idle(600).ring(), Some(screen), "and goes round to the screen");
     }
 
     #[test]
