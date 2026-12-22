@@ -66,6 +66,8 @@ struct Moment {
     offers: &'static [(&'static str, &'static str)],
     /// A style's why is due: the first a game, as the game loop picks it.
     why: bool,
+    /// The styles whose why has shown already this game, by id: the game loop shows each once.
+    shown: &'static [&'static str],
     /// The game answered lately; `false` is the build kept from earlier this game.
     fresh: bool,
 }
@@ -88,6 +90,7 @@ const ARCHMAGE: Moment = Moment {
     ranks: [3, 2, 1, 1],
     offers: &[RECURSION, SHRINK_ENGINE, BREAD_AND_BUTTER],
     why: false,
+    shown: &[],
     fresh: true,
 };
 
@@ -100,6 +103,7 @@ const CHAIN: Moment = Moment {
     ranks: [3, 1, 1, 1],
     offers: &[("Magic Missile", "Your Abilities fire missiles at a nearby enemy."), CELESTIAL_BODY, ICE_COLD],
     why: false,
+    shown: &[],
     fresh: true,
 };
 
@@ -112,6 +116,7 @@ const WRAPPED: Moment = Moment {
     ranks: [3, 1, 2, 1],
     offers: &[("Goliath", "Grow huge: gain Health and Adaptive Force."), CELESTIAL_BODY, ICE_COLD],
     why: false,
+    shown: &[],
     fresh: true,
 };
 
@@ -123,11 +128,12 @@ const TAHM: Moment = Moment {
     ranks: [3, 1, 2, 1],
     offers: &[CELESTIAL_BODY, GROWTH_SPURT, ICE_COLD],
     why: true,
+    shown: &[],
     fresh: true,
 };
 
-/// Aurelion Sol on the Archmage loop, which has no why, offered the card that starts ✦ Stack
-/// forever: that style's why, named.
+/// Aurelion Sol on the Archmage loop, its why shown already this game, offered the card that
+/// starts ✦ Stack forever: that style's why, named.
 const OTHER_WHY: Moment = Moment {
     champion: "Aurelion Sol",
     picks: &["Archmage"],
@@ -135,6 +141,7 @@ const OTHER_WHY: Moment = Moment {
     ranks: [3, 1, 2, 1],
     offers: &[("Stackosaurus Rex", "Your permanent stacks grow faster."), RECURSION, SHRINK_ENGINE],
     why: true,
+    shown: &["archmage-loop"],
     fresh: true,
 };
 
@@ -146,6 +153,7 @@ const WHY_ALONE: Moment = Moment {
     ranks: [1, 0, 0, 0],
     offers: &[("Minionmancer", "Your summons grow bigger, tougher and stronger."), RECURSION, CELESTIAL_BODY],
     why: true,
+    shown: &[],
     fresh: true,
 };
 
@@ -157,6 +165,7 @@ const HOLD: Moment = Moment {
     ranks: [1, 3, 2, 1],
     offers: &[RECURSION, SHRINK_ENGINE, BREAD_AND_BUTTER],
     why: false,
+    shown: &[],
     fresh: true,
 };
 
@@ -177,6 +186,7 @@ const NOTHING: Moment = Moment {
     ranks: [3, 1, 2, 1],
     offers: &[CELESTIAL_BODY, ICE_COLD, BREAD_AND_BUTTER],
     why: false,
+    shown: &[],
     fresh: true,
 };
 
@@ -188,6 +198,7 @@ const LONG_NAME: Moment = Moment {
     ranks: [1, 3, 2, 1],
     offers: &[("Goliath", "Grow huge: gain Health and Adaptive Force."), CELESTIAL_BODY, ICE_COLD],
     why: false,
+    shown: &[],
     fresh: true,
 };
 
@@ -279,7 +290,8 @@ fn at_pick(d: &Data, m: &Moment, w: i32, h: i32) -> Overlay {
     let mut o = Overlay::new(&now, Some(&slots), client, false);
     let layout = if slots.len() == 4 { Layout::Four } else { Layout::Three };
     let at = pick_fits(client, layout, &o.look, Scale::new(h, 1.0));
-    let why = m.why.then(|| now.why(&offers, &BTreeSet::new())).flatten();
+    let shown: BTreeSet<String> = m.shown.iter().map(|id| id.to_string()).collect();
+    let why = m.why.then(|| now.why(&offers, &shown)).flatten();
     match at {
         Some(at) => {
             o.under.clear();

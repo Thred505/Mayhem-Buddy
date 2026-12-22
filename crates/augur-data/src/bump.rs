@@ -335,7 +335,12 @@ mod tests {
             ("a style named with a control character", |v| {
                 with_extra_style(v, "a-bell", "name", "A bell\u{7}")
             }),
-            ("a style with a why no app shows", |v| v["styles"][0]["why"] = "Refunds\u{2029}it".into()),
+            ("a style with a why no app shows", |v| {
+                // On a style with no why of its own, so that dropping the bad one leaves it as it was.
+                let styles = v["styles"].as_array_mut().unwrap();
+                let quiet = styles.iter_mut().find(|s| s.get("why").is_none()).expect("a style with no why");
+                quiet["why"] = "Refunds\u{2029}it".into();
+            }),
             ("a champion entry that doesn't parse", |v| v["champions"]["424242"] = "not a champion".into()),
             ("an unreadable build entry", |v| {
                 v["champions"]["1"]["builds"].as_array_mut().unwrap().push("not a build".into())

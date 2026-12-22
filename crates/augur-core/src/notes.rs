@@ -1474,15 +1474,17 @@ mod tests {
     }
 
     #[test]
-    fn above_the_cards_the_shipped_archmage_loop_reads_as_it_always_has() {
+    fn above_the_cards_the_shipped_archmage_loop_reads_its_name_and_play_then_its_goal() {
         let (styles, _) = StylePack::from_json(include_str!("../../../data/styles.json")).unwrap();
         let pack = DataPack::from_json(include_str!("../../../data/starter.json")).unwrap();
         let archmage = styles.style("archmage-loop").unwrap();
         let picks = [archmage.core[0]];
         // Q at rank 1 and W at rank 2, 100 haste: half of each base cooldown.
         let b = ranked(100.0, [1, 2, 0, 0]);
-        let play = "Archmage loop: Alternate your two loop spells; keep the others ready so every refund \
-                    lands on the loop.";
+        // The play line is the list's to word; it still starts by saying what to cast.
+        assert!(archmage.play.starts_with("Alternate your two loop spells; "), "{:?}", archmage.play);
+        let play = format!("Archmage loop: {}", archmage.play);
+        let play = play.as_str();
         // Xin Zhao (5) holds Q at rank 1 for 185 (260 maxed); Annie (1) has no hold (260).
         for (champion, goal) in [
             (5, "Keep Q at rank 1 · haste 100 / 185 (260 maxed) · Q 3.5 s, W 5.5 s"),

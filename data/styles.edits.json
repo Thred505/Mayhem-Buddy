@@ -22,7 +22,7 @@
       "roles": ["mage", "support", "tank"],
       "core": ["Archmage"],
       "support": ["Infinite Recursion", "Recursion", "Shrink Engine", "Mind to Matter"],
-      "play": "Alternate your two loop spells; each cast also cuts another random spell's cooldown, sometimes the loop's.",
+      "play": "Alternate your two loop spells; each cast cuts a random other spell's cooldown.",
       "items": {
         "ap": ["Cosmic Drive", "Malignance"],
         "ad": ["Spear of Shojin", "Serylda's Grudge"]
