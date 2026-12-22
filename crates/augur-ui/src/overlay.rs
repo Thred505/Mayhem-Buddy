@@ -239,7 +239,7 @@ fn star_indent(starred: bool, s: Scale) -> f32 {
     if starred { s.len(NOTE_STAR + NOTE_STAR_GAP) } else { 0.0 }
 }
 
-/// A lettered card's note as it's drawn in a note box `width` wide: whether it has a ✦, and the
+/// A card's note as it's drawn in a note box `width` wide: whether it has a ✦, and the
 /// rest on one or two lines beside it (`balance`), with "…" only where no split fits. A note that
 /// ends in a count keeps it whole: its name is cut at a word instead (`keep_count`).
 pub(crate) fn lettered_note(
@@ -250,21 +250,6 @@ pub(crate) fn lettered_note(
 ) -> (bool, String) {
     let (text, starred) = split_star(note);
     (starred, keep_count(text, width - star_indent(starred, s), measure))
-}
-
-/// A few-games card's note (its ✦ taken off, `starred`) as it's drawn on its one line in a note box
-/// `width` wide: a ✦ note whose count won't fit drops it ("✦ Walking statue"); then cut to fit.
-pub(crate) fn narrow_note(
-    text: &str,
-    starred: bool,
-    width: f32,
-    s: Scale,
-    measure: impl Fn(&str) -> f32,
-) -> String {
-    let room = width - star_indent(starred, s);
-    let text =
-        if starred && measure(text) > room { notes::without_count(text).unwrap_or(text) } else { text };
-    cut(text, room, measure)
 }
 
 /// The sans a card's note is drawn in, and its rows, in `look`: Minimal's smaller.
@@ -396,10 +381,11 @@ fn paint_card(painter: &Painter, card: &Card, s: Scale, look: CardLook, icons: &
     let base = || {
         m.rate.y + baseline(&painter.layout_job(LayoutJob::single_section("0".into(), rate_format(s, QUIET))))
     };
-    // Minimal's mark in the rate's place: the rate, or "?" with few games.
+    // Minimal's mark in the rate's place: the rate, or "?" with few games. Where it ends.
     let minimal = |galley: Arc<Galley>| {
         let at = pos2(cell, base() - baseline(&galley));
         outlined_at(painter, &galley, at, None, SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
+        at.x + galley.size().x
     };
     let mut rate_at = m.rate;
     match look {
@@ -422,9 +408,9 @@ fn paint_card(painter: &Painter, card: &Card, s: Scale, look: CardLook, icons: &
         }
         CardLook::Minimal => match (card.grade, card.win_rate) {
             (Grade::Letter(_), Some(_)) => {}
-            // Few games: a faded "?" in the rate's place. A letter with no number (fewer games, or a
-            // pack before win rates): the letter there.
-            _ => minimal(mark_line(painter, &letter.to_string(), color, s)),
+            // Few games: a faded "?" in the rate's place, "few games" after it. A letter with no
+            // number (fewer games, or a pack before win rates): the letter there.
+            _ => rate_at.x = minimal(mark_line(painter, &letter.to_string(), color, s)) + s.len(CLEAN_GAP),
         },
     }
     let (font, row) = note_type(look, s);
@@ -461,18 +447,11 @@ fn paint_card(painter: &Painter, card: &Card, s: Scale, look: CardLook, icons: &
         }
     };
     match card.grade {
-        // "few games" on line 1 and the note on line 2, each on one line.
+        // "few games" where a lettered card's rate goes, on its baseline: after Minimal's "?",
+        // which holds that place there.
         Grade::FewGames => {
-            at(m.note.min, &sans(cut("few games", width, &measure), FADED), FADED);
-            if let Some(textures) = &destiny {
-                destiny_row(m.note.top() + row, textures);
-            } else if let Some((text, starred)) = card.note.as_deref().map(split_star) {
-                if starred {
-                    mark(m.note.top() + row);
-                }
-                let text = narrow_note(text, starred, width, s, &measure);
-                at(m.note.min + vec2(star_indent(starred, s), row), &sans(text, QUIET), QUIET);
-            }
+            let few = sans(cut("few games", m.note.right() - rate_at.x, &measure), FADED);
+            at(pos2(rate_at.x, base() - baseline(&few)), &few, FADED);
         }
         Grade::Letter(letter) => {
             if let Some(rate) = card.win_rate {
@@ -484,16 +463,17 @@ fn paint_card(painter: &Painter, card: &Card, s: Scale, look: CardLook, icons: &
                     outlined_at(painter, &line, rate_at, None, SANS_OUTLINE, (0.0, Align2::LEFT_TOP), s);
                 }
             }
-            if let Some(textures) = &destiny {
-                destiny_row(m.note.top(), textures);
-            } else if let Some(note) = card.note.as_deref() {
-                let (starred, text) = card_note(painter, note, width, s, &font);
-                if starred {
-                    mark(m.note.top());
-                }
-                at(m.note.min + vec2(star_indent(starred, s), 0.0), &sans(text, QUIET), QUIET);
-            }
         }
+    }
+    // The note in its box on one or two rows, or Weapon of Destiny's icons on row 1, on every card.
+    if let Some(textures) = &destiny {
+        destiny_row(m.note.top(), textures);
+    } else if let Some(note) = card.note.as_deref() {
+        let (starred, text) = card_note(painter, note, width, s, &font);
+        if starred {
+            mark(m.note.top());
+        }
+        at(m.note.min + vec2(star_indent(starred, s), 0.0), &sans(text, QUIET), QUIET);
     }
 }
 
@@ -989,20 +969,43 @@ mod tests {
     }
 
     #[test]
-    fn a_few_games_card_has_no_stroke_and_two_single_lines() {
-        let shapes = painted(&one_card(Grade::FewGames, Some("Fits Upgrade Sword of Blossoming Dawn")), 1.0);
-        assert_eq!(shapes.iter().filter(|s| matches!(s, Shape::Mesh(_))).count(), 1, "the scrim only");
-        let lines = inked(&shapes);
-        assert_eq!((lines[0].0.as_str(), lines[0].1), ("?", FADED));
-        assert_eq!((lines[1].0.as_str(), lines[1].1), ("few games", FADED));
-        let few = outlined(&shapes)[1].ink;
-        assert_eq!(few.galley.job.sections[0].format.font_id, fonts::strong(NOTE_TYPE));
-        let fit = outlined(&shapes)[2].ink;
-        assert_eq!(fit.override_text_color, Some(QUIET));
-        assert_eq!(shown(&fit.galley), vec!["Fits Upgrade Sword…"], "cut at a word, as in the mock");
-        assert!((fit.pos.y - few.pos.y - NOTE_ROW).abs() < 0.01, "line 2 is one row down");
+    fn a_few_games_card_says_few_games_in_the_rate_s_place_and_its_note_on_two_rows() {
+        let note = "Fits Upgrade Sword of Blossoming Dawn";
+        // 65 %: Minimal's type is floored there, the nearest "few games" comes to the note box.
+        for (look, size) in CardLook::ALL.into_iter().flat_map(|l| [65, 100].map(move |k| (l, k))) {
+            let s = Scale::new(1080, 1.0).sized(size);
+            let m = place::card(frames(Layout::Three)[1], s);
+            let few = painted(&looked(one_card(Grade::FewGames, Some(note)), look, size), 1.0);
+            let lettered = painted(&looked(rated(Grade::Letter('B'), 50.1, Some(note)), look, size), 1.0);
+            let at = format!("{look:?} {size} %");
+            assert_eq!(few.iter().filter(|s| matches!(s, Shape::Mesh(_))).count(), 1, "the scrim only");
+            let lines = inked(&few);
+            assert_eq!((lines[0].0.as_str(), lines[0].1), ("?", FADED), "{at}");
+            assert_eq!((lines[1].0.as_str(), lines[1].1), ("few games", FADED), "{at}");
+            let label = galley_of(&few, "few games").expect("few games");
+            let rate = galley_of(&lettered, "50.1%").expect("the rate");
+            assert_eq!(
+                label.galley.job.sections[0].format.font_id,
+                note_type(look, s).0,
+                "{at}: the note's type"
+            );
+            assert!((base_of(label) - base_of(rate)).abs() < 0.01, "{at}: on the rate's baseline");
+            assert!(label.pos.y >= m.note.bottom(), "{at}: under the note box");
+            if look == CardLook::Minimal {
+                let mark = galley_of(&few, "?").expect("?");
+                let after = mark.pos.x + mark.galley.size().x + s.len(CLEAN_GAP);
+                assert!((label.pos.x - after).abs() < 0.01, "{at}: after Minimal's ?");
+            } else {
+                assert!((label.pos.x - rate.pos.x).abs() < 0.01, "{at}: where the rate starts");
+            }
+            // The note: both rows, as the lettered card draws it.
+            let (a, b) = (outlined(&few).pop().unwrap().ink, outlined(&lettered).pop().unwrap().ink);
+            assert_eq!(a.override_text_color, Some(QUIET));
+            assert_eq!((shown(&a.galley), a.pos), (shown(&b.galley), b.pos), "{at}");
+            assert_eq!(shown(&a.galley).len(), 2, "{at}: two rows");
+        }
         let alone = painted(&one_card(Grade::FewGames, None), 1.0);
-        assert_eq!(inked(&alone).len(), 2, "no fit: only the line that says so");
+        assert_eq!(inked(&alone).iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["?", "few games"]);
     }
 
     #[test]
@@ -1314,12 +1317,13 @@ mod tests {
                 pos2(m.note.left() + s.len(NOTE_STAR / 2.0), top + row / 2.0 + s.len(NOTE_STAR_DY))
             };
             assert!((ink.vertices[0].pos - center(m.note.top())).length() < 1e-3, "the ✦'s middle, {ppp}");
-            // A few-games card: the note's one line is line 2, the ✦ with it, the words after it.
+            // A few-games card: its note starts on line 1 as a lettered card's, the ✦ with it, the
+            // words after it.
             let few = painted(&one_card(Grade::FewGames, Some("✦ Long-arm melee")), ppp);
             let ink = star_fans(&few)[2];
             let middle = ink.vertices[0].pos.y;
-            assert!(middle > m.note.top() + row && middle < m.note.top() + 2.0 * row, "on line 2, {ppp}");
-            assert!((ink.vertices[0].pos - center(m.note.top() + row)).length() < 1e-3, "its middle, {ppp}");
+            assert!(middle > m.note.top() && middle < m.note.top() + row, "on line 1, {ppp}");
+            assert!((ink.vertices[0].pos - center(m.note.top())).length() < 1e-3, "its middle, {ppp}");
             let words = outlined(&few).pop().expect("the note is the card's last text").ink;
             assert!((words.pos.x - (m.note.left() + advance)).abs() < 0.01, "after the ✦, {ppp}");
             let right = ink.vertices.iter().map(|v| v.pos.x).fold(f32::MIN, f32::max);
@@ -1349,34 +1353,37 @@ mod tests {
             ["Unlocks", "Walking statue"],
             "two lines after the ✦"
         );
-        // A few-games card's note comes narrow from augur-core. What the ✦ leaves decides both
-        // whether its count goes and where it's cut: each of these fits the plain line, not that.
+        // A few-games card's note comes shorter from augur-core and is laid out as a lettered
+        // card's, in what the ✦ leaves: each of these fits the plain line, not that, so it takes
+        // two lines, its count with it.
         let (counted, long) = ("Walking statue (2 of 3)", "Lethal juggernaut loop");
         for rest in [counted, long] {
             let w = note(Grade::Letter('B'), rest).size().x;
             assert!(w > left && w <= m.note.width(), "{rest}: {w} of {left}");
+            let starred = format!("{}{rest}", notes::STAR);
+            let few = shown(&note(Grade::FewGames, &starred));
+            assert_eq!(few, shown(&note(Grade::Letter('B'), &starred)), "{rest}: as a lettered card's");
+            assert_eq!((few.len(), few.join(" ")), (2, rest.to_string()), "{rest}: whole on two lines");
         }
-        let few = |rest: &str| shown(&note(Grade::FewGames, &format!("{}{rest}", notes::STAR)));
-        assert_eq!(few(counted), ["Walking statue"], "160 of 154 px: the count goes");
-        assert_eq!(few(long), ["Lethal juggernaut…"], "162 of 154 px: cut");
     }
 
     #[test]
-    fn a_few_games_star_note_drops_its_count_only_when_the_count_won_t_fit() {
-        let line = |note: &str| {
-            let shapes = painted(&one_card(Grade::FewGames, Some(note)), 1.0);
+    fn a_few_games_star_note_keeps_its_count_on_two_rows() {
+        let rows = |grade, note: &str| {
+            let shapes = painted(&one_card(grade, Some(note)), 1.0);
             shown(&outlined(&shapes).pop().expect("the note is the card's last text").ink.galley)
         };
-        assert_eq!(line("✦ Kamikaze (2 of 3)"), ["Kamikaze (2 of 3)"], "it fits, so it keeps its count");
-        assert_eq!(line("✦ Walking statue (2 of 3)"), ["Walking statue"]);
+        let line = |note: &str| rows(Grade::FewGames, note);
+        assert_eq!(line("✦ Kamikaze (2 of 3)"), ["Kamikaze (2 of 3)"], "it fits one line");
+        assert_eq!(line("✦ Walking statue (2 of 3)").join(" "), "Walking statue (2 of 3)", "its count kept");
         assert_eq!(line("✦ Walking statue"), ["Walking statue"]);
-        // Past full and plain notes have no count to drop: cut as any long line.
-        assert_eq!(line("✦ Builds Heartsteel Pantheon"), ["Builds Heartsteel…"]);
-        assert_eq!(
-            line("Builds Crit Culling (2 of 2)"),
-            ["Builds Crit Culling (2…"],
-            "a plain note as today"
-        );
+        // Each laid out as a lettered card lays the same text out.
+        for note in
+            ["✦ Walking statue (2 of 3)", "✦ Builds Heartsteel Pantheon", "Builds Crit Culling (2 of 2)"]
+        {
+            assert_eq!(line(note), rows(Grade::Letter('B'), note), "{note}");
+            assert!(line(note).iter().all(|r| !r.contains('…')), "{note}: whole");
+        }
         let lettered = painted(&one_card(Grade::Letter('B'), Some("✦ Builds Walking statue (2 of 3)")), 1.0);
         let note = outlined(&lettered).pop().unwrap().ink.galley.clone();
         assert_eq!(
@@ -1436,8 +1443,8 @@ mod tests {
         // UI Semibold, which isn't measured here: estimated between this sans and DejaVu Sans Bold,
         // nearer this one.
         // A lettered card: every style's Unlocks note and each Builds note, past full too. A
-        // few-games card: a ✦ style's narrow Unlocks and Builds notes (a plain unlock is its style's
-        // name alone there, cut when long, and a ✦ note past full keeps its "Builds").
+        // few-games card: a ✦ style's shorter Unlocks and Builds notes, laid out as a lettered
+        // card's (a ✦ note past full keeps its "Builds").
         let (list, _) = augur_core::styles::StylePack::from_json(include_str!("../../../data/styles.json"))
             .expect("the shipped list loads");
         let pack = augur_core::pack::DataPack::from_json(include_str!("../../../data/starter.json"))
@@ -1514,10 +1521,7 @@ mod tests {
             }
             let note = c.note.as_deref().unwrap_or_default();
             let room = width - if note.starts_with(notes::STAR) { NOTE_STAR + NOTE_STAR_GAP } else { 0.0 };
-            cut.push(match c.grade {
-                Grade::FewGames => format!("{label}: \"{note}\": doesn't fit one line of {room} px"),
-                Grade::Letter(_) => format!("{label}: \"{note}\": no split at one space fits {room} px"),
-            });
+            cut.push(format!("{label}: \"{note}\": no split at one space fits {room} px"));
         }
         let long = |name: &str, n: u32| {
             let note = format!("Builds {name} ({n} of 3)");
@@ -1530,7 +1534,7 @@ mod tests {
             long("Ultimate Unstoppable chain", 2),
             long("Ultimate Unstoppable chain", 3),
             format!("the control: \"{control}\": no split at one space fits {width} px"),
-            format!("the few-games control: \"{few_control}\": doesn't fit one line of {room} px"),
+            format!("the few-games control: \"{few_control}\": no split at one space fits {room} px"),
         ];
         assert_eq!(cut, want, "only the two names too long and the two controls may be cut");
         // The data tool names chains with NoteFit, so it must say what the paint did, style by style.
@@ -1885,9 +1889,14 @@ mod tests {
         );
         assert_eq!(font_size(mark), font_size(rate));
         let m = place::card(frames(Layout::Three)[1], Scale::new(1080, 1.0));
+        // "few games" right after the "?", on its baseline; the note in its box, after its ✦.
+        let label = outlined(&shapes)[1].ink;
+        assert!((label.pos.x - (mark.pos.x + mark.galley.size().x + CLEAN_GAP)).abs() < 0.01, "after the ?");
+        assert!((base_of(label) - base_of(mark)).abs() < 0.01, "on the ?'s baseline");
+        let note = outlined(&shapes)[2].ink;
         assert!(
-            (outlined(&shapes)[1].ink.pos - m.note.min).length() < 0.01,
-            "few games on the note's line 1"
+            (note.pos - (m.note.min + vec2(NOTE_STAR + NOTE_STAR_GAP, 0.0))).length() < 0.01,
+            "the note's line 1"
         );
         // A letter with no number (fewer games, or a pack from before win rates): the letter takes
         // the rate's place, so no card goes bare.
@@ -2033,11 +2042,11 @@ mod tests {
             star: false,
             target: Some(("haste".into(), widest)),
         };
-        assert_eq!(note.narrow_text(), archmage.name, "one line: the name alone");
+        assert_eq!(note.narrow_text(), archmage.name, "the name alone");
         let (text, ctx) = (note.text(), Context::default());
         fonts::install(&ctx, UiFaces::default());
         let mut checked = 0;
-        // The few-games card's one line, where it's cut: each height, look and size.
+        // The few-games card's note, where it's cut: each height, look and size.
         let mut few_cut: Vec<String> = Vec::new();
         for (w, h) in [(1920, 1080), (1024, 576)] {
             let client = geometry::Rect { x: 0, y: 0, w, h };
@@ -2053,7 +2062,7 @@ mod tests {
                             let width = place::card(frame, s).note.width() * 0.92;
                             let (_, shown) = lettered_note(&text, width, s, &m);
                             assert!(!shown.contains('…'), "{h}p {} {size} %: {shown:?}", look.key());
-                            let few = narrow_note(&note.narrow_text(), false, width, s, &m);
+                            let few = lettered_note(&note.narrow_text(), width, s, &m).1;
                             if few.contains('…') {
                                 few_cut.push(format!("{h}p {} {size} %: {few:?}", look.key()));
                             }
@@ -2066,14 +2075,14 @@ mod tests {
         }
         assert_eq!(checked, 2 * CardLook::ALL.len() * 8);
         assert!(few_cut.is_empty(), "few games, cut in {} of {checked}: {few_cut:#?}", few_cut.len());
-        // The check is seen to fail: the same note on one line of a few-games card is cut, and so
-        // are its two lines in half the box.
+        // The check is seen to fail: the same note on one line is cut, and so are its two lines in
+        // half the box.
         let s = Scale::new(1080, 1.0);
         let (mut one_line, mut half) = (false, false);
         let mut out = ctx.run_ui(RawInput::default(), |ui| {
             let (font, _) = note_type(CardLook::ALL[0], s);
             let width = place::card(frames(Layout::Three)[1], s).note.width();
-            one_line = narrow_note(&text, false, width, s, measure(ui.painter(), &font)).contains('…');
+            one_line = cut(&text, width, measure(ui.painter(), &font)).contains('…');
             half = lettered_note(&text, width * 0.5, s, measure(ui.painter(), &font)).1.contains('…');
         });
         out.textures_delta.clear();
@@ -2084,7 +2093,7 @@ mod tests {
     fn every_look_at_every_size_shows_whole_every_note_red_pen_shows_whole_at_100() {
         let (list, _) = augur_core::styles::StylePack::from_json(include_str!("../../../data/styles.json"))
             .expect("the shipped list loads");
-        // Every note a style gives, on a lettered card and, for a ✦ style, on a few-games card.
+        // Every note a style gives, on a lettered card and on a few-games card.
         let mut notes: Vec<(Grade, String)> = Vec::new();
         let names = list.styles.iter().map(|s| (s.name.clone(), s.full, s.fun)).chain([
             (WIDEST_STYLE.0.into(), WIDEST_STYLE.1, true),
@@ -2095,9 +2104,7 @@ mod tests {
             let builds = |n| notes::Note::Builds { style: name.clone(), n, full, star };
             for note in std::iter::once(unlocks).chain((2..=full + 1).map(builds)) {
                 notes.push((Grade::Letter('B'), note.text()));
-                if star {
-                    notes.push((Grade::FewGames, note.narrow_text()));
-                }
+                notes.push((Grade::FewGames, note.narrow_text()));
             }
         }
         let frame = frames(Layout::Three)[1];
@@ -2117,11 +2124,9 @@ mod tests {
                             .iter()
                             .filter(|(grade, note)| {
                                 let shown = match grade {
-                                    Grade::FewGames => {
-                                        let (text, starred) = split_star(note);
-                                        narrow_note(text, starred, width, s, &measure)
+                                    Grade::FewGames | Grade::Letter(_) => {
+                                        lettered_note(note, width, s, &measure).1
                                     }
-                                    Grade::Letter(_) => lettered_note(note, width, s, &measure).1,
                                 };
                                 shown.contains('…')
                             })
@@ -2173,7 +2178,7 @@ mod tests {
                 let measure = measure(ui.painter(), &font);
                 want = (
                     lettered_note(o.cards[0].note.as_deref().unwrap(), width, s, &measure).1,
-                    narrow_note("Walking statue (2 of 3)", true, width, s, &measure),
+                    lettered_note("✦ Walking statue (2 of 3)", width, s, &measure).1,
                 );
             });
             out.textures_delta.clear();
@@ -2452,7 +2457,7 @@ mod tests {
         }) {
             for cards in (CARD_SIZES.0..=CARD_SIZES.1).step_by(STEP as usize) {
                 // A lettered card with its rate, one with a letter but no number, and one from few
-                // games, whose row is the note's second line.
+                // games, on the note's first row as the others.
                 let grades =
                     [(Grade::Letter('S'), Some(54.2)), (Grade::Letter('S'), None), (Grade::FewGames, None)];
                 for (grade, win_rate) in grades {
@@ -2467,7 +2472,7 @@ mod tests {
                     let s = Scale::new(client.h, ppp).sized(cards);
                     let m = place::card(o.cards[0].frame, s);
                     let (_, row) = note_type(look, s);
-                    let top = m.note.top() + if grade == Grade::FewGames { row } else { 0.0 };
+                    let top = m.note.top();
                     let pics = pictures(&shapes);
                     assert_eq!(pics.len(), 2, "{at}");
                     let (one, two) = (pics[0].rect, pics[1].rect);
@@ -2569,18 +2574,24 @@ mod tests {
     }
 
     #[test]
-    fn a_few_games_weapon_of_destiny_card_says_few_games_then_the_icons_on_the_next_row() {
+    fn a_few_games_weapon_of_destiny_card_has_its_icons_on_row_1_as_a_lettered_one() {
         let o = destiny_card(CLIENT, Layout::Three, Grade::FewGames, None, destinies(Some(5140)));
         let shapes = painted_on(&o, 1.0, &mut icons());
         let s = Scale::new(1080, 1.0);
         let m = place::card(o.cards[0].frame, s);
-        let (_, row) = note_type(CardLook::RedPen, s);
+        let lettered =
+            destiny_card(CLIENT, Layout::Three, Grade::Letter('S'), Some(54.2), destinies(Some(5140)));
+        let lettered = painted_on(&lettered, 1.0, &mut icons());
+        let rate = galley_of(&lettered, "54.2%").expect("the rate");
         let few = galley_of(&shapes, "few games").expect("few games");
-        assert_eq!(few.pos, m.note.min);
+        assert!(
+            (few.pos.x - m.rate.x).abs() < 0.01 && (base_of(few) - base_of(rate)).abs() < 0.01,
+            "the rate's place"
+        );
         let pics = pictures(&shapes);
         assert_eq!(pics.len(), 2);
-        assert!((pics[0].rect.top() - (m.note.top() + row + s.len(0.5))).abs() < 0.01, "{:?}", pics[0].rect);
-        assert!((galley_of(&shapes, "52.9%").unwrap().pos.y - (m.note.top() + row)).abs() < 0.01);
+        assert!((pics[0].rect.top() - (m.note.top() + s.len(0.5))).abs() < 0.01, "{:?}", pics[0].rect);
+        assert!((galley_of(&shapes, "52.9%").unwrap().pos.y - m.note.top()).abs() < 0.01);
     }
 
     #[test]

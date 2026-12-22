@@ -180,7 +180,7 @@ mod tests {
 
     /// Cards up: every card lettered, rated and noted, and two lines above them. The few-games card
     /// and the last are Weapon of Destiny's, its two candidates' icons and rates in the note's place
-    /// (on the note's second row and its first).
+    /// (on the note's first row).
     fn with_cards(c: Rect, layout: Layout) -> Overlay {
         let frames = card_frames(Rect { x: 0, y: 0, ..c }, layout);
         let last = frames.len() - 1;

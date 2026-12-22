@@ -91,7 +91,7 @@ impl Note {
 }
 
 /// `text` without the count it ends in: "✦ Bloodlust medic" from "✦ Bloodlust medic (2 of 3)".
-/// The overlay shows a narrow note so when its count won't fit. `None` when it ends in no count.
+/// The overlay's count-keeping cut finds the count with it. `None` when it ends in no count.
 pub fn without_count(text: &str) -> Option<&str> {
     let (head, count) = text.strip_suffix(')')?.rsplit_once(" (")?;
     let (n, full) = count.split_once(" of ")?;

@@ -156,7 +156,7 @@ impl Overlay {
                 let noted = scene.note(id);
                 let destiny =
                     if id == WEAPON_OF_DESTINY { destiny_in_place_of(scene, noted.as_ref()) } else { vec![] };
-                // A few-games card has one line for its note.
+                // A few-games card's note is its shorter form.
                 let note = noted.map(|n| if grade == Grade::FewGames { n.narrow_text() } else { n.text() });
                 Some(Card { frame, grade, win_rate, note, destiny })
             })

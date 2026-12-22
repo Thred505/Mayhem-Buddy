@@ -1,7 +1,7 @@
 //! The overlay's cost per scene: how many shapes it paints and how many vertices they make. At
-//! today's settings they're pinned to the counts of the commit before the options (`TODAY`); at
-//! every look and size they stay within a fifth more; and in a release build a pass of each of the
-//! three busiest takes under 2 ms.
+//! today's settings they're pinned (`TODAY`), re-pinned only when a scene's paint changes on
+//! purpose; at every look and size they stay within a fifth more; and in a release build a pass of
+//! each of the three busiest takes under 2 ms.
 
 use crate::scenes::ICONS;
 use augur_core::builds::{PathRow, RowItem};
@@ -16,21 +16,22 @@ use augur_ui::place::{Scale, pick_fits};
 use egui::epaint::Primitive;
 use egui::{Context, Pos2, RawInput, Shape, ViewportId};
 
-/// Each scene's counts at today's settings, as `print_counts` printed them on the commit before the
-/// options: (scene, shapes, vertices).
+/// Each scene's counts at today's settings, as `print_counts` prints them: (scene, shapes,
+/// vertices). Re-pinned when the few-games card's note went to two rows: its ✦ note shows whole
+/// there, 20 glyphs more (40 vertices each) in the scenes that show it.
 const TODAY: &[(&str, usize, usize)] = &[
-    ("cards-1080", 111, 5730),
-    ("cards-1440", 111, 5730),
-    ("four-1440", 144, 6728),
-    ("cards-1080-150", 111, 5730),
+    ("cards-1080", 111, 6530),
+    ("cards-1440", 111, 6530),
+    ("four-1440", 144, 7528),
+    ("cards-1080-150", 111, 6530),
     ("tracker-dead", 111, 7528),
     ("tracker-paths", 116, 6520),
     ("bench-1080", 100, 2000),
-    ("pick-1080", 178, 9453),
+    ("pick-1080", 178, 10253),
     ("destiny-cards-1080", 119, 3390),
     ("destiny-start", 73, 3953),
     ("destiny-paths", 116, 7112),
-    ("pick-needs-1080", 158, 8601),
+    ("pick-needs-1080", 158, 9401),
 ];
 
 fn client(w: i32, h: i32) -> Rect {
@@ -135,7 +136,7 @@ fn tracker(paths: bool) -> Overlay {
 
 /// Weapon of Destiny's cards at 1080p: a lettered card with its rate and the two candidates' icons
 /// and rates in its note's place, a letter from fewer games (no number) with a note, and a
-/// few-games card with the candidates on its note's second row. A pick shows Weapon of Destiny on
+/// few-games card with the candidates on its note's first row. A pick shows Weapon of Destiny on
 /// one card at most: two here is the most the paint can hold.
 fn destiny_cards() -> Overlay {
     let frames = card_frames(client(1920, 1080), Layout::Three);
