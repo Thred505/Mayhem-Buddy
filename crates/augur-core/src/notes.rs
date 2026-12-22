@@ -2221,7 +2221,7 @@ mod tests {
             .filter(|(id, gold)| **gold >= builds::FINISHED_GOLD && shipped.items.contains_key(*id))
             .map(|(id, _)| *id)
             .collect();
-        let (mut steps, mut first) = (0, 0);
+        let (mut steps, mut first, mut moved) = (0, 0, 0);
         for (champion, data) in &shipped.champions {
             let core = &data.core_items;
             // Each core item as the destiny item, and one finished item outside the core.
@@ -2269,6 +2269,7 @@ mod tests {
                             assert_eq!(on.dead().map(|d| d.title), title, "{}", at());
                         } else {
                             // The title follows the rows, which Weapon of Destiny's item moved.
+                            moved += 1;
                             let families: Vec<_> = paths(&on)
                                 .iter()
                                 .flatten()
@@ -2286,7 +2287,10 @@ mod tests {
                 }
             }
         }
-        assert!(steps > 8_000 && first > 2_000, "{steps} steps, {first} with the destiny item first");
+        assert!(
+            steps > 8_000 && first > 2_000 && moved > 0,
+            "{steps} steps, {first} with the destiny item first, {moved} with other rows for it"
+        );
     }
 
     /// sample_pack with Weapon of Destiny as a fifth augment, at `tier` for Annie and C for Wukong,
@@ -2548,6 +2552,8 @@ mod tests {
             vec![(vec![4629], None), (vec![3032, 3085, 3031, 2523], Some(34))],
             "Cosmic Drive, his style's own, then the best path"
         );
+        let paths = scene(&pack, &styles, 62, &[1002], Some(&none)).shown_rows().paths;
+        assert_eq!(paths, [None, Some(fixtures::path([3032, 3085, 3031], 34))], "the style's row has none");
         assert_eq!((dead.items, marks(&dead.rows)[0].clone()), (vec![4629], vec![false]));
         let drive = dead_owning(&[4629]);
         let dead = scene(&pack, &styles, 62, &[1002], Some(&drive)).dead().unwrap();
@@ -2897,9 +2903,15 @@ mod tests {
         let rows = scene(&pack, &styles, 103, &[], Some(&torch)).rows();
         assert_eq!((rows.len(), rows[1].lift), (2, Some(8)), "owning one: still the same items left");
         // With no other path: one row, no "or".
+        let paths = scene(&pack, &styles, 103, &[], Some(&none)).shown_rows().paths;
+        assert_eq!(
+            paths,
+            [Some(fixtures::path([2503, 4645, 3089], 20)), Some(fixtures::path([3118, 4645, 3089], 8))]
+        );
         styles.champions.get_mut(&103).unwrap().paths.remove(2);
-        let rows = scene(&pack, &styles, 103, &[], Some(&none)).rows();
-        assert_eq!(shape(&rows), vec![(vec![2503, 4645, 3089, 3135], Some(20))]);
+        let shown = scene(&pack, &styles, 103, &[], Some(&none)).shown_rows();
+        assert_eq!(shape(&shown.rows), vec![(vec![2503, 4645, 3089, 3135], Some(20))]);
+        assert_eq!(shown.paths, [Some(fixtures::path([2503, 4645, 3089], 20)), None], "one row, one path");
     }
 
     #[test]
@@ -2980,6 +2992,13 @@ mod tests {
         assert_eq!(s.destiny(), Some(4629));
         assert_eq!(shape(&s.rows()), vec![(vec![4629, 3118], Some(50))], "the item that grows comes first");
         assert!(Combo::new(&s, true).is_some_and(|c| c.destiny), "and the tracker marks it");
+        assert_eq!(s.shown_rows().paths, [Some(fixtures::path([3118, 4629, 9903], 50)), None]);
+        // Its item as the path's 4th: it still comes first, the path's first item 4th.
+        let wukong = styles.champions.get_mut(&62).unwrap();
+        (wukong.paths, wukong.fourth) =
+            (vec![fixtures::path([3118, 9902, 9903], 50)], fixtures::fourth(&[(4629, 10)]));
+        let s = scene(&pack, &styles, 62, &[1002, WEAPON_OF_DESTINY], Some(&none));
+        assert_eq!(shape(&s.rows()), vec![(vec![4629, 3118], Some(50))]);
     }
 
     #[test]
