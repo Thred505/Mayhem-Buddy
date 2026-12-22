@@ -1438,13 +1438,13 @@ mod tests {
     const TOO_LONG: &str = "Mystic Punch + The Boom and the Bass chain";
 
     #[test]
-    fn every_style_s_notes_show_whole_on_a_lettered_card_and_a_unique_one_s_on_a_few_games_card() {
+    fn every_style_s_notes_show_whole_on_a_lettered_card_and_on_a_few_games_card() {
         // Measured in egui's built-in sans (`UiFaces::default()`). Windows draws the notes in Segoe
         // UI Semibold, which isn't measured here: estimated between this sans and DejaVu Sans Bold,
         // nearer this one.
         // A lettered card: every style's Unlocks note and each Builds note, past full too. A
-        // few-games card: a ✦ style's shorter Unlocks and Builds notes, laid out as a lettered
-        // card's (a ✦ note past full keeps its "Builds").
+        // few-games card: every style's shorter Unlocks and Builds notes, laid out as a lettered
+        // card's (a note past full keeps its "Builds").
         let (list, _) = augur_core::styles::StylePack::from_json(include_str!("../../../data/styles.json"))
             .expect("the shipped list loads");
         let pack = augur_core::pack::DataPack::from_json(include_str!("../../../data/starter.json"))
@@ -1485,10 +1485,8 @@ mod tests {
             for note in std::iter::once(unlocks.clone()).chain((2..=full + 1).map(builds)) {
                 cards.push((card(Grade::Letter('B'), note.text()), label.clone()));
             }
-            if *star {
-                for note in std::iter::once(unlocks).chain((2..=*full).map(builds)) {
-                    cards.push((card(Grade::FewGames, note.narrow_text()), label.clone()));
-                }
+            for note in std::iter::once(unlocks).chain((2..=full + 1).map(builds)) {
+                cards.push((card(Grade::FewGames, note.narrow_text()), label.clone()));
             }
         }
         let control = format!("Unlocks {TOO_LONG}");

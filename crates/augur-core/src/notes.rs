@@ -73,16 +73,15 @@ impl Note {
         }
     }
 
-    /// The note as a few-games card shows it on its one line: a unique style's note without its
-    /// verb, since the ✦ says it ("✦ Flash dance", "✦ Bloodlust medic (2 of 3)"). Past full it
-    /// keeps "Builds", which dropped would read as the unlock. A plain unlock is its style's name
-    /// alone ("Archmage loop"): the bare name reads as the unlock there too, and one line has no
-    /// room for the verb or the target. Any other note as `text` writes it.
+    /// The note as a few-games card shows it, shorter than `text`: without its verb where the ✦ or
+    /// the count says it ("✦ Flash dance", "Bloodlust medic (2 of 3)"), and a plain unlock as its
+    /// style's name alone ("Archmage loop"), with no target. Past full a note keeps "Builds", which
+    /// dropped would read as the unlock. Any other note as `text` writes it.
     pub fn narrow_text(&self) -> String {
         match self {
             Note::Unlocks { style, star: true, .. } => format!("{STAR}{style}"),
-            Note::Builds { style, n, full, star: true } if n <= full => {
-                format!("{STAR}{style} ({n} of {full})")
+            Note::Builds { style, n, full, star } if n <= full => {
+                format!("{}{style} ({n} of {full})", mark(*star))
             }
             Note::Unlocks { style, star: false, .. } => style.clone(),
             note => note.text(),
@@ -922,7 +921,7 @@ mod tests {
         // No stats from the game yet: the target needs none.
         let early = scene(&pack, &styles, 62, &[], None).note(ARCHMAGE).unwrap();
         assert_eq!(early.text(), "Unlocks Missile loop · haste 220");
-        // The few-games card's one line leaves it out, and the verb: the name alone.
+        // A few-games card leaves it out, and the verb: the name alone.
         assert_eq!(early.narrow_text(), "Missile loop");
     }
 
@@ -958,7 +957,7 @@ mod tests {
     }
 
     #[test]
-    fn a_target_follows_the_name_and_a_one_line_card_leaves_it_out() {
+    fn a_target_follows_the_name_and_a_few_games_card_leaves_it_out() {
         let at = Some(("haste".to_string(), 220.0));
         let n = Note::Unlocks { style: "Archmage loop".into(), star: false, target: at.clone() };
         assert_eq!(
@@ -2991,15 +2990,20 @@ mod tests {
     }
 
     #[test]
-    fn a_unique_style_s_narrow_note_drops_its_verb_a_plain_unlock_too_and_keeps_its_count() {
+    fn a_narrow_note_drops_its_verb_plain_ones_too_and_keeps_its_count() {
         let unlocks = |star| Note::Unlocks { style: "Flash dance".into(), star, target: None };
         let builds = |n, star| Note::Builds { style: "Bloodlust medic".into(), n, full: 3, star };
         assert_eq!(unlocks(true).narrow_text(), "✦ Flash dance");
         assert_eq!(unlocks(false).narrow_text(), "Flash dance", "a plain unlock: the name alone");
         assert_eq!(builds(2, true).narrow_text(), "✦ Bloodlust medic (2 of 3)");
+        assert_eq!(
+            builds(2, false).narrow_text(),
+            "Bloodlust medic (2 of 3)",
+            "a plain build: name and count"
+        );
         assert_eq!(builds(4, true).narrow_text(), "✦ Builds Bloodlust medic", "past full keeps its verb");
+        assert_eq!(builds(4, false).narrow_text(), "Builds Bloodlust medic", "plain too");
         let plain = [
-            builds(2, false),
             builds(4, false),
             Note::Goal { stat: "haste".into(), add: 25.0, now: 85.0, target: 230.0 },
             Note::Pair { line: "Strong with Goliath".into() },
