@@ -265,6 +265,16 @@ impl Tracker {
         s.slots.get(s.chosen?).copied().flatten()
     }
 
+    /// The card chosen on the cards in view (or, with none chosen, the card clicked as they went),
+    /// when the last look, before or after the click, found cards it couldn't read: another screen in
+    /// their frame (the shard cards that can follow a pick, the shop while dead), a hover the click was
+    /// made in, or one after a click the game didn't take. Their marks go until a look reads cards.
+    /// `None` with no card clicked: an unread look then is a hover over the titles.
+    pub fn unread_after_choice(&self) -> Option<usize> {
+        let s = self.screen.as_ref().filter(|s| s.unread_last)?;
+        s.chosen.or(s.went)
+    }
+
     /// A look that read the cards: the augment read in each slot, and each card's click area on
     /// screen (one per slot).
     pub fn seen(&mut self, slots: &[Option<i64>], frames: Vec<Rect>) -> Vec<Event> {
@@ -674,6 +684,79 @@ mod tests {
         );
         assert_eq!(misses(&mut t, 3), vec![]);
         assert_eq!(t.missed(), vec![Event::Picked(1)]);
+    }
+
+    #[test]
+    fn an_unread_look_after_a_choice_is_known_and_one_before_any_is_not() {
+        // Lillia's 20:07 pick (the 2026-12-21 log): card 2 clicked in view, the cards go, the shard cards
+        // come up in their frame (unread looks), one of them clicked, they go.
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.unread();
+        assert_eq!(t.unread_after_choice(), None, "a hover over the titles before any click");
+        t.seen(&ABC, frames());
+        assert_eq!(t.click(MIDDLE.0, MIDDLE.1), vec![chose(1, MIDDLE, Made::InView)]);
+        assert_eq!(t.unread_after_choice(), None, "the click's own look read the cards");
+        t.seen(&ABC, frames());
+        assert_eq!(t.unread_after_choice(), None, "still read as they go");
+        t.missed();
+        assert_eq!(t.unread_after_choice(), None, "a look without them is the pixel check's no, not this");
+        t.unread();
+        assert_eq!(t.unread_after_choice(), Some(1), "another screen in their frame");
+        assert!(matches!(t.click(RIGHT.0, RIGHT.1)[..], [Event::Kept { slot: 2, .. }]));
+        assert_eq!(t.unread_after_choice(), Some(1), "a click on it changes nothing");
+        t.unread();
+        assert_eq!(t.unread_after_choice(), Some(1));
+        t.seen(&ABC, frames());
+        assert_eq!(t.unread_after_choice(), None, "the cards read again");
+        t.unread();
+        assert_eq!(t.unread_after_choice(), Some(1));
+        assert_eq!(close_cards(&mut t), vec![Event::Picked(2)]);
+        assert_eq!(t.unread_after_choice(), None, "no cards up");
+        // A click on a card right after a look without them is held, as the card clicked as they went:
+        // an unread look after it is another screen too.
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.missed();
+        assert_eq!(t.click(LEFT.0, LEFT.1), vec![], "held");
+        t.unread();
+        assert_eq!(t.unread_after_choice(), Some(0), "the card clicked as they went");
+    }
+
+    #[test]
+    fn an_unread_look_with_no_card_chosen_is_not_after_a_choice() {
+        // A reroll of the card clicked clears the choice: an unread look after it is a hover again.
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.click(LEFT.0, LEFT.1);
+        t.seen(&[Some(4), Some(2), Some(3)], frames());
+        t.unread();
+        assert_eq!(t.unread_after_choice(), None, "rerolled");
+        // A choice made while unread counts at once, and a tentative one the cards outlast is gone.
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.unread();
+        assert_eq!(t.click(LEFT.0, LEFT.1), vec![chose(0, LEFT, Made::Unread)]);
+        assert_eq!(t.unread_after_choice(), Some(0), "made with the cards unread");
+        for _ in 0..TENTATIVE_READS {
+            t.seen(&ABC, frames());
+        }
+        t.unread();
+        assert_eq!(t.unread_after_choice(), None, "dropped");
+        // Hidden cards have no card chosen.
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        close_cards(&mut t);
+        assert!(t.hidden());
+        t.unread();
+        assert_eq!(t.unread_after_choice(), None, "hidden");
+        // The next set read right after a pick is a new screen with nothing chosen.
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.click(LEFT.0, LEFT.1);
+        t.seen(&[Some(4), Some(5), Some(6)], frames());
+        t.unread();
+        assert_eq!(t.unread_after_choice(), None, "a new screen");
     }
 
     #[test]
