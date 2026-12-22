@@ -24,10 +24,10 @@ use augur_core::settings::CardLook;
 use egui::epaint::{Mesh, RectShape, TextShape};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
-    Align2, Color32, ColorImage, Context, FontId, Galley, Painter, Pos2, Rect, Shape, TextureHandle,
-    TextureId, TextureOptions, Vec2, pos2, vec2,
+    Align2, Color32, ColorImage, Context, FontFamily, FontId, Galley, Id, Painter, Pos2, Rect, Shape,
+    TextureHandle, TextureId, TextureOptions, Vec2, pos2, vec2,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
 
@@ -240,7 +240,8 @@ fn star_indent(starred: bool, s: Scale) -> f32 {
 }
 
 /// A lettered card's note as it's drawn in a note box `width` wide: whether it has a ✦, and the
-/// rest on one or two lines beside it (`balance`), with "…" only where no split fits.
+/// rest on one or two lines beside it (`balance`), with "…" only where no split fits. A note that
+/// ends in a count keeps it whole: its name is cut at a word instead (`keep_count`).
 pub(crate) fn lettered_note(
     note: &str,
     width: f32,
@@ -248,7 +249,7 @@ pub(crate) fn lettered_note(
     measure: impl Fn(&str) -> f32,
 ) -> (bool, String) {
     let (text, starred) = split_star(note);
-    (starred, balance(text, width - star_indent(starred, s), measure))
+    (starred, keep_count(text, width - star_indent(starred, s), measure))
 }
 
 /// A few-games card's note (its ✦ taken off, `starred`) as it's drawn on its one line in a note box
@@ -310,6 +311,74 @@ pub(crate) fn balance(text: &str, max: f32, width: impl Fn(&str) -> f32) -> Stri
         Some((a, b)) => format!("{a}\n{}", cut(b, max, &width)),
         None => cut(text, max, width),
     }
+}
+
+/// `text` as `balance` shows it, except that a count it ends in is never cut: when the whole
+/// won't fit, its name is cut after the last whole word that leaves room for "…" and the count
+/// ("Courage of the / Colossus… (2 of 2)"), keeping two words at least. With no count, or no such
+/// cut, `balance`'s own.
+pub(crate) fn keep_count(text: &str, max: f32, width: impl Fn(&str) -> f32) -> String {
+    let shown = balance(text, max, &width);
+    // Whole, on one line or split at a space: nothing to keep.
+    let Some(name) = notes::without_count(text).filter(|_| shown.replace('\n', " ") != text) else {
+        return shown;
+    };
+    let count = &text[name.len()..];
+    name.match_indices(' ')
+        .map(|(i, _)| name[..i].trim_end())
+        .rev()
+        .filter(|head| head.contains(' '))
+        .map(|head| format!("{head}…{count}"))
+        .find_map(|short| {
+            let lines = balance(&short, max, &width);
+            (lines.replace('\n', " ") == short).then_some(lines)
+        })
+        .unwrap_or(shown)
+}
+
+/// The card notes laid out so far, kept in egui's memory: a note is measured once, not every pass
+/// (a long one that's cut tries a cut a word at a time).
+#[derive(Clone, Default)]
+struct Notes(HashMap<NoteKey, String>);
+
+/// A note's text (its ✦ taken off), its room, its type's size and face, and the window's scale.
+type NoteKey = (String, u32, u32, FontFamily, u32);
+
+/// The most notes kept; one more clears them all.
+const NOTES: usize = 64;
+
+/// Where `Notes` is kept.
+fn notes_id() -> Id {
+    Id::unique("augur-card-notes")
+}
+
+/// `lettered_note` as `paint_card` draws it in `font`: kept in egui's memory by the note, its room,
+/// its type and the window's scale, cleared whole past `NOTES`.
+fn card_note(painter: &Painter, note: &str, width: f32, s: Scale, font: &FontId) -> (bool, String) {
+    let (text, starred) = split_star(note);
+    let room = width - star_indent(starred, s);
+    let key: NoteKey = (
+        text.to_owned(),
+        room.to_bits(),
+        font.size.to_bits(),
+        font.family.clone(),
+        painter.pixels_per_point().to_bits(),
+    );
+    let ctx = painter.ctx();
+    if let Some(kept) = ctx.data_mut(|d| d.get_temp_mut_or_default::<Notes>(notes_id()).0.get(&key).cloned())
+    {
+        return (starred, kept);
+    }
+    // Laid out outside the memory's lock: the fonts take the context's.
+    let laid = keep_count(text, room, measure(painter, font));
+    ctx.data_mut(|d| {
+        let kept = &mut d.get_temp_mut_or_default::<Notes>(notes_id()).0;
+        if kept.len() >= NOTES {
+            kept.clear();
+        }
+        kept.insert(key, laid.clone());
+    });
+    (starred, laid)
 }
 
 /// One card's marks in `look`. Every look draws the same marks on every card, in the same places.
@@ -418,7 +487,7 @@ fn paint_card(painter: &Painter, card: &Card, s: Scale, look: CardLook, icons: &
             if let Some(textures) = &destiny {
                 destiny_row(m.note.top(), textures);
             } else if let Some(note) = card.note.as_deref() {
-                let (starred, text) = lettered_note(note, width, s, &measure);
+                let (starred, text) = card_note(painter, note, width, s, &font);
                 if starred {
                     mark(m.note.top());
                 }
@@ -937,7 +1006,7 @@ mod tests {
     }
 
     #[test]
-    fn a_long_note_balances_onto_two_lines_and_is_cut_after_the_second() {
+    fn a_long_note_balances_onto_two_lines_and_is_cut_after_the_second_keeping_its_count() {
         let s = painted(&one_card(Grade::Letter('B'), Some("Fits Upgrade Sword of Blossoming Dawn")), 1.0);
         let note = outlined(&s)[1].ink;
         assert_eq!(shown(&note.galley), vec!["Fits Upgrade Sword", "of Blossoming Dawn"]);
@@ -946,7 +1015,10 @@ mod tests {
         let s = painted(&one_card(Grade::Letter('B'), Some(long)), 1.0);
         let note = outlined(&s)[1].ink;
         let rows = shown(&note.galley);
-        assert!(rows.len() == 2 && rows[1].ends_with('…') && !rows[1].ends_with(" …"), "{rows:?}");
+        // The name is cut after a whole word, and the count stays whole on row 2.
+        let head = rows.join(" ");
+        let head = head.strip_suffix("… (2 of 3)");
+        assert!(rows.len() == 2 && head.is_some_and(|h| long.starts_with(&format!("{h} "))), "{rows:?}");
         assert!(note.galley.size().x <= 170.0);
     }
 
@@ -983,6 +1055,70 @@ mod tests {
         );
         assert_eq!(balance("Unbreakable everlasting", 10.0, chars), "Unbreakab…", "no word fits");
     }
+
+    #[test]
+    fn a_card_note_is_kept_in_egui_s_memory_by_text_room_type_and_scale_and_cleared_past_64() {
+        let ctx = Context::default();
+        fonts::install(&ctx, UiFaces::default());
+        let kept = |ctx: &Context| ctx.data_mut(|d| d.get_temp::<Notes>(notes_id())).map_or(0, |n| n.0.len());
+        let (s, note) = (Scale::new(1080, 1.0), "Builds Spellblade and every other style it starts (2 of 3)");
+        for frame in 0..2 {
+            let mut out = ctx.run_ui(RawInput::default(), |ui| {
+                let painter = ui.painter();
+                if frame == 0 {
+                    return;
+                }
+                let font = note_font(s);
+                let first = card_note(painter, note, 150.0, s, &font);
+                assert_eq!(first, lettered_note(note, 150.0, s, measure(painter, &font)), "as laid out");
+                assert_eq!(kept(painter.ctx()), 1);
+                // Found, not laid out again: a note planted under its key comes back as it is.
+                painter.ctx().data_mut(|d| {
+                    let kept = &mut d.get_temp_mut_or_default::<Notes>(notes_id()).0;
+                    *kept.values_mut().next().expect("one kept") = "planted".into();
+                });
+                assert_eq!(card_note(painter, note, 150.0, s, &font), (false, "planted".into()));
+                // Each of these is another entry: the text, the room, the size, the face. A ✦ is
+                // drawn, not laid out: its note is the same text in less room.
+                card_note(painter, "Archmage loop (2 of 3)", 150.0, s, &font);
+                card_note(painter, note, 149.0, s, &font);
+                card_note(painter, note, 150.0, s, &fonts::strong(15.0));
+                card_note(painter, note, 150.0, s, &fonts::ui(16.0));
+                let (star, _) = card_note(painter, &format!("{}{note}", notes::STAR), 150.0, s, &font);
+                assert!(star);
+                assert_eq!(kept(painter.ctx()), 6);
+                for k in 6..NOTES {
+                    card_note(painter, &format!("{note} {k}"), 150.0, s, &font);
+                }
+                assert_eq!(kept(painter.ctx()), NOTES, "64 kept");
+                card_note(painter, "one more", 150.0, s, &font);
+                assert_eq!(kept(painter.ctx()), 1, "past 64, cleared whole");
+            });
+            out.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn a_note_that_won_t_fit_two_lines_keeps_its_count_and_cuts_its_name_at_a_word() {
+        let s = Scale::new(1080, 1.0);
+        let note = "Courage of the Colossus chain (2 of 2)";
+        // No space splits it into two lines of 20: `balance` cuts inside the count.
+        assert_eq!(balance(note, 20.0, chars), "Courage of the\nColossus chain (2…");
+        assert_eq!(lettered_note(note, 20.0, s, chars).1, "Courage of the\nColossus… (2 of 2)");
+        // A note that fits, or ends in no count, is `balance`'s.
+        let whole = "Archmage loop (2 of 3)";
+        assert_eq!(lettered_note(whole, 20.0, s, chars).1, balance(whole, 20.0, chars));
+        let plain = "Builds From Beginning To End chain";
+        assert_eq!(lettered_note(plain, 20.0, s, chars).1, balance(plain, 20.0, chars));
+        // Two words at least: a head that fits only as one word keeps `balance`'s cut.
+        let long = "Supercalifragilistic expialidocious (2 of 3)";
+        assert_eq!(lettered_note(long, 22.0, s, chars).1, balance(long, 22.0, chars));
+        // After a ✦, the count is kept in the room the star leaves.
+        let starred = format!("{}{note}", notes::STAR);
+        let (star, shown) = lettered_note(&starred, 20.0 + star_indent(true, s), s, chars);
+        assert!(star && shown == "Courage of the\nColossus… (2 of 2)", "{shown:?}");
+    }
+
     #[test]
     fn the_scrim_ramps_down_its_rows_and_rounds_its_lower_corners() {
         let rect = Rect::from_min_max(pos2(815.0, 580.0), pos2(1105.0, 687.0));
@@ -2043,6 +2179,78 @@ mod tests {
             out.textures_delta.clear();
             assert_eq!((lettered, few), (want.0.as_str(), want.1.as_str()), "{look:?}");
         }
+    }
+
+    /// Every note a shipped style gives, as (lettered text, few-games text, its count if any).
+    fn every_style_note() -> Vec<(String, String, Option<String>)> {
+        let (list, _) = augur_core::styles::StylePack::from_json(include_str!("../../../data/styles.json"))
+            .expect("the shipped list loads");
+        let mut all = Vec::new();
+        for st in &list.styles {
+            let unlocks = notes::Note::Unlocks { style: st.name.clone(), star: st.fun, target: None };
+            let builds = |n| notes::Note::Builds { style: st.name.clone(), n, full: st.full, star: st.fun };
+            for note in std::iter::once(unlocks).chain((2..=st.full + 1).map(builds)) {
+                let count = match note {
+                    notes::Note::Builds { n, full, .. } if n <= full => Some(format!(" ({n} of {full})")),
+                    _ => None,
+                };
+                all.push((note.text(), note.narrow_text(), count));
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn on_windows_every_note_keeps_its_count_and_few_games_fits_where_lettered_does() {
+        let notes = every_style_note();
+        let ctx = Context::default();
+        fonts::install(&ctx, UiFaces::default());
+        let (mut checked, mut problems) = (0, Vec::new());
+        // A first pass loads the fonts; then one pass per point, so egui's galley cache only ever
+        // holds one point's layouts.
+        ctx.run_ui(RawInput::default(), |_| {}).textures_delta.clear();
+        for (w, h) in [(1920, 1080), (1024, 576)] {
+            let frame = card_frames(geometry::Rect { x: 0, y: 0, w, h }, Layout::Three)[1];
+            for look in CardLook::ALL {
+                for size in (65..=100).step_by(5) {
+                    let mut out = ctx.run_ui(RawInput::default(), |ui| {
+                        let s = Scale::new(h, 1.0).sized(size);
+                        let (font, _) = note_type(look, s);
+                        let m = measure(ui.painter(), &font);
+                        // With 8 % kept free: Windows draws the notes a little wider.
+                        let width = place::card(frame, s).note.width() * 0.92;
+                        let at = format!("{h}p {} {size} %", look.key());
+                        for (lettered, few, count) in &notes {
+                            let shown_l = lettered_note(lettered, width, s, &m).1;
+                            let shown_f = lettered_note(few, width, s, &m).1;
+                            for (text, shown) in [(lettered, &shown_l), (few, &shown_f)] {
+                                let flat = shown.replace('\n', " ");
+                                let Some(count) = count.as_ref().filter(|_| flat.contains('…')) else {
+                                    continue;
+                                };
+                                // Kept whole on one row, after a name cut at a word.
+                                let head = flat.strip_suffix(&format!("…{count}"));
+                                let at_word =
+                                    head.is_some_and(|h| split_star(text).0.starts_with(&format!("{h} ")));
+                                let one_row =
+                                    shown.lines().last().is_some_and(|l| l.ends_with(count.trim_start()));
+                                if !(at_word && one_row) {
+                                    problems.push(format!("{at}: {text:?} shows {shown:?}"));
+                                }
+                            }
+                            if !shown_l.contains('…') && shown_f.contains('…') {
+                                problems.push(format!("{at}: few games cuts {few:?} ({shown_f:?})"));
+                            }
+                            checked += 1;
+                        }
+                    });
+                    out.textures_delta.clear();
+                }
+            }
+        }
+        assert_eq!(checked, 2 * CardLook::ALL.len() * 8 * notes.len());
+        let first = &problems[..problems.len().min(12)];
+        assert!(problems.is_empty(), "{} problems: {first:#?}", problems.len());
     }
 
     #[test]

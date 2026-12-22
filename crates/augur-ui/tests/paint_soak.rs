@@ -267,6 +267,35 @@ fn two_thousand_passes_keep_textures_galleys_memory_and_heap_flat() {
     let cards = cards_scene(54.2, "Wants autos; you cast spells, and this note runs long enough to balance");
     soak("three cards + card lines", |_, ui, icons| paint(ui.painter(), &cards, icons));
 
+    // Notes that end in a count and are cut, at Options' smallest card size: the lettered one tries
+    // many heads before one fits; the few-games one goes through the same cut once its card lays
+    // the note out as a lettered card's.
+    let mut cut = cards_scene(54.2, "Builds Spellblade and every other style it starts on the way (2 of 3)");
+    cut.cards[1].note = Some("Builds Ultimate Awakening chain (2 of 3)".into());
+    cut.look.cards = 65;
+    // The scene paints a count kept after a cut name, so the soak times that branch.
+    {
+        fn walk(shape: &egui::Shape, texts: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Vec(all) => all.iter().for_each(|s| walk(s, texts)),
+                egui::Shape::Text(t) => texts.push(t.galley.text().to_string()),
+                _ => {}
+            }
+        }
+        let ctx = Context::default();
+        fonts::install(&ctx, UiFaces::default());
+        let mut icons = ItemIcons::new(Icons::decode(include_bytes!("../../../data/icons.bin")).unwrap());
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(frame_input(), |ui| paint(ui.painter(), &cut, &mut icons));
+            out.textures_delta.clear();
+            texts.clear();
+            out.shapes.iter().for_each(|c| walk(&c.shape, &mut texts));
+        }
+        assert!(texts.iter().any(|t| t.ends_with("… (2 of 3)")), "the count-keeping cut ran: {texts:?}");
+    }
+    soak("three cards at 65 %, counted notes cut", |_, ui, icons| paint(ui.painter(), &cut, icons));
+
     let pick = pick_scene(&item_ids);
     soak("three cards + the pick block, a ✦ style of five with a why", |_, ui, icons| {
         paint(ui.painter(), &pick, icons)
