@@ -20,6 +20,8 @@ skip_auto: no auto entry is called auto-cassiopeia-overflow-blue-barrier any mor
 skip_auto: no auto entry is called auto-taric-protein-shake-enchanting-butterflies any more
 skip_auto: no auto entry is called auto-taliyah-eureka-one-hit-wonder any more
 skip_auto: no auto entry is called auto-aurora-don-t-blink-shadow-runner any more
+skip_auto: no auto entry is called auto-yasuo-tank-it-or-leave-it-critical-healing any more
+skip_auto: no auto entry is called auto-varus-master-of-duality-thread-the-needle any more
 
 # No name fits Corki's chain on a card's note, so it stays out.
 auto-corki-jeweled-gauntlet-draw-your-sword: no name fits a card's note; left out
