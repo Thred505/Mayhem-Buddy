@@ -654,8 +654,8 @@ pub fn paths(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
 }
 
 /// The unique styles' marks: "✦ Unlocks Kamikaze" and "✦ Builds Bloodlust medic (2 of 3)" on D
-/// cards, and on few-games cards their narrow form, "✦ Long-arm melee" and "✦ Durand shield
-/// (2 of 3)" (whose count goes where it won't fit); the widest why line (Durand shield's) on row 2
+/// cards, and on few-games cards their shorter form, "✦ Long-arm melee" and "✦ Durand shield
+/// (2 of 3)" (on two rows where one won't hold it); the widest why line (Durand shield's) on row 2
 /// under the style's name, and under its play line once it's started; and the tracker with ✦.
 /// Each at 1080p and 1440p, 100 % and 150 %. Returns how many.
 pub fn stars(out: &Path, faces: impl Fn() -> UiFaces) -> usize {

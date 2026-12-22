@@ -299,24 +299,30 @@ pub(crate) fn balance(text: &str, max: f32, width: impl Fn(&str) -> f32) -> Stri
 }
 
 /// `text` as `balance` shows it, except that a count it ends in is never cut: when the whole
-/// won't fit, its name is cut after the last whole word that leaves room for "…" and the count
-/// ("Courage of the / Colossus… (2 of 2)"), keeping two words at least. With no count, or no such
-/// cut, `balance`'s own.
+/// won't fit, its name is cut after the last whole word that leaves room for "…" and the count,
+/// the count whole on the last row ("Courage of the / Colossus… (2 of 2)"), keeping two words at
+/// least, the last with a letter or number in it. With no count, or no such cut, `balance`'s own.
 pub(crate) fn keep_count(text: &str, max: f32, width: impl Fn(&str) -> f32) -> String {
+    // Shown whole: every word there, whatever the spaces between them.
+    let whole = |shown: &str, text: &str| shown.split_whitespace().eq(text.split_whitespace());
     let shown = balance(text, max, &width);
-    // Whole, on one line or split at a space: nothing to keep.
-    let Some(name) = notes::without_count(text).filter(|_| shown.replace('\n', " ") != text) else {
+    let Some(name) = notes::without_count(text).filter(|_| !whole(&shown, text)) else {
         return shown;
     };
     let count = &text[name.len()..];
     name.match_indices(' ')
         .map(|(i, _)| name[..i].trim_end())
         .rev()
-        .filter(|head| head.contains(' '))
+        // Two words at least, the last a word ("Mystic Punch +…" says nothing more than without it).
+        .filter(|head| {
+            head.contains(' ')
+                && head.rsplit(' ').next().is_some_and(|w| w.chars().any(char::is_alphanumeric))
+        })
         .map(|head| format!("{head}…{count}"))
         .find_map(|short| {
             let lines = balance(&short, max, &width);
-            (lines.replace('\n', " ") == short).then_some(lines)
+            let count_whole = lines.lines().last().is_some_and(|row| row.ends_with(count.trim_start()));
+            (whole(&lines, &short) && count_whole).then_some(lines)
         })
         .unwrap_or(shown)
 }
@@ -355,7 +361,7 @@ fn card_note(painter: &Painter, note: &str, width: f32, s: Scale, font: &FontId)
         return (starred, kept);
     }
     // Laid out outside the memory's lock: the fonts take the context's.
-    let laid = keep_count(text, room, measure(painter, font));
+    let laid = lettered_note(note, width, s, measure(painter, font)).1;
     ctx.data_mut(|d| {
         let kept = &mut d.get_temp_mut_or_default::<Notes>(notes_id()).0;
         if kept.len() >= NOTES {
@@ -1022,6 +1028,7 @@ mod tests {
         let head = rows.join(" ");
         let head = head.strip_suffix("… (2 of 3)");
         assert!(rows.len() == 2 && head.is_some_and(|h| long.starts_with(&format!("{h} "))), "{rows:?}");
+        assert!(rows[1].ends_with("(2 of 3)"), "the count on row 2: {rows:?}");
         assert!(note.galley.size().x <= 170.0);
     }
 
@@ -1099,6 +1106,33 @@ mod tests {
             });
             out.textures_delta.clear();
         }
+        // The window's scale is the last part of the key: the same note at 1.5 is another entry.
+        ctx.set_pixels_per_point(1.5);
+        for frame in 0..2 {
+            let mut out = ctx.run_ui(RawInput::default(), |ui| {
+                let painter = ui.painter();
+                if frame == 1 {
+                    assert_eq!(painter.pixels_per_point(), 1.5);
+                    card_note(painter, "one more", 150.0, s, &note_font(s));
+                    assert_eq!(kept(painter.ctx()), 2, "another scale, another entry");
+                }
+            });
+            out.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn the_count_keeping_cut_keeps_a_whole_note_whole_its_count_on_one_row_and_ends_at_a_word() {
+        let s = Scale::new(1080, 1.0);
+        // Whole on two rows, split at a double space: not a cut, so no "…" comes in.
+        let spaced = "Aa Bb Cc  (2 of 3)";
+        assert_eq!(balance(spaced, 17.0, chars), "Aa Bb Cc\n(2 of 3)");
+        assert_eq!(lettered_note(spaced, 17.0, s, chars).1, "Aa Bb Cc\n(2 of 3)");
+        // A cut that fits only with its count split over the rows isn't taken: `balance`'s stands.
+        let narrow = "A B C D (2 of 3)";
+        assert_eq!(lettered_note(narrow, 7.0, s, chars).1, balance(narrow, 7.0, chars));
+        // A cut never ends on a word with no letter or number in it ("Mystic Punch +…").
+        assert_eq!(lettered_note("Aa Bb + Cccccccccc (2 of 3)", 8.0, s, chars).1, "Aa Bb…\n(2 of 3)");
     }
 
     #[test]
@@ -2073,18 +2107,20 @@ mod tests {
         }
         assert_eq!(checked, 2 * CardLook::ALL.len() * 8);
         assert!(few_cut.is_empty(), "few games, cut in {} of {checked}: {few_cut:#?}", few_cut.len());
-        // The check is seen to fail: the same note on one line is cut, and so are its two lines in
-        // half the box.
+        // The check is seen to fail: the note is cut in half the box, its few-games form (the name
+        // alone, which half the box holds on two rows) in a quarter.
         let s = Scale::new(1080, 1.0);
-        let (mut one_line, mut half) = (false, false);
+        let mut cut_in = (false, false);
         let mut out = ctx.run_ui(RawInput::default(), |ui| {
             let (font, _) = note_type(CardLook::ALL[0], s);
             let width = place::card(frames(Layout::Three)[1], s).note.width();
-            one_line = cut(&text, width, measure(ui.painter(), &font)).contains('…');
-            half = lettered_note(&text, width * 0.5, s, measure(ui.painter(), &font)).1.contains('…');
+            let cut = |note: &str, k: f32| {
+                lettered_note(note, width * k, s, measure(ui.painter(), &font)).1.contains('…')
+            };
+            cut_in = (cut(&text, 0.5), cut(&note.narrow_text(), 0.25));
         });
         out.textures_delta.clear();
-        assert!(one_line && half, "{text:?}: cut on one line {one_line}, in half the box {half}");
+        assert_eq!(cut_in, (true, true), "{text:?} in half the box, its few-games form in a quarter");
     }
 
     #[test]
@@ -2120,12 +2156,8 @@ mod tests {
                             (place::card(frame, s).note.width(), measure(ui.painter(), &font));
                         let cut: Vec<&str> = notes
                             .iter()
-                            .filter(|(grade, note)| {
-                                let shown = match grade {
-                                    Grade::FewGames | Grade::Letter(_) => {
-                                        lettered_note(note, width, s, &measure).1
-                                    }
-                                };
+                            .filter(|(_, note)| {
+                                let shown = lettered_note(note, width, s, &measure).1;
                                 shown.contains('…')
                             })
                             .map(|(_, note)| note.as_str())

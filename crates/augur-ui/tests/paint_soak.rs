@@ -273,7 +273,8 @@ fn two_thousand_passes_keep_textures_galleys_memory_and_heap_flat() {
     let mut cut = cards_scene(54.2, "Builds Spellblade and every other style it starts on the way (2 of 3)");
     cut.cards[1].note = Some("Builds Ultimate Awakening chain (2 of 3)".into());
     cut.look.cards = 65;
-    // The scene paints a count kept after a cut name, so the soak times that branch.
+    // The scene paints a count kept after a cut name (checked once); the soak then times it with
+    // the notes kept in egui's memory.
     {
         fn walk(shape: &egui::Shape, texts: &mut Vec<String>) {
             match shape {
