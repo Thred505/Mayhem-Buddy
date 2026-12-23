@@ -6,8 +6,8 @@
 //!
 //! A pick screen shows three cards, or four with the Maestro Headliner. Four cards keep the
 //! three-card size and spacing, centered: the slots sit at -1, 0, 1 or -1.5, -0.5, 0.5, 1.5 card
-//! pitches from the middle. That is the community's measurement; Augur hasn't seen a four-card
-//! screen in a real game yet.
+//! pitches from the middle. That is the community's measurement; a four-card screen in a game
+//! (2026-12-22) read at those places.
 
 /// A rectangle in screen pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

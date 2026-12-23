@@ -909,7 +909,7 @@ mod tests {
         ];
         let (top, rows) = crate::geometry::band_rows(712);
         let row = (top as f32 + 0.5 * rows as f32) / 712.0;
-        // The band's lines are 0.1 of the band high: 0.03 of the capture.
+        // The band's lines are 0.1 of the band high: about 0.03 of the capture.
         let whole_line = |text: &str, x: f32, y: f32| Line { h: 0.03, ..line(text, x, y) };
         let whole = vec![
             whole_line("Mystic Punch", 0.14, row),

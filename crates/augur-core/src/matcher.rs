@@ -195,8 +195,9 @@ impl Matcher {
     /// With two cards found, the third title sits in the same row, in the free column. OCR often
     /// garbles a title of 7 letters or more, so a line there gets the lower `THIRD_CARD_BAR`. A
     /// line another title used up as its second line (`tail`) stands for that title, never for its
-    /// own name: a title split on the row whose join lost its column to a found card still reads by
-    /// its right part. (A wrapped title stands on the row by its last line already, `hits`.)
+    /// own name: a join that lost its column to a found card (a title split on the row, or wrapped)
+    /// still reads by its line on the row. (A wrapped title stands on the row by its last line
+    /// already, `hits`.)
     fn third_card(&self, lines: &[Line], tail: &[Option<Hit>], two: &[Card], pitch: f32) -> Option<Card> {
         let (a, b) = (two[0], two[1]);
         lines
@@ -252,9 +253,9 @@ impl Matcher {
     /// line it takes reads alone as no augment (the common case, "Symphony of" / "War"), as another
     /// augment, or as the same one but worse. That line is then the title's tail and no card of its
     /// own: "Infinite" / "Recursion" is never Recursion, while "Ok" / "Boomerang" still joins. A
-    /// title wrapped onto the line below stands on either line's row, as the same reading: the game
-    /// sets a two-line title's last line level with the one-line titles, so its first line sits
-    /// above the row. A speck of art read above a title adds nothing to it, so the title keeps its
+    /// title wrapped onto the line below stands on either line's row, as the same reading: pick
+    /// screens read in games set a two-line title's last line level with the one-line titles, so
+    /// its first line sits above the row. A speck of art read above a title adds nothing to it, so the title keeps its
     /// own reading and place.
     fn hits(&self, lines: &[Line], pitch: f32) -> (Vec<Hit>, Vec<Option<Hit>>) {
         let at =
@@ -283,8 +284,7 @@ impl Matcher {
                 (_, Some((j, t))) => {
                     (used[j], tail[j]) = (true, Some(t));
                     hits.push(t);
-                    // A title wrapped onto the line below also stands on that line's row: the game
-                    // sets a two-line title's last line level with the one-line titles.
+                    // A wrap: it stands on its last line's row too.
                     let n = &lines[j];
                     if n.y - l.y > l.h / 2.0 {
                         hits.push(Hit { card: Card { y: n.y, h: n.h, ..t.card }, ..t });
