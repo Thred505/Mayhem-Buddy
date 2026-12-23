@@ -198,6 +198,18 @@ done
 chains=$(awk -F'\t' '$3 == "run" { l = $4; gsub(/\[\[[^]]*\]\]/, "[[]]", l); if (l ~ / && / && l !~ /\|\| exit 1$/) print $1 ": " $4 }' "$view")
 none "no run line chains commands with && unless it ends with || exit 1" "$chains"
 
+# 8b. The report downloads an artifact only when the job that uploads it ran: no false "Artifact not found".
+dl=$(awk -F'\t' '
+  $1 == "report" && $2 > 0 && $3 == "key" {
+    if ($4 ~ /^ +(- )?if: /) { c = $4; sub(/^ +(- )?if: */, "", c); cnd[$2] = c }
+    if ($4 ~ /uses: actions\/download-artifact@/) d[$2] = 1
+    if ($4 ~ /^ +(name|pattern): /) { w = $4; sub(/^ +(name|pattern): */, "", w); what[$2] = w }
+  }
+  END { for (s in d) print what[s] " <- " cnd[s] }
+' "$view" | sort)
+expect "the report downloads only what ran" "$dl" "data-report <- needs.build.result != 'skipped'
+old-loader-* <- needs.old-loaders.result != 'skipped'"
+
 # 9. The publish job outlasts its read-back: the deadline, then up to one slow fetch a file on each of
 # the two refs, then five minutes for the checkout, the downloads and the push.
 rb=$(grep -oE 'READBACK_SECONDS:-[0-9]+' "$here/data-publish.sh" | head -1 | cut -d- -f2)
