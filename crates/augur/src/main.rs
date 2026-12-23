@@ -38,6 +38,8 @@ mod pixels;
 // Used by the Windows overlay window; on Linux its tests only.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod place;
+#[cfg(windows)]
+mod place_window;
 // Used by the game loop; on Linux its tests only.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod reader_log;
@@ -50,8 +52,6 @@ mod resources;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod run;
 // Read and saved by the Windows app; on Linux its tests only.
-#[cfg(windows)]
-mod place_window;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod settings_file;
 #[cfg(windows)]
