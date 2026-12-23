@@ -272,6 +272,7 @@ impl<'a> Runner<'a> {
             Made::InView => "",
             Made::Unread => ", with the cards unread",
             Made::Held => ", made while they were out of view",
+            Made::Before => ", made before they read",
         };
         format!("{at}{how}")
     }
