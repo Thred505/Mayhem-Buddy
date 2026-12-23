@@ -121,8 +121,14 @@ expect "no suite twice" "$(bash "$runner" --list | sort | uniq -d)" ""
 
 # 6. CI runs the runner, and no suite outside it.
 wf="$here/../.github/workflows/build.yml"
-expect "build.yml runs the runner" "$(grep -cxF '          bash scripts/script-tests.sh' "$wf")" 1
+expect "build.yml runs the runner" "$(grep -cE '^ +(run: )?bash scripts/script-tests\.sh$' "$wf")" 1
 expect "build.yml names no suite itself" "$(grep -cE 'scripts/[a-z-]+-test\.(sh|py)' "$wf")" 0
+# A red suite fails its step; the old-loader compile check is a step of its own, before it, so it is never hidden.
+expect "the Script tests step runs the runner only" \
+  "$(awk '/^      - name: Script tests$/ { getline; print; exit }' "$wf")" "        run: bash scripts/script-tests.sh"
+expect "the old-loader compile check comes first, as its own step" \
+  "$(grep -E '^      - name: (The old-loader test compiles|Script tests)$' "$wf" | sed 's/^ *- name: //' | tr '\n' '|')" \
+  "The old-loader test compiles|Script tests|"
 
 # 7. The Python suites make temp dirs only in ways that clean up: TemporaryDirectory with addCleanup (or a with).
 # The runner catches a leak on a path that runs; this catches one on a path no case reaches yet.

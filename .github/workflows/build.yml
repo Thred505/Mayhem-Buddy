@@ -61,13 +61,14 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked --workspace
-      - name: Script tests
+      # The Data workflow runs this test in older releases' checkouts; here it must at least compile.
+      - name: The old-loader test compiles
         run: |
-          bash scripts/script-tests.sh
-          # The Data workflow runs this test in older releases' checkouts; here it must at least compile.
           cp scripts/old-loader/old_loader.rs crates/augur-core/tests/old_loader.rs
           cargo test --locked -p augur-core --test old_loader --no-run
           rm crates/augur-core/tests/old_loader.rs
+      - name: Script tests
+        run: bash scripts/script-tests.sh
       - name: Rust crate notices are up to date
         run: python3 -I scripts/crate-notices.py --check
       - name: Lint for Windows
