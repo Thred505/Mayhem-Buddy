@@ -292,9 +292,15 @@ impl<'a> Runner<'a> {
     /// Start or stop recording clicks; say once a game when Windows refuses.
     fn listen(&mut self, env: &mut dyn Env, on: bool) {
         self.listening = on;
-        if !env.listen_clicks(on) && on && !self.hook_refused {
+        let hooked = env.listen_clicks(on);
+        if on {
+            self.tracker.clicks_seen(hooked);
+        }
+        if !hooked && on && !self.hook_refused {
             self.hook_refused = true;
-            self.say("The mouse hook was refused, so picks will be unknown");
+            self.say(
+                "The mouse hook was refused, so picks will be unknown, and a card left unread shows no mark until it reads",
+            );
         }
     }
 

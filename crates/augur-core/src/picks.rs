@@ -417,6 +417,8 @@ pub struct Tracker {
     /// none were up, or when the settled screen comes back.
     closed: Option<(Vec<Option<i64>>, usize)>,
     picks: Vec<Pick>,
+    /// The mouse hook gives no clicks (`clicks_seen`).
+    no_clicks: bool,
 }
 
 impl Tracker {
@@ -435,6 +437,12 @@ impl Tracker {
     /// the game's end: each time this is still that hidden screen, never the next one.
     pub fn closed(&self) -> Option<&[Option<i64>]> {
         self.closed.as_ref().map(|(slots, _)| slots.as_slice())
+    }
+
+    /// Whether the mouse hook gives clicks. Without them a card left unread can't be told rerolled from hovered,
+    /// so it shows no name until it reads.
+    pub fn clicks_seen(&mut self, seen: bool) {
+        self.no_clicks = !seen;
     }
 
     /// The cards are up and in view.
@@ -492,6 +500,7 @@ impl Tracker {
     /// screen (one per slot).
     pub fn seen(&mut self, slots: &[Option<i64>], frames: Vec<Rect>) -> Vec<Event> {
         let mut out = Vec::new();
+        let blind = self.no_clicks;
         if let Some(s) = self.screen.as_mut() {
             // A card that went unread since its reroll click counts with the name it had (`was`).
             let known = || s.slots.iter().zip(&s.was).map(|(a, w)| a.or(w.map(|w| w.id)));
@@ -607,10 +616,13 @@ impl Tracker {
                     }
                     // Unread since a click on its reroll button, the other cards read: it may be another card
                     // now. Its name goes; a choice of it made before that click goes too, as a reroll's does.
-                    (Some(from), None) if s.reroll.get(k).is_some_and(Option::is_some) => {
+                    // With no clicks to go by, any card left unread may be: its name goes without a word.
+                    (Some(from), None) if s.reroll.get(k).is_some_and(|r| r.is_some() || blind) => {
                         let r = s.reroll[k].take();
-                        (s.slots[k], s.was[k]) = (None, Some(Was { id: from, said: true }));
-                        out.push(Event::RerollUnread { slot: k, from });
+                        (s.slots[k], s.was[k]) = (None, Some(Was { id: from, said: r.is_some() }));
+                        if r.is_some() {
+                            out.push(Event::RerollUnread { slot: k, from });
+                        }
                         if r.is_some_and(|r| r.before) && s.chosen == Some(k) {
                             (s.chosen, s.tentative) = (None, 0);
                             s.moved_lost();
@@ -619,10 +631,14 @@ impl Tracker {
                     }
                     (None, Some(to)) => {
                         s.slots[k] = Some(to);
-                        if let Some(was) = s.was.get_mut(k) {
-                            *was = None;
+                        match s.was.get_mut(k).and_then(Option::take) {
+                            // Its name gone without a word: back the same, nothing to say; another, a reroll.
+                            Some(Was { id, said: false }) if id == to => {}
+                            Some(Was { id: from, said: false }) => {
+                                out.push(Event::Rerolled { slot: k, from, to })
+                            }
+                            _ => out.push(Event::ReadLate { slot: k, id: to }),
                         }
-                        out.push(Event::ReadLate { slot: k, id: to });
                     }
                     _ => {}
                 }
@@ -2108,6 +2124,35 @@ mod tests {
             t.seen(&[Some(7), Some(8), None], frames()),
             vec![Event::Rerolled { slot: 0, from: 1, to: 7 }, Event::ReadLate { slot: 1, id: 8 }]
         );
+    }
+
+    #[test]
+    fn with_no_clicks_an_unread_card_drops_its_name_silently() {
+        // Without the mouse hook a reroll can't be told from a hover: a card left unread shows no name until it reads.
+        let mut t = Tracker::default();
+        t.clicks_seen(false);
+        t.seen(&ABC, frames());
+        assert_eq!(t.seen(&[Some(1), None, Some(3)], frames()), vec![]);
+        assert_eq!(t.slots(), Some(vec![Some(1), None, Some(3)]));
+        assert_eq!(t.seen(&ABC, frames()), vec![], "the same name back says nothing");
+        assert_eq!(t.slots(), Some(ABC.to_vec()));
+        t.seen(&[Some(1), None, Some(3)], frames());
+        assert_eq!(
+            t.seen(&[Some(1), Some(9), Some(3)], frames()),
+            vec![Event::Rerolled { slot: 1, from: 2, to: 9 }],
+            "another name back is a reroll"
+        );
+        // The next set read at once, one card unread: still another screen.
+        t.seen(&[Some(1), None, Some(3)], frames());
+        assert_eq!(
+            t.seen(&[Some(4), Some(5), None], frames())[1],
+            Event::Shown(vec![Some(4), Some(5), None])
+        );
+        // With clicks again, the hover rule.
+        t.clicks_seen(true);
+        t.seen(&ABC, frames());
+        assert_eq!(t.seen(&[Some(1), None, Some(3)], frames()), vec![]);
+        assert_eq!(t.slots(), Some(ABC.to_vec()));
     }
 
     #[test]

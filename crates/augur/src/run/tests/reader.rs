@@ -814,7 +814,7 @@ fn says_once_per_game_that_the_mouse_hook_was_refused() {
     r.tick(&mut env, ms(t0, at + 500));
     assert!(r.tracker.cards_up(), "the same cards back");
     let game = this_game(&dir);
-    let line = "The mouse hook was refused, so picks will be unknown";
+    let line = "The mouse hook was refused, so picks will be unknown, and a card left unread shows no mark until it reads";
     assert_eq!(game.matches(line).count(), 1, "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }

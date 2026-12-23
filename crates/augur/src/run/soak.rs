@@ -791,9 +791,22 @@ fn partly_read_until<'a>(
     answers: &[(u64, Vec<Line>)],
     events: &[(u64, Option<(i32, i32)>)],
 ) -> Runner<'a> {
+    partly_read(ocr, dir, millis, answers, events, |_, _| {})
+}
+
+/// `partly_read_until`, with `setup` run on the runner and its world before the game starts.
+fn partly_read<'a>(
+    ocr: &'a Lines,
+    dir: &Path,
+    millis: u64,
+    answers: &[(u64, Vec<Line>)],
+    events: &[(u64, Option<(i32, i32)>)],
+    setup: impl FnOnce(&mut Runner<'a>, &mut Counted),
+) -> Runner<'a> {
     let t0 = Instant::now();
     let mut r = Runner::new(ocr, pack(), dir, t0);
     let mut e = Counted::default();
+    setup(&mut r, &mut e);
     in_game(&mut e.env, 77);
     e.env.window = Some(SMALL);
     let (base, w, h) = capture_of(&screen_sized(480, 270, true));
@@ -894,6 +907,23 @@ fn after_a_pick_the_next_screens_unread_card_is_said_too() {
     assert_eq!(r.tracker.picks(), &[Pick::Known(1)], "{}", read_log(&dir, "augur.log"));
     assert_eq!(still_unread(&dir).len(), 2);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn without_the_mouse_hook_a_card_gone_unread_shows_no_mark() {
+    // Three cards read, then card 3 unread: with no clicks to tell a reroll from a hover, its mark goes.
+    let ocr = Lines(RefCell::new(vec![]));
+    let three = vec![line("Mystic Punch", 0.26), line("Sneakerhead", 0.5), line("Symphony of War", 0.74)];
+    let answers = [(0, three), (3_000, two_names())];
+    for (hook, marks) in [(false, 2), (true, 3)] {
+        let dir = logs_dir(&format!("unread-hook-{hook}"));
+        let r = partly_read(&ocr, &dir, 5_000, &answers, &[], |r, e| {
+            r.swap_styles(super::tests::styles(), "built in", &[]);
+            e.env.refuse_hook = !hook;
+        });
+        assert_eq!(r.overlay().cards.len(), marks, "hook {hook}: {}", read_log(&dir, "augur.log"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[test]
