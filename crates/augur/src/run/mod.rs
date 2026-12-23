@@ -92,6 +92,7 @@ const UNREAD_SAY_EVERY: Duration = Duration::from_secs(60);
 /// once a pick: longer than the watch's one re-read of such a read (2 s), so a title still fading in
 /// says nothing.
 const UNREAD_SLOT_AFTER: Duration = Duration::from_secs(3);
+const _: () = assert!(UNREAD_SLOT_AFTER.as_millis() > crate::watch::PARTIAL_REUSE.as_millis());
 /// Those lines a game, so a game whose cards never read whole can't fill the log; and in each, at
 /// most this many of the column's lines, each cut to this many letters.
 const UNREAD_SLOT_LINES: u32 = 5;

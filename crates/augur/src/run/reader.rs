@@ -298,7 +298,9 @@ impl<'a> Runner<'a> {
     /// cards around it read (`slots`, this look's, in `layout` in a capture `w` by `h`), once a
     /// pick's screen and `UNREAD_SLOT_LINES` a game: the text of a title the reader can't read beside
     /// ones it can, kept in augur.log past the game's end. Rerolls of the other cards keep the
-    /// unread one, so they say nothing more; a slot that reads starts over.
+    /// unread one, so they say nothing more; a slot that reads starts over. A card rerolled straight
+    /// from one unread title to another says nothing more either: the first line names what was
+    /// read there.
     pub(super) fn unread_slots(
         &mut self,
         slots: &[Option<i64>],
@@ -563,9 +565,23 @@ fn lower_first(text: &str) -> String {
 /// A note as it reads after a comma. Only a note that starts with a word of ours loses its
 /// capital: a pair, a feed or a reason can start with a name or an acronym ("AP augment, you're
 /// AD"), and a goal starts with "+". A unique style's star stays in front ("✦ unlocks Kamikaze").
+pub(super) fn after_comma(note: &Note) -> String {
+    match note {
+        Note::Builds { .. } | Note::Unlocks { .. } => {
+            let text = note.text();
+            match text.strip_prefix(STAR) {
+                Some(rest) => format!("{STAR}{}", lower_first(rest)),
+                None => lower_first(&text),
+            }
+        }
+        Note::Goal { .. } | Note::Pair { .. } | Note::Feed { .. } | Note::Reason { .. } => note.text(),
+    }
+}
+
 /// The line said for card slot `k` still unread: what OCR read in its column of the title band
 /// (`lines`, places as fractions of a capture `w` by `h` in `layout`; none outside the cards' span),
-/// top to bottom, at most `UNREAD_TEXT_LINES` of them, each cut to `UNREAD_TEXT_CHARS` letters.
+/// top to bottom, each text once, at most `UNREAD_TEXT_LINES` of them, each cut to
+/// `UNREAD_TEXT_CHARS` letters.
 pub(super) fn unread_slot_line(k: usize, lines: &[Line], layout: Layout, w: u32, h: u32) -> String {
     let (top, rows) = band_rows(h);
     let band = top as f32 / h as f32..=(top + rows) as f32 / h as f32;
@@ -578,6 +594,9 @@ pub(super) fn unread_slot_line(k: usize, lines: &[Line], layout: Layout, w: u32,
         })
         .collect();
     column.sort_by(|a, b| a.y.total_cmp(&b.y));
+    // The band's and the whole capture's reading of one title, merged when the whole filled a slot.
+    let mut seen = std::collections::HashSet::new();
+    column.retain(|l| seen.insert(l.text.as_str()));
     let head = format!("Card {} still unread after {} s", k + 1, UNREAD_SLOT_AFTER.as_secs());
     if column.is_empty() {
         return format!("{head}; nothing read there");
@@ -598,19 +617,6 @@ pub(super) fn unread_slot_line(k: usize, lines: &[Line], layout: Layout, w: u32,
         n => format!(", +{n} more"),
     };
     format!("{head}; read there: {}{more}", shown.join(", "))
-}
-
-pub(super) fn after_comma(note: &Note) -> String {
-    match note {
-        Note::Builds { .. } | Note::Unlocks { .. } => {
-            let text = note.text();
-            match text.strip_prefix(STAR) {
-                Some(rest) => format!("{STAR}{}", lower_first(rest)),
-                None => lower_first(&text),
-            }
-        }
-        Note::Goal { .. } | Note::Pair { .. } | Note::Feed { .. } | Note::Reason { .. } => note.text(),
-    }
 }
 
 /// The looks between two clicks on the cards: "4 looks before (1 read, 1 unread, 2 without cards)".

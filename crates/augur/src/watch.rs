@@ -17,7 +17,7 @@ const REUSE_MAX: Duration = Duration::from_secs(10);
 const UNREAD_RETRY: Duration = Duration::from_secs(2);
 /// A read that left a card unread is trusted only this long the first time, then read once more:
 /// the card may read once the mouse moves off it or its title finishes fading in.
-const PARTIAL_REUSE: Duration = UNREAD_RETRY;
+pub(crate) const PARTIAL_REUSE: Duration = UNREAD_RETRY;
 /// After the pixel check has said no for this long in a row, the cards are read anyway, and again
 /// each time this long passes: in case it misses them on some screen (a resolution, HDR or colour
 /// setting nobody has tried). The full read is Hexsight's idea, its FULL_READ_EVERY

@@ -255,8 +255,8 @@ impl Matcher {
     /// own: "Infinite" / "Recursion" is never Recursion, while "Ok" / "Boomerang" still joins. A
     /// title wrapped onto the line below stands on either line's row, as the same reading: pick
     /// screens read in games set a two-line title's last line level with the one-line titles, so
-    /// its first line sits above the row. A speck of art read above a title adds nothing to it, so the title keeps its
-    /// own reading and place.
+    /// its first line sits above the row. A speck of art read above a title adds nothing to it, so
+    /// the title keeps its own reading and place.
     fn hits(&self, lines: &[Line], pitch: f32) -> (Vec<Hit>, Vec<Option<Hit>>) {
         let at =
             |l: &Line, id, x, score, matched| Hit { card: Card { id, x, y: l.y, h: l.h }, score, matched };

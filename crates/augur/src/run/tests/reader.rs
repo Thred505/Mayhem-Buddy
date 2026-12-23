@@ -1081,6 +1081,12 @@ fn an_unread_cards_line_names_what_ocr_read_in_its_column_top_to_bottom() {
         unread_slot_line(2, &lines, Layout::Three, 1536, 712),
         "Card 3 still unread after 3 s; nothing read there"
     );
+    // A title the band and the whole capture both read shows once.
+    let twice = [at("Take'em Down Down", 0.5, 0.405), at("Take'em Down Down", 0.502, 0.406)];
+    assert_eq!(
+        unread_slot_line(1, &twice, Layout::Three, 1536, 712),
+        "Card 2 still unread after 3 s; read there: \"Take'em Down Down\" (y 0.405)"
+    );
     // The combo tracker's line at the left edge, level with the titles, is no card's.
     let tracker = [at("Back To Basics chain", 0.03, 0.44)];
     assert_eq!(
@@ -1099,12 +1105,15 @@ fn an_unread_cards_line_names_what_ocr_read_in_its_column_top_to_bottom() {
 fn an_unread_cards_line_is_bounded() {
     // A garbled read can't flood the log: each text is cut to 40 characters (letters, not bytes),
     // and at most four lines show.
-    let long = "Ωx".repeat(100);
+    let text = |i: usize| format!("{i}{}", "Ωx".repeat(100));
     let lines: Vec<Line> =
-        (0..6).map(|i| Line { text: long.clone(), x: 0.5, y: 0.35 + 0.03 * i as f32, h: 0.03 }).collect();
+        (0..6).map(|i| Line { text: text(i), x: 0.5, y: 0.35 + 0.03 * i as f32, h: 0.03 }).collect();
     let said = unread_slot_line(1, &lines, Layout::Three, 1536, 712);
-    let cut: String = long.chars().take(40).collect();
-    assert_eq!(said.matches(&format!("\"{cut}…\"")).count(), 4, "{said}");
+    for i in 0..4 {
+        let cut: String = text(i).chars().take(40).collect();
+        assert!(said.contains(&format!("\"{cut}…\"")), "line {i}: {said}");
+    }
+    assert!(!said.contains("\"4"), "{said}");
     assert!(said.ends_with(", +2 more"), "{said}");
     assert!(said.chars().count() < 300, "{} letters: {said}", said.chars().count());
 }
