@@ -2,7 +2,8 @@
 # Builds data/ once and runs every check the manual refresh runs, then sorts the result:
 # <report-dir>/verdict.txt says publish or stop. Run from a clean checkout: a second build in the same
 # tree would bump the versions again. Exit 0 with a verdict; exit 2 when the script itself can't run
-# (a dirty tree, a compile error).
+# (a dirty tree, a compile error). A good build also writes data/sources/inputs.json, the record of the
+# inputs it was made from.
 # <report-dir> is an absolute path outside the checkout (a directory inside it would dirty the tree).
 # Env: CARGO_TARGET_DIR, AUGUR_DATA_BIN (the built binary), DECIDE_WHY (written to why.txt).
 # Tests: bash scripts/data-build-and-check-test.sh
@@ -50,6 +51,8 @@ echo $? > "$r/build.exit"
 bash "$ix" > "$r/sources-after.txt" 2> "$r/sources-after.log"
 cp "$before/sources/aramkit.json" "$r/before/sources/" 2> /dev/null
 if [[ $(cat "$r/build.exit") == 0 ]]; then
+  # What this build was made from; the check compares main's inputs with it (data-action.py inputs).
+  python3 -I scripts/data-action.py inputs --write data/sources/inputs.json || exit 2
   find data -type f | sort | xargs sha256sum > "$r/manifest.txt"
   { diff -r "$before" data > /dev/null && echo same || echo changed; } > "$r/same-as-before.txt"
   snap=$(mktemp -d) && cp -R data/. "$snap/" || exit 2

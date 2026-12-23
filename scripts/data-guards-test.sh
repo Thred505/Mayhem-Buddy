@@ -474,6 +474,27 @@ sv=$(jq .version "$tmp/after/styles.json")
 rv=$(jq .version "$tmp/after/reasons.json")
 want=$(printf '%s\n\nstyles v%s, reasons v%s' "Data: refresh for patch $patch (AramHex seq $seq)" "$sv" "$rv")
 if [[ $msg == "$want" ]]; then ok; else not_ok "message with moved versions" "$msg"; fi
+# A build whose only change is the record of its inputs says so; with any other change too, or with no
+# record before it, the message is as it was. Under a German locale too (diff's own line is matched).
+fresh
+printf '{"inputs": "%s"}\n' "$(printf 'b%.0s' {1..64})" >"$tmp/after/sources/inputs.json"
+msg=$("$guards" message "$tmp/before" "$tmp/after" || true)
+want=$(printf '%s\n\n%s' "Data: refresh for patch $patch (AramHex seq $seq)" "Only sources/inputs.json changed.")
+if [[ $msg == "$want" ]]; then ok; else not_ok "message for a record-only change" "$msg"; fi
+if locale -a 2>/dev/null | grep -qx 'de_DE.utf8'; then
+  msg=$(LANGUAGE=de LC_ALL=de_DE.utf8 "$guards" message "$tmp/before" "$tmp/after" || true)
+  if [[ $msg == "$want" ]]; then ok; else not_ok "message for a record-only change, German locale" "$msg"; fi
+else
+  echo "note: no de_DE.utf8 locale here, so the diff-locale check proves nothing on this machine"
+fi
+new_list
+msg=$("$guards" message "$tmp/before" "$tmp/after" || true)
+want=$(printf '%s\n\nstyles v%s' "Data: refresh for patch $patch (AramHex seq $seq)" "$(jq .version "$tmp/after/styles.json")")
+if [[ $msg == "$want" ]]; then ok; else not_ok "the record and the list changed: no record-only line" "$msg"; fi
+fresh
+rm "$tmp/before/sources/inputs.json"
+msg=$("$guards" message "$tmp/before" "$tmp/after" || true)
+if [[ $msg == "Data: refresh for patch $patch (AramHex seq $seq)" ]]; then ok; else not_ok "a new record is not record-only" "$msg"; fi
 
 # --- paths mode, in a throwaway repo ---
 g() {

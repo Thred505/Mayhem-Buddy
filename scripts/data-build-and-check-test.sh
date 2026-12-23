@@ -72,6 +72,7 @@ cat "$fix/build.txt"
 python3 -I "$fakes/fit-lines.py" data
 [[ -n \${FAKE_BUILD_EXTRA:-} ]] && echo "\$FAKE_BUILD_EXTRA"
 if [[ -n \${FAKE_BUILD_FAIL:-} ]]; then echo "error: the build failed"; exit 1; fi
+[[ -n \${FAKE_BUILD_SAME:-} ]] && exit 0
 python3 -I - << 'PY'
 import json, struct
 s = json.load(open("data/styles.json", encoding="utf-8"))
@@ -99,11 +100,13 @@ chmod +x "$fakes"/*
 mk() {
   local d="$tmp/$1"
   mkdir -p "$d" && git clone -q "$repo" "$d/repo" || return 1
-  cp "$here/data-build-and-check.sh" "$d/repo/scripts/" || return 1
+  cp "$here/data-build-and-check.sh" "$here/data-action.py" "$here/data-guards.sh" "$here/data-guards-test.sh" \
+    "$d/repo/scripts/" || return 1
+  cp "$repo/data/sources/inputs.json" "$d/repo/data/sources/" 2> /dev/null
   if [[ ${2:-} != real ]]; then
     printf '#!/usr/bin/env bash\necho "data-guards-test: stubbed"\n' > "$d/repo/scripts/data-guards-test.sh"
   fi
-  (cd "$d/repo" && git add -A scripts && git -c user.name=t -c user.email=t@example.com commit -qm scripts --allow-empty) || return 1
+  (cd "$d/repo" && git add -A scripts data && git -c user.name=t -c user.email=t@example.com commit -qm scripts --allow-empty) || return 1
 }
 # run <name> [VAR=value...]: runs the script in the clone; out.txt has stdout, code.txt its exit code.
 run() {
@@ -184,6 +187,34 @@ check "the command line is inside the markers" bash -c "
   awk '/^::stop-commands::/ {on=1; next} /^::[0-9a-f]+::\$/ {on=0; next} /^::warning::x\$/ {print on ? \"in\" : \"out\"}' '$tmp/cmd/out.txt' | sort -u | grep -qx in &&
   ! awk '/^::stop-commands::/ {on=1; next} /^::[0-9a-f]+::\$/ {on=0; next} /^::warning::x\$/ {print on ? \"in\" : \"out\"}' '$tmp/cmd/out.txt' | grep -qx out"
 check "the markers pair up" bash -c "[[ \$(grep -c '^::stop-commands::' '$tmp/cmd/out.txt') == \$(grep -c '^::[0-9a-f]\{16\}::\$' '$tmp/cmd/out.txt') ]]"
+
+# 8. A good build writes the record of what it was made from, before the manifest; a failed one doesn't.
+want=$(cd "$tmp/clean/repo" && python3 -I scripts/data-action.py inputs)
+expect "the build wrote the inputs record" "$(cat "$tmp/clean/repo/data/sources/inputs.json")" "{\"inputs\": \"$want\"}"
+check "the manifest has the record as written" grep -qx "$(cd "$tmp/clean/repo" && sha256sum data/sources/inputs.json)" "$tmp/clean/report/manifest.txt"
+check "a failed build leaves the record as committed" bash -c "cd '$tmp/fail/repo' && git diff --quiet -- data/sources/inputs.json"
+
+# 9. A build that changes nothing: with the record already right it is unchanged; with an old record the
+# record alone changes, and that publishes (the check would otherwise build again every day).
+mk settled && (cd "$tmp/settled/repo" && python3 -I scripts/data-action.py inputs --write data/sources/inputs.json &&
+  git add data && git -c user.name=t -c user.email=t@example.com commit -qm record)
+run settled FAKE_BUILD_SAME=1
+expect "nothing new, record right: same" "$(cat "$tmp/settled/report/same-as-before.txt")" same
+expect "nothing new, record right: unchanged" "$(verdict settled)" unchanged "$(cat "$tmp/settled/report/report.md" 2> /dev/null)"
+mk stale && (cd "$tmp/stale/repo" && printf '{"inputs": "%064d"}\n' 0 > data/sources/inputs.json &&
+  git add data && git -c user.name=t -c user.email=t@example.com commit -qm "an old record")
+run stale FAKE_BUILD_SAME=1
+expect "nothing new, old record: changed" "$(cat "$tmp/stale/report/same-as-before.txt")" changed
+expect "nothing new, old record: publish" "$(verdict stale)" publish "$(cat "$tmp/stale/report/report.md" 2> /dev/null)"
+check "nothing new, old record: the message says so" grep -qx 'Only sources/inputs.json changed.' "$tmp/stale/report/message.txt"
+
+# 10. No record in data/ (a deleted seed): the build's record is a file the old data lacks; guard 5 stops it.
+mk noseed && (cd "$tmp/noseed/repo" && git rm -q data/sources/inputs.json &&
+  git -c user.name=t -c user.email=t@example.com commit -qm noseed)
+run noseed
+expect "no record before the build: stop" "$(verdict noseed)" stop
+check "no record before the build: guard 5 names it" \
+  grep -qx 'FAIL 5 only known files: new: ./sources/inputs.json' "$tmp/noseed/report/guards.txt"
 
 printf 'data-build-and-check-test: %d passed, %d failed\n' "$passed" "$failed"
 ((failed == 0))

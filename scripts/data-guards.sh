@@ -14,6 +14,8 @@
 #      Forgot, and the build already ran? Take it from git instead:
 #        before=$(mktemp -d)/data && git archive "$base" data | tar -x -C "$(dirname "$before")"
 #   3. Rebuild from every source:  cargo run --release -p augur-data -- build
+#      Then record what it was built from, as the Data workflow's build does (its check compares main's
+#      inputs with it):  python3 -I scripts/data-action.py inputs --write data/sources/inputs.json
 #      A failed build leaves data/ as it was, except sources/aramkit.json, which it keeps so the
 #      next build resumes. Run it again.
 #      "ARAMKit …: … Its format may have changed" stops the build: compare a champion file of
@@ -73,12 +75,14 @@
 #        bad=$(mktemp -d) && git archive "$base" data | tar -x -C "$bad"
 #        good=$(mktemp -d) && git archive <good-commit> data | tar -x -C "$good"
 #        git checkout <good-commit> -- data
-#      The hand files (styles.edits.json, tags.edits.json, sources/card-text.json) and
-#      sources/aramkit.json go back too: re-apply hand edits made since <good-commit> after the
-#      rollback commit (step 7), in a commit of their own (they reach styles.json at the next
-#      refresh's build; leave out one that caused the bad data). A file the bad push added stays:
-#      git rm it. Except sources/card-text.json: a <good-commit> from before the record has none,
-#      so keep main's (the build and the tests need it) and cp it into "$good/data" before step 4.
+#      The hand files (styles.edits.json, tags.edits.json, sources/card-text.json),
+#      sources/aramkit.json and sources/inputs.json go back too: re-apply hand edits made since
+#      <good-commit> after the rollback commit (step 7), in a commit of their own (they reach
+#      styles.json at the next refresh's build; leave out one that caused the bad data). A file the
+#      bad push added stays: git rm it. Except sources/card-text.json and sources/inputs.json: a
+#      <good-commit> from before them has none, so keep main's and cp it into "$good/data" before
+#      step 4 (the build and the tests need card-text.json; set inputs.json to {"inputs": ""} so the
+#      next check builds once).
 #      Augur refuses a play-style list or card reasons that keep under a quarter of the styles or
 #      lines it holds, and newer Augurs a list under a quarter of its champions. Guard 7 FAILs a
 #      publish that more than doubles them, so a rollback over one or two publishes stays inside
@@ -491,6 +495,12 @@ message_mode() {
     if [[ $old != "$new" ]]; then moved+="${moved:+, }$f v$new"; fi
   done
   if [[ -n $moved ]]; then printf '\n%s\n' "$moved"; fi
+  # A rebuild that changed only the record of its inputs (data-action.py inputs) says so. LC_ALL=C: diff's
+  # line is matched as written, and other locales translate it.
+  local only="Files $before/sources/inputs.json and $after/sources/inputs.json differ"
+  if [[ $(LC_ALL=C diff -rq "$before" "$after") == "$only" ]]; then
+    printf '\nOnly sources/inputs.json changed.\n'
+  fi
 }
 
 usage() {

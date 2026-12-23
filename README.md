@@ -28,6 +28,7 @@ Augur checks AramHex and this repo for newer data (and CommunityDragon for a new
 champion lists), shows what it downloads, and keeps it in `%LOCALAPPDATA%\Augur\data`.
 
     cargo run -p augur-data -- build      # re-download everything, rewrite data/ (about 65 MB)
+    python3 -I scripts/data-action.py inputs --write data/sources/inputs.json   # record what it was built from
     cargo run -p augur-data -- score Annie "Magic Missile" "Giant Slayer" --picked "Hand of Baron"
 
 Rebuild once per patch, then commit `data/`.
