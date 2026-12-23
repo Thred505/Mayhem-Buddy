@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Checks .github/workflows/data.yml for what its safety rests on: the pinned actions, the permissions,
-# the triggers, no expression inside a run block, and the settings every job and step must carry.
-# Plain grep and awk on the file. Run: bash scripts/data-workflow-test.sh [<workflow file>]
+# the triggers, no expression inside a run block, and the settings every job and step must carry; and that
+# every job in build.yml has a timeout too.
+# Plain grep and awk on the files. Run: bash scripts/data-workflow-test.sh [<workflow file> [<build workflow file>]]
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 wf=${1:-$here/../.github/workflows/data.yml}
@@ -134,6 +135,19 @@ for j in $jobs; do
     not_ok "$j has timeout-minutes"
   fi
 done
+
+# 6b. build.yml's jobs have timeouts too: a hung job would hold a tag's release for GitHub's 6 h default.
+bw=${2:-$here/../.github/workflows/build.yml}
+bjobs=$(awk '/^jobs:/ { j = 1; next } /^[^ #]/ { j = 0 } j && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { sub(/^ +/, ""); sub(/:.*/, ""); printf "%s ", $0 }' "$bw")
+expect "build.yml's jobs" "$bjobs" "build on-main windows release "
+untimed=$(awk '
+  /^jobs:/ { j = 1; next }
+  /^[^ #]/ { j = 0 }
+  j && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { if (job != "" && !t) print job; job = $1; sub(/:$/, "", job); t = 0; next }
+  j && /^    timeout-minutes: [0-9]+[[:space:]]*$/ { t = 1 }
+  END { if (job != "" && !t) print job }
+' "$bw")
+none "every build.yml job has timeout-minutes" "$untimed"
 
 # 7. Per step: checkouts keep no credentials (but publish's), uploads overwrite, run steps use bash.
 steps=$(awk -F'\t' '

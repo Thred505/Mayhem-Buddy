@@ -21,6 +21,8 @@ jobs:
   build:
     name: Test and build augur.exe and augur-app.exe
     runs-on: ubuntu-24.04
+    # A tag's build (no cache) takes about 15 min; a hang would otherwise hold the run for GitHub's 6 h default.
+    timeout-minutes: 60
     env:
       # mise only uses a project's mise.toml once it is trusted.
       MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
@@ -96,6 +98,8 @@ jobs:
     # The release needs this job, so a red Windows job publishes nothing.
     needs: windows
     runs-on: ubuntu-24.04
+    # A hang here would hold the tag's release for GitHub's 6 h default.
+    timeout-minutes: 10
     steps:
       # Every branch and tag, so the check can see main's history.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -136,6 +140,8 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [build, on-main]
     runs-on: ubuntu-24.04
+    # Downloads, signing and the upload take well under a minute; a hang would otherwise run for 6 h.
+    timeout-minutes: 15
     # Holds the secret AUGUR_SIGNING_KEY; its rule lets only v* tags in.
     environment: release
     permissions:
