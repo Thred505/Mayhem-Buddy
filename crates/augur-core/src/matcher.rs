@@ -195,7 +195,8 @@ impl Matcher {
     /// With two cards found, the third title sits in the same row, in the free column. OCR often
     /// garbles a title of 7 letters or more, so a line there gets the lower `THIRD_CARD_BAR`. A
     /// line another title used up as its second line (`tail`) stands for that title, never for its
-    /// own name: a wrapped title whose first line sits above the row still reads there.
+    /// own name: a title split on the row whose join lost its column to a found card still reads by
+    /// its right part. (A wrapped title stands on the row by its last line already, `hits`.)
     fn third_card(&self, lines: &[Line], tail: &[Option<Hit>], two: &[Card], pitch: f32) -> Option<Card> {
         let (a, b) = (two[0], two[1]);
         lines
@@ -251,8 +252,10 @@ impl Matcher {
     /// line it takes reads alone as no augment (the common case, "Symphony of" / "War"), as another
     /// augment, or as the same one but worse. That line is then the title's tail and no card of its
     /// own: "Infinite" / "Recursion" is never Recursion, while "Ok" / "Boomerang" still joins. A
-    /// speck of art read above a title adds nothing to it, so the title keeps its own reading and
-    /// place.
+    /// title wrapped onto the line below stands on either line's row, as the same reading: the game
+    /// sets a two-line title's last line level with the one-line titles, so its first line sits
+    /// above the row. A speck of art read above a title adds nothing to it, so the title keeps its
+    /// own reading and place.
     fn hits(&self, lines: &[Line], pitch: f32) -> (Vec<Hit>, Vec<Option<Hit>>) {
         let at =
             |l: &Line, id, x, score, matched| Hit { card: Card { id, x, y: l.y, h: l.h }, score, matched };
@@ -280,6 +283,12 @@ impl Matcher {
                 (_, Some((j, t))) => {
                     (used[j], tail[j]) = (true, Some(t));
                     hits.push(t);
+                    // A title wrapped onto the line below also stands on that line's row: the game
+                    // sets a two-line title's last line level with the one-line titles.
+                    let n = &lines[j];
+                    if n.y - l.y > l.h / 2.0 {
+                        hits.push(Hit { card: Card { y: n.y, h: n.h, ..t.card }, ..t });
+                    }
                 }
                 (Some(one), _) => hits.push(one),
                 (None, _) => {}
@@ -820,9 +829,8 @@ pub(crate) mod tests {
 
     #[test]
     fn a_wrapped_title_that_starts_above_the_row_reads_as_its_title_not_its_tail() {
-        // A two-line title whose first line sits above the one-line titles: the join falls off the
-        // row, and its tail on the row stands for it as the third card, never for its own name
-        // (Recursion).
+        // A two-line title whose first line sits above the one-line titles: the join stands on the
+        // row by its last line, and that line is never a card of its own name (Recursion).
         for (head, tail, id) in [("Infinite", "Recursion", 3), ("Ok", "Boomerang", 17)] {
             let lines = with_right(vec![line(head, 0.74, 0.405), line(tail, 0.738, 0.44)]);
             assert_eq!(ids(wraps().find(&lines)), vec![1, 2, id], "{head} / {tail}");
@@ -889,6 +897,117 @@ pub(crate) mod tests {
                 assert!(found.contains(&1) && found.contains(&2), "{odd:?}: {found:?}");
             }
         }
+    }
+
+    /// The names of a four-card offer from a game (2026-12-22), with DOOM and another long title.
+    fn offer() -> Matcher {
+        Matcher::new(
+            [
+                (12, "Take'em Down Down Down"),
+                (13, "DOOM"),
+                (14, "Pursuit of Haste"),
+                (19, "Upgrade Infinity Edge"),
+                (20, "Critical Rhythm"),
+                (21, "Empowered By The Faithful"),
+            ]
+            .into_iter(),
+        )
+    }
+
+    /// A four-card screen's other three cards, read cleanly in slots 1, 3 and 4 (places in a 16:9
+    /// capture), then what OCR read in slot 2.
+    fn four_with_second(second: Vec<Line>) -> Vec<Line> {
+        let mut lines = vec![
+            line("Upgrade Infinity Edge", 0.141, 0.44),
+            line("Critical Rhythm", 0.620, 0.44),
+            line("Pursuit of Haste", 0.859, 0.44),
+        ];
+        lines.extend(second);
+        lines
+    }
+
+    #[test]
+    fn a_title_wrapped_onto_the_row_reads_beside_three_cards() {
+        // A two-line title ends level with the one-line titles. Placed at its first line, the join
+        // sat above the row: on three cards the free column's tail rule read it, on four (three read
+        // beside it) nothing did. The first line may sit anywhere a second line is looked for.
+        for (head, tail) in [("Take'em Down Down", "Down"), ("Take'em Down", "Down Down")] {
+            for above in [0.035, 0.04, 0.05, 0.07] {
+                let lines = four_with_second(vec![line(head, 0.38, 0.44 - above), line(tail, 0.38, 0.44)]);
+                let found = offer().find(&lines);
+                let at: Vec<(i64, f32)> = found.iter().map(|c| (c.id, c.y)).collect();
+                assert_eq!(at, [(19, 0.44), (12, 0.44), (20, 0.44), (14, 0.44)], "{head} / {tail}, {above}");
+            }
+        }
+    }
+
+    #[test]
+    fn on_four_cards_a_title_wrapped_onto_the_row_is_never_its_last_lines_name() {
+        // The last line read alone is an augment of its own (Boomerang is Ok Boomerang at 0.82,
+        // Recursion is Recursion). Beside three read cards no free-column rule hides a wrong
+        // reading: the card is the whole title.
+        for (head, tail, id) in [("Ok", "Boomerang", 17), ("Infinite", "Recursion", 3)] {
+            let lines = vec![
+                line("Mystic Punch", 0.141, 0.44),
+                line("Sneakerhead", 0.620, 0.44),
+                line("Pursuit of Haste", 0.859, 0.44),
+                line(head, 0.38, 0.405),
+                line(tail, 0.38, 0.44),
+            ];
+            assert_eq!(ids(wraps().find(&lines)), vec![1, id, 2, 14], "{head} / {tail}");
+        }
+    }
+
+    #[test]
+    fn two_titles_wrapped_onto_the_row_leave_the_one_line_title_on_it() {
+        // Wrapped the same way on three cards, the two first lines made a row of their own and the
+        // one-line title fell off it.
+        let lines = vec![
+            line("Take'em Down Down", 0.26, 0.405),
+            line("Down", 0.26, 0.44),
+            line("Empowered By The", 0.50, 0.405),
+            line("Faithful", 0.50, 0.44),
+            line("Pursuit of Haste", 0.74, 0.44),
+        ];
+        assert_eq!(ids(offer().find(&lines)), vec![12, 21, 14]);
+    }
+
+    #[test]
+    fn on_four_cards_part_of_a_long_title_is_still_no_card() {
+        // No bar moved: a lone "Down" or "Down Down" in slot 2 is neither DOOM nor Take'em Down
+        // Down Down.
+        for second in ["Down", "Down Down"] {
+            let lines = four_with_second(vec![line(second, 0.38, 0.44)]);
+            assert_eq!(ids(offer().find(&lines)), vec![19, 20, 14], "{second}");
+        }
+    }
+
+    #[test]
+    fn a_title_wrapped_from_the_row_keeps_its_first_lines_place() {
+        // Wrapped the other ways: the first line on the row and the last under it, or the two
+        // around the row. The card stays at its first line.
+        for (head_y, tail_y) in [(0.44, 0.475), (0.4275, 0.4525)] {
+            let lines =
+                four_with_second(vec![line("Take'em Down Down", 0.38, head_y), line("Down", 0.38, tail_y)]);
+            let found = offer().find(&lines);
+            assert_eq!(found.iter().map(|c| c.id).collect::<Vec<_>>(), vec![19, 12, 20, 14]);
+            assert_eq!(found[1].y, head_y, "{head_y} / {tail_y}");
+        }
+    }
+
+    #[test]
+    fn a_split_title_whose_middle_falls_in_a_found_column_reads_by_its_right_part() {
+        // OCR split the free card's title on the row, its left part close to the middle card: the
+        // join's middle merges into that card's column, so the row keeps two, and the right part,
+        // a tail of that join, stands for the title as the third card. Read alone it would be
+        // Recursion.
+        let lines = vec![
+            line("Mystic Punch", 0.26, 0.44),
+            line("Sneakerhead", 0.50, 0.44),
+            line("Infinite", 0.555, 0.44),
+            line("Recursion", 0.625, 0.44),
+        ];
+        assert_eq!(ids(wraps().find(&lines)), vec![1, 2, 3]);
     }
 
     /// Names that shape to fewer than three letters, or to another id's shape.
