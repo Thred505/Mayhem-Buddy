@@ -5,6 +5,7 @@
 use super::tests::{CLIENT_576, FakeEnv, bench_pack, logs_dir, ms, pack, read_log, this_game};
 use super::*;
 use crate::watch::tests::{bands_differ, capture_of, line, retitled, screen_sized, screen_with_cards};
+use augur_core::geometry::card_frames;
 use augur_core::matcher::Line;
 use augur_core::pack::{Augment, Rarity};
 use augur_core::reader::Warm;
@@ -151,9 +152,12 @@ impl Env for Counted {
 const FRONT: Window = Window { rect: Rect { x: 0, y: 0, w: 1920, h: 1080 }, foreground: true };
 /// A 480x270 game: a look costs a tenth of a 1080p one in a debug build, so fifty games stay quick.
 const SMALL: Window = Window { rect: Rect { x: 0, y: 0, w: 480, h: 270 }, foreground: true };
-/// Clicks on SMALL: the left and middle cards, and the corner.
+/// Clicks on SMALL: the left, middle and right cards, and the corner.
 const LEFT_CARD: (i32, i32) = (148, 112);
 const MIDDLE_CARD: (i32, i32) = (240, 112);
+const RIGHT_CARD: (i32, i32) = (332, 112);
+/// Under the right card on SMALL: its reroll button.
+const RIGHT_REROLL: (i32, i32) = (332, 185);
 const CORNER: (i32, i32) = (25, 25);
 
 fn lockfile(port: u16) -> Lockfile {
@@ -926,19 +930,36 @@ fn without_the_mouse_hook_a_card_gone_unread_shows_no_mark() {
     }
 }
 
+/// The play styles in place, so the overlay has its marks.
+fn styled(r: &mut Runner, _: &mut Counted) {
+    r.swap_styles(super::tests::styles(), "built in", &[]);
+}
+
 #[test]
 fn a_card_slot_that_reads_starts_over() {
-    // Card 3 unread (said), then read, then unread again (its own reroll brought a new card, the two
-    // others stay): said again, 3 s after it went unread, not at once.
+    // Card 3 unread (said), then read, then its reroll clicked and unread again (a new card, the two others
+    // stay): its mark goes, a pick of it is unknown, and it's said again 3 s after it went unread, not at once.
     let ocr = Lines(RefCell::new(vec![]));
     let three = vec![line("Mystic Punch", 0.26), line("Sneakerhead", 0.5), line("Symphony of War", 0.74)];
     let answers = [(0, two_names()), (5_000, three), (9_000, two_names())];
+    let reroll = [(8_500, Some(RIGHT_REROLL))];
+    let marks = logs_dir("partly-read-again-marks");
+    let r = partly_read(&ocr, &marks, 10_000, &answers, &reroll, styled);
+    let frames: Vec<Rect> = r.overlay().cards.iter().map(|c| c.frame).collect();
+    let client = Rect { x: 0, y: 0, ..SMALL.rect };
+    assert_eq!(frames, card_frames(client, Layout::Three)[..2], "{}", read_log(&marks, "augur.log"));
     let early = logs_dir("partly-read-again-early");
-    partly_read_until(&ocr, &early, 11_900, &answers, &[]);
+    partly_read(&ocr, &early, 11_900, &answers, &reroll, styled);
     assert_eq!(still_unread(&early).len(), 1);
+    // After its second line, card 3 clicked and the cards gone: an unknown pick, never the card it replaced.
     let dir = logs_dir("partly-read-again");
-    partly_read_until(&ocr, &dir, 20_000, &answers, &[]);
-    assert_eq!(still_unread(&dir).len(), 2);
+    let events = [(8_500, Some(RIGHT_REROLL)), (12_500, Some(RIGHT_CARD)), (13_000, None)];
+    let r = partly_read(&ocr, &dir, 20_000, &answers, &events, styled);
+    let log = read_log(&dir, "augur.log");
+    assert_eq!(still_unread(&dir).len(), 2, "{log}");
+    assert_eq!(r.tracker.picks(), &[Pick::Unknown], "{log}");
+    assert!(log.contains("Reroll, card 3: Symphony of War -> (unread). Cards: "), "{log}");
+    let _ = std::fs::remove_dir_all(&marks);
     let _ = std::fs::remove_dir_all(&early);
     let _ = std::fs::remove_dir_all(&dir);
 }
