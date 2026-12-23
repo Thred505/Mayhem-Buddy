@@ -307,8 +307,8 @@ fn a_second_set_right_after_a_pick_gets_its_own_marks() {
 fn two_sets_back_to_back_the_second_gets_its_marks_as_soon_as_it_reads() {
     // Two augment picks in a row: card 1 clicked, two looks as one set goes and the next comes
     // (unread, each band different), then the next set. No marks until it reads, then its own at
-    // that very look. After two unread reads in a row the reader waits up to 2 s (`UNREAD_RETRY`)
-    // before it reads again: that sets when the read comes, not the marks' rule.
+    // that very look. After a click, a band unlike the last unread one is read 400 ms after that read,
+    // so the next set reads at 1000 ms, not 2 s on.
     let dir = logs_dir("overlay-back-to-back");
     let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
     let t0 = Instant::now();
@@ -330,7 +330,7 @@ fn two_sets_back_to_back_the_second_gets_its_marks_as_soon_as_it_reads() {
     let mut at = 600;
     while r.tracker.slots() != Some(vec![Some(2), Some(4), Some(3)]) {
         assert!(r.overlay().cards.is_empty(), "{at} ms: no marks while the next set isn't read");
-        assert!(at < 2_600, "read within 2 s of the last unread read (600 ms)");
+        assert!(at < 1_000, "read 400 ms after the last unread read (600 ms)");
         tick_until(&mut r, &mut env, t0, at, at + 200);
         at += 200;
     }
@@ -416,6 +416,50 @@ fn a_click_the_next_set_shows_wasn_t_its_pick_goes_back_to_the_cards_before() {
         "The click made before these cards read was on the cards before them: picked Sneakerhead there\n";
     assert!(game.contains(line), "{game}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The OCR reads over 6 s of unread looks at the cards' frame while dead, after a click on card 1 (or
+/// none) and two looks without the cards: each look the next of `bands` (the title band's shade).
+fn reads_over_unread_looks(name: &str, click: bool, bands: &[u8]) -> u32 {
+    let dir = logs_dir(name);
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, true, true);
+    r.tick(&mut env, t0);
+    if click {
+        click_card(&mut env, CLIENT, 0);
+    }
+    tick_until(&mut r, &mut env, t0, 0, 200);
+    env.screen = Some(screen_of(&env, false));
+    tick_until(&mut r, &mut env, t0, 200, 600);
+    // Each band's screen built once: building one is most of the test's time.
+    let screens: Vec<Vec<u8>> = bands.iter().map(|&v| band_at_client(v).0).collect();
+    let before = r.reader.reads();
+    let mut at = 600;
+    for screen in screens.iter().cycle().take(30) {
+        ocr.0.borrow_mut().clear();
+        env.screen = Some(screen.clone());
+        tick_until(&mut r, &mut env, t0, at, at + 200);
+        at += 200;
+    }
+    assert!(r.tracker.cards_up(), "{name}: still up, unread");
+    let _ = std::fs::remove_dir_all(&dir);
+    r.reader.reads() - before
+}
+
+#[test]
+fn after_a_click_a_screen_left_unread_costs_at_most_five_early_reads() {
+    // The shop while dead after a pick, its scene moving behind (a band of its own each look): with no click
+    // (a hover) the reads come as before, at 800, 1000, 3000 and 5000 ms; after one, five more at most:
+    // 1400, 1800, 2200, 2600, 3000 (where the 2 s retry fell anyway), then 5000.
+    // Lillia's shard cards (the 2026-12-21 log) as the tests draw them hold still: no early read.
+    let moving = [255, 0, 128];
+    assert_eq!(reads_over_unread_looks("unread-moving-no-click", false, &moving), 4);
+    assert_eq!(reads_over_unread_looks("unread-still-no-click", false, &[255]), 3);
+    assert_eq!(reads_over_unread_looks("unread-still-click", true, &[255]), 3);
+    assert_eq!(reads_over_unread_looks("unread-moving-click", true, &moving), 8);
 }
 
 #[test]

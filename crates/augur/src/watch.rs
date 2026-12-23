@@ -18,6 +18,13 @@ const UNREAD_RETRY: Duration = Duration::from_secs(2);
 /// A read that left a card unread is trusted only this long the first time, then read once more:
 /// the card may read once the mouse moves off it or its title finishes fading in.
 pub(crate) const PARTIAL_REUSE: Duration = UNREAD_RETRY;
+/// After a click on the cards, with the last look unread (`Watch::read_soon`): a band unlike the last
+/// unread one is read this long after that read, not after `UNREAD_RETRY`, so a set that follows the pick
+/// reads soon after it's up.
+const SOON_GAP: Duration = Duration::from_millis(400);
+/// Such early reads until the cards read again: what a screen that keeps changing after a pick (the
+/// shop's scene moving, the shard cards) can cost on top of the 2 s retry.
+const SOON_READS: u8 = 5;
 /// After the pixel check has said no for this long in a row, the cards are read anyway, and again
 /// each time this long passes: in case it misses them on some screen (a resolution, HDR or colour
 /// setting nobody has tried). The full read is Hexsight's idea, its FULL_READ_EVERY
@@ -28,7 +35,8 @@ const FULL_READ_EVERY: Duration = Duration::from_secs(30);
 pub enum Seen {
     NoCards,
     /// Nothing to do: the same band as a recent read, an unread band tried a moment ago, or any
-    /// band shortly after two unread looks in a row.
+    /// band shortly after two unread looks in a row; after a click, a changed band sooner
+    /// (`Watch::read_soon`).
     Same,
     /// The cards read. `overruled` is true when a full read found every card though the pixel check
     /// said no: from then on the pixel check is skipped, and the cards count as up until a read
@@ -62,6 +70,10 @@ pub struct Watch {
     unread_reads: u8,
     /// The unread looks in a row, of any band.
     unread_streak: u8,
+    /// A card was clicked and the last look was unread (`read_soon`).
+    soon: bool,
+    /// The early reads made since the cards last read. Kept when the cards go.
+    soon_reads: u8,
     /// Since when the pixel check has said no in a row with no full read: its first "no" after a
     /// "yes", after an overrule or at the Watch's first look, or the last full read. Kept when the
     /// cards go, so the first look after they go (maybe still fading out) is never a full read.
@@ -105,6 +117,14 @@ impl Watch {
         self.read_text
     }
 
+    /// Whether a card was chosen and the last look found cards it couldn't read, before each look. Then a
+    /// band unlike the last unread one is read `SOON_GAP` after that read, `SOON_READS` times at most until
+    /// the cards read again, rather than after `UNREAD_RETRY`: the next set may be up. The same band still
+    /// waits: its pixels read the same.
+    pub fn read_soon(&mut self, on: bool) {
+        self.soon = on;
+    }
+
     #[allow(clippy::too_many_arguments)] // as `look`
     fn look_at(
         &mut self,
@@ -141,15 +161,23 @@ impl Watch {
         let unread_recent = self
             .unread
             .is_some_and(|(k, at)| since(at) < UNREAD_RETRY && (k == key || self.unread_streak >= 2));
-        if read_fresh || unread_recent {
+        // After a click, a band unlike the last unread one: the next set may be up.
+        let soon = unread_recent
+            && self.soon
+            && self.soon_reads < SOON_READS
+            && self.unread.is_some_and(|(k, at)| k != key && since(at) >= SOON_GAP);
+        if read_fresh || (unread_recent && !soon) {
             return Seen::Same;
+        }
+        if soon {
+            self.soon_reads += 1;
         }
         let r = read_cards(ocr, m, bgra, w, h);
         // A full read counts only with every card of its layout read: a false one would need a
         // whole row of augment names on a screen without cards.
         let up = if full_read { r.slots.iter().all(Option::is_some) } else { r.cards_up() };
         if up {
-            (self.unread, self.unread_reads, self.unread_streak) = (None, 0, 0);
+            (self.unread, self.unread_reads, self.unread_streak, self.soon_reads) = (None, 0, 0, 0);
             let full = r.slots.iter().all(Option::is_some);
             let keep = if full || self.partial == Some(key) { REUSE_MAX } else { PARTIAL_REUSE };
             self.partial = (!full).then_some(key);
@@ -178,9 +206,9 @@ impl Watch {
         }
     }
 
-    /// Forget the cards, as when they go. The full reads keep their pace.
+    /// Forget the cards, as when they go. The full reads keep their pace, and the early reads their count.
     fn forget(&mut self) {
-        *self = Watch { unseen_since: self.unseen_since, ..Watch::default() };
+        *self = Watch { unseen_since: self.unseen_since, soon_reads: self.soon_reads, ..Watch::default() };
     }
 }
 
@@ -553,6 +581,65 @@ pub(crate) mod tests {
         // The same band on two reads in a row is.
         let steady = watch.step(&ocr, &m, &cards, w, h, at(4500));
         assert!(matches!(steady, Seen::Unread { evidence: true, .. }), "{steady:?}");
+    }
+
+    #[test]
+    fn after_a_click_a_changed_unread_band_is_read_soon_five_times_at_most_until_the_cards_read() {
+        let shop = FakeOcr(Some(vec![line("Shop", 0.5)]));
+        let (cards, w, h) = capture_of(&screen_with_cards(true));
+        let bands = [255, 0, 128].map(|v| retitled(&cards, w, h, v));
+        for (a, b) in [(0, 1), (1, 2), (0, 2)] {
+            assert!(bands_differ(&bands[a], &bands[b], w, h), "bands {a} and {b}");
+        }
+        let (m, t0) = (matcher(), Instant::now());
+        let at = |millis: u64| t0 + Duration::from_millis(millis);
+        // A look every 200 ms for 6 s from `from`, each a band of its own (the shop's scene moving, a set
+        // fading out as the next fades in): the times OCR ran.
+        let reads = |watch: &mut Watch, soon: bool, from: u64| -> Vec<u64> {
+            (0..30)
+                .map(|i| from + i * 200)
+                .filter(|&ms| {
+                    watch.read_soon(soon);
+                    watch.step(&shop, &m, &bands[(ms / 200 % 3) as usize], w, h, at(ms));
+                    watch.read_text()
+                })
+                .collect()
+        };
+        assert_eq!(
+            reads(&mut Watch::default(), false, 0),
+            [0, 200, 2200, 4200],
+            "no click: 2 s after two unread"
+        );
+        let mut watch = Watch::default();
+        assert_eq!(
+            reads(&mut watch, true, 0),
+            [0, 200, 600, 1000, 1400, 1800, 2200, 4200],
+            "400 ms after the last unread read, five times, then every 2 s"
+        );
+        // A look without cards keeps the count; a read of the cards starts it again.
+        let (empty, _, _) = capture_of(&screen_with_cards(false));
+        assert_eq!(watch.step(&shop, &m, &empty, w, h, at(6_000)), Seen::NoCards);
+        assert_eq!(reads(&mut watch, true, 6_200), [6_200, 6_400, 8_400, 10_400], "none left");
+        assert!(matches!(watch.step(&three(), &m, &cards, w, h, at(12_400)), Seen::Read { .. }));
+        assert_eq!(reads(&mut watch, true, 12_600)[..3], [12_600, 12_800, 13_200], "five again");
+    }
+
+    #[test]
+    fn after_a_click_the_same_unread_band_still_waits_two_seconds() {
+        // Shard cards that hold still, or a tooltip: the same pixels read the same.
+        let shop = FakeOcr(Some(vec![line("Shop", 0.5)]));
+        let (cards, w, h) = capture_of(&screen_with_cards(true));
+        let (m, t0) = (matcher(), Instant::now());
+        let mut watch = Watch::default();
+        let ran: Vec<u64> = (0..30u64)
+            .map(|i| i * 200)
+            .filter(|&ms| {
+                watch.read_soon(true);
+                watch.step(&shop, &m, &cards, w, h, t0 + Duration::from_millis(ms));
+                watch.read_text()
+            })
+            .collect();
+        assert_eq!(ran, [0, 2_000, 4_000]);
     }
 
     #[test]
