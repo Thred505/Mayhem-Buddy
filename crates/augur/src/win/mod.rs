@@ -55,9 +55,9 @@ pub fn raise(window: windows::Win32::Foundation::HWND) {
     }
 }
 
-/// The work area (the screen less the taskbar) of the monitor this process's window titled `title`
-/// is on, in physical pixels; `None` while there's no such window, or Windows doesn't say.
-pub fn work_area(title: &str) -> Option<augur_core::geometry::Rect> {
+/// The monitor info of the monitor this process's window titled `title` is on; `None` while there's
+/// no such window, or Windows doesn't say.
+fn monitor_info(title: &str) -> Option<windows::Win32::Graphics::Gdi::MONITORINFO> {
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
     };
@@ -81,17 +81,38 @@ pub fn work_area(title: &str) -> Option<augur_core::geometry::Rect> {
             if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
                 return None;
             }
-            let r = info.rcWork;
-            return Some(augur_core::geometry::Rect {
-                x: r.left,
-                y: r.top,
-                w: r.right.saturating_sub(r.left),
-                h: r.bottom.saturating_sub(r.top),
-            });
+            return Some(info);
         }
         after = Some(hwnd);
     }
     None
+}
+
+/// The work area (the screen less the taskbar) of the monitor this process's window titled `title`
+/// is on, in physical pixels; `None` while there's no such window, or Windows doesn't say.
+pub fn work_area(title: &str) -> Option<augur_core::geometry::Rect> {
+    monitor_info(title).map(|i| rect_of(i.rcWork))
+}
+
+/// The whole of that monitor, in physical pixels: what a Borderless game covers there.
+pub fn monitor(title: &str) -> Option<augur_core::geometry::Rect> {
+    monitor_info(title).map(|i| rect_of(i.rcMonitor))
+}
+
+fn rect_of(r: windows::Win32::Foundation::RECT) -> augur_core::geometry::Rect {
+    augur_core::geometry::Rect {
+        x: r.left,
+        y: r.top,
+        w: r.right.saturating_sub(r.left),
+        h: r.bottom.saturating_sub(r.top),
+    }
+}
+
+/// Where the pointer is on screen, in physical pixels; `None` when Windows doesn't say.
+pub fn cursor() -> Option<(i32, i32)> {
+    let mut p = windows::Win32::Foundation::POINT::default();
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&raw mut p) }.ok()?;
+    Some((p.x, p.y))
 }
 
 /// Physical pixels everywhere, scaled displays included.

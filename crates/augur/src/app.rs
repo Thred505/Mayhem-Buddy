@@ -10,6 +10,7 @@
 use crate::exclude::Exclusion;
 use crate::main_window::{self, GameMinimize};
 use crate::paths;
+use crate::place_window::PlaceWindow;
 use crate::run::{AppWindows, FromUpdate};
 use crate::settings_file::{self, Loaded, Outcome, Saver, Timing};
 use crate::spells_window::SpellsWindow;
@@ -26,11 +27,11 @@ use augur_core::settings::Choice;
 use augur_core::styles::StylePack;
 use augur_core::update;
 use augur_ui::fonts::{self, UiFaces};
-use augur_ui::options::{self, Life, OPTIONS_TITLE, Options, options_id};
+use augur_ui::options::{self, Life, OPTIONS_TITLE, Options, box_shows, options_id};
 use augur_ui::overlay::ItemIcons;
 use augur_ui::shell::{
     Cover, Lobby, OverlayStep, Shared, Shell, overlay_cover, overlay_id, overlay_steps, overlay_viewport,
-    spells_id, spells_viewport,
+    place_id, place_viewport, spells_id, spells_viewport,
 };
 use augur_ui::startup::{Finish, Startup};
 use augur_ui::status::{Action, View, data_line};
@@ -117,6 +118,7 @@ pub fn run(
     let games = Arc::new(AtomicU64::new(0));
     let log = window_log.clone();
     let spells = Arc::new(Mutex::new(SpellsWindow::new(window_log.clone())));
+    let place = Arc::new(Mutex::new(PlaceWindow::new(window_log.clone())));
     let overlay = Arc::new(Mutex::new(OverlayState::new(window_log)));
     eframe::run_native(
         "Augur",
@@ -166,6 +168,8 @@ pub fn run(
                 saver,
                 options: options_state,
                 options_shown: false,
+                place,
+                place_shown: false,
             }))
         }),
     )
@@ -196,14 +200,18 @@ struct App {
     options: Arc<Mutex<OptionsState>>,
     /// Whether this window's last pass kept the Options window.
     options_shown: bool,
+    /// The box window, while Options places the tracker on screen before a game.
+    place: Arc<Mutex<PlaceWindow>>,
+    /// Whether this window's last pass showed the box window.
+    place_shown: bool,
 }
 
-/// The Options window across passes, on the UI thread. Its lock is taken before `Shared`'s when
-/// both are needed, never after.
-struct OptionsState {
+/// The Options window across passes, on the UI thread. Locks: PlaceWindow's, then this one, then
+/// `Shared`'s, when more than one is needed; never the other way.
+pub(crate) struct OptionsState {
     life: Life,
     /// Its content, made at each opening, so its logs row starts from the clear count then.
-    content: Option<Options>,
+    pub(crate) content: Option<Options>,
 }
 
 impl eframe::App for App {
@@ -212,9 +220,9 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let games = self.games.load(Ordering::SeqCst);
         main_window::minimize_for_game(ctx, &mut self.minimize, games, &self.log);
-        let (lobby, options_open) = {
+        let (lobby, options_open, status) = {
             let shared = Shared::lock(&self.shared);
-            (shared.lobby.is_some(), shared.options_open)
+            (shared.lobby.is_some(), shared.options_open, shared.view.status)
         };
         // The spells window and the Options window come and go only in this window's pass: ask for
         // one when it's due.
@@ -224,6 +232,12 @@ impl eframe::App for App {
         // An Options window that never came is left out, so the gear can try again; augur.log hears
         // of it once a run.
         let mut options = lock(&self.options);
+        // The box window too: it comes and goes in this window's pass, and a game's start has to
+        // close it even while the Options window is minimized and gets no pass.
+        let placing = options.content.as_ref().is_some_and(Options::placing);
+        if box_shows(placing, status) != self.place_shown {
+            main_window::ask_for_a_pass(ctx);
+        }
         if let Some(said) = options.life.watch(ctx, options_open, Instant::now()) {
             if let Some(line) = said {
                 let _ = self.log.send(line.into());
@@ -316,13 +330,16 @@ impl App {
         }
     }
 
-    /// The Options window while it's open: egui makes it during this window's pass and closes it once
-    /// a pass leaves it out, and its GL memory goes with it.
+    /// The Options window while it's open, and the box window while it places the tracker on screen:
+    /// egui makes each during this window's pass and closes it once a pass leaves it out, and its GL
+    /// memory goes with it.
     fn keep_options(&mut self, ctx: &egui::Context) {
         let open = Shared::lock(&self.shared).options_open;
         self.options_shown = open;
         if !open {
             lock(&self.options).content = None;
+            lock(&self.place).forget();
+            self.place_shown = false;
             return;
         }
         let (builder, awaited) = {
@@ -337,6 +354,25 @@ impl App {
         // A window made in this pass gets its first pass from this; then its own input does.
         if awaited {
             ctx.request_repaint_of(options_id());
+        }
+        // The box window while Options places the tracker on screen, before a game; a pass that
+        // leaves it out has egui close it. Locks: OptionsState, then Shared.
+        let shows = {
+            let options = lock(&self.options);
+            let placing = options.content.as_ref().is_some_and(Options::placing);
+            box_shows(placing, Shared::lock(&self.shared).view.status)
+        };
+        self.place_shown = shows;
+        if shows {
+            let (state, place, shared) = (self.options.clone(), self.place.clone(), self.shared.clone());
+            ctx.show_viewport_deferred(place_id(), place_viewport(), move |ui, _| {
+                lock(&place).pass(ui, &state, &shared);
+            });
+            if lock(&self.place).awaited() {
+                ctx.request_repaint_of(place_id());
+            }
+        } else {
+            lock(&self.place).forget();
         }
     }
 }
@@ -413,20 +449,29 @@ fn options_pass(
     };
     // As the main window: the clear is see-through, so it paints its own body, past its edges.
     ui.painter().rect_filled(ui.ctx().viewport_rect().expand(2.0), 0.0, theme::BG);
-    let (pass, closed) = {
+    let (pass, closed, placing) = {
         let mut state = lock(state);
         let OptionsState { life, content } = &mut *state;
         life.began(ui.ctx());
         let Some(content) = content.as_mut() else { return };
         let pass = content.pass(ui, &view, save_failed, now);
+        let placing = content.placing();
         // A size Windows refuses is asked once, then the window is placed as it is.
         let asked = life.resize(ui.ctx(), &pass.commands);
         life.settle(ui.ctx(), asked, || crate::win::work_area(OPTIONS_TITLE));
         let closed = life.closing(ui.ctx(), &mut Shared::lock(shared).options_open);
-        (pass, closed)
+        (pass, closed, placing)
     };
     if let Some(after) = pass.repaint_after {
         ui.ctx().request_repaint_after(after);
+    }
+    // The main window's pass makes or closes the box window; the box follows the draft (the arrows
+    // on the screen move it too).
+    if pass.placing_changed {
+        ui.ctx().request_repaint_of(ViewportId::ROOT);
+    }
+    if placing {
+        ui.ctx().request_repaint_of(place_id());
     }
     if let Some(choice) = pass.changed {
         let taken = saver.change(choice);
@@ -750,7 +795,8 @@ struct Windows {
 
 impl AppWindows for Windows {
     /// The main window redraws; the Options window too, while it's open, when its logs row changes
-    /// (a clear, or the logs going off), so "Logs cleared" doesn't wait for the pointer to move.
+    /// (a clear, or the logs going off), so "Logs cleared" doesn't wait for the pointer to move, or a
+    /// game starts or ends (Place on screen greys, and placing ends); and with it the box window.
     fn view(&mut self, view: &View) {
         let redraw_options = {
             let mut shared = Shared::lock(&self.shared);
@@ -761,6 +807,8 @@ impl AppWindows for Windows {
         self.ctx.request_repaint_of(ViewportId::ROOT);
         if redraw_options {
             self.ctx.request_repaint_of(options_id());
+            // A game's start hides the box in its own pass too.
+            self.ctx.request_repaint_of(place_id());
         }
     }
 

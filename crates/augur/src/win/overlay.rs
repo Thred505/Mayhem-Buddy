@@ -44,8 +44,8 @@ pub struct OverlayWindow {
 }
 
 impl OverlayWindow {
-    /// This process's window titled `title` (the overlay's, or the spells window's), once eframe
-    /// has made it.
+    /// This process's window titled `title` (the overlay's, the spells window's or the box
+    /// window's), once eframe has made it.
     pub fn find(title: &str) -> Option<OverlayWindow> {
         let title = HSTRING::from(title);
         // winit's default class, which eframe gives every window it makes.

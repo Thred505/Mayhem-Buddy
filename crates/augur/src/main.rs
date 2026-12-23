@@ -50,6 +50,8 @@ mod resources;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod run;
 // Read and saved by the Windows app; on Linux its tests only.
+#[cfg(windows)]
+mod place_window;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod settings_file;
 #[cfg(windows)]
