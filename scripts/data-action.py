@@ -80,8 +80,9 @@ def stop_key(line, tree):
 # and fonts name the autos), plus Cargo.lock's crates from outside the repo. Tests, test data and docs sit
 # outside these paths. The root Cargo.toml counts (its workspace dependencies and features) but for its
 # workspace version line, and Cargo.lock's entries for our own crates are left out: every release moves those.
-# The build writes the record (INPUTS_FILE); decide compares main's with it. data-action-test.py's InputSet
-# checks this list against the crates' Cargo.toml and HAND_FILES.
+# The workflow's own scripts and its pinned toolchain aren't inputs: a change there that should rebuild the
+# data needs a forced run. The build writes the record (INPUTS_FILE); decide compares main's with it.
+# data-action-test.py's InputSet checks this list against the crates' Cargo.toml and HAND_FILES.
 INPUTS = ("crates/augur-core/Cargo.toml", "crates/augur-core/src", "crates/augur-data/Cargo.toml",
           "crates/augur-data/src", "crates/augur-ui/Cargo.toml", "crates/augur-ui/fonts", "crates/augur-ui/src",
           "data/sources/card-text.json", "data/styles.edits.json", "data/tags.edits.json")
@@ -174,9 +175,9 @@ def decide(ix, data, rule, age_days, tree, stopped, force, inputs_now):
         if rule != digest.get("rule"):
             moved.append(f"ARAMKit rule {digest.get('rule')} -> {rule}")
     if not (isinstance(built_from, str) and HEX64.fullmatch(built_from)):
-        moved.append("inputs record missing")
+        moved.append("no record of the hand files and data code")
     elif built_from != inputs_now:
-        moved.append("inputs changed")
+        moved.append("hand files or data code changed")
     if force:
         moved.append("asked")
     elif moved and stopped == key:

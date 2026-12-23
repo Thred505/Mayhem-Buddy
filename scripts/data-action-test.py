@@ -262,29 +262,29 @@ class Decide(unittest.TestCase):
 
     def test_inputs_changed_builds(self):
         o = self.check(Fixture(self), True, False, inputs="c" * 64)
-        self.assertEqual(o["why"], "inputs changed")
+        self.assertEqual(o["why"], "hand files or data code changed")
 
     def test_inputs_record_missing_builds(self):
         for value in ("", "B" * 64, "b" * 63, None, 7, ["b" * 64]):
             f = Fixture(self)
             f.record(value)
             o = self.check(f, True, False)
-            self.assertEqual(o["why"], "inputs record missing", value)
+            self.assertEqual(o["why"], "no record of the hand files and data code", value)
         f = Fixture(self)
         os.remove(os.path.join(f.data, "sources", "inputs.json"))
-        self.assertEqual(self.check(f, True, False)["why"], "inputs record missing")
+        self.assertEqual(self.check(f, True, False)["why"], "no record of the hand files and data code")
         for text in ("[", "[]"):
             with open(os.path.join(f.data, "sources", "inputs.json"), "w", encoding="utf-8") as h:
                 h.write(text)
-            self.assertEqual(self.check(f, True, False)["why"], "inputs record missing", text)
+            self.assertEqual(self.check(f, True, False)["why"], "no record of the hand files and data code", text)
 
     def test_inputs_join_the_sources(self):
         f = Fixture(self)
         f.aramhex(seq=28)
         o = self.check(f, True, False, inputs="c" * 64)
-        self.assertEqual(o["why"], "AramHex 16.24 seq 27 -> 16.24 seq 28; inputs changed")
+        self.assertEqual(o["why"], "AramHex 16.24 seq 27 -> 16.24 seq 28; hand files or data code changed")
         o = self.check(f, True, False, inputs="c" * 64, force=True)
-        self.assertEqual(o["why"], "AramHex 16.24 seq 27 -> 16.24 seq 28; inputs changed; asked")
+        self.assertEqual(o["why"], "AramHex 16.24 seq 27 -> 16.24 seq 28; hand files or data code changed; asked")
 
     def test_stopped_key_holds_an_inputs_change(self):
         f = Fixture(self)
@@ -292,7 +292,7 @@ class Decide(unittest.TestCase):
         o = self.check(f, False, False, "stopped on these sources and this main", inputs="c" * 64,
                        stopped=first["key"])
         self.assertEqual(o["key"], first["key"])
-        self.check(f, True, False, "inputs changed", inputs="c" * 64, stopped=first["key"], force=True)
+        self.check(f, True, False, "hand files or data code changed", inputs="c" * 64, stopped=first["key"], force=True)
 
     def test_inputs_wait_behind_a_blocked_source(self):
         f = Fixture(self)

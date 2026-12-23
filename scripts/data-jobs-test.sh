@@ -438,14 +438,14 @@ printf '{"styles": [{"id": "x"}]}\n' > "$W/data/styles.edits.json"
 check_job
 expect "check, a hand file changed: exit 0" $rc 0
 valid "check, a hand file changed"
-expect "check, a hand file changed: build, why" "$(out build) $(out why)" "true inputs changed"
-expect "check, a hand file changed: the summary" "$(cat "$CSUM")" "Check: build true: inputs changed"
+expect "check, a hand file changed: build, why" "$(out build) $(out why)" "true hand files or data code changed"
+expect "check, a hand file changed: the summary" "$(cat "$CSUM")" "Check: build true: hand files or data code changed"
 check_job EVENT=workflow_dispatch IN_PUBLISH=true IN_FORCE=false
 expect "check, dispatch with publish, a hand file changed: publish" "$(out publish)" true
-expect "check, dispatch with publish, a hand file changed: build, why" "$(out build) $(out why)" "true inputs changed"
+expect "check, dispatch with publish, a hand file changed: build, why" "$(out build) $(out why)" "true hand files or data code changed"
 check_job EVENT=workflow_dispatch AUTOPUBLISH= IN_PUBLISH=false
 expect "check, dry run, a hand file changed: publish" "$(out publish)" false
-expect "check, dry run, a hand file changed: build, why" "$(out build) $(out why)" "true inputs changed"
+expect "check, dry run, a hand file changed: build, why" "$(out build) $(out why)" "true hand files or data code changed"
 # The publish: data/ only, with the record the build wrote at that main. The next check: nothing moved.
 python3 -I "$here/data-action.py" inputs --repo "$W" --write "$W/data/sources/inputs.json"
 printf '{"v": 2}\n' > "$W/data/styles.json"
@@ -461,7 +461,7 @@ expect "check, generated data, scripts, our version: build, why" "$(out build) $
 echo '// x' >> "$W/crates/augur-data/src/aramkit.rs"
 (cd "$W" && "${g[@]}" add crates && "${g[@]}" commit -qm code)
 check_job
-expect "check, generator code: build, why" "$(out build) $(out why)" "true inputs changed"
+expect "check, generator code: build, why" "$(out build) $(out why)" "true hand files or data code changed"
 gh_issue data-build "Data build stopped
 
 <!-- reasons $H0 -->
@@ -479,11 +479,11 @@ expect "check, after the second publish: build" "$(out build)" false
 mklock 0.7.4 1.0.1
 (cd "$W" && "${g[@]}" add Cargo.lock Cargo.toml && "${g[@]}" commit -qm dependency)
 check_job
-expect "check, a dependency moved: build, why" "$(out build) $(out why)" "true inputs changed"
+expect "check, a dependency moved: build, why" "$(out build) $(out why)" "true hand files or data code changed"
 # No record (the data published before this, or a deleted seed): build once.
 rm "$W/data/sources/inputs.json" && (cd "$W" && "${g[@]}" add -A data && "${g[@]}" commit -qm gone)
 check_job
-expect "check, no record: build, why" "$(out build) $(out why)" "true inputs record missing"
+expect "check, no record: build, why" "$(out build) $(out why)" "true no record of the hand files and data code"
 # The inputs can't be read (git answers everything but ls-tree): the check fails closed.
 mkrepo 1 && gh_reset
 real_git=$(command -v git)

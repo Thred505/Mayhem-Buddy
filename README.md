@@ -37,8 +37,9 @@ Rebuild once per patch, then commit `data/`.
 
 Once a day, GitHub checks whether AramHex, ARAMKit or Data Dragon has moved on from what `data/` was
 built from (it waits while CommunityDragon is still on another patch than Data Dragon), and whether main's
-own inputs to it have changed since: the files edited by hand and the code that builds it. When either
-has, it rebuilds `data/`, runs every check and test a rebuild by hand runs, and checks that the last two
+own inputs to it have changed since: the files edited by hand and the code that builds it (not the
+workflow's own scripts: after a change there, start a run by hand with force ticked). When either has, it
+rebuilds `data/`, runs every check and test a rebuild by hand runs, and checks that the last two
 Augur releases still read the new files. Only when all of them pass does it commit the new `data/` to main,
 and every Augur takes it at its next start. When anything stops it, nothing is published and an issue on
 this repo says why; the next publish closes it. The daily run publishes only while the repository
