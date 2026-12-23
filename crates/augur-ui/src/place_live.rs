@@ -66,9 +66,19 @@ const CORNER: u8 = 6;
 /// The box window's pointer, across passes.
 #[derive(Debug, Default)]
 pub struct Placer {
-    /// While the primary button holds the box: where it was taken (`grab`), and the cursor at the
-    /// press. Nothing moves until the cursor leaves that spot, so a press alone never snaps the box.
-    held: Option<((i32, i32), (i32, i32))>,
+    held: Option<Held>,
+}
+
+/// While the primary button holds the box.
+#[derive(Debug, Clone, Copy)]
+struct Held {
+    /// Where it was taken (`grab`).
+    grab: (i32, i32),
+    /// The cursor at the press. Nothing moves until the cursor leaves it, so a press alone never
+    /// snaps the box.
+    from: (i32, i32),
+    /// The cursor has left it: from then on the box follows every pass, back to it too.
+    moved: bool,
 }
 
 impl Placer {
@@ -84,10 +94,13 @@ impl Placer {
     ) -> Option<[f32; 2]> {
         let (pressed, down) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down()));
         if pressed && let Some(c) = cursor {
-            self.held = Some((grab(frame, choice, c), c));
+            self.held = Some(Held { grab: grab(frame, choice, c), from: c, moved: false });
         }
-        let moved = match (self.held, cursor) {
-            (Some((g, from)), Some(c)) if c != from => dragged(frame, choice, c, g),
+        let moved = match (self.held.as_mut(), cursor) {
+            (Some(held), Some(c)) if held.moved || c != held.from => {
+                held.moved = true;
+                dragged(frame, choice, c, held.grab)
+            }
             _ => None,
         };
         if !down {
@@ -301,6 +314,28 @@ mod tests {
         // A real move does move it.
         at(&mut p, vec![button(true)], start);
         assert!(at(&mut p, vec![], (start.0, start.1 + 100)).is_some());
+    }
+
+    #[test]
+    fn dragged_away_and_back_to_the_press_the_box_is_back_where_it_was_taken() {
+        let (ctx, mut p, choice) = (egui::Context::default(), Placer::default(), Choice::default());
+        let b = box_rect(HD, &choice).unwrap();
+        let start = (b.x + 40, b.y + 30);
+        pass_with(
+            &mut p,
+            &ctx,
+            vec![egui::Event::PointerMoved(egui::pos2(40.0, 30.0))],
+            &choice,
+            Some(start),
+        );
+        pass_with(&mut p, &ctx, vec![button(true)], &choice, Some(start));
+        // Away: the app keeps the spot, and the next pass draws from it.
+        let away = pass_with(&mut p, &ctx, vec![], &choice, Some((start.0, start.1 + 100))).0.expect("moved");
+        let choice = Choice { tracker_at: Some(away), ..choice };
+        // Back on the press's pixel: the box is where it was taken.
+        let back = pass_with(&mut p, &ctx, vec![], &choice, Some(start)).0.expect("it follows back");
+        let b2 = box_rect(HD, &Choice { tracker_at: Some(back), ..choice }).unwrap();
+        assert_eq!(b2, b);
     }
 
     #[test]
