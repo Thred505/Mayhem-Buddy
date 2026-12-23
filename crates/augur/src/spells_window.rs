@@ -138,12 +138,18 @@ impl SpellsWindow {
         let size = lobby::size(ui.ctx(), &lobby.spells, layout);
         let rect = spells_rect(at, &client, size);
         let mut paint = false;
-        for step in overlay_steps(Some(rect), window.at(now)) {
+        let at = window.at(Some(rect), now);
+        // A rect Windows refused waits; every pass that waits asks for the one at the wait's end (eframe
+        // keeps only the latest pass's request).
+        if let Some(left) = at.wait {
+            ui.ctx().request_repaint_after_for(left, spells_id());
+        }
+        for step in overlay_steps(Some(rect), at) {
             match step {
                 OverlayStep::Hide => window.hide(),
                 OverlayStep::Place(rect) => {
                     if let Err(code) = window.place(rect) {
-                        window.hide();
+                        ui.ctx().request_repaint_after_for(window.refused(rect, now), spells_id());
                         if !self.place_said {
                             self.place_said = true;
                             let _ = self.log.send(format!(
@@ -155,7 +161,10 @@ impl SpellsWindow {
                     // The next pass shows it, at its new size.
                     ui.ctx().request_repaint_of(spells_id());
                 }
-                OverlayStep::Show if !window.show() => return,
+                OverlayStep::Show if !window.show() => {
+                    ui.ctx().request_repaint_after_for(window.refused(rect, now), spells_id());
+                    return;
+                }
                 OverlayStep::Show => {}
                 OverlayStep::Paint => paint = true,
             }

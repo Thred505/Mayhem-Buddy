@@ -126,12 +126,18 @@ impl PlaceWindow {
         let target = frame.zip(choice).and_then(|(f, c)| box_rect(f, &c));
         let Some(window) = self.window.as_mut() else { return };
         let mut paint = false;
-        for step in overlay_steps(target, window.at(now)) {
+        let at = window.at(target, now);
+        // A rect Windows refused waits; every pass that waits asks for the one at the wait's end (eframe
+        // keeps only the latest pass's request).
+        if let Some(left) = at.wait {
+            ui.ctx().request_repaint_after_for(left, place_id());
+        }
+        for step in overlay_steps(target, at) {
             match step {
                 OverlayStep::Hide => window.hide(),
                 OverlayStep::Place(rect) => {
                     if let Err(code) = window.place(rect) {
-                        window.hide();
+                        ui.ctx().request_repaint_after_for(window.refused(rect, now), place_id());
                         if !self.place_said {
                             self.place_said = true;
                             let _ = self
@@ -143,7 +149,12 @@ impl PlaceWindow {
                     // The next pass shows it, at its new size.
                     ui.ctx().request_repaint_of(place_id());
                 }
-                OverlayStep::Show if !window.show() => return,
+                OverlayStep::Show if !window.show() => {
+                    if let Some(rect) = target {
+                        ui.ctx().request_repaint_after_for(window.refused(rect, now), place_id());
+                    }
+                    return;
+                }
                 OverlayStep::Show => {}
                 OverlayStep::Paint => paint = true,
             }

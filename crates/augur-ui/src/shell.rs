@@ -231,6 +231,10 @@ pub struct OverlayAt {
     /// panel's.
     pub placed: Option<Rect>,
     pub shown: bool,
+    /// It may be bigger than 1x1: placed or resized since it last shrank.
+    pub sized: bool,
+    /// How long before this pass's target may be asked for: Windows refused a place or a show a moment ago.
+    pub wait: Option<std::time::Duration>,
 }
 
 /// One thing the overlay window does in a pass.
@@ -243,13 +247,17 @@ pub enum OverlayStep {
     Paint,
 }
 
-/// What the overlay window does this pass, in order. With nothing to cover (`None`) it hides (the window then
-/// forgets its place, so its next show places it again). Otherwise it covers `target` when that moved, shows,
-/// and paints. A window placed while hidden shows on the next pass, so it never shows at its old size.
+/// What the overlay window does this pass, in order. With nothing to cover (`None`) a window that's shown or may
+/// be big hides (which shrinks it, and forgets its place, so its next show places it again). Otherwise it covers
+/// `target` when that moved, shows, and paints. A window placed while hidden shows on the next pass, so it never
+/// shows at its old size. A hidden window doesn't ask for its place while Windows' last refusal says to wait
+/// (`wait`), and shrinks meanwhile if it may be big.
 pub fn overlay_steps(target: Option<Rect>, at: OverlayAt) -> Vec<OverlayStep> {
-    let Some(target) = target else {
-        return if at.shown { vec![OverlayStep::Hide] } else { Vec::new() };
-    };
+    let shrink = if at.shown || at.sized { vec![OverlayStep::Hide] } else { Vec::new() };
+    let Some(target) = target else { return shrink };
+    if !at.shown && at.wait.is_some() {
+        return shrink;
+    }
     let mut steps = Vec::new();
     if at.placed != Some(target) {
         steps.push(OverlayStep::Place(target));
@@ -1016,11 +1024,13 @@ mod tests {
         use OverlayStep::{Hide, Paint, Place, Show};
         let r = augur_core::geometry::Rect { x: 100, y: 50, w: 1920, h: 1080 };
         let moved = augur_core::geometry::Rect { x: 0, y: 0, w: 2560, h: 1440 };
-        let (hidden, placed) = (OverlayAt::default(), OverlayAt { placed: Some(r), shown: false });
-        let up = OverlayAt { placed: Some(r), shown: true };
+        let hidden = OverlayAt::default();
+        let placed = OverlayAt { placed: Some(r), sized: true, ..OverlayAt::default() };
+        let up = OverlayAt { placed: Some(r), shown: true, sized: true, wait: None };
         // Nothing to cover: hide once, then nothing.
         assert_eq!(overlay_steps(None, up), vec![Hide]);
-        assert_eq!(overlay_steps(None, placed), vec![]);
+        // Placed while hidden, then nothing to cover: it hides, which shrinks it.
+        assert_eq!(overlay_steps(None, placed), vec![Hide]);
         assert_eq!(overlay_steps(None, hidden), vec![]);
         // Placed while hidden, it shows on the next pass, painted at its new size.
         assert_eq!(overlay_steps(Some(r), hidden), vec![Place(r)]);
@@ -1030,12 +1040,40 @@ mod tests {
         assert_eq!(overlay_steps(Some(moved), up), vec![Place(moved), Paint]);
     }
 
+    #[test]
+    fn a_hidden_window_that_may_be_big_hides_to_shrink_when_there_is_nothing_to_cover() {
+        use OverlayStep::Hide;
+        let r = augur_core::geometry::Rect { x: 100, y: 50, w: 1920, h: 1080 };
+        // Placed while hidden, emptied before its show: it has its new size.
+        let placed = OverlayAt { placed: Some(r), sized: true, ..OverlayAt::default() };
+        assert_eq!(overlay_steps(None, placed), vec![Hide]);
+        // Windows moved it, so its place is forgotten; its size isn't.
+        assert_eq!(overlay_steps(None, OverlayAt { sized: true, ..OverlayAt::default() }), vec![Hide]);
+        // Shrunk already: nothing, so a hide never feeds itself passes.
+        assert_eq!(overlay_steps(None, OverlayAt::default()), vec![]);
+    }
+
+    #[test]
+    fn a_rect_windows_refused_waits_and_a_big_hidden_window_shrinks_meanwhile() {
+        use OverlayStep::{Hide, Place};
+        let r = augur_core::geometry::Rect { x: 100, y: 50, w: 1920, h: 1080 };
+        let wait = Some(std::time::Duration::from_millis(400));
+        let waiting = OverlayAt { wait, ..OverlayAt::default() };
+        assert_eq!(overlay_steps(Some(r), waiting), vec![]);
+        // Placed elsewhere and big while it waits: it hides to shrink.
+        let elsewhere = augur_core::geometry::Rect { x: 0, ..r };
+        let big = OverlayAt { placed: Some(elsewhere), shown: false, sized: true, wait };
+        assert_eq!(overlay_steps(Some(r), big), vec![Hide]);
+        // Its wait over: placed.
+        assert_eq!(overlay_steps(Some(r), OverlayAt::default()), vec![Place(r)]);
+    }
+
     /// The overlay window after `steps`: a hide forgets its place.
     fn after(mut at: OverlayAt, steps: &[OverlayStep]) -> OverlayAt {
         for step in steps {
             match *step {
                 OverlayStep::Hide => at = OverlayAt::default(),
-                OverlayStep::Place(client) => at.placed = Some(client),
+                OverlayStep::Place(client) => (at.placed, at.sized) = (Some(client), true),
                 OverlayStep::Show => at.shown = true,
                 OverlayStep::Paint => {}
             }
@@ -1123,7 +1161,11 @@ mod tests {
                 assert_eq!(show, usize::from(appears), "overlay {i}: {steps:?}");
                 assert_eq!(places, usize::from(appears || moved), "overlay {i}: {steps:?}");
                 assert_eq!(hide, 0, "overlay {i}: {steps:?}");
-                assert_eq!(at, OverlayAt { placed: Some(next.client), shown: true }, "overlay {i}");
+                assert_eq!(
+                    at,
+                    OverlayAt { placed: Some(next.client), shown: true, sized: true, wait: None },
+                    "overlay {i}"
+                );
                 assert_eq!(idle, vec![Paint], "overlay {i}");
                 (shows, moves) = (shows + show, moves + usize::from(moved));
             }
@@ -1478,7 +1520,7 @@ mod spells_window_tests {
         assert_eq!(overlay_cover(&bench), Cover::Bench(client));
         assert_eq!(Cover::Bench(client).rect(), Some(client));
         // The game starts: the bench goes, the window hides, then covers the game for its marks.
-        let up = OverlayAt { placed: Some(client), shown: true };
+        let up = OverlayAt { placed: Some(client), shown: true, sized: true, wait: None };
         assert_eq!(overlay_steps(overlay_cover(&Overlay::default()).rect(), up), vec![OverlayStep::Hide]);
         let game = Rect { x: 0, y: 0, w: 1920, h: 1080 };
         assert_eq!(

@@ -7,7 +7,7 @@ use crate::exclude::{Affinity, Outcome};
 use crate::place;
 use augur_core::geometry::Rect;
 use augur_ui::shell::OverlayAt;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows::Wdk::System::SystemServices::RtlGetVersion;
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
@@ -41,6 +41,11 @@ pub struct OverlayWindow {
     /// When a drift from that place last had it placed again.
     placed_again: Option<Instant>,
     shown: bool,
+    /// It may be bigger than 1x1: placed or resized since it last shrank. eframe made it at a size of its own,
+    /// so it starts so.
+    sized: bool,
+    /// When to ask Windows again for a place or a show it refused.
+    retry: crate::place::PlaceRetry,
 }
 
 impl OverlayWindow {
@@ -63,6 +68,8 @@ impl OverlayWindow {
                     placed: None,
                     placed_again: None,
                     shown,
+                    sized: true,
+                    retry: Default::default(),
                 });
             }
             after = Some(hwnd);
@@ -70,11 +77,12 @@ impl OverlayWindow {
         None
     }
 
-    /// Where it is and whether it's shown, at `now`. Windows or winit can move or resize it on their
-    /// own (a monitor's scale change keeps its size in points), so the window itself is asked: a
-    /// placement it no longer holds is forgotten, and the next `place` puts it back. That happens
-    /// at most once a second, and meanwhile the window isn't asked.
-    pub fn at(&mut self, now: Instant) -> OverlayAt {
+    /// Where it is and whether it's shown, at `now`, and how long before `target` may be asked for, after
+    /// Windows refused a place or a show. Windows or winit can move or resize it on their own (a monitor's
+    /// scale change keeps its size in points), so the window itself is asked: a placement it no longer holds
+    /// is forgotten, and the next `place` puts it back. That happens at most once a second, and meanwhile the
+    /// window isn't asked.
+    pub fn at(&mut self, target: Option<Rect>, now: Instant) -> OverlayAt {
         if let Some(client) = self.placed
             && place::may_place_again(self.placed_again, now)
             && !self.client().is_ok_and(|got| place::covers(got, client))
@@ -82,7 +90,12 @@ impl OverlayWindow {
             self.placed = None;
             self.placed_again = Some(now);
         }
-        OverlayAt { placed: self.placed, shown: self.shown }
+        OverlayAt {
+            placed: self.placed,
+            shown: self.shown,
+            sized: self.sized,
+            wait: target.and_then(|t| self.retry.left(t, now)),
+        }
     }
 
     fn hwnd(&self) -> HWND {
@@ -154,6 +167,8 @@ impl OverlayWindow {
         if self.placed == Some(client) {
             return Ok(());
         }
+        // From the first try on it may be resized, whether or not the place holds.
+        self.sized = true;
         let hwnd = self.hwnd();
         // A pixel higher and taller than `client`, for winit's shift of the client area.
         let Rect { x, y, w, h } = place::window_for(client);
@@ -206,6 +221,7 @@ impl OverlayWindow {
                 let _ = ShowWindow(self.hwnd(), SW_SHOWNOACTIVATE);
             }
             self.shown = true;
+            self.retry.shown();
         }
         self.shown
     }
@@ -213,18 +229,27 @@ impl OverlayWindow {
     /// Hide it, and shrink it to 1x1 where it is, so its GL and DWM surfaces give back their memory
     /// while it's hidden. Its place is forgotten: the next show places it first, which sets its
     /// size and region again. The resize makes eframe run the window's pass again, and that pass
-    /// finds it hidden and not placed: with nothing to draw, it does nothing. Only a shown window
-    /// is shrunk, so hiding can't feed itself a loop of resizes and passes.
+    /// finds it hidden and not placed: with nothing to draw, it does nothing. A window that's shown,
+    /// or may be big, is shrunk. A shrunk hidden one is left alone, so hiding can't feed itself a
+    /// loop of resizes and passes.
     pub fn hide(&mut self) {
-        if self.shown {
+        if self.shown || self.sized {
             let hwnd = self.hwnd();
-            unsafe {
+            let shrunk = unsafe {
                 let _ = ShowWindow(hwnd, SW_HIDE);
-                let _ = SetWindowPos(hwnd, None, 0, 0, 1, 1, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-            }
-            self.shown = false;
-            self.placed = None;
+                SetWindowPos(hwnd, None, 0, 0, 1, 1, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE).is_ok()
+            };
+            (self.shown, self.placed) = (false, None);
+            // A shrink that failed sent no resize: the next hide tries again.
+            self.sized &= !shrunk;
         }
+    }
+
+    /// Windows wouldn't place it over `client`, or show it there: hide it, shrunk, and have that rect
+    /// wait before it's asked for again (`PlaceRetry`). How long, for a pass at the wait's end.
+    pub fn refused(&mut self, client: Rect, now: Instant) -> Duration {
+        self.hide();
+        self.retry.refused(client, now)
     }
 }
 

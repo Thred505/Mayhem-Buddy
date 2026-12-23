@@ -382,8 +382,8 @@ impl App {
 }
 
 /// One pass of the overlay window, on the UI thread: take what the workers left, then hide, or
-/// place, show and paint the game's marks or the bench's win rates. It asks for another pass only after a placement, so a
-/// hidden overlay costs nothing.
+/// place, show and paint the game's marks or the bench's win rates. It asks for another pass only after a placement,
+/// or for the end of a refused rect's wait, so a hidden overlay costs nothing.
 fn overlay_pass(
     ui: &mut egui::Ui,
     shared: &Mutex<Shared>,
@@ -632,13 +632,20 @@ impl OverlayState {
     fn show(&mut self, target: Option<Rect>, now: Instant, ctx: &egui::Context) -> bool {
         self.look(now);
         let Some(window) = self.window.as_mut() else { return false };
+        let at = window.at(target, now);
+        // A rect Windows refused waits. eframe keeps only the latest pass's request for a later pass,
+        // and the shrink's resize runs passes at once, so every pass that waits asks for the one at the
+        // wait's end.
+        if let Some(left) = at.wait {
+            ctx.request_repaint_after_for(left, overlay_id());
+        }
         let mut paint = false;
-        for step in overlay_steps(target, window.at(now)) {
+        for step in overlay_steps(target, at) {
             match step {
                 OverlayStep::Hide => window.hide(),
                 OverlayStep::Place(rect) => {
                     if let Err(code) = window.place(rect) {
-                        window.hide();
+                        ctx.request_repaint_after_for(window.refused(rect, now), overlay_id());
                         if !self.place_said {
                             self.place_said = true;
                             let _ =
@@ -648,9 +655,12 @@ impl OverlayState {
                     }
                     ctx.request_repaint_of(overlay_id());
                 }
-                // Without its styles it stays hidden, and isn't painted; the next publish tries
-                // again.
+                // Without its styles it stays hidden, shrunk, and isn't painted; its rect is asked
+                // for again once its wait ends.
                 OverlayStep::Show if !window.show() => {
+                    if let Some(rect) = target {
+                        ctx.request_repaint_after_for(window.refused(rect, now), overlay_id());
+                    }
                     if !self.styles_said {
                         self.styles_said = true;
                         let _ = self.log.send("The overlay window lost its settings; it stays hidden".into());

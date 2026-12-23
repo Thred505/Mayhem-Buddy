@@ -34,6 +34,50 @@ pub fn may_place_again(last: Option<Instant>, now: Instant) -> bool {
     last.is_none_or(|at| now.saturating_duration_since(at) >= PLACE_AGAIN_EVERY)
 }
 
+/// The least wait before Windows is asked again after it refused a place or a show, and the most.
+pub const RETRY_FIRST: Duration = Duration::from_secs(1);
+pub const RETRY_MOST: Duration = Duration::from_secs(8);
+
+/// When to ask Windows again to place or show a window that it refused. The same rect waits 1 s, then 2, 4, and
+/// 8 s each time after; any other rect waits what's left of 1 s; a show starts over. A refusal hides and shrinks
+/// the window, and that resize runs its pass at once: without the wait, that pass would ask again, and each
+/// refusal would bring the next. The second for any rect stops the same when the target itself changes with the
+/// refusal (a window left on a monitor with another scale).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlaceRetry {
+    /// The rect refused, when, and how many times in a row.
+    refused: Option<(Rect, Instant, u32)>,
+}
+
+impl PlaceRetry {
+    /// How long `target` must still wait at `now`, or `None` when it may be asked for.
+    pub fn left(&self, target: Rect, now: Instant) -> Option<Duration> {
+        let (rect, at, n) = self.refused?;
+        let wait = if rect == target { wait_after(n) } else { RETRY_FIRST };
+        wait.checked_sub(now.saturating_duration_since(at)).filter(|left| !left.is_zero())
+    }
+
+    /// Windows refused `rect` at `now`: how long until it's asked for again.
+    pub fn refused(&mut self, rect: Rect, now: Instant) -> Duration {
+        let n = match self.refused {
+            Some((last, _, n)) if last == rect => n.saturating_add(1),
+            _ => 1,
+        };
+        self.refused = Some((rect, now, n));
+        wait_after(n)
+    }
+
+    /// It showed: nothing waits, and the next refusal waits the least.
+    pub fn shown(&mut self) {
+        self.refused = None;
+    }
+}
+
+/// The wait after the `n`th refusal of one rect in a row: 1, 2, 4, then 8 s.
+fn wait_after(n: u32) -> Duration {
+    (RETRY_FIRST * (1 << n.saturating_sub(1).min(3))).min(RETRY_MOST)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,5 +159,82 @@ mod tests {
         assert!(may_place_again(Some(t0), after(5000)));
         // A clock read before the last placement again counts as no time since.
         assert!(!may_place_again(Some(after(10)), t0));
+    }
+
+    #[test]
+    fn a_refused_rect_waits_1_2_4_then_8_s_and_any_other_rect_what_is_left_of_1_s() {
+        let (a, b) = (rect(0, 0, 1920, 1080), rect(0, 0, 2560, 1440));
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut retry = PlaceRetry::default();
+        assert_eq!(retry.left(a, t0), None);
+        assert_eq!(retry.refused(a, t0), RETRY_FIRST);
+        assert_eq!(retry.left(a, at(999)), Some(Duration::from_millis(1)));
+        assert_eq!(retry.left(a, at(1_000)), None);
+        // Any other rect: what's left of the second after the refusal, then at once.
+        assert_eq!(retry.left(b, at(400)), Some(Duration::from_millis(600)));
+        assert_eq!(retry.left(b, at(1_000)), None);
+        let waits: Vec<u64> = (0..5).map(|_| retry.refused(a, t0).as_secs()).collect();
+        assert_eq!(waits, [2, 4, 8, 8, 8]);
+        assert_eq!(RETRY_MOST, Duration::from_secs(8));
+        assert_eq!(retry.left(a, at(7_000)), Some(Duration::from_secs(1)));
+        assert_eq!(retry.left(b, at(1_000)), None, "another rect waits only the first second");
+        // Another rect refused: its count starts at the least.
+        assert_eq!(retry.refused(b, t0), RETRY_FIRST);
+        // A show: nothing waits, and the next refusal waits the least again.
+        retry.refused(b, t0);
+        retry.shown();
+        assert_eq!((retry.left(a, t0), retry.left(b, t0)), (None, None));
+        assert_eq!(retry.refused(b, t0), RETRY_FIRST);
+    }
+
+    /// The asks for a window's place over 40 s while Windows refuses every one, with no publish after the first:
+    /// as eframe runs these windows, a pass comes at once after a resize (each refusal shrinks the window), and
+    /// otherwise only when the latest pass asked for one (eframe drops older requests). `target` gives each
+    /// pass's target.
+    fn refused_asks(target: impl Fn(usize) -> Rect) -> Vec<u64> {
+        use augur_ui::shell::{OverlayAt, OverlayStep, overlay_steps};
+        let t0 = Instant::now();
+        let mut retry = PlaceRetry::default();
+        let (mut asks, mut wake, mut resized) = (Vec::new(), Some(0u64), false);
+        let mut now_ms = 0u64;
+        for pass in 0.. {
+            assert!(pass < 1_000, "a refusal fed itself passes");
+            if !resized {
+                match wake.take() {
+                    Some(at) if at <= 40_000 => now_ms = at,
+                    _ => break,
+                }
+            }
+            resized = false;
+            let now = t0 + Duration::from_millis(now_ms);
+            let r = target(pass);
+            let at = OverlayAt { wait: retry.left(r, now), ..OverlayAt::default() };
+            // This pass's request replaces any before it.
+            wake = at.wait.map(|left| now_ms + left.as_millis() as u64);
+            for step in overlay_steps(Some(r), at) {
+                if let OverlayStep::Place(rect) = step {
+                    asks.push(now_ms);
+                    wake = Some(now_ms + retry.refused(rect, now).as_millis() as u64);
+                    resized = true;
+                }
+            }
+        }
+        asks
+    }
+
+    #[test]
+    fn a_rect_windows_keeps_refusing_is_asked_for_on_its_own_at_its_waits_not_at_every_resize() {
+        let r = rect(100, 50, 1920, 1080);
+        assert_eq!(refused_asks(|_| r), [0, 1_000, 3_000, 7_000, 15_000, 23_000, 31_000, 39_000]);
+    }
+
+    #[test]
+    fn a_target_that_flips_with_each_refusal_is_asked_for_at_most_once_a_second() {
+        // A refused place left the window on a monitor with another scale, so the next pass's target differs.
+        let (a, b) = (rect(100, 50, 300, 600), rect(100, 50, 450, 900));
+        let asks = refused_asks(|pass| if pass % 2 == 0 { a } else { b });
+        assert!(asks.len() >= 10, "it still tries: {asks:?}");
+        assert!(asks.windows(2).all(|w| w[1] - w[0] >= 1_000), "{asks:?}");
     }
 }
