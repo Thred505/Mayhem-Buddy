@@ -44,12 +44,32 @@ test)
 *) exit 1 ;;
 esac
 FAKE
-# The fake build prints the fixture and changes data/ as the real one does: the list one version up,
-# each hand style's play as its edits write it, the icons stamped with the version. It writes the
-# list compact, smaller than the real build's, so the size cases live in data-guards-test.sh.
+# The build's line for each auto it renamed to fit a card's note, read from the list in <data-dir>: the
+# renamed autos with no other auto of the champion's under the plain "<first card> chain" (what the
+# rename check calls lone). The fixture's build.txt names only its own build's renames, so the fake
+# build adds these: the rename check then reads any tree's list as a real build of it would print.
+cat > "$fakes/fit-lines.py" << 'PY'
+import json, sys
+from collections import Counter
+
+d = sys.argv[1]
+styles = json.load(open(f"{d}/styles.json", encoding="utf-8"))["styles"]
+names = {a["id"]: a["name"] for a in json.load(open(f"{d}/starter.json", encoding="utf-8"))["augments"]}
+autos = [s for s in styles if s.get("source") == "auto"]
+plain = lambda s: f"{names[s['core'][0]]} chain"
+shared = Counter((s["champions"][0], plain(s)) for s in autos)
+for s in autos:
+    if s["name"] != plain(s) and shared[(s["champions"][0], plain(s))] < 2:
+        print(f"  {s['id']}: \"{plain(s)}\" doesn't fit a card's note; named \"{s['name']}\"")
+PY
+# The fake build prints the fixture and the fit lines for the list it builds on, and changes data/ as
+# the real one does: the list one version up, each hand style's play as its edits write it, the icons
+# stamped with the version. It writes the list compact, smaller than the real build's, so the size
+# cases live in data-guards-test.sh.
 cat > "$fakes/augur-data" << FAKE
 #!/usr/bin/env bash
 cat "$fix/build.txt"
+python3 -I "$fakes/fit-lines.py" data
 [[ -n \${FAKE_BUILD_EXTRA:-} ]] && echo "\$FAKE_BUILD_EXTRA"
 if [[ -n \${FAKE_BUILD_FAIL:-} ]]; then echo "error: the build failed"; exit 1; fi
 python3 -I - << 'PY'
@@ -105,7 +125,8 @@ verdict() { cat "$tmp/$1/report/verdict.txt" 2> /dev/null; }
 mk clean real && run clean
 expect "clean run exits 0" "$(code clean)" 0  "$(cat "$tmp/clean/err.txt")"
 expect "clean run says publish" "$(verdict clean)" publish  "$(cat "$tmp/clean/report/report.md" 2> /dev/null)"
-check "build.txt is the builder's own output only" cmp "$fix/build.txt" "$tmp/clean/report/build.txt"
+check "build.txt is the builder's own output only" bash -c "
+  { cat '$fix/build.txt'; python3 -I '$fakes/fit-lines.py' '$tmp/clean/repo/data'; } | cmp - '$tmp/clean/report/build.txt'"
 check "manifest lists every data file, after the build" bash -c "
   cd '$tmp/clean/repo' && find data -type f | sort | xargs sha256sum | cmp - '$tmp/clean/report/manifest.txt'"
 check "the manifest was taken after the build" bash -c "cd '$tmp/clean/repo' && sha256sum -c --quiet '$tmp/clean/report/manifest.txt' && ! grep -q \$(git show HEAD:data/styles.json | sha256sum | cut -c1-64) '$tmp/clean/report/manifest.txt'"
