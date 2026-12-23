@@ -867,6 +867,62 @@ mod tests {
         assert!(r.cards_up());
     }
 
+    /// A four-card offer whose second title wraps to two lines.
+    fn four_names() -> Matcher {
+        Matcher::new(
+            [
+                (1, "Mystic Punch"),
+                (2, "Take'em Down Down Down"),
+                (3, "Symphony of War"),
+                (4, "Titan's Resolve"),
+            ]
+            .into_iter(),
+        )
+    }
+
+    #[test]
+    fn a_four_card_screen_reads_a_title_wrapped_onto_the_row() {
+        // Card 2's title on two lines, its last line level with the other titles (a game,
+        // 2026-12-22): the band alone reads all four.
+        let band = vec![
+            line("Mystic Punch", 0.14, 0.5),
+            line("Take'em Down Down", 0.38, 0.38),
+            line("Down", 0.38, 0.5),
+            line("Symphony of War", 0.62, 0.5),
+            line("Titan's Resolve", 0.86, 0.5),
+        ];
+        let ocr = FakeOcr { band: Some(band), whole: None, sizes: RefCell::new(vec![]) };
+        let r = read_cards(&ocr, &four_names(), &capture(), 1536, 712);
+        assert_eq!(r.layout, Layout::Four);
+        assert_eq!(r.slots, vec![Some(1), Some(2), Some(3), Some(4)]);
+        assert!(r.from_band && ocr.sizes.borrow().len() == 1, "no whole-capture read");
+    }
+
+    #[test]
+    fn the_whole_capture_fills_a_slot_with_a_title_wrapped_onto_the_row() {
+        // The band misses card 2; the whole capture reads it on two lines. It fills the slot only
+        // from the band cards' row, which the title's last line is on.
+        let band = vec![
+            line("Mystic Punch", 0.14, 0.5),
+            line("Symphony of War", 0.62, 0.5),
+            line("Titan's Resolve", 0.86, 0.5),
+        ];
+        let (top, rows) = crate::geometry::band_rows(712);
+        let row = (top as f32 + 0.5 * rows as f32) / 712.0;
+        // The band's lines are 0.1 of the band high: 0.03 of the capture.
+        let whole_line = |text: &str, x: f32, y: f32| Line { h: 0.03, ..line(text, x, y) };
+        let whole = vec![
+            whole_line("Mystic Punch", 0.14, row),
+            whole_line("Take'em Down Down", 0.38, row - 0.04),
+            whole_line("Down", 0.38, row),
+            whole_line("Symphony of War", 0.62, row),
+            whole_line("Titan's Resolve", 0.86, row),
+        ];
+        let ocr = FakeOcr { band: Some(band), whole: Some(whole), sizes: RefCell::new(vec![]) };
+        let r = read_cards(&ocr, &four_names(), &capture(), 1536, 712);
+        assert_eq!(r.slots, vec![Some(1), Some(2), Some(3), Some(4)]);
+    }
+
     fn read(band: Option<Vec<Line>>, whole: Option<Vec<Line>>) -> Reading {
         let ocr = FakeOcr { band, whole, sizes: RefCell::new(vec![]) };
         read_cards(&ocr, &matcher(), &capture(), 1536, 712)

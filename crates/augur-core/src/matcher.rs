@@ -462,7 +462,21 @@ pub(crate) mod tests {
         wrapped[0] = line("Symphony of", 0.19, 0.51);
         wrapped.insert(1, line("War", 0.188, 0.535));
         let text: Vec<Line> = screen.iter().filter(|l| l.y > 0.6).cloned().collect();
-        for (name, lines) in [("pick screen", &screen), ("wrapped title", &wrapped), ("text only", &text)] {
+        // Four cards, the second title on two lines ending on the row, with the description lines.
+        let mut four = vec![
+            line("Upgrade Infinity Edge", 0.141, 0.51),
+            line("Take'em Down Down", 0.38, 0.475),
+            line("Down", 0.38, 0.51),
+            line("Critical Rhythm", 0.62, 0.51),
+            line("Pursuit of Haste", 0.859, 0.51),
+        ];
+        four.extend(text.iter().cloned());
+        for (name, lines) in [
+            ("pick screen", &screen),
+            ("wrapped title", &wrapped),
+            ("text only", &text),
+            ("four cards", &four),
+        ] {
             let t = per_call(200, || {
                 std::hint::black_box(m.find_in(std::hint::black_box(lines), PITCH_16_9));
             });
