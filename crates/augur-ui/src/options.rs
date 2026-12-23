@@ -1,13 +1,14 @@
 //! The Options window: where the tracker sits and how big it is, the card notes' size and look, the
 //! logs, and Reset all. Three groups set apart by space alone: no frames, headings or help. Every
 //! change shows at once in the window's screen and sample, and goes out in the pass's `changed`, for
-//! the app to draw with and save.
+//! the app to draw with and save; while the tracker is placed on screen, every change waits for Save.
 
 use crate::overlay::{self, ItemIcons};
 use crate::place::{self, COMBO_LEFT, COMBO_TOP, Scale};
 use crate::status::{Action, View};
 use crate::theme::{self, Around, BG, BUTTON, CARD, CONDITION, DATA, INK, MAIN_WIDTH, QUIET, SUB, TEXT};
 use crate::{brand, combo, fonts};
+use augur_core::game::Status;
 use augur_core::geometry::{self, Layout};
 use augur_core::overlay::{Card, Grade, Look, Overlay};
 use augur_core::settings::{CARD_SIZES, CardLook, Choice, STEP, TRACKER_SIZES};
@@ -38,7 +39,7 @@ const PAD_Y: f32 = 24.0;
 /// Space inside a group and between groups; from the sample's line to its card; from the looks to
 /// the Card notes row, a pair.
 const INSIDE: f32 = 12.0;
-const BETWEEN: f32 = 32.0;
+const BETWEEN: f32 = 26.0;
 const LINE_TO_CARD: f32 = 16.0;
 const LOOKS_TO_SIZE: f32 = 6.0;
 /// Every control row: the sliders, the looks, the logs.
@@ -106,6 +107,10 @@ const CLEAR: &str = "Clear logs";
 const OPEN: &str = "Open logs";
 const ASK: &str = "Delete all logs?";
 const CLEARED: &str = "Logs cleared";
+/// The row under the screen's words.
+const PLACE: &str = "Place on screen";
+const SAVE: &str = "Save";
+const CANCEL: &str = "Cancel";
 /// The foot row's other question: every option back to today's.
 const RESET_ALL: &str = "Reset all";
 const RESET_ASK: &str = "Reset all options?";
@@ -122,6 +127,9 @@ pub struct Pass {
     pub commands: Vec<ViewportCommand>,
     /// Draw again after this long without input: the logs row's next change by itself.
     pub repaint_after: Option<Duration>,
+    /// Placing began or ended this pass: the main window draws again, to make or close the box's
+    /// window.
+    pub placing_changed: bool,
 }
 
 /// The Options window's content, made at each opening.
@@ -140,6 +148,19 @@ pub struct Options {
     /// Never filled: the sample has no tracker.
     icons: ItemIcons,
     logs: LogsRow,
+    /// While the tracker is placed on screen: the options the app had when placing began. Nothing
+    /// goes out until Save; Cancel puts these back.
+    placing: Option<Choice>,
+    /// Placing just ended: Place on screen takes the keyboard's focus.
+    focus_place: bool,
+}
+
+/// What the row under the screen was pressed for.
+enum Placed {
+    None,
+    Start,
+    Save,
+    Cancel,
 }
 
 impl Options {
@@ -154,12 +175,26 @@ impl Options {
             sample: None,
             icons: ItemIcons::default(),
             logs: LogsRow::new(view),
+            placing: None,
+            focus_place: false,
         }
     }
 
     /// The options as the window shows them.
     pub fn choice(&self) -> Choice {
         self.choice
+    }
+
+    /// Whether the tracker is placed on screen: the box shows, and every change waits for Save.
+    pub fn placing(&self) -> bool {
+        self.placing.is_some()
+    }
+
+    /// The box moved on screen: the draft's spot, fractions of the box's frame, kept clear already.
+    pub fn place_on_screen(&mut self, at: [f32; 2]) {
+        if self.placing.is_some() {
+            self.choice.tracker_at = Some(at);
+        }
     }
 
     /// The logs row.
@@ -173,6 +208,10 @@ impl Options {
     pub fn pass(&mut self, ui: &mut Ui, view: &View, save_failed: bool, now: Instant) -> Pass {
         theme::note_keyboard(ui.ctx());
         let before = self.choice;
+        let was = self.placing;
+        if self.placing.is_some() && !before_game(view.status) {
+            self.end_placing(false);
+        }
         let awake = self.awake(ui, now);
         let mut action = Action::None;
         ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -182,6 +221,16 @@ impl Options {
             ui.set_width(COLUMN);
             let (screen, on_screen) = ui.allocate_exact_size(SCREEN, Sense::click_and_drag());
             self.move_tracker(ui, screen, &on_screen, awake);
+            ui.add_space(INSIDE);
+            match self.place_row(ui, view) {
+                Placed::Start => {
+                    self.placing = Some(before);
+                    on_screen.request_focus();
+                }
+                Placed::Save => self.end_placing(true),
+                Placed::Cancel => self.end_placing(false),
+                Placed::None => {}
+            }
             ui.add_space(INSIDE);
             let (size, reset) = slider(ui, "Tracker", self.choice.tracker_size, TRACKER_SIZES);
             self.choice.tracker_size = size;
@@ -208,15 +257,74 @@ impl Options {
             if reset {
                 self.choice = Choice::default();
             }
+            // After the logs row, whose question takes an Esc first; taken, so the window stays open.
+            if self.placing.is_some() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.end_placing(false);
+            }
             // Painted last, so they show this pass's changes.
             self.paint_screen(ui, screen, &on_screen);
             self.paint_sample(ui.ctx(), room);
         });
+        let changed = match (was, self.placing) {
+            // Placing: shown at once, sent nowhere.
+            (_, Some(_)) => None,
+            // Ended this pass: Save sends the draft; Cancel put back what the app has.
+            (Some(from), None) => (self.choice != from).then_some(self.choice),
+            (None, None) => (self.choice != before).then_some(self.choice),
+        };
         Pass {
             action,
-            changed: (self.choice != before).then_some(self.choice),
+            changed,
             commands: fit(ui),
             repaint_after: self.logs.next_change(now),
+            placing_changed: was.is_some() != self.placing.is_some(),
+        }
+    }
+
+    /// Placing ends: with Save the draft stays, to go out in this pass's `changed`; else the options
+    /// the app has come back. Place on screen takes the focus next.
+    fn end_placing(&mut self, save: bool) {
+        if let Some(from) = self.placing.take() {
+            if !save {
+                self.choice = from;
+            }
+            self.focus_place = true;
+        }
+    }
+
+    /// The row under the screen, right-aligned, in a child of its own, so the controls after it keep
+    /// their ids whichever it shows: "Place on screen" (greyed in a game), or Cancel and Save while
+    /// placing. Each button has an id of its own. Gives what was pressed.
+    fn place_row(&mut self, ui: &mut Ui, view: &View) -> Placed {
+        let (rect, _) = ui.allocate_exact_size(vec2(COLUMN, ROW), Sense::hover());
+        let mut ui = ui.new_child(
+            UiBuilder::new()
+                .id_salt("place")
+                .max_rect(rect)
+                .layout(egui::Layout::left_to_right(Align::Center)),
+        );
+        ui.spacing_mut().item_spacing = vec2(theme::BUTTON_GAP, 0.0);
+        if self.placing.is_some() {
+            let room = theme::button_width(&ui, CANCEL) + theme::BUTTON_GAP + theme::button_width(&ui, SAVE);
+            ui.add_space((ui.available_width() - room).max(0.0));
+            let cancel = ui.push_id("cancel", |ui| theme::quiet(ui, CANCEL)).inner;
+            let save = ui.push_id("save", |ui| theme::filled(ui, SAVE)).inner;
+            if save.clicked() {
+                Placed::Save
+            } else if cancel.clicked() {
+                Placed::Cancel
+            } else {
+                Placed::None
+            }
+        } else {
+            ui.add_space((ui.available_width() - theme::button_width(&ui, PLACE)).max(0.0));
+            let on = before_game(view.status);
+            let r = ui.push_id("place", |ui| ui.add_enabled_ui(on, |ui| theme::quiet(ui, PLACE)).inner).inner;
+            if std::mem::take(&mut self.focus_place) && on {
+                r.request_focus();
+                r.ctx.request_repaint();
+            }
+            if r.clicked() { Placed::Start } else { Placed::None }
         }
     }
 
@@ -1209,8 +1317,16 @@ mod tests {
             let mut w = Window { ppp, ..Window::new(Choice::default()) };
             w.view.logs_on = false;
             heights.push(height(&mut w));
+            let mut w = Window { ppp, ..Window::new(Choice::default()) };
+            w.click_on(0, PLACE);
+            assert!(w.options.placing());
+            heights.push(height(&mut w));
+            let mut w = Window { ppp, ..Window::new(Choice::default()) };
+            w.view.status = Status::InGame;
+            heights.push(height(&mut w));
         }
         assert!(heights.windows(2).all(|h| h[0] == h[1]), "one height: {heights:?}");
+        assert_eq!(heights[0], FIRST_SIZE.y, "the window is made at its content's height");
         // With a 32-point title bar, at 150 % on a 1080p screen whose taskbar leaves 1008 pixels.
         assert!((heights[0] + 32.0) * 1.5 <= 1008.0, "{heights:?}");
         // Once the window has that size, the pass asks nothing.
@@ -1495,6 +1611,7 @@ mod tests {
         // The arrows, once Tab has it: Right and Up step up, Left and Down down; the ends stop it.
         w.key(0, Key::Tab);
         w.key(0, Key::Tab);
+        w.key(0, Key::Tab);
         for (k, want) in
             [(Key::ArrowRight, 115), (Key::ArrowUp, 120), (Key::ArrowLeft, 115), (Key::ArrowDown, 110)]
         {
@@ -1581,7 +1698,7 @@ mod tests {
         let red = w.idle(0).text("Red pen");
         w.click(0, pos2(red.left() - 6.0, red.center().y));
         assert_eq!(w.options.choice().card_look, CardLook::RedPen);
-        for _ in 0..4 {
+        for _ in 0..5 {
             w.key(0, Key::Tab);
         }
         let ring = w.idle(0).ring().expect("the looks' ring");
@@ -1599,7 +1716,7 @@ mod tests {
 
     #[test]
     fn the_sample_is_the_overlay_s_own_paint_its_line_without_its_shade() {
-        let line_top = PAD_Y + SCREEN.y + INSIDE + ROW + BETWEEN;
+        let line_top = PAD_Y + SCREEN.y + 2.0 * (INSIDE + ROW) + BETWEEN;
         let line = Rect::from_min_size(pos2(PAD_X, line_top), vec2(COLUMN, LINE_BOX));
         let body = Rect::from_min_size(pos2(PAD_X, line.bottom() + LINE_TO_CARD), vec2(COLUMN, BODY));
         // The body is the scrim's own rect at 100 %.
@@ -1721,18 +1838,19 @@ mod tests {
         assert!(p.ring().is_none(), "no ring before a key");
         let (knobs, resets) = (p.knobs(), p.all("Reset"));
         let rings: Vec<Rect> =
-            (0..10).map(|_| w.key(0, Key::Tab).1.ring().expect("a ring after each Tab")).collect();
+            (0..11).map(|_| w.key(0, Key::Tab).1.ring().expect("a ring after each Tab")).collect();
         let screen = Rect::from_min_size(pos2(PAD_X, PAD_Y), SCREEN);
         assert_eq!(rings[0], screen.expand(theme::FOCUS_GAP), "the screen");
-        assert!(rings[1].center().distance(knobs[0]) < 0.01, "the tracker's knob");
-        assert!(rings[2].contains(resets[0].center()), "its Reset");
-        assert!(rings[3].contains(p.text("Red pen").center()), "the looks, at the chosen one");
-        assert!(rings[4].center().distance(knobs[1]) < 0.01, "the card notes' knob");
-        assert!(rings[5].contains(resets[1].center()), "its Reset");
-        assert!(rings[6].contains(p.text(RESET_ALL).center()), "Reset all");
-        assert!(rings[7].contains(p.text(CLEAR).center()), "Clear logs");
-        assert!(rings[8].contains(p.text(OPEN).center()), "Open logs");
-        assert_eq!(rings[9], rings[0], "and round again");
+        assert!(rings[1].contains(p.text(PLACE).center()), "Place on screen");
+        assert!(rings[2].center().distance(knobs[0]) < 0.01, "the tracker's knob");
+        assert!(rings[3].contains(resets[0].center()), "its Reset");
+        assert!(rings[4].contains(p.text("Red pen").center()), "the looks, at the chosen one");
+        assert!(rings[5].center().distance(knobs[1]) < 0.01, "the card notes' knob");
+        assert!(rings[6].contains(resets[1].center()), "its Reset");
+        assert!(rings[7].contains(p.text(RESET_ALL).center()), "Reset all");
+        assert!(rings[8].contains(p.text(CLEAR).center()), "Clear logs");
+        assert!(rings[9].contains(p.text(OPEN).center()), "Open logs");
+        assert_eq!(rings[10], rings[0], "and round again");
         // A press of the pointer takes the ring away.
         w.click(0, pos2(4.0, 4.0));
         assert!(w.idle(0).ring().is_none());
@@ -1938,7 +2056,7 @@ mod tests {
     fn reset_all_s_question_takes_the_focus_to_no_and_gives_it_back_to_reset_all() {
         let mut w = Window::new(messy());
         // Tab to Reset all: the screen, the knob, Reset, the looks, the knob, Reset, Reset all.
-        for _ in 0..7 {
+        for _ in 0..8 {
             w.key(0, Key::Tab);
         }
         let reset = w.idle(0).text(RESET_ALL);
@@ -1958,7 +2076,7 @@ mod tests {
     #[test]
     fn a_failed_save_takes_reset_all_away_and_the_focus_stays_on_clear_logs() {
         let mut w = Window::new(messy());
-        for _ in 0..8 {
+        for _ in 0..9 {
             w.key(0, Key::Tab);
         }
         let clear = w.idle(0).text(CLEAR);
@@ -1975,7 +2093,7 @@ mod tests {
     #[test]
     fn after_both_questions_the_focus_goes_back_to_the_button_that_asked_the_last_one() {
         let mut w = Window::new(messy());
-        for _ in 0..7 {
+        for _ in 0..8 {
             w.key(0, Key::Tab);
         }
         w.key(0, Key::Enter);
@@ -1994,7 +2112,7 @@ mod tests {
     fn a_question_that_runs_out_gives_the_focus_back_and_to_clear_logs_while_a_save_fails() {
         for failed in [false, true] {
             let mut w = Window::new(messy());
-            for _ in 0..7 {
+            for _ in 0..8 {
                 w.key(0, Key::Tab);
             }
             w.key(0, Key::Enter);
@@ -2016,7 +2134,7 @@ mod tests {
         for logs_on in [true, false] {
             let mut w = Window::new(messy());
             w.view.logs_on = logs_on;
-            for _ in 0..7 {
+            for _ in 0..8 {
                 w.key(0, Key::Tab);
             }
             let p = w.idle(0);
@@ -2044,7 +2162,7 @@ mod tests {
         // turns them on, and Clear logs comes in at its left.
         let mut w = Window::new(Choice::default());
         w.view.logs_on = false;
-        for _ in 0..8 {
+        for _ in 0..9 {
             w.key(0, Key::Tab);
         }
         assert!(ring_on(&w.idle(0), OPEN), "Tab reaches Open logs");
@@ -2066,7 +2184,7 @@ mod tests {
         for after_reset in [false, true] {
             let mut w = Window::new(Choice::default());
             if after_reset {
-                for _ in 0..7 {
+                for _ in 0..8 {
                     w.key(0, Key::Tab);
                 }
                 w.key(0, Key::Enter);
@@ -2076,7 +2194,7 @@ mod tests {
                 assert!(!p.has(RESET_ASK) && ring_on(&p, RESET_ALL), "No: back on Reset all");
                 w.key(1200, Key::Tab);
             } else {
-                for _ in 0..8 {
+                for _ in 0..9 {
                     w.key(0, Key::Tab);
                 }
             }
@@ -2105,7 +2223,7 @@ mod tests {
         assert_eq!(w.idle(200).ring(), Some(screen), "the screen keeps it");
         // Round the window with the logs off: Open logs is the 7th Tab from the screen, and the next
         // goes round to the screen, not back to Open logs.
-        for _ in 0..7 {
+        for _ in 0..8 {
             w.key(300, Key::Tab);
         }
         assert!(ring_on(&w.idle(300), OPEN), "Tab reaches Open logs");
@@ -2117,7 +2235,7 @@ mod tests {
     #[test]
     fn a_question_that_runs_out_while_a_save_fails_leaves_the_focus_where_the_keyboard_took_it() {
         let mut w = Window::new(messy());
-        for _ in 0..7 {
+        for _ in 0..8 {
             w.key(0, Key::Tab);
         }
         w.key(0, Key::Enter);
@@ -2135,7 +2253,7 @@ mod tests {
     fn enter_and_space_wait_for_the_settle_and_the_focus_follows_the_question() {
         let mut w = Window::new(Choice::default());
         let clear = w.idle(0).text(CLEAR);
-        for _ in 0..8 {
+        for _ in 0..9 {
             w.key(0, Key::Tab);
         }
         assert!(w.idle(0).ring().is_some_and(|r| r.contains(clear.center())), "Tab reaches Clear logs");
@@ -2186,7 +2304,7 @@ mod tests {
         };
         let mut w = Window::new(Choice::default());
         let clear = w.idle(0).text(CLEAR);
-        for _ in 0..8 {
+        for _ in 0..9 {
             w.key(0, Key::Tab);
         }
         clear_with_the_keyboard(&mut w, 0, 1);
@@ -2355,6 +2473,131 @@ mod tests {
         println!("a drag pass: {:?}", times[25]);
         assert!(times[25] < Duration::from_millis(4), "a drag pass takes {:?}", times[25]);
     }
+
+    #[test]
+    fn place_on_screen_holds_every_change_until_save() {
+        let mut w = Window::new(Choice::default());
+        assert!(w.idle(0).has(PLACE));
+        let p = w.click_on(0, PLACE);
+        assert!(p.pass.placing_changed && w.options.placing());
+        let p = w.idle(0);
+        assert!(p.has("Save") && p.has("Cancel") && !p.has(PLACE));
+        // A move and a change that isn't the spot (a look): shown at once, sent nowhere.
+        w.options.place_on_screen([0.02, 0.6]);
+        assert_eq!(w.idle(100).pass.changed, None, "held while placing");
+        assert_eq!(w.click_on(150, "Minimal").pass.changed, None, "every change is held");
+        let p = w.click_on(200, "Save");
+        let saved = p.pass.changed.expect("Save sends the draft");
+        assert_eq!((saved.tracker_at, saved.card_look), (Some([0.02, 0.6]), CardLook::Minimal));
+        assert!(p.pass.placing_changed && !w.options.placing());
+        assert!(w.idle(300).has(PLACE));
+    }
+
+    #[test]
+    fn cancel_and_esc_put_everything_back_and_send_nothing() {
+        for esc in [false, true] {
+            let start = Choice { tracker_size: 120, ..Choice::default() };
+            let mut w = Window::new(start);
+            w.click_on(0, PLACE);
+            w.options.place_on_screen([0.02, 0.6]);
+            w.click_on(100, "Minimal");
+            let p = if esc { w.run(200, vec![key(Key::Escape)]) } else { w.click_on(200, "Cancel") };
+            assert_eq!(p.pass.changed, None, "esc {esc}");
+            assert_eq!(w.options.choice(), start, "esc {esc}");
+            assert!(!w.options.placing());
+            if esc {
+                assert!(!w.ctx.input(|i| i.key_pressed(Key::Escape)), "Esc taken: the window stays open");
+            }
+        }
+    }
+
+    #[test]
+    fn esc_answers_a_logs_question_before_it_ends_placing() {
+        let mut w = Window::new(Choice::default());
+        w.click_on(0, PLACE);
+        w.click_on(100, CLEAR);
+        assert!(w.idle(100).has(ASK));
+        w.run(200, vec![key(Key::Escape)]);
+        let p = w.idle(200);
+        assert!(!p.has(ASK) && w.options.placing(), "the first Esc is the question's No");
+        w.run(300, vec![key(Key::Escape)]);
+        assert!(!w.options.placing());
+    }
+
+    #[test]
+    fn placing_is_offered_only_before_a_game_and_a_game_start_ends_it() {
+        for s in [Status::WaitingForLeague, Status::LeagueOpen, Status::InLobby] {
+            assert!(before_game(s), "{s:?}");
+        }
+        for s in [Status::InGame, Status::ReadingCards, Status::SetBorderless] {
+            assert!(!before_game(s), "{s:?}");
+        }
+        let mut w = Window::new(Choice::default());
+        w.view.status = Status::InGame;
+        assert!(w.idle(0).has(PLACE), "drawn, greyed: one height");
+        w.click_on(0, PLACE);
+        assert!(!w.options.placing(), "greyed: takes no click");
+        let mut w = Window::new(Choice::default());
+        w.click_on(0, PLACE);
+        w.options.place_on_screen([0.02, 0.6]);
+        w.view.status = Status::InGame;
+        let p = w.idle(100);
+        assert!(!w.options.placing() && p.pass.placing_changed && p.pass.changed.is_none());
+        assert_eq!(w.options.choice(), Choice::default());
+        // The view change that starts a game reaches the window.
+        let before = View { status: Status::InLobby, ..view() };
+        assert!(redraws(&before, &View { status: Status::InGame, ..before.clone() }));
+        assert!(!redraws(&before, &View { status: Status::LeagueOpen, ..before.clone() }));
+    }
+
+    #[test]
+    fn the_row_s_change_leaves_the_focus_on_the_controls_after_it() {
+        // Placing, the focus on Open logs, whose id is egui's next after the rows above it (from the
+        // screen: Cancel, Save, the tracker's knob and Reset, the looks, the card notes' knob and
+        // Reset, Reset all, Clear logs, Open logs). A game's start ends placing and the row shows one
+        // button for two: Open logs keeps the focus.
+        let mut w = Window::new(Choice::default());
+        w.click_on(0, PLACE);
+        for _ in 0..10 {
+            w.key(100, Key::Tab);
+        }
+        assert!(ring_on(&w.idle(100), OPEN), "on Open logs");
+        w.view.status = Status::InGame;
+        w.idle(200);
+        let p = w.idle(300);
+        assert!(!w.options.placing());
+        assert!(ring_on(&p, OPEN), "still on Open logs: {:?}", p.ring());
+    }
+
+    #[test]
+    fn the_box_shows_only_while_placing_before_a_game() {
+        assert!(box_shows(true, Status::LeagueOpen) && box_shows(true, Status::InLobby));
+        assert!(!box_shows(true, Status::InGame) && !box_shows(true, Status::ReadingCards));
+        assert!(!box_shows(false, Status::LeagueOpen));
+    }
+
+    #[test]
+    fn placing_takes_the_focus_to_the_screen_and_gives_it_back_to_the_button() {
+        let mut w = Window::new(Choice::default());
+        let screen = Rect::from_min_size(pos2(PAD_X, PAD_Y), SCREEN).expand(theme::FOCUS_GAP);
+        // Tab: the screen, then Place on screen.
+        w.key(0, Key::Tab);
+        w.key(0, Key::Tab);
+        let p = w.idle(0);
+        assert!(p.ring().is_some_and(|r| r.contains(p.text(PLACE).center())), "Tab reaches it");
+        w.key(0, Key::Enter);
+        assert_eq!(w.idle(0).ring(), Some(screen), "the arrows move the box at once");
+        let before = w.options.choice();
+        w.key(100, Key::ArrowDown);
+        assert_ne!(w.options.choice(), before, "the arrows nudge the draft");
+        w.key(200, Key::Tab);
+        w.key(200, Key::Tab);
+        let p = w.idle(200);
+        assert!(p.ring().is_some_and(|r| r.contains(p.text("Save").center())), "Tab: Cancel, then Save");
+        w.key(300, Key::Enter);
+        let p = w.idle(300);
+        assert!(p.ring().is_some_and(|r| r.contains(p.text(PLACE).center())), "back on Place on screen");
+    }
 }
 
 /// The Options window's title. Not "Augur": the one-Augur guard raises the window it finds by that
@@ -2366,9 +2609,9 @@ pub fn options_id() -> ViewportId {
     ViewportId::from_hash_of("augur-options")
 }
 
-/// The size the window is made at: the main window's width, and its content's height (608.4
-/// points, asked as 609), so its first pass asks no resize.
-pub const FIRST_SIZE: egui::Vec2 = egui::vec2(crate::theme::MAIN_WIDTH, 609.0);
+/// The size the window is made at: the main window's width, and its content's height (638.4
+/// points, asked as 639), so its first pass asks no resize.
+pub const FIRST_SIZE: egui::Vec2 = egui::vec2(crate::theme::MAIN_WIDTH, 639.0);
 
 /// An opening with no pass of the window this long after the gear: it can't be drawn.
 pub const WATCHDOG: Duration = Duration::from_secs(5);
@@ -2376,10 +2619,25 @@ pub const WATCHDOG: Duration = Duration::from_secs(5);
 /// augur.log's line for that, once a run.
 pub const UNDRAWN: &str = "The Options window couldn't be drawn";
 
+/// Whether no game is on. The in-game overlay is click-through, so placing the tracker on screen is
+/// offered only outside a game.
+pub fn before_game(status: Status) -> bool {
+    matches!(status, Status::WaitingForLeague | Status::LeagueOpen | Status::InLobby)
+}
+
+/// The box window shows: while Options places the tracker, before a game. The app's windows ask
+/// this, not only the Options window, whose pass may not run (minimized) when a game starts.
+pub fn box_shows(placing: bool, status: Status) -> bool {
+    placing && before_game(status)
+}
+
 /// Whether the Options window redraws for the game loop's `new` view after `shown`: for what its
-/// logs row shows, the clear count ("Logs cleared") and whether the logs are on.
+/// logs row shows, the clear count ("Logs cleared") and whether the logs are on; and whether a game
+/// is on (Place on screen greys, and a game's start ends placing).
 pub fn redraws(shown: &View, new: &View) -> bool {
-    shown.cleared != new.cleared || shown.logs_on != new.logs_on
+    shown.cleared != new.cleared
+        || shown.logs_on != new.logs_on
+        || before_game(shown.status) != before_game(new.status)
 }
 
 /// `at`, the top-left of a window `size` big, moved into `work` as far as it fits; the top and left
@@ -2717,7 +2975,7 @@ mod life_tests {
         // Windows' title bar at 150 % is about 46 px: 31 points.
         let (ppp, bar) = (1.5, 31.0);
         let outer_size = vec2(FIRST_SIZE.x + 2.0, FIRST_SIZE.y + bar);
-        // 609 + 31 = 640 points, in 672.
+        // 639 + 31 = 670 points, in 672.
         assert!(outer_size.y <= work.h as f32 / ppp, "{outer_size:?} in {} points", work.h as f32 / ppp);
         let scaled = |outer: egui::Rect| {
             let mut i = input(Some(outer));
@@ -2744,7 +3002,7 @@ mod life_tests {
         let low = egui::Rect::from_center_size(pos2(640.0, 560.0), vec2(400.0, 250.0));
         let p = placed(low, outer_size);
         assert_eq!(p.y, 672.0 - outer_size.y, "its bottom on the work area's: {p:?}");
-        assert_eq!(p.y, 32.0);
+        assert_eq!(p.y, 2.0);
         assert_eq!(p.x, 640.0 - outer_size.x / 2.0, "across, still on the main window's centre");
         // Taller than the work area: its top edge, with the title bar, stays on the screen.
         assert_eq!(placed(low, vec2(402.0, 800.0)).y, 0.0);
@@ -2976,13 +3234,14 @@ mod life_tests {
     }
 
     #[test]
-    fn the_window_redraws_for_what_its_logs_row_shows_and_nothing_else() {
+    fn the_window_redraws_for_what_its_logs_row_shows_and_a_game_s_start_and_nothing_else() {
         let view = view();
         assert!(!redraws(&view, &view.clone()));
         assert!(redraws(&view, &View { cleared: 1, ..view.clone() }), "Logs cleared");
         assert!(redraws(&view, &View { logs_on: false, ..view.clone() }), "Clear logs goes");
+        assert!(redraws(&view, &View { status: Status::InGame, ..view.clone() }), "a game starts");
         let busy = View {
-            status: Status::InGame,
+            status: Status::InLobby,
             champion: Some("Annie".into()),
             data: "Patch 16.25".into(),
             ..view.clone()
