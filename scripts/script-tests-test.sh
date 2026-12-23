@@ -113,5 +113,10 @@ expect "the list is scripts/*-test.sh and *-test.py" "$(bash "$runner" --list | 
   "$(cd "$here" && ls -- *-test.sh *-test.py | LC_ALL=C sort)"
 expect "no suite twice" "$(bash "$runner" --list | sort | uniq -d)" ""
 
+# 7. The Python suites make temp dirs only in ways that clean up: TemporaryDirectory with addCleanup (or a with).
+# The runner catches a leak on a path that runs; this catches one on a path no case reaches yet.
+expect "no mkdtemp, mkstemp or delete=False in a Python suite" \
+  "$(cd "$here" && grep -nE 'mkdtemp\(|mkstemp\(|delete=False' -- *-test.py)" ""
+
 printf 'script-tests-test: %d passed, %d failed\n' "$passed" "$failed"
 ((failed == 0))

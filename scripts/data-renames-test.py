@@ -38,7 +38,9 @@ def run(*args):
 
 class Renames(unittest.TestCase):
     def setUp(self):
-        self.root = tempfile.mkdtemp(prefix="renames-test-")
+        tmp = tempfile.TemporaryDirectory(prefix="renames-test-")
+        self.addCleanup(tmp.cleanup)
+        self.root = tmp.name
 
     def test_a_list_with_no_renamed_chain_reports_none_and_doesnt_crash(self):
         styles = [auto("auto-leblanc-eureka-x", 7, [6], "Eureka chain")]

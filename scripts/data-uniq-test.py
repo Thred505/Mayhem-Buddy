@@ -24,7 +24,9 @@ def run(path):
 
 class Uniq(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="uniq-test-")
+        tmp = tempfile.TemporaryDirectory(prefix="uniq-test-")
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
         with open(STYLES, encoding="utf-8") as f:
             self.data = json.load(f)
 

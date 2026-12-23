@@ -30,7 +30,9 @@ def save(path, value):
 
 class Summary(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp()
+        tmp = tempfile.TemporaryDirectory(prefix="summary-test-")
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
         self.before = os.path.join(self.tmp, "before")
         self.after = os.path.join(self.tmp, "after")
         shutil.copytree(DATA, self.before)
@@ -39,9 +41,6 @@ class Summary(unittest.TestCase):
         self.champion = {str(c["id"]): c["name"] for c in starter["champions"]}
         self.augment = {a["id"]: a["name"] for a in starter["augments"]}
         self.styles = load(os.path.join(DATA, "styles.json"))
-
-    def tearDown(self):
-        shutil.rmtree(self.tmp)
 
     def edit(self, name, change):
         path = os.path.join(self.after, name)

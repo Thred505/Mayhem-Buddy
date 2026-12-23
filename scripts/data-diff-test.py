@@ -33,7 +33,9 @@ def run(before, after):
 
 class Diff(unittest.TestCase):
     def setUp(self):
-        self.root = tempfile.mkdtemp(prefix="diff-test-")
+        tmp = tempfile.TemporaryDirectory(prefix="diff-test-")
+        self.addCleanup(tmp.cleanup)
+        self.root = tmp.name
 
     def test_an_added_and_a_renamed_augment_show_and_nothing_else(self):
         champs = {"1": {"builds": [1]}, "2": {"builds": [2]}}
