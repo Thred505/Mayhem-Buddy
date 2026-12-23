@@ -387,16 +387,16 @@ impl Tracker {
     /// their frame (the shard cards that can follow a pick, the shop while dead), a hover the click was
     /// made in, or one after a click the game didn't take. Their marks go until a look reads cards.
     /// `None` with no card clicked: an unread look then is a hover over the titles.
+    pub fn unread_after_choice(&self) -> Option<usize> {
+        let s = self.screen.as_ref().filter(|s| s.unread_last)?;
+        s.chosen.or(s.went)
+    }
+
     /// A click on a card since the last look waits for the next to tell which cards it was on
     /// (`Screen::pending`). If the next set is coming in and the click took a card, that look may be
     /// the last to show the set.
     pub fn just_clicked(&self) -> bool {
         self.screen.as_ref().is_some_and(|s| s.pending.last().is_some_and(|&(_, _, at)| at == s.since))
-    }
-
-    pub fn unread_after_choice(&self) -> Option<usize> {
-        let s = self.screen.as_ref().filter(|s| s.unread_last)?;
-        s.chosen.or(s.went)
     }
 
     /// The cards in view showed that clicks counted on them as made before they read weren't their pick
@@ -676,6 +676,7 @@ impl Tracker {
             return vec![];
         }
         let how = if s.unread_last { Made::Unread } else { Made::InView };
+        let mut out = Vec::new();
         if s.frame_of(x, y).is_some() {
             // A newer click on a card supersedes the ones held before it.
             s.held.clear();
@@ -688,8 +689,11 @@ impl Tracker {
                 s.pending.push((x, y, s.since));
                 return vec![];
             }
+            // Clicks still waiting, though the choice they came after dropped since: they were made first, on
+            // these cards, as this one is.
+            out = s.resolve();
         }
-        let mut out = vec![s.choose(x, y, how)];
+        out.push(s.choose(x, y, how));
         out.extend(self.moved_back());
         out
     }
@@ -1119,6 +1123,41 @@ mod tests {
         assert_eq!(t.click(RIGHT.0, RIGHT.1), vec![chose(2, RIGHT, Made::InView)]);
         assert_eq!(close_cards(&mut t), vec![Event::Picked(6)]);
         assert_eq!(t.picks(), &[Pick::Known(2), Pick::Known(6)]);
+        // As that, with a click on the next set that waits at an unread look before its third, then another on
+        // it once its choice dropped: the newest is its pick, as when the first counts on the first set.
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.click(LEFT.0, LEFT.1);
+        t.unread();
+        t.click(MIDDLE.0, MIDDLE.1);
+        t.seen(&DEF, frames());
+        t.unread();
+        assert_eq!(t.click(LEFT.0, LEFT.1), vec![], "waits");
+        t.unread();
+        assert_eq!(t.unread(), vec![Event::ChoiceDropped(1), Event::PickMoved { slot: 1, id: Some(2) }]);
+        assert!(
+            matches!(
+                t.click(RIGHT.0, RIGHT.1)[..],
+                [
+                    Event::Chose { slot: 0, how: Made::Unread, .. },
+                    Event::Chose { slot: 2, how: Made::Unread, .. }
+                ]
+            ),
+            "the click waiting, then this one"
+        );
+        assert!(!t.just_clicked(), "none waits");
+        assert_eq!(close_cards(&mut t), vec![Event::Picked(6)]);
+        assert_eq!(t.picks(), &[Pick::Known(2), Pick::Known(6)]);
+        // Two clicks waiting across a look: the newest says whether one came since.
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.click(LEFT.0, LEFT.1);
+        t.unread();
+        t.click(MIDDLE.0, MIDDLE.1);
+        t.unread();
+        assert!(!t.just_clicked(), "a look since");
+        assert_eq!(t.click(RIGHT.0, RIGHT.1), vec![], "waits too");
+        assert!(t.just_clicked(), "the newest since the last look");
     }
 
     #[test]

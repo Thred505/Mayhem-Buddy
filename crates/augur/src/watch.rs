@@ -656,6 +656,14 @@ pub(crate) mod tests {
         );
         assert!(look(&mut two_unread(), 2, 400, true), "a click waiting: at once");
         assert!(!look(&mut two_unread(), 1, 400, true), "the same band: it reads the same");
+        // The read at a click's look is one of the five.
+        let mut watch = two_unread();
+        assert!(look(&mut watch, 2, 400, true));
+        let early: Vec<u64> = (3..13u64)
+            .map(|i| i * 200)
+            .filter(|&ms| look(&mut watch, (ms / 200 % 3) as usize, ms, false))
+            .collect();
+        assert_eq!(early, [800, 1200, 1600, 2000], "four more");
         // The five early reads spent: a click waiting doesn't add one.
         let mut watch = two_unread();
         let early: Vec<u64> = (2..12u64)

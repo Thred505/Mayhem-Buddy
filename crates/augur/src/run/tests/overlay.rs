@@ -342,8 +342,8 @@ fn two_sets_back_to_back_the_second_gets_its_marks_as_soon_as_it_reads() {
 #[test]
 fn a_click_on_the_next_set_before_it_reads_is_that_set_s_pick() {
     // Two augment sets back to back: card 1 clicked, two unread looks as one set goes and the next comes,
-    // then card 2 of the next set clicked before a look reads it. The click was on the next set: the
-    // first keeps card 1, the next gets card 2.
+    // then card 2 of the next set clicked before a look reads it, and that set still up one look on. The click
+    // was on the next set: the first keeps card 1, the next gets card 2.
     let dir = logs_dir("overlay-click-before-read");
     let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
     let t0 = Instant::now();
@@ -366,19 +366,15 @@ fn a_click_on_the_next_set_before_it_reads_is_that_set_s_pick() {
         Some(vec![Some(2), Some(4), Some(3)]),
         "the click's own look reads the next set"
     );
-    let mut at = 800;
-    while r.tracker.slots() != Some(vec![Some(2), Some(4), Some(3)]) {
-        assert!(at < 3_000, "the next set reads");
-        tick_until(&mut r, &mut env, t0, at, at + 200);
-        at += 200;
-    }
-    assert_eq!(r.tracker.picks(), &[Pick::Known(1)], "{at} ms: the first set keeps card 1");
+    // Still up at the next look.
+    tick_until(&mut r, &mut env, t0, 800, 1_000);
+    assert_eq!(r.tracker.picks(), &[Pick::Known(1)], "the first set keeps card 1");
     assert_eq!(
         r.overlay().cards.len(),
         3,
         "the next set's own marks: the moved choice doesn't take them off"
     );
-    close_cards(&mut r, &mut env, t0, at);
+    close_cards(&mut r, &mut env, t0, 1_000);
     assert_eq!(r.tracker.picks(), &[Pick::Known(1), Pick::Known(4)], "card 2 of the next set");
     let game = this_game(&dir);
     let line = game.lines().find(|l| l.contains("Clicked card 2 at "));
