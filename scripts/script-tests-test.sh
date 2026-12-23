@@ -28,6 +28,10 @@ mkdir -p "$f"
 cat > "$f/pass-test.sh" << 'EOF'
 echo "pass $TMPDIR $(ls -A "$TMPDIR" | wc -l) ${GITHUB_OUTPUT-unset} ${GITHUB_ENV-unset} ${GITHUB_PATH-unset}" \
   "${GITHUB_STATE-unset} ${GITHUB_STEP_SUMMARY-unset}" >> "$SEEN"
+# A suite that writes the job's files where it finds them reaches none of them.
+for g in "${GITHUB_OUTPUT:-}" "${GITHUB_ENV:-}" "${GITHUB_PATH:-}" "${GITHUB_STATE:-}" "${GITHUB_STEP_SUMMARY:-}"; do
+  [[ -z $g ]] || echo "x=1" >> "$g"
+done
 EOF
 cat > "$f/fail-test.sh" << 'EOF'
 echo fail >> "$SEEN"
@@ -82,8 +86,10 @@ run "$tmp/b" "$f/fail-test.sh" "$f/leak-test.py" "$f/last-test.sh"
 expect "a failing run exits 1" "$(cat "$tmp/b.code")" 1 "$(cat "$tmp/b")"
 expect "every suite ran" "$(tr '\n' ' ' < "$tmp/seen")" "fail leak 1 last "
 has "the failing suite is named with its exit" "$tmp/b" "FAILED fail-test.sh: exit 3"
-expect "the leaking suite is named with what it left" \
-  "$(grep -c '^FAILED leak-test.py: left in its temp dir: ./left-' "$tmp/b")" 1 "$(cat "$tmp/b")"
+# The FAILED line has the count only, so the stop's reasons are the same on every run; the names follow.
+has "the leaking suite is named with a count" "$tmp/b" "FAILED leak-test.py: left 1 in its temp dir"
+expect "what it left is on the next line" \
+  "$(grep -A1 '^FAILED leak-test.py: left' "$tmp/b" | grep -c '^  left: ./left-')" 1
 expect "the last suite passed" "$(grep -c '^ok last-test.sh ([0-9]* s)$' "$tmp/b")" 1
 has "the last line counts the failures" "$tmp/b" "script-tests: 3 suites, 2 failed"
 expect "a leaking suite's dir goes all the same" "$(ls -A "$outer" | wc -l)" 0
@@ -120,8 +126,8 @@ expect "build.yml names no suite itself" "$(grep -cE 'scripts/[a-z-]+-test\.(sh|
 
 # 7. The Python suites make temp dirs only in ways that clean up: TemporaryDirectory with addCleanup (or a with).
 # The runner catches a leak on a path that runs; this catches one on a path no case reaches yet.
-expect "no mkdtemp, mkstemp or delete=False in a Python suite" \
-  "$(cd "$here" && grep -nE 'mkdtemp\(|mkstemp\(|delete=False' -- *-test.py)" ""
+expect "no mktemp, mkdtemp, mkstemp or delete=False in a Python suite" \
+  "$(cd "$here" && grep -nE 'mk[sd]?temp\(|delete *= *False' -- *-test.py)" ""
 
 printf 'script-tests-test: %d passed, %d failed\n' "$passed" "$failed"
 ((failed == 0))
