@@ -38,6 +38,7 @@ test)
     cp "$fix/coverage.txt" "\$COVER_OUT"
   elif [[ \$* == *"--workspace"* ]]; then
     [[ -n \${FAKE_TOUCH:-} ]] && echo >> data/styles.json
+    if [[ -n \${FAKE_TESTS_FAIL:-} ]]; then echo "test result: FAILED. 0 passed; 1 failed"; exit 101; fi
     echo "test result: ok. 1 passed"
   fi
   ;;
@@ -97,7 +98,8 @@ chmod +x "$fakes"/*
 
 # mk <name>: a clean clone with the scripts under test and the tree's data/ committed (in the Data build, that is
 # the data the build just made). The script suites' runner is stubbed: CI runs the real one, and the build only has
-# to run it after cargo's tests and pass its exit on. So is the guards' suite, which the runner runs.
+# to run it after cargo's tests and pass its exit on. The guards' suite is stubbed too, so a tests line that still
+# names it (an older build script) stays fast.
 mk() {
   local d="$tmp/$1"
   mkdir -p "$d" && git clone -q "$repo" "$d/repo" || return 1
@@ -232,6 +234,12 @@ check "the tests exit is the runner's" bash -c "[[ \$(cat '$tmp/suites/report/te
 check "the reasons name the suite" grep -qxF 'a failed test (tests.txt): FAILED data-summary-test.py: exit #' \
   "$tmp/suites/report/reasons.txt"
 check "the report names the suite" grep -qF 'FAILED data-summary-test.py: exit 1' "$tmp/suites/report/report.md"
+
+# 12. Failing Rust tests stop the run, and the script suites don't run after them.
+mk cargo && run cargo FAKE_TESTS_FAIL=1
+expect "failing Rust tests say stop" "$(verdict cargo)" stop
+check "the tests exit is cargo's" bash -c "[[ \$(cat '$tmp/cargo/report/tests.exit') == 101 ]]"
+check "the script suites didn't run" bash -c "! grep -qx script-tests '$tmp/cargo/cargo.log'"
 
 printf 'data-build-and-check-test: %d passed, %d failed\n' "$passed" "$failed"
 ((failed == 0))
