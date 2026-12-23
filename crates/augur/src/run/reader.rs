@@ -415,6 +415,13 @@ impl<'a> Runner<'a> {
                 Event::ChoiceCleared(slot) => {
                     format!("Card {} changed after the click: it was a reroll", slot + 1)
                 }
+                Event::PickMoved { slot, id } => {
+                    let there = match id {
+                        Some(id) => format!("picked {} there", self.name(*id)),
+                        None => format!("card {} there, whose name was never read", slot + 1),
+                    };
+                    format!("The click made before these cards read was on the cards before them: {there}")
+                }
                 Event::Picked(id) => format!("Picked {}", self.name(*id)),
                 Event::PickedGoing(id) => {
                     format!("Picked {} (clicked as the cards went out of view)", self.name(*id))

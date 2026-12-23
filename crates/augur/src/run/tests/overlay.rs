@@ -385,6 +385,40 @@ fn a_click_on_the_next_set_before_it_reads_is_that_set_s_pick() {
 }
 
 #[test]
+fn a_click_the_next_set_shows_wasn_t_its_pick_goes_back_to_the_cards_before() {
+    // Card 1 clicked and the game didn't take it (the cards read again), a hover over card 2's title and a
+    // click on it, which the game took, then the next set at once. The click is counted on the next set until
+    // a click on that set in view shows it wasn't its pick: the first set's pick is card 2, as today.
+    let dir = logs_dir("overlay-click-moved-back");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, true, false);
+    r.tick(&mut env, t0);
+    click_card(&mut env, CLIENT, 0);
+    tick_until(&mut r, &mut env, t0, 0, 400);
+    unreadable_at_client(&mut env, &ocr, 255);
+    tick_until(&mut r, &mut env, t0, 400, 600);
+    click_card(&mut env, CLIENT, 1);
+    *ocr.0.borrow_mut() = next_set();
+    env.screen = Some(screen_of(&env, true));
+    tick_until(&mut r, &mut env, t0, 600, 800);
+    assert_eq!(r.tracker.slots(), Some(vec![Some(2), Some(4), Some(3)]), "the next set read at 800 ms");
+    assert_eq!(r.tracker.picks(), &[Pick::Known(1)]);
+    click_card(&mut env, CLIENT, 2);
+    tick_until(&mut r, &mut env, t0, 800, 1_000);
+    assert_eq!(r.tracker.picks(), &[Pick::Known(2)], "the first set's pick: Sneakerhead, as today");
+    close_cards(&mut r, &mut env, t0, 1_000);
+    assert_eq!(r.tracker.picks(), &[Pick::Known(2), Pick::Known(3)]);
+    let game = this_game(&dir);
+    let line =
+        "The click made before these cards read was on the cards before them: picked Sneakerhead there\n";
+    assert!(game.contains(line), "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn after_a_click_the_game_didn_t_take_the_marks_come_back_when_the_cards_read_again() {
     // Thresh's 22:12:22 (the 2026-12-21 log): card 1 clicked and the cards stayed. Here a hover over the
     // titles follows: no marks for its unread look, back with the next read.

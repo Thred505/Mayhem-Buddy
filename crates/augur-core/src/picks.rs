@@ -28,6 +28,10 @@ const HELD_MAX: usize = 4;
 /// this many, that click wasn't the pick (a pick makes them go). The show control, a popup's close.
 /// Also how long a choice the cards went from view after stands against unread clicks (`Event::Kept`).
 const TENTATIVE_READS: u8 = 3;
+/// Looks at the next cards in view, read or not, within which they must go from view for clicks moved to them
+/// from the cards before (`Made::Before`) to be their pick: a card the game takes makes its cards go at once.
+/// A look without them pauses the count until they read again.
+const MOVED_LOOKS: u8 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pick {
@@ -80,6 +84,14 @@ pub enum Event {
     },
     /// Card `slot` changed after a click on it: that click was a reroll.
     ChoiceCleared(usize),
+    /// Clicks counted on the cards up as made before they read (`Made::Before`) weren't their pick: these
+    /// cards stayed in view three looks, or had a choice made, the card chosen rerolled or cleared, or none
+    /// chosen by those clicks. The clicks were on the cards before, whose pick (the newest) becomes what they
+    /// made it there, as when they're counted there: card `slot`, `id` when its name was read.
+    PickMoved {
+        slot: usize,
+        id: Option<i64>,
+    },
     Picked(i64),
     /// The card clicked as the cards went out of view, which didn't come back: the pick.
     PickedGoing(i64),
@@ -147,6 +159,31 @@ pub struct Earlier {
     pub looks: Looks,
 }
 
+/// Clicks made before these cards read were counted on them (`Made::Before`); counted on the cards before,
+/// they'd have left another card chosen there. While it's set a card is chosen on these cards: whatever
+/// clears that choice also moves the clicks back (`Tracker::moved_back`).
+#[derive(Clone, Copy, Debug)]
+struct Moved {
+    /// That card, on the cards before.
+    there: usize,
+    /// Looks at these cards in view since.
+    looks: u8,
+    /// These cards showed the clicks weren't their pick: they were in view and taking clicks since (a choice
+    /// made at a look that read them or by a click in view, the card chosen rerolled or cleared), the clicks
+    /// chose none of them, or they were still in view at the `MOVED_LOOKS`th look.
+    lost: bool,
+    /// A look without these cards came since their last look in view. The count waits for them to read again:
+    /// unread looks meanwhile may be another screen (the shards, the shop). A choice made meanwhile tells only
+    /// if they read again.
+    paused: bool,
+}
+
+/// A card chosen before a click with the cards unread stands against it (`Event::Kept`): the cards went from
+/// view after it was chosen, and haven't read three times since.
+fn stands(looks: Looks) -> bool {
+    looks.gone > 0 && looks.read < u16::from(TENTATIVE_READS)
+}
+
 #[derive(Debug)]
 struct Screen {
     slots: Vec<Option<i64>>,
@@ -177,6 +214,10 @@ struct Screen {
     /// the looks since that choice when it was made; the last `HELD_MAX`. The cards may be another set
     /// coming in: the next look that reads cards, or finds none, says which they were on.
     pending: Vec<(i32, i32, Looks)>,
+    /// Set when clicks made before these cards read were counted on them and would have left another card
+    /// chosen on the cards before: these cards must go from view within `MOVED_LOOKS` of their looks in view,
+    /// taking no other choice, for those clicks to be their pick (`Tracker::moved_back`).
+    moved: Option<Moved>,
     /// The card of the last click inside a click area after a pixel "no", before the hide.
     went: Option<usize>,
 }
@@ -198,6 +239,7 @@ impl Screen {
             unread_last: false,
             held: Vec::new(),
             pending: Vec::new(),
+            moved: None,
             went: None,
         }
     }
@@ -221,11 +263,12 @@ impl Screen {
         // leaves it until they're read in view again. A click in view follows a look that read
         // them, and a held one counts only with one: those choose as they always did.
         if how == Made::Unread
-            && let Some(e) = earlier.filter(|e| e.looks.gone > 0 && e.looks.read < u16::from(TENTATIVE_READS))
+            && let Some(e) = earlier.filter(|e| stands(e.looks))
         {
             return Event::Kept { slot, x, y, earlier: e };
         }
         self.chosen = Some(slot);
+        self.moved_lost();
         self.tentative = if how == Made::InView { 0 } else { TENTATIVE_READS };
         self.since = Looks::default();
         Event::Chose { slot, x, y, how, earlier }
@@ -246,6 +289,46 @@ impl Screen {
             out.push(event);
         }
         out
+    }
+
+    /// The card the clicks pending would leave chosen on these cards, as `resolve` counts them, without
+    /// choosing it.
+    fn chosen_if_resolved(&self) -> Option<usize> {
+        let (mut chosen, mut base) = (self.chosen, Looks::default());
+        for &(x, y, at) in &self.pending {
+            if let Some(slot) = self.frame_of(x, y)
+                && !(chosen.is_some() && stands(at.after(base)))
+            {
+                (chosen, base) = (Some(slot), at);
+            }
+        }
+        chosen
+    }
+
+    /// These cards were in view and taking clicks: clicks moved here from the cards before weren't their pick.
+    fn moved_lost(&mut self) {
+        if let Some(m) = &mut self.moved {
+            m.lost = true;
+        }
+    }
+
+    /// One more look at these cards in view after clicks were moved here; `read` when it read them, which ends
+    /// a pause. At the `MOVED_LOOKS`th they're still up: the game didn't take those clicks here, so they were on
+    /// the cards before. The choice they made here drops, unless another has been made since.
+    fn moved_look(&mut self, read: bool) -> Option<Event> {
+        let m = self.moved.as_mut()?;
+        m.paused &= !read;
+        if m.paused {
+            return None;
+        }
+        m.looks += 1;
+        if m.looks < MOVED_LOOKS || m.lost {
+            return None;
+        }
+        m.lost = true;
+        let k = self.chosen.take()?;
+        self.tentative = 0;
+        Some(Event::ChoiceDropped(k))
     }
 }
 
@@ -309,6 +392,18 @@ impl Tracker {
         s.chosen.or(s.went)
     }
 
+    /// The cards in view showed that clicks counted on them as made before they read weren't their pick
+    /// (`Screen::moved`): those clicks were on the cards before, whose pick, the newest, becomes what they made
+    /// it there.
+    fn moved_back(&mut self) -> Option<Event> {
+        let s = self.screen.as_mut()?;
+        let Some(Moved { there, lost: true, paused: false, .. }) = s.moved else { return None };
+        s.moved = None;
+        let id = self.closed.as_ref()?.0.get(there).copied().flatten();
+        *self.picks.last_mut()? = id.map_or(Pick::Unknown, Pick::Known);
+        Some(Event::PickMoved { slot: there, id })
+    }
+
     /// A look that read the cards: the augment read in each slot, and each card's click area on
     /// screen (one per slot).
     pub fn seen(&mut self, slots: &[Option<i64>], frames: Vec<Rect>) -> Vec<Event> {
@@ -328,17 +423,28 @@ impl Tracker {
                 // clicks were on them.
                 let stayed = s.since.read >= u16::from(TENTATIVE_READS);
                 let mut out = if stayed { s.resolve() } else { Vec::new() };
+                // What they'd have made the pick here: if the new cards show they weren't theirs, it's that.
+                let (had, then) = (s.chosen, s.chosen_if_resolved());
                 let pending = std::mem::take(&mut s.pending);
                 out.extend(self.close());
                 let mut next = Screen::new(slots, frames, 0);
                 out.push(Event::Shown(slots.to_vec()));
                 out.extend(pending.into_iter().map(|(x, y, _)| next.choose(x, y, Made::Before)));
+                // After the clicks' own choices, which mustn't count as another made. With none made (they
+                // weren't in these cards' frames) they were on the cards before.
+                if then != had
+                    && let Some(there) = then
+                {
+                    next.moved = Some(Moved { there, looks: 0, lost: next.chosen.is_none(), paused: false });
+                }
                 self.screen = Some(next);
+                out.extend(self.moved_back());
                 return out;
             }
             // Clicks pending for this look: it reads these cards, so they were on them. Before this look
             // counts.
             out.extend(s.resolve());
+            out.extend(s.moved_look(true));
             let was_hidden = std::mem::take(&mut s.hidden);
             let settled = std::mem::take(&mut s.settled);
             let held = std::mem::take(&mut s.held);
@@ -348,7 +454,9 @@ impl Tracker {
             if s.slots.len() != slots.len() {
                 // Read as three cards, then four (or back): start the slots again.
                 (s.slots, s.chosen, s.tentative) = (slots.to_vec(), None, 0);
+                s.moved_lost();
                 out.push(Event::Shown(slots.to_vec()));
+                out.extend(self.moved_back());
                 return out;
             }
             if was_hidden {
@@ -389,6 +497,7 @@ impl Tracker {
                         out.push(Event::Rerolled { slot: k, from, to });
                         if s.chosen == Some(k) {
                             (s.chosen, s.tentative) = (None, 0);
+                            s.moved_lost();
                             out.push(Event::ChoiceCleared(k));
                         }
                         s.slots[k] = Some(to);
@@ -400,6 +509,7 @@ impl Tracker {
                     _ => {}
                 }
             }
+            out.extend(self.moved_back());
             return out;
         }
         let mut clicks = 0;
@@ -443,9 +553,13 @@ impl Tracker {
             (s.away, s.unread_last) = (false, true);
             s.unread = s.unread.saturating_add(1);
             s.since.unread = s.since.unread.saturating_add(1);
+            // Still in view: one more look for clicks moved here, unless their count is paused.
+            let dropped = s.moved_look(false);
             if s.unread < UNREAD_TO_HIDE {
                 // Clicks pending stay for a look that reads cards or finds none.
-                return vec![];
+                let mut out: Vec<Event> = dropped.into_iter().collect();
+                out.extend(self.moved_back());
+                return out;
             }
             // The cards stayed in view by the pixel check all that time: a click as they went
             // wasn't the pick, and clicks pending were on them.
@@ -455,6 +569,10 @@ impl Tracker {
             // The cards went: clicks pending count as they would have when they were made, before
             // this look.
             let out = s.resolve();
+            // The cards went from view: the count for clicks moved here waits for them to read again.
+            if let Some(m) = &mut s.moved {
+                m.paused = true;
+            }
             s.held.clear();
             (s.away, s.unread_last) = (true, false);
             s.misses = s.misses.saturating_add(1);
@@ -564,7 +682,9 @@ impl Tracker {
                 return vec![];
             }
         }
-        vec![s.choose(x, y, how)]
+        let mut out = vec![s.choose(x, y, how)];
+        out.extend(self.moved_back());
+        out
     }
 }
 
@@ -970,7 +1090,8 @@ mod tests {
         );
         assert_eq!(close_cards(&mut t), vec![Event::Picked(5)]);
         assert_eq!(t.picks(), &[Pick::Known(1), Pick::Known(5)]);
-        // The game didn't take it: three reads of the next set drop it, and a click in view is firm.
+        // The game didn't take it: the next set is still up at its third look. Its choice drops, and the click
+        // goes back to the first set, whose pick is card 2 again, as when it's counted there.
         let mut t = Tracker::default();
         t.seen(&ABC, frames());
         t.click(LEFT.0, LEFT.1);
@@ -980,10 +1101,280 @@ mod tests {
         for _ in 1..TENTATIVE_READS {
             assert_eq!(t.seen(&DEF, frames()), vec![]);
         }
-        assert_eq!(t.seen(&DEF, frames()), vec![Event::ChoiceDropped(1)]);
+        assert_eq!(
+            t.seen(&DEF, frames()),
+            vec![Event::ChoiceDropped(1), Event::PickMoved { slot: 1, id: Some(2) }]
+        );
+        assert_eq!(t.picks(), &[Pick::Known(2)]);
         assert_eq!(t.click(RIGHT.0, RIGHT.1), vec![chose(2, RIGHT, Made::InView)]);
         assert_eq!(close_cards(&mut t), vec![Event::Picked(6)]);
+        assert_eq!(t.picks(), &[Pick::Known(2), Pick::Known(6)]);
+    }
+
+    #[test]
+    fn a_click_counted_on_the_next_set_goes_back_once_that_set_shows_it_wasn_t_its_pick() {
+        // Card 1 clicked and the game didn't take it (read again), a hover over card 2's title and a click on
+        // it that the game took, then the next set at once. The click is counted on the next set until a click
+        // on that set in view shows it wasn't its pick: then the first set's pick is card 2, as today.
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.click(LEFT.0, LEFT.1);
+        t.seen(&ABC, frames());
+        t.unread();
+        assert_eq!(t.click(MIDDLE.0, MIDDLE.1), vec![]);
+        assert_eq!(
+            t.seen(&DEF, frames()),
+            vec![Event::Picked(1), Event::Shown(DEF.to_vec()), chose(1, MIDDLE, Made::Before)]
+        );
+        let earlier = Some(Earlier { slot: 1, looks: Looks::default() });
+        assert_eq!(
+            t.click(RIGHT.0, RIGHT.1),
+            vec![
+                Event::Chose { slot: 2, x: RIGHT.0, y: RIGHT.1, how: Made::InView, earlier },
+                Event::PickMoved { slot: 1, id: Some(2) },
+            ]
+        );
+        assert_eq!(t.picks(), &[Pick::Known(2)], "the first set's pick, as today");
+        assert_eq!(close_cards(&mut t), vec![Event::Picked(6)]);
+        assert_eq!(t.picks(), &[Pick::Known(2), Pick::Known(6)]);
+        // A click on the same card in view shows it too.
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.click(LEFT.0, LEFT.1);
+        t.unread();
+        t.click(MIDDLE.0, MIDDLE.1);
+        t.seen(&DEF, frames());
+        assert!(matches!(
+            t.click(MIDDLE.0, MIDDLE.1)[..],
+            [Event::Chose { slot: 1, how: Made::InView, .. }, Event::PickMoved { slot: 1, id: Some(2) }]
+        ));
+        // A first click made with the cards unread (a hover click) that the game didn't take, another in the
+        // same unread stretch, then the next set, still up at its third look: it goes back.
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.unread();
+        assert_eq!(t.click(LEFT.0, LEFT.1), vec![chose(0, LEFT, Made::Unread)]);
+        assert_eq!(t.click(MIDDLE.0, MIDDLE.1), vec![]);
+        t.seen(&DEF, frames());
+        for _ in 1..MOVED_LOOKS {
+            assert_eq!(t.seen(&DEF, frames()), vec![]);
+        }
+        assert_eq!(
+            t.seen(&DEF, frames()),
+            vec![Event::ChoiceDropped(1), Event::PickMoved { slot: 1, id: Some(2) }]
+        );
+        assert_eq!(t.picks(), &[Pick::Known(2)]);
+        // A reroll of the card it chose shows it at once.
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.click(LEFT.0, LEFT.1);
+        t.unread();
+        t.click(MIDDLE.0, MIDDLE.1);
+        t.seen(&DEF, frames());
+        assert_eq!(
+            t.seen(&[Some(4), Some(7), Some(6)], frames()),
+            vec![
+                Event::Rerolled { slot: 1, from: 5, to: 7 },
+                Event::ChoiceCleared(1),
+                Event::PickMoved { slot: 1, id: Some(2) },
+            ]
+        );
+        // Card 2's spot is between two of four cards (a three-card set, then a four-card one): the moved click
+        // chose nothing there, so it was on the cards before. With a pick before them, theirs is the one moved.
+        let mut t = Tracker::default();
+        t.seen(&[Some(8), Some(9), Some(10)], frames());
+        t.click(LEFT.0, LEFT.1);
+        assert_eq!(close_cards(&mut t), vec![Event::Picked(8)]);
+        t.seen(&ABC, frames());
+        t.click(LEFT.0, LEFT.1);
+        t.unread();
+        t.click(MIDDLE.0, MIDDLE.1);
+        let four = [Some(4), Some(5), Some(6), Some(7)];
+        assert_eq!(
+            t.seen(&four, card_frames(GAME, Layout::Four)),
+            vec![
+                Event::Picked(1),
+                Event::Shown(four.to_vec()),
+                Event::Outside { x: MIDDLE.0, y: MIDDLE.1, held: false },
+                Event::PickMoved { slot: 1, id: Some(2) },
+            ]
+        );
+        assert_eq!(t.picks(), &[Pick::Known(8), Pick::Known(2)]);
+        // A click pending on the next set, decided at a read of it as it turns four cards: a choice made there.
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.click(LEFT.0, LEFT.1);
+        t.unread();
+        t.click(MIDDLE.0, MIDDLE.1);
+        t.seen(&DEF, frames());
+        t.unread();
+        assert_eq!(t.click(RIGHT.0, RIGHT.1), vec![]);
+        let earlier = Some(Earlier { slot: 1, looks: Looks { read: 0, unread: 1, gone: 0 } });
+        assert_eq!(
+            t.seen(&four, card_frames(GAME, Layout::Four)),
+            vec![
+                Event::Chose { slot: 2, x: RIGHT.0, y: RIGHT.1, how: Made::Unread, earlier },
+                Event::Shown(four.to_vec()),
+                Event::PickMoved { slot: 1, id: Some(2) },
+            ]
+        );
+        // The next set read again as four cards, with no click: its choice is cleared, as today, so the moved
+        // click goes back at once, as at a reroll.
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.click(LEFT.0, LEFT.1);
+        t.unread();
+        t.click(MIDDLE.0, MIDDLE.1);
+        t.seen(&DEF, frames());
+        assert_eq!(
+            t.seen(&four, card_frames(GAME, Layout::Four)),
+            vec![Event::Shown(four.to_vec()), Event::PickMoved { slot: 1, id: Some(2) }]
+        );
+        // A click pending on the next set, decided at a read that is its third look: the choice made there
+        // stays, and the moved click goes back.
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.click(LEFT.0, LEFT.1);
+        t.unread();
+        t.click(MIDDLE.0, MIDDLE.1);
+        t.seen(&DEF, frames());
+        t.seen(&DEF, frames());
+        t.unread();
+        assert_eq!(t.click(RIGHT.0, RIGHT.1), vec![]);
+        let earlier = Some(Earlier { slot: 1, looks: Looks { read: 1, unread: 1, gone: 0 } });
+        assert_eq!(
+            t.seen(&DEF, frames()),
+            vec![
+                Event::Chose { slot: 2, x: RIGHT.0, y: RIGHT.1, how: Made::Unread, earlier },
+                Event::PickMoved { slot: 1, id: Some(2) },
+            ]
+        );
+        assert_eq!(close_cards(&mut t), vec![Event::Picked(6)]);
+        assert_eq!(t.picks(), &[Pick::Known(2), Pick::Known(6)]);
+        // The card on the first set the click goes back to was never read: its pick is unknown, as today.
+        let mut t = Tracker::default();
+        t.seen(&[Some(1), None, Some(3)], frames());
+        t.click(LEFT.0, LEFT.1);
+        t.unread();
+        t.click(MIDDLE.0, MIDDLE.1);
+        t.seen(&DEF, frames());
+        t.seen(&DEF, frames());
+        t.seen(&DEF, frames());
+        assert_eq!(
+            t.seen(&DEF, frames()),
+            vec![Event::ChoiceDropped(1), Event::PickMoved { slot: 1, id: None }]
+        );
+        assert_eq!(t.picks(), &[Pick::Unknown]);
+    }
+
+    #[test]
+    fn a_click_counted_on_the_next_set_is_its_pick_if_that_set_goes_within_three_looks() {
+        // The game took it: the next set goes (a look without cards), the shard cards come and stay unread
+        // (Lillia's shape), one is clicked. Those looks aren't the next set's, so nothing drops, and its pick
+        // stays the moved click.
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.click(LEFT.0, LEFT.1);
+        t.unread();
+        t.click(MIDDLE.0, MIDDLE.1);
+        t.seen(&DEF, frames());
+        assert_eq!(t.missed(), vec![]);
+        for _ in 0..3 {
+            assert_eq!(t.unread(), vec![], "the shard cards, while the next set is gone");
+        }
+        assert_eq!(t.click(RIGHT.0, RIGHT.1), vec![]);
+        assert!(matches!(t.missed()[..], [Event::Kept { slot: 2, .. }]));
+        assert_eq!(misses(&mut t, 2), vec![]);
+        assert_eq!(t.missed(), vec![Event::Picked(5)]);
+        assert_eq!(t.picks(), &[Pick::Known(1), Pick::Known(5)]);
+        // The shard cards straight after it, one clicked, decided at the look where they go: the first set keeps
+        // card 1 while the next set is gone, and when it closes.
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.click(LEFT.0, LEFT.1);
+        t.unread();
+        t.click(MIDDLE.0, MIDDLE.1);
+        t.seen(&DEF, frames());
+        t.unread();
+        assert_eq!(t.click(RIGHT.0, RIGHT.1), vec![]);
+        let earlier = Some(Earlier { slot: 1, looks: Looks { read: 0, unread: 1, gone: 0 } });
+        let shard = Event::Chose { slot: 2, x: RIGHT.0, y: RIGHT.1, how: Made::Unread, earlier };
+        assert_eq!(t.missed(), vec![shard.clone()], "no move back while it's gone");
+        assert_eq!(t.unread(), vec![], "nor at an unread look while it's gone");
+        assert_eq!(misses(&mut t, 3), vec![]);
+        assert_eq!(t.missed(), vec![Event::Picked(6)]);
         assert_eq!(t.picks(), &[Pick::Known(1), Pick::Known(6)]);
+        // The same, but the next set reads again: it hadn't gone, so that click was on it in view, and the moved
+        // click goes back.
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.click(LEFT.0, LEFT.1);
+        t.unread();
+        t.click(MIDDLE.0, MIDDLE.1);
+        t.seen(&DEF, frames());
+        t.unread();
+        t.click(RIGHT.0, RIGHT.1);
+        assert_eq!(t.missed(), vec![shard]);
+        assert_eq!(
+            t.seen(&DEF, frames()),
+            vec![Event::PickMoved { slot: 1, id: Some(2) }],
+            "read again: it hadn't gone"
+        );
+        assert_eq!(close_cards(&mut t), vec![Event::Picked(6)]);
+        assert_eq!(t.picks(), &[Pick::Known(2), Pick::Known(6)]);
+        // The next set still up at its third look, hovered (unread): the moved click wasn't taken there. Its
+        // choice drops, the first set's pick goes back to card 2, and the next click on the set counts as today.
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.click(LEFT.0, LEFT.1);
+        t.unread();
+        t.click(MIDDLE.0, MIDDLE.1);
+        t.seen(&DEF, frames());
+        for _ in 0..2 {
+            assert_eq!(t.unread(), vec![]);
+        }
+        assert_eq!(t.unread(), vec![Event::ChoiceDropped(1), Event::PickMoved { slot: 1, id: Some(2) }]);
+        assert_eq!(t.click(RIGHT.0, RIGHT.1), vec![chose(2, RIGHT, Made::Unread)]);
+        assert_eq!(close_cards(&mut t), vec![Event::Picked(6)]);
+        assert_eq!(t.picks(), &[Pick::Known(2), Pick::Known(6)]);
+        // A look without the next set (a flicker), two unread looks, then it reads again and a card on it is
+        // clicked in view: it hadn't gone, so the moved click goes back. The looks while paused don't count.
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.click(LEFT.0, LEFT.1);
+        t.seen(&ABC, frames());
+        t.unread();
+        t.click(MIDDLE.0, MIDDLE.1);
+        t.seen(&DEF, frames());
+        assert_eq!(t.missed(), vec![]);
+        for _ in 0..2 {
+            assert_eq!(t.unread(), vec![]);
+        }
+        assert_eq!(t.seen(&DEF, frames()), vec![], "the first look in view since the move");
+        let earlier = Some(Earlier { slot: 1, looks: Looks { read: 1, unread: 2, gone: 1 } });
+        assert_eq!(
+            t.click(RIGHT.0, RIGHT.1),
+            vec![
+                Event::Chose { slot: 2, x: RIGHT.0, y: RIGHT.1, how: Made::InView, earlier },
+                Event::PickMoved { slot: 1, id: Some(2) },
+            ]
+        );
+        assert_eq!(close_cards(&mut t), vec![Event::Picked(6)]);
+        assert_eq!(t.picks(), &[Pick::Known(2), Pick::Known(6)]);
+        // The cards went from view after card 1 was chosen, so the click would stay chosen there: it moves with
+        // nothing to move back, and a click on the next set changes only the next set.
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.click(LEFT.0, LEFT.1);
+        t.missed();
+        t.unread();
+        assert_eq!(t.click(MIDDLE.0, MIDDLE.1), vec![]);
+        assert_eq!(
+            t.seen(&DEF, frames()),
+            vec![Event::Picked(1), Event::Shown(DEF.to_vec()), chose(1, MIDDLE, Made::Before)]
+        );
+        assert!(matches!(t.click(RIGHT.0, RIGHT.1)[..], [Event::Chose { slot: 2, .. }]));
+        assert_eq!(t.picks(), &[Pick::Known(1)]);
     }
 
     #[test]
