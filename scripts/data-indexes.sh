@@ -39,7 +39,7 @@ fetch_all "$d" || {
 }
 out=$(python3 -I "$root/scripts/data-action.py" decide --indexes "$d" --data "$root/data" \
   --rule-file "$root/crates/augur-data/src/aramkit.rs" --age-days 0 \
-  --tree 0000000000000000000000000000000000000000) || {
+  --tree 0000000000000000000000000000000000000000 --inputs "$(printf '0%.0s' {1..64})") || {
   echo
   exit 1
 }

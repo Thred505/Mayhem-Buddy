@@ -22,6 +22,7 @@ ACCEPTED = os.path.join(HERE, "data-accepted.txt")
 PATH_OLD = "data/16.24-20261215-9ef25a21d7a7"
 PATH_NEW = "data/16.24-20261217-aaaaaaaaaaaa"
 TREE = "a" * 40
+BUILT_FROM = "b" * 64
 SAFE_ONLY = re.compile(r"^[A-Za-z0-9 ._:;,>/+|#-]*$")
 
 
@@ -57,6 +58,10 @@ class Fixture:
         self.cdragon("16.24.8469498+branch.releases-16-24.content.release")
         save(os.path.join(self.data, "starter.json"), {"patch": "16.24", "aramhex_seq": 27})
         self.digest(rule=9, ddragon="16.24.1", data_path=PATH_OLD)
+        self.record(BUILT_FROM)
+
+    def record(self, value):
+        save(os.path.join(self.data, "sources", "inputs.json"), {"inputs": value})
 
     def set_rule(self, n):
         with open(self.rule_file, "w", encoding="utf-8") as f:
@@ -80,9 +85,9 @@ class Fixture:
     def digest(self, **kw):
         save(os.path.join(self.data, "sources", "aramkit.json"), kw)
 
-    def decide(self, age=0, tree=TREE, stopped=None, force=False):
+    def decide(self, age=0, tree=TREE, stopped=None, force=False, inputs=BUILT_FROM):
         args = ["decide", "--indexes", self.ix, "--data", self.data, "--rule-file", self.rule_file,
-                "--age-days", str(age), "--tree", tree]
+                "--age-days", str(age), "--tree", tree, "--inputs", inputs]
         if stopped:
             args += ["--stopped-key", stopped]
         if force:
@@ -252,6 +257,48 @@ class Decide(unittest.TestCase):
             setup(f)
             self.check(f, False, why="unreadable: " + name)
 
+    def test_inputs_equal_nothing_moved(self):
+        self.check(Fixture(self), False, False, "nothing moved")
+
+    def test_inputs_changed_builds(self):
+        o = self.check(Fixture(self), True, False, inputs="c" * 64)
+        self.assertEqual(o["why"], "inputs changed")
+
+    def test_inputs_record_missing_builds(self):
+        for value in ("", "B" * 64, "b" * 63, None, 7, ["b" * 64]):
+            f = Fixture(self)
+            f.record(value)
+            o = self.check(f, True, False)
+            self.assertEqual(o["why"], "inputs record missing", value)
+        f = Fixture(self)
+        os.remove(os.path.join(f.data, "sources", "inputs.json"))
+        self.assertEqual(self.check(f, True, False)["why"], "inputs record missing")
+        for text in ("[", "[]"):
+            with open(os.path.join(f.data, "sources", "inputs.json"), "w", encoding="utf-8") as h:
+                h.write(text)
+            self.assertEqual(self.check(f, True, False)["why"], "inputs record missing", text)
+
+    def test_inputs_join_the_sources(self):
+        f = Fixture(self)
+        f.aramhex(seq=28)
+        o = self.check(f, True, False, inputs="c" * 64)
+        self.assertEqual(o["why"], "AramHex 16.24 seq 27 -> 16.24 seq 28; inputs changed")
+        o = self.check(f, True, False, inputs="c" * 64, force=True)
+        self.assertEqual(o["why"], "AramHex 16.24 seq 27 -> 16.24 seq 28; inputs changed; asked")
+
+    def test_stopped_key_holds_an_inputs_change(self):
+        f = Fixture(self)
+        _, first = f.decide(inputs="c" * 64)
+        o = self.check(f, False, False, "stopped on these sources and this main", inputs="c" * 64,
+                       stopped=first["key"])
+        self.assertEqual(o["key"], first["key"])
+        self.check(f, True, False, "inputs changed", inputs="c" * 64, stopped=first["key"], force=True)
+
+    def test_inputs_wait_behind_a_blocked_source(self):
+        f = Fixture(self)
+        f.aramhex(seq=28, bands=False)
+        self.check(f, False, False, "has no rank bands yet", inputs="c" * 64)
+
 
 class Key(unittest.TestCase):
     def test_18_key_matches_decide(self):
@@ -305,6 +352,11 @@ class Args(unittest.TestCase):
         self.assertEqual(run("decide", "--age-days", "x").returncode, 2)
         self.assertEqual(run("nonsense").returncode, 2)
 
+    def test_bad_inputs_value_exits_2(self):
+        for value in ("", "c" * 63, "C" * 64, "c" * 64 + "\n", "$(x)" + "c" * 60):
+            code, _ = Fixture(self).decide(inputs=value)
+            self.assertEqual(code, 2, value)
+
 
 def load_module():
     sys.dont_write_bytecode = True  # no __pycache__ beside the scripts
@@ -312,6 +364,209 @@ def load_module():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+LOCK = ('version = 4\n\n[[package]]\nname = "augur-data"\nversion = "{own}"\ndependencies = [\n "serde",\n]\n\n'
+        '[[package]]\nname = "serde"\nversion = "{dep}"\n'
+        'source = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "{dep}"\n')
+ROOT_TOML = ('[workspace]\nmembers = ["crates/augur-data"]\n\n'
+             '[workspace.package]\nversion = "{own}"\nedition = "2024"\n\n'
+             '[workspace.dependencies]\nimage = {{ version = "0.25", features = ["{feat}"] }}\n')
+
+
+class Inputs(unittest.TestCase):
+    """inputs: a sha256 over git's entries for INPUTS at HEAD, Cargo.lock's crates from outside the repo and the
+    root Cargo.toml but its version line."""
+
+    FILES = {"crates/augur-data/src/main.rs": "fn main() {}\n", "crates/augur-data/Cargo.toml": "[package]\n",
+             "crates/augur-data/tests/t.rs": "\n", "crates/augur-data/testdata/x.json": "{}\n",
+             "crates/augur-core/src/lib.rs": "pub mod styles;\n", "crates/augur-core/Cargo.toml": "[package]\n",
+             "crates/augur-core/certs/root.pem": "pem\n", "crates/augur-core/tests/t.rs": "\n",
+             "crates/augur-ui/src/lib.rs": "pub mod note_fit;\n", "crates/augur-ui/Cargo.toml": "[package]\n",
+             "crates/augur-ui/fonts/f.ttf": "ttf\n", "crates/augur-ui/tests/t.rs": "\n",
+             "crates/augur/src/main.rs": "fn main() {}\n",
+             "data/styles.edits.json": "{}\n", "data/tags.edits.json": "{}\n", "data/sources/card-text.json": "{}\n",
+             "data/styles.json": "{}\n", "data/sources/aramkit.json": "{}\n", "data/sources/inputs.json": "{}\n",
+             "Cargo.lock": LOCK.format(own="0.7.3", dep="1.0.0"),
+             "Cargo.toml": ROOT_TOML.format(own="0.7.3", feat="png"),
+             "scripts/x.sh": "echo\n", "README.md": "r\n"}
+
+    def repo(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        r = tmp.name
+        for path, text in self.FILES.items():
+            self.write(r, path, text)
+        self.git(r, "init", "-q")
+        self.commit(r)
+        return r
+
+    def write(self, r, path, text, mode="w"):
+        os.makedirs(os.path.dirname(os.path.join(r, path)), exist_ok=True)
+        with open(os.path.join(r, path), mode, encoding="utf-8") as f:
+            f.write(text)
+
+    def git(self, r, *args):
+        subprocess.run(["git", "-C", r, "-c", "user.name=t", "-c", "user.email=t@example.com",
+                        "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
+
+    def commit(self, r):
+        self.git(r, "add", "-A")
+        self.git(r, "commit", "-qm", "x", "--allow-empty")
+
+    def now(self, r):
+        p = run("inputs", "--repo", r)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertRegex(p.stdout, r"^[0-9a-f]{64}\n$")
+        return p.stdout.strip()
+
+    def edit(self, r, path):
+        self.write(r, path, "x\n", "a")
+        self.commit(r)
+
+    def test_each_input_moves_them(self):
+        r = self.repo()
+        for path in ("data/styles.edits.json", "data/tags.edits.json", "data/sources/card-text.json",
+                     "crates/augur-data/src/main.rs", "crates/augur-data/Cargo.toml",
+                     "crates/augur-core/src/lib.rs", "crates/augur-core/Cargo.toml",
+                     "crates/augur-ui/src/lib.rs", "crates/augur-ui/Cargo.toml", "crates/augur-ui/fonts/f.ttf"):
+            before = self.now(r)
+            self.edit(r, path)
+            self.assertNotEqual(self.now(r), before, path)
+
+    def test_the_rest_moves_nothing(self):
+        r = self.repo()
+        before = self.now(r)
+        for path in ("crates/augur-data/tests/t.rs", "crates/augur-data/testdata/x.json",
+                     "crates/augur-core/certs/root.pem", "crates/augur-core/tests/t.rs", "crates/augur-ui/tests/t.rs",
+                     "crates/augur/src/main.rs", "data/styles.json", "data/sources/aramkit.json",
+                     "data/sources/inputs.json", "scripts/x.sh", "README.md"):
+            self.edit(r, path)
+            self.assertEqual(self.now(r), before, path)
+
+    def test_cargo_lock_counts_only_crates_from_outside(self):
+        r = self.repo()
+        before = self.now(r)
+        self.write(r, "Cargo.lock", LOCK.format(own="0.7.4", dep="1.0.0"))
+        self.commit(r)
+        self.assertEqual(self.now(r), before, "our own crate's version line")
+        self.write(r, "Cargo.lock", LOCK.format(own="0.7.4", dep="1.0.1"))
+        self.commit(r)
+        self.assertNotEqual(self.now(r), before, "a dependency's version")
+
+    def test_the_root_manifest_counts_but_not_its_version(self):
+        r = self.repo()
+        before = self.now(r)
+        self.write(r, "Cargo.toml", ROOT_TOML.format(own="0.7.4", feat="png"))
+        self.commit(r)
+        self.assertEqual(self.now(r), before, "the workspace version line")
+        self.write(r, "Cargo.toml", ROOT_TOML.format(own="0.7.4", feat="jpeg"))
+        self.commit(r)
+        self.assertNotEqual(self.now(r), before, "a workspace dependency's features")
+
+    def test_the_commit_not_the_working_tree(self):
+        r = self.repo()
+        before = self.now(r)
+        self.write(r, "data/styles.edits.json", "uncommitted\n", "a")
+        self.write(r, "Cargo.lock", LOCK.format(own="0.7.3", dep="9.9.9"))
+        self.assertEqual(self.now(r), before)
+
+    def test_a_new_input_file_moves_them(self):
+        r = self.repo()
+        before = self.now(r)
+        self.write(r, "crates/augur-ui/src/new.rs", "\n")
+        self.commit(r)
+        self.assertNotEqual(self.now(r), before)
+
+    def test_write_makes_the_record_decide_reads(self):
+        r = self.repo()
+        out = os.path.join(r, "rec.json")
+        p = run("inputs", "--repo", r, "--write", out)
+        self.assertEqual((p.returncode, p.stdout), (0, ""), p.stderr)
+        with open(out, encoding="utf-8") as f:
+            self.assertEqual(f.read(), json.dumps({"inputs": self.now(r)}) + "\n")
+
+    def test_what_it_cannot_read_exits_2(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.assertEqual(run("inputs", "--repo", tmp.name).returncode, 2, "not a repo")
+        r = self.repo()
+        self.git(r, "rm", "-q", "Cargo.lock")
+        self.commit(r)
+        self.assertEqual(run("inputs", "--repo", r).returncode, 2, "no Cargo.lock")
+        r = self.repo()
+        self.git(r, "rm", "-q", "Cargo.toml")
+        self.commit(r)
+        self.assertEqual(run("inputs", "--repo", r).returncode, 2, "no root Cargo.toml")
+        p = subprocess.run([sys.executable, "-I", SCRIPT, "inputs", "--repo", r], capture_output=True, text=True,
+                           env={"PATH": tmp.name})
+        self.assertEqual(p.returncode, 2, "no git on the path")
+        r = self.repo()
+        self.git(r, "rm", "-rq", "crates", "data")
+        self.commit(r)
+        self.assertEqual(run("inputs", "--repo", r).returncode, 2, "no input at all")
+
+
+class InputSet(unittest.TestCase):
+    """INPUTS against this repo: every crate augur-data builds on counts, every hand file counts, and nothing
+    the build writes does, so a publish (data/ only, hand files unchanged) can't move them."""
+
+    ROOT = os.path.dirname(HERE)
+    # Folders of those crates that shape no data: tests, test data, and augur-core's certs (the game client's
+    # local TLS root, which only the app reads). A new folder fails the test until it is sorted here or in INPUTS.
+    NOT_INPUTS = {"crates/augur-core/certs", "crates/augur-core/tests", "crates/augur-data/testdata",
+                  "crates/augur-data/tests", "crates/augur-ui/tests"}
+
+    def tracked(self, path):
+        p = subprocess.run(["git", "-C", self.ROOT, "ls-tree", "--name-only", "HEAD", path],
+                           capture_output=True, text=True, check=True)
+        return p.stdout.split()
+
+    def toml(self, *parts):
+        import tomllib
+        with open(os.path.join(self.ROOT, *parts), "rb") as f:
+            return tomllib.load(f)
+
+    def crates(self):
+        """augur-data and every crate it reaches through path dependencies, as repo paths."""
+        ws = self.toml("Cargo.toml")["workspace"]["dependencies"]
+        seen, todo = set(), ["crates/augur-data"]
+        while todo:
+            c = todo.pop()
+            if c in seen:
+                continue
+            seen.add(c)
+            doc = self.toml(c, "Cargo.toml")
+            tables = [doc.get("dependencies", {})] + [t.get("dependencies", {}) for t in doc.get("target", {}).values()]
+            for deps in tables:
+                for name, spec in deps.items():
+                    at = os.path.join(self.ROOT, c)
+                    if isinstance(spec, dict) and spec.get("workspace") is True:
+                        spec, at = ws.get(name, {}), self.ROOT
+                    if isinstance(spec, dict) and "path" in spec:
+                        p = os.path.relpath(os.path.normpath(os.path.join(at, spec["path"])), self.ROOT)
+                        todo.append(p.replace(os.sep, "/"))
+        return seen
+
+    def test_every_crate_augur_data_builds_on_counts(self):
+        seen = self.crates()
+        self.assertEqual(seen, {"crates/augur-core", "crates/augur-data", "crates/augur-ui"})
+        inputs = set(load_module().INPUTS)
+        for c in sorted(seen):
+            for entry in self.tracked(c + "/"):
+                if entry not in self.NOT_INPUTS:
+                    self.assertIn(entry, inputs)
+
+    def test_the_hand_files_are_the_only_data_inputs(self):
+        with open(os.path.join(HERE, "data-guards.sh"), encoding="utf-8") as f:
+            m = re.search(r"^HAND_FILES=\(([^)]*)\)$", f.read(), re.M)
+        hand = {"data/" + h for h in m.group(1).split()}
+        self.assertEqual(len(hand), 3)
+        self.assertEqual({p for p in load_module().INPUTS if p.startswith("data/")}, hand)
+
+    def test_every_input_is_in_the_repo(self):
+        for p in load_module().INPUTS:
+            self.assertTrue(self.tracked(p), p)
 
 
 def word(*parts):

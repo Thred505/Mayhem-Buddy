@@ -1,4 +1,5 @@
-# Every day: if a source the data is built from moved, rebuild data/ and run every check the manual refresh runs;
+# Every day: if a source the data is built from moved, or main's hand files or data code are not the ones it was
+# built from, rebuild data/ and run every check the manual refresh runs;
 # publish to main only when all pass. A stop publishes nothing and keeps one issue open saying why.
 # The repository variable DATA_AUTOPUBLISH: "true" lets the schedule publish; "false" stops every publish.
 name: Data
@@ -13,7 +14,7 @@ on:
         type: boolean
         default: false
       force:
-        description: "Build even if no source moved (after a builder change)"
+        description: "Build even if nothing moved"
         type: boolean
         default: false
 

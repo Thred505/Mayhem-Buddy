@@ -120,6 +120,13 @@ mkix() { # [aramhex patch] [aramhex seq]: the four indexes as the sources serve 
   printf '{"version": "%s"}\n' "$CD" > "$tmp/ix/cdragon.json"
 }
 LINE="dd 16.24.1 | cd $CD | aramhex 16.24 seq 28 | aramkit $PATH_NOW | rule 9"
+# mklock <our version> <serde version>: a Cargo.lock with one crate of ours and one from crates.io, and the
+# root Cargo.toml at our version.
+mklock() {
+  printf 'version = 4\n\n[[package]]\nname = "augur-data"\nversion = "%s"\n\n[[package]]\nname = "serde"\nversion = "%s"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n' \
+    "$1" "$2" > "$W/Cargo.lock"
+  printf '[workspace]\nmembers = ["crates/augur-data"]\n\n[workspace.package]\nversion = "%s"\n' "$1" > "$W/Cargo.toml"
+}
 
 # mkrepo <days since data/ changed> [digest data_path]: the temp repo the job scripts run in. data/
 # was last committed that long ago; a later commit adds the scripts, so HEAD is newer than data/.
@@ -131,8 +138,14 @@ mkrepo() {
   printf '{"patch": "16.24", "aramhex_seq": 27}\n' > "$W/data/starter.json"
   printf '{"rule": 9, "ddragon": "16.24.1", "data_path": "%s"}\n' "${2:-$PATH_NOW}" > "$W/data/sources/aramkit.json"
   printf 'pub const RULE: u32 = 9;\n' > "$W/crates/augur-data/src/aramkit.rs"
-  (cd "$W" && "${g[@]}" init -q && "${g[@]}" add data crates &&
-    GIT_AUTHOR_DATE="@$when +0000" GIT_COMMITTER_DATE="@$when +0000" "${g[@]}" commit -qm data &&
+  printf '{"styles": []}\n' > "$W/data/styles.edits.json" && mklock 0.7.3 1.0.0 || return 1
+  # The first, dated commit gets its record: written from that commit, then amended in with the same dates
+  # (the record isn't an input, so it stays true).
+  (cd "$W" && "${g[@]}" init -q && "${g[@]}" add data crates Cargo.lock Cargo.toml &&
+    GIT_AUTHOR_DATE="@$when +0000" GIT_COMMITTER_DATE="@$when +0000" "${g[@]}" commit -qm data) || return 1
+  python3 -I "$here/data-action.py" inputs --repo "$W" --write "$W/data/sources/inputs.json" || return 1
+  (cd "$W" && "${g[@]}" add data &&
+    GIT_AUTHOR_DATE="@$when +0000" GIT_COMMITTER_DATE="@$when +0000" "${g[@]}" commit -q --amend --no-edit &&
     "${g[@]}" tag v0.4.0 && "${g[@]}" tag v0.4.1 && "${g[@]}" tag v0.5.0 && "${g[@]}" tag v0.6.0) || return 1
   cp "$here/data-intent.sh" "$here/data-indexes.sh" "$here/data-check-job.sh" "$here/data-report-job.sh" \
     "$here/data-action.py" "$W/scripts/" || return 1
@@ -413,6 +426,74 @@ rm -rf "$W/.git"
 check_job
 if [[ $rc -ne 0 ]]; then ok; else not_ok "check: no commit of data/ fails the job"; fi
 valid "check, no commit of data/"
+
+# Our own inputs (data-action.py inputs). The indexes as the data has them (AramHex seq 27): no source moved.
+mkrepo 1 && mkix 16.24 27 && gh_reset
+check_job
+expect "check, nothing moved: build, why" "$(out build) $(out why)" "false nothing moved"
+# Only a hand file changed. A scheduled run builds on that alone; so do a dispatch with publish ticked and
+# force not (the run that built nothing before this) and a dry run.
+printf '{"styles": [{"id": "x"}]}\n' > "$W/data/styles.edits.json"
+(cd "$W" && "${g[@]}" add data && "${g[@]}" commit -qm hand)
+check_job
+expect "check, a hand file changed: exit 0" $rc 0
+valid "check, a hand file changed"
+expect "check, a hand file changed: build, why" "$(out build) $(out why)" "true inputs changed"
+expect "check, a hand file changed: the summary" "$(cat "$CSUM")" "Check: build true: inputs changed"
+check_job EVENT=workflow_dispatch IN_PUBLISH=true IN_FORCE=false
+expect "check, dispatch with publish, a hand file changed: publish" "$(out publish)" true
+expect "check, dispatch with publish, a hand file changed: build, why" "$(out build) $(out why)" "true inputs changed"
+check_job EVENT=workflow_dispatch AUTOPUBLISH= IN_PUBLISH=false
+expect "check, dry run, a hand file changed: publish" "$(out publish)" false
+expect "check, dry run, a hand file changed: build, why" "$(out build) $(out why)" "true inputs changed"
+# The publish: data/ only, with the record the build wrote at that main. The next check: nothing moved.
+python3 -I "$here/data-action.py" inputs --repo "$W" --write "$W/data/sources/inputs.json"
+printf '{"v": 2}\n' > "$W/data/styles.json"
+(cd "$W" && "${g[@]}" add data && "${g[@]}" commit -qm publish)
+check_job
+expect "check, right after the publish: build, why" "$(out build) $(out why)" "false nothing moved"
+# Generated data, the scripts or our own version (the lock's line and the root Cargo.toml's) alone move nothing.
+printf '{"v": 3}\n' > "$W/data/styles.json" && echo '# x' >> "$W/scripts/data-intent.sh" && mklock 0.7.4 1.0.0
+(cd "$W" && "${g[@]}" add data scripts Cargo.lock Cargo.toml && "${g[@]}" commit -qm other)
+check_job
+expect "check, generated data, scripts, our version: build, why" "$(out build) $(out why)" "false nothing moved"
+# Generator code moves them; a stop on it holds until main or a source moves.
+echo '// x' >> "$W/crates/augur-data/src/aramkit.rs"
+(cd "$W" && "${g[@]}" add crates && "${g[@]}" commit -qm code)
+check_job
+expect "check, generator code: build, why" "$(out build) $(out why)" "true inputs changed"
+gh_issue data-build "Data build stopped
+
+<!-- reasons $H0 -->
+<!-- stopped $(out key) -->"
+check_job
+expect "check, stopped on an inputs change: build" "$(out build)" false
+expect "check, stopped on an inputs change: why" "$(out why)" \
+  "stopped on these sources and this main; waiting for one to move"
+gh_reset
+# A dependency's lock entry moves them.
+python3 -I "$here/data-action.py" inputs --repo "$W" --write "$W/data/sources/inputs.json"
+(cd "$W" && "${g[@]}" add data && "${g[@]}" commit -qm publish2)
+check_job
+expect "check, after the second publish: build" "$(out build)" false
+mklock 0.7.4 1.0.1
+(cd "$W" && "${g[@]}" add Cargo.lock Cargo.toml && "${g[@]}" commit -qm dependency)
+check_job
+expect "check, a dependency moved: build, why" "$(out build) $(out why)" "true inputs changed"
+# No record (the data published before this, or a deleted seed): build once.
+rm "$W/data/sources/inputs.json" && (cd "$W" && "${g[@]}" add -A data && "${g[@]}" commit -qm gone)
+check_job
+expect "check, no record: build, why" "$(out build) $(out why)" "true inputs record missing"
+# The inputs can't be read (git answers everything but ls-tree): the check fails closed.
+mkrepo 1 && gh_reset
+real_git=$(command -v git)
+mkdir -p "$tmp/nogit" && printf '#!/usr/bin/env bash\ncase " $* " in *" ls-tree "*) exit 128 ;; esac\nexec %q "$@"\n' \
+  "$real_git" > "$tmp/nogit/git" && chmod +x "$tmp/nogit/git"
+check_job PATH="$tmp/nogit:$PATH"
+expect "check, inputs unreadable: exit 1" $rc 1
+lacks "check, inputs unreadable: no build line" "$tmp/check.out" "build="
+mkix
+gh_reset
 
 # --- data-report-job.sh ------------------------------------------------------------------------
 mkrepo 1

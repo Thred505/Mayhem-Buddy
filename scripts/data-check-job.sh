@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# The check job: may this run publish, and did a source move enough to build? Prints GITHUB_OUTPUT lines
-# only, each checked against a strict pattern; everything else goes to stderr. Every run also writes one
-# line to its summary (GITHUB_STEP_SUMMARY): what it decided and why, or that the HOLD held it.
+# The check job: may this run publish, and did a source, or main's own data inputs, move enough to build?
+# Prints GITHUB_OUTPUT lines only, each checked against a strict pattern; everything else goes to stderr.
+# Every run also writes one line to its summary (GITHUB_STEP_SUMMARY): what it decided and why, or that
+# the HOLD held it.
 # Env: EVENT, REF, AUTOPUBLISH, IN_PUBLISH, IN_FORCE; GH_TOKEN and GITHUB_REPOSITORY to read the issue.
 # Run from the root of a full clone: it dates data/ by its last commit and lists the tags.
 # Tests: bash scripts/data-jobs-test.sh
@@ -43,8 +44,10 @@ stopped=$(bash scripts/data-issue.sh stopped-key) || {
 force=""
 [[ $IN_FORCE == true ]] && force=--force
 tree=$(git rev-parse 'HEAD^{tree}') && base=$(git rev-parse HEAD) || exit 1
+# What main's data is built from (data-action.py inputs); decide compares it with the published data's record.
+inputs=$(python3 -I scripts/data-action.py inputs) || exit 1
 d=$(python3 -I scripts/data-action.py decide --indexes "$ix" --data data --rule-file crates/augur-data/src/aramkit.rs \
-  --age-days "$age" --tree "$tree" ${stopped:+--stopped-key "$stopped"} ${force:+"$force"}) || exit 1
+  --age-days "$age" --tree "$tree" --inputs "$inputs" ${stopped:+--stopped-key "$stopped"} ${force:+"$force"}) || exit 1
 v() { sed -n "s/^$1=//p" <<< "$d"; }
 emit build "$(v build)" '^(true|false)$'
 emit alarm "$(v alarm)" '^(true|false)$'

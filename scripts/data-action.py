@@ -2,15 +2,16 @@
 """The data workflow's logic: whether to build, which old loaders to run, and what a build's output means.
 
     python3 -I scripts/data-action.py decide --indexes DIR --data DIR --rule-file F --age-days N --tree SHA
-                                             [--stopped-key HEX] [--force]
+                                             --inputs HEX [--stopped-key HEX] [--force]
     python3 -I scripts/data-action.py key --sources LINE --tree SHA
+    python3 -I scripts/data-action.py inputs [--repo DIR] [--write FILE]
     python3 -I scripts/data-action.py tags --git-tags FILE --base SHA
     python3 -I scripts/data-action.py classify REPORT_DIR ACCEPTED_FILE
     python3 -I scripts/data-action.py notes OLD_LOADERS_DIR
 Standard library only. Prints key=value lines; the workflow checks each against a pattern before GITHUB_OUTPUT.
 classify exits 0 on publish or unchanged, 1 on stop, 2 if it can't run.
 """
-import argparse, glob, hashlib, json, os, re, sys
+import argparse, glob, hashlib, json, os, re, subprocess, sys
 
 STALE_DAYS = 7
 PATTERNS = {
@@ -74,11 +75,66 @@ def stop_key(line, tree):
     return hashlib.sha256(f"{line}|{tree}".encode()).hexdigest()
 
 
-def decide(ix, data, rule, age_days, tree, stopped, force):
+# What the published data is built from in this repo, besides the sources: the hand files, and the code that
+# builds it: augur-data and the crates it builds on (augur-core, whose types it writes; augur-ui, whose note fit
+# and fonts name the autos), plus Cargo.lock's crates from outside the repo. Tests, test data and docs sit
+# outside these paths. The root Cargo.toml counts (its workspace dependencies and features) but for its
+# workspace version line, and Cargo.lock's entries for our own crates are left out: every release moves those.
+# The build writes the record (INPUTS_FILE); decide compares main's with it. data-action-test.py's InputSet
+# checks this list against the crates' Cargo.toml and HAND_FILES.
+INPUTS = ("crates/augur-core/Cargo.toml", "crates/augur-core/src", "crates/augur-data/Cargo.toml",
+          "crates/augur-data/src", "crates/augur-ui/Cargo.toml", "crates/augur-ui/fonts", "crates/augur-ui/src",
+          "data/sources/card-text.json", "data/styles.edits.json", "data/tags.edits.json")
+LOCK, ROOT = "Cargo.lock", "Cargo.toml"
+INPUTS_FILE = os.path.join("sources", "inputs.json")
+HEX64 = re.compile(r"[0-9a-f]{64}")
+
+
+def outside_crates(lock):
+    """Cargo.lock's [[package]] entries with a source line: the crates from a registry or git."""
+    return "\n\n".join(b.strip("\n") for b in lock.split("\n\n") if b.startswith("[[package]]") and "\nsource = " in b)
+
+
+def root_manifest(text):
+    """The root Cargo.toml without [workspace.package]'s version line, which every release moves."""
+    out, section = [], ""
+    for line in text.splitlines():
+        if line.startswith("["):
+            section = line.strip()
+        elif section == "[workspace.package]" and line.startswith("version = "):
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
+def inputs(repo):
+    """sha256 over git's entries (mode, blob id, path) for INPUTS at HEAD, then HEAD's Cargo.lock entries for
+    crates from outside and its root Cargo.toml but the version: the commit's inputs, not the working tree's."""
+    git = ["git", "-C", repo]
+    try:
+        tree = subprocess.run([*git, "ls-tree", "-r", "-z", "--full-tree", "HEAD", "--", *INPUTS], capture_output=True)
+        lock = subprocess.run([*git, "show", f"HEAD:{LOCK}"], capture_output=True)
+        root = subprocess.run([*git, "show", f"HEAD:{ROOT}"], capture_output=True)
+    except OSError as e:  # no git on the path
+        print(f"inputs: {e}", file=sys.stderr)
+        raise SystemExit(2)
+    if tree.returncode or not tree.stdout or lock.returncode or root.returncode:
+        print("inputs: git can't read HEAD's inputs, its Cargo.lock or its Cargo.toml", file=sys.stderr)
+        raise SystemExit(2)
+    h = hashlib.sha256(tree.stdout)
+    for part in (outside_crates(lock.stdout.decode("utf-8", "replace")),
+                 root_manifest(root.stdout.decode("utf-8", "replace"))):
+        h.update(b"\0" + part.encode())
+    return h.hexdigest()
+
+
+def decide(ix, data, rule, age_days, tree, stopped, force, inputs_now):
     starter = read(os.path.join(data, "starter.json"))
     if starter is None:
         raise SystemExit(2)
     digest = read(os.path.join(data, "sources", "aramkit.json")) or {}
+    record = read(os.path.join(data, INPUTS_FILE))
+    built_from = record.get("inputs") if isinstance(record, dict) else None
     have = (key2(starter["patch"]), int(starter["aramhex_seq"]))
     s, bad = sources(ix)
     newer = "ah_patch" in s and (key2(s["ah_patch"]), s["ah_seq"]) > have
@@ -117,6 +173,10 @@ def decide(ix, data, rule, age_days, tree, stopped, force):
             moved.append(f"Data Dragon {digest.get('ddragon')} -> {s['dd']}")
         if rule != digest.get("rule"):
             moved.append(f"ARAMKit rule {digest.get('rule')} -> {rule}")
+    if not (isinstance(built_from, str) and HEX64.fullmatch(built_from)):
+        moved.append("inputs record missing")
+    elif built_from != inputs_now:
+        moved.append("inputs changed")
     if force:
         moved.append("asked")
     elif moved and stopped == key:
@@ -784,9 +844,13 @@ def main(argv=None):
     d.add_argument("--tree", required=True)
     d.add_argument("--stopped-key", default="")
     d.add_argument("--force", action="store_true")
+    d.add_argument("--inputs", required=True)
     k = sub.add_parser("key")
     k.add_argument("--sources", required=True)
     k.add_argument("--tree", required=True)
+    i = sub.add_parser("inputs")
+    i.add_argument("--repo", default=".")
+    i.add_argument("--write", default="")
     t = sub.add_parser("tags")
     t.add_argument("--git-tags", required=True)
     t.add_argument("--base", required=True)
@@ -806,7 +870,18 @@ def main(argv=None):
         print(notes(a.folder), end="")
         return 0
     if a.cmd == "decide":
-        show(decide(a.indexes, a.data, rule_from(a.rule_file), a.age_days, a.tree, a.stopped_key, a.force))
+        if not HEX64.fullmatch(a.inputs):
+            print("decide: --inputs is not 64 lowercase hex", file=sys.stderr)
+            return 2
+        show(decide(a.indexes, a.data, rule_from(a.rule_file), a.age_days, a.tree, a.stopped_key, a.force,
+                    a.inputs))
+    elif a.cmd == "inputs":
+        h = inputs(a.repo)
+        if a.write:
+            with open(a.write, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"inputs": h}) + "\n")
+        else:
+            print(h)
     elif a.cmd == "key":
         print(stop_key(a.sources, a.tree))
     else:
