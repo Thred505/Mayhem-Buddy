@@ -197,6 +197,14 @@ impl Options {
         }
     }
 
+    /// A game's start ends placing and keeps nothing, as Cancel: for the main window's tick too, which
+    /// runs while the Options window is minimized and gets no pass.
+    pub fn leave_placing_for(&mut self, status: Status) {
+        if self.placing.is_some() && !before_game(status) {
+            self.end_placing(false);
+        }
+    }
+
     /// The logs row.
     pub fn logs(&mut self) -> &mut LogsRow {
         &mut self.logs
@@ -209,9 +217,7 @@ impl Options {
         theme::note_keyboard(ui.ctx());
         let before = self.choice;
         let was = self.placing;
-        if self.placing.is_some() && !before_game(view.status) {
-            self.end_placing(false);
-        }
+        self.leave_placing_for(view.status);
         let awake = self.awake(ui, now);
         let mut action = Action::None;
         ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -2055,7 +2061,8 @@ mod tests {
     #[test]
     fn reset_all_s_question_takes_the_focus_to_no_and_gives_it_back_to_reset_all() {
         let mut w = Window::new(messy());
-        // Tab to Reset all: the screen, the knob, Reset, the looks, the knob, Reset, Reset all.
+        // Tab to Reset all: the screen, Place on screen, the knob, Reset, the looks, the knob, Reset,
+        // Reset all.
         for _ in 0..8 {
             w.key(0, Key::Tab);
         }
@@ -2548,6 +2555,27 @@ mod tests {
         let before = View { status: Status::InLobby, ..view() };
         assert!(redraws(&before, &View { status: Status::InGame, ..before.clone() }));
         assert!(!redraws(&before, &View { status: Status::LeagueOpen, ..before.clone() }));
+    }
+
+    #[test]
+    fn a_game_start_with_no_pass_ends_placing_and_its_end_brings_no_box_back() {
+        // Minimized, the window gets no pass: the main window's tick tells it of the game.
+        let start = Choice { tracker_size: 120, ..Choice::default() };
+        let mut w = Window::new(start);
+        w.click_on(0, PLACE);
+        w.options.place_on_screen([0.02, 0.6]);
+        w.options.leave_placing_for(Status::LeagueOpen);
+        assert!(w.options.placing(), "before a game it stays");
+        w.options.leave_placing_for(Status::InGame);
+        assert!(!w.options.placing(), "a game's start ends placing");
+        assert_eq!(w.options.choice(), start, "and keeps nothing");
+        assert!(!box_shows(w.options.placing(), Status::InLobby), "no box after the game");
+        // Restored after the game: Place on screen, nothing to save.
+        w.view.status = Status::InLobby;
+        let p = w.idle(100);
+        assert!(p.has(PLACE) && !w.options.placing());
+        assert_eq!(p.pass.changed, None);
+        assert!(!p.pass.placing_changed);
     }
 
     #[test]

@@ -233,7 +233,11 @@ impl eframe::App for App {
         // of it once a run.
         let mut options = lock(&self.options);
         // The box window too: it comes and goes in this window's pass, and a game's start has to
-        // close it even while the Options window is minimized and gets no pass.
+        // close it even while the Options window is minimized and gets no pass. That start ends
+        // placing here, so the box doesn't come back after the game.
+        if let Some(content) = options.content.as_mut() {
+            content.leave_placing_for(status);
+        }
         let placing = options.content.as_ref().is_some_and(Options::placing);
         if box_shows(placing, status) != self.place_shown {
             main_window::ask_for_a_pass(ctx);
