@@ -204,6 +204,21 @@ fn pick_card_2(r: &mut Runner, env: &mut FakeEnv, ocr: &Script, t0: Instant, at:
     at + 2_400
 }
 
+/// A pick of card 1 from `at`, in a game already started: Blade Waltz, on cards that share only Symphony of
+/// War with `three_cards()`, so they aren't that screen again. Returns when the cards have closed.
+fn pick_blade_waltz(r: &mut Runner, env: &mut FakeEnv, ocr: &Script, t0: Instant, at: u64) -> u64 {
+    *ocr.0.borrow_mut() = vec![line("Blade Waltz", 0.26), line("Symphony of War", 0.74)];
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    tick_until(r, env, t0, at, at + 1_000);
+    assert!(r.tracker.cards_up());
+    env.clicks = vec![(CLIENT.x + 592, CLIENT.y + 450)];
+    tick_until(r, env, t0, at + 1_000, at + 1_200);
+    env.screen = Some(capture_of(&screen_with_cards(false)).0);
+    ocr.0.borrow_mut().clear();
+    tick_until(r, env, t0, at + 1_200, at + 2_400);
+    at + 2_400
+}
+
 /// The Live Client field-name files in `dir`, oldest first.
 fn field_files(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
@@ -280,7 +295,8 @@ fn the_first_answer_after_a_game_s_first_pick_saves_its_field_names_once_when_on
     env.lcu.insert(SESSION.into(), session);
     tick_until(&mut r, &mut env, t0, picked + 24_000, picked + 26_000);
     assert_eq!(read_log(&dir, "augur.log").matches("Mayhem game started").count(), 2, "started again");
-    let done = pick_card_2(&mut r, &mut env, &ocr, t0, picked + 26_000);
+    let done = pick_blade_waltz(&mut r, &mut env, &ocr, t0, picked + 26_000);
+    assert_eq!(r.tracker.known(), vec![3, 4], "the first pick carried");
     tick_until(&mut r, &mut env, t0, done, done + 10_000);
     assert_eq!(field_files(&dir), files, "the same game saves once");
     // The next game has no pick: no file for it.
@@ -1292,5 +1308,139 @@ fn a_game_s_end_lets_go_of_the_frame_and_the_capture() {
     env.session("EndOfGame", 2400, 77);
     tick_until(&mut r, &mut env, t0, 7_000, 9_000);
     assert_eq!((r.frame.capacity(), env.released), (0, 1), "let go once, at the end");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// In game 77 with Symphony of War picked at level 3, the client closes and then the game goes quiet: it ends.
+/// Returns the time it ended by, and the Live Client answer taken away.
+fn lost_after_a_pick(
+    r: &mut Runner,
+    env: &mut FakeEnv,
+    ocr: &Script,
+    t0: Instant,
+) -> (u64, Option<(u16, String)>) {
+    let picked = pick_symphony(r, env, ocr, t0, 3, &[]);
+    assert_eq!((r.tracker.picks(), r.regular_picks()), (&[Pick::Known(3)][..], 1), "level 3's pick");
+    env.lock = None;
+    env.lcu.remove(SESSION);
+    let live = env.live.take();
+    tick_until(r, env, t0, picked, picked + 20_000);
+    assert!(r.watcher.game().is_none(), "the game ended");
+    (picked + 20_000, live)
+}
+
+/// The client back at `at`, in `phase` of game `id`, and the game answering again.
+fn back(
+    r: &mut Runner,
+    env: &mut FakeEnv,
+    t0: Instant,
+    at: u64,
+    live: Option<(u16, String)>,
+    phase: &str,
+    id: i64,
+) -> u64 {
+    env.lock = Some(lock());
+    env.session(phase, 2400, id);
+    env.live = live;
+    tick_until(r, env, t0, at, at + 10_000);
+    at + 10_000
+}
+
+const CARRY: &str = "The same game started again; its picks so far carry on: Symphony of War";
+
+#[test]
+fn a_reconnect_after_the_client_closed_keeps_the_game_s_picks() {
+    // "Close client during game" on, and the game lost: the client reconnects to the same game, which starts
+    // again with the picks it had.
+    let dir = logs_dir("reconnect-picks");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let (lost, live) = lost_after_a_pick(&mut r, &mut env, &ocr, t0);
+    assert!(r.counts.is_empty(), "reset at the end");
+    let at = back(&mut r, &mut env, t0, lost, live, "Reconnect", 77);
+    let log = read_log(&dir, "augur.log");
+    assert_eq!(log.matches("Mayhem game started").count(), 2, "{log}");
+    assert_eq!(r.tracker.picks(), &[Pick::Known(3)], "{log}");
+    assert_eq!(r.regular_picks(), 1, "{log}");
+    assert_eq!(log.matches(CARRY).count(), 1, "{log}");
+    assert!(!log.contains("A new game started before"), "{log}");
+    // The next pick, from cards that aren't the first's, then the game's end: the check has both.
+    let closed = pick_blade_waltz(&mut r, &mut env, &ocr, t0, at);
+    assert_eq!(r.tracker.known(), vec![3, 4], "{}", read_log(&dir, "augur.log"));
+    env.session("EndOfGame", 2400, 77);
+    tick_until(&mut r, &mut env, t0, closed, closed + 3_000);
+    let check = r.history.as_ref().map(|h| (h.game_id, h.picks.clone()));
+    assert_eq!(check, Some((77, vec![Pick::Known(3), Pick::Known(4)])));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn another_game_after_a_lost_session_starts_with_no_picks() {
+    let dir = logs_dir("reconnect-other");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let (lost, live) = lost_after_a_pick(&mut r, &mut env, &ocr, t0);
+    back(&mut r, &mut env, t0, lost, live, "InProgress", 78);
+    let log = read_log(&dir, "augur.log");
+    assert_eq!(log.matches("Mayhem game started").count(), 2, "{log}");
+    assert_eq!(r.tracker.picks(), &[], "{log}");
+    assert_eq!(r.regular_picks(), 0);
+    assert!(!log.contains(CARRY), "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cards_hidden_at_the_loss_come_back_as_the_same_screen() {
+    // Cards up and hidden (no click) when the game is lost: its end closes them as an unknown pick. Back in the
+    // same game, the same cards are that screen again: the close wasn't a pick.
+    let dir = logs_dir("reconnect-hidden");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    let next = vec![line("Blade Waltz", 0.26), line("Sneakerhead", 0.5)];
+    *ocr.0.borrow_mut() = next.clone();
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    tick_until(&mut r, &mut env, t0, picked, picked + 1_000);
+    assert!(r.tracker.cards_up());
+    let gone = close_cards(&mut r, &mut env, t0, picked + 1_000);
+    assert!(r.tracker.hidden(), "{}", read_log(&dir, "augur.log"));
+    env.lock = None;
+    env.lcu.remove(SESSION);
+    let live = env.live.take();
+    tick_until(&mut r, &mut env, t0, gone, gone + 20_000);
+    assert!(r.watcher.game().is_none(), "the game ended");
+    let at = back(&mut r, &mut env, t0, gone + 20_000, live, "Reconnect", 77);
+    assert_eq!(r.tracker.picks(), &[Pick::Known(3), Pick::Unknown], "the hidden cards closed at the end");
+    *ocr.0.borrow_mut() = next;
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    tick_until(&mut r, &mut env, t0, at, at + 1_000);
+    let log = read_log(&dir, "augur.log");
+    assert!(log.contains("The same cards are back: that close wasn't a pick"), "{log}");
+    assert_eq!(r.tracker.picks(), &[Pick::Known(3)], "{log}");
+    assert_eq!(r.counts.len(), 1, "counted as the picks are");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_carry_outlives_a_match_history_check_that_gave_up() {
+    // The client away for longer than the check's tries: the same game back still has its picks.
+    let dir = logs_dir("reconnect-late");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let (lost, live) = lost_after_a_pick(&mut r, &mut env, &ocr, t0);
+    tick_until(&mut r, &mut env, t0, lost, lost + 200_000);
+    assert!(r.history.is_none(), "the check gave up");
+    back(&mut r, &mut env, t0, lost + 200_000, live, "Reconnect", 77);
+    let log = read_log(&dir, "augur.log");
+    assert_eq!(r.tracker.picks(), &[Pick::Known(3)], "{log}");
+    assert_eq!(log.matches(CARRY).count(), 1, "{log}");
     let _ = std::fs::remove_dir_all(&dir);
 }

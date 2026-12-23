@@ -5,15 +5,28 @@ use crate::resources::Kept;
 
 impl<'a> Runner<'a> {
     pub(super) fn game_started(&mut self, env: &mut dyn Env, now: Instant) {
-        if let Some(h) = self.history.take() {
-            self.say(&format!("A new game started before the match history had game {}", h.game_id));
-        }
-        self.logs_for_game();
-        self.say("Mayhem game started");
         let id = self.watcher.game().and_then(|g| g.id);
         // The same game started again (the client and the game lost a moment) isn't a new game, and
         // has its field names already.
         let again = id.is_some() && id == self.counted;
+        // It goes on from its picks: the match history check its lost end left waiting comes at its real end.
+        let carried = self.carried.take().filter(|(carried, ..)| again && Some(*carried) == id);
+        if let Some(h) = self.history.take()
+            && carried.is_none()
+        {
+            self.say(&format!("A new game started before the match history had game {}", h.game_id));
+        }
+        self.logs_for_game();
+        self.say("Mayhem game started");
+        if let Some((_, tracker, _)) = &carried
+            && !tracker.picks().is_empty()
+        {
+            let line = format!(
+                "The same game started again; its picks so far carry on: {}",
+                self.pick_names(tracker.picks())
+            );
+            self.say(&line);
+        }
         // An engine a lost session's end kept: the same game started again reads with it, so
         // nothing is made or warmed; another game lets it go first (before its memory is read)
         // and makes its own.
@@ -58,7 +71,8 @@ impl<'a> Runner<'a> {
         (self.game_began, self.first_clock, self.clock_said) = (Some(now), None, false);
         (self.not_buys_said, self.game_names) = (Vec::new(), BTreeMap::new());
         (self.stats_said, self.stats_none_said, self.dead_said) = (false, false, false);
-        (self.tracker, self.counts) = (Tracker::default(), Vec::new());
+        (self.tracker, self.counts) =
+            carried.map_or_else(Default::default, |(_, tracker, counts)| (tracker, counts));
         (self.hidden_at, self.hides, self.hidden_for, self.longest_hide) =
             (None, 0, Duration::ZERO, Duration::ZERO);
         (self.clicks_waiting, self.looked_at, self.outside_said, self.outside_more) =
@@ -115,7 +129,7 @@ impl<'a> Runner<'a> {
             self.hide_ended(now.saturating_duration_since(at));
         }
         let events = self.tracker.finish();
-        // No `count_picks` here: `counts` is reset below and nothing reads it after this.
+        // No `count_picks` here: the same game started again counts what it carries at its next look.
         self.report(events);
         self.say_outside_more(); // the cards in view at the end
         let picks = self.tracker.picks().to_vec();
@@ -169,7 +183,9 @@ impl<'a> Runner<'a> {
             // game's start.
             self.ocr.release();
         }
-        (self.tracker, self.counts) = (Tracker::default(), Vec::new());
+        // The same game may start again (`again`): it goes on from its picks.
+        let (tracker, counts) = (std::mem::take(&mut self.tracker), std::mem::take(&mut self.counts));
+        self.carried = id.map(|id| (id, tracker.for_restart(), counts));
         (self.next_scan, self.fast_until, self.fullscreen, self.failing_since) = (None, None, false, None);
         self.game_window = None;
         // The game's clock, if the starting items never said it. Nothing after a game's end reads

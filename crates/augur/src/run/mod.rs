@@ -387,6 +387,9 @@ pub struct Runner<'a> {
     /// The last game's session was lost and its OCR engine kept for the same game started again:
     /// let go at the next idle mark or at another game's start.
     engine_kept: bool,
+    /// The last game's id, the picks it ended with and how they count: the same game started again goes on
+    /// from them (`Tracker::for_restart`).
+    carried: Option<(i64, Tracker, Vec<Counts>)>,
     /// This game's start held an engine (made or already held): only then can its end keep one.
     engine_held: bool,
     /// Since when no Mayhem game and no Mayhem champion select has been up, and how many of its
@@ -565,6 +568,7 @@ impl<'a> Runner<'a> {
             last_end: None,
             last_ocr: None,
             engine_kept: false,
+            carried: None,
             engine_held: false,
             idle_since: None,
             idle_marks: 0,

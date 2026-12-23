@@ -422,6 +422,12 @@ pub struct Tracker {
 }
 
 impl Tracker {
+    /// What the same game, started again after its session was lost, goes on from: its picks, and the screen
+    /// the newest came from, so those cards back are that screen again (`Event::Reopened`). No cards up.
+    pub fn for_restart(&self) -> Tracker {
+        Tracker { screen: None, closed: self.closed.clone(), picks: self.picks.clone(), no_clicks: false }
+    }
+
     /// The picks so far, in order.
     pub fn picks(&self) -> &[Pick] {
         &self.picks
@@ -2153,6 +2159,19 @@ mod tests {
         t.seen(&ABC, frames());
         assert_eq!(t.seen(&[Some(1), None, Some(3)], frames()), vec![]);
         assert_eq!(t.slots(), Some(ABC.to_vec()));
+    }
+
+    #[test]
+    fn for_restart_keeps_the_picks_and_the_closed_screen() {
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.click(MIDDLE.0, MIDDLE.1);
+        assert_eq!(close_cards(&mut t), vec![Event::Picked(2)]);
+        let mut again = t.for_restart();
+        assert_eq!((again.picks(), again.cards_up()), (&[Pick::Known(2)][..], false));
+        // Those cards back are that screen again: the close wasn't a pick.
+        assert_eq!(again.seen(&ABC, frames()), vec![Event::Reopened, Event::Shown(ABC.to_vec())]);
+        assert_eq!(again.picks(), &[]);
     }
 
     #[test]
