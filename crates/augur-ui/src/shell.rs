@@ -91,6 +91,22 @@ pub fn spells_viewport() -> ViewportBuilder {
         .with_position([-32000.0, -32000.0])
 }
 
+/// The box window's title: not "Augur" (the one-Augur guard), nor another window's.
+pub const PLACE_TITLE: &str = "Augur place";
+
+/// The box window's viewport id.
+pub fn place_id() -> ViewportId {
+    ViewportId::from_hash_of("augur-place")
+}
+
+/// The box window, made only while Options places the tracker on screen: see-through around the
+/// box, clickable (not click-through), always on top, never active, off the taskbar. It starts
+/// hidden, 1x1 and off-screen; the app places and shows it on its HWND. The same value every pass,
+/// so egui never sends the window a change.
+pub fn place_viewport() -> ViewportBuilder {
+    spells_viewport().with_title(PLACE_TITLE)
+}
+
 /// Each pair's row state, in order: "Set" or "Couldn't set" for the pair in `set`, else pressed
 /// for the row `pressed` (the pointer down on it, or its spells being set), else hover for the row
 /// under the pointer (`hover`), else at rest. A `set` pair no longer shown marks nothing.
@@ -1493,6 +1509,33 @@ mod spells_window_tests {
         assert_ne!(SPELLS_TITLE, OVERLAY_TITLE);
         assert_ne!(SPELLS_TITLE, "Augur", "the one-Augur guard looks for the main window by its title");
         assert_ne!(spells_id(), overlay_id());
+    }
+
+    #[test]
+    fn the_box_window_is_its_own_clickable_on_top_window_that_never_takes_the_focus() {
+        let want = egui::ViewportBuilder {
+            title: Some("Augur place".into()),
+            decorations: Some(false),
+            transparent: Some(true),
+            mouse_passthrough: Some(false),
+            window_level: Some(egui::WindowLevel::AlwaysOnTop),
+            taskbar: Some(false),
+            active: Some(false),
+            visible: Some(false),
+            resizable: Some(false),
+            drag_and_drop: Some(false),
+            inner_size: Some(vec2(1.0, 1.0)),
+            position: Some(Pos2::new(-32000.0, -32000.0)),
+            ..Default::default()
+        };
+        assert_eq!(place_viewport(), want);
+        assert_eq!(place_viewport(), place_viewport(), "the same every pass");
+        for other in ["Augur", OVERLAY_TITLE, SPELLS_TITLE, crate::options::OPTIONS_TITLE] {
+            assert_ne!(PLACE_TITLE, other);
+        }
+        assert_ne!(place_id(), spells_id());
+        assert_ne!(place_id(), overlay_id());
+        assert_ne!(place_id(), crate::options::options_id());
     }
 
     #[test]
