@@ -114,6 +114,13 @@ pub fn click_areas(game: Rect, layout: Layout) -> Vec<Rect> {
     frames_at(game, layout, (CARD_TOP_EDGE, CARD_BOTTOM_EDGE), CARD_HALF)
 }
 
+/// The strip under a card's click area `area` that holds its reroll button: the same columns, from its
+/// bottom edge down a fifth of its height (707 to 812 px at 1080p). Players' reroll clicks land at 0.679 to
+/// 0.730 of the game's height, the hide button's at 0.777 and below.
+pub fn reroll_zone(area: Rect) -> Rect {
+    Rect { x: area.x, y: area.y + area.h, w: area.w, h: area.h / 5 }
+}
+
 /// A rectangle around each card's center, from `rows` (fractions of the game height) and `half`
 /// pixels at 1080p either side.
 fn frames_at(game: Rect, layout: Layout, rows: (f32, f32), half: f32) -> Vec<Rect> {
@@ -313,6 +320,45 @@ mod tests {
                 }
                 for pair in areas.windows(2) {
                     assert!(pair[0].x + pair[0].w <= pair[1].x, "{gw}x{gh} {layout:?}: {pair:?} overlap");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_reroll_zone_holds_players_reroll_clicks_and_not_the_hide_button() {
+        // Players' clicks, as fractions of the game window: rerolls at y 0.679 to 0.730, the hide button's at
+        // y 0.777 to 0.804 and x 0.477 to 0.530.
+        let inside = |r: Rect, x: i32, y: i32| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+        for (gw, gh) in
+            [(1920, 1080), (1280, 720), (2560, 1440), (3440, 1440), (5120, 1440), (1366, 768), (2560, 1080)]
+        {
+            let game = Rect { x: 7, y: 3, w: gw, h: gh };
+            let at = |f: f32, side: i32| (f * side as f32).round() as i32;
+            for layout in [Layout::Three, Layout::Four] {
+                for a in click_areas(game, layout) {
+                    let zone = reroll_zone(a);
+                    let middle = a.x + a.w / 2;
+                    for fy in [0.679, 0.730] {
+                        for x in [middle - a.w * 2 / 5, middle, middle + a.w * 2 / 5] {
+                            let y = game.y + at(fy, gh);
+                            assert!(
+                                inside(zone, x, y),
+                                "{gw}x{gh} {layout:?}: a reroll at {x},{y} outside {zone:?}"
+                            );
+                        }
+                    }
+                    assert!(
+                        !inside(zone, middle, a.y + a.h - 1),
+                        "{gw}x{gh} {layout:?}: the card's last row"
+                    );
+                    for (fx, fy) in [(0.477, 0.777), (0.530, 0.777), (0.477, 0.804), (0.530, 0.804)] {
+                        let (x, y) = (game.x + at(fx, gw), game.y + at(fy, gh));
+                        assert!(
+                            !inside(zone, x, y),
+                            "{gw}x{gh} {layout:?}: the hide button at {x},{y} in {zone:?}"
+                        );
+                    }
                 }
             }
         }

@@ -385,6 +385,10 @@ impl<'a> Runner<'a> {
                         self.name(*to)
                     )
                 }
+                Event::RerollUnread { slot, from } => {
+                    let now = self.tracker.slots().map(|s| self.views(&s)).unwrap_or_default();
+                    format!("Reroll, card {}: {} -> (unread). Cards: {now}", slot + 1, self.name(*from))
+                }
                 Event::ReadLate { slot, id } => format!("Card {} read: {}", slot + 1, self.name(*id)),
                 Event::Chose { slot, x, y, how, earlier } => {
                     let mut line = format!("Clicked card {}{}", slot + 1, self.click_place(*x, *y, *how));
