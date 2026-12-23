@@ -72,6 +72,8 @@ pub struct Watch {
     unread_streak: u8,
     /// A card was clicked and the last look was unread (`read_soon`).
     soon: bool,
+    /// And a click on the cards since waits for this look (`read_soon`).
+    soon_clicked: bool,
     /// The early reads made since the cards last read. Kept when the cards go.
     soon_reads: u8,
     /// Since when the pixel check has said no in a row with no full read: its first "no" after a
@@ -120,9 +122,11 @@ impl Watch {
     /// Whether a card was chosen and the last look found cards it couldn't read, before each look. Then a
     /// band unlike the last unread one is read `SOON_GAP` after that read, `SOON_READS` times at most until
     /// the cards read again, rather than after `UNREAD_RETRY`: the next set may be up. The same band still
-    /// waits: its pixels read the same.
-    pub fn read_soon(&mut self, on: bool) {
-        self.soon = on;
+    /// waits: its pixels read the same. `clicked` when a click on the cards since the last look waits for
+    /// this one: then such a band is read now, not `SOON_GAP` on, as a set the click took may be gone from
+    /// the next look.
+    pub fn read_soon(&mut self, on: bool, clicked: bool) {
+        (self.soon, self.soon_clicked) = (on, clicked);
     }
 
     #[allow(clippy::too_many_arguments)] // as `look`
@@ -165,7 +169,7 @@ impl Watch {
         let soon = unread_recent
             && self.soon
             && self.soon_reads < SOON_READS
-            && self.unread.is_some_and(|(k, at)| k != key && since(at) >= SOON_GAP);
+            && self.unread.is_some_and(|(k, at)| k != key && (self.soon_clicked || since(at) >= SOON_GAP));
         if read_fresh || (unread_recent && !soon) {
             return Seen::Same;
         }
@@ -599,7 +603,7 @@ pub(crate) mod tests {
             (0..30)
                 .map(|i| from + i * 200)
                 .filter(|&ms| {
-                    watch.read_soon(soon);
+                    watch.read_soon(soon, false);
                     watch.step(&shop, &m, &bands[(ms / 200 % 3) as usize], w, h, at(ms));
                     watch.read_text()
                 })
@@ -621,7 +625,45 @@ pub(crate) mod tests {
         assert_eq!(watch.step(&shop, &m, &empty, w, h, at(6_000)), Seen::NoCards);
         assert_eq!(reads(&mut watch, true, 6_200), [6_200, 6_400, 8_400, 10_400], "none left");
         assert!(matches!(watch.step(&three(), &m, &cards, w, h, at(12_400)), Seen::Read { .. }));
-        assert_eq!(reads(&mut watch, true, 12_600)[..3], [12_600, 12_800, 13_200], "five again");
+        assert_eq!(
+            reads(&mut watch, true, 12_600),
+            [12_600, 12_800, 13_200, 13_600, 14_000, 14_400, 14_800, 16_800],
+            "five again"
+        );
+    }
+
+    #[test]
+    fn a_look_a_click_waits_for_reads_a_changed_unread_band_without_the_gap() {
+        // A click on the next set before it read: the look after it may be the last that shows the set.
+        let shop = FakeOcr(Some(vec![line("Shop", 0.5)]));
+        let (cards, w, h) = capture_of(&screen_with_cards(true));
+        let bands = [255, 0, 128].map(|v| retitled(&cards, w, h, v));
+        let (m, t0) = (matcher(), Instant::now());
+        let look = |watch: &mut Watch, band: usize, ms: u64, clicked: bool| {
+            watch.read_soon(true, clicked);
+            watch.step(&shop, &m, &bands[band], w, h, t0 + Duration::from_millis(ms));
+            watch.read_text()
+        };
+        // Two unread looks read, then the back-off: 200 ms after the last unread read.
+        let two_unread = || {
+            let mut watch = Watch::default();
+            assert!(look(&mut watch, 0, 0, false) && look(&mut watch, 1, 200, false));
+            watch
+        };
+        assert!(
+            !look(&mut two_unread(), 2, 400, false),
+            "no click waiting: 400 ms after the last unread read"
+        );
+        assert!(look(&mut two_unread(), 2, 400, true), "a click waiting: at once");
+        assert!(!look(&mut two_unread(), 1, 400, true), "the same band: it reads the same");
+        // The five early reads spent: a click waiting doesn't add one.
+        let mut watch = two_unread();
+        let early: Vec<u64> = (2..12u64)
+            .map(|i| i * 200)
+            .filter(|&ms| look(&mut watch, (ms / 200 % 3) as usize, ms, false))
+            .collect();
+        assert_eq!(early, [600, 1000, 1400, 1800, 2200]);
+        assert!(!look(&mut watch, 0, 2_400, true), "none left");
     }
 
     #[test]
@@ -634,7 +676,7 @@ pub(crate) mod tests {
         let ran: Vec<u64> = (0..30u64)
             .map(|i| i * 200)
             .filter(|&ms| {
-                watch.read_soon(true);
+                watch.read_soon(true, false);
                 watch.step(&shop, &m, &cards, w, h, t0 + Duration::from_millis(ms));
                 watch.read_text()
             })

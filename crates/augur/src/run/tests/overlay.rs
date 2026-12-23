@@ -361,7 +361,11 @@ fn a_click_on_the_next_set_before_it_reads_is_that_set_s_pick() {
     env.screen = Some(screen_of(&env, true));
     click_card(&mut env, CLIENT, 1);
     tick_until(&mut r, &mut env, t0, 600, 800);
-    assert!(r.tracker.picks().is_empty(), "800 ms: not read yet, nothing picked");
+    assert_eq!(
+        r.tracker.slots(),
+        Some(vec![Some(2), Some(4), Some(3)]),
+        "the click's own look reads the next set"
+    );
     let mut at = 800;
     while r.tracker.slots() != Some(vec![Some(2), Some(4), Some(3)]) {
         assert!(at < 3_000, "the next set reads");
@@ -381,6 +385,32 @@ fn a_click_on_the_next_set_before_it_reads_is_that_set_s_pick() {
     assert!(line.is_some_and(|l| l.ends_with(", made before they read")), "{game}");
     let (first, second) = (game.find("Picked Mystic Punch\n"), game.find("Picked Blade Waltz\n"));
     assert!(first.is_some() && second.is_some() && first < second, "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_click_on_the_next_set_before_it_reads_is_its_pick_though_the_set_goes_at_the_next_look() {
+    // As above, but the game takes the card at once: the look that follows the click is the last to show
+    // the next set. That look reads it, so the click is still that set's pick.
+    let dir = logs_dir("overlay-click-before-read-gone");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, true, false);
+    r.tick(&mut env, t0);
+    click_card(&mut env, CLIENT, 0);
+    tick_until(&mut r, &mut env, t0, 0, 200);
+    for (at, v) in [(400, 255), (600, 0)] {
+        unreadable_at_client(&mut env, &ocr, v);
+        tick_until(&mut r, &mut env, t0, at - 200, at);
+    }
+    *ocr.0.borrow_mut() = next_set();
+    env.screen = Some(screen_of(&env, true));
+    click_card(&mut env, CLIENT, 1);
+    tick_until(&mut r, &mut env, t0, 600, 800);
+    close_cards(&mut r, &mut env, t0, 800);
+    assert_eq!(r.tracker.picks(), &[Pick::Known(1), Pick::Known(4)], "card 2 of the next set");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

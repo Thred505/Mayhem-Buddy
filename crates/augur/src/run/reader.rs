@@ -102,7 +102,7 @@ impl<'a> Runner<'a> {
         }
         // After a card was chosen, cards left unread may be the next set coming in: a changed band is read
         // sooner.
-        self.watch.read_soon(self.tracker.unread_after_choice().is_some());
+        self.watch.read_soon(self.tracker.unread_after_choice().is_some(), self.tracker.just_clicked());
         let seen = self.watch.look(self.ocr, &self.matcher, &bgra, w, h, now, marks_up);
         self.reader.look(captured - started, captured.elapsed(), self.watch.read_text());
         if self.watch.read_text() {

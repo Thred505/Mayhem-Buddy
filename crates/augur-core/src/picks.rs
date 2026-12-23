@@ -387,6 +387,13 @@ impl Tracker {
     /// their frame (the shard cards that can follow a pick, the shop while dead), a hover the click was
     /// made in, or one after a click the game didn't take. Their marks go until a look reads cards.
     /// `None` with no card clicked: an unread look then is a hover over the titles.
+    /// A click on a card since the last look waits for the next to tell which cards it was on
+    /// (`Screen::pending`). If the next set is coming in and the click took a card, that look may be
+    /// the last to show the set.
+    pub fn just_clicked(&self) -> bool {
+        self.screen.as_ref().is_some_and(|s| s.pending.last().is_some_and(|&(_, _, at)| at == s.since))
+    }
+
     pub fn unread_after_choice(&self) -> Option<usize> {
         let s = self.screen.as_ref().filter(|s| s.unread_last)?;
         s.chosen.or(s.went)
@@ -1082,8 +1089,11 @@ mod tests {
         assert_eq!(t.click(LEFT.0, LEFT.1), vec![chose(0, LEFT, Made::InView)]);
         t.unread();
         t.unread();
+        assert!(!t.just_clicked());
         assert_eq!(t.click(MIDDLE.0, MIDDLE.1), vec![], "waits for a look that tells which cards it was on");
+        assert!(t.just_clicked(), "since the last look");
         assert_eq!(t.unread(), vec![], "unread again: still waiting");
+        assert!(!t.just_clicked(), "a look since");
         assert_eq!(
             t.seen(&DEF, frames()),
             vec![Event::Picked(1), Event::Shown(DEF.to_vec()), chose(1, MIDDLE, Made::Before)]
