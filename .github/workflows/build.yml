@@ -61,20 +61,7 @@ jobs:
         run: cargo test --locked --workspace
       - name: Script tests
         run: |
-          bash scripts/tag-on-main-test.sh
-          bash scripts/tag-newer-than-latest-test.sh
-          bash scripts/build-windows-test.sh
-          bash scripts/data-guards-test.sh
-          python3 -I scripts/data-action-test.py
-          python3 -I scripts/data-uniq-test.py
-          python3 -I scripts/data-renames-test.py
-          python3 -I scripts/data-diff-test.py
-          python3 -I scripts/data-summary-test.py
-          bash scripts/data-build-and-check-test.sh
-          bash scripts/data-publish-test.sh
-          bash scripts/data-issue-test.sh
-          bash scripts/data-jobs-test.sh
-          bash scripts/data-workflow-test.sh
+          bash scripts/script-tests.sh
           # The Data workflow runs this test in older releases' checkouts; here it must at least compile.
           cp scripts/old-loader/old_loader.rs crates/augur-core/tests/old_loader.rs
           cargo test --locked -p augur-core --test old_loader --no-run

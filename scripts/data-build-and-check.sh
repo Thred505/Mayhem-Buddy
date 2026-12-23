@@ -3,7 +3,8 @@
 # <report-dir>/verdict.txt says publish or stop. Run from a clean checkout: a second build in the same
 # tree would bump the versions again. Exit 0 with a verdict; exit 2 when the script itself can't run
 # (a dirty tree, a compile error). A good build also writes data/sources/inputs.json, the record of the
-# inputs it was made from.
+# inputs it was made from. The tests are cargo's and the script suites CI runs (scripts/script-tests.sh),
+# on the data this build made.
 # <report-dir> is an absolute path outside the checkout (a directory inside it would dirty the tree).
 # Env: CARGO_TARGET_DIR, AUGUR_DATA_BIN (the built binary), DECIDE_WHY (written to why.txt).
 # Tests: bash scripts/data-build-and-check-test.sh
@@ -70,7 +71,7 @@ if [[ $(cat "$r/build.exit") == 0 ]]; then
   COVER_DATA="$root/data" COVER_BEFORE="$before" COVER_OUT="$r/coverage.txt" \
     cargo test --locked -p augur-data --test coverage -- --ignored > "$r/coverage.log" 2>&1
   echo $? > "$r/coverage.exit"
-  { cargo test --locked --workspace && bash scripts/data-guards-test.sh; } > "$r/tests.txt" 2>&1
+  { cargo test --locked --workspace && bash scripts/script-tests.sh; } > "$r/tests.txt" 2>&1
   echo $? > "$r/tests.exit"
   if diff -r "$snap" data > /dev/null; then echo same; else echo changed; fi > "$r/same-after-tests.txt"
   scripts/data-guards.sh message "$before" data > "$r/message.txt"

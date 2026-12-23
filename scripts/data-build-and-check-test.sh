@@ -95,17 +95,22 @@ if [[ -n \${FAKE_MOVE:-} && \$n -ge 1 ]]; then echo "dd 16.24.2 | moved"; else c
 FAKE
 chmod +x "$fakes"/*
 
-# mk <name> [real]: a clean clone with the script under test committed. The guards' own test suite is
-# stubbed out (CI runs it on its own) unless the case asks for the real one.
+# mk <name>: a clean clone with the scripts under test and the tree's data/ committed (in the Data build, that is
+# the data the build just made). The script suites' runner is stubbed: CI runs the real one, and the build only has
+# to run it after cargo's tests and pass its exit on. So is the guards' suite, which the runner runs.
 mk() {
   local d="$tmp/$1"
   mkdir -p "$d" && git clone -q "$repo" "$d/repo" || return 1
-  cp "$here/data-build-and-check.sh" "$here/data-action.py" "$here/data-guards.sh" "$here/data-guards-test.sh" \
-    "$d/repo/scripts/" || return 1
-  cp "$repo/data/sources/inputs.json" "$d/repo/data/sources/" 2> /dev/null
-  if [[ ${2:-} != real ]]; then
-    printf '#!/usr/bin/env bash\necho "data-guards-test: stubbed"\n' > "$d/repo/scripts/data-guards-test.sh"
-  fi
+  cp "$here/data-build-and-check.sh" "$here/data-action.py" "$here/data-guards.sh" "$d/repo/scripts/" || return 1
+  rm -rf "$d/repo/data" && cp -R "$repo/data" "$d/repo/data" || return 1
+  printf '#!/usr/bin/env bash\necho "data-guards-test: stubbed"\n' > "$d/repo/scripts/data-guards-test.sh"
+  cat > "$d/repo/scripts/script-tests.sh" << 'STUB'
+#!/usr/bin/env bash
+echo script-tests >> "$FAKE_LOG"
+echo "script-tests: stubbed"
+if [[ ${FAKE_SUITES_EXIT:-0} != 0 ]]; then echo "FAILED data-summary-test.py: exit 1"; fi
+exit "${FAKE_SUITES_EXIT:-0}"
+STUB
   (cd "$d/repo" && git add -A scripts data && git -c user.name=t -c user.email=t@example.com commit -qm scripts --allow-empty) || return 1
 }
 # run <name> [VAR=value...]: runs the script in the clone; out.txt has stdout, code.txt its exit code.
@@ -125,7 +130,7 @@ code() { cat "$tmp/$1/code.txt"; }
 verdict() { cat "$tmp/$1/report/verdict.txt" 2> /dev/null; }
 
 # 1. A clean run publishes.
-mk clean real && run clean
+mk clean && run clean
 expect "clean run exits 0" "$(code clean)" 0  "$(cat "$tmp/clean/err.txt")"
 expect "clean run says publish" "$(verdict clean)" publish  "$(cat "$tmp/clean/report/report.md" 2> /dev/null)"
 check "build.txt is the builder's own output only" bash -c "
@@ -148,6 +153,9 @@ check "why.txt holds the reason" bash -c "[[ \$(cat '$tmp/clean/report/why.txt')
 check "key.txt holds a key" bash -c "[[ \$(cat '$tmp/clean/report/key.txt') =~ ^[0-9a-f]{64}$ ]]"
 check "sources.txt has the sources line and the AramMeta line" bash -c "[[ \$(wc -l < '$tmp/clean/report/sources.txt') == 2 ]]"
 check "the cargo runs are locked and crate-scoped" bash -c "grep -q 'build --release --locked -p augur-data' '$tmp/clean/cargo.log' && grep -q 'test --locked -p augur-data --test coverage' '$tmp/clean/cargo.log' && grep -q 'test --locked --workspace' '$tmp/clean/cargo.log'"
+check "the script suites run once, after cargo's tests" bash -c "
+  [[ \$(grep -c '^script-tests\$' '$tmp/clean/cargo.log') == 1 ]] &&
+  [[ \$(grep -n -e '^test --locked --workspace' -e '^script-tests\$' '$tmp/clean/cargo.log' | cut -d: -f2 | tr '\n' ' ') == 'test --locked --workspace script-tests ' ]]"
 
 # 2. A dirty checkout is exit 2, with nothing built.
 mk dirty && echo x >> "$tmp/dirty/repo/README.md" && run dirty
@@ -197,7 +205,7 @@ check "a failed build leaves the record as committed" bash -c "cd '$tmp/fail/rep
 # 9. A build that changes nothing: with the record already right it is unchanged; with an old record the
 # record alone changes, and that publishes (the check would otherwise build again every day).
 mk settled && (cd "$tmp/settled/repo" && python3 -I scripts/data-action.py inputs --write data/sources/inputs.json &&
-  git add data && git -c user.name=t -c user.email=t@example.com commit -qm record)
+  git add data && git -c user.name=t -c user.email=t@example.com commit -qm record --allow-empty)
 run settled FAKE_BUILD_SAME=1
 expect "nothing new, record right: same" "$(cat "$tmp/settled/report/same-as-before.txt")" same
 expect "nothing new, record right: unchanged" "$(verdict settled)" unchanged "$(cat "$tmp/settled/report/report.md" 2> /dev/null)"
@@ -215,6 +223,15 @@ run noseed
 expect "no record before the build: stop" "$(verdict noseed)" stop
 check "no record before the build: guard 5 names it" \
   grep -qx 'FAIL 5 only known files: new: ./sources/inputs.json' "$tmp/noseed/report/guards.txt"
+
+# 11. A script suite that fails on the new data stops the run, and the issue names the suite.
+mk suites && run suites FAKE_SUITES_EXIT=1
+expect "a failed script suite says stop" "$(verdict suites)" stop
+check "the tests exit is the runner's" bash -c "[[ \$(cat '$tmp/suites/report/tests.exit') == 1 ]]"
+# reasons.txt holds each reason with its digits as # (data-action.py norm); report.md has the line as printed.
+check "the reasons name the suite" grep -qxF 'a failed test (tests.txt): FAILED data-summary-test.py: exit #' \
+  "$tmp/suites/report/reasons.txt"
+check "the report names the suite" grep -qF 'FAILED data-summary-test.py: exit 1' "$tmp/suites/report/report.md"
 
 printf 'data-build-and-check-test: %d passed, %d failed\n' "$passed" "$failed"
 ((failed == 0))

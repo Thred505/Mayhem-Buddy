@@ -113,6 +113,11 @@ expect "the list is scripts/*-test.sh and *-test.py" "$(bash "$runner" --list | 
   "$(cd "$here" && ls -- *-test.sh *-test.py | LC_ALL=C sort)"
 expect "no suite twice" "$(bash "$runner" --list | sort | uniq -d)" ""
 
+# 6. CI runs the runner, and no suite outside it.
+wf="$here/../.github/workflows/build.yml"
+expect "build.yml runs the runner" "$(grep -cxF '          bash scripts/script-tests.sh' "$wf")" 1
+expect "build.yml names no suite itself" "$(grep -cE 'scripts/[a-z-]+-test\.(sh|py)' "$wf")" 0
+
 # 7. The Python suites make temp dirs only in ways that clean up: TemporaryDirectory with addCleanup (or a with).
 # The runner catches a leak on a path that runs; this catches one on a path no case reaches yet.
 expect "no mkdtemp, mkstemp or delete=False in a Python suite" \
