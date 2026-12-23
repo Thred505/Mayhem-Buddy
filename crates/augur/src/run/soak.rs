@@ -772,6 +772,193 @@ fn a_game_saves_five_unread_bands_then_says_so_once_a_minute() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// What changes at a time in `partly_read_until`: OCR's answer (with another title band), a click,
+/// or the screen without cards (until the next answer).
+enum Step<'s> {
+    Answer(&'s [Line]),
+    Click((i32, i32)),
+    Close,
+}
+
+/// Cards up in the small game until `millis`, OCR answering `answers` (each from its time in ms, the
+/// first at 0). Each answer comes with another title band, so the next look reads it. `events` come
+/// at their times: a click, or (`None`) the screen without cards until the next answer. Returns the
+/// runner for the test to read.
+fn partly_read_until<'a>(
+    ocr: &'a Lines,
+    dir: &Path,
+    millis: u64,
+    answers: &[(u64, Vec<Line>)],
+    events: &[(u64, Option<(i32, i32)>)],
+) -> Runner<'a> {
+    let t0 = Instant::now();
+    let mut r = Runner::new(ocr, pack(), dir, t0);
+    let mut e = Counted::default();
+    in_game(&mut e.env, 77);
+    e.env.window = Some(SMALL);
+    let (base, w, h) = capture_of(&screen_sized(480, 270, true));
+    let mut steps: Vec<(u64, Step)> = answers.iter().map(|(t, names)| (*t, Step::Answer(names))).collect();
+    steps.extend(events.iter().map(|(t, click)| (*t, click.map_or(Step::Close, Step::Click))));
+    steps.sort_by_key(|s| s.0);
+    let mut at = 0;
+    for (k, (from, step)) in steps.into_iter().enumerate() {
+        run_until(&mut r, &mut e, t0, &mut at, from);
+        match step {
+            Step::Answer(names) => {
+                *ocr.0.borrow_mut() = names.to_vec();
+                e.env.screen = Some(retitled(&base, w, h, (k * 50) as u8));
+            }
+            Step::Click(click) => e.env.clicks = vec![click],
+            Step::Close => e.env.screen = Some(small_no_cards()),
+        }
+    }
+    run_until(&mut r, &mut e, t0, &mut at, millis);
+    r
+}
+
+/// The lines in augur.log in `dir` that say a card stayed unread.
+fn still_unread(dir: &Path) -> Vec<String> {
+    read_log(dir, "augur.log")
+        .lines()
+        .filter(|l| l.contains("still unread after"))
+        .map(String::from)
+        .collect()
+}
+
+fn two_names() -> Vec<Line> {
+    vec![line("Mystic Punch", 0.26), line("Sneakerhead", 0.5)]
+}
+
+#[test]
+fn a_card_still_unread_three_seconds_after_its_cards_read_says_once_what_was_read_there() {
+    // Two of three cards read; OCR reads the third title as no augment. 3 s on (after the watch's
+    // one re-read had its chance), augur.log says what was read in its column, once.
+    let ocr = Lines(RefCell::new(vec![]));
+    let mut answer = two_names();
+    answer.push(line("Tak'em Dwn", 0.74));
+    let early = logs_dir("partly-read-early");
+    partly_read_until(&ocr, &early, 2_900, &[(0, answer.clone())], &[]);
+    assert!(still_unread(&early).is_empty(), "{:?}", still_unread(&early));
+    let dir = logs_dir("partly-read");
+    partly_read_until(&ocr, &dir, 20_000, &[(0, answer)], &[]);
+    // The band's line, at the band's middle, as a fraction of the capture.
+    let (_, _, h) = capture_of(&screen_sized(480, 270, true));
+    let (top, rows) = augur_core::geometry::band_rows(h);
+    let y = (top as f32 + 0.5 * rows as f32) / h as f32;
+    let lines = still_unread(&dir);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].ends_with(&format!("Card 3 still unread after 3 s; read there: \"Tak'em Dwn\" (y {y:.3})")),
+        "{}",
+        lines[0]
+    );
+    assert_eq!(count(&dir, "band-"), 0, "a line, no image");
+    let _ = std::fs::remove_dir_all(&early);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rerolls_of_the_other_cards_say_an_unread_card_once() {
+    // The two read cards are rerolled three times; the unread card stays as it is.
+    let ocr = Lines(RefCell::new(vec![]));
+    let dir = logs_dir("partly-read-rerolls");
+    let rerolled = |a: &str, b: &str| vec![line(a, 0.26), line(b, 0.5)];
+    let answers = [
+        (0, two_names()),
+        (4_000, rerolled("Symphony of War", "Sneakerhead")),
+        (8_000, rerolled("Symphony of War", "Mystic Punch")),
+        (12_000, rerolled("Sneakerhead", "Mystic Punch")),
+    ];
+    partly_read_until(&ocr, &dir, 20_000, &answers, &[]);
+    assert_eq!(still_unread(&dir).len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_title_that_fades_in_within_a_second_says_nothing() {
+    let ocr = Lines(RefCell::new(vec![]));
+    let dir = logs_dir("partly-read-fade-in");
+    let three = vec![line("Mystic Punch", 0.26), line("Sneakerhead", 0.5), line("Symphony of War", 0.74)];
+    partly_read_until(&ocr, &dir, 20_000, &[(0, two_names()), (1_000, three)], &[]);
+    assert!(still_unread(&dir).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn after_a_pick_the_next_screens_unread_card_is_said_too() {
+    // Each pick's screen is new cards: a card unread on the next one is said as well.
+    let ocr = Lines(RefCell::new(vec![]));
+    let dir = logs_dir("partly-read-two-picks");
+    let answers = [(0, two_names()), (12_000, vec![line("Symphony of War", 0.26), line("Sneakerhead", 0.5)])];
+    let r = partly_read_until(&ocr, &dir, 24_000, &answers, &[(5_000, Some(LEFT_CARD)), (6_000, None)]);
+    assert_eq!(r.tracker.picks(), &[Pick::Known(1)], "{}", read_log(&dir, "augur.log"));
+    assert_eq!(still_unread(&dir).len(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_card_slot_that_reads_starts_over() {
+    // Card 3 unread (said), then read, then unread again (its own reroll brought a new card, the two
+    // others stay): said again, 3 s after it went unread, not at once.
+    let ocr = Lines(RefCell::new(vec![]));
+    let three = vec![line("Mystic Punch", 0.26), line("Sneakerhead", 0.5), line("Symphony of War", 0.74)];
+    let answers = [(0, two_names()), (5_000, three), (9_000, two_names())];
+    let early = logs_dir("partly-read-again-early");
+    partly_read_until(&ocr, &early, 11_900, &answers, &[]);
+    assert_eq!(still_unread(&early).len(), 1);
+    let dir = logs_dir("partly-read-again");
+    partly_read_until(&ocr, &dir, 20_000, &answers, &[]);
+    assert_eq!(still_unread(&dir).len(), 2);
+    let _ = std::fs::remove_dir_all(&early);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_new_game_says_an_unread_card_again() {
+    // No pick in between: the next game's start clears what the last one said.
+    let ocr = Lines(RefCell::new(two_names()));
+    let dir = logs_dir("partly-read-next-game");
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut e = Counted::default();
+    in_game(&mut e.env, 77);
+    e.env.window = Some(SMALL);
+    e.env.screen = Some(small_cards());
+    let mut at = 0;
+    run_until(&mut r, &mut e, t0, &mut at, 10_000);
+    assert_eq!(still_unread(&dir).len(), 1);
+    e.env.screen = Some(small_no_cards());
+    e.env.session("EndOfGame", 2400, 77);
+    run_for(&mut r, &mut e, t0, &mut at, 2_100);
+    e.env.session("Lobby", 2400, 0);
+    run_for(&mut r, &mut e, t0, &mut at, 4_000);
+    in_game(&mut e.env, 78);
+    e.env.window = Some(SMALL);
+    e.env.screen = Some(small_cards());
+    run_for(&mut r, &mut e, t0, &mut at, 10_000);
+    assert_eq!(still_unread(&dir).len(), 2, "{}", read_log(&dir, "augur.log"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unread_card_lines_stop_at_five_a_game() {
+    // Three screens with three of four cards unread past 3 s each: lines for the first five only.
+    let ocr = Lines(RefCell::new(vec![]));
+    let dir = logs_dir("partly-read-cap");
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let slots = [Some(1), None, None, None];
+    for round in 0..3 {
+        let at = t0 + Duration::from_secs(10 * round);
+        r.unread_slots(&slots, Layout::Four, 1536, 712, at);
+        r.unread_slots(&slots, Layout::Four, 1536, 712, at + UNREAD_SLOT_AFTER);
+        // A pick: the next screen's cards are new.
+        (r.slot_unread, r.slot_said) = ([None; 4], [false; 4]);
+    }
+    assert_eq!(still_unread(&dir).len(), UNREAD_SLOT_LINES as usize);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn failing_captures_keep_the_hook_and_slow_the_reader() {
     let dir = logs_dir("no-look-capture");

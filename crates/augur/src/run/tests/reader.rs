@@ -1061,3 +1061,50 @@ fn with_card_reading_off_each_game_s_start_says_so_in_augur_log() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[test]
+fn an_unread_cards_line_names_what_ocr_read_in_its_column_top_to_bottom() {
+    // Three cards in a 1080p capture: card 2's column holds a title read in two lines (listed out
+    // of order). A line of card 1, and one under the title band, are not in it.
+    let at = |text: &str, x: f32, y: f32| Line { text: text.into(), x, y, h: 0.03 };
+    let lines = [
+        at("Down", 0.5, 0.44),
+        at("Mystic Punch", 0.26, 0.44),
+        at("Take'em Down Down", 0.5, 0.405),
+        at("Gain 10 Ability Haste", 0.5, 0.70),
+    ];
+    assert_eq!(
+        unread_slot_line(1, &lines, Layout::Three, 1536, 712),
+        "Card 2 still unread after 3 s; read there: \"Take'em Down Down\" (y 0.405), \"Down\" (y 0.440)"
+    );
+    assert_eq!(
+        unread_slot_line(2, &lines, Layout::Three, 1536, 712),
+        "Card 3 still unread after 3 s; nothing read there"
+    );
+    // The combo tracker's line at the left edge, level with the titles, is no card's.
+    let tracker = [at("Back To Basics chain", 0.03, 0.44)];
+    assert_eq!(
+        unread_slot_line(0, &tracker, Layout::Three, 1536, 712),
+        "Card 1 still unread after 3 s; nothing read there"
+    );
+    // On four cards the same place is card 2's too (0.38 is its slot).
+    let four = [at("Take'em Down Down", 0.38, 0.405), at("Upgrade Infinity Edge", 0.14, 0.44)];
+    assert_eq!(
+        unread_slot_line(1, &four, Layout::Four, 1536, 712),
+        "Card 2 still unread after 3 s; read there: \"Take'em Down Down\" (y 0.405)"
+    );
+}
+
+#[test]
+fn an_unread_cards_line_is_bounded() {
+    // A garbled read can't flood the log: each text is cut to 40 characters (letters, not bytes),
+    // and at most four lines show.
+    let long = "Ωx".repeat(100);
+    let lines: Vec<Line> =
+        (0..6).map(|i| Line { text: long.clone(), x: 0.5, y: 0.35 + 0.03 * i as f32, h: 0.03 }).collect();
+    let said = unread_slot_line(1, &lines, Layout::Three, 1536, 712);
+    let cut: String = long.chars().take(40).collect();
+    assert_eq!(said.matches(&format!("\"{cut}…\"")).count(), 4, "{said}");
+    assert!(said.ends_with(", +2 more"), "{said}");
+    assert!(said.chars().count() < 300, "{} letters: {said}", said.chars().count());
+}

@@ -21,7 +21,7 @@ use augur_core::geometry::{Layout, PickAt, Rect, capture_rect, click_areas};
 use augur_core::live_fields;
 use augur_core::lobby::LobbySpells;
 use augur_core::localapi::{QUICK, Response};
-use augur_core::matcher::Matcher;
+use augur_core::matcher::{Line, Matcher};
 use augur_core::notes::{Dead, Note, STAR, Scene, Why, base_item};
 use augur_core::overlay::{Look, Overlay};
 use augur_core::pack::DataPack;
@@ -58,7 +58,7 @@ use app_loop::{
     sleep_for,
 };
 #[cfg(test)]
-use reader::after_comma;
+use reader::{after_comma, unread_slot_line};
 #[cfg(test)]
 use spells::{bench_line, rate_text};
 #[cfg(test)]
@@ -88,6 +88,15 @@ const LIVE_FIELDS_KEPT: usize = 20;
 /// Title bands saved per game; past them, an unread look is said at most this often, unsaved.
 const BANDS_PER_GAME: u32 = 5;
 const UNREAD_SAY_EVERY: Duration = Duration::from_secs(60);
+/// A card still unread this long after the cards around it read says what OCR read in its column,
+/// once a pick: longer than the watch's one re-read of such a read (2 s), so a title still fading in
+/// says nothing.
+const UNREAD_SLOT_AFTER: Duration = Duration::from_secs(3);
+/// Those lines a game, so a game whose cards never read whole can't fill the log; and in each, at
+/// most this many of the column's lines, each cut to this many letters.
+const UNREAD_SLOT_LINES: u32 = 5;
+const UNREAD_TEXT_LINES: usize = 4;
+const UNREAD_TEXT_CHARS: usize = 40;
 /// How long hidden cards keep the cards-up pace: the scoreboard, a popup or the shop is usually
 /// shorter. The mouse hook stays on for the whole hide.
 const HIDDEN_WATCH: Duration = Duration::from_secs(20);
@@ -312,6 +321,13 @@ pub struct Runner<'a> {
     /// This game's saved title bands, and when an unread look was last said.
     bands_saved: u32,
     unread_said: Option<Instant>,
+    /// Since when each card slot has been unread while the cards around it read, whether its line
+    /// was said for this pick's screen, and this game's such lines.
+    slot_unread: [Option<Instant>; 4],
+    slot_said: [bool; 4],
+    slot_lines: u32,
+    /// The lines of the last look that read the cards, for what an unread card's column held.
+    read_lines: Vec<Line>,
     /// This game's looks: how many, their time, and the pace they kept.
     reader: ReaderLog,
     /// This game's requests to League's two local APIs, for the line its end says.
@@ -519,6 +535,10 @@ impl<'a> Runner<'a> {
             pixel_missed: false,
             bands_saved: 0,
             unread_said: None,
+            slot_unread: [None; 4],
+            slot_said: [false; 4],
+            slot_lines: 0,
+            read_lines: Vec::new(),
             reader: ReaderLog::default(),
             api: ApiLog::new(QUICK),
             hidden_at: None,

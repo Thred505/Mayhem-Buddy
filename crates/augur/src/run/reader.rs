@@ -2,6 +2,7 @@
 //! line, and what it logs.
 
 use super::*;
+use augur_core::geometry::{band_rows, card_span, slot_of};
 
 impl<'a> Runner<'a> {
     /// One look at the cards, when one is due.
@@ -114,6 +115,7 @@ impl<'a> Runner<'a> {
                     self.pixel_missed = true;
                     self.say("Cards read though the pixel check missed them");
                 }
+                self.read_lines = r.lines;
                 Some((r.layout, r.slots))
             }
             Seen::Same => self.last_slots.clone(),
@@ -125,6 +127,9 @@ impl<'a> Runner<'a> {
             }
             Seen::NoCards => None,
         };
+        if let Some((layout, read)) = &slots {
+            self.unread_slots(read, *layout, w, h, now);
+        }
         self.frame = bgra;
         self.last_slots = slots.clone();
         let mut events = match slots {
@@ -151,6 +156,8 @@ impl<'a> Runner<'a> {
         {
             // A screen that follows a pick comes while the shop is still open.
             self.fast_until = Some(now + FAST_WINDOW);
+            // The next screen's cards are new: each slot may say its line again.
+            (self.slot_unread, self.slot_said) = ([None; 4], [false; 4]);
         }
         // The hook stays on while the cards are hidden: a click as they come back counts.
         let want = self.tracker.cards_up() || self.tracker.hidden();
@@ -284,6 +291,37 @@ impl<'a> Runner<'a> {
         if !env.listen_clicks(on) && on && !self.hook_refused {
             self.hook_refused = true;
             self.say("The mouse hook was refused, so picks will be unknown");
+        }
+    }
+
+    /// Say what OCR read in the column of each card slot still unread `UNREAD_SLOT_AFTER` after the
+    /// cards around it read (`slots`, this look's, in `layout` in a capture `w` by `h`), once a
+    /// pick's screen and `UNREAD_SLOT_LINES` a game: the text of a title the reader can't read beside
+    /// ones it can, kept in augur.log past the game's end. Rerolls of the other cards keep the
+    /// unread one, so they say nothing more; a slot that reads starts over.
+    pub(super) fn unread_slots(
+        &mut self,
+        slots: &[Option<i64>],
+        layout: Layout,
+        w: u32,
+        h: u32,
+        now: Instant,
+    ) {
+        for (k, slot) in slots.iter().enumerate().take(self.slot_unread.len()) {
+            if slot.is_some() {
+                (self.slot_unread[k], self.slot_said[k]) = (None, false);
+                continue;
+            }
+            let since = *self.slot_unread[k].get_or_insert(now);
+            if self.slot_said[k] || now.saturating_duration_since(since) < UNREAD_SLOT_AFTER {
+                continue;
+            }
+            self.slot_said[k] = true;
+            if self.slot_lines < UNREAD_SLOT_LINES {
+                self.slot_lines += 1;
+                let line = unread_slot_line(k, &self.read_lines, layout, w, h);
+                self.say(&line);
+            }
         }
     }
 
@@ -525,6 +563,43 @@ fn lower_first(text: &str) -> String {
 /// A note as it reads after a comma. Only a note that starts with a word of ours loses its
 /// capital: a pair, a feed or a reason can start with a name or an acronym ("AP augment, you're
 /// AD"), and a goal starts with "+". A unique style's star stays in front ("✦ unlocks Kamikaze").
+/// The line said for card slot `k` still unread: what OCR read in its column of the title band
+/// (`lines`, places as fractions of a capture `w` by `h` in `layout`; none outside the cards' span),
+/// top to bottom, at most `UNREAD_TEXT_LINES` of them, each cut to `UNREAD_TEXT_CHARS` letters.
+pub(super) fn unread_slot_line(k: usize, lines: &[Line], layout: Layout, w: u32, h: u32) -> String {
+    let (top, rows) = band_rows(h);
+    let band = top as f32 / h as f32..=(top + rows) as f32 / h as f32;
+    let (x0, x1) = card_span(w, h);
+    let span = x0 as f32..=x1 as f32;
+    let mut column: Vec<&Line> = lines
+        .iter()
+        .filter(|l| {
+            band.contains(&l.y) && span.contains(&(l.x * w as f32)) && slot_of(layout, l.x, w, h) == k
+        })
+        .collect();
+    column.sort_by(|a, b| a.y.total_cmp(&b.y));
+    let head = format!("Card {} still unread after {} s", k + 1, UNREAD_SLOT_AFTER.as_secs());
+    if column.is_empty() {
+        return format!("{head}; nothing read there");
+    }
+    let shown: Vec<String> = column
+        .iter()
+        .take(UNREAD_TEXT_LINES)
+        .map(|l| {
+            let mut text: String = l.text.chars().take(UNREAD_TEXT_CHARS).collect();
+            if l.text.chars().count() > UNREAD_TEXT_CHARS {
+                text.push('…');
+            }
+            format!("\"{text}\" (y {:.3})", l.y)
+        })
+        .collect();
+    let more = match column.len().saturating_sub(UNREAD_TEXT_LINES) {
+        0 => String::new(),
+        n => format!(", +{n} more"),
+    };
+    format!("{head}; read there: {}{more}", shown.join(", "))
+}
+
 pub(super) fn after_comma(note: &Note) -> String {
     match note {
         Note::Builds { .. } | Note::Unlocks { .. } => {

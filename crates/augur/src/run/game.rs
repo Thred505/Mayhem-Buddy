@@ -69,6 +69,8 @@ impl<'a> Runner<'a> {
         (self.hook_refused, self.pixel_missed, self.slow_said, self.failing_since, self.capture_failed) =
             (false, false, false, None, false);
         (self.bands_saved, self.unread_said) = (0, None);
+        (self.slot_unread, self.slot_said, self.slot_lines) = ([None; 4], [false; 4], 0);
+        self.read_lines = Vec::new();
         (self.last_slots, self.cards_gone, self.next_scan) = (None, false, None);
         (self.fast_until, self.due) = (None, 0);
         self.reader = ReaderLog::default();
