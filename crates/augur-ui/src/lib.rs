@@ -10,6 +10,7 @@ pub mod note_fit;
 pub mod options;
 pub mod overlay;
 pub mod place;
+pub mod place_live;
 pub mod shell;
 pub mod startup;
 pub mod status;
