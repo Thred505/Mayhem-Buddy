@@ -1,6 +1,7 @@
 //! Tests only: the system allocator, counting per thread the bytes allocated and the bytes held. A
-//! test that runs the game loop on its own thread reads its own counts, whatever other tests do
-//! meanwhile.
+//! test reads its own thread's counts, whatever other tests do meanwhile; the app's soaks run the game
+//! loop on a thread of their own for that. augur-core's and the app's tests include this file with
+//! `#[path]`, so each test binary has its own counting allocator.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
