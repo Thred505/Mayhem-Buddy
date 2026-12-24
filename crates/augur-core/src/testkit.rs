@@ -83,6 +83,12 @@ pub fn temp_dir(name: &str) -> TempDir {
     TempDir(dir)
 }
 
+/// A file at `path` that reads as `len` bytes long without them being written (a sparse file where the
+/// file system has them), for the tests of a size cap.
+pub fn sparse(path: &std::path::Path, len: usize) {
+    std::fs::File::create(path).unwrap().set_len(len as u64).unwrap();
+}
+
 /// `f`'s result when it returns within `limit`. It runs on a thread of its own, so a test can time a
 /// check without waiting out a slow one: past `limit` this gives `None`, and the thread runs on
 /// until the test binary ends. A panic in `f` gives `None` too, after the panic's own report.

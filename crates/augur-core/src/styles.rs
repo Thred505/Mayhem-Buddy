@@ -1156,7 +1156,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::icons::sample_icons;
     use crate::pack::sample_pack;
-    use crate::testkit::{FakeFetch, temp_dir};
+    use crate::testkit::{FakeFetch, sparse, temp_dir};
 
     fn with_style(edit: impl FnOnce(&mut Value)) -> String {
         let mut v: Value = serde_json::from_str(&sample_styles(1).to_json()).unwrap();
@@ -1523,10 +1523,6 @@ pub(crate) mod tests {
         let r = refresh(&broken, "GH", &dir, &sample_styles(4));
         assert!(matches!(r.outcome, Outcome::Failed(ref e) if e.contains("version")));
         assert!(!dir.join(STYLES_FILE).exists());
-    }
-
-    fn sparse(path: &std::path::Path, len: usize) {
-        std::fs::File::create(path).unwrap().set_len(len as u64).unwrap();
     }
 
     #[test]

@@ -384,7 +384,7 @@ pub(crate) mod tests {
     use crate::aramhex::sha256_hex;
     use crate::cdragon::{CHAMPIONS_SAMPLE, CHERRY_SAMPLE, LISTS_SAMPLE};
     use crate::pack::{Tier, sample_pack};
-    use crate::testkit::{FakeFetch, temp_dir};
+    use crate::testkit::{FakeFetch, sparse, temp_dir};
     use std::collections::BTreeMap;
 
     // Stats for Annie (1): Magic Missile is the only silver, so B. Gold median is 50 %, so
@@ -945,7 +945,7 @@ pub(crate) mod tests {
     fn a_pack_cache_over_the_size_cap_is_not_read() {
         let dir = temp_dir("refresh-load-big");
         let starter = sample_pack();
-        std::fs::File::create(dir.join(CACHE_FILE)).unwrap().set_len(MAX_PACK_BYTES as u64 + 1).unwrap();
+        sparse(&dir.join(CACHE_FILE), MAX_PACK_BYTES + 1);
         let (pack, note) = load_noted(&dir, &starter);
         assert_eq!(pack, starter);
         assert!(note.unwrap().contains("cap"));

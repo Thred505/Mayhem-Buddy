@@ -155,7 +155,7 @@ fn sweep(dir: &Path, name: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testkit::temp_dir;
+    use crate::testkit::{sparse, temp_dir};
 
     #[test]
     fn a_file_is_named_without_its_folder() {
@@ -169,10 +169,6 @@ mod tests {
         let n = temp_name("pack.json");
         assert!(n.contains(&std::process::id().to_string()), "{n}");
         assert!(n.starts_with("pack.json.") && n.ends_with(".tmp"), "{n}");
-    }
-
-    fn sparse(path: &Path, len: u64) {
-        std::fs::File::create(path).unwrap().set_len(len).unwrap();
     }
 
     fn temps(dir: &Path) -> Vec<String> {

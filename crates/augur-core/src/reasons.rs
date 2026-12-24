@@ -377,7 +377,7 @@ pub(crate) fn sample_reasons(version: u64) -> Reasons {
 mod tests {
     use super::*;
     use crate::styles::MAX_VERSION_JUMP;
-    use crate::testkit::{FakeFetch, temp_dir};
+    use crate::testkit::{FakeFetch, sparse, temp_dir};
 
     #[test]
     fn looks_up_lines_pairs_and_feeds() {
@@ -568,7 +568,7 @@ mod tests {
     fn a_huge_sparse_reasons_cache_gives_a_note_naming_the_cap() {
         let dir = temp_dir("reasons-load-sparse");
         let built_in = sample_reasons(3);
-        std::fs::File::create(dir.join(REASONS_FILE)).unwrap().set_len(MAX_REASONS_BYTES as u64 + 1).unwrap();
+        sparse(&dir.join(REASONS_FILE), MAX_REASONS_BYTES + 1);
         let (r, note) = load_noted(&dir, &built_in);
         assert_eq!(r, built_in);
         assert!(note.unwrap().contains("cap"));
