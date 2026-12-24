@@ -460,9 +460,10 @@ fn the_game_s_end_counts_its_requests_and_the_ones_that_ran_out_their_deadlines(
     assert!(timed_out >= 1 && unconnected >= 1);
     let game = this_game(&dir);
     let line = game.lines().find_map(|l| l.find("Game data: ").map(|at| &l[at..])).expect(&game);
-    // 2 refused: the puuid read (no CURRENT_SUMMONER here) and the first Live read (no Live answer).
+    // 3 refused: the puuid and version reads (no CURRENT_SUMMONER or GAME_VERSION here) and the first
+    // Live read (no Live answer).
     let end =
-        format!(", {timed_out} timed out at 750 ms, {unconnected} couldn't connect within 250 ms, 2 refused");
+        format!(", {timed_out} timed out at 750 ms, {unconnected} couldn't connect within 250 ms, 3 refused");
     assert!(line.ends_with(&end), "{line}");
     let requests: usize = line["Game data: ".len()..].split(' ').next().unwrap().parse().unwrap();
     assert!(requests > timed_out + unconnected, "{line}");
@@ -643,5 +644,48 @@ fn a_session_phase_augur_doesn_t_know_is_named_once_and_three_names_at_most() {
         "once a name:\n{log}"
     );
     assert!(!log.contains("Queue5"), "3 names at most:\n{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_data_behind_the_game_is_checked_again_when_newer_data_comes() {
+    let dir = logs_dir("version-swap");
+    let ocr = FakeOcr(None);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+    env.lcu.insert(SESSION.into(), (404, "{}".into()));
+    env.lcu.insert(GAME_VERSION.into(), (200, r#""16.23.734.6363""#.into()));
+    r.tick(&mut env, t0);
+    let mut newer = pack();
+    (newer.patch, newer.aramhex_seq) = ("16.23".into(), 19);
+    r.swap_pack(pack(), "Same");
+    r.swap_pack(newer, "Updated");
+    let log = read_log(&dir, "augur.log");
+    assert_eq!(
+        log.matches("Data from 16.22; the game is on 16.23.734.6363\n").count(),
+        1,
+        "once for the pair:\n{log}"
+    );
+    assert!(log.contains("Data from 16.23 is up to the game's patch (16.23.734.6363) now\n"), "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_client_found_before_it_answered_is_checked_at_the_game_s_start() {
+    let dir = logs_dir("version-start");
+    let ocr = FakeOcr(None);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+    env.lcu.insert(SESSION.into(), (404, "{}".into()));
+    r.tick(&mut env, t0);
+    assert!(!read_log(&dir, "augur.log").contains("Data from"), "no version yet");
+    env.lcu.insert(GAME_VERSION.into(), (200, r#""16.23.734.6363""#.into()));
+    env.session("InProgress", 2400, 77);
+    env.level(3);
+    r.tick(&mut env, ms(t0, 2000));
+    let log = read_log(&dir, "augur.log");
+    assert!(log.contains("Data from 16.22; the game is on 16.23.734.6363\n"), "{log}");
     let _ = std::fs::remove_dir_all(&dir);
 }

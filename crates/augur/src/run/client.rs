@@ -162,13 +162,32 @@ impl<'a> Runner<'a> {
         }
     }
 
-    /// Say so once when the game's patch is newer than the data's.
-    fn note_version(&mut self, env: &mut dyn Env, lock: &Lockfile) {
-        if let Some(version) = ok_text(self.lcu(env, lock, GAME_VERSION))
-            && riot::data_is_behind(&version, &self.pack.patch)
+    /// Read the game's patch from the client, then say how the data stands against it.
+    pub(super) fn note_version(&mut self, env: &mut dyn Env, lock: &Lockfile) {
+        if let Some(json) = ok_text(self.lcu(env, lock, GAME_VERSION))
+            && riot::game_version(&json).is_some()
         {
-            let game = version.trim().trim_matches('"').to_string();
-            self.say(&format!("Data from {}; the game is on {game}", self.pack.patch));
+            self.game_version = Some(json);
+        }
+        self.say_version();
+    }
+
+    /// Say when the data is behind the game's patch: once for each data patch and game patch, and once
+    /// when newer data is up to it.
+    pub(super) fn say_version(&mut self) {
+        let Some(json) = &self.game_version else { return };
+        // `data_is_behind` reads the answer as the JSON string it is; the line has its words.
+        let behind = riot::data_is_behind(json, &self.pack.patch);
+        let Some(game) = riot::game_version(json) else { return };
+        let patch = self.pack.patch.clone();
+        if behind {
+            let pair = (patch, game);
+            if self.version_said.as_ref() != Some(&pair) {
+                self.say(&format!("Data from {}; the game is on {}", pair.0, pair.1));
+                self.version_said = Some(pair);
+            }
+        } else if self.version_said.take().is_some() {
+            self.say(&format!("Data from {patch} is up to the game's patch ({game}) now"));
         }
     }
 }

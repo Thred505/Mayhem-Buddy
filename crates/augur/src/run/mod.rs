@@ -330,6 +330,10 @@ pub struct Runner<'a> {
     champion_said: bool,
     /// The session phases Augur doesn't know, said in this run: `PHASE_NAMES` at most.
     phases_said: Vec<String>,
+    /// The client's `GAME_VERSION` answer, as it came (a JSON string), and the data patch and game
+    /// patch last said to be behind.
+    game_version: Option<String>,
+    version_said: Option<(String, String)>,
     /// Said once per game that a full read found cards the pixel check missed.
     pixel_missed: bool,
     /// This game's saved title bands, and when an unread look was last said.
@@ -575,6 +579,8 @@ impl<'a> Runner<'a> {
             live_fail: ApiFail::new("Live Client"),
             champion_said: false,
             phases_said: Vec::new(),
+            game_version: None,
+            version_said: None,
             pixel_missed: false,
             bands_saved: 0,
             unread_said: None,
@@ -746,6 +752,7 @@ impl<'a> Runner<'a> {
             "Data: patch {} (AramHex #{}); refresh: {outcome}",
             self.pack.patch, self.pack.aramhex_seq
         ));
+        self.say_version();
         self.fit_styles();
     }
 

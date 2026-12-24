@@ -473,6 +473,11 @@ pub fn parse_window_mode(json: &str) -> Option<WindowMode> {
 /// Is the game's patch newer than the data's? `game_version_json` is `/lol-patch/v1/game-version`
 /// (a JSON string such as "16.23.734.6363"); `data_patch` is the pack's "16.22". Only a newer game
 /// counts: AramHex's servers can patch a day before or after the player's.
+/// The version in a `GAME_VERSION` answer, fit for one log line; `None` when it isn't a JSON string.
+pub fn game_version(json: &str) -> Option<String> {
+    serde_json::from_str::<String>(json).ok().and_then(|v| shown_name(&v))
+}
+
 pub fn data_is_behind(game_version_json: &str, data_patch: &str) -> bool {
     let major_minor = |s: &str| {
         let mut parts = s.trim().split('.').map(|p| p.parse::<u32>().ok());
@@ -522,6 +527,14 @@ mod tests {
             parse_session(r#"{"phase":"Bad\nName"}"#).unwrap().unknown_phase.as_deref(),
             Some("BadName")
         );
+    }
+
+    #[test]
+    fn reads_the_game_s_version_from_its_answer() {
+        assert_eq!(game_version(r#""16.23.734.6363""#).as_deref(), Some("16.23.734.6363"));
+        assert_eq!(game_version("garbage"), None);
+        assert_eq!(game_version("{}"), None);
+        assert_eq!(game_version(r#""16.23\nx""#).as_deref(), Some("16.23x"), "fit for one line");
     }
 
     #[test]

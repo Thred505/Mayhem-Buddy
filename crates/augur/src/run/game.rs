@@ -104,6 +104,10 @@ impl<'a> Runner<'a> {
         // Read for each game: the client can switch accounts between games.
         self.puuid = self.read_puuid(env);
         self.fullscreen = self.window_mode(env) == Some(WindowMode::Fullscreen);
+        // A client found before its API answered has a version by now.
+        if let Some(lock) = self.lock.clone() {
+            self.note_version(env, &lock);
+        }
         self.next_settings = now + SETTINGS_EVERY;
         if self.fullscreen {
             self.say(&format!("League is in Fullscreen. {SET_BORDERLESS}"));
