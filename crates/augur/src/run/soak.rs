@@ -438,7 +438,6 @@ fn count(dir: &Path, prefix: &str) -> usize {
     entries.filter(|e| e.as_ref().is_ok_and(|e| e.file_name().to_string_lossy().starts_with(prefix))).count()
 }
 
-/// The files in the logs folder, by name, with their sizes.
 /// What augur.log says when a client API fails, or the data lacks the game's champion: games that
 /// went as they should say none of it.
 fn no_api_trouble(dir: &Path) {
@@ -454,6 +453,7 @@ fn no_api_trouble(dir: &Path) {
     assert!(said.is_empty(), "{said:#?}");
 }
 
+/// The files in the logs folder, by name, with their sizes.
 fn files_in(dir: &Path) -> Vec<(String, u64)> {
     let mut files: Vec<(String, u64)> = std::fs::read_dir(dir)
         .unwrap()

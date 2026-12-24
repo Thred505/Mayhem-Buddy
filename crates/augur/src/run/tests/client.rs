@@ -623,6 +623,43 @@ fn a_loading_screen_without_a_mayhem_game_says_nothing_after_one() {
 }
 
 #[test]
+fn a_said_run_isn_t_ended_by_a_game_augur_doesn_t_follow() {
+    let dir = logs_dir("live-other-game");
+    let ocr = FakeOcr(None);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+    // A Mayhem game whose Live Client goes for 10 s and is said, then the game's end.
+    env.session("InProgress", 2400, 77);
+    env.level(3);
+    r.tick(&mut env, t0);
+    env.live = None;
+    for s in (2..=12).step_by(2) {
+        r.tick(&mut env, ms(t0, s * 1000));
+    }
+    env.session("EndOfGame", 2400, 77);
+    r.tick(&mut env, ms(t0, 14_000));
+    env.session("Lobby", -1, 0);
+    r.tick(&mut env, ms(t0, 16_000));
+    // A custom game in another mode: its Live Client answers.
+    env.session("InProgress", -1, 78);
+    env.level(3);
+    let classic = env.live.take().map(|(status, body)| (status, body.replace("KIWI", "CLASSIC")));
+    env.live = classic;
+    for s in (18..=30).step_by(2) {
+        r.tick(&mut env, ms(t0, s * 1000));
+    }
+    assert_ne!(r.status(), Status::InGame);
+    let log = read_log(&dir, "augur.log");
+    assert_eq!(log.matches("Live Client: couldn't read an answer").count(), 1, "{log}");
+    assert!(
+        !log.contains("Live Client: answering again"),
+        "another game's answer isn't this run's end:\n{log}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_champion_the_data_lacks_is_named_once_a_game() {
     let dir = logs_dir("champion-unknown");
     let ocr = FakeOcr(None);
