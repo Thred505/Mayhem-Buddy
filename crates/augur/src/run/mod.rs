@@ -383,9 +383,12 @@ pub struct Runner<'a> {
     /// Outside-click lines said for this screen, and the clicks past them.
     outside_said: usize,
     outside_more: usize,
-    /// The play-style list as loaded or refreshed, and the same list fitted to the data pack.
+    /// The play-style list as loaded, kept whole only while a pack may still come to fit it again
+    /// (until the startup update's list, its last message); the same list fitted to the data pack;
+    /// and how many styles the whole list has, for the main window.
     styles_all: Option<StylePack>,
     styles: Option<StylePack>,
+    styles_count: Option<usize>,
     /// The last fit's warnings, as said: the next fit says its own only when they differ.
     fit_said: Vec<String>,
     /// The card reasons: none until the built-in or cached ones are swapped in.
@@ -610,6 +613,7 @@ impl<'a> Runner<'a> {
             outside_more: 0,
             counts: Vec::new(),
             styles_all: None,
+            styles_count: None,
             styles: None,
             fit_said: Vec::new(),
             reasons: Reasons::default(),
@@ -766,14 +770,20 @@ impl<'a> Runner<'a> {
         self.fit_styles();
     }
 
-    /// Use a play-style list: the built-in or cached one at startup, or the startup refresh's.
+    /// Use a play-style list: the built-in or cached one at startup. Kept whole: the startup update
+    /// may still send a pack.
     pub fn swap_styles(&mut self, styles: StylePack, outcome: &str, warnings: &[String]) {
+        self.use_styles(styles, outcome, warnings, true);
+    }
+
+    fn use_styles(&mut self, styles: StylePack, outcome: &str, warnings: &[String], keep_whole: bool) {
         self.say(&format!("Play styles: v{} ({} styles); {outcome}", styles.version, styles.styles.len()));
         for w in warnings {
             self.say(&format!("Play styles: {w}"));
         }
-        self.styles_all = Some(styles);
-        self.fit_styles();
+        self.styles_count = Some(styles.styles.len());
+        self.styles_all = keep_whole.then(|| styles.clone());
+        self.fit(styles);
     }
 
     /// Use card reasons: the built-in or cached ones at startup, or the startup refresh's. Their
@@ -790,9 +800,10 @@ impl<'a> Runner<'a> {
         match msg {
             FromUpdate::Pack(pack, outcome) => self.swap_pack(pack, &format!("{outcome:?}")),
             FromUpdate::Rest(u) => {
-                // The list to use even when the outcome is Failed (its icons didn't arrive).
+                // The list to use even when the outcome is Failed (its icons didn't arrive). The
+                // update's last message: no pack comes after it, so one copy is kept.
                 let outcome = format!("refresh: {:?}", u.styles.outcome);
-                self.swap_styles(u.styles.styles, &outcome, &u.styles.warnings);
+                self.use_styles(u.styles.styles, &outcome, &u.styles.warnings, false);
                 let outcome = match &u.reasons_note {
                     Some(note) => format!("refresh: {:?} ({note})", u.reasons_outcome),
                     None => format!("refresh: {:?}", u.reasons_outcome),
@@ -811,13 +822,24 @@ impl<'a> Runner<'a> {
         }
     }
 
-    /// Fit the play-style list to the data pack's augments. Its warnings are said when they differ
-    /// from the last fit's: the startup refresh fits again with the same pack and list.
+    /// Fit the play-style list to the data pack's augments again: the whole list while it's kept,
+    /// else the fitted one (which can drop styles, not regain them).
     fn fit_styles(&mut self) {
-        let Some(all) = &self.styles_all else { return };
-        let mut fitted = all.clone();
-        let warnings = fitted.retain_known(&self.pack);
-        self.styles = Some(fitted);
+        let list = match &self.styles_all {
+            Some(all) => all.clone(),
+            None => match self.styles.take() {
+                Some(fitted) => fitted,
+                None => return,
+            },
+        };
+        self.fit(list);
+    }
+
+    /// `list` fitted to the data pack's augments as the list in use. Its warnings are said when they
+    /// differ from the last fit's: the startup refresh fits again with the same pack and list.
+    fn fit(&mut self, mut list: StylePack) {
+        let warnings = list.retain_known(&self.pack);
+        self.styles = Some(list);
         if warnings != self.fit_said {
             for w in &warnings {
                 self.say(&format!("Play styles: {w}"));
@@ -863,7 +885,7 @@ impl<'a> Runner<'a> {
     /// What the main window shows now.
     pub fn view(&self) -> View {
         let champion = self.watcher.game().and_then(|g| g.champion);
-        let mut data = data_line(&self.pack.patch, self.styles_all.as_ref().map(|s| s.styles.len()));
+        let mut data = data_line(&self.pack.patch, self.styles_count);
         if self.log.is_none() {
             data.push_str(" · logs off");
         }

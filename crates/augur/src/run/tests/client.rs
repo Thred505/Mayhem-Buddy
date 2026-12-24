@@ -141,6 +141,36 @@ fn the_rest_of_the_update_swaps_the_play_styles_and_the_card_reasons() {
 }
 
 #[test]
+fn after_the_startup_update_s_list_one_copy_is_kept_and_a_later_pack_fits_it_again() {
+    let dir = logs_dir("styles-one-copy");
+    let ocr = FakeOcr(None);
+    let mut r = Runner::new(&ocr, pack(), &dir, Instant::now());
+    r.swap_styles(styles(), "built in", &[]);
+    assert!(r.styles_all.is_some(), "whole while a pack may still come");
+    r.take(FromUpdate::Pack(pack(), Outcome::Updated));
+    let refreshed = Refreshed { styles: styles(), icons: None, outcome: Outcome::Updated, warnings: vec![] };
+    r.take(FromUpdate::Rest(Updated {
+        styles: refreshed,
+        reasons: crate::built_in_reasons(),
+        reasons_outcome: Outcome::Updated,
+        reasons_note: None,
+        offline: false,
+        timed_out: false,
+    }));
+    assert!(r.styles_all.is_none(), "the update's list was its last message: one copy");
+    assert_eq!(r.styles.as_ref().map(|s| s.styles.len()), Some(1));
+    assert!(r.view().data.ends_with("1 play style"), "{}", r.view().data);
+    // A pack after it (none comes from the update) fits the fitted list again: Punch loop needs
+    // augment 1.
+    let mut without = pack();
+    without.augments.retain(|a| a.id != 1);
+    r.swap_pack(without, "Updated");
+    assert_eq!(r.styles.as_ref().map(|s| s.styles.len()), Some(0));
+    assert!(r.view().data.ends_with("1 play style"), "the list's own count: {}", r.view().data);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_dropped_line_and_the_bench_switch_are_said_on_the_card_reasons_line() {
     // The update's card reasons dropped a line and turn the bench labels off: one line says both.
     let dir = logs_dir("update-dropped-and-off");
