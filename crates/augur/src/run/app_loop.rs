@@ -52,6 +52,14 @@ pub(super) fn parks(wait: Duration) -> bool {
 #[cfg(any(windows, test))]
 pub(super) const OVERLAY_UNDRAWN: Duration = Duration::from_secs(5);
 
+/// At the start, how long the loop waits for the overlay window's first pass (its first frames
+/// drawn).
+#[cfg(windows)]
+const FIRST_PASS_WAIT: Duration = Duration::from_secs(2);
+/// How often it looks then.
+#[cfg(windows)]
+const FIRST_PASS_POLL: Duration = Duration::from_millis(20);
+
 /// Whether the overlay window couldn't draw: something to draw was published at `published`, at
 /// least `OVERLAY_UNDRAWN` before `now`, and the window's last pass (`last_pass`) came before it.
 /// A window that drew it can then go any time without a pass, while the overlay stays the same.
@@ -135,8 +143,8 @@ pub fn run(
     // The first frames drawn (the overlay window's first pass, at most 2 s on), so GL's start is in
     // the walk before Windows' OCR library and not in its share.
     let asked = Instant::now();
-    while windows.overlay_pass().is_none() && asked.elapsed() < Duration::from_secs(2) {
-        std::thread::sleep(Duration::from_millis(20));
+    while windows.overlay_pass().is_none() && asked.elapsed() < FIRST_PASS_WAIT {
+        std::thread::sleep(FIRST_PASS_POLL);
     }
     // What memory holds now, with the windows drawn, before Windows' OCR library comes in.
     let before_ocr = crate::win::memory();

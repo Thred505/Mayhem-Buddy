@@ -44,15 +44,16 @@ pub fn overlay_id() -> ViewportId {
     ViewportId::from_hash_of("augur-overlay")
 }
 
-/// The overlay window: see-through, click-through, always on top, never active, and off the
-/// taskbar. It starts hidden, 1x1 and off-screen; the app places and shows it on its HWND, in
-/// physical pixels. The same value every pass, so egui never sends the window a change.
-pub fn overlay_viewport() -> ViewportBuilder {
+/// A window of Augur's own on top of the others (the overlay, the spells window, the box window): no
+/// frame, see-through, click-through when `passthrough`, always on top, never active, off the
+/// taskbar, fixed in size, no drops. It starts hidden, 1x1 and off-screen; the app places and shows
+/// it on its HWND. The same value every pass, so egui never sends the window a change.
+fn side_viewport(title: &str, passthrough: bool) -> ViewportBuilder {
     ViewportBuilder::default()
-        .with_title(OVERLAY_TITLE)
+        .with_title(title)
         .with_decorations(false)
         .with_transparent(true)
-        .with_mouse_passthrough(true)
+        .with_mouse_passthrough(passthrough)
         .with_window_level(WindowLevel::AlwaysOnTop)
         .with_taskbar(false)
         .with_active(false)
@@ -61,6 +62,12 @@ pub fn overlay_viewport() -> ViewportBuilder {
         .with_drag_and_drop(false)
         .with_inner_size([1.0, 1.0])
         .with_position([-32000.0, -32000.0])
+}
+
+/// The overlay window: see-through, click-through, always on top, never active, and off the
+/// taskbar (`side_viewport`). The app places and shows it on its HWND, in physical pixels.
+pub fn overlay_viewport() -> ViewportBuilder {
+    side_viewport(OVERLAY_TITLE, true)
 }
 
 /// The spells window's title: not "Augur" (the one-Augur guard), nor the overlay's.
@@ -72,23 +79,10 @@ pub fn spells_id() -> ViewportId {
 }
 
 /// The spells window, made only while a Mayhem champion select has spells to show: see-through
-/// around its ground, clickable (not click-through), always on top, never active, off the taskbar.
-/// It starts hidden, 1x1 and off-screen; the app places and shows it on its HWND. The same value
-/// every pass, so egui never sends the window a change.
+/// around its ground, clickable (not click-through), always on top, never active, off the taskbar
+/// (`side_viewport`).
 pub fn spells_viewport() -> ViewportBuilder {
-    ViewportBuilder::default()
-        .with_title(SPELLS_TITLE)
-        .with_decorations(false)
-        .with_transparent(true)
-        .with_mouse_passthrough(false)
-        .with_window_level(WindowLevel::AlwaysOnTop)
-        .with_taskbar(false)
-        .with_active(false)
-        .with_visible(false)
-        .with_resizable(false)
-        .with_drag_and_drop(false)
-        .with_inner_size([1.0, 1.0])
-        .with_position([-32000.0, -32000.0])
+    side_viewport(SPELLS_TITLE, false)
 }
 
 /// The box window's title: not "Augur" (the one-Augur guard), nor another window's.
@@ -100,11 +94,10 @@ pub fn place_id() -> ViewportId {
 }
 
 /// The box window, made only while Options places the tracker on screen: see-through around the
-/// box, clickable (not click-through), always on top, never active, off the taskbar. It starts
-/// hidden, 1x1 and off-screen; the app places and shows it on its HWND. The same value every pass,
-/// so egui never sends the window a change.
+/// box, clickable (not click-through), always on top, never active, off the taskbar
+/// (`side_viewport`).
 pub fn place_viewport() -> ViewportBuilder {
-    spells_viewport().with_title(PLACE_TITLE)
+    side_viewport(PLACE_TITLE, false)
 }
 
 /// Each pair's row state, in order: "Set" or "Couldn't set" for the pair in `set`, else pressed
