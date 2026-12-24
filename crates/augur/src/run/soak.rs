@@ -439,6 +439,21 @@ fn count(dir: &Path, prefix: &str) -> usize {
 }
 
 /// The files in the logs folder, by name, with their sizes.
+/// What augur.log says when a client API fails, or the data lacks the game's champion: games that
+/// went as they should say none of it.
+fn no_api_trouble(dir: &Path) {
+    const TROUBLE: [&str; 5] = [
+        "couldn't read an answer",
+        "still no answer Augur can read",
+        "a phase Augur doesn't know",
+        "isn't in the data",
+        "The startup update stopped",
+    ];
+    let log = read_log(dir, "augur.log");
+    let said: Vec<&str> = log.lines().filter(|l| TROUBLE.iter().any(|t| l.contains(t))).collect();
+    assert!(said.is_empty(), "{said:#?}");
+}
+
 fn files_in(dir: &Path) -> Vec<(String, u64)> {
     let mut files: Vec<(String, u64)> = std::fs::read_dir(dir)
         .unwrap()
@@ -1273,6 +1288,7 @@ fn fifty_games_with_restarts_stay_bounded() {
             );
         }
     }
+    no_api_trouble(&dir);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1938,8 +1954,8 @@ fn fifty_games_moving_fullscreen_and_swapping() {
         assert!(files.iter().all(|(name, _)| ours(name)), "game {g}: {files:?}");
         assert_eq!(names_in(&dir), ["augur.log"], "game {g}: {files:?}");
         // What a game costs, the ones with Fullscreen the most: 9 to 13 overlays published, 42 to 70
-        // requests to the local APIs (one a game reads the client's version) and 42 to 90 captures (the looks each half second for 5 s after
-        // the pick, and while dead).
+        // requests to the local APIs (one a game reads the client's version) and 42 to 90 captures
+        // (the looks each half second for 5 s after the pick, and while dead).
         let requests = e.env.asked.iter().filter(|a| *a != "capture").count();
         let (published, captures) = (e.published.len() - published, e.captures - captures);
         assert!(published <= 14, "game {g}: {published} overlays published");
@@ -1948,6 +1964,7 @@ fn fifty_games_moving_fullscreen_and_swapping() {
     }
     // The hook came on with each game's cards, and again after each Fullscreen.
     assert_eq!((e.starts, e.stops), (60, 60));
+    no_api_trouble(&dir);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
