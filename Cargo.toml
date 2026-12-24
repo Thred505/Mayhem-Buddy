@@ -21,3 +21,56 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# Debug and test builds: the crates that shape, lay out and paint text and decode images are optimised, so the
+# tests that paint the overlay run several times faster and those that read screens about twice as fast.
+# Level 1, not 2: at level 1 our crates reuse these crates' compiled generic code rather than making their own
+# unoptimised copies, and the tests ran faster overall. The workspace's own crates stay unoptimised for quick
+# rebuilds; release builds don't read this. After an egui or image upgrade, check that cargo doesn't warn that
+# a name here matches no package.
+[profile.dev.package.egui]
+opt-level = 1
+[profile.dev.package.epaint]
+opt-level = 1
+[profile.dev.package.emath]
+opt-level = 1
+[profile.dev.package.ecolor]
+opt-level = 1
+[profile.dev.package.harfrust]
+opt-level = 1
+[profile.dev.package.unicode-segmentation]
+opt-level = 1
+[profile.dev.package.skrifa]
+opt-level = 1
+[profile.dev.package.read-fonts]
+opt-level = 1
+[profile.dev.package.font-types]
+opt-level = 1
+[profile.dev.package.vello_cpu]
+opt-level = 1
+[profile.dev.package.vello_common]
+opt-level = 1
+[profile.dev.package.fearless_simd]
+opt-level = 1
+[profile.dev.package.kurbo]
+opt-level = 1
+[profile.dev.package.peniko]
+opt-level = 1
+[profile.dev.package.image]
+opt-level = 1
+[profile.dev.package.png]
+opt-level = 1
+[profile.dev.package.fdeflate]
+opt-level = 1
+[profile.dev.package.miniz_oxide]
+opt-level = 1
+[profile.dev.package.adler2]
+opt-level = 1
+[profile.dev.package.simd-adler32]
+opt-level = 1
+[profile.dev.package.crc32fast]
+opt-level = 1
+[profile.dev.package.zune-jpeg]
+opt-level = 1
+[profile.dev.package.zune-core]
+opt-level = 1
