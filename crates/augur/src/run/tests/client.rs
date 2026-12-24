@@ -472,3 +472,150 @@ fn the_game_s_end_counts_its_requests_and_the_ones_that_ran_out_their_deadlines(
     assert_eq!(game.matches("took over 0.75 s").count(), 1, "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_client_that_keeps_failing_is_named_then_its_return() {
+    let dir = logs_dir("client-failing");
+    let ocr = FakeOcr(None);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+    env.lcu.insert(SESSION.into(), (503, "{}".into()));
+    for s in (0..=12).step_by(2) {
+        r.tick(&mut env, ms(t0, s * 1000));
+    }
+    env.session("Lobby", 2400, 0);
+    r.tick(&mut env, ms(t0, 14_000));
+    let log = read_log(&dir, "augur.log");
+    assert!(
+        log.contains("League client: couldn't read an answer for 10 s (6 reads): error status 503\n"),
+        "{log}"
+    );
+    assert!(log.contains("League client: answering again after 14 s (7 reads without one)\n"), "{log}");
+    // Refused with the lockfile there: the error's words.
+    env.lcu.remove(SESSION);
+    for s in (16..=28).step_by(2) {
+        r.tick(&mut env, ms(t0, s * 1000));
+    }
+    let log = read_log(&dir, "augur.log");
+    assert!(
+        log.contains(&format!(
+            "League client: couldn't read an answer for 10 s (6 reads): {SESSION}: connection refused\n"
+        )),
+        "{log}"
+    );
+    // Restarted on a new port: today's line, the run dropped, so no "answering again" when it reads.
+    env.lock = Some(Lockfile { port: 52315, ..lock() });
+    r.tick(&mut env, ms(t0, 30_000));
+    env.session("Lobby", 2400, 0);
+    r.tick(&mut env, ms(t0, 32_000));
+    // Closed after a run that was said: the same.
+    env.lcu.remove(SESSION);
+    for s in (34..=46).step_by(2) {
+        r.tick(&mut env, ms(t0, s * 1000));
+    }
+    env.lock = None;
+    r.tick(&mut env, ms(t0, 48_000));
+    env.lock = Some(lock());
+    env.session("Lobby", 2400, 0);
+    r.tick(&mut env, ms(t0, 53_000));
+    r.tick(&mut env, ms(t0, 55_000));
+    let log = read_log(&dir, "augur.log");
+    assert!(log.contains("League client restarted (port 52315)"), "{log}");
+    assert!(log.contains("League client closed"), "{log}");
+    assert_eq!(log.matches("League client: couldn't read").count(), 3, "{log}");
+    assert_eq!(log.matches("answering again").count(), 1, "{log}");
+    assert!(!log.contains("pw"), "the password is never logged");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_live_client_gone_mid_game_is_named_but_not_a_loading_screen() {
+    let dir = logs_dir("live-failing");
+    let ocr = FakeOcr(None);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+    env.session("InProgress", 2400, 77);
+    // The loading screen: two minutes of refused reads, then the game answers.
+    for s in (0..=120).step_by(2) {
+        r.tick(&mut env, ms(t0, s * 1000));
+    }
+    env.level(3);
+    r.tick(&mut env, ms(t0, 122_000));
+    // Mid-game, the Live Client goes for 10 s and comes back.
+    env.live = None;
+    for s in (124..=134).step_by(2) {
+        r.tick(&mut env, ms(t0, s * 1000));
+    }
+    env.level(3);
+    r.tick(&mut env, ms(t0, 136_000));
+    let log = read_log(&dir, "augur.log");
+    assert_eq!(
+        log.matches("Live Client: couldn't read").count(),
+        1,
+        "the loading screen says nothing:\n{log}"
+    );
+    assert!(
+        log.contains("Live Client: couldn't read an answer for 10 s (6 reads): connection refused\n"),
+        "{log}"
+    );
+    assert!(log.contains("Live Client: answering again after 12 s (6 reads without one)\n"), "{log}");
+    assert_eq!(log.matches("answering again").count(), 1, "the loading run's end says nothing:\n{log}");
+    assert!(!log.contains("Me#1"), "never a riotId");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_game_that_starts_from_its_live_answer_has_had_one() {
+    let dir = logs_dir("live-starts-game");
+    let ocr = FakeOcr(None);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+    // No queue in the session: the game starts from the Live answer's mode.
+    env.session("InProgress", 0, 77);
+    env.level(3);
+    r.tick(&mut env, t0);
+    assert_eq!(r.status(), Status::InGame);
+    env.live = None;
+    for s in (2..=12).step_by(2) {
+        r.tick(&mut env, ms(t0, s * 1000));
+    }
+    let log = read_log(&dir, "augur.log");
+    assert!(
+        log.contains("Live Client: couldn't read an answer for 10 s (6 reads): connection refused\n"),
+        "{log}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_champion_the_data_lacks_is_named_once_a_game() {
+    let dir = logs_dir("champion-unknown");
+    let ocr = FakeOcr(None);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+    env.session("InProgress", 2400, 77);
+    env.level(3);
+    let body = env.live.as_ref().unwrap().1.replace("Annie", "Smolder");
+    env.live = Some((200, body));
+    for s in [0, 2, 4] {
+        r.tick(&mut env, ms(t0, s * 1000));
+    }
+    let log = read_log(&dir, "augur.log");
+    assert_eq!(log.matches("Champion Smolder isn't in the data (patch 16.22)\n").count(), 1, "{log}");
+    // The session and the Live Client lost for a few reads, then back with the same id: the same game
+    // started again, its champion line said.
+    let (session, live) = (env.lcu.remove(SESSION).unwrap(), env.live.take());
+    tick_until(&mut r, &mut env, t0, 6_000, 13_000);
+    env.lcu.insert(SESSION.into(), session);
+    env.live = live;
+    tick_until(&mut r, &mut env, t0, 13_000, 17_000);
+    let log = read_log(&dir, "augur.log");
+    assert_eq!(log.matches("Mayhem game started").count(), 2, "started again:\n{log}");
+    assert_eq!(log.matches("isn't in the data").count(), 1, "the same game: once:\n{log}");
+    assert!(!log.contains("Me#1"), "never a riotId");
+    let _ = std::fs::remove_dir_all(&dir);
+}

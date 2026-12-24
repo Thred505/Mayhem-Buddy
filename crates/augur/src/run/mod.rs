@@ -3,6 +3,7 @@
 //! its own thread and publishes what the main window shows; augur.log carries the rest. The
 //! Windows calls sit behind `Env`, so the whole loop runs with fakes on Linux.
 
+use crate::api_fail::{ApiFail, live_failure, session_failure};
 use crate::api_log::ApiLog;
 use crate::ink::{self, Ink};
 use crate::reader_log::ReaderLog;
@@ -320,6 +321,11 @@ pub struct Runner<'a> {
     hook_refused: bool,
     /// Said once per game that a request ran out the game loop's deadline.
     slow_said: bool,
+    /// The League client's and the Live Client's runs of failed reads (`api_fail`).
+    lcu_fail: ApiFail,
+    live_fail: ApiFail,
+    /// This game's champion, which the data doesn't know, is said.
+    champion_said: bool,
     /// Said once per game that a full read found cards the pixel check missed.
     pixel_missed: bool,
     /// This game's saved title bands, and when an unread look was last said.
@@ -496,6 +502,24 @@ enum Counts {
     Event,
 }
 
+/// "Champion MonkeyKing (Wukong) isn't in the data (patch 16.24)": the champion a Live answer names
+/// (`rawChampionName`'s alias, and the display name when it differs), as `shown_name` fits them for a
+/// line; `None` when it names none. Nothing is made while both are empty.
+fn unknown_champion(live: &riot::Live, patch: &str) -> Option<String> {
+    let alias = live.champion_raw.rsplit('_').next().unwrap_or("");
+    if alias.is_empty() && live.champion_name.is_empty() {
+        return None;
+    }
+    let alias = riot::shown_name(alias);
+    let name = riot::shown_name(&live.champion_name).filter(|n| Some(n) != alias.as_ref());
+    let names = match (alias, name) {
+        (None, None) => return None,
+        (Some(a), None) | (None, Some(a)) => a,
+        (Some(a), Some(n)) => format!("{a} ({n})"),
+    };
+    Some(format!("Champion {names} isn't in the data (patch {patch})"))
+}
+
 /// The body of a 200 answer.
 fn ok_text(r: Result<Response, String>) -> Option<String> {
     r.ok().filter(|r| r.status == 200).map(|r| r.text())
@@ -543,6 +567,9 @@ impl<'a> Runner<'a> {
             listening: false,
             hook_refused: false,
             slow_said: false,
+            lcu_fail: ApiFail::new("League client"),
+            live_fail: ApiFail::new("Live Client"),
+            champion_said: false,
             pixel_missed: false,
             bands_saved: 0,
             unread_said: None,
@@ -988,12 +1015,30 @@ impl<'a> Runner<'a> {
         self.poll_client(env, now);
         self.poll_lobby(env, now);
         if self.watcher.wants_live() && now >= self.next_live {
-            let text = ok_text(self.live(env, LIVE_DATA));
+            let answer = self.live(env, LIVE_DATA);
+            let text = answer.as_ref().ok().filter(|r| r.status == 200).map(Response::text);
             let live = text.as_deref().and_then(riot::parse_live);
             let dead = live.as_ref().is_some_and(|l| l.build.dead);
             self.next_live = now + if dead { DEAD_POLL_EVERY } else { POLL_EVERY };
             let changes = self.watcher.live(live.as_ref(), &self.pack);
             self.apply(env, changes, now);
+            // After `apply`: a game this answer started has its start's reset behind it.
+            let line = match &live {
+                Some(_) => self.live_fail.good(now),
+                None => self.live_fail.failed(live_failure(&answer, text.as_deref()), now),
+            };
+            drop(answer);
+            if let Some(line) = line {
+                self.say(&line);
+            }
+            if let Some(l) = &live
+                && !self.champion_said
+                && self.watcher.game().is_some_and(|g| g.champion.is_none())
+                && let Some(line) = unknown_champion(l, &self.pack.patch)
+            {
+                self.champion_said = true;
+                self.say(&line);
+            }
             if let Some(live) = live
                 && self.watcher.game().is_some()
             {

@@ -93,6 +93,14 @@ impl<'a> Runner<'a> {
         (self.fast_until, self.due) = (None, 0);
         self.reader = ReaderLog::default();
         self.api = ApiLog::new(QUICK);
+        // A new game's Live Client hasn't answered yet, and each API's lines count again; the same game
+        // started again keeps them (its Live answered, its champion line is said).
+        if !again {
+            self.live_fail.reset();
+            self.live_fail.new_game();
+            self.lcu_fail.new_game();
+            self.champion_said = false;
+        }
         // Read for each game: the client can switch accounts between games.
         self.puuid = self.read_puuid(env);
         self.fullscreen = self.window_mode(env) == Some(WindowMode::Fullscreen);

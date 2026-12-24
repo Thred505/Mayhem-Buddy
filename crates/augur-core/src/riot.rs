@@ -282,7 +282,7 @@ const NAME_CHARS: usize = 48;
 
 /// A name the game sends, fit for one log line: control characters dropped, at most `NAME_CHARS`
 /// characters, trimmed. `None` when nothing is left.
-fn shown_name(text: &str) -> Option<String> {
+pub fn shown_name(text: &str) -> Option<String> {
     let name: String = text.chars().filter(|c| !c.is_control()).take(NAME_CHARS).collect();
     let name = name.trim();
     (!name.is_empty()).then(|| name.to_string())

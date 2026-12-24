@@ -16,6 +16,7 @@ impl<'a> Runner<'a> {
                 return;
             };
             self.say(&format!("League client found (port {})", lock.port));
+            self.lcu_fail.reset();
             self.note_version(env, &lock);
             self.lock = Some(lock);
             self.next_session = now;
@@ -25,22 +26,28 @@ impl<'a> Runner<'a> {
         }
         self.next_session = now + POLL_EVERY;
         let Some(lock) = self.lock.clone() else { return };
-        let read = match self.lcu(env, &lock, SESSION) {
+        let answer = self.lcu(env, &lock, SESSION);
+        let read = match &answer {
             Ok(r) if r.status == 200 => riot::parse_session(&r.text()),
             // No gameflow session: the client is open and idle.
             Ok(r) if r.status == 404 => Some(Session::default()),
             _ => None,
         };
-        if read.is_none() {
+        let line = if read.is_some() {
+            self.lcu_fail.good(now)
+        } else {
             // The client may have closed, or restarted on a new port.
             match env.lockfile() {
-                Some(l) if l == lock => {}
+                Some(l) if l == lock => self.lcu_fail.failed(session_failure(&answer), now),
                 Some(l) => {
                     self.say(&format!("League client restarted (port {})", l.port));
                     self.lock = Some(l);
+                    self.lcu_fail.reset();
+                    None
                 }
                 None => {
                     self.say("League client closed");
+                    self.lcu_fail.reset();
                     self.champ_select_is(false, now);
                     self.lock = None;
                     self.next_client = now + CLIENT_EVERY;
@@ -49,6 +56,10 @@ impl<'a> Runner<'a> {
                     return;
                 }
             }
+        };
+        drop(answer);
+        if let Some(line) = line {
+            self.say(&line);
         }
         if let Some(s) = &read {
             self.champ_select_is(s.phase == Phase::ChampSelect && s.queue == Some(riot::MAYHEM_QUEUE), now);
