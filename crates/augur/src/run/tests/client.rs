@@ -460,7 +460,9 @@ fn the_game_s_end_counts_its_requests_and_the_ones_that_ran_out_their_deadlines(
     assert!(timed_out >= 1 && unconnected >= 1);
     let game = this_game(&dir);
     let line = game.lines().find_map(|l| l.find("Game data: ").map(|at| &l[at..])).expect(&game);
-    let end = format!(", {timed_out} timed out at 750 ms, {unconnected} couldn't connect within 250 ms");
+    // 2 refused: the puuid read (no CURRENT_SUMMONER here) and the first Live read (no Live answer).
+    let end =
+        format!(", {timed_out} timed out at 750 ms, {unconnected} couldn't connect within 250 ms, 2 refused");
     assert!(line.ends_with(&end), "{line}");
     let requests: usize = line["Game data: ".len()..].split(' ').next().unwrap().parse().unwrap();
     assert!(requests > timed_out + unconnected, "{line}");

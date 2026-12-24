@@ -154,7 +154,7 @@ impl<'a> Runner<'a> {
     /// Count an answer for the game's end line. Say once a game that a request ran out the game
     /// loop's deadline: League is slow to answer, and the loop waited that long for it.
     fn note_answer(&mut self, took: Duration, answer: &Result<Response, String>) {
-        let timed_out = self.api.answer(took, answer.as_ref().err().map(String::as_str));
+        let timed_out = self.api.answer(took, answer);
         if timed_out && !self.slow_said {
             self.slow_said = true;
             let secs = QUICK.as_secs_f64();
