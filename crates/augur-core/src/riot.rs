@@ -305,6 +305,28 @@ pub struct Build {
 /// The copies read from one item slot at most: a slot's `count` past this is an odd answer.
 const MAX_STACK: u64 = 10;
 
+/// What a Live Client answer `parse_live` refused lacks: augur.log's words, never the answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveProblem {
+    NotJson,
+    /// `{"errorCode": …}`: what a loading game answers.
+    ErrorObject,
+    NoActivePlayer,
+    NoLevel,
+}
+
+/// Why `json` isn't a game's answer. Only for an answer `parse_live` refused.
+pub fn live_problem(json: &str) -> LiveProblem {
+    let Ok(v) = serde_json::from_str::<Value>(json) else { return LiveProblem::NotJson };
+    if v.get("errorCode").is_some() {
+        LiveProblem::ErrorObject
+    } else if v.get("activePlayer").is_none() {
+        LiveProblem::NoActivePlayer
+    } else {
+        LiveProblem::NoLevel
+    }
+}
+
 /// `/liveclientdata/allgamedata`. `None` when it isn't a game's answer (the game is still loading).
 pub fn parse_live(json: &str) -> Option<Live> {
     let v: Value = serde_json::from_str(json).ok()?;
@@ -450,6 +472,17 @@ pub fn data_is_behind(game_version_json: &str, data_patch: &str) -> bool {
 mod tests {
     use super::*;
     use crate::pack::sample_pack;
+
+    #[test]
+    fn says_what_a_live_answer_parse_live_refused_lacks() {
+        assert_eq!(live_problem("<html>"), LiveProblem::NotJson);
+        assert_eq!(
+            live_problem(r#"{"errorCode":"RESOURCE_NOT_FOUND","httpStatus":404}"#),
+            LiveProblem::ErrorObject
+        );
+        assert_eq!(live_problem("{}"), LiveProblem::NoActivePlayer);
+        assert_eq!(live_problem(r#"{"activePlayer":{"level":"7"}}"#), LiveProblem::NoLevel);
+    }
 
     // One part of a session per call: the tests below read each on its own.
     fn champ_select_champion(json: &str) -> Option<i64> {
