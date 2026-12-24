@@ -349,9 +349,9 @@ BUILD_ROWS = [
      r"type: \d+$", "info", None),
     ("auto chain counts", r"^Auto chains: \d+ \(\d+ with arammayhem, \d+ with ARAMKit, \d+ with both\), \d+ traps, "
      r"\d+ candidates\.$", "info", None),
-    ("dropped chain counts", r"^Dropped: \d+ chains by the tier gate, \d+ with under 2 known augments; \d+ augment "
-     r"names not in Mayhem; \d+ unknown champions; \d+ trap augments kept out of their champion's chains; rescued "
-     r"\d+ chains by dropping \d+ never-offered augments\.$", "info", None),
+    ("dropped chain counts", r"^Dropped: \d+ chains by the tier gate, \d+ with under 2 known augments, \d+ combos "
+     r"labelled trap; \d+ augment names not in Mayhem; \d+ unknown champions; \d+ trap augments kept out of their "
+     r"champion's chains; rescued \d+ chains by dropping \d+ never-offered augments\.$", "info", None),
     ("build counts", r"^Builds: \d+ champions, \d+ with two or more \(\d+ AP and AD\); gold for \d+ items, \d+ of "
      r"them parts\.$", "info", None),
     ("starting item counts", r"^Starting items: \d+ of \d+ builds, and \d+ of \d+ main builds\.$", "info", None),

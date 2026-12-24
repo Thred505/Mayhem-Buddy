@@ -12,7 +12,7 @@ AramMeta picks: 153, carried over 17, unread 0
 arammayhem combos…
 ARAMKit pairs (each champion file a second apart, only for a new ARAMKit data set)…
 Auto chains: 268 (224 with arammayhem, 48 with ARAMKit, 4 with both), 27 traps, 21 candidates.
-Dropped: 54 chains by the tier gate, 33 with under 2 known augments; 293 augment names not in Mayhem; 0 unknown champions; 0 trap augments kept out of their champion's chains; rescued 49 chains by dropping 65 never-offered augments.
+Dropped: 54 chains by the tier gate, 33 with under 2 known augments, 0 combos labelled trap; 293 augment names not in Mayhem; 0 unknown champions; 0 trap augments kept out of their champion's chains; rescued 49 chains by dropping 65 never-offered augments.
   Tier gate, letter from fewer games: Kassadin: Ice Cold + Mind to Matter (Ice Cold D)
   Tier gate, letter from fewer games: Qiyana: Juiced + Ocean Soul + Dashing + Shrink Engine (Juiced D)
   Tier gate, letter from fewer games: Veigar: Marksmage + Thread the Needle + Upgrade Sheen (Upgrade Sheen D)

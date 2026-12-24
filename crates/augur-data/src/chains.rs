@@ -235,7 +235,7 @@ pub fn build(input: &Inputs) -> Result<Auto, String> {
     let pack = input.pack;
     let mut auto = Auto::default();
     let mut found: Vec<Found> = Vec::new();
-    let (mut unknown_champions, mut trimmed, mut too_short) = (0, 0, 0);
+    let (mut unknown_champions, mut trimmed, mut too_short, mut trap_combos) = (0, 0, 0, 0);
     let mut traps: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
     let mut combos: Vec<&Combo> = input.combos.iter().collect();
     combos.sort_by_key(|c| c.id);
@@ -258,6 +258,12 @@ pub fn build(input: &Inputs) -> Result<Auto, String> {
             {
                 traps.entry(champion).or_default().insert(*id);
             }
+            continue;
+        }
+        // A combo of two or more cards labelled "trap" says don't build it: no chain, and its cards
+        // aren't traps one by one.
+        if c.types.iter().any(|t| t == "trap") {
+            trap_combos += 1;
             continue;
         }
         if members.len() < 2 {
@@ -516,8 +522,9 @@ pub fn build(input: &Inputs) -> Result<Auto, String> {
             auto.candidates.len()
         ),
         format!(
-            "Dropped: {gated} chains by the tier gate, {too_short} with under 2 known augments; \
-             {trimmed} augment names not in Mayhem; {unknown_champions} unknown champions; \
+            "Dropped: {gated} chains by the tier gate, {too_short} with under 2 known augments, \
+             {trap_combos} combos labelled trap; {trimmed} augment names not in Mayhem; \
+             {unknown_champions} unknown champions; \
              {trap_members} trap augments kept out of their champion's chains; \
              rescued {rescued} chains by dropping {never_offered} never-offered augments."
         ),
@@ -954,6 +961,27 @@ mod tests {
         );
         assert!(a.styles.is_empty());
         assert_eq!(a.traps, BTreeMap::from([(22, vec![1]), (80, vec![5])]));
+    }
+
+    #[test]
+    fn a_combo_of_two_or_more_cards_labelled_trap_is_no_chain() {
+        let a = run(
+            &[
+                combo(1, "Pantheon", &["Tank Engine", "Goliath"], &["trap"]),
+                combo(2, "Pantheon", &["Steel Your Heart", "Heavy Hitter"], &["blackTech", "trap"]),
+                combo(3, "Pantheon", &["Tank Engine", "Heavy Hitter"], &[]),
+            ],
+            &[],
+        );
+        let ids: Vec<&str> = a.styles.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["auto-pantheon-tank-engine-heavy-hitter"]);
+        assert!(a.traps.is_empty(), "a trap combo's cards aren't traps one by one: {:?}", a.traps);
+        assert_eq!(
+            a.log[1],
+            "Dropped: 0 chains by the tier gate, 0 with under 2 known augments, 2 combos labelled trap; 0 augment \
+             names not in Mayhem; 0 unknown champions; 0 trap augments kept out of their champion's chains; \
+             rescued 0 chains by dropping 0 never-offered augments."
+        );
     }
 
     #[test]

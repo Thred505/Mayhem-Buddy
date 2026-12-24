@@ -122,7 +122,8 @@ installed Augur with a higher version ignores it.
   The build warns when a hand entry's `auto-` id no longer exists, or when it no longer shares two
   augments with the auto entry it replaces.
 - **Traps:** arammayhem's single-augment "trap" labels become `traps` in the list. A trap gets no
-  chain note on that champion's cards and never sits in that champion's auto chains.
+  chain note on that champion's cards and never sits in that champion's auto chains. A combo of two
+  or more augments labelled "trap" is left out: it's no chain.
 
 The build also reads ARAMKit's champion files, one a second and only when ARAMKit publishes a new
 data set. It keeps what passed in `data/sources/aramkit.json`, with no game counts and no rates but
