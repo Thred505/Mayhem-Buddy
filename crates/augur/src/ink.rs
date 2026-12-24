@@ -89,15 +89,22 @@ pub fn of(overlay: &Overlay) -> Vec<Rect> {
 }
 
 /// `rects` (screen pixels) in the pixels of a capture of `cap`, cut to it; those outside it go.
+/// The sums are in `i64`, where no rect can overflow them; each cut value lies in the capture, so
+/// it fits back in `i32`.
 pub fn in_capture(rects: &[Rect], cap: Rect) -> Vec<Rect> {
+    let (cx, cy, cw, ch) = (i64::from(cap.x), i64::from(cap.y), i64::from(cap.w), i64::from(cap.h));
     rects
         .iter()
         .filter_map(|r| {
-            let x0 = r.x.saturating_sub(cap.x).clamp(0, cap.w);
-            let y0 = r.y.saturating_sub(cap.y).clamp(0, cap.h);
-            let x1 = r.x.saturating_add(r.w).saturating_sub(cap.x).clamp(0, cap.w);
-            let y1 = r.y.saturating_add(r.h).saturating_sub(cap.y).clamp(0, cap.h);
-            (x1 > x0 && y1 > y0).then_some(Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
+            let (x, y) = (i64::from(r.x) - cx, i64::from(r.y) - cy);
+            let (x0, y0) = (x.clamp(0, cw), y.clamp(0, ch));
+            let (x1, y1) = ((x + i64::from(r.w)).clamp(0, cw), (y + i64::from(r.h)).clamp(0, ch));
+            (x1 > x0 && y1 > y0).then(|| Rect {
+                x: x0 as i32,
+                y: y0 as i32,
+                w: (x1 - x0) as i32,
+                h: (y1 - y0) as i32,
+            })
         })
         .collect()
 }
@@ -218,6 +225,19 @@ mod tests {
         let slots = augur_core::bench::slots(Rect { x: 0, y: 0, ..c });
         let bench = slots.into_iter().map(|slot| Label { slot, rate: 56.4 }).collect();
         Overlay { client: c, bench, ..Overlay::default() }
+    }
+
+    #[test]
+    fn a_rect_wider_than_any_screen_is_cut_at_the_capture_s_edges() {
+        // Partly inside, each cut at the far edge; the wide one's right edge, moved into the capture,
+        // is past what an i32 holds.
+        let cap = Rect { x: -100, y: 100, w: 1920, h: 1080 };
+        let wide = Rect { x: 0, y: 150, w: i32::MAX, h: 30 };
+        let tall = Rect { x: 200, y: 0, w: 40, h: i32::MAX };
+        assert_eq!(
+            in_capture(&[wide, tall], cap),
+            vec![Rect { x: 100, y: 50, w: 1820, h: 30 }, Rect { x: 300, y: 0, w: 40, h: 1080 }]
+        );
     }
 
     #[test]
