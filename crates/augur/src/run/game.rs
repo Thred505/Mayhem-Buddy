@@ -87,6 +87,7 @@ impl<'a> Runner<'a> {
         (self.hook_refused, self.pixel_missed, self.slow_said, self.failing_since, self.capture_failed) =
             (false, false, false, None, false);
         (self.bands_saved, self.unread_said) = (0, None);
+        (self.hook_restarted, self.hook_restarts) = (false, 0);
         (self.slot_unread, self.slot_said, self.slot_lines) = ([None; 4], [false; 4], 0);
         self.read_lines = Vec::new();
         (self.last_slots, self.cards_gone, self.next_scan) = (None, false, None);
@@ -166,12 +167,16 @@ impl<'a> Runner<'a> {
                 self.longest_hide.as_secs_f64().round()
             ),
         };
-        let hook = match env.hook_stats() {
+        let mut hook = match env.hook_stats() {
             (0, _) => "Mouse hook: no mouse events this game".to_string(),
             (events, late) => format!(
                 "Mouse hook: {events} mouse events, the slowest reached Augur {late} ms after it happened"
             ),
         };
+        if self.hook_restarts > 0 {
+            let n = self.hook_restarts;
+            hook.push_str(&format!("; started again {n} time{}", if n == 1 { "" } else { "s" }));
+        }
         self.say(&hidden);
         self.say(&hook);
         // The frame and what the captures kept wait for the next game's first look.

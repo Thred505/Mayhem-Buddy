@@ -159,13 +159,27 @@ impl<'a> Runner<'a> {
         {
             // A screen that follows a pick comes while the shop is still open.
             self.fast_until = Some(now + FAST_WINDOW);
-            // The next screen's cards are new: each slot may say its line again.
-            (self.slot_unread, self.slot_said) = ([None; 4], [false; 4]);
+            // The next screen's cards are new: each slot may say its line again, and the hook may
+            // be started again.
+            (self.slot_unread, self.slot_said, self.hook_restarted) = ([None; 4], [false; 4], false);
         }
         // The hook stays on while the cards are hidden: a click as they come back counts.
         let want = self.tracker.cards_up() || self.tracker.hidden();
         if want != self.listening {
             self.listen(env, want);
+        } else if want && !self.hook_restarted && !env.hook_hears() {
+            // Windows drops a hook that answers late, and its thread can end: started again, once a
+            // screen, said at the game's first and counted at its end. Clicks it still holds wait
+            // for the next look.
+            self.hook_restarted = true;
+            self.hook_restarts += 1;
+            if self.hook_restarts == 1 {
+                self.say("The mouse hook heard nothing while the mouse moved, so it was started again");
+            }
+            let held = env.clicks();
+            self.clicks_waiting.extend(held);
+            env.listen_clicks(false);
+            self.listen(env, true);
         }
         // The next look follows what this one found: cards that just came up get the cards-up pace,
         // a pick the fast window.

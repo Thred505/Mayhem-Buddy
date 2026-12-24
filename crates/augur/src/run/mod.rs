@@ -96,6 +96,18 @@ const BANDS_PER_GAME: u32 = 5;
 const UNREAD_SAY_EVERY: Duration = Duration::from_secs(60);
 /// At most this many names under more than one id are named in their line; the rest are counted.
 const SHARED_SAID: usize = 5;
+
+/// Where the cursor was and how many mouse events the hook had counted, at one ask.
+pub type Heard = ((i32, i32), u64);
+
+/// The hook heard the mouse between two asks: unless the cursor moved and its count stayed. An
+/// ask without both says nothing against it.
+pub fn hears(last: Option<Heard>, now: Option<Heard>) -> bool {
+    match (last, now) {
+        (Some((was, n)), Some((at, m))) => !(was != at && n == m),
+        _ => true,
+    }
+}
 /// A card still unread this long after the cards around it read says what OCR read in its column,
 /// once a pick: longer than the watch's one re-read of such a read (2 s), so a title still fading in
 /// says nothing.
@@ -195,6 +207,12 @@ pub trait Env {
     /// happened, in ms. The Windows hook counts them; elsewhere there are none.
     fn hook_stats(&mut self) -> (u64, u32) {
         (0, 0)
+    }
+    /// Whether the mouse hook still hears the mouse: `false` once its thread has ended, or when
+    /// the cursor moved since the last ask and the hook counted no mouse event (`hears`). `true`
+    /// with no hook, and off Windows.
+    fn hook_hears(&mut self) -> bool {
+        true
     }
     /// What this process holds of the system's resources now, and the most so far; `None` when the
     /// system doesn't say (and off Windows).
@@ -344,6 +362,11 @@ pub struct Runner<'a> {
     listening: bool,
     /// Said once per game that the mouse hook was refused.
     hook_refused: bool,
+    /// The mouse hook was started again on this card screen: once a screen.
+    hook_restarted: bool,
+    /// How many times the mouse hook was started again this game, for the game-end "Mouse hook"
+    /// line.
+    hook_restarts: u32,
     /// Said once per game that a request ran out the game loop's deadline.
     slow_said: bool,
     /// The League client's and the Live Client's runs of failed reads (`api_fail`).
@@ -592,6 +615,8 @@ impl<'a> Runner<'a> {
             window_read: false,
             listening: false,
             hook_refused: false,
+            hook_restarted: false,
+            hook_restarts: 0,
             slow_said: false,
             lcu_fail: ApiFail::new("League client"),
             live_fail: ApiFail::new("Live Client"),

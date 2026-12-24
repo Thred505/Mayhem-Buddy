@@ -1117,3 +1117,80 @@ fn an_unread_cards_line_is_bounded() {
     assert!(said.ends_with(", +2 more"), "{said}");
     assert!(said.chars().count() < 300, "{} letters: {said}", said.chars().count());
 }
+
+#[test]
+fn the_hook_hears_unless_the_cursor_moved_and_it_counted_nothing() {
+    let (a, b) = ((10, 10), (11, 10));
+    assert!(hears(None, Some((a, 5))), "a first ask has nothing to compare");
+    assert!(hears(Some((a, 5)), Some((a, 5))), "a still mouse");
+    assert!(hears(Some((a, 5)), Some((b, 9))), "a move it counted");
+    assert!(!hears(Some((a, 5)), Some((b, 5))), "a move it didn't count: deaf");
+    assert!(hears(Some((a, 5)), None), "no cursor to read: no say");
+}
+
+const RESTARTED: &str = "The mouse hook heard nothing while the mouse moved, so it was started again";
+
+/// A game of two card screens, Mystic Punch picked on the first after a second's read, with the
+/// mouse `moving` or still and the hook `deaf` or not, to its end: the hook's starts and the game.
+/// Each caller names its own logs folder: tests run side by side in one process.
+fn two_screens(name: &str, moving: bool, deaf: bool) -> (u32, String) {
+    let dir = logs_dir(&format!("hook-{name}"));
+    let ocr = Script(std::cell::RefCell::new(read_on(CLIENT, three_cards().0.unwrap())));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv { mouse_moving: moving, hook_deaf: deaf, ..FakeEnv::default() };
+    overlay_game(&mut r, &mut env, true, false);
+    tick_until(&mut r, &mut env, t0, 0, 1_000);
+    let t1 = ms(t0, 1_000);
+    let at = to_level7(&mut r, &mut env, &ocr, t1, CLIENT);
+    env.session("EndOfGame", 2400, 77);
+    tick_until(&mut r, &mut env, t1, at, at + 2_000);
+    (env.hook_starts, this_game(&dir))
+}
+
+#[test]
+fn a_hook_that_stops_hearing_is_started_again_once_a_screen_said_once_a_game_and_counted() {
+    let (hearing, game) = two_screens("restart-hearing", true, false);
+    assert!(!game.contains("started again"), "{game}");
+    let (deaf, game) = two_screens("restart-deaf", true, true);
+    assert_eq!(game.matches(RESTARTED).count(), 1, "the game's first restart only: {game}");
+    assert_eq!(deaf, hearing + 2, "once on each screen, however many looks");
+    assert!(game.contains("Mouse hook: no mouse events this game; started again 2 times\n"), "{game}");
+}
+
+#[test]
+fn a_hook_that_hears_nothing_while_the_mouse_is_still_is_never_started_again() {
+    // A player reading the cards with the mouse still: a hook that counts nothing then is no fault.
+    // (The refused restart's test is this with the mouse moving: there the hook is started again.)
+    let dir = logs_dir("hook-still");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv { hook_deaf: true, ..FakeEnv::default() };
+    in_mayhem_game(&mut env);
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    tick_until(&mut r, &mut env, t0, 0, 10_000);
+    assert!(r.tracker.cards_up());
+    assert_eq!(env.hook_starts, 1, "started once, as the cards came up");
+    assert!(!this_game(&dir).contains("started again"));
+}
+
+#[test]
+fn a_restart_windows_refuses_says_the_hook_was_refused_once_and_counts_it() {
+    let dir = logs_dir("hook-deaf-refused");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv { mouse_moving: true, hook_deaf: true, ..FakeEnv::default() };
+    in_mayhem_game(&mut env);
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    r.tick(&mut env, t0);
+    env.refuse_hook = true; // the next start is refused
+    tick_until(&mut r, &mut env, t0, 0, 3_000);
+    env.session("EndOfGame", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 3_000, 5_000);
+    let game = this_game(&dir);
+    assert_eq!(game.matches(RESTARTED).count(), 1, "{game}");
+    assert_eq!(game.matches("The mouse hook was refused").count(), 1, "{game}");
+    assert!(game.contains("; started again 1 time\n"), "{game}");
+}

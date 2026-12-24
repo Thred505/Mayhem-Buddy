@@ -57,6 +57,18 @@ pub struct FakeEnv {
     /// `hook_stats` returns them and starts again.
     pub hook_events: u64,
     pub hook_late: u32,
+    /// The mouse moves a pixel at each `hook_hears` ask (a player moving it over the cards).
+    pub mouse_moving: bool,
+    /// The mouse hook counts no mouse event, as one Windows has dropped.
+    pub hook_deaf: bool,
+    /// How many times the hook was started (`listen_clicks(true)` while not listening).
+    pub hook_starts: u32,
+    /// The Windows env's view: whether a hook runs (the last start wasn't refused), the cursor, the
+    /// hook's own event count, and both at the last ask.
+    hooked: bool,
+    cursor: (i32, i32),
+    mouse_events: u64,
+    heard: Option<crate::run::Heard>,
     /// What `resources` returns.
     pub resources: Option<Resources>,
     /// What `memory` returns.
@@ -185,8 +197,29 @@ impl Env for FakeEnv {
         self.released += 1;
     }
     fn listen_clicks(&mut self, on: bool) -> bool {
+        // A start the way the Windows env makes one: only when it wasn't listening.
+        if on && !self.listening {
+            self.hook_starts += 1;
+        }
+        self.heard = None;
         self.listening = on;
-        on && !self.refuse_hook
+        self.hooked = on && !self.refuse_hook;
+        self.hooked
+    }
+    fn hook_hears(&mut self) -> bool {
+        // No hook, nothing to hear: as the Windows env with none.
+        if !self.hooked {
+            return true;
+        }
+        // As the Windows env asks: the cursor, then the hook's count, against the last ask's.
+        if self.mouse_moving {
+            self.cursor.0 += 1;
+            if !self.hook_deaf {
+                self.mouse_events += 1;
+            }
+        }
+        let now = Some((self.cursor, self.mouse_events));
+        crate::run::hears(std::mem::replace(&mut self.heard, now), now)
     }
     fn clicks(&mut self) -> Vec<(i32, i32)> {
         std::mem::take(&mut self.clicks)
