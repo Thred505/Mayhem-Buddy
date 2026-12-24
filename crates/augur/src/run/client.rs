@@ -61,6 +61,13 @@ impl<'a> Runner<'a> {
         if let Some(line) = line {
             self.say(&line);
         }
+        if let Some(name) = read.as_ref().and_then(|s| s.unknown_phase.as_ref())
+            && self.phases_said.len() < PHASE_NAMES
+            && !self.phases_said.contains(name)
+        {
+            self.say(&format!("League client: a phase Augur doesn't know: {name}"));
+            self.phases_said.push(name.clone());
+        }
         if let Some(s) = &read {
             self.champ_select_is(s.phase == Phase::ChampSelect && s.queue == Some(riot::MAYHEM_QUEUE), now);
         }

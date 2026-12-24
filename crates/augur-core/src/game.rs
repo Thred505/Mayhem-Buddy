@@ -315,7 +315,7 @@ mod tests {
     use crate::pack::sample_pack;
 
     fn session(phase: Phase, queue: Option<i64>, game_id: Option<i64>) -> Option<Session> {
-        Some(Session { phase, queue, game_id })
+        Some(Session { phase, queue, game_id, unknown_phase: None })
     }
 
     fn live(level: i64, mode: &str) -> Live {

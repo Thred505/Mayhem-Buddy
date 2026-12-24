@@ -65,6 +65,8 @@ use spells::{bench_line, rate_text};
 #[cfg(test)]
 use start::dead_line;
 
+/// The session phases Augur doesn't know said in one run, at most.
+const PHASE_NAMES: usize = 3;
 /// Look for the League client this often while it's closed.
 const CLIENT_EVERY: Duration = Duration::from_secs(5);
 /// Ask the client's gameflow session, and the game's Live Client API, this often.
@@ -326,6 +328,8 @@ pub struct Runner<'a> {
     live_fail: ApiFail,
     /// This game's champion, which the data doesn't know, is said.
     champion_said: bool,
+    /// The session phases Augur doesn't know, said in this run: `PHASE_NAMES` at most.
+    phases_said: Vec<String>,
     /// Said once per game that a full read found cards the pixel check missed.
     pixel_missed: bool,
     /// This game's saved title bands, and when an unread look was last said.
@@ -570,6 +574,7 @@ impl<'a> Runner<'a> {
             lcu_fail: ApiFail::new("League client"),
             live_fail: ApiFail::new("Live Client"),
             champion_said: false,
+            phases_said: Vec::new(),
             pixel_missed: false,
             bands_saved: 0,
             unread_said: None,

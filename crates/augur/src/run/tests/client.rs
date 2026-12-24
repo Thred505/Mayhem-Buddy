@@ -619,3 +619,27 @@ fn a_champion_the_data_lacks_is_named_once_a_game() {
     assert!(!log.contains("Me#1"), "never a riotId");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_session_phase_augur_doesn_t_know_is_named_once_and_three_names_at_most() {
+    let dir = logs_dir("phase-unknown");
+    let ocr = FakeOcr(None);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+    for (i, phase) in
+        ["Queue2", "Queue2", "Lobby", "Queue3", "Queue4", "Queue5", "Queue2"].into_iter().enumerate()
+    {
+        env.session(phase, 2400, 0);
+        r.tick(&mut env, ms(t0, i as u64 * 2000));
+    }
+    let log = read_log(&dir, "augur.log");
+    assert_eq!(log.matches("League client: a phase Augur doesn't know: ").count(), 3, "{log}");
+    assert_eq!(
+        log.matches("League client: a phase Augur doesn't know: Queue2\n").count(),
+        1,
+        "once a name:\n{log}"
+    );
+    assert!(!log.contains("Queue5"), "3 names at most:\n{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

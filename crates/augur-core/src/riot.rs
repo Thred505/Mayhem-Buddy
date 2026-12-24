@@ -224,15 +224,32 @@ pub struct Session {
     pub queue: Option<i64>,
     /// `None` until the game exists (the client sends 0).
     pub game_id: Option<i64>,
+    /// The phase's name, fit for a line, when Augur doesn't know it: a renamed phase would stop it
+    /// following games.
+    pub unknown_phase: Option<String>,
 }
+
+/// Phases the client sends that Augur reads as no session: not a game to follow, and not unknown.
+const KNOWN_IDLE: [&str; 5] =
+    ["None", "CheckedIntoTournament", "FailedToLaunch", "TerminatedInError", "WatchInProgress"];
 
 /// `/lol-gameflow/v1/session`.
 pub fn parse_session(json: &str) -> Option<Session> {
     let v: Value = serde_json::from_str(json).ok()?;
+    let name = v["phase"].as_str();
+    let phase = phase_of(name.unwrap_or(""));
+    let unknown_phase = match name {
+        None => Some("(no phase in the answer)".to_string()),
+        Some(n) if phase == Phase::None && !KNOWN_IDLE.contains(&n) => {
+            Some(shown_name(n).unwrap_or_else(|| "(an empty name)".to_string()))
+        }
+        Some(_) => None,
+    };
     Some(Session {
-        phase: phase_of(v["phase"].as_str().unwrap_or("")),
+        phase,
         queue: v.pointer("/gameData/queue/id").and_then(Value::as_i64).filter(|&q| q > 0),
         game_id: v.pointer("/gameData/gameId").and_then(Value::as_i64).filter(|&id| id > 0),
+        unknown_phase,
     })
 }
 
@@ -474,6 +491,40 @@ mod tests {
     use crate::pack::sample_pack;
 
     #[test]
+    fn a_session_phase_augur_doesn_t_know_is_kept_by_name() {
+        let s = parse_session(r#"{"phase":"InQueue2","gameData":{"gameId":0,"queue":{"id":-1}}}"#).unwrap();
+        assert_eq!((s.phase, s.unknown_phase.as_deref()), (Phase::None, Some("InQueue2")));
+        for known in [
+            "None",
+            "Lobby",
+            "Matchmaking",
+            "ReadyCheck",
+            "ChampSelect",
+            "GameStart",
+            "InProgress",
+            "Reconnect",
+            "WaitingForStats",
+            "PreEndOfGame",
+            "EndOfGame",
+            "CheckedIntoTournament",
+            "FailedToLaunch",
+            "TerminatedInError",
+            "WatchInProgress",
+        ] {
+            assert_eq!(
+                parse_session(&format!(r#"{{"phase":"{known}"}}"#)).unwrap().unknown_phase,
+                None,
+                "{known}"
+            );
+        }
+        assert_eq!(parse_session("{}").unwrap().unknown_phase.as_deref(), Some("(no phase in the answer)"));
+        assert_eq!(
+            parse_session(r#"{"phase":"Bad\nName"}"#).unwrap().unknown_phase.as_deref(),
+            Some("BadName")
+        );
+    }
+
+    #[test]
     fn says_what_a_live_answer_parse_live_refused_lacks() {
         assert_eq!(live_problem("<html>"), LiveProblem::NotJson);
         assert_eq!(
@@ -512,7 +563,10 @@ mod tests {
             r#"{"phase":"InProgress","gameData":{"gameId":7000100,"queue":{"id":2400,"gameMode":"KIWI"}}}"#,
         )
         .unwrap();
-        assert_eq!(s, Session { phase: Phase::InGame, queue: Some(2400), game_id: Some(7000100) });
+        assert_eq!(
+            s,
+            Session { phase: Phase::InGame, queue: Some(2400), game_id: Some(7000100), unknown_phase: None }
+        );
         let idle = parse_session(r#"{"phase":"None","gameData":{"gameId":0,"queue":{"id":-1}}}"#).unwrap();
         assert_eq!(idle, Session::default());
         assert_eq!(parse_session(r#"{"phase":"ChampSelect"}"#).unwrap().phase, Phase::ChampSelect);
