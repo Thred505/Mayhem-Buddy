@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 18,
+  "version": 19,
   "patch": "16.24",
   "styles": [
     {
@@ -4715,7 +4715,8 @@
       ],
       "wod": [4645, 4646, 3135],
       "destiny": [
-        [4645, 4893, true, false]
+        [4645, 4893, true, false],
+        [3118, null, false, true]
       ],
       "paths": [
         [3118, 4645, 3089, 14],
@@ -6134,7 +6135,7 @@
       ],
       "wod": [3084, 6665],
       "destiny": [
-        [3084, 4918, true, true]
+        [3084, 4918, true, false]
       ],
       "paths": [
         [3084, 3068, 3083, 35],
@@ -6794,8 +6795,7 @@
       ],
       "wod": [6621],
       "destiny": [
-        [6621, 5340, true, false],
-        [3118, null, false, true]
+        [6621, 5340, true, false]
       ],
       "paths": [
         [6617, 2526, 6616, 90],
@@ -7720,7 +7720,8 @@
       ],
       "wod": [4646],
       "destiny": [
-        [4646, 5279, true, false]
+        [4646, 5279, true, false],
+        [6655, null, false, true]
       ],
       "paths": [
         [2503, 4645, 3089, 19],
@@ -9660,7 +9661,7 @@
       ],
       "wod": [2517, 3036, 6695],
       "destiny": [
-        [2517, 6119, true, false]
+        [2517, 6119, true, true]
       ],
       "paths": [
         [6697, 6676, 2517, 23],
@@ -9721,7 +9722,8 @@
       ],
       "wod": [4646, 4645],
       "destiny": [
-        [4646, 5196, true, false]
+        [4646, 5196, true, false],
+        [3100, null, false, true]
       ],
       "paths": [
         [3100, 4645, 3089, 39],
@@ -14367,8 +14369,7 @@
       ],
       "wod": [6665],
       "destiny": [
-        [6665, 4713, true, false],
-        [3084, null, false, true]
+        [6665, 4713, true, true]
       ],
       "paths": [
         [3084, 3083, 2502, 11],
