@@ -9,6 +9,7 @@ use augur_core::geometry::card_frames;
 use augur_core::matcher::Line;
 use augur_core::pack::{Augment, Rarity};
 use augur_core::reader::Warm;
+use augur_core::settings::CardLook;
 use std::cell::{Cell, RefCell};
 use std::sync::OnceLock;
 
@@ -2052,5 +2053,174 @@ fn fifty_games_with_a_small_log_cap_keep_augur_log_and_its_three_old_copies() {
         assert!(!dir.join("augur.old-4.log").exists(), "game {g}");
     }
     assert_eq!(rolled, 50, "augur.log rolled over in every game");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `soak_pack()` with `bench_pack()`'s champions, Kayle (10) and Zed (238) besides Annie, and
+/// their win rates, so the bench is labelled in champion select.
+fn bench_soak_pack() -> DataPack {
+    let (mut pack, bench) = (soak_pack(), bench_pack());
+    (pack.champions, pack.champion_rates) = (bench.champions, bench.champion_rates);
+    pack
+}
+
+/// A full bench: Kayle and Zed, and eight champions the pack doesn't have (no labels for them).
+const FULL_BENCH: [i64; 10] = [10, 238, 91, 32, 83, 84, 31, 78, 79, 62];
+
+/// A Mayhem champion select on the League client for 3 s: you hold Annie (1), with `FULL_BENCH`
+/// on the bench. With `reroll`, then 2 s more after a reroll to champion 2 (the tests' spells call
+/// it Zed), the bench kept.
+fn a_champion_select(r: &mut Runner, e: &mut Counted, t0: Instant, at: &mut u64, reroll: bool) {
+    e.env.session("ChampSelect", 2400, 0);
+    e.env.benched(1, &FULL_BENCH);
+    run_like_app(r, e, t0, at, 3_000);
+    assert_eq!(r.lobby().map(|l| l.spells.champion), Some("Annie".into()), "Annie's spells");
+    assert!(on_screen(e).is_some_and(|o| !o.bench.is_empty()), "the bench labelled");
+    if reroll {
+        e.env.benched(2, &FULL_BENCH);
+        run_like_app(r, e, t0, at, 2_000);
+        assert_eq!(r.lobby().map(|l| l.spells.champion), Some("Zed".into()), "rerolled");
+    }
+}
+
+/// The twelve games of `the_loop_s_heap_is_flat_over_twelve_games`, each after a champion select
+/// with the spells window's spells and the bench labelled (a reroll every other game), and each
+/// followed in the lobby by the pack, the play styles and the card reasons swapped for a refresh's
+/// and the options changed: the bytes the loop holds at each game's end don't grow. It would catch
+/// the loop keeping an old pack, style list or reasons, champion select's spells or bench kept past
+/// its end, and a look kept per options change.
+#[test]
+fn the_loop_s_heap_is_flat_over_twelve_games_with_champion_select_swaps_and_options() {
+    let dir = logs_dir("heap-swaps");
+    let ocr = Lines(RefCell::new(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, bench_soak_pack(), &dir, t0).with_spells(super::tests::spells_of);
+    r.swap_styles(super::tests::styles(), "built in", &[]);
+    r.swap_reasons(reasons(0), "built in");
+    let mut e = Counted { shown: Some(Overlay::default()), lobby_shown: Some(None), ..with_memory() };
+    e.env.client = Some(super::tests::CLIENT_WINDOW);
+    let (cards, w, h) = capture_of(&screen_sized(480, 270, true));
+    let empty = capture_of(&screen_sized(480, 270, false)).0;
+    let rerolled = retitled(&cards, w, h, 255);
+    let tried = Choice { card_size: 80, card_look: CardLook::Clean, ..Choice::default() };
+    let mut at = 0;
+    // Made up front: its own growth would count.
+    let mut held = Vec::with_capacity(12);
+    e.env.lock = Some(lockfile(50_000));
+    for g in 0..12u64 {
+        a_champion_select(&mut r, &mut e, t0, &mut at, g % 2 == 1);
+        e.env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));
+        let id = 1000 + g as i64;
+        e.env.session("InProgress", 2400, id);
+        e.env.build(3, false);
+        e.env.window = Some(SMALL);
+        e.env.screen = Some(empty.clone());
+        run_for(&mut r, &mut e, t0, &mut at, 4_000);
+        assert!(r.lobby().is_none(), "game {g}: champion select's spells went");
+        *ocr.0.borrow_mut() = three_names();
+        e.env.screen = Some(cards.clone());
+        run_for(&mut r, &mut e, t0, &mut at, 1_000);
+        e.env.clicks = vec![MIDDLE_CARD];
+        run_for(&mut r, &mut e, t0, &mut at, 1_000);
+        e.env.screen = Some(empty.clone());
+        run_for(&mut r, &mut e, t0, &mut at, 3_000);
+        e.env.build(7, false);
+        *ocr.0.borrow_mut() = vec![line("Blade Waltz", 0.26), line("Goliath", 0.5), line("Firebrand", 0.74)];
+        e.env.screen = Some(cards.clone());
+        run_for(&mut r, &mut e, t0, &mut at, 1_000);
+        *ocr.0.borrow_mut() =
+            vec![line("Blade Waltz", 0.26), line("Mystic Punch", 0.5), line("Firebrand", 0.74)];
+        e.env.screen = Some(rerolled.clone());
+        run_for(&mut r, &mut e, t0, &mut at, 1_000);
+        e.env.clicks = vec![LEFT_CARD, CORNER];
+        run_for(&mut r, &mut e, t0, &mut at, 1_000);
+        e.env.screen = Some(empty.clone());
+        run_for(&mut r, &mut e, t0, &mut at, 3_000);
+        e.env.build(11, true);
+        *ocr.0.borrow_mut() = vec![line("Shop", 0.5)];
+        e.env.screen = Some(cards.clone());
+        run_for(&mut r, &mut e, t0, &mut at, 5_000);
+        e.env.screen = Some(empty.clone());
+        e.env.build(11, false);
+        run_for(&mut r, &mut e, t0, &mut at, 20_000);
+        e.env.session("EndOfGame", 2400, id);
+        run_for(&mut r, &mut e, t0, &mut at, 7_100);
+        history(&mut e.env, id, &[2, 4]);
+        run_for(&mut r, &mut e, t0, &mut at, 15_000);
+        e.env.session("Lobby", 2400, 0);
+        run_for(&mut r, &mut e, t0, &mut at, 4_000);
+        assert!(r.history.is_none(), "game {g}: the check finished");
+        // In the lobby: a refresh's pack, play styles and card reasons (two versions in turn, so
+        // what's held repeats), and the options changed in turn.
+        r.swap_pack(bench_soak_pack(), "Updated");
+        r.swap_styles(super::tests::styles(), "refresh: Updated", &[]);
+        r.swap_reasons(reasons(g % 2), "refresh: Updated");
+        r.set_choice(if g % 2 == 0 { tried } else { Choice::default() });
+        run_for(&mut r, &mut e, t0, &mut at, 2_000);
+        // The fake's own records, which grow with every request: not the loop's.
+        e.env.lcu.remove(&format!("/lol-match-history/v1/games/{id}"));
+        (e.env.asked, e.published, e.lobbies) = (Vec::new(), Vec::new(), Vec::new());
+        held.push(crate::heap::live());
+    }
+    // From the 4th game's end (`held[3]`) on: by then both reasons' versions and both options are
+    // made once. Measured flat to 2 B, from the 1st game's end (a debug build, about 1 s); the test's
+    // own data, so a data release can't move it. A full bench kept per champion select is 80 B
+    // a game.
+    let grew = held[11] - held[3];
+    assert!(grew <= 256, "{grew} more bytes held after game 12 than after game 4: {held:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Eight hours and a minute in the lobby, paced as `run` paces it, with the system's memory to
+/// say: the loop holds nothing more from the 1st hour's end on; it says the idle line at 5 min and
+/// at each hour, nine in all; augur.log grows by those lines only; each hour keeps the lobby's
+/// pace; and nothing is captured or published. It would catch the loop keeping something per pass
+/// or per idle mark, idle lines off their schedule, and augur.log growing in an idle client.
+/// Measured: 0 B more at every hour's end, one 364-byte line an hour, 1,800 wakes an hour (a debug
+/// build, 0.3 s). 64 B kept a mark is 512 B by 8 h.
+#[test]
+fn eight_hours_in_the_lobby_hold_nothing_new_and_say_nine_idle_lines() {
+    let dir = logs_dir("soak-eight-hours");
+    let ocr = Lines(RefCell::new(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    r.swap_styles(super::tests::styles(), "built in", &[]);
+    let mut e = Counted { shown: Some(Overlay::default()), lobby_shown: Some(None), ..with_memory() };
+    e.env.lock = Some(lockfile(50_000));
+    e.env.session("Lobby", 2400, 0);
+    let mut at = 0;
+    // Made up front: their own growth would count. Read at each hour's end, then at 8 h 1 min:
+    // the lobby's 2 s polls land on each hour, so the hour's mark is said just after its reading.
+    let (mut held, mut log, mut wakes) =
+        (Vec::with_capacity(9), Vec::with_capacity(9), Vec::with_capacity(9));
+    for hour in 0..9 {
+        let millis = if hour < 8 { 60 * 60_000 } else { 60_000 };
+        wakes.push(run_like_app(&mut r, &mut e, t0, &mut at, millis));
+        assert_eq!(r.status(), Status::InLobby);
+        assert!(e.published.is_empty() && e.lobbies.is_empty(), "hour {hour}: published");
+        // The fake's own records, which grow with every request: not the loop's.
+        (e.env.asked, e.published, e.lobbies) = (Vec::new(), Vec::new(), Vec::new());
+        held.push(crate::heap::live());
+        log.push(read_log(&dir, "augur.log").len());
+    }
+    let text = read_log(&dir, "augur.log");
+    let idle: Vec<&str> = text.lines().filter(|l| l.contains("Idle for ")).collect();
+    let marks: Vec<&str> =
+        idle.iter().filter_map(|l| l.split("Idle for ").nth(1)?.split(':').next()).collect();
+    assert_eq!(
+        marks,
+        ["5 min", "60 min", "120 min", "180 min", "240 min", "300 min", "360 min", "420 min", "480 min"],
+        "{text}"
+    );
+    // After the 1st hour's end, the 1 h to 8 h marks' lines and nothing else.
+    let after: Vec<&str> = text[log[0]..].lines().collect();
+    assert!(
+        after.len() == 8 && after.iter().all(|l| l.contains("Idle for ")),
+        "augur.log after the 1st hour: {after:?}"
+    );
+    assert!(wakes[..8].iter().all(|&n| n <= 60 * 31), "wakes an hour: {wakes:?}");
+    assert_eq!(e.captures, 0);
+    let grew = held[8] - held[0];
+    assert!(grew <= 256, "{grew} more bytes held at 8 h 1 min than at 1 h: {held:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
