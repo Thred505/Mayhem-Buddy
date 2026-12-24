@@ -138,21 +138,32 @@ pub fn clear_logs(dir: &Path) -> Cleared {
     cleared
 }
 
-/// Whether `name` is one of the files Augur writes in its logs folder, other than augur.log, by its
-/// exact pattern: a fixed name, or a prefix, the zero-padded time `stamp` makes, and a suffix.
+/// Whether `name` is one of the files this version writes in its logs folder while it follows the
+/// games (`augur.exe` with no arguments), other than augur.log, by its exact pattern: augur.log's old
+/// copies, and a prefix, the zero-padded time `stamp` makes and a suffix for the saved card bands
+/// and the field files.
+pub(crate) fn made_following_games(name: &str) -> bool {
+    (1..=AUGUR_OLD_LOGS).any(|n| name == old_name("augur", n))
+        || stamped(name, "band-", ".png")
+        || stamped(name, "live-fields-", ".txt")
+}
+
+/// Whether `name` is one of the files Augur writes in its logs folder, other than augur.log: while it
+/// follows the games (`made_following_games`), in watch mode (`--watch`), or an earlier version's
+/// game logs.
 fn augur_made(name: &str) -> bool {
-    let stamped = |prefix: &str, suffix: &str| {
-        name.strip_prefix(prefix)
-            .and_then(|rest| rest.strip_suffix(suffix))
-            .is_some_and(|time| !time.is_empty() && time.bytes().all(|b| b.is_ascii_digit()))
-    };
-    matches!(name, "watch.log" | "watch.old.log")
-        || (1..=AUGUR_OLD_LOGS).any(|n| name == old_name("augur", n))
+    made_following_games(name)
+        || matches!(name, "watch.log" | "watch.old.log")
         // Game logs: an earlier version's.
-        || stamped("game-", ".log")
-        || stamped("game-", ".old.log")
-        || stamped("band-", ".png")
-        || stamped("live-fields-", ".txt")
+        || stamped(name, "game-", ".log")
+        || stamped(name, "game-", ".old.log")
+}
+
+/// `name` is `prefix`, a time `stamp` made (digits) and `suffix`.
+fn stamped(name: &str, prefix: &str, suffix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .and_then(|rest| rest.strip_suffix(suffix))
+        .is_some_and(|time| !time.is_empty() && time.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Milliseconds since 1970, zero-padded, for file names that sort by time.

@@ -470,19 +470,10 @@ fn names_in(dir: &Path) -> Vec<String> {
     files_in(dir).into_iter().map(|(name, _)| name).collect()
 }
 
-/// A name the app writes in the logs folder: augur.log and its old copies, saved title bands, and the
-/// Live Client's field names.
+/// A name the app writes in the logs folder: augur.log, and the files `report::made_following_games`
+/// names (augur.log's old copies, saved title bands, and the Live Client's field names).
 fn ours(name: &str) -> bool {
-    let stamped = |rest: Option<&str>, ends: &[&str]| {
-        rest.is_some_and(|rest| {
-            ends.iter().any(|end| {
-                rest.strip_suffix(end).is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
-            })
-        })
-    };
-    matches!(name, "augur.log" | "augur.old.log" | "augur.old-2.log" | "augur.old-3.log")
-        || stamped(name.strip_prefix("band-"), &[".png"])
-        || stamped(name.strip_prefix("live-fields-"), &[".txt"])
+    name == "augur.log" || crate::report::made_following_games(name)
 }
 
 #[test]
