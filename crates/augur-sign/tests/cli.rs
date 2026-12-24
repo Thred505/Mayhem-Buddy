@@ -3,31 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-/// A test's own folder under the system temp dir, removed when this drops: when the test ends,
-/// and when it fails too (the panic unwinds through the drop). It derefs to its path. A folder
-/// that can't be removed (a file held open on Windows) stays, and the test isn't failed for it.
-#[derive(Debug)]
-#[must_use = "the folder goes when this drops"]
-struct TempDir(PathBuf);
-
-impl std::ops::Deref for TempDir {
-    type Target = PathBuf;
-    fn deref(&self) -> &PathBuf {
-        &self.0
-    }
-}
-
-impl AsRef<Path> for TempDir {
-    fn as_ref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+#[path = "../../shared/tempdir.rs"]
+mod tempdir;
+use tempdir::TempDir;
 
 /// An empty folder under the system temp dir, unique to this test name and process, gone when
 /// the guard drops.
