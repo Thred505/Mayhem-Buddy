@@ -266,6 +266,16 @@ impl DataPack {
         self.augments.binary_search_by_key(&id, |a| a.id).ok()
     }
 
+    /// Two augments that grade alike for every champion: the same tier letter and the same win rate
+    /// in each row. One augment a pack lists under two ids does. An id not in the pack grades like no
+    /// other.
+    pub fn same_grades(&self, a: i64, b: i64) -> bool {
+        let (Some(i), Some(j)) = (self.augment_index(a), self.augment_index(b)) else { return false };
+        // `validate` keeps tier strings ASCII, one byte per augment.
+        self.tiers.values().all(|t| t.as_bytes().get(i) == t.as_bytes().get(j))
+            && self.rates.values().all(|r| r.get(i) == r.get(j))
+    }
+
     /// Exact name, ignoring case.
     pub fn augment_by_name(&self, name: &str) -> Option<&Augment> {
         self.augments.iter().find(|a| a.name.eq_ignore_ascii_case(name.trim()))
@@ -360,6 +370,20 @@ pub(crate) fn sample_pack() -> DataPack {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_augments_grade_alike_only_with_the_same_letter_and_rate_for_every_champion() {
+        let mut p = sample_pack();
+        assert!(!p.same_grades(1001, 1002));
+        // 1003 and 1004 made alike: Annie "?-" → "??", Wukong "CB" → "CC", rates 5130 and 5010 → 5130.
+        p.tiers.insert(1, "SB??".into());
+        p.tiers.insert(62, "DACC".into());
+        p.rates.insert(62, vec![4610, 5260, 5130, 5130]);
+        assert!(p.same_grades(1003, 1004));
+        p.rates.insert(62, vec![4610, 5260, 5130, 5010]);
+        assert!(!p.same_grades(1003, 1004), "the same letters, other rates");
+        assert!(!p.same_grades(1003, 9999), "an id not in the pack");
+    }
 
     #[test]
     fn round_trips_through_json() {

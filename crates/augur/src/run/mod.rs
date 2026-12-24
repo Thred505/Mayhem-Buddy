@@ -94,6 +94,8 @@ const LIVE_FIELDS_KEPT: usize = 20;
 /// Title bands saved per game; past them, an unread look is said at most this often, unsaved.
 const BANDS_PER_GAME: u32 = 5;
 const UNREAD_SAY_EVERY: Duration = Duration::from_secs(60);
+/// At most this many names under more than one id are named in their line; the rest are counted.
+const SHARED_SAID: usize = 5;
 /// A card still unread this long after the cards around it read says what OCR read in its column,
 /// once a pick: longer than the watch's one re-read of such a read (2 s), so a title still fading in
 /// says nothing.
@@ -391,6 +393,9 @@ pub struct Runner<'a> {
     styles_count: Option<usize>,
     /// The last fit's warnings, as said: the next fit says its own only when they differ.
     fit_said: Vec<String>,
+    /// The names under more than one id last said (`say_shared`): a pack says its own only when
+    /// they differ.
+    shared_said: Vec<augur_core::matcher::Shared>,
     /// The card reasons: none until the built-in or cached ones are swapped in.
     reasons: Reasons,
     /// Your build from the last Live Client answer, and when it came.
@@ -616,6 +621,7 @@ impl<'a> Runner<'a> {
             styles_count: None,
             styles: None,
             fit_said: Vec::new(),
+            shared_said: Vec::new(),
             reasons: Reasons::default(),
             build: None,
             respawned: None,
@@ -756,6 +762,36 @@ impl<'a> Runner<'a> {
             self.pack.patch, self.pack.aramhex_seq, loaded.pack
         ));
         self.say(&format!("Item icons: v{icons_version}; {}", loaded.icons));
+        self.say_shared();
+    }
+
+    /// Said when the data's names under more than one id differ from the last said. Each reads as
+    /// its lowest id; a name whose ids' grades differ then shows that id's grade on the other's
+    /// card, so those come first, and the count never hides one.
+    fn say_shared(&mut self) {
+        if self.matcher.shared() == self.shared_said.as_slice() {
+            return;
+        }
+        self.shared_said = self.matcher.shared().to_vec();
+        if self.shared_said.is_empty() {
+            return;
+        }
+        let all = &self.shared_said;
+        let named: Vec<String> = all
+            .iter()
+            .filter(|s| !s.same)
+            .chain(all.iter().filter(|s| s.same))
+            .take(SHARED_SAID)
+            .map(|s| {
+                let ids: Vec<String> = s.ids.iter().map(i64::to_string).collect();
+                let grades = if s.same { "same grades" } else { "grades differ" };
+                format!("{} (ids {}: {grades}, read as {})", s.name, ids.join(", "), s.ids[0])
+            })
+            .collect();
+        let more = all.len().saturating_sub(SHARED_SAID);
+        let tail = if more > 0 { format!(" and {more} more") } else { String::new() };
+        let line = format!("Card reading: names under more than one id: {}{tail}", named.join("; "));
+        self.say(&line);
     }
 
     /// Use newer data (from the startup refresh).
@@ -766,6 +802,7 @@ impl<'a> Runner<'a> {
             "Data: patch {} (AramHex #{}); refresh: {outcome}",
             self.pack.patch, self.pack.aramhex_seq
         ));
+        self.say_shared();
         self.say_version();
         self.fit_styles();
     }

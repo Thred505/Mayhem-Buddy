@@ -129,23 +129,56 @@ impl Hit {
     }
 }
 
+/// A name a pack lists under more than one id, as the pack writes it. Its card reads as the first
+/// id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shared {
+    pub name: String,
+    /// Ascending.
+    pub ids: Vec<i64>,
+    /// Every id grades as the first (`DataPack::same_grades`), as one augment listed twice does.
+    /// With no pack to compare (`new`), `true`.
+    pub same: bool,
+}
+
 pub struct Matcher {
     /// (shaped name, augment id).
     names: Vec<(String, i64)>,
+    /// The names under more than one id, for the log.
+    shared: Vec<Shared>,
 }
 
 impl Matcher {
     pub fn new<'a>(names: impl Iterator<Item = (i64, &'a str)>) -> Matcher {
-        let mut v: Vec<(String, i64)> =
-            names.map(|(id, n)| (shape(n), id)).filter(|(n, _)| n.chars().count() >= 3).collect();
-        // One id per name: the lowest, when a pack lists one name twice.
+        let mut v: Vec<(String, i64, &str)> =
+            names.map(|(id, n)| (shape(n), id, n)).filter(|(n, ..)| n.chars().count() >= 3).collect();
         v.sort();
+        v.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1); // the same id twice is one entry
+        let shared = v
+            .chunk_by(|a, b| a.0 == b.0)
+            .filter(|group| group.len() > 1)
+            .map(|group| Shared {
+                name: group[0].2.to_string(),
+                ids: group.iter().map(|g| g.1).collect(),
+                same: true,
+            })
+            .collect();
+        // One id per name: the lowest, when a pack lists one name twice.
         v.dedup_by(|a, b| a.0 == b.0);
-        Matcher { names: v }
+        Matcher { names: v.into_iter().map(|(s, id, _)| (s, id)).collect(), shared }
     }
 
     pub fn from_pack(pack: &DataPack) -> Matcher {
-        Matcher::new(pack.augments.iter().map(|a| (a.id, a.name.as_str())))
+        let mut m = Matcher::new(pack.augments.iter().map(|a| (a.id, a.name.as_str())));
+        for s in &mut m.shared {
+            s.same = s.ids[1..].iter().all(|&id| pack.same_grades(s.ids[0], id));
+        }
+        m
+    }
+
+    /// The names under more than one id, in shaped-name order.
+    pub fn shared(&self) -> &[Shared] {
+        &self.shared
     }
 
     fn best(&self, text: &str) -> Option<(i64, f32, usize)> {
@@ -697,7 +730,7 @@ pub(crate) mod tests {
         assert_eq!(ids(m.find(&with_right(vec![line("ΩΩ", 0.74, 0.44)]))), vec![1, 2]);
         // Each guard on its own: such a name is left out, and so is such a line.
         assert!(Matcher::new([(3, "ΩΩ")].into_iter()).names.is_empty());
-        let two_letters = Matcher { names: vec![("ωω".into(), 3)] };
+        let two_letters = Matcher { names: vec![("ωω".into(), 3)], shared: Vec::new() };
         assert_eq!(two_letters.best("ΩΩ"), None);
     }
 
@@ -749,6 +782,34 @@ pub(crate) mod tests {
         // Barstown itself (1.0), listed after them: the better name answers, the tie is gone.
         let m = Matcher::new([(1, "Barstowa"), (2, "Barstowb"), (3, "Barstown")].into_iter());
         assert_eq!(m.best("Barstown"), Some((3, 1.0, 8)));
+    }
+
+    #[test]
+    fn names_under_more_than_one_id_are_noted_and_still_read_as_the_lowest() {
+        // Names that shape alike are one name; the same id listed twice is one entry, not shared.
+        let m = Matcher::new(
+            [(7, "Bees!"), (3, "BEES"), (1, "Mystic Punch"), (1, "Mystic Punch"), (2, "Sneakerhead")]
+                .into_iter(),
+        );
+        assert_eq!(m.shared(), &[Shared { name: "BEES".into(), ids: vec![3, 7], same: true }]);
+        assert_eq!(ids(m.find(&with_right(vec![line("Bees", 0.74, 0.44)]))), vec![1, 2, 3]);
+        assert!(Matcher::new([(1, "Mystic Punch"), (2, "Sneakerhead")].into_iter()).shared().is_empty());
+    }
+
+    #[test]
+    fn a_pack_s_shared_name_is_noted_with_whether_its_ids_grade_alike() {
+        let mut p = crate::pack::sample_pack();
+        p.augments[3].name = p.augments[2].name.clone(); // Shield Bash named Upgrade Immolate
+        let m = Matcher::from_pack(&p);
+        assert_eq!(
+            m.shared(),
+            &[Shared { name: "Upgrade Immolate".into(), ids: vec![1003, 1004], same: false }]
+        );
+        assert_eq!(m.best("Upgrade Immolate").map(|b| b.0), Some(1003), "still read as the lowest");
+        p.tiers.insert(1, "SB??".into());
+        p.tiers.insert(62, "DACC".into());
+        p.rates.insert(62, vec![4610, 5260, 5130, 5130]);
+        assert!(Matcher::from_pack(&p).shared()[0].same);
     }
 
     #[test]

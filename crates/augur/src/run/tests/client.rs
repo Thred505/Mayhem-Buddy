@@ -347,6 +347,47 @@ fn a_refused_cache_s_note_is_cut_to_200_characters() {
 }
 
 #[test]
+fn names_under_more_than_one_id_are_said_once_and_again_when_they_change() {
+    let dir = logs_dir("shared-names");
+    let ocr = FakeOcr(None);
+    // Mystic Punch (S for Annie) and Sneakerhead (B) under one name: their grades differ.
+    let mut shared = pack();
+    shared.augments[1].name = shared.augments[0].name.clone();
+    let mut r = Runner::new(&ocr, shared.clone(), &dir, Instant::now());
+    r.say_loaded(&Loaded::default(), 3);
+    let head = "Card reading: names under more than one id: ";
+    assert_eq!(read_log(&dir, "augur.log").matches(head).count(), 1, "said at startup");
+    // The startup update swaps the same pack in again: no second line.
+    r.swap_pack(shared.clone(), "Unchanged");
+    // Five more, each one augment listed twice (no grades to tell them apart), all sorting before
+    // Mystic Punch: the one whose grades differ is named first, four more, and one counted.
+    let mut six = shared.clone();
+    for (n, name) in ["Alpha", "Bravo", "Delta", "Echo", "Hotel"].iter().enumerate() {
+        for k in 0..2 {
+            let id = 100 + 2 * n as i64 + k;
+            six.augments.push(Augment {
+                id,
+                name: format!("{name} Twin"),
+                rarity: Rarity::Gold,
+                tags: vec![],
+            });
+        }
+    }
+    r.swap_pack(six, "Updated");
+    r.swap_pack(pack(), "Updated");
+    let log = read_log(&dir, "augur.log");
+    assert_eq!(log.matches(head).count(), 2, "{log}");
+    assert!(
+        log.contains(&format!("{head}Mystic Punch (ids 1, 2: grades differ, read as 1); Alpha Twin")),
+        "{log}"
+    );
+    assert!(log.contains("Alpha Twin (ids 100, 101: same grades, read as 100)"), "{log}");
+    assert!(log.contains("Echo Twin (ids 106, 107: same grades, read as 106) and 1 more\n"), "{log}");
+    assert!(!log.contains("Hotel Twin"), "the sixth is counted, not named: {log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn augur_log_says_where_each_piece_of_startup_data_came_from() {
     let dir = logs_dir("loaded");
     let ocr = FakeOcr(None);
