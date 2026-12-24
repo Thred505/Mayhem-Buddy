@@ -19,6 +19,7 @@ PASS 7 counts: starter.json .champions | length 173 -> 173
 PASS 7 counts: starter.json .tiers | length 173 -> 173
 PASS 7 counts: starter.json .augments | length 243 -> 243
 PASS 7 counts: starter.json .champion_rates | length 173 -> 173
+PASS 7 counts: starter.json .spells | length 173 -> 173
 PASS 7 counts: styles.json .styles | length 310 -> 307
 PASS 7 counts: styles.json .champions | length 173 -> 173
 PASS 7 counts: styles.json champions with roles 173 -> 173
@@ -31,6 +32,7 @@ PASS 7 counts: styles.json champions with fourth 173 -> 173
 PASS 7 counts: styles.json champions with starts 173 -> 173
 PASS 7 counts: styles.json champions with destiny 0 -> 165
 PASS 7 counts: styles.json champions with an AramMeta Destiny item 0 -> 136
+PASS 7 counts: styles.json trap augments 27 -> 27
 PASS 7 counts: reasons.json card lines 6047 -> 6943
 PASS 7 counts: every hand style is in styles.json
 PASS 8 no going back: AramHex seq 27 -> 27

@@ -141,7 +141,12 @@ saw() {
 # --- files mode ---
 fresh
 files_out
+real=$out
 if ((code == 0)); then ok; else not_ok "the real data unchanged should pass" "$out"; fi
+s=$(jq '.spells | length' "$repo/data/starter.json")
+n=$(jq '[(.traps // {})[] | length] | add // 0' "$repo/data/styles.json")
+if grep -qxF "PASS 7 counts: starter.json .spells | length $s -> $s" <<<"$real" &&
+  grep -qxF "PASS 7 counts: styles.json trap augments $n -> $n" <<<"$real"; then ok; else not_ok "today's spell pairs and traps PASS" "$real"; fi
 fresh
 new_list
 expect_pass "a new list one version up" files
@@ -342,12 +347,14 @@ if grep -qxF "PASS $bestrow 0 -> $n" <<<"$out" && grep -qxF "PASS 7 counts: styl
 fresh
 n=$(jq '.champions | length' "$tmp/before/styles.json")
 st=$(jq '.styles | length' "$tmp/before/styles.json")
+tr=$(jq '[(.traps // {})[] | length] | add // 0' "$tmp/before/styles.json")
 jqa styles.json '.champions = true | .version += 1'
 icons_v "$(jq .version "$tmp/after/styles.json")"
 files_out
 saw "the FAIL names the after side" fail "FAIL 7 counts: styles.json .champions | length isn't a whole number ($n -> none)"
 # The counts beside it still read, and the run goes on past it.
 saw "the list's other counts still read" fail "PASS 7 counts: styles.json .styles | length $st -> $st"
+saw "the list's count after champions still reads" fail "PASS 7 counts: styles.json trap augments $tr -> $tr"
 saw "the run goes on past a count that isn't a number" fail "PASS 7 counts: every hand style is in styles.json"
 # Each part's line names the after side too, with no count shifted into another part's place.
 n=$(jq '[.champions[] | select((.paths // []) | length > 0)] | length' "$tmp/before/styles.json")
@@ -375,6 +382,45 @@ fresh
 jqb starter.json '.champion_rates = ([range(1; 11)] | map({key: tostring, value: 5000}) | from_entries)'
 jqa starter.json '.champion_rates = ([range(1; 9)] | map({key: tostring, value: 5000}) | from_entries)'
 expect_fail "a fifth of the champion win rates gone" 7 files
+# Spell pairs: the starter's .spells is a pack count (a fall of over a tenth FAILs).
+fresh
+s=$(jq '.spells | length' "$tmp/before/starter.json")
+jqa starter.json '.spells |= with_entries(select(.key | tonumber % 5 != 0))'
+files_out
+saw "a fifth of the spell pairs gone" fail "FAIL 7 counts: starter.json .spells | length fell from $s to $(jq '.spells | length' "$tmp/after/starter.json") (more than 10%)"
+# Traps: styles.json .traps (champion -> augment ids), counted as augments.
+# traps_case <before> <after>: a fresh pair with that many traps (one a champion), the after list one up.
+trapf() { echo ".traps = ([range(0; $1)] | map({key: tostring, value: [1]}) | from_entries)"; }
+traps_case() {
+  fresh
+  jqb styles.json "$(trapf "$1")"
+  jqa styles.json "$(trapf "$2") | .version += 1"
+  icons_v "$(jq .version "$tmp/after/styles.json")"
+  files_out
+}
+traprow="7 counts: styles.json trap augments"
+traps_case 20 14
+saw "traps down 30 % WARN" pass "WARN $traprow fell from 20 to 14 (more than 25%)"
+traps_case 20 15
+saw "traps down 25 % PASS" pass "PASS $traprow 20 -> 15"
+traps_case 20 0
+saw "traps gone FAIL" fail "FAIL $traprow fell from 20 to 0 (arammayhem's trap label moved, or its combos file read empty)"
+traps_case 5 0
+saw "five traps gone FAIL" fail "FAIL $traprow fell from 5 to 0 (arammayhem's trap label moved, or its combos file read empty)"
+traps_case 4 0
+saw "four traps gone only WARNs" pass "WARN $traprow fell from 4 to 0 (more than 25%)"
+fresh
+jqb styles.json 'del(.traps)'
+jqa styles.json 'del(.traps) | .version += 1'
+icons_v "$(jq .version "$tmp/after/styles.json")"
+files_out
+saw "a list without traps" pass "PASS $traprow 0 -> 0"
+fresh
+n=$(jq '[(.traps // {})[] | length] | add // 0' "$tmp/before/styles.json")
+jqa styles.json '.traps = true | .version += 1'
+icons_v "$(jq .version "$tmp/after/styles.json")"
+files_out
+saw "traps not a map FAIL" fail "FAIL $traprow isn't a whole number ($n -> none)"
 fresh
 jqa styles.json '.styles |= map(select(.id != "archmage-loop")) | .version += 1'
 icons_v "$(jq .version "$tmp/after/styles.json")"

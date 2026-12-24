@@ -50,7 +50,8 @@
 #      rebuild. A WARN goes to the reviewer with the summary. The reviewer reads every WARN. A
 #      "14 held tips" WARN names styles shipping without their tip: step 3 was missed, so the
 #      refresh goes back to step 3. Guard 7 also FAILs when the champions with any one part (paths,
-#      starts, builds...) fall by more than a quarter, though every entry stays.
+#      starts, builds...) fall by more than a quarter, though every entry stays, and when the trap
+#      augments fall to 0 from 5 or more (a fall of over a quarter only WARNs).
 #   5. Tests:  cargo test --workspace
 #      Some of them read the shipped data/: every build, first item, starting item, item path and
 #      4th item has a name and an icon (first items, paths and 4th items also finished-item gold);
@@ -153,7 +154,8 @@ STARTER_CAP=$((1024 * 1024))
 STARTER_GROWTH_PCT=150 # starter.json may grow to this share of its old size
 TAGS_CAP=$((256 * 1024))
 ARAMKIT_CAP=$((256 * 1024))
-PACK_DROP_PCT=10     # champions (the pack's and the list's), champions with tiers, augments, champion win rates
+PACK_DROP_PCT=10     # champions (the pack's and the list's), champions with tiers, augments, champion win rates,
+                     # spell pairs
 STYLES_DROP_PCT=30   # styles in the list
 REASONS_DROP_PCT=30  # card lines
 # The list keeps an entry for every champion even when its parts go blank, so guard 7 also counts, per
@@ -164,9 +166,13 @@ CONTENT_DROP_PCT=25
 CONTENT_PARTS=(roles core_items cooldowns builds wod paths fourth starts destiny)
 # The counts guard 7 reads from each file, one jq run a file a side (counts_in). The lines below take
 # them by place, so a new count goes at the end.
-PACK_COUNTS=('.champions | length' '.tiers | length' '.augments | length' '.champion_rates | length')
+PACK_COUNTS=('.champions | length' '.tiers | length' '.augments | length' '.champion_rates | length'
+  '.spells | length')
 LIST_COUNTS=('.styles | length' '.champions | length'
-  '[.champions[] | select((.destiny // []) | any(.[3]))] | length')
+  '[.champions[] | select((.destiny // []) | any(.[3]))] | length' '[(.traps // {})[] | length] | add // 0')
+# arammayhem's trap labels (styles.json .traps): a fall of more than CONTENT_DROP_PCT WARNs (a notice; the
+# list is hand-kept upstream). A fall to 0 from TRAPS_GONE_FROM or more FAILs: the label most likely moved.
+TRAPS_GONE_FROM=5
 STYLES_CHANGE_PCT=40 # share of the list's entries (styles and champions) that changes without a WARN
 STYLES_FAIL_PCT=50   # share of the old styles removed or changed before a FAIL (refreshes: under 3%)
 VERSION_FAIL_JUMP=100 # a version this far above the old one is a typo: FAIL (more than one up WARNs)
@@ -405,6 +411,15 @@ files_mode() {
   # AramMeta's pick (best, the fourth of a Destiny item's four) is soft: losing it only WARNs. A list
   # from before Destiny has none (0 -> 0, or 0 -> many), a PASS.
   soft_drop "styles.json champions with an AramMeta Destiny item" "${lb[2]}" "${la[2]}" "$CONTENT_DROP_PCT"
+  # Traps: no hard count covers them, so a count that isn't a whole number FAILs here.
+  old=${lb[3]} new=${la[3]}
+  if ! is_number "$old" || ! is_number "$new"; then
+    fail "7 counts: styles.json trap augments isn't a whole number ($old -> $new)"
+  elif ((old >= TRAPS_GONE_FROM && new == 0)); then
+    fail "7 counts: styles.json trap augments fell from $old to 0 (arammayhem's trap label moved, or its combos file read empty)"
+  else
+    soft_drop "styles.json trap augments" "$old" "$new" "$CONTENT_DROP_PCT"
+  fi
   read -r old new <<<"$(count reasons.json "$REASON_LINES")"
   drop "reasons.json card lines" "$old" "$new" "$REASONS_DROP_PCT"
   grow "reasons.json card lines" "$old" "$new"

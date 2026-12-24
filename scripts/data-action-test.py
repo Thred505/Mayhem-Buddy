@@ -913,6 +913,9 @@ class Classify(unittest.TestCase):
              "stop"),
             ("WARN 7 counts: styles.json champions with an AramMeta Destiny item fell from 136 to 90 (more than 25%)",
              "notice"),
+            ("WARN 7 counts: styles.json trap augments fell from 27 to 19 (more than 25%)", "notice"),
+            ("FAIL 7 counts: styles.json trap augments fell from 27 to 0 (arammayhem's trap label moved, or its combos "
+             "file read empty)", "stop"),
             ("WARN 3 version: styles.json v14 -> v16 is more than one up", "stop"),
             ("WARN 14 held tips: hand styles shipping their card names, not their tip: bowling", "stop"),
             ("WARN 99 something new", "stop"),

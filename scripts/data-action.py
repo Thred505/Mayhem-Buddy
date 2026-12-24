@@ -381,6 +381,8 @@ GUARD_ROWS = [
     ("styles.json over what Augur before 0.6.0 reads", r"^WARN 2 size: styles\.json ", "stop", None),
     ("fewer champions with AramMeta's Destiny pick",
      r"^WARN 7 counts: styles\.json champions with an AramMeta Destiny item ", "notice", None),
+    ("fewer trap augments from arammayhem",
+     r"^WARN 7 counts: styles\.json trap augments ", "notice", None),
     ("a large share of the list changed", r"^WARN 12 change share: ", "list", None),
     ("a guard warned", r"^WARN ", "stop", None),
     ("a line the guards don't print", r"", "stop", None),
