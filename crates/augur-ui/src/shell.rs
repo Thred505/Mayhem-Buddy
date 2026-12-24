@@ -253,10 +253,11 @@ pub enum OverlayStep {
 /// shows at its old size. A hidden window doesn't ask for its place while Windows' last refusal says to wait
 /// (`wait`), and shrinks meanwhile if it may be big.
 pub fn overlay_steps(target: Option<Rect>, at: OverlayAt) -> Vec<OverlayStep> {
-    let shrink = if at.shown || at.sized { vec![OverlayStep::Hide] } else { Vec::new() };
-    let Some(target) = target else { return shrink };
+    // Built only when it's the answer: a shown window paints every pass.
+    let shrink = || if at.shown || at.sized { vec![OverlayStep::Hide] } else { Vec::new() };
+    let Some(target) = target else { return shrink() };
     if !at.shown && at.wait.is_some() {
-        return shrink;
+        return shrink();
     }
     let mut steps = Vec::new();
     if at.placed != Some(target) {
