@@ -594,6 +594,35 @@ fn a_game_that_starts_from_its_live_answer_has_had_one() {
 }
 
 #[test]
+fn a_loading_screen_without_a_mayhem_game_says_nothing_after_one() {
+    let dir = logs_dir("live-no-game");
+    let ocr = FakeOcr(None);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+    // A Mayhem game whose Live Client answered, then its end and the lobby.
+    env.session("InProgress", 2400, 77);
+    env.level(3);
+    r.tick(&mut env, t0);
+    assert_eq!(r.status(), Status::InGame);
+    env.session("EndOfGame", 2400, 77);
+    r.tick(&mut env, ms(t0, 2_000));
+    env.session("Lobby", -1, 0);
+    r.tick(&mut env, ms(t0, 4_000));
+    // A game without a queue (a custom game, say) in its loading screen: the Live Client refuses.
+    env.session("InProgress", -1, 78);
+    env.live = None;
+    for s in (6..=40).step_by(2) {
+        r.tick(&mut env, ms(t0, s * 1000));
+    }
+    assert_ne!(r.status(), Status::InGame);
+    let log = read_log(&dir, "augur.log");
+    assert!(!log.contains("Live Client: couldn't read"), "no Mayhem game, no line:\n{log}");
+    assert!(!log.contains("Live Client: answering again"), "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_champion_the_data_lacks_is_named_once_a_game() {
     let dir = logs_dir("champion-unknown");
     let ocr = FakeOcr(None);
@@ -716,4 +745,8 @@ fn a_panic_s_message_is_its_text() {
         panic!("not Failed")
     };
     assert_eq!(long.chars().count(), 200);
+    for blank in [|| panic!(""), || panic!(" \n ")] {
+        let FromUpdate::Failed(words) = update_stopped(caught(blank).as_ref()) else { panic!("not Failed") };
+        assert_eq!(words, "(no message)");
+    }
 }

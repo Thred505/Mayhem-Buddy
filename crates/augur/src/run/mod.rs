@@ -230,9 +230,14 @@ pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "unknown error".to_string())
 }
 
-/// What the update thread sends when it panicked: the message on one line, 200 characters at most.
+/// What the update thread sends when it panicked: the message on one line, 200 characters at most;
+/// "(no message)" for a blank one.
 pub fn update_stopped(payload: &(dyn std::any::Any + Send)) -> FromUpdate {
-    FromUpdate::Failed(crate::report::one_line(&panic_message(payload)).chars().take(200).collect())
+    let words = crate::report::one_line(&panic_message(payload));
+    if words.is_empty() {
+        return FromUpdate::Failed("(no message)".to_string());
+    }
+    FromUpdate::Failed(words.chars().take(200).collect())
 }
 
 /// A finished game waiting for the match history.
@@ -1048,17 +1053,20 @@ impl<'a> Runner<'a> {
         if self.watcher.wants_live() && now >= self.next_live {
             let answer = self.live(env, LIVE_DATA);
             let text = answer.as_ref().ok().filter(|r| r.status == 200).map(Response::text);
+            // Its status or error is all that's kept of the answer: the body is in `text`.
+            let answer = answer.map(|r| Response { status: r.status, body: Vec::new() });
             let live = text.as_deref().and_then(riot::parse_live);
             let dead = live.as_ref().is_some_and(|l| l.build.dead);
             self.next_live = now + if dead { DEAD_POLL_EVERY } else { POLL_EVERY };
             let changes = self.watcher.live(live.as_ref(), &self.pack);
             self.apply(env, changes, now);
-            // After `apply`: a game this answer started has its start's reset behind it.
+            // After `apply`: a game this answer started has its start's reset behind it. Without a
+            // game (one without a queue before its first answer, a custom game, say) nothing counts.
             let line = match &live {
+                _ if self.watcher.game().is_none() => None,
                 Some(_) => self.live_fail.good(now),
                 None => self.live_fail.failed(live_failure(&answer, text.as_deref()), now),
             };
-            drop(answer);
             if let Some(line) = line {
                 self.say(&line);
             }
