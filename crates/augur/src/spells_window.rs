@@ -2,7 +2,8 @@
 //! own beside the League client, or in a strip above it, below it or over its corner. It's on top,
 //! takes clicks and never takes the focus. A click on a pair asks the game loop to set those spells
 //! (`Shared.spell_clicks`); the loop's answer comes back in `Lobby.set`. Its HWND is found and kept
-//! like the overlay's (`win::overlay`), without the capture exclusion: champion select isn't read.
+//! as the box window's is (`side_window`), without the overlay's capture exclusion: champion select
+//! isn't read.
 //! Windows only; where it goes and how its rows look are pure (`augur_ui::shell`). Use it on the UI
 //! thread only.
 
@@ -19,7 +20,7 @@ use std::sync::{Mutex, MutexGuard, mpsc};
 use std::time::Instant;
 
 pub struct SpellsWindow {
-    /// The window's HWND, found and kept from the focus.
+    /// The window's HWND, and the look and wait for it.
     side: SideWindow<OverlayWindow>,
     /// Said already: a placement failed.
     place_said: bool,

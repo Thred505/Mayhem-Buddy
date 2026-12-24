@@ -140,7 +140,7 @@ pub fn clear_logs(dir: &Path) -> Cleared {
 
 /// Whether `name` is one of the files this version writes in its logs folder while it follows the
 /// games (`augur.exe` with no arguments), other than augur.log, by its exact pattern: augur.log's old
-/// copies, and a prefix, the zero-padded time `stamp` makes and a suffix for the saved card bands
+/// copies, and a prefix, the zero-padded time `stamp` makes and a suffix for the saved title bands
 /// and the field files.
 pub(crate) fn made_following_games(name: &str) -> bool {
     (1..=AUGUR_OLD_LOGS).any(|n| name == old_name("augur", n))

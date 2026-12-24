@@ -129,8 +129,8 @@ pub struct Overlay {
     /// How it's drawn: the card notes' size and look, the tracker's size and spot. The game loop
     /// sets it; the default is today's overlay.
     pub look: Look,
-    /// The pick block, where it fits beside the cards; then `under` is empty. Only with card marks,
-    /// and the game loop sets it.
+    /// The pick block, where it fits beside the cards; then `under` is empty. Only with card marks;
+    /// `add_plan` sets it.
     pub pick: Option<PickBlock>,
 }
 

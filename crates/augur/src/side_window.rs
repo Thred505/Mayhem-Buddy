@@ -1,13 +1,13 @@
 //! A side window's HWND, for the spells window and the box window: found once eframe has made its
-//! viewport, and kept from ever taking the focus, else hidden for the run. Each failure is said once.
-//! The Win32 calls go through `Hwnd`, so the waiting is tested without Windows. Use it on the UI
-//! thread only.
+//! viewport, and kept from ever taking the focus, else hidden while that viewport lasts. Each failure
+//! is said once a viewport. The Win32 calls go through `Hwnd` and the `find` closure, so the waiting
+//! is tested without Windows. Use it on the UI thread only.
 
 use std::time::{Duration, Instant};
 
 /// How long eframe has to make the window, from the first look for it.
 const WAIT: Duration = Duration::from_secs(5);
-/// The least time between two looks for a window not found yet.
+/// The soonest a pass that hasn't found the window asks for the next one.
 const LOOK_GAP: Duration = Duration::from_millis(250);
 
 /// What a side window needs of its HWND: `win::overlay::OverlayWindow`, or the tests' `FakeWindow`.
@@ -36,7 +36,7 @@ pub struct SideWindow<W> {
     unfit: bool,
     /// Said already: the window never came.
     missing_said: bool,
-    /// What it says then.
+    /// What it says when it can't be kept from the focus, and when it never came.
     unfit_line: &'static str,
     missing_line: &'static str,
 }

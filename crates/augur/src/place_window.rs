@@ -16,7 +16,7 @@ use std::sync::{Mutex, MutexGuard, mpsc};
 use std::time::Instant;
 
 pub struct PlaceWindow {
-    /// The box's HWND, found and kept from the focus.
+    /// The box's HWND, and the look and wait for it.
     side: SideWindow<OverlayWindow>,
     /// The monitor, read at this placing's first pass with the window: `Some(None)` when Windows
     /// didn't say.
