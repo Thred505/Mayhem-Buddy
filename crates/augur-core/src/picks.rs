@@ -518,10 +518,16 @@ impl Tracker {
         let blind = self.no_clicks;
         if let Some(s) = self.screen.as_mut() {
             // A card that went unread since its reroll click counts with the name it had (`was`).
-            let known = || s.slots.iter().zip(&s.was).map(|(a, w)| a.or(w.map(|w| w.id)));
-            let both = || known().zip(slots).filter(|(a, b)| a.is_some() && b.is_some());
-            let changed = both().filter(|(a, b)| a != *b).count();
-            let same = both().filter(|(a, b)| a == *b).count();
+            let (mut changed, mut same) = (0usize, 0);
+            for ((a, w), b) in s.slots.iter().zip(&s.was).zip(slots) {
+                if let (Some(a), Some(b)) = (a.or(w.map(|w| w.id)), b) {
+                    if a == *b {
+                        same += 1;
+                    } else {
+                        changed += 1;
+                    }
+                }
+            }
             // After a hide, which can last minutes, the same screen needs two cards the same, or
             // one and none changed. A screen in view only has to tell a reroll (one card changed)
             // from another screen.
