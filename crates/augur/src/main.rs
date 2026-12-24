@@ -241,6 +241,8 @@ fn updated_to(from: Option<OsString>) -> Option<String> {
 /// The built-in copies are temporaries here, so they are dropped once the data is loaded and don't
 /// stay in memory for the whole session.
 fn load_data(dir: &Path) -> ((DataPack, StylePack, Reasons, Icons), run::Loaded) {
+    // What a crash in a save left in the data folder: Augur's own temporaries only.
+    augur_core::cache::sweep_stale(dir, std::time::SystemTime::now());
     let starter = DataPack::from_json(STARTER).expect("the built-in data pack is valid");
     let (pack, pack_note) = refresh::load_noted(dir, &starter);
     let built_in = built_in_styles();

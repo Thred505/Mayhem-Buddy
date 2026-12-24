@@ -84,7 +84,12 @@ pub fn load_noted(cache_dir: &Path, starter: &DataPack) -> (DataPack, Option<Str
             }
             (c, None)
         }
-        Ok(_) => (starter.clone(), None),
+        // A cache that loses to the starter loses at every start of this build: removed, so the
+        // next start doesn't read it. A newer download is saved as before.
+        Ok(_) => {
+            let _ = std::fs::remove_file(&path);
+            (starter.clone(), None)
+        }
         Err(e) => (starter.clone(), Some(e)),
     }
 }
@@ -117,6 +122,16 @@ impl From<String> for Stop {
     fn from(e: String) -> Stop {
         Stop::Failed(e)
     }
+}
+
+/// The reason kept in `REFUSED_FILE` is cut to this many chars, so the note stays under the 4 KiB
+/// `refused` reads.
+const REFUSED_WHY_CHARS: usize = 900;
+
+/// What `REFUSED_FILE` holds: the seq, this Augur's version and the reason, cut.
+fn refused_note(seq: u64, why: &str) -> String {
+    let why: String = why.chars().take(REFUSED_WHY_CHARS).collect();
+    format!("{seq}\n{}\n{why}\n", env!("CARGO_PKG_VERSION"))
 }
 
 /// The seq in `REFUSED_FILE` and its reason, if the file is there, reads and is this Augur's.
@@ -200,11 +215,7 @@ pub fn apply(
         }
         Err(Stop::Refused(e)) => {
             // Best effort: without the note, the next start only downloads this seq again.
-            let _ = cache::save_file(
-                cache_dir,
-                REFUSED_FILE,
-                format!("{seq}\n{}\n{e}\n", env!("CARGO_PKG_VERSION")).as_bytes(),
-            );
+            let _ = cache::save_file(cache_dir, REFUSED_FILE, refused_note(seq, &e).as_bytes());
             (current, Outcome::Failed(e))
         }
         Err(Stop::Failed(e)) => (current, Outcome::Failed(e)),
@@ -456,6 +467,7 @@ pub(crate) mod tests {
         assert!(matches!(&first, Outcome::Failed(e) if e.contains("lettered cells")), "{first:?}");
         let kept = std::fs::read_to_string(dir.join(REFUSED_FILE)).unwrap();
         assert!(kept.starts_with("19\n") && kept.contains("lettered cells"), "{kept}");
+        assert_eq!(kept, refused_note(19, kept.lines().nth(2).unwrap()), "written as its note");
         let net = letterless(19);
         let (pack, again) = refresh(&net, &sources(), &dir, sample_pack());
         assert!(
@@ -465,6 +477,55 @@ pub(crate) mod tests {
         );
         assert_eq!(net.asked.lock().unwrap().len(), 1, "only latest.json");
         assert_eq!(pack, sample_pack());
+    }
+
+    #[test]
+    fn a_long_refusal_still_fits_its_note_and_is_remembered() {
+        let dir = temp_dir("refresh-refused-long");
+        let why = "é".repeat(5_000); // 10,000 bytes of UTF-8
+        cache::save_file(&dir, REFUSED_FILE, refused_note(19, &why).as_bytes()).unwrap();
+        let (seq, kept) = refused(&dir).expect("the note reads back");
+        assert_eq!(seq, 19);
+        assert_eq!(kept.chars().count(), 900);
+        assert!(std::fs::metadata(dir.join(REFUSED_FILE)).unwrap().len() <= 4096);
+    }
+
+    #[test]
+    fn a_cached_pack_that_loses_to_the_starter_is_removed_and_a_damaged_one_is_kept() {
+        let dir = temp_dir("refresh-load-stale");
+        let starter = sample_pack();
+        let mut older = sample_pack();
+        older.aramhex_seq = 17;
+        std::fs::write(dir.join(CACHE_FILE), older.to_json()).unwrap();
+        assert_eq!(load(&dir, &starter), starter);
+        assert!(!dir.join(CACHE_FILE).exists(), "never used by this build: gone");
+        std::fs::write(dir.join(CACHE_FILE), "not json").unwrap();
+        let (_, note) = load_noted(&dir, &starter);
+        assert!(note.is_some() && dir.join(CACHE_FILE).exists(), "a damaged file stays, named");
+        let mut newer = sample_pack();
+        newer.aramhex_seq = 25;
+        std::fs::write(dir.join(CACHE_FILE), newer.to_json()).unwrap();
+        assert_eq!(load(&dir, &starter), newer);
+        assert!(dir.join(CACHE_FILE).exists(), "a used cache stays");
+    }
+
+    #[test]
+    fn the_start_removes_only_its_own_files_and_never_an_unknown_one() {
+        let dir = temp_dir("data-folder-unknown");
+        let others = ["notes.txt", "pack.json.bak", "styles.json.old", "pack.json.abc.tmp"];
+        for f in others {
+            std::fs::write(dir.join(f), b"x").unwrap();
+        }
+        let mut older = sample_pack();
+        older.aramhex_seq = 17;
+        std::fs::write(dir.join(CACHE_FILE), older.to_json()).unwrap();
+        assert_eq!(load(&dir, &sample_pack()), sample_pack());
+        let hour_on = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        cache::sweep_stale(&dir, hour_on);
+        assert!(!dir.join(CACHE_FILE).exists(), "its own stale file went");
+        for f in others {
+            assert!(dir.join(f).exists(), "{f} is not Augur's: it stays");
+        }
     }
 
     #[test]
@@ -938,6 +999,8 @@ pub(crate) mod tests {
         );
         let mut plain_starter = sample_pack();
         plain_starter.rates.clear();
+        // A losing load removes the file: written again.
+        std::fs::write(dir.join(CACHE_FILE), no_rates.to_json()).unwrap();
         assert_eq!(load(&dir, &plain_starter).aramhex_seq, 25, "unless the starter has none either");
     }
 
@@ -1010,6 +1073,8 @@ pub(crate) mod tests {
         assert_eq!(load(&dir, &sample_pack()), sample_pack());
         let mut plain_starter = sample_pack();
         plain_starter.spells.clear();
+        // A losing load removes the file: written again.
+        std::fs::write(dir.join(CACHE_FILE), cache.to_json()).unwrap();
         assert_eq!(load(&dir, &plain_starter), cache, "unless the starter has none either");
     }
 
@@ -1128,6 +1193,8 @@ pub(crate) mod tests {
         assert_eq!(load(&dir, &sample_pack()), sample_pack());
         let mut plain_starter = sample_pack();
         plain_starter.champion_rates.clear();
+        // A losing load removes the file: written again.
+        std::fs::write(dir.join(CACHE_FILE), cache.to_json()).unwrap();
         assert_eq!(load(&dir, &plain_starter), cache, "unless the starter has none either");
     }
 

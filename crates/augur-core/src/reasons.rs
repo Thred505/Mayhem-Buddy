@@ -214,7 +214,12 @@ pub fn load_noted(cache_dir: &Path, built_in: &Reasons) -> (Reasons, Option<Stri
     });
     match cached {
         Ok((c, note)) if c.version > built_in.version => (c, note),
-        Ok(_) => (built_in.clone(), None),
+        // A file that loses to the built-in one loses at every start of this build: removed, so the
+        // next start doesn't read it. A newer download is saved as before.
+        Ok(_) => {
+            let _ = std::fs::remove_file(&path);
+            (built_in.clone(), None)
+        }
         Err(e) => (built_in.clone(), Some(e)),
     }
 }
@@ -582,6 +587,20 @@ mod tests {
         assert_eq!(load_noted(&dir, &built_in), (built_in.clone(), None), "an older cache is normal");
         std::fs::write(dir.join(REASONS_FILE), sample_reasons(4).to_json()).unwrap();
         assert_eq!(load_noted(&dir, &built_in), (sample_reasons(4), None), "a newer cache is used");
+    }
+
+    #[test]
+    fn a_cached_file_that_loses_to_the_built_in_one_is_removed() {
+        let dir = temp_dir("reasons-load-stale");
+        std::fs::write(dir.join(REASONS_FILE), sample_reasons(2).to_json()).unwrap();
+        assert_eq!(load(&dir, &sample_reasons(3)), sample_reasons(3));
+        assert!(!dir.join(REASONS_FILE).exists());
+        std::fs::write(dir.join(REASONS_FILE), "not json").unwrap();
+        load(&dir, &sample_reasons(3));
+        assert!(dir.join(REASONS_FILE).exists(), "a damaged file stays");
+        std::fs::write(dir.join(REASONS_FILE), sample_reasons(4).to_json()).unwrap();
+        assert_eq!(load(&dir, &sample_reasons(3)), sample_reasons(4));
+        assert!(dir.join(REASONS_FILE).exists());
     }
 
     #[test]

@@ -5,7 +5,7 @@
 
 use std::io::{self, Read, Write};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// A file as a log or an error names it: its name alone, since its folder can carry the account
 /// name. A path with no name is written as it is.
@@ -98,6 +98,47 @@ fn save_with(dir: &Path, name: &str, bytes: &[u8], how: Retry) -> Result<(), Str
     write_whole(&dir.join(temp_name(name)), &dir.join(name), bytes, how).map_err(|e| e.to_string())
 }
 
+/// A temporary this old is no save in progress: a save takes milliseconds.
+pub const STALE_TMP: Duration = Duration::from_secs(60);
+
+/// The files Augur keeps in its data folder: the only names whose temporaries the start sweeps.
+pub const DATA_FILES: [&str; 5] = [
+    crate::refresh::CACHE_FILE,
+    crate::refresh::REFUSED_FILE,
+    crate::styles::STYLES_FILE,
+    crate::styles::ICONS_FILE,
+    crate::reasons::REASONS_FILE,
+];
+
+/// `file` is a temporary a save of `name` makes (`{name}.{pid}.tmp`) or an older build made
+/// (`{name}.tmp`).
+fn temp_of(file: &str, name: &str) -> bool {
+    let Some(rest) = file.strip_prefix(name) else { return false };
+    rest == ".tmp"
+        || rest
+            .strip_prefix('.')
+            .and_then(|r| r.strip_suffix(".tmp"))
+            .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Remove the temporaries of `DATA_FILES` in `dir` (`temp_of`) last written `STALE_TMP` or more
+/// before `now`: what a crash in a save left. Any other file stays, whatever its name. Younger
+/// temporaries may be another Augur's save in progress, and one dated after `now` (the clock set
+/// back) is left too. Best effort: a folder that can't be read, or a file that can't be removed,
+/// stays as it is. How many went.
+pub fn sweep_stale(dir: &Path, now: SystemTime) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    let stale = |e: &std::fs::DirEntry| {
+        let file = e.file_name().to_string_lossy().into_owned();
+        DATA_FILES.iter().any(|name| temp_of(&file, name))
+            && e.metadata().is_ok_and(|m| {
+                m.is_file()
+                    && m.modified().is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age >= STALE_TMP))
+            })
+    };
+    entries.flatten().filter(|e| stale(e) && std::fs::remove_file(e.path()).is_ok()).count()
+}
+
 fn sweep(dir: &Path, name: &str) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let old = format!("{name}.tmp");
@@ -176,6 +217,47 @@ mod tests {
         assert!(temps(&dir).is_empty());
         save_file(&dir, "icons.bin", b"x").unwrap();
         assert_eq!(std::fs::read(dir.join("icons.bin")).unwrap(), b"x");
+    }
+
+    /// A file at `path` last written `ago` before `now`.
+    fn dated(path: &Path, now: std::time::SystemTime, ago: std::time::Duration) {
+        std::fs::write(path, b"x").unwrap();
+        let f = std::fs::File::options().write(true).open(path).unwrap();
+        f.set_modified(now - ago).unwrap();
+    }
+
+    #[test]
+    fn the_start_sweeps_only_augur_s_own_temporaries_older_than_a_minute() {
+        let dir = temp_dir("cache-sweep-stale");
+        let now = std::time::SystemTime::now();
+        let min = std::time::Duration::from_secs(60);
+        dated(&dir.join("pack.json.123.tmp"), now, min * 2); // a crash's leftover
+        dated(&dir.join("icons.bin.9.tmp"), now, min); // exactly a minute: stale
+        dated(&dir.join("reasons.json.tmp"), now, min * 3); // an older build's fixed temporary
+        dated(&dir.join("styles.json.77.tmp"), now, std::time::Duration::from_secs(5)); // a save in progress
+        // Not Augur's temporaries, however old: they stay.
+        for other in ["pack.json", "notes.tmp", "pack.json.abc.tmp", "pack.json.bak", "other.json.12.tmp"] {
+            dated(&dir.join(other), now, min * 10);
+        }
+        std::fs::create_dir_all(dir.join("old.tmp")).unwrap(); // a folder
+        let ahead = dir.join("aramhex-refused.txt.5.tmp");
+        std::fs::write(&ahead, b"x").unwrap();
+        // The clock set back: written "after" now.
+        std::fs::File::options().write(true).open(&ahead).unwrap().set_modified(now + min).unwrap();
+        assert_eq!(sweep_stale(&dir, now), 3);
+        let mut left = temps(&dir);
+        left.sort();
+        let kept = [
+            "aramhex-refused.txt.5.tmp",
+            "notes.tmp",
+            "old.tmp",
+            "other.json.12.tmp",
+            "pack.json.abc.tmp",
+            "styles.json.77.tmp",
+        ];
+        assert_eq!(left, kept);
+        assert!(dir.join("pack.json").exists() && dir.join("pack.json.bak").exists());
+        assert_eq!(sweep_stale(&dir.join("none"), now), 0, "no folder: nothing, no panic");
     }
 
     const QUICK: Retry = Retry { tries: 3, pause: std::time::Duration::from_millis(30) };

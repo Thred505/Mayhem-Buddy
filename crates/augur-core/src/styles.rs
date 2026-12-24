@@ -874,7 +874,12 @@ pub fn load_noted(cache_dir: &Path, starter: &StylePack) -> (StylePack, Option<S
         {
             (c, None, warnings)
         }
-        Ok(_) => (starter.clone(), None, Vec::new()),
+        // A list that loses to the built-in one loses at every start of this build: removed, so the
+        // next start doesn't read it. A newer download is saved as before.
+        Ok(_) => {
+            let _ = std::fs::remove_file(&path);
+            (starter.clone(), None, Vec::new())
+        }
         Err(e) => (starter.clone(), Some(e), Vec::new()),
     }
 }
@@ -894,12 +899,22 @@ pub fn load_icons_noted(cache_dir: &Path, starter: &Icons, list_version: u64) ->
     let cached = cache::read_capped(&path, MAX_ICONS_BYTES)
         .and_then(|b| Icons::decode(&b).map_err(|e| format!("cached {ICONS_FILE} refused: {e}")));
     match cached {
-        Ok(c) if c.version != list_version => {
-            let note = format!("cached {ICONS_FILE} is v{}, the list is v{list_version}", c.version);
-            (starter.clone(), Some(note))
+        Ok(c) => {
+            // No newer than the built-in icons: this build never uses them, so they're removed and
+            // the next start doesn't read them. Newer ones for another list are kept: that list may
+            // load at the next start.
+            if c.version <= starter.version {
+                let _ = std::fs::remove_file(&path);
+            }
+            if c.version != list_version {
+                let note = format!("cached {ICONS_FILE} is v{}, the list is v{list_version}", c.version);
+                (starter.clone(), Some(note))
+            } else if c.version > starter.version {
+                (c, None)
+            } else {
+                (starter.clone(), None)
+            }
         }
-        Ok(c) if c.version > starter.version => (c, None),
-        Ok(_) => (starter.clone(), None),
         Err(e) => (starter.clone(), Some(e)),
     }
 }
@@ -1694,6 +1709,37 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_cached_list_that_loses_to_the_built_in_one_is_removed() {
+        let dir = temp_dir("styles-load-stale");
+        std::fs::write(dir.join(STYLES_FILE), sample_styles(3).to_json()).unwrap();
+        assert_eq!(load(&dir, &sample_styles(3)), sample_styles(3));
+        assert!(!dir.join(STYLES_FILE).exists());
+        std::fs::write(dir.join(STYLES_FILE), "not json").unwrap();
+        load(&dir, &sample_styles(3));
+        assert!(dir.join(STYLES_FILE).exists(), "a damaged file stays");
+    }
+
+    #[test]
+    fn cached_icons_no_newer_than_the_built_in_ones_are_removed_and_newer_ones_kept() {
+        let dir = temp_dir("icons-load-stale");
+        // As a real log had it: cached icons older than the built-in ones and the list.
+        std::fs::write(dir.join(ICONS_FILE), sample_icons(2).encode()).unwrap();
+        let (icons, note) = load_icons_noted(&dir, &sample_icons(3), 3);
+        assert_eq!(
+            (icons, note.as_deref()),
+            (sample_icons(3), Some("cached icons.bin is v2, the list is v3"))
+        );
+        assert!(!dir.join(ICONS_FILE).exists(), "gone: the next start has no note");
+        // Newer than the built-in ones, for another list: kept, as that list may load next start.
+        std::fs::write(dir.join(ICONS_FILE), sample_icons(4).encode()).unwrap();
+        load_icons_noted(&dir, &sample_icons(3), 5);
+        assert!(dir.join(ICONS_FILE).exists());
+        std::fs::write(dir.join(ICONS_FILE), b"junk").unwrap();
+        load_icons_noted(&dir, &sample_icons(3), 3);
+        assert!(dir.join(ICONS_FILE).exists(), "a damaged file stays");
+    }
+
+    #[test]
     fn cached_icons_for_this_list_version_are_used() {
         let dir = temp_dir("icons-load-match");
         std::fs::write(dir.join(ICONS_FILE), sample_icons(5).encode()).unwrap();
@@ -1918,6 +1964,8 @@ pub(crate) mod tests {
         std::fs::write(dir.join(STYLES_FILE), without_spell_names(4).to_json()).unwrap();
         assert_eq!(load(&dir, &sample_styles(3)), sample_styles(3));
         let plain = without_spell_names(3);
+        // A losing load removes the file: written again.
+        std::fs::write(dir.join(STYLES_FILE), without_spell_names(4).to_json()).unwrap();
         assert_eq!(load(&dir, &plain).version, 4, "unless the built-in list has none either");
     }
 
