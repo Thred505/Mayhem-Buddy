@@ -375,6 +375,12 @@ c=$(jq '.champions | length' "$tmp/after/starter.json")
 echo '{' >"$tmp/before/starter.json"
 files_out
 saw "an unreadable old pack: its counts are none" fail "FAIL 7 counts: starter.json .champions | length isn't a whole number (none -> $c)"
+# An old pack of two JSON documents gives a line of counts for each: none on its side too.
+fresh
+jq -c . "$tmp/before/starter.json" >"$tmp/x.json"
+cat "$tmp/x.json" "$tmp/x.json" >"$tmp/before/starter.json"
+files_out
+saw "an old pack of two documents: its counts are none" fail "FAIL 7 counts: starter.json .champions | length isn't a whole number (none -> $c)"
 fresh
 jqa starter.json '.tiers |= with_entries(select(.key | tonumber % 5 != 0))'
 expect_fail "a fifth of the tier rows gone" 7 files
@@ -409,6 +415,8 @@ traps_case 5 0
 saw "five traps gone FAIL" fail "FAIL $traprow fell from 5 to 0 (arammayhem's trap label moved, or its combos file read empty)"
 traps_case 4 0
 saw "four traps gone only WARNs" pass "WARN $traprow fell from 4 to 0 (more than 25%)"
+traps_case 5 1
+saw "five traps down to one only WARNs" pass "WARN $traprow fell from 5 to 1 (more than 25%)"
 fresh
 jqb styles.json 'del(.traps)'
 jqa styles.json 'del(.traps) | .version += 1'
@@ -421,6 +429,12 @@ jqa styles.json '.traps = true | .version += 1'
 icons_v "$(jq .version "$tmp/after/styles.json")"
 files_out
 saw "traps not a map FAIL" fail "FAIL $traprow isn't a whole number ($n -> none)"
+fresh
+jqb styles.json '.traps = true'
+jqa styles.json '.version += 1'
+icons_v "$(jq .version "$tmp/after/styles.json")"
+files_out
+saw "old traps not a map FAIL" fail "FAIL $traprow isn't a whole number (none -> $n)"
 fresh
 jqa styles.json '.styles |= map(select(.id != "archmage-loop")) | .version += 1'
 icons_v "$(jq .version "$tmp/after/styles.json")"

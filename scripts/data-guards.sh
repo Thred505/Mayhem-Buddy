@@ -375,7 +375,8 @@ files_mode() {
   }
   # counts_in <file> <dir> <filter>...: each filter's whole number, one jq run; "none" for a filter that
   # fails or gives anything else (each sits in its own try), and for all of them when jq can't read the
-  # file, so a bad field can't shift another into its place.
+  # file or gives other than one line (a file of two JSON documents, a filter with no output or two), so
+  # a bad field can't shift another into its place.
   counts_in() {
     local file=$1 dir=$2 prog out
     shift 2
@@ -385,7 +386,7 @@ files_mode() {
     out=$(jq -r "$prog" "$dir/$file" 2>/dev/null) || out=
     local -a n
     read -ra n <<<"$out"
-    if ((${#n[@]} == $#)); then echo "$out"; else printf 'none %.0s' "$@"; fi
+    if ((${#n[@]} == $#)) && [[ $out != *$'\n'* ]]; then echo "$out"; else printf 'none %.0s' "$@"; fi
   }
   local old new k
   local -a pb pa lb la
