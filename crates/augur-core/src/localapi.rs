@@ -29,20 +29,41 @@ pub fn connect_share(deadline: Duration) -> Duration {
     deadline / 3
 }
 
+/// A refused connect's words: nothing listens on the port (League closed, or the game not up yet).
+pub const REFUSED: &str = "connection refused";
+/// The start of a failed TLS handshake's words, before rustls's reason.
+pub const TLS: &str = "TLS: ";
+/// The start of a request that ran out its deadline's words, and of a connect that ran out its share's.
+pub const TIMED_OUT: &str = "timed out after";
+pub const NO_CONNECT: &str = "couldn't connect within";
+
 /// The error of a request that ran out its deadline.
 pub fn timed_out_after(deadline: Duration) -> String {
-    format!("timed out after {} ms", deadline.as_millis())
+    format!("{TIMED_OUT} {} ms", deadline.as_millis())
 }
 
 /// The error of a connect that ran out its share of the deadline.
 pub fn no_connect_within(within: Duration) -> String {
-    format!("couldn't connect within {} ms", within.as_millis())
+    format!("{NO_CONNECT} {} ms", within.as_millis())
 }
 
-/// A failed connect in Augur's words when it ran out its share, so a count of them doesn't hang on
-/// the system's wording; any other failure as the system says it.
+/// A failed connect in Augur's words when it ran out its share or was refused, so a count of them
+/// doesn't hang on the system's wording; any other failure as the system says it.
 fn connect_failed(e: &io::Error, within: Duration) -> String {
-    if e.kind() == io::ErrorKind::TimedOut { no_connect_within(within) } else { e.to_string() }
+    match e.kind() {
+        io::ErrorKind::TimedOut => no_connect_within(within),
+        io::ErrorKind::ConnectionRefused => REFUSED.to_string(),
+        _ => e.to_string(),
+    }
+}
+
+/// A failed write in Augur's words when TLS failed (the handshake runs at the first write): `TLS` and
+/// rustls's reason; any other as the system says it.
+fn io_failed(e: &io::Error) -> String {
+    match e.get_ref().and_then(|inner| inner.downcast_ref::<rustls::Error>()) {
+        Some(tls) => format!("{TLS}{tls}"),
+        None => e.to_string(),
+    }
 }
 
 const RIOT_ROOT: &[u8] = include_bytes!("../certs/riotgames.pem");
@@ -140,7 +161,7 @@ impl LocalApi {
             "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\n{content}{auth}Connection: close\r\n\r\n{}",
             body.unwrap_or_default()
         );
-        tls.write_all(request.as_bytes()).map_err(|e| fail(e.to_string()))?;
+        tls.write_all(request.as_bytes()).map_err(|e| fail(io_failed(&e)))?;
         read_response(&mut tls).map_err(fail)
     }
 }
@@ -595,7 +616,7 @@ mod tests {
         let ran_out = io::Error::from(io::ErrorKind::TimedOut);
         assert_eq!(connect_failed(&ran_out, ms(250)), "couldn't connect within 250 ms");
         let refused = io::Error::from(io::ErrorKind::ConnectionRefused);
-        assert_eq!(connect_failed(&refused, ms(250)), refused.to_string());
+        assert_eq!(connect_failed(&refused, ms(250)), REFUSED);
     }
 
     /// Hands out its bytes `step` at a time at most, as a socket can.
@@ -1053,6 +1074,8 @@ mod tests {
         // First, so the next message can print the error.
         assert!(!err.contains("secret-pw"), "the error holds the password");
         assert!(err.starts_with(&format!("127.0.0.1:{port}/x: ")), "{err}");
+        assert!(err.contains(&format!(": {TLS}")), "{err}");
+        assert!(err.contains("isn't signed by Riot's root"), "{err}");
     }
 
     #[test]
@@ -1060,6 +1083,7 @@ mod tests {
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let err = LocalApi::new().get(port, "/x", None, SLOW).unwrap_err();
         assert!(err.starts_with(&format!("127.0.0.1:{port}/x: ")), "{err}");
+        assert!(err.ends_with(&format!(": {REFUSED}")), "{err}");
     }
 
     /// `get` gave up at QUICK's deadline, counted from `start`: not before it, nor long after.
