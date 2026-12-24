@@ -689,3 +689,31 @@ fn a_client_found_before_it_answered_is_checked_at_the_game_s_start() {
     assert!(log.contains("Data from 16.22; the game is on 16.23.734.6363\n"), "{log}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_update_that_stopped_on_an_error_says_so_on_one_line() {
+    let dir = logs_dir("update-panic");
+    let ocr = FakeOcr(None);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let caught = |f: fn()| std::panic::catch_unwind(f).unwrap_err();
+    r.take(update_stopped(caught(|| panic!("boom\n  at the icons\n")).as_ref()));
+    let log = read_log(&dir, "augur.log");
+    assert!(
+        log.contains("The startup update stopped on an error: boom; at the icons; what hadn't arrived stays as it was\n"),
+        "{log}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_panic_s_message_is_its_text() {
+    let caught = |f: fn()| std::panic::catch_unwind(f).unwrap_err();
+    assert_eq!(panic_message(caught(|| panic!("boom")).as_ref()), "boom");
+    assert_eq!(panic_message(caught(|| panic!("boom {}", 2)).as_ref()), "boom 2");
+    assert_eq!(panic_message(caught(|| std::panic::panic_any(7_u8)).as_ref()), "unknown error");
+    let FromUpdate::Failed(long) = update_stopped(caught(|| panic!("{}", "x".repeat(300))).as_ref()) else {
+        panic!("not Failed")
+    };
+    assert_eq!(long.chars().count(), 200);
+}

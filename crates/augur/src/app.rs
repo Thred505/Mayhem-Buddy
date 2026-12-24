@@ -743,10 +743,12 @@ fn start_workers(
                         }
                         let _ = tx.send(FromUpdate::Rest(u));
                     }
-                    // The window moves on as if offline; the game loop keeps the data it has.
-                    Err(_) => {
+                    // The window moves on as if offline; the game loop keeps the data it has, and names
+                    // the panic in augur.log.
+                    Err(payload) => {
                         Shared::lock(&shared).startup.finish(Finish::Offline { saved_patch }, Instant::now());
                         ctx.request_repaint_of(ViewportId::ROOT);
+                        let _ = tx.send(crate::run::update_stopped(payload.as_ref()));
                     }
                 }
             })

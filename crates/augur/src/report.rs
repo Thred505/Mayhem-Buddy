@@ -50,14 +50,16 @@ pub fn keep_newest(dir: &Path, prefix: &str, suffix: &str, keep: usize) -> Resul
     Ok(())
 }
 
+/// `message` on one line: its lines trimmed, the empty ones dropped, joined with "; ".
+pub fn one_line(message: &str) -> String {
+    message.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("; ")
+}
+
 /// The augur.log line for a panic: its thread, where it happened, and its message on one line.
 pub fn panic_line(thread: Option<&str>, at: Option<(&str, u32)>, message: Option<&str>) -> String {
     let who = thread.map_or_else(|| "A thread".to_string(), |name| format!("The {name} thread"));
     let place = at.map_or_else(String::new, |(file, line)| format!(" at {file}:{line}"));
-    let message = match message {
-        Some(m) => m.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("; "),
-        None => "(no message)".to_string(),
-    };
+    let message = message.map_or_else(|| "(no message)".to_string(), one_line);
     format!("{who} panicked{place}: {message}")
 }
 

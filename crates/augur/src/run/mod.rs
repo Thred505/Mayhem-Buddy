@@ -217,6 +217,22 @@ pub trait Env {
 pub enum FromUpdate {
     Pack(DataPack, Outcome),
     Rest(Updated),
+    /// The update stopped on a panic, with its message on one line: the window reads it as offline.
+    Failed(String),
+}
+
+/// The text a panic carried, or "unknown error".
+pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|m| m.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown error".to_string())
+}
+
+/// What the update thread sends when it panicked: the message on one line, 200 characters at most.
+pub fn update_stopped(payload: &(dyn std::any::Any + Send)) -> FromUpdate {
+    FromUpdate::Failed(crate::report::one_line(&panic_message(payload)).chars().take(200).collect())
 }
 
 /// A finished game waiting for the match history.
@@ -795,6 +811,9 @@ impl<'a> Runner<'a> {
                     ));
                 }
             }
+            FromUpdate::Failed(msg) => self.say(&format!(
+                "The startup update stopped on an error: {msg}; what hadn't arrived stays as it was"
+            )),
         }
     }
 
