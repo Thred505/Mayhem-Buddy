@@ -190,7 +190,8 @@ impl ApiFail {
             .is_some_and(|at| self.real_reads >= SAY_READS && now.saturating_duration_since(at) >= SAY_AFTER);
         let loading_due =
             self.reads >= SAY_READS && now.saturating_duration_since(since) >= LOADING_SAY_AFTER;
-        if !(real_due || loading_due) {
+        // A run held back by the game's ten lines stays unsaid, so the next game opens it.
+        if !(real_due || loading_due) || self.lines >= LINES_A_GAME {
             return None;
         }
         let bit = f.kind.bit();
@@ -210,7 +211,7 @@ impl ApiFail {
             return None;
         }
         self.said |= bit;
-        self.line(format!("{}: still no answer it can read: {}", self.api, f.words))
+        self.line(format!("{}: still no answer Augur can read: {}", self.api, f.words))
     }
 
     /// Drop the run without a line: the client closed or restarted, or a new game's Live Client.
@@ -317,7 +318,7 @@ mod tests {
         assert_eq!(fail(&mut f, &refused, 12_000), None, "that kind is said");
         assert_eq!(
             fail(&mut f, &status, 14_000).as_deref(),
-            Some("League client: still no answer it can read: error status 503")
+            Some("League client: still no answer Augur can read: error status 503")
         );
         assert_eq!(fail(&mut f, &status, 16_000), None);
         assert_eq!(
@@ -339,7 +340,7 @@ mod tests {
         assert_eq!(fail(&mut f, &status, 44_000), None, "both are said");
         assert_eq!(
             fail(&mut f, &tls, 46_000).as_deref(),
-            Some(&*format!("League client: still no answer it can read: {AT}{TLS}bad"))
+            Some(&*format!("League client: still no answer Augur can read: {AT}{TLS}bad"))
         );
         assert!(f.good(at(t0, 48_000)).is_some());
         // A run under 10 s, then its end: nothing.
@@ -448,5 +449,34 @@ mod tests {
             ms += 2_000;
         }
         assert_eq!(lines.len(), 11, "a new game says again");
+    }
+
+    #[test]
+    fn a_run_past_the_cap_is_said_in_the_next_game_before_its_end() {
+        let t0 = Instant::now();
+        let mut f = ApiFail::new("League client");
+        let refused = err(REFUSED);
+        let mut ms = 0;
+        for _ in 0..5 {
+            for _ in 0..6 {
+                f.failed(session_failure(&refused), at(t0, ms));
+                ms += 2_000;
+            }
+            assert!(f.good(at(t0, ms)).is_some());
+            ms += 2_000;
+        }
+        // Ten lines said: a run now is held back, and goes on past the next game's start (the League
+        // client's run isn't dropped there).
+        for _ in 0..6 {
+            assert_eq!(f.failed(session_failure(&refused), at(t0, ms)), None);
+            ms += 2_000;
+        }
+        f.new_game();
+        let opening = f.failed(session_failure(&refused), at(t0, ms));
+        assert!(
+            opening.as_deref().is_some_and(|l| l.starts_with("League client: couldn't read an answer for 12 s (7 reads): ")),
+            "{opening:?}"
+        );
+        assert!(f.good(at(t0, ms + 2_000)).is_some_and(|l| l.contains("answering again")));
     }
 }
