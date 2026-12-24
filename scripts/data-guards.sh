@@ -23,6 +23,9 @@
 #      build again.
 #      AramHex "… has a win rate of …; not taking it": the seq's own file is bad. Wait for
 #      AramHex's next seq.
+#      "CommunityDragon champion files: only … read with spell tags, and … (a renamed field?)" stops
+#      the build: compare one champion file with what crates/augur-data/src/bins.rs reads, and fix
+#      the reader in a reviewed commit of its own on main.
 #      "Data Dragon is on X and CommunityDragon on Y" stops it too: wait a day, or pass
 #      --patch-mix and say so in the hand-over.
 #      A "Card text changed: <style id> (…)" line means that style ships its card names in place

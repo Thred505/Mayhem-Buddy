@@ -763,6 +763,8 @@ class Classify(unittest.TestCase):
              "file is skipped)", "false"),
             (f"error: CommunityDragon champion file for Ahri: {bin_url}: http status: 503; stopping (only a missing "
              "file is skipped)", "true"),
+            ("error: CommunityDragon champion files: only 0 of 173 read with spell tags, and 173 of the files read "
+             "have no tags on Q, W, E or R (a renamed field?); stopping", "false"),
             ("error: arammeta: https://example.org/refs: http status: 404; arammeta: "
              "https://example.org/tier-list.json: http status: 503 (pinned with --arammeta-commit, so the build stops)",
              "true"),
@@ -789,6 +791,9 @@ class Classify(unittest.TestCase):
         r.append("coverage.txt", "  SHARED Lucian [NEW] auto-lucian-vulnerability-big-shot ~ lucian-crit-culling: "
                                  "Vulnerability, Big Shot")
         self.stops(r, "no spell tags", "auto-lucian-vulnerability-big-shot", transient="false")
+        r = Report(self)
+        r.append("build.txt", "reasons: Ahri: no spell tags (its file has none on Q, W, E or R); only hand lines for it")
+        self.stops(r, "its file has none on Q, W, E or R", transient="false")
         r = Report(self)
         r.fail_build("Spell pairs: 99", "error: https://example.org/x.json: http status: 503")
         self.stops(r, "Spell pairs: 99", transient="false")
