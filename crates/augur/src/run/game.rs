@@ -40,8 +40,10 @@ impl<'a> Runner<'a> {
         };
         // What memory the game starts from: champion select's share shows against the last end.
         let before = env.resources();
+        // And what memory is made of then: the one walk taken at the same point of every game.
+        let walk = before.and_then(|_| env.memory());
         if let Some(held) = before {
-            self.say(&crate::resources::start_line(&held, self.last_end.as_ref()));
+            self.say(&crate::resources::start_line(&held, self.last_end.as_ref(), walk.as_ref()));
         }
         // This game's OCR engine, made now, in the loading screen, so its first cards are read
         // warm: none is held between games (`game_ended`), except one a lost session's end kept for
@@ -53,6 +55,8 @@ impl<'a> Runner<'a> {
             self.say(&line);
         }
         self.last_ocr = None;
+        // A game again within the second after an end: that end's walk would land in it.
+        self.after_end = None;
         if self.reading_off {
             self.say(CARD_READER_OFF);
         }
@@ -188,6 +192,7 @@ impl<'a> Runner<'a> {
         self.carried = id.map(|id| (id, tracker.for_restart(), counts));
         (self.next_scan, self.fast_until, self.fullscreen, self.failing_since) = (None, None, false, None);
         self.game_window = None;
+        self.after_end = Some(now + WALK_AFTER);
         // The game's clock, if the starting items never said it. Nothing after a game's end reads
         // them; a window left showing would wake the loop at its cap and log its end.
         self.say_clock(None);

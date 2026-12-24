@@ -73,6 +73,7 @@ impl<'a> Runner<'a> {
         self.champ_select = on;
         self.next_lobby = now;
         if !on {
+            self.after_champ = Some(now + WALK_AFTER);
             (self.spells, self.spells_champion) = (None, None);
             (self.client, self.spells_said, self.panel_said) = (None, None, None);
             self.set = None;

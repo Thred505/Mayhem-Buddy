@@ -1,12 +1,14 @@
 //! The overlay window's HWND. eframe makes the window (`augur_ui::shell::overlay_viewport`); this
 //! finds it, keeps it from ever taking the focus, asks Windows to keep it out of screen captures,
 //! and places, shows and hides it, with no line, shadow or rounded corners around it. It remembers
-//! what it did last, so asking again for the same costs nothing. Use it on the UI thread only.
+//! what it did last, so asking again for the same costs nothing. Use it on the UI thread only, but
+//! `seen`, which only reads.
 
 use crate::exclude::{Affinity, Outcome};
 use crate::place;
 use augur_core::geometry::Rect;
 use augur_ui::shell::OverlayAt;
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 use windows::Wdk::System::SystemServices::RtlGetVersion;
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
@@ -31,6 +33,22 @@ use windows::core::HSTRING;
 const KEPT: WINDOW_EX_STYLE = WINDOW_EX_STYLE(WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0);
 /// At most this many windows with the overlay's class and title are looked through.
 const LOOK_AT: usize = 16;
+
+/// The overlay window's HWND, for the memory readings on the game loop's thread (`seen`); 0 until it's found.
+static OVERLAY_HWND: AtomicIsize = AtomicIsize::new(0);
+
+/// The overlay window now, from any thread: neither call sends it a message. `None` before it was found, or
+/// when Windows can't say.
+pub fn seen() -> Option<crate::resources::OverlaySeen> {
+    let hwnd = HWND(OVERLAY_HWND.load(Ordering::Relaxed) as *mut _);
+    if hwnd.0.is_null() {
+        return None;
+    }
+    let mut size = RECT::default();
+    unsafe { GetClientRect(hwnd, &raw mut size) }.ok()?;
+    let shown = unsafe { IsWindowVisible(hwnd) }.as_bool();
+    Some(crate::resources::OverlaySeen { shown, w: size.right - size.left, h: size.bottom - size.top })
+}
 
 pub struct OverlayWindow {
     /// The HWND, as a number: egui's callback that holds this has to be `Send`.
@@ -100,6 +118,11 @@ impl OverlayWindow {
 
     fn hwnd(&self) -> HWND {
         HWND(self.hwnd as *mut _)
+    }
+
+    /// This is the overlay window: the memory readings say whether it's shown, and its size (`seen`).
+    pub fn keep_for_readings(&self) {
+        OVERLAY_HWND.store(self.hwnd, Ordering::Relaxed);
     }
 
     /// Keep the window from ever taking League's focus, make it see-through, and ask for no shadow

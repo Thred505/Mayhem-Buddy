@@ -68,6 +68,9 @@ use start::dead_line;
 const CLIENT_EVERY: Duration = Duration::from_secs(5);
 /// Ask the client's gameflow session, and the game's Live Client API, this often.
 const POLL_EVERY: Duration = Duration::from_secs(2);
+/// The walks after a game's end and after a Mayhem champion select wait this long, for the overlay or the
+/// spells window to have gone.
+const WALK_AFTER: Duration = Duration::from_secs(1);
 /// While you're dead, ask the Live Client API this often instead: a respawn is seen within about
 /// this long, and the tracker's 15 s after it count from then.
 const DEAD_POLL_EVERY: Duration = Duration::from_millis(500);
@@ -382,6 +385,10 @@ pub struct Runner<'a> {
     resources_said: Option<Resources>,
     /// The last game's end as it was left, for the next game's start line.
     last_end: Option<Resources>,
+    /// When to walk memory again after the last game's end, and after the last Mayhem champion select:
+    /// `WALK_AFTER` on, once.
+    after_end: Option<Instant>,
+    after_champ: Option<Instant>,
     /// When a look last ran OCR this game.
     last_ocr: Option<Instant>,
     /// The last game's session was lost and its OCR engine kept for the same game started again:
@@ -566,6 +573,8 @@ impl<'a> Runner<'a> {
             games: 0,
             resources_said: None,
             last_end: None,
+            after_end: None,
+            after_champ: None,
             last_ocr: None,
             engine_kept: false,
             carried: None,
@@ -1014,6 +1023,7 @@ impl<'a> Runner<'a> {
         self.follow_pick();
         self.check_history(env, now);
         self.follow_idle(env, now);
+        self.say_walks(env, now);
         let status = self.status();
         if self.shown != Some(status) {
             self.shown = Some(status);
@@ -1025,6 +1035,24 @@ impl<'a> Runner<'a> {
         self.say_shrunk(&published);
         self.ink.at(&published, now);
         self.next_due(now)
+    }
+
+    /// A second after a game's end, and after a Mayhem champion select, what memory is made of once more, with the
+    /// overlay or the spells window gone: the readings then compare game to game. Said only when the system says
+    /// both, as the game's end does.
+    fn say_walks(&mut self, env: &mut dyn Env, now: Instant) {
+        for (champ, head) in [(false, "Memory a second after the game's end"), (true, "Memory after champion select")] {
+            let due = if champ { &mut self.after_champ } else { &mut self.after_end };
+            if due.is_none_or(|at| now < at) {
+                continue;
+            }
+            *due = None;
+            if let Some(m) = env.memory()
+                && let Some(held) = env.resources()
+            {
+                self.say(&crate::resources::walk_line(head, &held, &m));
+            }
+        }
     }
 
     /// Count the time with no Mayhem game and no Mayhem champion select up; at each of its marks
@@ -1070,6 +1098,9 @@ impl<'a> Runner<'a> {
         }
         if let Some(h) = &self.history {
             next = next.min(h.at);
+        }
+        for at in [self.after_end, self.after_champ].into_iter().flatten() {
+            next = next.min(at);
         }
         if let Some(scan) = self.next_scan {
             next = next.min(scan);

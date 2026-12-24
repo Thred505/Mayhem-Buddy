@@ -590,6 +590,7 @@ impl OverlayState {
         match OverlayWindow::find(augur_ui::shell::OVERLAY_TITLE) {
             Some(mut window) => match window.protect() {
                 Ok(()) => {
+                    window.keep_for_readings();
                     self.window = Some(window);
                     self.exclude(now);
                 }

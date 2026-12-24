@@ -290,6 +290,7 @@ pub fn memory() -> crate::resources::Memory {
         m.ram = Some(c.PrivateWorkingSetSize as u64);
     }
     m.atlas = crate::resources::atlas();
+    m.overlay = overlay::seen();
     m.read = started.elapsed();
     m
 }

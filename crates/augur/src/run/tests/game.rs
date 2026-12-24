@@ -691,6 +691,7 @@ fn split() -> Memory {
         heaps: 3,
         handles: 412,
         atlas: Some((16384, 64)),
+        overlay: None,
         ram: None,
         read: Duration::from_millis(3),
     }
@@ -756,7 +757,7 @@ fn the_start_line_follows_mayhem_game_started_and_is_said_once_a_game() {
     let mut env = FakeEnv { lock: Some(lock()), resources: Some(first), ..FakeEnv::default() };
     env.session("InProgress", 2400, 77);
     tick_until(&mut r, &mut env, t0, 0, 2_000);
-    let line = crate::resources::start_line(&first, None);
+    let line = crate::resources::start_line(&first, None, None);
     let (game, augur) = (this_game(&dir), read_log(&dir, "augur.log"));
     assert_eq!((game.matches(&line).count(), augur.matches(&line).count()), (1, 1), "{augur}");
     // Right after the game's start.
@@ -781,7 +782,7 @@ fn the_start_line_follows_mayhem_game_started_and_is_said_once_a_game() {
     tick_until(&mut r, &mut env, t0, 13_000, 15_000);
     let augur = read_log(&dir, "augur.log");
     assert_eq!(augur.matches("Memory at the game's start").count(), 3, "{augur}");
-    assert!(augur.contains(&crate::resources::start_line(&second, Some(&first))), "{augur}");
+    assert!(augur.contains(&crate::resources::start_line(&second, Some(&first), None)), "{augur}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -820,32 +821,159 @@ fn the_memory_line_follows_the_resources_line_once_a_game() {
 }
 
 #[test]
-fn no_memory_lines_when_the_system_doesnt_say() {
+fn no_memory_lines_or_walks_when_the_system_doesnt_say() {
     let dir = logs_dir("memory-none");
     let ocr = FakeOcr(Some(vec![]));
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
-    // No resources: none of the lines, whatever the split would say.
+    // No resources: none of the lines, whatever the split would say, and no walk a second after the end
+    // (ticked past it).
     let mut env = FakeEnv { lock: Some(lock()), memory: Some(split()), ..FakeEnv::default() };
     env.session("InProgress", 2400, 77);
     tick_until(&mut r, &mut env, t0, 0, 4_000);
     env.session("EndOfGame", 2400, 77);
-    tick_until(&mut r, &mut env, t0, 4_000, 6_000);
+    tick_until(&mut r, &mut env, t0, 4_000, 8_000);
     let augur = read_log(&dir, "augur.log");
     assert!(augur.contains("Game over."), "{augur}");
-    for text in ["Memory at the game's start", "Resources at the game's end", "Memory after the trim"] {
+    for text in [
+        "Memory at the game's start",
+        "Resources at the game's end",
+        "Memory after the trim",
+        "Memory a second after",
+    ] {
         assert!(!augur.contains(text), "{text:?} in {augur}");
     }
-    // Resources but no split: the start and Resources lines, no memory line.
+    // Resources but no split: the start and Resources lines, no memory line and no walk.
     (env.resources, env.memory) = (Some(held(97 * MB, 131 * MB)), None);
     env.session("InProgress", 2400, 78);
-    tick_until(&mut r, &mut env, t0, 6_000, 10_000);
+    tick_until(&mut r, &mut env, t0, 8_000, 12_000);
     env.session("EndOfGame", 2400, 78);
-    tick_until(&mut r, &mut env, t0, 10_000, 12_000);
+    tick_until(&mut r, &mut env, t0, 12_000, 16_000);
     let augur = read_log(&dir, "augur.log");
     assert_eq!(augur.matches("Memory at the game's start").count(), 1, "{augur}");
     assert_eq!(augur.matches("Resources at the game's end").count(), 1, "{augur}");
     assert!(!augur.contains("Memory after the trim"), "{augur}");
+    assert!(!augur.contains("Memory a second after"), "{augur}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Ticks at the times the loop asks for, from `from` ms, until `done`: that pass's time and the wake it asked for.
+fn pass_when(
+    r: &mut Runner,
+    env: &mut FakeEnv,
+    t0: Instant,
+    from: u64,
+    done: impl Fn(&Runner) -> bool,
+) -> (u64, u64) {
+    let mut at = from;
+    loop {
+        let next = tick_at(r, env, ms(t0, at)).saturating_duration_since(t0).as_millis() as u64;
+        if done(r) {
+            return (at, next);
+        }
+        at = next.max(at + 1);
+    }
+}
+
+#[test]
+fn the_start_line_carries_the_walk() {
+    let dir = logs_dir("start-walk");
+    let ocr = FakeOcr(Some(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let first = held(97 * MB, 131 * MB);
+    let mut env =
+        FakeEnv { lock: Some(lock()), resources: Some(first), memory: Some(split()), ..FakeEnv::default() };
+    env.session("InProgress", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 0, 2_000);
+    let line = crate::resources::start_line(&first, None, Some(&split()));
+    assert!(line.ends_with("overlay not seen; read in 3 ms"), "{line}");
+    assert_eq!(read_log(&dir, "augur.log").matches(&line).count(), 1, "{}", read_log(&dir, "augur.log"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_second_after_the_game_s_end_memory_is_walked_once_more() {
+    let dir = logs_dir("after-end-walk");
+    let ocr = FakeOcr(Some(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let first = held(97 * MB, 131 * MB);
+    let mut env =
+        FakeEnv { lock: Some(lock()), resources: Some(first), memory: Some(split()), ..FakeEnv::default() };
+    overlay_game(&mut r, &mut env, false, false);
+    tick_until(&mut r, &mut env, t0, 0, 4_000);
+    env.session("EndOfGame", 2400, 77);
+    let (end, next) = pass_when(&mut r, &mut env, t0, 4_000, |r| r.watcher.game().is_none());
+    // The loop wakes for it.
+    assert_eq!(next, end + 1_000);
+    let line = crate::resources::walk_line("Memory a second after the game's end", &first, &split());
+    tick_at(&mut r, &mut env, ms(t0, end + 999));
+    assert!(!read_log(&dir, "augur.log").contains("a second after"), "said early");
+    tick_until(&mut r, &mut env, t0, end + 1_000, end + 8_000);
+    let augur = read_log(&dir, "augur.log");
+    assert_eq!(augur.matches("Memory a second after the game's end").count(), 1, "{augur}");
+    assert!(augur.contains(&line), "{augur}");
+    assert!(augur.find("Memory after the trim").unwrap() < augur.find(&line).unwrap(), "{augur}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_game_that_starts_within_the_second_after_an_end_has_no_walk_after_that_end() {
+    let dir = logs_dir("after-end-again");
+    let ocr = FakeOcr(Some(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv {
+        lock: Some(lock()),
+        resources: Some(held(97 * MB, 131 * MB)),
+        memory: Some(split()),
+        ..FakeEnv::default()
+    };
+    overlay_game(&mut r, &mut env, false, false);
+    tick_until(&mut r, &mut env, t0, 0, 4_000);
+    env.session("EndOfGame", 2400, 77);
+    let (end, _) = pass_when(&mut r, &mut env, t0, 4_000, |r| r.watcher.game().is_none());
+    // A game the Live Client held can end at a live poll and start again at the next session poll, within the
+    // second: started here directly, as that session poll would.
+    r.game_started(&mut env, ms(t0, end + 500));
+    tick_until(&mut r, &mut env, t0, end + 500, end + 3_000);
+    assert!(!read_log(&dir, "augur.log").contains("a second after"), "{}", read_log(&dir, "augur.log"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_second_after_each_mayhem_champion_select_ends_memory_is_walked() {
+    let dir = logs_dir("champ-walk");
+    let ocr = FakeOcr(Some(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let first = held(97 * MB, 131 * MB);
+    let mut env =
+        FakeEnv { lock: Some(lock()), resources: Some(first), memory: Some(split()), ..FakeEnv::default() };
+    // A dodge: champion select, then the lobby.
+    env.session("ChampSelect", 2400, 0);
+    tick_until(&mut r, &mut env, t0, 0, 3_000);
+    assert!(r.champ_select, "in a Mayhem champion select");
+    env.session("Lobby", 2400, 0);
+    let (left, next) = pass_when(&mut r, &mut env, t0, 3_000, |r| !r.champ_select);
+    assert_eq!(next, left + 1_000);
+    tick_until(&mut r, &mut env, t0, left, left + 8_000);
+    let line = crate::resources::walk_line("Memory after champion select", &first, &split());
+    let augur = read_log(&dir, "augur.log");
+    assert_eq!(augur.matches("Memory after champion select").count(), 1, "{augur}");
+    assert!(augur.contains(&line), "{augur}");
+    // Champion select, then the game in the same read (GameStart counts as in game): the start line has the
+    // walk with champion select's windows up, and the walk a second later is said in the game's loading.
+    env.session("ChampSelect", 2400, 0);
+    tick_until(&mut r, &mut env, t0, left + 8_000, left + 11_000);
+    env.session("GameStart", 2400, 78);
+    tick_until(&mut r, &mut env, t0, left + 11_000, left + 20_000);
+    let augur = read_log(&dir, "augur.log");
+    assert_eq!(augur.matches("Memory after champion select").count(), 2, "{augur}");
+    let started = augur.rfind("Mayhem game started").expect("the game");
+    assert!(augur.rfind("Memory after champion select").unwrap() > started, "{augur}");
+    assert!(augur.contains(&crate::resources::start_line(&first, None, Some(&split()))), "{augur}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -980,7 +1108,7 @@ fn a_game_s_start_makes_the_ocr_engine_and_its_end_lets_it_go_before_the_heaps_t
     // The next game's start is against the end as the trims left it, and makes a new engine.
     env.session("InProgress", 2400, 78);
     tick_until(&mut r, &mut env, t0, 6_000, 8_000);
-    let start = crate::resources::start_line(&held(97 * MB, 150 * MB), Some(&steps[2]));
+    let start = crate::resources::start_line(&held(97 * MB, 150 * MB), Some(&steps[2]), Some(&split()));
     assert!(read_log(&dir, "augur.log").contains(&start), "{start:?}");
     assert_eq!((ocr.readies.get(), ocr.made.get()), (2, true));
     let _ = std::fs::remove_dir_all(&dir);

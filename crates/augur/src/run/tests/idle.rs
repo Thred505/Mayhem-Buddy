@@ -48,7 +48,7 @@ fn five_minutes_in_the_lobby_trim_the_heaps_and_say_what_is_held() {
     );
     assert!(
         lines[0].ends_with(
-            "; 80 MB private in all; Task Manager shows 61 MB; font atlas not made yet; read in 7 ms"
+            "; 80 MB private in all; Task Manager shows 61 MB; font atlas not made yet; overlay not seen; read in 7 ms"
         ),
         "{lines:?}"
     );
@@ -97,7 +97,7 @@ fn a_spell_that_skipped_marks_says_one_line_then_waits_for_the_next() {
         ),
         "{lines:?}"
     );
-    assert!(lines[0].ends_with(" ms in all; 80 MB private in all; Task Manager shows 61 MB; font atlas not made yet; read in 7 ms"), "{lines:?}");
+    assert!(lines[0].ends_with(" ms in all; 80 MB private in all; Task Manager shows 61 MB; font atlas not made yet; overlay not seen; read in 7 ms"), "{lines:?}");
     r.tick(&mut env, ms(t0, 179 * MIN));
     assert_eq!(idle_lines(&dir).len(), 1);
     r.tick(&mut env, ms(t0, 180 * MIN));

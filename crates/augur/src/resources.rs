@@ -1,6 +1,7 @@
-//! What the app holds of Windows' resources, read at a game's end, at an idle spell's marks, and at
-//! startup. Games played one after another in one run show whether anything grows: a leak shows as
-//! a count that climbs game after game.
+//! What the app holds of Windows' resources, read at a game's start and end, a second after the end
+//! and after a Mayhem champion select, at an idle spell's marks, and at startup. Games played one
+//! after another in one run show whether anything grows: a leak shows as a count that climbs game
+//! after game.
 
 use augur_core::reader::{Ready, Warm};
 use std::sync::OnceLock;
@@ -54,18 +55,37 @@ fn mb(bytes: u64) -> u64 {
     (bytes + (1 << 19)) >> 20
 }
 
-/// "Memory at the game's start: 104 MB of private memory (+0 MB since the last game's end); the most
-/// so far 152 MB". `last_end` is the last game's end as it was left, after its trims.
-pub fn start_line(now: &Resources, last_end: Option<&Resources>) -> String {
+/// "Memory at the game's start: 104 MB of private memory (+0 MB since the last game's end); the most so far
+/// 152 MB", then with `walk` what memory is made of (`Memory::parts`) and its read time: the one reading taken at
+/// the same point of every game. `last_end` is the last game's end as it was left, after its trims.
+pub fn start_line(now: &Resources, last_end: Option<&Resources>, walk: Option<&Memory>) -> String {
     let private = mb(now.private);
     let change = match last_end {
         None => "no game before it this run".to_string(),
         Some(end) => format!("{:+} MB since the last game's end", private as i64 - mb(end.private) as i64),
     };
-    format!(
+    let head = format!(
         "Memory at the game's start: {private} MB of private memory ({change}); the most so far {} MB",
         mb(now.private_most)
-    )
+    );
+    match walk {
+        None => head,
+        Some(m) => {
+            let mut parts = vec![head];
+            parts.extend(m.parts(true));
+            parts.push(format!("read in {} ms", ms(m.read)));
+            parts.join("; ")
+        }
+    }
+}
+
+/// "<head>: 98 MB of private memory; …what memory is made of; read in 3 ms": a walk between a game's end and the
+/// next start, once the overlay or the spells window has gone. `held` is the system's figure.
+pub fn walk_line(head: &str, held: &Resources, m: &Memory) -> String {
+    let mut parts = vec![format!("{} MB of private memory", mb(held.private))];
+    parts.extend(m.parts(true));
+    parts.push(format!("read in {} ms", ms(m.read)));
+    format!("{head}: {}", parts.join("; "))
 }
 
 /// What the trims gave back: private memory before them, after the OCR engine was let go and after
@@ -178,11 +198,20 @@ pub fn ready_line(
     Some(format!("OCR engine for this game: {}", parts.join("; ")))
 }
 
+/// The overlay window as a reading found it: shown or hidden, and its client area in pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OverlaySeen {
+    pub shown: bool,
+    pub w: i32,
+    pub h: i32,
+}
+
 /// A private region this big or bigger counts as a big block.
 pub const BIG: u64 = 4 << 20;
 
-/// What private memory is made of after a trim (a game's end or an idle mark), or at startup, by views that overlap: they are compared
-/// game against game, never added up.
+/// What private memory is made of after a trim (a game's end or an idle mark), at a game's start, a second after
+/// its end and after a Mayhem champion select, or at startup, by views that overlap: they are compared game
+/// against game, never added up.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Memory {
     /// Committed private bytes in this process's address space, by a walk of it.
@@ -199,6 +228,9 @@ pub struct Memory {
     pub handles: u32,
     /// The font atlas, as the overlay window last saw it; `None` before its first pass.
     pub atlas: Option<(u32, u32)>,
+    /// The overlay window when this was read: `None` before it was found, when Windows couldn't say, and off
+    /// Windows.
+    pub overlay: Option<OverlaySeen>,
     /// This process's private memory in RAM: Task Manager's figure. `None` when Windows can't say.
     pub ram: Option<u64>,
     /// How long the reading took.
@@ -207,8 +239,8 @@ pub struct Memory {
 
 impl Memory {
     /// The views, in the lines' order: the walk, Task Manager's figure, the process heap, the counts,
-    /// and with `atlas` the font atlas.
-    pub fn parts(&self, atlas: bool) -> Vec<String> {
+    /// and with `ui` the font atlas and the overlay: the UI thread's.
+    pub fn parts(&self, ui: bool) -> Vec<String> {
         let mut parts = Vec::new();
         // The walk: nothing when it found nothing.
         if self.private > 0 || !self.largest.is_empty() {
@@ -244,10 +276,16 @@ impl Memory {
         if !counts.is_empty() {
             parts.push(counts.join(", "));
         }
-        if atlas {
+        if ui {
             parts.push(match self.atlas {
                 Some((w, h)) => format!("font atlas {w}x{h}"),
                 None => "font atlas not made yet".to_string(),
+            });
+            parts.push(match self.overlay {
+                Some(OverlaySeen { shown, w, h }) => {
+                    format!("overlay {}, {w}x{h}", if shown { "shown" } else { "hidden" })
+                }
+                None => "overlay not seen".to_string(),
             });
         }
         parts
@@ -403,6 +441,7 @@ mod tests {
             heaps: 3,
             handles: 412,
             atlas: Some((16384, 64)),
+            overlay: Some(OverlaySeen { shown: false, w: 1, h: 1 }),
             ram: None,
             read: Duration::from_micros(3_400),
         }
@@ -430,7 +469,7 @@ mod tests {
     fn the_memory_line_gives_every_view_and_the_last_ocr_run() {
         assert_eq!(
             memory().line(Some(Duration::from_millis(14_400))),
-            "Memory after the trim: 111 MB private in all, the largest blocks 20, 8, 4, 2 and 2 MB (3 of 4 MB or more); the heap uses 61 MB and holds 70 MB; 3 heaps, 412 handles; font atlas 16384x64; the last OCR run was 14 s before the end; read in 3 ms"
+            "Memory after the trim: 111 MB private in all, the largest blocks 20, 8, 4, 2 and 2 MB (3 of 4 MB or more); the heap uses 61 MB and holds 70 MB; 3 heaps, 412 handles; font atlas 16384x64; overlay hidden, 1x1; the last OCR run was 14 s before the end; read in 3 ms"
         );
     }
 
@@ -439,7 +478,7 @@ mod tests {
         let m = Memory { heap: None, heaps: 0, handles: 0, ..memory() };
         assert_eq!(
             m.line(Some(Duration::from_secs(2))),
-            "Memory after the trim: 111 MB private in all, the largest blocks 20, 8, 4, 2 and 2 MB (3 of 4 MB or more); font atlas 16384x64; the last OCR run was 2 s before the end; read in 3 ms"
+            "Memory after the trim: 111 MB private in all, the largest blocks 20, 8, 4, 2 and 2 MB (3 of 4 MB or more); font atlas 16384x64; overlay hidden, 1x1; the last OCR run was 2 s before the end; read in 3 ms"
         );
         let one = Memory { largest: vec![5 * MB], big: 1, heaps: 1, handles: 0, ..memory() };
         assert!(one.line(None).contains(
@@ -460,22 +499,52 @@ mod tests {
     fn the_memory_line_says_when_there_is_no_atlas_or_no_ocr_run() {
         let m = Memory { atlas: None, ..memory() };
         let line = m.line(None);
-        assert!(line.contains("; font atlas not made yet; no OCR ran this game; read in 3 ms"), "{line}");
+        assert!(line.contains("; font atlas not made yet; overlay hidden, 1x1; no OCR ran this game; read in 3 ms"), "{line}");
     }
 
     #[test]
     fn the_start_line_gives_the_change_since_the_last_game_s_end() {
         let at = |private, most| Resources { private, private_most: most, ..Resources::default() };
         assert_eq!(
-            start_line(&at(98 * MB, 141 * MB), None),
+            start_line(&at(98 * MB, 141 * MB), None, None),
             "Memory at the game's start: 98 MB of private memory (no game before it this run); the most so far 141 MB"
         );
         // As the Resources line rounds: the change is the shown numbers'.
         assert_eq!(
-            start_line(&at(104 * MB + MB / 2, 152 * MB), Some(&at(104 * MB - 1, 150 * MB))),
+            start_line(&at(104 * MB + MB / 2, 152 * MB), Some(&at(104 * MB - 1, 150 * MB)), None),
             "Memory at the game's start: 105 MB of private memory (+1 MB since the last game's end); the most so far 152 MB"
         );
-        assert!(start_line(&at(90 * MB, 152 * MB), Some(&at(104 * MB, 150 * MB))).contains("(-14 MB since"));
+        assert!(start_line(&at(90 * MB, 152 * MB), Some(&at(104 * MB, 150 * MB)), None).contains("(-14 MB since"));
+    }
+
+    #[test]
+    fn every_reading_after_a_game_says_whether_the_overlay_was_shown_and_its_size() {
+        let shown = Memory { overlay: Some(OverlaySeen { shown: true, w: 1920, h: 1081 }), ..memory() };
+        assert!(shown.line(None).contains("; font atlas 16384x64; overlay shown, 1920x1081; no OCR ran"), "{}", shown.line(None));
+        let unseen = Memory { overlay: None, ..memory() };
+        assert!(unseen.line(None).contains("; font atlas 16384x64; overlay not seen; no OCR ran"), "{}", unseen.line(None));
+        // The idle line says it too; the startup walks don't know the overlay.
+        assert!(idle_line(Duration::from_secs(300), &trim(false), Some(&shown)).contains("; overlay shown, 1920x1081; read in 3 ms"));
+        assert!(!shown.line_as("Memory before the windows").contains("overlay"));
+    }
+
+    #[test]
+    fn the_start_line_gives_the_walk_after_the_change() {
+        let at = Resources { private: 98 * MB, private_most: 141 * MB, ..Resources::default() };
+        let m = Memory { ram: Some(62 * MB), ..memory() };
+        assert_eq!(
+            start_line(&at, None, Some(&m)),
+            "Memory at the game's start: 98 MB of private memory (no game before it this run); the most so far 141 MB; 111 MB private in all, the largest blocks 20, 8, 4, 2 and 2 MB (3 of 4 MB or more); Task Manager shows 62 MB; the heap uses 61 MB and holds 70 MB; 3 heaps, 412 handles; font atlas 16384x64; overlay hidden, 1x1; read in 3 ms"
+        );
+    }
+
+    #[test]
+    fn a_walk_line_gives_the_private_memory_then_the_views() {
+        let held = Resources { private: 98 * MB, ..Resources::default() };
+        assert_eq!(
+            walk_line("Memory a second after the game's end", &held, &memory()),
+            "Memory a second after the game's end: 98 MB of private memory; 111 MB private in all, the largest blocks 20, 8, 4, 2 and 2 MB (3 of 4 MB or more); the heap uses 61 MB and holds 70 MB; 3 heaps, 412 handles; font atlas 16384x64; overlay hidden, 1x1; read in 3 ms"
+        );
     }
 
     fn trim(released: bool) -> Trim {
@@ -561,7 +630,7 @@ mod tests {
         let m = Memory { ram: Some(61 * MB), ..memory() };
         assert_eq!(
             idle_line(Duration::from_secs(300) + Duration::from_millis(4_900), &trim, Some(&m)),
-            "Idle for 5 min: 92 MB of private memory; 84 MB after the heaps' caches were trimmed (6 ms); 7 ms in all; 111 MB private in all, the largest blocks 20, 8, 4, 2 and 2 MB (3 of 4 MB or more); Task Manager shows 61 MB; the heap uses 61 MB and holds 70 MB; 3 heaps, 412 handles; font atlas 16384x64; read in 3 ms"
+            "Idle for 5 min: 92 MB of private memory; 84 MB after the heaps' caches were trimmed (6 ms); 7 ms in all; 111 MB private in all, the largest blocks 20, 8, 4, 2 and 2 MB (3 of 4 MB or more); Task Manager shows 61 MB; the heap uses 61 MB and holds 70 MB; 3 heaps, 412 handles; font atlas 16384x64; overlay hidden, 1x1; read in 3 ms"
         );
         // Without the walk: the trim alone; the minutes are whole minutes idle.
         assert_eq!(
