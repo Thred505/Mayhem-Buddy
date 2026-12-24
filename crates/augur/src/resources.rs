@@ -500,7 +500,12 @@ mod tests {
     fn the_memory_line_says_when_there_is_no_atlas_or_no_ocr_run() {
         let m = Memory { atlas: None, ..memory() };
         let line = m.line(None);
-        assert!(line.contains("; font atlas not made yet; overlay hidden, 1x1; no OCR ran this game; read in 3 ms"), "{line}");
+        assert!(
+            line.contains(
+                "; font atlas not made yet; overlay hidden, 1x1; no OCR ran this game; read in 3 ms"
+            ),
+            "{line}"
+        );
     }
 
     #[test]
@@ -515,17 +520,30 @@ mod tests {
             start_line(&at(104 * MB + MB / 2, 152 * MB), Some(&at(104 * MB - 1, 150 * MB)), None),
             "Memory at the game's start: 105 MB of private memory (+1 MB since the last game's end); the most so far 152 MB"
         );
-        assert!(start_line(&at(90 * MB, 152 * MB), Some(&at(104 * MB, 150 * MB)), None).contains("(-14 MB since"));
+        assert!(
+            start_line(&at(90 * MB, 152 * MB), Some(&at(104 * MB, 150 * MB)), None).contains("(-14 MB since")
+        );
     }
 
     #[test]
     fn every_reading_after_a_game_says_whether_the_overlay_was_shown_and_its_size() {
         let shown = Memory { overlay: Some(OverlaySeen { shown: true, w: 1920, h: 1081 }), ..memory() };
-        assert!(shown.line(None).contains("; font atlas 16384x64; overlay shown, 1920x1081; no OCR ran"), "{}", shown.line(None));
+        assert!(
+            shown.line(None).contains("; font atlas 16384x64; overlay shown, 1920x1081; no OCR ran"),
+            "{}",
+            shown.line(None)
+        );
         let unseen = Memory { overlay: None, ..memory() };
-        assert!(unseen.line(None).contains("; font atlas 16384x64; overlay not seen; no OCR ran"), "{}", unseen.line(None));
+        assert!(
+            unseen.line(None).contains("; font atlas 16384x64; overlay not seen; no OCR ran"),
+            "{}",
+            unseen.line(None)
+        );
         // The idle line says it too; the startup walks don't know the overlay.
-        assert!(idle_line(Duration::from_secs(300), &trim(false), Some(&shown)).contains("; overlay shown, 1920x1081; read in 3 ms"));
+        assert!(
+            idle_line(Duration::from_secs(300), &trim(false), Some(&shown))
+                .contains("; overlay shown, 1920x1081; read in 3 ms")
+        );
         assert!(!shown.line_as("Memory before the windows").contains("overlay"));
     }
 

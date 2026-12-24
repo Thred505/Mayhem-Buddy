@@ -1041,7 +1041,9 @@ impl<'a> Runner<'a> {
     /// overlay or the spells window gone: the readings then compare game to game. Said only when the system says
     /// both, as the game's end does.
     fn say_walks(&mut self, env: &mut dyn Env, now: Instant) {
-        for (champ, head) in [(false, "Memory a second after the game's end"), (true, "Memory after champion select")] {
+        for (champ, head) in
+            [(false, "Memory a second after the game's end"), (true, "Memory after champion select")]
+        {
             let due = if champ { &mut self.after_champ } else { &mut self.after_end };
             if due.is_none_or(|at| now < at) {
                 continue;
