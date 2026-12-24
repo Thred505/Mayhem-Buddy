@@ -78,7 +78,9 @@ pub fn fetch_all(
 ) -> Result<(BTreeMap<i64, SlotTags>, Vec<String>), String> {
     let mut found = BTreeMap::new();
     let mut warnings = Vec::new();
-    let mut tagless = 0;
+    // What kept a champion out, for the floor's stop: files not found, files that don't read (their
+    // causes), and files with no tags on the four spells.
+    let (mut missing, mut unread, mut tagless) = (0, Vec::new(), 0);
     for (i, c) in champions.iter().enumerate() {
         if i > 0 {
             std::thread::sleep(pause);
@@ -86,6 +88,7 @@ pub fn fetch_all(
         let bytes = match fetch.get_capped(&url(folder, &c.alias), MAX_BYTES as u64) {
             Ok(b) => b,
             Err(e) if crate::retry::is_not_found(&e) => {
+                missing += 1;
                 warnings.push(format!("{}: no spell tags ({e}); only hand lines for it", c.name));
                 continue;
             }
@@ -107,19 +110,30 @@ pub fn fetch_all(
             Ok(tags) => {
                 found.insert(c.id, tags);
             }
-            Err(e) => warnings.push(format!("{}: no spell tags ({e}); only hand lines for it", c.name)),
+            Err(e) => {
+                warnings.push(format!("{}: no spell tags ({e}); only hand lines for it", c.name));
+                unread.push(e);
+            }
         }
     }
     if found.len() * 10 < champions.len() * 9 {
-        let why = if tagless > 0 {
-            format!(", and {tagless} of the files read have no tags on Q, W, E or R (a renamed field?)")
-        } else {
-            String::new()
-        };
+        let mut why = Vec::new();
+        if missing > 0 {
+            why.push(format!("{missing} not found"));
+        }
+        if let Some(first) = unread.first() {
+            why.push(format!("{} unreadable, the first: {first}", unread.len()));
+        }
+        if tagless > 0 {
+            why.push(format!("{tagless} with no tags on Q, W, E or R"));
+        }
+        // A file that reads but carries nothing, or doesn't read at all, points at a format change.
+        let hint = if unread.is_empty() && tagless == 0 { "" } else { "; a renamed field?" };
         return Err(format!(
-            "CommunityDragon champion files: only {} of {} read with spell tags{why}; stopping",
+            "CommunityDragon champion files: only {} of {} read with spell tags ({}{hint}); stopping",
             found.len(),
-            champions.len()
+            champions.len(),
+            why.join(", ")
         ));
     }
     Ok((found, warnings))
@@ -215,7 +229,11 @@ mod tests {
         let bodies = HashMap::from([(url("16.24", &all[0].alias), "{}".to_string())]);
         // One in one unread is under nine in ten, so this stops; the warning still names the cause.
         let err = fetch_all(&Fake(bodies.clone()), "16.24", &all, Duration::ZERO).unwrap_err();
-        assert!(err.contains("only 0 of 1"), "{err}");
+        assert_eq!(
+            err,
+            "CommunityDragon champion files: only 0 of 1 read with spell tags (1 unreadable, the first: champion \
+             file has no root CharacterRecord; a renamed field?); stopping"
+        );
         let mut many: HashMap<String, String> =
             (2..11).map(|i| (url("16.24", &format!("C{i}")), GRAVES.to_string())).collect();
         many.extend(bodies);
@@ -246,7 +264,10 @@ mod tests {
         assert!(warnings[0].starts_with("C9: no spell tags"), "{warnings:?}");
         bodies.remove(&url("16.24", "C8"));
         let err = fetch_all(&Fake(bodies), "16.24", &all, Duration::ZERO).unwrap_err();
-        assert!(err.contains("only 8 of 10"), "{err}");
+        assert_eq!(
+            err,
+            "CommunityDragon champion files: only 8 of 10 read with spell tags (2 not found); stopping"
+        );
     }
 
     /// Graves's file with the tags of these spells (0 = Q … 3 = R) taken off.
@@ -308,8 +329,8 @@ mod tests {
         let err = fetch_all(&fake, "16.24", &all, Duration::ZERO).unwrap_err();
         assert_eq!(
             err,
-            "CommunityDragon champion files: only 0 of 10 read with spell tags, and 10 of the files read have no \
-             tags on Q, W, E or R (a renamed field?); stopping"
+            "CommunityDragon champion files: only 0 of 10 read with spell tags (10 with no tags on Q, W, E or R; a \
+             renamed field?); stopping"
         );
         // data-action reads `<url>: …` as a download another day may fix; this must stay a keyed stop.
         assert!(!err.contains("://"), "{err}");
@@ -317,7 +338,9 @@ mod tests {
         let (fake, all) = ten_with(&[(3, renamed.clone()), (7, renamed)]);
         let err = fetch_all(&fake, "16.24", &all, Duration::ZERO).unwrap_err();
         assert!(
-            err.contains("only 8 of 10 read with spell tags, and 2 of the files read have no tags"),
+            err.contains(
+                "only 8 of 10 read with spell tags (2 with no tags on Q, W, E or R; a renamed field?)"
+            ),
             "{err}"
         );
         // A renamed spell list in the root record reads the same way.

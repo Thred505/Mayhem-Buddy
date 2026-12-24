@@ -763,8 +763,8 @@ class Classify(unittest.TestCase):
              "file is skipped)", "false"),
             (f"error: CommunityDragon champion file for Ahri: {bin_url}: http status: 503; stopping (only a missing "
              "file is skipped)", "true"),
-            ("error: CommunityDragon champion files: only 0 of 173 read with spell tags, and 173 of the files read "
-             "have no tags on Q, W, E or R (a renamed field?); stopping", "false"),
+            ("error: CommunityDragon champion files: only 0 of 173 read with spell tags (173 with no tags on Q, W, E or "
+             "R; a renamed field?); stopping", "false"),
             ("error: Data Dragon's item.json: 14 Howling Abyss items give ability power and 30 give attack damage, "
              "under 15 for one of them; a stat may have been renamed", "false"),
             ("error: arammeta: https://example.org/refs: http status: 404; arammeta: "
@@ -795,7 +795,9 @@ class Classify(unittest.TestCase):
         self.stops(r, "no spell tags", "auto-lucian-vulnerability-big-shot", transient="false")
         r = Report(self)
         r.append("build.txt", "reasons: Ahri: no spell tags (its file has none on Q, W, E or R); only hand lines for it")
-        self.stops(r, "its file has none on Q, W, E or R", transient="false")
+        res = self.stops(r, "a champion without spell tags (build.txt)", "its file has none on Q, W, E or R",
+                         transient="false")
+        self.assertEqual(res.file("accept-keys.txt"), "")  # a stop no key can accept
         r = Report(self)
         r.fail_build("Spell pairs: 99", "error: https://example.org/x.json: http status: 503")
         self.stops(r, "Spell pairs: 99", transient="false")

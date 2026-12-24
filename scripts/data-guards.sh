@@ -23,9 +23,10 @@
 #      build again.
 #      AramHex "… has a win rate of …; not taking it": the seq's own file is bad. Wait for
 #      AramHex's next seq.
-#      "CommunityDragon champion files: only … read with spell tags, and … (a renamed field?)" stops
-#      the build: compare one champion file with what crates/augur-data/src/bins.rs reads, and fix
-#      the reader in a reviewed commit of its own on main.
+#      "CommunityDragon champion files: only … read with spell tags (…; a renamed field?)" stops the
+#      build: compare one champion file with what crates/augur-data/src/bins.rs reads, and fix the
+#      reader in a reviewed commit of its own on main. With only "N not found" in the brackets,
+#      CommunityDragon lacks the files: wait a day.
 #      "Data Dragon's item.json: … a stat may have been renamed" stops it the same way: compare
 #      item.json's stats keys with what crates/augur-data/src/items.rs reads.
 #      "Data Dragon is on X and CommunityDragon on Y" stops it too: wait a day, or pass
