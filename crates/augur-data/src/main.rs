@@ -270,6 +270,7 @@ fn build_styles(
          items…"
     );
     let items = items::Items::parse(&get(&items::item_url(version), items::ITEM_MAX_BYTES)?)?;
+    items.check_damage_stats()?;
     let summoner =
         summoner::Spells::parse(&get(&summoner::summoner_url(version), summoner::SUMMONER_MAX_BYTES)?)?;
     let spell_names = summoner.names(pack.spells.values().flatten().flat_map(|p| p.spells))?;

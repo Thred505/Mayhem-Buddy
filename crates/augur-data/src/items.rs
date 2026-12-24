@@ -15,6 +15,9 @@ pub const ICON_SIZE: u32 = 48;
 pub const FINISHED_GOLD: u32 = 2000;
 /// A component that costs this much or more already says which build it's for.
 pub const PART_GOLD: u32 = 800;
+/// Fewer Howling Abyss items than this giving ability power, or attack damage, means a stat key
+/// moved in item.json: every build would read as tank. 16.24 has 54 and 65.
+pub const MIN_DAMAGE_ITEMS: usize = 15;
 /// Howling Abyss copies of items have ids from here up to `ABYSS_COPIES + 9999`.
 const ABYSS_COPIES: i64 = 120_000;
 
@@ -115,6 +118,20 @@ impl Items {
             return Err("item.json has no Howling Abyss items".into());
         }
         Ok(Items { by_id, transforms })
+    }
+
+    /// Refuses items where under `MIN_DAMAGE_ITEMS` give ability power or under that many give
+    /// attack damage. Not part of `parse`: small item lists are fine there.
+    pub fn check_damage_stats(&self) -> Result<(), String> {
+        let ap = self.by_id.values().filter(|i| i.ap).count();
+        let ad = self.by_id.values().filter(|i| i.ad).count();
+        if ap < MIN_DAMAGE_ITEMS || ad < MIN_DAMAGE_ITEMS {
+            return Err(format!(
+                "Data Dragon's item.json: {ap} Howling Abyss items give ability power and {ad} give attack \
+                 damage, under {MIN_DAMAGE_ITEMS} for one of them; a stat may have been renamed"
+            ));
+        }
+        Ok(())
     }
 
     /// How much an item counts toward AP and AD: half each when it gives both, otherwise a whole
@@ -306,6 +323,26 @@ mod tests {
         assert_eq!(items.damage_weight(3047), (0.0, 0.0));
         assert_eq!(items.damage_weight(223031), (0.0, 1.0), "a mode copy weighs like its base item");
         assert_eq!(items.damage_weight(777), (0.0, 0.0), "unknown items weigh nothing");
+    }
+
+    #[test]
+    fn under_fifteen_items_giving_ap_or_ad_is_refused() {
+        // 30 items: the first `ap` give AP, the last `ad` give AD.
+        let items = |ap: i64, ad: i64| Items {
+            by_id: (0..30)
+                .map(|i| (1000 + i, Item { ap: i < ap, ad: i >= 30 - ad, ..Item::default() }))
+                .collect(),
+            ..Items::default()
+        };
+        assert_eq!(MIN_DAMAGE_ITEMS, 15);
+        assert!(items(15, 15).check_damage_stats().is_ok());
+        assert_eq!(
+            items(14, 30).check_damage_stats().unwrap_err(),
+            "Data Dragon's item.json: 14 Howling Abyss items give ability power and 30 give attack damage, under 15 \
+             for one of them; a stat may have been renamed"
+        );
+        assert!(items(30, 14).check_damage_stats().is_err());
+        assert!(items(0, 0).check_damage_stats().is_err());
     }
 
     /// Infinity Edge (3031) from B. F. Sword (1038), Pickaxe (1037) and Cloak of Agility (1018); B. F.

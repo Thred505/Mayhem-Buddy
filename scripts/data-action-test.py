@@ -765,6 +765,8 @@ class Classify(unittest.TestCase):
              "file is skipped)", "true"),
             ("error: CommunityDragon champion files: only 0 of 173 read with spell tags, and 173 of the files read "
              "have no tags on Q, W, E or R (a renamed field?); stopping", "false"),
+            ("error: Data Dragon's item.json: 14 Howling Abyss items give ability power and 30 give attack damage, "
+             "under 15 for one of them; a stat may have been renamed", "false"),
             ("error: arammeta: https://example.org/refs: http status: 404; arammeta: "
              "https://example.org/tier-list.json: http status: 503 (pinned with --arammeta-commit, so the build stops)",
              "true"),
