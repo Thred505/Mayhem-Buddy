@@ -51,6 +51,16 @@ pub struct Band {
     pub rows: u32,
 }
 
+/// An OCR engine that says its images can be no wider than this is not believed: a band that
+/// small reads nothing.
+pub const MIN_MAX_SIDE: u32 = 64;
+
+/// The widest band to ask OCR to read: what the engine says (`reported`), unless it's missing or
+/// under `MIN_MAX_SIDE`, then `fallback`.
+pub fn max_side(reported: Option<u32>, fallback: u32) -> u32 {
+    reported.filter(|&m| m >= MIN_MAX_SIDE).unwrap_or(fallback)
+}
+
 pub fn title_band(bgra: &[u8], w: u32, h: u32, max_side: u32) -> Option<Band> {
     let (top, rows) = band_rows(h);
     if rows < 8 || w < 8 {
@@ -106,6 +116,15 @@ pub fn shrink_to_fit(bgra: &[u8], w: u32, h: u32, max: u32) -> Option<(Vec<u8>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ocr_side_under_64_is_not_believed() {
+        assert_eq!(max_side(Some(10_000), 2600), 10_000);
+        assert_eq!(max_side(Some(64), 2600), 64);
+        assert_eq!(max_side(Some(63), 2600), 2600);
+        assert_eq!(max_side(Some(0), 2600), 2600);
+        assert_eq!(max_side(None, 2600), 2600);
+    }
 
     /// A 1080p capture (1536x712): dark, with light "title" blocks in the band when `title` is set.
     fn capture(title: Option<usize>) -> Vec<u8> {

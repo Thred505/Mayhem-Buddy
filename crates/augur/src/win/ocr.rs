@@ -1,7 +1,7 @@
 //! Windows' built-in OCR (Windows.Media.Ocr), English. Adapted from Hexsight
 //! (github.com/bard58/hexsight, MIT; see THIRD-PARTY-NOTICES.md).
 
-use augur_core::band::shrink_to_fit;
+use augur_core::band::{self, shrink_to_fit};
 use augur_core::matcher::Line;
 use augur_core::reader::{
     ANSWERING_AGAIN, AtStart, LEFT_TO_END, Ocr, Ready, StuckCheck, StuckRead, WARM_LIMIT, WARM_SIZE, Warm,
@@ -59,7 +59,7 @@ impl WinOcr {
                 if english { OcrEngine::TryCreateFromLanguage(&lang).ok() } else { None }
             })
         })?;
-        let max_side = OcrEngine::MaxImageDimension().unwrap_or(FALLBACK_MAX_DIMENSION);
+        let max_side = band::max_side(OcrEngine::MaxImageDimension().ok(), FALLBACK_MAX_DIMENSION);
         let tag = engine.RecognizerLanguage().and_then(|l| l.LanguageTag()).ok();
         let language = tag.as_ref().map_or_else(|| "unknown".into(), |t| t.to_string_lossy());
         Some(WinOcr {

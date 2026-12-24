@@ -93,10 +93,10 @@ pub fn in_capture(rects: &[Rect], cap: Rect) -> Vec<Rect> {
     rects
         .iter()
         .filter_map(|r| {
-            let x0 = (r.x - cap.x).clamp(0, cap.w);
-            let y0 = (r.y - cap.y).clamp(0, cap.h);
-            let x1 = (r.x.saturating_add(r.w) - cap.x).clamp(0, cap.w);
-            let y1 = (r.y.saturating_add(r.h) - cap.y).clamp(0, cap.h);
+            let x0 = r.x.saturating_sub(cap.x).clamp(0, cap.w);
+            let y0 = r.y.saturating_sub(cap.y).clamp(0, cap.h);
+            let x1 = r.x.saturating_add(r.w).saturating_sub(cap.x).clamp(0, cap.w);
+            let y1 = r.y.saturating_add(r.h).saturating_sub(cap.y).clamp(0, cap.h);
             (x1 > x0 && y1 > y0).then_some(Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
         })
         .collect()
@@ -218,6 +218,14 @@ mod tests {
         let slots = augur_core::bench::slots(Rect { x: 0, y: 0, ..c });
         let bench = slots.into_iter().map(|slot| Label { slot, rate: 56.4 }).collect();
         Overlay { client: c, bench, ..Overlay::default() }
+    }
+
+    #[test]
+    fn a_rect_far_outside_the_capture_is_cut_to_nothing_without_overflow() {
+        let cap = Rect { x: -100, y: 100, w: 1920, h: 1080 };
+        let far_left = Rect { x: i32::MIN + 10, y: i32::MIN + 10, w: 50, h: 50 };
+        let far_right = Rect { x: i32::MAX - 10, y: i32::MAX - 10, w: 50, h: 50 };
+        assert_eq!(in_capture(&[far_left, far_right], cap), vec![]);
     }
 
     #[test]
