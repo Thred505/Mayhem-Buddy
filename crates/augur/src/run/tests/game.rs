@@ -858,6 +858,7 @@ fn no_memory_lines_or_walks_when_the_system_doesnt_say() {
 }
 
 /// Ticks at the times the loop asks for, from `from` ms, until `done`: that pass's time and the wake it asked for.
+/// Fails if `done` hasn't come within a minute.
 fn pass_when(
     r: &mut Runner,
     env: &mut FakeEnv,
@@ -867,6 +868,7 @@ fn pass_when(
 ) -> (u64, u64) {
     let mut at = from;
     loop {
+        assert!(at < from + 60_000, "not done by {at} ms");
         let next = tick_at(r, env, ms(t0, at)).saturating_duration_since(t0).as_millis() as u64;
         if done(r) {
             return (at, next);

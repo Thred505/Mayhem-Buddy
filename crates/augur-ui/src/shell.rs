@@ -1067,6 +1067,9 @@ mod tests {
         assert_eq!(overlay_steps(Some(r), big), vec![Hide]);
         // Its wait over: placed.
         assert_eq!(overlay_steps(Some(r), OverlayAt::default()), vec![Place(r)]);
+        // A shown window keeps painting while some rect waits.
+        let up = OverlayAt { placed: Some(r), shown: true, sized: true, wait };
+        assert_eq!(overlay_steps(Some(r), up), vec![OverlayStep::Paint]);
     }
 
     /// The overlay window after `steps`: a hide forgets its place.

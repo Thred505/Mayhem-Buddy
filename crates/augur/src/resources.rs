@@ -79,8 +79,9 @@ pub fn start_line(now: &Resources, last_end: Option<&Resources>, walk: Option<&M
     }
 }
 
-/// "<head>: 98 MB of private memory; …what memory is made of; read in 3 ms": a walk between a game's end and the
-/// next start, once the overlay or the spells window has gone. `held` is the system's figure.
+/// "<head>: 98 MB of private memory; …what memory is made of; read in 3 ms": a walk a second after a game's end
+/// or after a Mayhem champion select, once the overlay or the spells window has gone. `held` is the system's
+/// figure.
 pub fn walk_line(head: &str, held: &Resources, m: &Memory) -> String {
     let mut parts = vec![format!("{} MB of private memory", mb(held.private))];
     parts.extend(m.parts(true));

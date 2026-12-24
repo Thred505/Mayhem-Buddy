@@ -21,7 +21,10 @@ image.workspace = true
 # When eframe, egui or winit is upgraded, check that a hidden overlay window still runs its UI
 # callback (app.rs, overlay_pass), the only place it's shown: eframe skips the callback for a window
 # egui sees as not visible, and winit 0.30 never reports occlusion on Windows. If it stops, try
-# `ViewportCommand::RequestPaintWhileHidden` (see overlay_pass).
+# `ViewportCommand::RequestPaintWhileHidden` (see overlay_pass). Check too that a place or show Windows
+# refused is still asked for again at its wait's end (place.rs, PlaceRetry): the re-arm in app.rs,
+# spells_window.rs and place_window.rs relies on eframe keeping the latest pass's delayed repaint, and on a
+# resize running a pass at once.
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
 windows = { version = "0.62", features = [
     "Foundation",
