@@ -1,9 +1,11 @@
 //! One capped read and one safe save for every file in the data cache (pack, styles, icons and
-//! reasons). A cache is never trusted: it is size-checked before it is read, and written so that a
-//! crash or a second Augur process can't leave half a file.
+//! reasons), and the whole-file write the settings file uses too. A cache is never trusted: it is
+//! size-checked before it is read, and written so that a crash, a power cut or a second Augur
+//! process can't leave half a file.
 
-use std::io::Read;
+use std::io::{self, Read, Write};
 use std::path::Path;
+use std::time::Duration;
 
 /// A file as a log or an error names it: its name alone, since its folder can carry the account
 /// name. A path with no name is written as it is.
@@ -40,19 +42,60 @@ fn temp_name(name: &str) -> String {
     format!("{name}.{}.tmp", std::process::id())
 }
 
+/// How often a refused rename is tried, and how far apart: a scanner can hold a file for a moment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Retry {
+    pub tries: u32,
+    pub pause: Duration,
+}
+
+/// Five tries, 200 ms apart: a held file costs a save at most 0.8 s, on the thread that saves.
+pub const RENAME: Retry = Retry { tries: 5, pause: Duration::from_millis(200) };
+
+/// `step`, tried up to `how.tries` times, `how.pause` apart, until it works.
+pub fn retry(how: Retry, mut step: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    let mut tries = 1;
+    loop {
+        match step() {
+            Err(_) if tries < how.tries => {
+                tries += 1;
+                std::thread::sleep(how.pause);
+            }
+            other => return other,
+        }
+    }
+}
+
+/// `bytes` into `to`, whole or not at all: written to `tmp`, to the disk, then renamed over `to`,
+/// the rename tried as `how` says. A `tmp` left by a save cut off is written over; one this save
+/// made is removed when any step fails, so no half file stays.
+pub fn write_whole(tmp: &Path, to: &Path, bytes: &[u8], how: Retry) -> io::Result<()> {
+    let saved = write_synced(tmp, bytes).and_then(|()| retry(how, || std::fs::rename(tmp, to)));
+    if saved.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    saved
+}
+
+/// `bytes` in a new `tmp`, on the disk.
+fn write_synced(tmp: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = std::fs::File::create(tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
 /// Write `dir/name` through a temporary file named for this process, so a crash never leaves half
 /// a file and two Augur processes never share a temporary. Leftover `{name}.*.tmp` files (and the
-/// old fixed `{name}.tmp`) are removed first. The temporary is removed when the write or the
-/// rename fails.
+/// old fixed `{name}.tmp`) are removed first. The temporary goes to the disk before the rename, the
+/// rename is retried while it's refused (`RENAME`), and the temporary is removed when either fails.
 pub fn save_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+    save_with(dir, name, bytes, RENAME)
+}
+
+fn save_with(dir: &Path, name: &str, bytes: &[u8], how: Retry) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     sweep(dir, name);
-    let tmp = dir.join(temp_name(name));
-    let saved = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, dir.join(name)));
-    if saved.is_err() {
-        let _ = std::fs::remove_file(&tmp); // never leave a half-written file behind
-    }
-    saved.map_err(|e| e.to_string())
+    write_whole(&dir.join(temp_name(name)), &dir.join(name), bytes, how).map_err(|e| e.to_string())
 }
 
 fn sweep(dir: &Path, name: &str) {
@@ -129,10 +172,60 @@ mod tests {
     fn a_failed_save_leaves_no_temporary_file() {
         let dir = temp_dir("cache-save-blocked");
         std::fs::create_dir_all(dir.join("styles.json")).unwrap(); // a folder where the file goes
-        assert!(save_file(&dir, "styles.json", b"{}").is_err());
+        assert!(save_with(&dir, "styles.json", b"{}", QUICK).is_err());
         assert!(temps(&dir).is_empty());
         save_file(&dir, "icons.bin", b"x").unwrap();
         assert_eq!(std::fs::read(dir.join("icons.bin")).unwrap(), b"x");
+    }
+
+    const QUICK: Retry = Retry { tries: 3, pause: std::time::Duration::from_millis(30) };
+
+    #[test]
+    fn a_step_is_tried_until_it_works_at_most_its_tries() {
+        assert_eq!(RENAME, Retry { tries: 5, pause: std::time::Duration::from_millis(200) });
+        let quick = Retry { pause: std::time::Duration::from_millis(1), ..RENAME };
+        let mut calls = 0;
+        let r = retry(quick, || {
+            calls += 1;
+            if calls < 3 { Err(std::io::Error::other("held")) } else { Ok(()) }
+        });
+        assert!(r.is_ok() && calls == 3, "it stops once a try works: {calls}");
+        let mut calls = 0;
+        let r = retry(quick, || {
+            calls += 1;
+            Err(std::io::Error::other("held"))
+        });
+        assert_eq!((calls, r.unwrap_err().to_string()), (5, "held".to_string()));
+    }
+
+    #[test]
+    fn a_rename_refused_each_try_is_tried_as_its_retry_says_and_leaves_no_temporary() {
+        let dir = temp_dir("cache-save-retry");
+        std::fs::create_dir_all(dir.join("styles.json").join("inside")).unwrap(); // a folder where the file goes
+        let t = std::time::Instant::now();
+        assert!(save_with(&dir, "styles.json", b"{}", QUICK).is_err());
+        assert!(t.elapsed() >= QUICK.pause * 2, "two pauses between three tries: {:?}", t.elapsed());
+        assert!(temps(&dir).is_empty());
+    }
+
+    #[test]
+    fn a_save_held_for_a_moment_lands_on_a_later_try() {
+        // Plenty of tries: it ends as soon as the rename lands.
+        let dir = temp_dir("cache-save-held");
+        let (tmp, to) = (dir.join("pack.json.1.tmp"), dir.join("pack.json"));
+        std::fs::create_dir_all(to.join("inside")).unwrap(); // held: a folder in its place
+        let freed = std::thread::spawn({
+            let to = to.clone();
+            move || {
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                std::fs::remove_dir_all(&to).unwrap(); // let go
+            }
+        });
+        let how = Retry { tries: 50, pause: std::time::Duration::from_millis(20) };
+        write_whole(&tmp, &to, b"{\"whole\":1}", how).unwrap();
+        freed.join().unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"{\"whole\":1}");
+        assert!(!tmp.exists());
     }
 
     #[test]

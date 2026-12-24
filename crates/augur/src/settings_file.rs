@@ -13,9 +13,10 @@
 //!
 //! Its lines for augur.log never name the folder.
 
+use augur_core::cache::{RENAME, Retry, write_whole};
 use augur_core::settings::{Choice, MAX_BYTES, Parsed, Settings, parse};
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -96,15 +97,15 @@ fn read(path: &Path) -> Found {
 pub struct Timing {
     /// A change is written this long after the last one, so a drag or a slide makes one write.
     pub debounce: Duration,
-    /// A refused rename (a scanner holding the file) is tried this often, this far apart, as the
-    /// launcher's `retry` does.
+    /// A refused rename (a scanner holding the file) is tried this often, this far apart: the data
+    /// cache's `RENAME`.
     pub tries: u32,
     pub pause: Duration,
 }
 
 impl Timing {
     pub const REAL: Timing =
-        Timing { debounce: Duration::from_secs(1), tries: 5, pause: Duration::from_millis(200) };
+        Timing { debounce: Duration::from_secs(1), tries: RENAME.tries, pause: RENAME.pause };
 }
 
 /// What one save did.
@@ -290,33 +291,14 @@ fn changed(onto: Choice, from: Choice, to: Choice) -> Choice {
     c
 }
 
-/// `json` into `path`, whole or not at all: written to `TMP_FILE` beside it and to the disk, then
-/// renamed over it, retried as `timing` says. A copy left by a cut-off save is written over.
+/// `json` into `path`, whole or not at all (`cache::write_whole`): through `TMP_FILE` beside it,
+/// the rename retried as `timing` says.
 fn write(path: &Path, json: &str, timing: Timing) -> io::Result<()> {
-    let tmp = path.with_file_name(TMP_FILE);
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    let mut file = fs::File::create(&tmp)?;
-    file.write_all(json.as_bytes())?;
-    file.sync_all()?;
-    drop(file);
-    retry(timing, || fs::rename(&tmp, path))
-}
-
-/// `step`, tried up to `timing.tries` times, `timing.pause` apart, until it works: the launcher's
-/// `retry`, on the saver's thread.
-fn retry(timing: Timing, mut step: impl FnMut() -> io::Result<()>) -> io::Result<()> {
-    let mut tries = 1;
-    loop {
-        match step() {
-            Err(_) if tries < timing.tries => {
-                tries += 1;
-                std::thread::sleep(timing.pause);
-            }
-            other => return other,
-        }
-    }
+    let how = Retry { tries: timing.tries, pause: timing.pause };
+    write_whole(&path.with_file_name(TMP_FILE), path, json.as_bytes(), how)
 }
 
 #[cfg(test)]
@@ -655,25 +637,12 @@ mod tests {
     }
 
     #[test]
-    fn a_step_is_tried_five_times_200_ms_apart_as_the_launcher_does() {
+    fn the_real_timing_waits_a_second_and_retries_as_the_data_cache_does() {
         let real = Timing::REAL;
         assert_eq!(
             (real.debounce, real.tries, real.pause),
-            (Duration::from_secs(1), 5, Duration::from_millis(200))
+            (Duration::from_secs(1), RENAME.tries, RENAME.pause)
         );
-        let quick = Timing { pause: Duration::from_millis(1), ..real };
-        let mut calls = 0;
-        let r = retry(quick, || {
-            calls += 1;
-            if calls < 3 { Err(io::Error::other("held")) } else { Ok(()) }
-        });
-        assert!(r.is_ok() && calls == 3, "it stops once a try works: {calls}");
-        let mut calls = 0;
-        let r = retry(quick, || {
-            calls += 1;
-            Err(io::Error::other("held"))
-        });
-        assert_eq!((calls, r.unwrap_err().to_string()), (5, "held".to_string()));
     }
 
     #[test]
