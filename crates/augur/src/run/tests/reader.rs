@@ -1128,6 +1128,22 @@ fn the_hook_hears_unless_the_cursor_moved_and_it_counted_nothing() {
     assert!(hears(Some((a, 5)), None), "no cursor to read: no say");
 }
 
+#[test]
+fn one_ask_that_saw_the_cursor_move_with_no_count_is_not_deaf_and_two_in_a_row_are() {
+    let mut h = Hearing::default();
+    // A move the hook counted before Windows placed the cursor: the old cursor with the new count,
+    // then the new cursor with the same count, then still.
+    assert!(h.ask(Some(((10, 10), 6))));
+    assert!(h.ask(Some(((11, 10), 6))), "one such ask: the cursor caught up");
+    assert!(h.ask(Some(((11, 10), 6))), "still");
+    // Deaf, the mouse moving: the second such ask in a row.
+    assert!(h.ask(Some(((12, 10), 6))));
+    assert!(!h.ask(Some(((13, 10), 6))), "deaf");
+    // A start or a stop forgets: nothing to compare.
+    let mut h = Hearing::default();
+    assert!(h.ask(Some(((14, 10), 6))));
+}
+
 const RESTARTED: &str = "The mouse hook heard nothing while the mouse moved, so it was started again";
 
 /// A game of two card screens, Mystic Punch picked on the first after a second's read, with the
@@ -1193,4 +1209,36 @@ fn a_restart_windows_refuses_says_the_hook_was_refused_once_and_counts_it() {
     assert_eq!(game.matches(RESTARTED).count(), 1, "{game}");
     assert_eq!(game.matches("The mouse hook was refused").count(), 1, "{game}");
     assert!(game.contains("; started again 1 time\n"), "{game}");
+}
+
+/// Cards up with the mouse moving and the hook deaf, and a click on the middle card put in during
+/// capture `click_at`: how many captures there were by the look that started the hook again, and
+/// the picks once the cards close.
+fn deaf_screen_clicked(name: &str, click_at: Option<usize>) -> (usize, Vec<Pick>) {
+    let dir = logs_dir(name);
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
+    (env.mouse_moving, env.hook_deaf) = (true, true);
+    env.click_on_capture = click_at.map(|n| (n, (960, 450)));
+    let (mut at, mut restart) = (0, None);
+    while restart.is_none() && at < 5_000 {
+        at += 100;
+        tick_at(&mut r, &mut env, ms(t0, at));
+        if env.hook_starts == 2 {
+            restart = Some(looks(&env));
+        }
+    }
+    ocr.0.borrow_mut().clear();
+    close_cards(&mut r, &mut env, t0, at);
+    (restart.expect("started again"), r.tracker.picks().to_vec())
+}
+
+#[test]
+fn a_click_during_the_look_that_starts_the_hook_again_still_counts() {
+    // The stopped hook's clicks go with it: the restart keeps the one made while that look ran.
+    let (restart, _) = deaf_screen_clicked("hook-restart-unclicked", None);
+    let (again, picks) = deaf_screen_clicked("hook-restart-clicked", Some(restart));
+    assert_eq!(again, restart);
+    assert_eq!(picks, vec![Pick::Known(2)]);
 }

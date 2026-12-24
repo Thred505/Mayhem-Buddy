@@ -9,15 +9,20 @@ use augur_core::riot::Lockfile;
 pub struct WinEnv {
     api: LocalApi,
     hook: Option<MouseHook>,
-    /// The cursor and the hook's event count at the last `hook_hears`; `None` since the last start
+    /// The cursor and the hook's event count at the last `hook_hears`; nothing since the last start
     /// or stop.
-    heard: Option<crate::run::Heard>,
+    heard: crate::run::Hearing,
     capturer: capture::Capturer,
 }
 
 impl WinEnv {
     pub fn new() -> WinEnv {
-        WinEnv { api: LocalApi::new(), hook: None, heard: None, capturer: capture::Capturer::default() }
+        WinEnv {
+            api: LocalApi::new(),
+            hook: None,
+            heard: Default::default(),
+            capturer: capture::Capturer::default(),
+        }
     }
 }
 
@@ -58,7 +63,7 @@ impl Env for WinEnv {
     }
 
     fn listen_clicks(&mut self, on: bool) -> bool {
-        self.heard = None;
+        self.heard = Default::default();
         if !on {
             self.hook = None;
         } else if self.hook.is_none() {
@@ -80,8 +85,8 @@ impl Env for WinEnv {
         // The cursor first: a hook hears a move before Windows moves the cursor, so a move it heard
         // is counted by the time the cursor shows it.
         let now = crate::win::cursor().map(|c| (c, crate::win::hook::events()));
-        let last = std::mem::replace(&mut self.heard, now);
-        hook.alive() && crate::run::hears(last, now)
+        let heard = self.heard.ask(now);
+        hook.alive() && heard
     }
     fn resources(&mut self) -> Option<crate::resources::Resources> {
         super::resources()

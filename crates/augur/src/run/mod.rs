@@ -108,6 +108,27 @@ pub fn hears(last: Option<Heard>, now: Option<Heard>) -> bool {
         _ => true,
     }
 }
+
+/// What the last ask read (`Heard`), and whether it already saw the cursor move with no count.
+/// `Default` has nothing to compare, as after a start or a stop.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Hearing {
+    last: Option<Heard>,
+    missed: bool,
+}
+
+impl Hearing {
+    /// Whether the hook still hears, at an ask that read `now`: deaf only when this ask and the one
+    /// before both saw the cursor move with no count (`hears`). One such ask alone can be a torn
+    /// read: the hook counts a move before Windows places the cursor, so an ask between the two
+    /// reads the old cursor with the new count, and the next, with the mouse still, sees it moved.
+    pub fn ask(&mut self, now: Option<Heard>) -> bool {
+        let missed = !hears(self.last, now);
+        let deaf = missed && self.missed;
+        (self.last, self.missed) = (now, missed);
+        !deaf
+    }
+}
 /// A card still unread this long after the cards around it read says what OCR read in its column,
 /// once a pick: longer than the watch's one re-read of such a read (2 s), so a title still fading in
 /// says nothing.

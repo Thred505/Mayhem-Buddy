@@ -39,6 +39,9 @@ pub struct FakeEnv {
     /// How many times a game's end let go of the captures.
     pub released: usize,
     pub clicks: Vec<(i32, i32)>,
+    /// A click put in during a capture (how many captures so far, this one too): a click made
+    /// while a look is under way.
+    pub click_on_capture: Option<(usize, (i32, i32))>,
     pub listening: bool,
     /// The mouse hook is refused.
     pub refuse_hook: bool,
@@ -68,7 +71,7 @@ pub struct FakeEnv {
     hooked: bool,
     cursor: (i32, i32),
     mouse_events: u64,
-    heard: Option<crate::run::Heard>,
+    heard: crate::run::Hearing,
     /// What `resources` returns.
     pub resources: Option<Resources>,
     /// What `memory` returns.
@@ -185,6 +188,11 @@ impl Env for FakeEnv {
     }
     fn capture(&mut self, _r: Rect, into: &mut Vec<u8>) -> bool {
         self.asked.push("capture".into());
+        if let Some((n, at)) = self.click_on_capture
+            && self.asked.iter().filter(|a| *a == "capture").count() == n
+        {
+            self.clicks.push(at);
+        }
         if !self.capture_takes.is_zero() {
             std::thread::sleep(self.capture_takes);
         }
@@ -201,7 +209,11 @@ impl Env for FakeEnv {
         if on && !self.listening {
             self.hook_starts += 1;
         }
-        self.heard = None;
+        self.heard = crate::run::Hearing::default();
+        // A stopped hook's clicks go with it, as the Windows env's do.
+        if !on {
+            self.clicks.clear();
+        }
         self.listening = on;
         self.hooked = on && !self.refuse_hook;
         self.hooked
@@ -218,8 +230,7 @@ impl Env for FakeEnv {
                 self.mouse_events += 1;
             }
         }
-        let now = Some((self.cursor, self.mouse_events));
-        crate::run::hears(std::mem::replace(&mut self.heard, now), now)
+        self.heard.ask(Some((self.cursor, self.mouse_events)))
     }
     fn clicks(&mut self) -> Vec<(i32, i32)> {
         std::mem::take(&mut self.clicks)
