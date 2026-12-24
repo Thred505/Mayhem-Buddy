@@ -16,7 +16,6 @@ impl<'a> Runner<'a> {
                 return;
             };
             self.say(&format!("League client found (port {})", lock.port));
-            self.lcu_fail.reset();
             self.note_version(env, &lock);
             self.lock = Some(lock);
             self.next_session = now;
