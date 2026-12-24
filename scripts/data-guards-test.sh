@@ -481,7 +481,8 @@ printf '{"inputs": "%s"}\n' "$(printf 'b%.0s' {1..64})" >"$tmp/after/sources/inp
 msg=$("$guards" message "$tmp/before" "$tmp/after" || true)
 want=$(printf '%s\n\n%s' "Data: refresh for patch $patch (AramHex seq $seq)" "Only sources/inputs.json changed.")
 if [[ $msg == "$want" ]]; then ok; else not_ok "message for a record-only change" "$msg"; fi
-if locale -a 2>/dev/null | grep -qx 'de_DE.utf8'; then
+# grep reads the whole list: with -q it can stop first, and under pipefail locale's broken pipe would skip the case.
+if locale -a 2>/dev/null | grep -x 'de_DE.utf8' > /dev/null; then
   msg=$(LANGUAGE=de LC_ALL=de_DE.utf8 "$guards" message "$tmp/before" "$tmp/after" || true)
   if [[ $msg == "$want" ]]; then ok; else not_ok "message for a record-only change, German locale" "$msg"; fi
 else
