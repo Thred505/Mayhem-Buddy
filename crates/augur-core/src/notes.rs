@@ -21,7 +21,7 @@ use crate::styles::{
 };
 use std::collections::BTreeSet;
 
-/// The title with no style started when there's no one build family to name (`Scene::build_title`).
+/// The title with no style started when there's no one build family to name (`Scene::title_for`).
 pub const CORE_BUILD: &str = "Core build";
 /// The most items suggested at once, while fighting and while dead.
 pub const ITEMS: usize = 4;
@@ -108,7 +108,7 @@ fn mark(star: bool) -> &'static str {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dead {
     /// The style's name, then " · " and the running goal's line (`Scene::goal_line`) when there is
-    /// one; `Scene::build_title` with no style.
+    /// one; `Scene::title_for` with no style.
     pub title: String,
     /// Up to `ITEMS` item ids to buy next (`Scene::next_items`).
     pub items: Vec<i64>,
@@ -798,14 +798,17 @@ impl Scene<'_> {
         }
     }
 
-    /// The title with no style started: "AD build" (or "AP", "Tank") when your champion has two builds
-    /// or more and each path row that shows (`shown_rows`) is that build's, the build listing most of
-    /// its path (`builds::family_of`); else "Core build", also when the two rows are two builds' paths.
-    pub fn build_title(&self) -> String {
+    /// `title_for` the path rows that show (`shown_rows`). Tests only: the callers draw the rows too, so
+    /// they call `title_for` with the paths they have.
+    #[cfg(test)]
+    fn build_title(&self) -> String {
         self.title_for(&self.shown_rows().paths)
     }
 
-    /// `build_title` for the paths `shown_rows` gave: for the callers that draw the rows too.
+    /// The title with no style started, for the paths `shown_rows` gave: "AD build" (or "AP", "Tank")
+    /// when your champion has two builds or more and each path row that shows is that build's, the build
+    /// listing most of its path (`builds::family_of`); else "Core build", also when the two rows are two
+    /// builds' paths.
     pub(crate) fn title_for(&self, paths: &[Option<ItemPath>]) -> String {
         let family = self.data().filter(|d| d.builds.len() > 1).and_then(|d| {
             let mut families = paths.iter().flatten().map(|p| builds::family_of(&d.builds, p));
@@ -815,9 +818,9 @@ impl Scene<'_> {
         family.map_or_else(|| CORE_BUILD.to_string(), |f| format!("{} build", builds::family_name(f)))
     }
 
-    /// While you're dead: with a style started, the style (and goal); with none, `build_title`. Then
-    /// the items to buy next (`next_items`) and the rows (`rows`). `None` with no style, no items
-    /// left and no rows.
+    /// While you're dead: with a style started, the style (and goal); with none, the build title
+    /// (`title_for`). Then the items to buy next (`next_items`) and the rows (`rows`). `None` with no
+    /// style, no items left and no rows.
     pub fn dead(&self) -> Option<Dead> {
         self.build.filter(|b| b.dead)?;
         let style = self.active();

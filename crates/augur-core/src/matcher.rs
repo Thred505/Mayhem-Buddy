@@ -75,15 +75,8 @@ fn levenshtein(a: &[char], b: &[char]) -> usize {
     prev[b.len()]
 }
 
-/// Similarity 0..1 of two shaped strings: 1 minus the edit distance over the longer length.
-pub fn similarity(a: &str, b: &str) -> f32 {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    score(&a, &b).0
-}
-
-/// `similarity` of two shaped strings as characters, and how many matched: the longer length less
-/// the edit distance.
+/// The similarity 0..1 of two shaped strings as characters, 1 minus the edit distance over the longer
+/// length, and how many matched: the longer length less the edit distance.
 fn score(a: &[char], b: &[char]) -> (f32, usize) {
     let n = a.len().max(b.len());
     if n == 0 {
