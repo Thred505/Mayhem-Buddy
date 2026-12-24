@@ -5,6 +5,7 @@
 //! drag are pure (`augur_ui::place_live`). Use it on the UI thread only.
 
 use crate::app::OptionsState;
+use crate::side_window::SideWindow;
 use crate::win::overlay::OverlayWindow;
 use augur_core::geometry::Rect;
 use augur_ui::options::{OPTIONS_TITLE, Options, box_shows, options_id};
@@ -12,19 +13,11 @@ use augur_ui::place_live::{Placer, box_rect};
 use augur_ui::shell::{OverlayStep, PLACE_TITLE, Shared, overlay_steps, place_id};
 use eframe::egui;
 use std::sync::{Mutex, MutexGuard, mpsc};
-use std::time::{Duration, Instant};
-
-/// How long eframe has to make the window, from the first look for it.
-const WAIT: Duration = Duration::from_secs(5);
+use std::time::Instant;
 
 pub struct PlaceWindow {
-    window: Option<OverlayWindow>,
-    /// The first look for the window.
-    since: Option<Instant>,
-    /// It has to stay hidden: Windows can't keep it from the focus.
-    unfit: bool,
-    /// Said already: the window never came.
-    missing_said: bool,
+    /// The box's HWND, found and kept from the focus.
+    side: SideWindow<OverlayWindow>,
     /// The monitor, read at this placing's first pass with the window: `Some(None)` when Windows
     /// didn't say.
     frame: Option<Option<Rect>>,
@@ -40,10 +33,10 @@ pub struct PlaceWindow {
 impl PlaceWindow {
     pub fn new(log: mpsc::Sender<String>) -> PlaceWindow {
         PlaceWindow {
-            window: None,
-            since: None,
-            unfit: false,
-            missing_said: false,
+            side: SideWindow::new(
+                "Place on screen: the box can't be kept from taking the focus; it stays hidden",
+                "Place on screen: the box couldn't be created",
+            ),
             frame: None,
             frame_said: false,
             place_said: false,
@@ -55,47 +48,14 @@ impl PlaceWindow {
     /// The window is gone with the placing (egui closes a viewport a pass leaves out): forget it,
     /// so the next placing finds its new one, on the monitor Options is on then.
     pub fn forget(&mut self) {
-        if self.since.is_some() {
+        if self.side.looked() {
             *self = PlaceWindow::new(self.log.clone());
-        }
-    }
-
-    /// Until the window is found: look for it, and keep it from taking the focus.
-    fn look(&mut self, now: Instant) {
-        if self.window.is_some() || self.unfit {
-            return;
-        }
-        let since = *self.since.get_or_insert(now);
-        match OverlayWindow::find(PLACE_TITLE) {
-            Some(mut window) => match window.protect() {
-                Ok(()) => self.window = Some(window),
-                // Not layered, so only the focus styles can fail.
-                Err(_) => {
-                    window.hide();
-                    self.unfit = true;
-                    let _ = self.log.send(
-                        "Place on screen: the box can't be kept from taking the focus; it stays hidden"
-                            .into(),
-                    );
-                }
-            },
-            None if !self.missing_said && now.saturating_duration_since(since) >= WAIT => {
-                self.missing_said = true;
-                let _ = self.log.send("Place on screen: the box couldn't be created".into());
-            }
-            None => {}
         }
     }
 
     /// The window isn't found yet: eframe may be making it in this pass.
     pub fn awaited(&self) -> bool {
-        self.window.is_none() && !self.unfit && !self.missing_said
-    }
-
-    /// While the window is still awaited at `now`: how long until it counts as never made.
-    fn waiting(&self, now: Instant) -> Option<Duration> {
-        let since = self.since?;
-        self.awaited().then(|| WAIT.saturating_sub(now.saturating_duration_since(since)))
+        self.side.awaited()
     }
 
     /// One pass: the box where the Options window's draft says, on that monitor, shown on the pass
@@ -103,11 +63,13 @@ impl PlaceWindow {
     /// box draw again. Hidden while a game is on, whether or not the Options window's pass has run.
     pub fn pass(&mut self, ui: &mut egui::Ui, options: &Mutex<OptionsState>, shared: &Mutex<Shared>) {
         let now = Instant::now();
-        self.look(now);
-        if self.window.is_none() {
+        if let Some(line) = self.side.look(now, || OverlayWindow::find(PLACE_TITLE)) {
+            let _ = self.log.send(line.into());
+        }
+        if self.side.window.is_none() {
             // Looked for again by the end of the wait; after that, no more passes for it.
-            if let Some(left) = self.waiting(now) {
-                ui.ctx().request_repaint_after(left.max(Duration::from_millis(250)));
+            if let Some(after) = self.side.look_again(now) {
+                ui.ctx().request_repaint_after(after);
             }
             return;
         }
@@ -124,7 +86,7 @@ impl PlaceWindow {
             options.content.as_ref().filter(|_| box_shows(placing, status)).map(Options::choice)
         };
         let target = frame.zip(choice).and_then(|(f, c)| box_rect(f, &c));
-        let Some(window) = self.window.as_mut() else { return };
+        let Some(window) = self.side.window.as_mut() else { return };
         let mut paint = false;
         let at = window.at(target, now);
         // A rect Windows refused waits; every pass that waits asks for the one at the wait's end (eframe

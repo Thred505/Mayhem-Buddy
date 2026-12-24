@@ -57,6 +57,9 @@ mod run;
 // Read and saved by the Windows app; on Linux its tests only.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod settings_file;
+// Used by the Windows side windows; on Linux its tests only.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod side_window;
 #[cfg(windows)]
 mod spells_window;
 #[cfg(test)]

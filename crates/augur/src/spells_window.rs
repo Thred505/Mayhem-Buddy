@@ -6,6 +6,7 @@
 //! Windows only; where it goes and how its rows look are pure (`augur_ui::shell`). Use it on the UI
 //! thread only.
 
+use crate::side_window::SideWindow;
 use crate::win::overlay::OverlayWindow;
 use augur_ui::lobby;
 use augur_ui::overlay::ItemIcons;
@@ -15,19 +16,12 @@ use augur_ui::shell::{
 };
 use eframe::egui::{self, PointerButton, UiBuilder};
 use std::sync::{Mutex, MutexGuard, mpsc};
-use std::time::{Duration, Instant};
-
-/// How long eframe has to make the window, from the first look for it.
-const WAIT: Duration = Duration::from_secs(5);
+use std::time::Instant;
 
 pub struct SpellsWindow {
-    window: Option<OverlayWindow>,
-    /// The first look for the window.
-    since: Option<Instant>,
-    /// It has to stay hidden: Windows can't keep it from the focus.
-    unfit: bool,
-    /// Said already: the window never came; a placement failed.
-    missing_said: bool,
+    /// The window's HWND, found and kept from the focus.
+    side: SideWindow<OverlayWindow>,
+    /// Said already: a placement failed.
     place_said: bool,
     /// The rows' rects as last painted, for the pointer, and the pair each showed.
     rows: Vec<egui::Rect>,
@@ -43,10 +37,10 @@ pub struct SpellsWindow {
 impl SpellsWindow {
     pub fn new(log: mpsc::Sender<String>) -> SpellsWindow {
         SpellsWindow {
-            window: None,
-            since: None,
-            unfit: false,
-            missing_said: false,
+            side: SideWindow::new(
+                "The spells window can't be kept from taking the focus; it stays hidden",
+                "The spells window couldn't be created",
+            ),
             place_said: false,
             rows: Vec::new(),
             painted: Vec::new(),
@@ -59,47 +53,14 @@ impl SpellsWindow {
     /// The window is gone with the lobby (egui closes a viewport a pass leaves out): forget it, so
     /// the next champion select finds its new one.
     pub fn forget(&mut self) {
-        if self.since.is_some() {
+        if self.side.looked() {
             *self = SpellsWindow::new(self.log.clone());
-        }
-    }
-
-    /// Until the window is found: look for it, and keep it from taking the focus.
-    fn look(&mut self, now: Instant) {
-        if self.window.is_some() || self.unfit {
-            return;
-        }
-        let since = *self.since.get_or_insert(now);
-        match OverlayWindow::find(SPELLS_TITLE) {
-            Some(mut window) => match window.protect() {
-                Ok(()) => self.window = Some(window),
-                // Not layered, so only the focus styles can fail.
-                Err(_) => {
-                    window.hide();
-                    self.unfit = true;
-                    let _ = self.log.send(
-                        "The spells window can't be kept from taking the focus; it stays hidden".into(),
-                    );
-                }
-            },
-            None if !self.missing_said && now.saturating_duration_since(since) >= WAIT => {
-                self.missing_said = true;
-                let _ = self.log.send("The spells window couldn't be created".into());
-            }
-            None => {}
         }
     }
 
     /// The window isn't found yet: eframe may be making it in this pass.
     pub fn awaited(&self) -> bool {
-        self.window.is_none() && !self.unfit && !self.missing_said
-    }
-
-    /// While the window is still awaited at `now`: how long until it counts as never made.
-    fn waiting(&self, now: Instant) -> Option<Duration> {
-        let since = self.since?;
-        let awaited = self.window.is_none() && !self.unfit && !self.missing_said;
-        awaited.then(|| WAIT.saturating_sub(now.saturating_duration_since(since)))
+        self.side.awaited()
     }
 
     /// One pass of the window: hide it unless the League client is in front and not minimized;
@@ -116,17 +77,19 @@ impl SpellsWindow {
         if let Some(new_icons) = new_icons {
             *lock(icons) = ItemIcons::new(new_icons);
         }
-        self.look(now);
-        if self.window.is_none() {
+        if let Some(line) = self.side.look(now, || OverlayWindow::find(SPELLS_TITLE)) {
+            let _ = self.log.send(line.into());
+        }
+        if self.side.window.is_none() {
             // Looked for again by the end of the wait; after that, no more passes for it.
-            if let Some(left) = self.waiting(now) {
-                ui.ctx().request_repaint_after(left.max(Duration::from_millis(250)));
+            if let Some(after) = self.side.look_again(now) {
+                ui.ctx().request_repaint_after(after);
             }
             return;
         }
         let client = lobby.as_ref().and_then(|l| l.client).filter(|c| c.foreground && !c.minimized);
-        let (Some(lobby), Some(client), Some(window)) = (lobby, client, self.window.as_mut()) else {
-            if let Some(window) = self.window.as_mut() {
+        let (Some(lobby), Some(client), Some(window)) = (lobby, client, self.side.window.as_mut()) else {
+            if let Some(window) = self.side.window.as_mut() {
                 window.hide();
             }
             (self.press, self.rows, self.painted) = (RowPress::default(), Vec::new(), Vec::new());
