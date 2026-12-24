@@ -1444,3 +1444,45 @@ fn the_carry_outlives_a_match_history_check_that_gave_up() {
     assert_eq!(log.matches(CARRY).count(), 1, "{log}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_reconnect_keeps_how_each_pick_counted() {
+    // Level 3's pick, then an event's, which never counts for a level. The screen carried is the event's: counted
+    // again from it, both picks would be the event's.
+    let dir = logs_dir("reconnect-counts");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    // Blade Waltz with HEAVY's id, and POWER: the event's cards.
+    let mut pack = pack();
+    pack.augments.iter_mut().find(|a| a.id == 4).unwrap().id = EVENT_CARDS[0];
+    pack.augments.push(Augment {
+        id: EVENT_CARDS[1],
+        name: "POWER".into(),
+        rarity: Rarity::Gold,
+        tags: vec![],
+    });
+    let mut r = Runner::new(&ocr, pack, &dir, t0);
+    let mut env = FakeEnv::default();
+    let first = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    *ocr.0.borrow_mut() = vec![line("Blade Waltz", 0.26), line("POWER", 0.74)];
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    tick_until(&mut r, &mut env, t0, first + 1_000, first + 2_000);
+    assert!(r.tracker.cards_up(), "{}", read_log(&dir, "augur.log"));
+    env.clicks = vec![(CLIENT.x + 500, CLIENT.y + 450)];
+    tick_until(&mut r, &mut env, t0, first + 2_000, first + 2_200);
+    let gone = close_cards(&mut r, &mut env, t0, first + 2_200);
+    ocr.0.borrow_mut().clear();
+    tick_until(&mut r, &mut env, t0, gone, gone + 1_000);
+    assert_eq!(r.tracker.known(), vec![3, EVENT_CARDS[0]]);
+    let levels = |r: &Runner| r.counts.iter().map(|c| *c == Counts::Level).collect::<Vec<_>>();
+    assert_eq!(levels(&r), [true, false], "the event's pick isn't a level's");
+    env.lock = None;
+    env.lcu.remove(SESSION);
+    let live = env.live.take();
+    tick_until(&mut r, &mut env, t0, gone + 1_000, gone + 21_000);
+    assert!(r.watcher.game().is_none(), "the game ended");
+    back(&mut r, &mut env, t0, gone + 21_000, live, "Reconnect", 77);
+    assert_eq!(levels(&r), [true, false], "{}", read_log(&dir, "augur.log"));
+    assert_eq!(r.regular_picks(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}

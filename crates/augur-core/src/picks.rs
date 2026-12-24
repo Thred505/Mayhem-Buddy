@@ -176,6 +176,8 @@ pub struct Earlier {
 struct Moved {
     /// That card, on the cards before.
     there: usize,
+    /// Its augment, as a pick of it there would have it (`Screen::name_of`).
+    id: Option<i64>,
     /// Looks at these cards in view since.
     looks: u8,
     /// These cards showed the clicks weren't their pick: they were in view and taking clicks since (a choice
@@ -188,8 +190,6 @@ struct Moved {
     paused: bool,
 }
 
-/// A card chosen before a click with the cards unread stands against it (`Event::Kept`): the cards went from
-/// view after it was chosen, and haven't read three times since.
 /// A click on a card's reroll button that no look has shown the end of yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Reroll {
@@ -207,6 +207,13 @@ struct Was {
     said: bool,
 }
 
+/// A look read the card since its reroll click; after `REROLL_WAIT` such looks the click changed nothing.
+fn read_again(r: Option<Reroll>) -> Option<Reroll> {
+    r.map(|r| Reroll { same: r.same.saturating_add(1), ..r }).filter(|r| r.same < REROLL_WAIT)
+}
+
+/// A card chosen before a click with the cards unread stands against it (`Event::Kept`): the cards went from
+/// view after it was chosen, and haven't read three times since.
 fn stands(looks: Looks) -> bool {
     looks.gone > 0 && looks.read < u16::from(TENTATIVE_READS)
 }
@@ -345,9 +352,11 @@ impl Screen {
     }
 
     /// The augment on card `k`, unless its reroll was clicked and no look has read it since: which card a click
-    /// then took can't be known.
+    /// then took can't be known. A choice of it made before that click and standing since keeps its name: a
+    /// reroll never makes the cards go, so if they go, that click took it.
     fn name_of(&self, k: usize) -> Option<i64> {
-        let unseen = self.reroll.get(k).copied().flatten().is_some_and(|r| r.same == 0);
+        let chosen_before = |r: &Reroll| r.before && self.chosen == Some(k);
+        let unseen = self.reroll.get(k).copied().flatten().is_some_and(|r| r.same == 0 && !chosen_before(&r));
         self.slots.get(k).copied().flatten().filter(|_| !unseen)
     }
 
@@ -495,9 +504,9 @@ impl Tracker {
     /// it there.
     fn moved_back(&mut self) -> Option<Event> {
         let s = self.screen.as_mut()?;
-        let Some(Moved { there, lost: true, paused: false, .. }) = s.moved else { return None };
+        let Some(Moved { there, id, lost: true, paused: false, .. }) = s.moved else { return None };
         s.moved = None;
-        let id = self.closed.as_ref()?.0.get(there).copied().flatten();
+        self.closed.as_ref()?;
         *self.picks.last_mut()? = id.map_or(Pick::Unknown, Pick::Known);
         Some(Event::PickMoved { slot: there, id })
     }
@@ -527,6 +536,7 @@ impl Tracker {
                 let mut out = if stayed { s.resolve() } else { Vec::new() };
                 // What they'd have made the pick here: if the new cards show they weren't theirs, it's that.
                 let (had, then) = (s.chosen, s.chosen_if_resolved());
+                let then_id = then.and_then(|k| s.name_of(k));
                 let pending = std::mem::take(&mut s.pending);
                 out.extend(self.close());
                 let mut next = Screen::new(slots, frames, 0);
@@ -537,7 +547,13 @@ impl Tracker {
                 if then != had
                     && let Some(there) = then
                 {
-                    next.moved = Some(Moved { there, looks: 0, lost: next.chosen.is_none(), paused: false });
+                    next.moved = Some(Moved {
+                        there,
+                        id: then_id,
+                        looks: 0,
+                        lost: next.chosen.is_none(),
+                        paused: false,
+                    });
                 }
                 self.screen = Some(next);
                 out.extend(self.moved_back());
@@ -615,9 +631,7 @@ impl Tracker {
                     // at all.
                     (Some(_), Some(_)) => {
                         if let Some(r) = s.reroll.get_mut(k) {
-                            *r = r
-                                .map(|r| Reroll { same: r.same.saturating_add(1), ..r })
-                                .filter(|r| r.same < REROLL_WAIT);
+                            *r = read_again(*r);
                         }
                     }
                     // Unread since a click on its reroll button, the other cards read: it may be another card
@@ -635,8 +649,12 @@ impl Tracker {
                             out.push(Event::ChoiceCleared(k));
                         }
                     }
+                    // Read late: a read since a reroll click, which may still be the card from before it.
                     (None, Some(to)) => {
                         s.slots[k] = Some(to);
+                        if let Some(r) = s.reroll.get_mut(k) {
+                            *r = read_again(*r);
+                        }
                         match s.was.get_mut(k).and_then(Option::take) {
                             // Its name gone without a word: back the same, nothing to say; another, a reroll.
                             Some(Was { id, said: false }) if id == to => {}
@@ -2172,6 +2190,58 @@ mod tests {
         // Those cards back are that screen again: the close wasn't a pick.
         assert_eq!(again.seen(&ABC, frames()), vec![Event::Reopened, Event::Shown(ABC.to_vec())]);
         assert_eq!(again.picks(), &[]);
+    }
+
+    #[test]
+    fn a_pick_moved_back_onto_a_card_unread_since_its_reroll_click_is_unknown() {
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.click(LEFT.0, LEFT.1);
+        t.click(REROLL_BUTTON.0, REROLL_BUTTON.1);
+        t.unread();
+        assert_eq!(t.click(MIDDLE.0, MIDDLE.1), vec![], "pending");
+        let next = [Some(4), Some(5), Some(6)];
+        t.seen(&next, frames());
+        let events: Vec<Event> = (0..MOVED_LOOKS).flat_map(|_| t.seen(&next, frames())).collect();
+        assert!(events.contains(&Event::PickMoved { slot: 1, id: None }), "{events:?}");
+        assert_eq!(t.picks(), &[Pick::Unknown]);
+    }
+
+    #[test]
+    fn a_card_chosen_before_its_reroll_click_is_the_pick_when_the_cards_go() {
+        // A reroll never makes the cards go: if they go, the click on the card took it.
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.click(MIDDLE.0, MIDDLE.1);
+        t.click(REROLL_BUTTON.0, REROLL_BUTTON.1);
+        assert_eq!(t.choosing(), Some(2));
+        assert_eq!(close_cards(&mut t), vec![Event::Picked(2)]);
+    }
+
+    #[test]
+    fn a_card_read_late_since_its_reroll_click_counts_as_read() {
+        let mut t = Tracker::default();
+        t.seen(&[Some(1), None, Some(3)], frames());
+        t.click(REROLL_BUTTON.0, REROLL_BUTTON.1);
+        assert_eq!(t.seen(&ABC, frames()), vec![Event::ReadLate { slot: 1, id: 2 }]);
+        t.click(MIDDLE.0, MIDDLE.1);
+        assert_eq!(t.choosing(), Some(2));
+        assert_eq!(close_cards(&mut t), vec![Event::Picked(2)]);
+    }
+
+    #[test]
+    fn only_a_choice_in_view_ends_the_reroll_click() {
+        // A click held while the cards were away chooses at the next look, after a read: the flag stays.
+        let mut t = Tracker::default();
+        t.seen(&ABC, frames());
+        t.click(REROLL_BUTTON.0, REROLL_BUTTON.1);
+        t.seen(&ABC, frames());
+        t.missed();
+        t.click(MIDDLE.0, MIDDLE.1);
+        assert_eq!(
+            t.seen(&[Some(1), None, Some(3)], frames()),
+            vec![chose(1, MIDDLE, Made::Held), Event::RerollUnread { slot: 1, from: 2 }]
+        );
     }
 
     #[test]
