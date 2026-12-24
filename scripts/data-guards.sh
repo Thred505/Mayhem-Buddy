@@ -162,6 +162,11 @@ REASONS_DROP_PCT=30  # card lines
 # FAILs a refresh branch that changes scripts/.
 CONTENT_DROP_PCT=25
 CONTENT_PARTS=(roles core_items cooldowns builds wod paths fourth starts destiny)
+# The counts guard 7 reads from each file, one jq run a file a side (counts_in). The lines below take
+# them by place, so a new count goes at the end.
+PACK_COUNTS=('.champions | length' '.tiers | length' '.augments | length' '.champion_rates | length')
+LIST_COUNTS=('.styles | length' '.champions | length'
+  '[.champions[] | select((.destiny // []) | any(.[3]))] | length')
 STYLES_CHANGE_PCT=40 # share of the list's entries (styles and champions) that changes without a WARN
 STYLES_FAIL_PCT=50   # share of the old styles removed or changed before a FAIL (refreshes: under 3%)
 VERSION_FAIL_JUMP=100 # a version this far above the old one is a typo: FAIL (more than one up WARNs)
@@ -220,7 +225,7 @@ version_up() {
 icons_version() { od -An -t u8 -j 4 -N 8 "$1" | tr -d ' '; }
 
 # drop <label> <old> <new> <pct>: fails when new is more than pct% below old, or when either count
-# isn't a whole number (`count` gives "none" when its filter gives none).
+# isn't a whole number (`count` and `counts_in` give "none" when a filter gives none).
 drop() {
   if ! is_number "$2" || ! is_number "$3"; then
     fail "7 counts: $1 isn't a whole number ($2 -> $3)"
@@ -361,22 +366,37 @@ files_mode() {
       printf 'none %.0s' "${CONTENT_PARTS[@]}"
     fi
   }
-  local q old new
-  for q in '.champions | length' '.tiers | length' '.augments | length' '.champion_rates | length'; do
-    read -r old new <<<"$(count starter.json "$q")"
-    drop "starter.json $q" "$old" "$new" "$PACK_DROP_PCT"
+  # counts_in <file> <dir> <filter>...: each filter's whole number, one jq run; "none" for a filter that
+  # fails or gives anything else (each sits in its own try), and for all of them when jq can't read the
+  # file, so a bad field can't shift another into its place.
+  counts_in() {
+    local file=$1 dir=$2 prog out
+    shift 2
+    prog=$(printf '(try (%s) catch null), ' "$@")
+    prog="[${prog%, }] | map(if type == \"number\" and . >= 0 and . == floor then tostring else \"none\" end)
+      | join(\" \")"
+    out=$(jq -r "$prog" "$dir/$file" 2>/dev/null) || out=
+    local -a n
+    read -ra n <<<"$out"
+    if ((${#n[@]} == $#)); then echo "$out"; else printf 'none %.0s' "$@"; fi
+  }
+  local old new k
+  local -a pb pa lb la
+  read -ra pb <<<"$(counts_in starter.json "$before" "${PACK_COUNTS[@]}")"
+  read -ra pa <<<"$(counts_in starter.json "$after" "${PACK_COUNTS[@]}")"
+  for k in "${!PACK_COUNTS[@]}"; do
+    drop "starter.json ${PACK_COUNTS[k]}" "${pb[k]}" "${pa[k]}" "$PACK_DROP_PCT"
   done
-  read -r old new <<<"$(count styles.json '.styles | length')"
-  drop "styles.json .styles | length" "$old" "$new" "$STYLES_DROP_PCT"
-  grow "styles.json .styles | length" "$old" "$new"
+  read -ra lb <<<"$(counts_in styles.json "$before" "${LIST_COUNTS[@]}")"
+  read -ra la <<<"$(counts_in styles.json "$after" "${LIST_COUNTS[@]}")"
+  drop "styles.json .styles | length" "${lb[0]}" "${la[0]}" "$STYLES_DROP_PCT"
+  grow "styles.json .styles | length" "${lb[0]}" "${la[0]}"
   # Augur refuses a newer list with under a quarter of its champions (styles::find_newer).
   # A fall of more than a tenth FAILs here, far inside that, and grow keeps a rollback over
   # two publishes inside it.
-  read -r old new <<<"$(count styles.json '.champions | length')"
-  drop "styles.json .champions | length" "$old" "$new" "$PACK_DROP_PCT"
-  grow "styles.json .champions | length" "$old" "$new"
+  drop "styles.json .champions | length" "${lb[1]}" "${la[1]}" "$PACK_DROP_PCT"
+  grow "styles.json .champions | length" "${lb[1]}" "${la[1]}"
   local -a had has
-  local k
   read -ra had <<<"$(parts_in "$before")"
   read -ra has <<<"$(parts_in "$after")"
   for k in "${!CONTENT_PARTS[@]}"; do
@@ -384,8 +404,7 @@ files_mode() {
   done
   # AramMeta's pick (best, the fourth of a Destiny item's four) is soft: losing it only WARNs. A list
   # from before Destiny has none (0 -> 0, or 0 -> many), a PASS.
-  read -r old new <<<"$(count styles.json '[.champions[] | select((.destiny // []) | any(.[3]))] | length')"
-  soft_drop "styles.json champions with an AramMeta Destiny item" "$old" "$new" "$CONTENT_DROP_PCT"
+  soft_drop "styles.json champions with an AramMeta Destiny item" "${lb[2]}" "${la[2]}" "$CONTENT_DROP_PCT"
   read -r old new <<<"$(count reasons.json "$REASON_LINES")"
   drop "reasons.json card lines" "$old" "$new" "$REASONS_DROP_PCT"
   grow "reasons.json card lines" "$old" "$new"

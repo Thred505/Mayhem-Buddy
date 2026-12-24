@@ -126,10 +126,22 @@ sized_list() {
   head -c "$(($1 - n))" /dev/zero | tr '\0' ' ' >>"$tmp/after/styles.json"
 }
 files() { "$guards" files "$tmp/before" "$tmp/after"; }
+# files_out: one files run; its output in $out, its exit code in $code.
+files_out() {
+  code=0
+  out=$(files 2>&1) || code=$?
+}
+# saw <name> <pass|fail> <line>: the last files_out passed (exit 0) or failed (non-zero) and printed <line>.
+saw() {
+  local got
+  if ((code == 0)); then got=pass; else got=fail; fi
+  if [[ $got == "$2" ]] && grep -qxF "$3" <<<"$out"; then ok; else not_ok "$1" "exit $code: $out"; fi
+}
 
 # --- files mode ---
 fresh
-expect_pass "the real data unchanged" files
+files_out
+if ((code == 0)); then ok; else not_ok "the real data unchanged should pass" "$out"; fi
 fresh
 new_list
 expect_pass "a new list one version up" files
@@ -329,25 +341,33 @@ if grep -qxF "PASS $bestrow 0 -> $n" <<<"$out" && grep -qxF "PASS 7 counts: styl
 # A count that isn't a whole number FAILs, naming its side; a bad before side doesn't shift the after one.
 fresh
 n=$(jq '.champions | length' "$tmp/before/styles.json")
+st=$(jq '.styles | length' "$tmp/before/styles.json")
 jqa styles.json '.champions = true | .version += 1'
 icons_v "$(jq .version "$tmp/after/styles.json")"
-expect_fail "the list's champions not a list" 7 files
-want="FAIL 7 counts: styles.json .champions | length isn't a whole number ($n -> none)"
-if grep -qxF "$want" <<<"$(files)"; then ok; else not_ok "the FAIL names the after side" "$(files)"; fi
-# The run goes on past it: a line guard 7 prints after the champions' count.
-want="PASS 7 counts: every hand style is in styles.json"
-if grep -qxF "$want" <<<"$(files)"; then ok; else not_ok "the run goes on past a count that isn't a number" "$(files)"; fi
+files_out
+saw "the FAIL names the after side" fail "FAIL 7 counts: styles.json .champions | length isn't a whole number ($n -> none)"
+# The counts beside it still read, and the run goes on past it.
+saw "the list's other counts still read" fail "PASS 7 counts: styles.json .styles | length $st -> $st"
+saw "the run goes on past a count that isn't a number" fail "PASS 7 counts: every hand style is in styles.json"
 # Each part's line names the after side too, with no count shifted into another part's place.
 n=$(jq '[.champions[] | select((.paths // []) | length > 0)] | length' "$tmp/before/styles.json")
-want="FAIL 7 counts: styles.json champions with paths isn't a whole number ($n -> none)"
-out=$(files || true)
-if grep -qxF "$want" <<<"$out"; then ok; else not_ok "the parts' FAIL names the after side" "$out"; fi
+saw "the parts' FAIL names the after side" fail "FAIL 7 counts: styles.json champions with paths isn't a whole number ($n -> none)"
 fresh
 t=$(jq '.tiers | length' "$tmp/after/starter.json")
+c=$(jq '.champions | length' "$tmp/after/starter.json")
+a=$(jq '.augments | length' "$tmp/after/starter.json")
 jqb starter.json '.tiers = true'
-expect_fail "the pack's tiers not a list before" 7 files
-want="FAIL 7 counts: starter.json .tiers | length isn't a whole number (none -> $t)"
-if grep -qxF "$want" <<<"$(files)"; then ok; else not_ok "the FAIL names the before side" "$(files)"; fi
+files_out
+saw "the FAIL names the before side" fail "FAIL 7 counts: starter.json .tiers | length isn't a whole number (none -> $t)"
+saw "the pack count before tiers still reads" fail "PASS 7 counts: starter.json .champions | length $c -> $c"
+saw "the pack count after tiers still reads" fail "PASS 7 counts: starter.json .augments | length $a -> $a"
+# An old pack that doesn't read at all: every pack count is none on its side. (Guard 6 stops an after
+# file that doesn't parse first, so only the before side gets here.)
+fresh
+c=$(jq '.champions | length' "$tmp/after/starter.json")
+echo '{' >"$tmp/before/starter.json"
+files_out
+saw "an unreadable old pack: its counts are none" fail "FAIL 7 counts: starter.json .champions | length isn't a whole number (none -> $c)"
 fresh
 jqa starter.json '.tiers |= with_entries(select(.key | tonumber % 5 != 0))'
 expect_fail "a fifth of the tier rows gone" 7 files
