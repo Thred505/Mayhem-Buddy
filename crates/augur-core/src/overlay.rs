@@ -6,7 +6,7 @@
 use crate::bench::Label;
 use crate::combo::{ChainCount, Combo};
 use crate::geometry::{Layout, PickAt, Rect, card_frames};
-use crate::notes::{DestinyChoice, Note, Scene, first_item_line};
+use crate::notes::{DestinyChoice, Note, Scene, Why, first_item_line};
 use crate::pack::Tier;
 use crate::settings::CardLook;
 use crate::styles::WEAPON_OF_DESTINY;
@@ -174,9 +174,46 @@ impl Overlay {
         }
     }
 
+    /// The plan and the why with the card marks: the pick block at `at`, which `block` makes, where it
+    /// fits beside the cards (the lines above them go then); else the why in the lines above the
+    /// cards, where they leave room (`with_why`). Nothing without card marks. The game loop and the
+    /// preview both add them so.
+    pub fn add_plan(
+        &mut self,
+        at: Option<PickAt>,
+        why: Option<&Why>,
+        block: impl FnOnce(PickAt, Option<&Why>) -> Option<PickBlock>,
+    ) {
+        if self.cards.is_empty() {
+            return;
+        }
+        match at {
+            Some(at) => {
+                self.under.clear();
+                self.pick = block(at, why);
+            }
+            None => {
+                if let Some(why) = why {
+                    with_why(&mut self.under, why);
+                }
+            }
+        }
+    }
+
     /// Nothing to draw: the overlay window can hide.
     pub fn is_empty(&self) -> bool {
         self.cards.is_empty() && self.combo.is_none() && self.bench.is_empty() && self.pick.is_none()
+    }
+}
+
+/// The lines above the cards with `why` added where there's room: with no line, the style's name
+/// and then its why; with one, the why as the second; with two, nothing. Never "<name>: <why>",
+/// which would be cut.
+pub fn with_why(under: &mut Vec<String>, why: &Why) {
+    match under.len() {
+        0 => under.extend([why.name.clone(), why.why.clone()]),
+        1 => under.push(why.why.clone()),
+        _ => {}
     }
 }
 

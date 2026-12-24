@@ -24,7 +24,7 @@ use augur_core::lobby::LobbySpells;
 use augur_core::localapi::{QUICK, Response};
 use augur_core::matcher::{Line, Matcher};
 use augur_core::notes::{Dead, Note, STAR, Scene, Why, base_item};
-use augur_core::overlay::{Look, Overlay};
+use augur_core::overlay::{Look, Overlay, with_why};
 use augur_core::pack::DataPack;
 use augur_core::picks::{Check, Event, Looks, Made, Pick, Tracker, check};
 use augur_core::reader::{Ocr, Ready};
@@ -508,17 +508,6 @@ pub struct Runner<'a> {
     shrunk_said: bool,
 }
 
-/// The lines above the cards with `why` added where there's room: with no line, the style's name
-/// and then its why; with one, the why as the second; with two, nothing. Never "<name>: <why>",
-/// which would be cut.
-fn with_why(under: &mut Vec<String>, why: &Why) {
-    match under.len() {
-        0 => under.extend([why.name.clone(), why.why.clone()]),
-        1 => under.push(why.why.clone()),
-        _ => {}
-    }
-}
-
 /// How a pick counts for the pace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Counts {
@@ -980,20 +969,9 @@ impl<'a> Runner<'a> {
             }
             // The plan and the why ride with the card marks: in the pick block beside the cards where
             // it fits, else in the lines above them, the why where they leave room this frame.
-            if !o.cards.is_empty() {
-                match pick {
-                    Some(at) => {
-                        o.under.clear();
-                        let why = self.why_now.as_ref();
-                        o.pick = self.with_pick_scene(|s, fresh| s.pick_block(at, why, fresh));
-                    }
-                    None => {
-                        if let Some(why) = &self.why_now {
-                            with_why(&mut o.under, why);
-                        }
-                    }
-                }
-            }
+            o.add_plan(pick, self.why_now.as_ref(), |at, why| {
+                self.with_pick_scene(|s, fresh| s.pick_block(at, why, fresh))
+            });
             o
         })
         .filter(|o| !o.is_empty())

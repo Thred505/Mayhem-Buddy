@@ -8,7 +8,7 @@ use crate::scenes::ICONS;
 use crate::stand_in::{self, GOLD, StandIn};
 use augur_core::geometry::{self, Layout};
 use augur_core::icons::Icons;
-use augur_core::notes::{Scene, Why};
+use augur_core::notes::Scene;
 use augur_core::overlay::Overlay;
 use augur_core::pack::DataPack;
 use augur_core::reasons::Reasons;
@@ -279,7 +279,9 @@ fn scene<'a>(d: &'a Data, m: &Moment, picks: &'a [i64], build: Option<&'a Build>
 /// cards' marks from a fresh build (from none once it's stale), and beside them the pick block from
 /// the build kept this game where `pick_fits` gives it a place; else the lines above the cards,
 /// with the why when they leave it a row.
-/// It mirrors the game loop's `Runner::overlay`, `with_pick_scene`, `pick_mode` and `show_why`.
+/// The plan and the why go on as the game loop adds them (`Overlay::add_plan`). Where the block goes
+/// (`pick_fits`) and the why (`now.why`) still mirror the game loop's `pick_mode` and `show_why`; the
+/// build's freshness is the moment's.
 fn at_pick(d: &Data, m: &Moment, w: i32, h: i32) -> Overlay {
     let client = geometry::Rect { x: 0, y: 0, w, h };
     let picks: Vec<i64> = m.picks.iter().map(|p| d.augment(p)).collect();
@@ -292,30 +294,10 @@ fn at_pick(d: &Data, m: &Moment, w: i32, h: i32) -> Overlay {
     let at = pick_fits(client, layout, &o.look, Scale::new(h, 1.0));
     let shown: BTreeSet<String> = m.shown.iter().map(|id| id.to_string()).collect();
     let why = m.why.then(|| now.why(&offers, &shown)).flatten();
-    match at {
-        Some(at) => {
-            o.under.clear();
-            let kept = scene(d, m, &picks, Some(&build));
-            o.pick = Some(kept.pick_block(at, why.as_ref(), m.fresh));
-        }
-        None => {
-            if let Some(why) = why.filter(|_| o.under.len() < 2) {
-                with_why(&mut o.under, &why);
-            }
-        }
-    }
+    o.add_plan(at, why.as_ref(), |at, why| {
+        Some(scene(d, m, &picks, Some(&build)).pick_block(at, why, m.fresh))
+    });
     o
-}
-
-/// The why above the cards, as the game loop adds it: after no line, the style's name and the
-/// why; after one, the why.
-/// It mirrors the game loop's `with_why`.
-fn with_why(under: &mut Vec<String>, why: &Why) {
-    match under.len() {
-        0 => under.extend([why.name.clone(), why.why.clone()]),
-        1 => under.push(why.why.clone()),
-        _ => {}
-    }
 }
 
 /// `m`'s moment in the fight, the cards gone: the tracker at its spot.
