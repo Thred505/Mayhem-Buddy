@@ -74,6 +74,9 @@ pub struct HeapSet {
     /// The first `HEAPS_MOST`; unused places hold 0, which no counted value equals.
     first: [usize; HEAPS_MOST],
     rest: Vec<usize>,
+    /// The low bits every heap's address has clear (Windows starts heaps on 64 KiB): a value with
+    /// any of them set is no heap's, and isn't compared.
+    low: usize,
 }
 
 impl HeapSet {
@@ -82,7 +85,9 @@ impl HeapSet {
         for (place, &a) in first.iter_mut().zip(addrs) {
             *place = a;
         }
-        HeapSet { first, rest: addrs.iter().skip(HEAPS_MOST).copied().collect() }
+        let all = addrs.iter().fold(0usize, |all, &a| all | a);
+        let low = if all == 0 { 0 } else { (1usize << all.trailing_zeros()) - 1 };
+        HeapSet { first, rest: addrs.iter().skip(HEAPS_MOST).copied().collect(), low }
     }
 }
 
@@ -106,8 +111,13 @@ pub fn tally(
         if span.is_some_and(|s| s.holds(v)) {
             *into += 1;
         }
+        if v & heaps.low != 0 {
+            continue;
+        }
         for (h, n) in heaps.first.iter().zip(at_heaps.iter_mut()) {
-            *n += u32::from(v == *h);
+            if v == *h {
+                *n += 1;
+            }
         }
         if !heaps.rest.is_empty() && heaps.rest.contains(&v) {
             at_heaps[HEAPS_MOST] += 1;
@@ -397,6 +407,33 @@ mod tests {
         let (mut into, mut at) = (0, [0u32; HEAPS_MOST + 1]);
         tally(&chunk, None, &heaps, &mut into, &mut at);
         assert_eq!(at, [1, 0, 0, 0, 0, 0, 0, 1, 3], "heap 1, heap 8, then heaps 9 and 10 as one");
+    }
+
+    #[test]
+    fn a_heap_at_an_address_that_isnt_aligned_still_counts() {
+        // Windows' heaps start on 64 KiB, but only what the heaps' own addresses share is assumed.
+        let heaps = HeapSet::new(&[0x10_0000, 0x20_0008]);
+        let chunk = words(&[0x20_0008, 0x10_0000, 0x20_0000, 0x10_0008]);
+        let (mut into, mut at) = (0, [0u32; HEAPS_MOST + 1]);
+        tally(&chunk, None, &heaps, &mut into, &mut at);
+        assert_eq!(&at[..2], &[1, 1]);
+        let rest =
+            HeapSet::new(&(1..=9).map(|k| k * 0x10_0000 + if k == 9 { 8 } else { 0 }).collect::<Vec<_>>());
+        let (mut into, mut at) = (0, [0u32; HEAPS_MOST + 1]);
+        tally(&words(&[0x90_0008]), None, &rest, &mut into, &mut at);
+        assert_eq!(at[HEAPS_MOST], 1, "the rest's addresses set the mask too");
+    }
+
+    #[test]
+    fn when_every_word_is_a_heap_s_address_every_word_counts() {
+        let addrs: Vec<usize> = (1..=10).map(|k| k * 0x10_0000).collect();
+        let heaps = HeapSet::new(&addrs);
+        let all: Vec<u64> = (0..1000).map(|i| addrs[i % 10] as u64).collect();
+        let span = Span { base: 0x10_0000, len: 0x20_0000 };
+        let (mut into, mut at) = (0, [0u32; HEAPS_MOST + 1]);
+        tally(&words(&all), Some(span), &heaps, &mut into, &mut at);
+        assert_eq!(at, [100, 100, 100, 100, 100, 100, 100, 100, 200]);
+        assert_eq!(into, 200, "heaps 1 and 2 are in the span too");
     }
 
     #[test]
