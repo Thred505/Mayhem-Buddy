@@ -227,11 +227,18 @@ fn other_build(input: &Inputs, c: &pack::Champion) -> Option<(Champion, BTreeSet
     Some((champion(input, c, &ChampionData { damage, ..data.clone() })?, cards))
 }
 
+/// Champion `id`'s Archmage loop target, from the spell loop with Archmage in its core, whatever its
+/// id: the style the app's notes read as the Archmage loop.
+fn archmage_target(styles: &StylePack, id: i64) -> Option<f64> {
+    let style = styles.styles.iter().find(|s| augur_core::notes::archmage_loop(s))?;
+    style.targets.get(&id).map(|t| t.value)
+}
+
 /// The rules' view of a champion with `data` from the style list, or `None` when a source lacks it.
 fn champion(input: &Inputs, c: &pack::Champion, data: &ChampionData) -> Option<Champion> {
     let dd = input.ddragon.get(&c.id)?;
     let tags = input.bins.get(&c.id)?;
-    let archmage = input.styles.style("archmage-loop").and_then(|s| s.targets.get(&c.id)).map(|t| t.value);
+    let archmage = archmage_target(input.styles, c.id);
     Some(Champion::new(ChampionInputs {
         champion: c,
         data,
@@ -284,7 +291,10 @@ fn table(
 mod tests {
     use super::*;
     use crate::champdata::Spell;
-    use augur_core::styles::{ChampionData, Cooldowns, Damage, Kind as StyleKind, Source, Style, StyleItems};
+    use augur_core::goals;
+    use augur_core::styles::{
+        ChampionData, Cooldowns, Damage, Goal, Kind as StyleKind, Source, Style, StyleItems, Target,
+    };
 
     const PACK: &str = r#"{"patch": "16.23", "aramhex_seq": 24,
       "augments": [{"id": 1019, "name": "Dashing", "rarity": "gold"},
@@ -708,5 +718,41 @@ mod tests {
         ] {
             assert!(r.contains(want), "{want:?} in\n{r}");
         }
+    }
+
+    #[test]
+    fn the_archmage_target_comes_from_the_archmage_loop_whatever_its_id() {
+        let loop_style = |id: &str, core: Vec<i64>, goal: Option<Goal>| Style {
+            id: id.into(),
+            name: "Loop".into(),
+            kind: StyleKind::Generic,
+            roles: vec![],
+            champions: vec![],
+            skip: vec![],
+            core,
+            support: vec![],
+            full: 1,
+            play: String::new(),
+            items: StyleItems::default(),
+            champion_items: BTreeMap::new(),
+            goal,
+            targets: BTreeMap::from([(
+                104,
+                Target { spells: vec!["Q".into(), "W".into()], value: 120.0, hold: None },
+            )]),
+            source: Source::Hand,
+            fun: false,
+            why: String::new(),
+        };
+        let spell_loop = Some(Goal::SpellLoop { loop_s: 0.75, refund: 0.3 });
+        let mut styles = fixture().styles;
+        styles.styles = vec![loop_style("archmage-loop-v2", vec![goals::ARCHMAGE], spell_loop.clone())];
+        assert_eq!(archmage_target(&styles, 104), Some(120.0), "a renamed id still reaches the card reasons");
+        assert_eq!(archmage_target(&styles, 223), None);
+        styles.styles = vec![
+            loop_style("no-archmage", vec![1068], spell_loop),
+            loop_style("archmage-loop", vec![goals::ARCHMAGE], None),
+        ];
+        assert_eq!(archmage_target(&styles, 104), None, "only a spell loop with Archmage in its core counts");
     }
 }

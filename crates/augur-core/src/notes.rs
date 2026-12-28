@@ -238,7 +238,7 @@ fn goal_stat(goal: &Goal) -> &str {
 }
 
 /// A spell loop whose core holds Archmage: the loop the fallback and an offer's target are for.
-fn archmage_loop(style: &Style) -> bool {
+pub fn archmage_loop(style: &Style) -> bool {
     matches!(style.goal, Some(Goal::SpellLoop { .. })) && style.core.contains(&ARCHMAGE)
 }
 

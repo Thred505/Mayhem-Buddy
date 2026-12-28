@@ -2748,4 +2748,24 @@ mod tests {
         assert_eq!(edits.reasons["Tahm Kench"]["Goliath"], "Big Tahm: size for the frontline");
         assert!(load_edits(r#"{"reason": {}}"#).unwrap_err().contains("unknown field `reason`"));
     }
+
+    /// The Data Action reads a spell loop's "review: <id>: …" lines only for the ids in its LOOP_STYLES;
+    /// a loop style it doesn't list would stop every build as an unknown line.
+    #[test]
+    fn the_data_actions_loop_list_is_every_spell_loop_style() {
+        let script = include_str!("../../../scripts/data-action.py");
+        let line = Regex::new(r"(?m)^LOOP_STYLES = \(([^)]*)\)$").unwrap();
+        let list = &line.captures(script).expect("scripts/data-action.py has its LOOP_STYLES line")[1];
+        let listed: BTreeSet<String> =
+            Regex::new(r#""([^"]+)""#).unwrap().captures_iter(list).map(|c| c[1].to_string()).collect();
+        let edits = load_edits(include_str!("../../../data/styles.edits.json")).unwrap();
+        let loops: BTreeSet<String> = edits
+            .styles
+            .iter()
+            .filter(|s| matches!(s.goal, Some(EditGoal::SpellLoop { .. })))
+            .map(|s| s.id.clone())
+            .collect();
+        assert!(!loops.is_empty(), "the hand list has a spell loop");
+        assert_eq!(listed, loops, "scripts/data-action.py LOOP_STYLES must name every spell_loop style");
+    }
 }

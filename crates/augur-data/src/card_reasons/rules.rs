@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 /// The longest line that fits under one card in the overlay's hand-lettered font.
-pub const MAX_CHARS: usize = 38;
+pub const MAX_CHARS: usize = augur_core::reasons::MAX_LINE_CHARS;
 /// A card S or A on this share of the champions with a letter for it gets no description line.
 pub const BROAD_GATE: f64 = 0.5;
 
