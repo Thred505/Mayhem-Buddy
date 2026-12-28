@@ -187,9 +187,10 @@ impl<'a> Runner<'a> {
         // What memory the game starts from: champion select's share shows against the last end.
         let before = env.resources();
         // And what memory is made of then: the one walk taken at the same point of every game.
-        let number = if again { self.games } else { self.games + 1 };
+        // The same game started again may be mid-game: it isn't a start to measure from.
+        let at = if again { ReadAt::StartAgain(self.games) } else { ReadAt::GameStart(self.games + 1) };
         let walk = before.and_then(|_| env.memory()).map(|mut m| {
-            self.see_memory(&mut m, ReadAt::GameStart(number));
+            self.see_memory(&mut m, at);
             m
         });
         if let Some(held) = before {

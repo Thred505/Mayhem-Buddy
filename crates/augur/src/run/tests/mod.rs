@@ -89,9 +89,10 @@ pub struct FakeEnv {
     pub game: Option<Running>,
     /// This PC's time of the pass in progress, which a running clock reads: `tick_at` sets it.
     pub now: Option<Instant>,
-    /// What `holders` returns, and how many times it was called.
+    /// What `holders` returns, how many times it was called, and the span each call was given.
     pub holders: Option<crate::holders::Holders>,
     pub holders_asked: usize,
+    pub spans: Vec<Option<crate::holders::Span>>,
     /// What `outside_dlls` returns.
     pub outside: Option<(Vec<String>, Duration)>,
 }
@@ -256,8 +257,9 @@ impl Env for FakeEnv {
         self.trims += 1;
         self.trim.ok_or_else(|| "refused".into())
     }
-    fn holders(&mut self, _span: Option<crate::holders::Span>) -> Option<crate::holders::Holders> {
+    fn holders(&mut self, span: Option<crate::holders::Span>) -> Option<crate::holders::Holders> {
         self.holders_asked += 1;
+        self.spans.push(span);
         self.holders.clone()
     }
     fn outside_dlls(&mut self) -> Option<(Vec<String>, Duration)> {

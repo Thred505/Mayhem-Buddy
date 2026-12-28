@@ -1411,7 +1411,7 @@ fn the_loop_s_heap_is_flat_over_twelve_games() {
         assert!(r.history.is_none(), "game {g}: the check finished");
         // The fake's own records, which grow with every request: not the loop's.
         e.env.lcu.remove(&format!("/lol-match-history/v1/games/{id}"));
-        (e.env.asked, e.published, e.lobbies) = (Vec::new(), Vec::new(), Vec::new());
+        (e.env.asked, e.published, e.lobbies, e.env.spans) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         held.push(crate::heap::live());
     }
     // From the 3rd game's end (`held[2]`) on: the first games make what's made once. Measured flat
@@ -2188,7 +2188,7 @@ fn the_loop_s_heap_is_flat_over_twelve_games_with_champion_select_swaps_and_opti
         run_for(&mut r, &mut e, t0, &mut at, 2_000);
         // The fake's own records, which grow with every request: not the loop's.
         e.env.lcu.remove(&format!("/lol-match-history/v1/games/{id}"));
-        (e.env.asked, e.published, e.lobbies) = (Vec::new(), Vec::new(), Vec::new());
+        (e.env.asked, e.published, e.lobbies, e.env.spans) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         held.push(crate::heap::live());
     }
     // From the 4th game's end (`held[3]`) on: by then both reasons' versions and both options are
@@ -2228,7 +2228,7 @@ fn eight_hours_in_the_lobby_hold_nothing_new_and_say_nine_idle_lines() {
         assert_eq!(r.status(), Status::InLobby);
         assert!(e.published.is_empty() && e.lobbies.is_empty(), "hour {hour}: published");
         // The fake's own records, which grow with every request: not the loop's.
-        (e.env.asked, e.published, e.lobbies) = (Vec::new(), Vec::new(), Vec::new());
+        (e.env.asked, e.published, e.lobbies, e.env.spans) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         held.push(crate::heap::live());
         log.push(read_log(&dir, "augur.log").len());
     }

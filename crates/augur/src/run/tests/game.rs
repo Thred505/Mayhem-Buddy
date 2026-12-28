@@ -1728,3 +1728,90 @@ fn the_dlls_from_outside_windows_are_said_at_startup_and_new_ones_at_the_first_g
     assert!(!augur.contains("late.dll"), "only the first game looks again: {augur}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_allocation_that_grew_by_a_game_s_start_is_what_the_scan_after_its_end_looks_into() {
+    use crate::holders::{Holders, Span};
+    use crate::walk::Allocation;
+    let dir = logs_dir("memory-target");
+    let ocr = FakeOcr(Some(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let reading = |grower: u64| Memory {
+        found: vec![
+            Allocation { base: 0x10, committed: 30 * MB, reserved: 32 * MB, heap: None },
+            Allocation { base: 0x20, committed: grower * MB, reserved: 64 * MB, heap: None },
+        ],
+        ..split()
+    };
+    let mut env = FakeEnv {
+        lock: Some(lock()),
+        resources: Some(held(97 * MB, 131 * MB)),
+        memory: Some(reading(5)),
+        holders: Some(Holders::default()),
+        ..FakeEnv::default()
+    };
+    env.session("InProgress", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 0, 4_000);
+    env.session("EndOfGame", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 4_000, 8_000);
+    assert_eq!(env.spans, vec![None], "game 1's end: nothing to compare with yet");
+    // Game 2 starts with 0x20 grown by 4 MB.
+    env.memory = Some(reading(9));
+    env.session("InProgress", 2400, 78);
+    tick_until(&mut r, &mut env, t0, 8_000, 12_000);
+    env.session("EndOfGame", 2400, 78);
+    tick_until(&mut r, &mut env, t0, 12_000, 16_000);
+    assert_eq!(env.spans, vec![None, Some(Span { base: 0x20, len: 64 * MB })]);
+    let augur = read_log(&dir, "augur.log");
+    assert!(
+        augur.contains(
+            "Memory holders (a second after game 2's end): the allocation that grew most by game 2's start, 9 of 64 MB (+4 MB since game 1's start; there since game 1's start), is pointed at from no DLL;"
+        ),
+        "{augur}"
+    );
+    let after =
+        augur.lines().rfind(|l| l.contains("Memory a second after the game's end: ")).expect("a walk");
+    assert!(
+        after.contains(
+            "the largest allocations 30 of 32 MB (since game 1's start) and 9 of 64 MB (since game 1's start)"
+        ),
+        "{after}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_game_started_again_names_what_came_with_it_as_its_start_again() {
+    use crate::walk::Allocation;
+    let dir = logs_dir("memory-start-again");
+    let ocr = FakeOcr(Some(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let a = |base: usize, committed: u64| Allocation {
+        base,
+        committed: committed * MB,
+        reserved: 64 * MB,
+        heap: None,
+    };
+    let mut env = FakeEnv {
+        lock: Some(lock()),
+        resources: Some(held(97 * MB, 131 * MB)),
+        memory: Some(Memory { found: vec![a(0x10, 30)], ..split() }),
+        ..FakeEnv::default()
+    };
+    env.session("InProgress", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 0, 2_000);
+    // The session lost for a moment, then back with the same id, and a new allocation up.
+    let session = env.lcu.remove(SESSION).unwrap();
+    tick_until(&mut r, &mut env, t0, 2_000, 9_000);
+    env.memory = Some(Memory { found: vec![a(0x10, 30), a(0x30, 9)], ..split() });
+    env.lcu.insert(SESSION.into(), session);
+    tick_until(&mut r, &mut env, t0, 9_000, 11_000);
+    let augur = read_log(&dir, "augur.log");
+    assert_eq!(augur.matches("Mayhem game started").count(), 2, "started again");
+    let again =
+        augur.lines().filter(|l| l.contains("Memory at the game's start: ")).nth(1).expect("its start line");
+    assert!(again.contains("9 of 64 MB (since game 1's start again)"), "{again}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

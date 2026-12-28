@@ -23,6 +23,9 @@ pub enum ReadAt {
     ChampSelect(u64),
     GameEnd(u64),
     AfterEnd(u64),
+    /// The same game's start again (its session lost a moment, maybe mid-game): it names what it saw
+    /// first, but is no game's start to measure from.
+    StartAgain(u64),
     /// An idle mark: whole minutes into the spell, after `games` games.
     Idle {
         minutes: u64,
@@ -41,6 +44,7 @@ impl ReadAt {
             ReadAt::ChampSelect(n) => format!("the champion select after game {n}"),
             ReadAt::GameEnd(n) => format!("game {n}'s end"),
             ReadAt::AfterEnd(n) => format!("a second after game {n}'s end"),
+            ReadAt::StartAgain(n) => format!("game {n}'s start again"),
             ReadAt::Idle { minutes, games: 0 } => format!("{minutes} min idle before any game"),
             ReadAt::Idle { minutes, games } => format!("{minutes} min idle after game {games}"),
         }
@@ -367,6 +371,24 @@ mod tests {
     }
 
     #[test]
+    fn a_game_started_again_tags_births_but_measures_nothing() {
+        let mut allocs = Allocs::default();
+        allocs.see(&mut reading(vec![a(0x20, 5, 64)]), ReadAt::StartAgain(0));
+        assert_eq!(allocs.against(), Against::NoGame, "no baseline from a start again");
+        allocs.see(&mut reading(vec![a(0x20, 5, 64)]), ReadAt::GameStart(1));
+        // Game 1 started again mid-game, with its in-game buffers up: no target from it.
+        let mut m = reading(vec![a(0x20, 9, 64), a(0x30, 21, 32)]);
+        allocs.see(&mut m, ReadAt::StartAgain(1));
+        assert_eq!((allocs.grown_most(), allocs.against()), (None, Against::OneStart(ReadAt::GameStart(1))));
+        assert_eq!(m.shown[0].since, ReadAt::StartAgain(1), "a birth it saw first");
+        allocs.see(&mut reading(vec![a(0x20, 7, 64)]), ReadAt::GameStart(2));
+        assert_eq!(
+            allocs.grown_most().map(|g| (g.base, g.grew, g.from)),
+            Some((0x20, 2 * MB, ReadAt::GameStart(1)))
+        );
+    }
+
+    #[test]
     fn the_part_names_five_with_their_heap_and_birth() {
         let shown = [
             Shown { committed: 38 * MB, reserved: 64 * MB, heap: None, since: ReadAt::Windows },
@@ -402,6 +424,7 @@ mod tests {
             (ReadAt::ChampSelect(4), "the champion select after game 4"),
             (ReadAt::GameEnd(5), "game 5's end"),
             (ReadAt::AfterEnd(5), "a second after game 5's end"),
+            (ReadAt::StartAgain(3), "game 3's start again"),
             (ReadAt::Idle { minutes: 60, games: 0 }, "60 min idle before any game"),
             (ReadAt::Idle { minutes: 5, games: 4 }, "5 min idle after game 4"),
         ];

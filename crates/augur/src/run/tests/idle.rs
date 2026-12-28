@@ -346,3 +346,26 @@ fn an_idle_spell_scans_once_at_its_first_mark() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn each_idle_spell_scans_once() {
+    let dir = logs_dir("idle-holders-twice");
+    let ocr = FakeOcr(Some(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv { holders: Some(crate::holders::Holders::default()), ..idle_env() };
+    env.session("Lobby", 2400, 0);
+    tick_until(&mut r, &mut env, t0, 0, 6 * MIN);
+    // A game, then a second idle spell.
+    let at = 6 * MIN;
+    env.session("InProgress", 2400, 77);
+    tick_until(&mut r, &mut env, t0, at, at + 4_000);
+    env.session("EndOfGame", 2400, 77);
+    tick_until(&mut r, &mut env, t0, at + 4_000, at + 8_000);
+    env.session("Lobby", 2400, 0);
+    tick_until(&mut r, &mut env, t0, at + 8_000, at + 8_000 + 6 * MIN);
+    let augur = read_log(&dir, "augur.log");
+    assert_eq!(augur.matches("Memory holders (5 min idle before any game): ").count(), 1, "{augur}");
+    assert_eq!(augur.matches("Memory holders (5 min idle after game 1): ").count(), 1, "{augur}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
