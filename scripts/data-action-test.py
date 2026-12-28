@@ -757,8 +757,12 @@ class Classify(unittest.TestCase):
             (f"error: {url}: not asked, past the time limit", "true"),
             ('error: arammayhem combos.json: the license is now "https://example.org/other"; check its terms before '
              "using it", "false"),
-            ("error: ARAMKit champion 103: https://example.org/data/103.json: http status: 404 (what was read is "
-             "saved; the next build resumes)", "false"),
+            ("error: ARAMKit champion 103: https://example.org/data/103.json: http status: 403 (what was read is "
+             "saved in data/sources/aramkit.json, so a build in this folder resumes from it; a Data workflow run "
+             "reads the set again from the start)", "false"),
+            ("error: https://data.aramkit.com/data/16.24-20261215-9ef25a21d7a7/stats/all/champion-details/3.json: "
+             "not found, nor 19 more of the set's 173 champion files; ARAMKit may still be uploading it, so the "
+             "digest isn't saved", "true"),
             (f"error: CommunityDragon champion file for Ahri: {bin_url}: http status: 403; stopping (only a missing "
              "file is skipped)", "false"),
             (f"error: CommunityDragon champion file for Ahri: {bin_url}: http status: 503; stopping (only a missing "
@@ -792,12 +796,18 @@ class Classify(unittest.TestCase):
         r.fail_build("error: AramHex hero_augments.json: champion 1, augment 2 has a win rate of 1.5 (3 wins in 2 "
                      "games); not taking it")
         self.stops(r, "has a win rate of", transient="false")
+        gone = ("reasons: Ahri: no spell tags (https://example.org/ahri.bin.json: http status: 404); only hand lines "
+                "for it")
         r = Report(self)
-        r.append("build.txt", "reasons: Ahri: no spell tags (https://example.org/ahri.bin.json: http status: 404); "
-                              "only hand lines for it")
+        r.append("build.txt", gone)
+        res = self.publishes(r)
+        self.assertEqual(res.out["notice"], "true")
+        self.assertIn(gone, res.quoted("notice.md"))
+        r = Report(self)
+        r.append("build.txt", gone)
         r.append("coverage.txt", "  SHARED Lucian [NEW] auto-lucian-vulnerability-big-shot ~ lucian-crit-culling: "
                                  "Vulnerability, Big Shot")
-        self.stops(r, "no spell tags", "auto-lucian-vulnerability-big-shot", transient="false")
+        self.stops(r, "auto-lucian-vulnerability-big-shot", transient="false")
         r = Report(self)
         r.append("build.txt", "reasons: Ahri: no spell tags (its file has none on Q, W, E or R); only hand lines for it")
         res = self.stops(r, "a champion without spell tags (build.txt)", "its file has none on Q, W, E or R",
@@ -976,6 +986,24 @@ class Classify(unittest.TestCase):
                 r = Report(self)
                 r.append("build.txt", f"review: arammeta: {err}; Destiny shows AramHex's item alone")
                 self.assertEqual(self.publishes(r).out["notice"], "true")
+
+    def test_classify_12c_a_champion_aramkit_has_no_file_for_publishes_with_a_notice(self):
+        for line in (
+            "ARAMKit has no file for Annie (1) in data/16.24-20261215-9ef25a21d7a7; its ARAMKit data is kept from the "
+            "last set",
+            "ARAMKit has no file for Annie (1) in data/16.24-20261215-9ef25a21d7a7; it has no ARAMKit data",
+            "ARAMKit champion 1 asked again: https://data.aramkit.com/data/16.24-20261215-9ef25a21d7a7/stats/all/"
+            "champion-details/1.json: timeout: global; it stays missing",
+        ):
+            with self.subTest(line=line):
+                r = Report(self)
+                r.append("build.txt", line)
+                res = self.publishes(r)
+                self.assertEqual(res.out["notice"], "true")
+                self.assertIn(line, res.quoted("notice.md"))
+        r = Report(self)
+        r.append("build.txt", "ARAMKit has no file for Annie (1) in data/16.24-x")
+        self.stops(r, load_module().BUILD_ROWS[-1][0], transient="false")
 
     def test_classify_13_summary(self):
         r = Report(self)

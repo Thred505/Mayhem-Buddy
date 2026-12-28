@@ -337,6 +337,8 @@ BUILD_ROWS = [
      by_line),
     ("an augment DeepARAM's catalog lacks",
      r"^reasons: DeepARAM's catalog has no entry for .+; it gets text facts only$", "judge", by_line),
+    ("a champion CommunityDragon has no file for",
+     r"^reasons: .+: no spell tags \(https?://\S+: http status: 404\); only hand lines for it$", "notice", None),
     ("a champion without spell tags", r"^reasons: .+: no spell tags \(.*\); only hand lines for it$", "stop", None),
     ("an item transform the app's table doesn't match", r"^review: item transform( gone| chain)?: ", "notice",
      None),
@@ -381,6 +383,11 @@ BUILD_ROWS = [
     ("champion win rate counts", r"^Champion win rates: \d+ champions; \d+ with tiers have none\.$", "info", None),
     ("the review files written", r"^Wrote target/style-candidates\.json \(\d+ generic candidates\) and "
      r"target/style-auto-sources\.json \(not committed\)\.$", "info", None),
+    ("a champion ARAMKit has no file for",
+     r"^ARAMKit has no file for .+ \(-?\d+\) in data/\S+; (its ARAMKit data is kept from the last set|it has no "
+     r"ARAMKit data)$", "notice", None),
+    ("a missing ARAMKit champion asked again", r"^ARAMKit champion -?\d+ asked again: .+; it stays missing$", "notice",
+     None),
     ("a download tried again", r"^  .+; trying again in \d+ s$", "info", None),
     ("a stage", r"^(Data Dragon and CommunityDragon versions|CommunityDragon augment and champion lists|Augment text "
      r"\(about \d+ MB\)|AramHex stats|Play styles: .+|AramMeta's Weapon of Destiny picks|arammayhem combos|ARAMKit "
@@ -784,8 +791,8 @@ def report_text(verdict, found, r, why):
 
 def notice_text(found):
     notes = grouped([it for it in found if it.kind == "notice"])
-    return fenced("### Data build notes", "The data is right, but these want a later app release or a hand change.",
-                  [("Notes", notes)], [])
+    return fenced("### Data build notes", "The data is right, but these want a look: a later app release, a hand "
+                  "change, or a source that is missing a file.", [("Notes", notes)], [])
 
 
 def classify(r, accepted_file):

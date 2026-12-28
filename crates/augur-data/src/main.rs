@@ -347,7 +347,7 @@ fn build_styles(
         std::fs::create_dir_all(dir.join("sources")).map_err(|e| format!("data/sources: {e}"))?;
         write_all(dir, &[(aramkit::DIGEST_FILE, d.to_json().as_bytes())])
     };
-    let digest = match aramkit::fetch_digest(
+    let mut digest = match aramkit::fetch_digest(
         http,
         aramkit::BASE,
         previous_digest.as_ref(),
@@ -359,16 +359,27 @@ fn build_styles(
         Err(stopped) => {
             if let Some(partial) = &stopped.partial {
                 save_digest(partial)?;
-                return Err(format!("{} (what was read is saved; the next build resumes)", stopped.error));
+                return Err(format!(
+                    "{} (what was read is saved in data/{}, so a build in this folder resumes from it; a Data \
+                     workflow run reads the set again from the start)",
+                    stopped.error,
+                    aramkit::DIGEST_FILE
+                ));
             }
             return Err(stopped.error);
         }
     };
+    // What a missing champion kept from the last set names only augments this patch has.
+    let mayhem: HashSet<i64> = pack.augments.iter().map(|a| a.id).collect();
+    aramkit::trim_missing(&mut digest, &|a| mayhem.contains(&a));
     if let Some(before) = &compare_with {
         aramkit::check_against(before, &digest)?;
     }
     aramkit::check_starts(&digest)?;
     save_digest(&digest)?;
+    for line in missing_lines(&pack.champions, &digest) {
+        println!("{line}");
+    }
     let aramkit_ref = |id| aramkit::champion_url(aramkit::BASE, &digest.data_path, id);
     // Autos that won't ship take no part in naming.
     let left_out: BTreeSet<String> = edits
@@ -613,6 +624,32 @@ fn bump_cmd(dir: &Path, rev: &str) -> Result<(), String> {
         println!("{line}");
     }
     Ok(())
+}
+
+/// One line for each champion ARAMKit's set has no file for, naming it and saying whether its ARAMKit data is
+/// kept from the last set. The Data workflow publishes with these as notices.
+fn missing_lines(champions: &[Champion], digest: &aramkit::Digest) -> Vec<String> {
+    (digest.missing.iter())
+        .map(|id| {
+            let name =
+                champions.iter().find(|c| c.id == *id).map_or(format!("champion {id}"), |c| c.name.clone());
+            let kept = [
+                digest.pairs.contains_key(id),
+                digest.strong.contains_key(id),
+                digest.main_build.contains_key(id),
+                digest.builds.contains_key(id),
+                digest.paths.contains_key(id),
+                digest.fourth.contains_key(id),
+                digest.starts.contains_key(id),
+            ];
+            let what = if kept.contains(&true) {
+                "its ARAMKit data is kept from the last set"
+            } else {
+                "it has no ARAMKit data"
+            };
+            format!("ARAMKit has no file for {name} ({id}) in {}; {what}", digest.data_path)
+        })
+        .collect()
 }
 
 /// One file of AramHex's `latest`, verified against its SHA-256. A body that fails it is fetched once
@@ -1082,5 +1119,28 @@ mod aramhex_bytes_tests {
     #[test]
     fn a_download_that_fails_on_its_second_try_keeps_its_own_words() {
         assert_eq!(get(&["{}"]), (Err(format!("{URL}: http status: 404")), 2));
+    }
+}
+
+#[cfg(test)]
+mod missing_line_tests {
+    use super::*;
+
+    #[test]
+    fn each_champion_aramkit_has_no_file_for_gets_one_line() {
+        let champions = vec![Champion { id: 1, name: "Annie".into(), alias: "Annie".into() }];
+        let digest = aramkit::Digest::from_json(
+            r#"{"rule": 9, "ddragon": "16.24.1", "data_path": "data/16.24-20261215-9ef25a21d7a7", "complete": true,
+                "missing": [1, 999], "pairs": {"1": [[1, 2]]}}"#,
+        )
+        .unwrap();
+        let at = "in data/16.24-20261215-9ef25a21d7a7";
+        assert_eq!(
+            missing_lines(&champions, &digest),
+            [
+                format!("ARAMKit has no file for Annie (1) {at}; its ARAMKit data is kept from the last set"),
+                format!("ARAMKit has no file for champion 999 (999) {at}; it has no ARAMKit data"),
+            ]
+        );
     }
 }

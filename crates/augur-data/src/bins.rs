@@ -63,10 +63,11 @@ pub fn slot_tags(bin_json: &str) -> Result<SlotTags, String> {
     Ok(out)
 }
 
-/// Every champion's tags, `pause` apart. A champion CommunityDragon has no file for (a 404), whose
-/// file doesn't read, or whose four spells carry no tag at all (the passive's aren't counted: most
-/// have none) is left out with a warning, which holds the Data workflow's publish: none of its
-/// lines may rest on facts its file didn't give. Any other failure stops the build, because that
+/// Every champion's tags, `pause` apart. A champion CommunityDragon has no file for (a 404) is left
+/// out with a warning that the Data workflow publishes with a notice; one whose file doesn't read,
+/// or whose four spells carry no tag at all (the passive's aren't counted: most have none), is left
+/// out with a warning that holds the publish: none of its lines may rest on facts its file didn't
+/// give. Any other failure stops the build, because that
 /// champion would ship without its computed card lines. Fewer than nine in ten read with tags
 /// means CommunityDragon is down or renamed a field, and the build stops. The tags are checked
 /// for being there, not for being ones the kit reads: a renamed tag value isn't caught here.

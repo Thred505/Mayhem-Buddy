@@ -65,6 +65,10 @@ pub struct Digest {
     /// While not complete: the champions already read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub done: Vec<i64>,
+    /// Champions the set ranks but has no file for (a 404): read as done, keeping the last set's entries
+    /// when there was one, asked for again whenever this digest is reused, and named in each build's output.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<i64>,
     /// Champion id -> augment pairs that do much better together than the champion's other pairs.
     pub pairs: BTreeMap<i64, Vec<[i64; 2]>>,
     /// Champion id -> every pair over `STRONG_LIFT_OVER_MEDIAN`, best first (the chain pairs
@@ -440,9 +444,11 @@ pub fn baseline(
 }
 
 /// The digest for ARAMKit's current data set. A complete `previous` for the same set, rule and Data Dragon version is
-/// reused, so only `versions.json` is downloaded; an incomplete one is resumed. Otherwise every
-/// champion file is read, `pause` apart. When a champion file fails, what was read so far comes
-/// back in `Stopped::partial` so the caller can save it.
+/// reused, so only `versions.json` is downloaded (and the files of champions it missed); an incomplete one is
+/// resumed. Otherwise every champion file is read, `pause` apart. A champion the set has no file for (a 404) is
+/// read as done, keeping what `previous` had for it when that is another complete digest under this rule; over a
+/// tenth of them stops the read. When a champion file fails otherwise, what was read so far comes back in
+/// `Stopped::partial` so the caller can save it.
 pub fn fetch_digest(
     fetch: &dyn Fetch,
     base: &str,
@@ -459,14 +465,17 @@ pub fn fetch_digest(
     let data_path = data_path(&versions).map_err(stop)?;
     let same = previous.filter(|p| p.data_path == data_path && p.rule == RULE && p.ddragon == ddragon);
     if let Some(p) = same.filter(|p| p.complete) {
-        return Ok(p.clone());
+        return Ok(if p.missing.is_empty() { p.clone() } else { ask_again(fetch, base, p, pause, items) });
     }
+    // Another set, or this one judged on another Data Dragon version (a complete digest of this one has returned).
+    let older = previous.filter(|p| p.complete && p.rule == RULE);
     let mut digest = same.cloned().unwrap_or(Digest {
         rule: RULE,
         ddragon: ddragon.to_string(),
         data_path: data_path.clone(),
         complete: false,
         done: Vec::new(),
+        missing: Vec::new(),
         pairs: BTreeMap::new(),
         strong: BTreeMap::new(),
         main_build: BTreeMap::new(),
@@ -481,6 +490,7 @@ pub fn fetch_digest(
         .and_then(text)
         .and_then(|t| champion_ids(&t))
         .map_err(stop)?;
+    let total = ids.len();
     let todo: Vec<i64> = ids.into_iter().filter(|id| !digest.done.contains(id)).collect();
     let mut first = true;
     for id in todo {
@@ -490,27 +500,15 @@ pub fn fetch_digest(
         first = false;
         match read_champion(fetch, base, &data_path, id, items) {
             Ok(found) => {
-                if !found.chains.is_empty() {
-                    digest.pairs.insert(id, found.chains);
+                put(&mut digest, id, found);
+                digest.done.push(id);
+            }
+            Err(e) if crate::retry::is_not_found(&e) => {
+                // One set back at most: what the last set itself kept for a champion isn't kept again.
+                if let Some(old) = older.filter(|o| !o.missing.contains(&id)) {
+                    carry(&mut digest, old, id);
                 }
-                if !found.strong.is_empty() {
-                    digest.strong.insert(id, found.strong);
-                }
-                if let Some(family) = found.main_build {
-                    digest.main_build.insert(id, family);
-                }
-                if let Some(builds) = found.builds {
-                    digest.builds.insert(id, builds);
-                }
-                if !found.paths.is_empty() {
-                    digest.paths.insert(id, found.paths);
-                }
-                if !found.fourth.is_empty() {
-                    digest.fourth.insert(id, found.fourth);
-                }
-                if let Some(s) = found.starts {
-                    digest.starts.insert(id, s);
-                }
+                digest.missing.push(id);
                 digest.done.push(id);
             }
             Err(e) => {
@@ -521,9 +519,124 @@ pub fn fetch_digest(
             }
         }
     }
+    // More than a tenth not found: ARAMKit is most likely still uploading the set (or moved its files). Nothing
+    // is saved, and the error starts with a URL, so the Data workflow tries again the next day.
+    if digest.missing.len() * 10 > total {
+        return Err(Stopped {
+            partial: None,
+            error: format!(
+                "{}: not found, nor {} more of the set's {total} champion files; ARAMKit may still be uploading \
+                 it, so the digest isn't saved",
+                champion_url(base, &data_path, digest.missing[0]),
+                digest.missing.len() - 1
+            ),
+        });
+    }
     digest.complete = true;
     digest.done.clear();
     Ok(digest)
+}
+
+/// `found`'s entries for `id`, as a champion file gives them.
+fn put(d: &mut Digest, id: i64, found: Judged) {
+    if !found.chains.is_empty() {
+        d.pairs.insert(id, found.chains);
+    }
+    if !found.strong.is_empty() {
+        d.strong.insert(id, found.strong);
+    }
+    if let Some(family) = found.main_build {
+        d.main_build.insert(id, family);
+    }
+    if let Some(builds) = found.builds {
+        d.builds.insert(id, builds);
+    }
+    if !found.paths.is_empty() {
+        d.paths.insert(id, found.paths);
+    }
+    if !found.fourth.is_empty() {
+        d.fourth.insert(id, found.fourth);
+    }
+    if let Some(s) = found.starts {
+        d.starts.insert(id, s);
+    }
+}
+
+/// Every entry for `id`.
+fn drop_champion(d: &mut Digest, id: i64) {
+    d.pairs.remove(&id);
+    d.strong.remove(&id);
+    d.main_build.remove(&id);
+    d.builds.remove(&id);
+    d.paths.remove(&id);
+    d.fourth.remove(&id);
+    d.starts.remove(&id);
+}
+
+/// `from`'s entries for `id`, kept while this set has no file for it.
+fn carry(to: &mut Digest, from: &Digest, id: i64) {
+    if let Some(v) = from.pairs.get(&id) {
+        to.pairs.insert(id, v.clone());
+    }
+    if let Some(v) = from.strong.get(&id) {
+        to.strong.insert(id, v.clone());
+    }
+    if let Some(v) = from.main_build.get(&id) {
+        to.main_build.insert(id, *v);
+    }
+    if let Some(v) = from.builds.get(&id) {
+        to.builds.insert(id, v.clone());
+    }
+    if let Some(v) = from.paths.get(&id) {
+        to.paths.insert(id, v.clone());
+    }
+    if let Some(v) = from.fourth.get(&id) {
+        to.fourth.insert(id, v.clone());
+    }
+    if let Some(v) = from.starts.get(&id) {
+        to.starts.insert(id, v.clone());
+    }
+}
+
+/// A complete digest of this set, with its missing champions asked for again, one a second: one that reads now
+/// takes its own entries. Any other answer keeps it missing with what it has (said in one line), so a re-ask
+/// never stops a build: the digest was published as it is.
+fn ask_again(fetch: &dyn Fetch, base: &str, d: &Digest, pause: Duration, items: &Items) -> Digest {
+    let mut out = d.clone();
+    for (i, id) in d.missing.iter().enumerate() {
+        if i > 0 {
+            std::thread::sleep(pause);
+        }
+        match read_champion(fetch, base, &d.data_path, *id, items) {
+            Ok(found) => {
+                drop_champion(&mut out, *id);
+                put(&mut out, *id, found);
+                out.missing.retain(|m| m != id);
+            }
+            Err(e) if crate::retry::is_not_found(&e) => {}
+            Err(e) => println!("ARAMKit champion {id} asked again: {e}; it stays missing"),
+        }
+    }
+    out
+}
+
+/// The missing champions' kept entries cut to augments `known` has: the last set may name an augment this
+/// patch removed. A pair stays when both of its augments are known.
+pub fn trim_missing(d: &mut Digest, known: &dyn Fn(i64) -> bool) {
+    let pair = |p: &[i64; 2]| known(p[0]) && known(p[1]);
+    for id in d.missing.clone() {
+        if let Some(v) = d.pairs.get_mut(&id) {
+            v.retain(pair);
+        }
+        if let Some(v) = d.strong.get_mut(&id) {
+            v.retain(pair);
+        }
+        if let Some(b) = d.builds.get_mut(&id) {
+            b.split.retain(|a| known(*a));
+            b.links.values_mut().for_each(|v| v.retain(|a| known(*a)));
+            b.builds.iter_mut().for_each(|x| x.linked.retain(|a| known(*a)));
+        }
+    }
 }
 
 fn read_champion(
@@ -641,6 +754,8 @@ mod tests {
 
     struct Fake {
         bodies: HashMap<String, String>,
+        /// URLs that answer ureq's 404 (`retry::is_not_found` reads it); other unknown URLs fail otherwise.
+        gone: Vec<String>,
         asked: RefCell<Vec<String>>,
         caps: RefCell<Vec<(String, u64)>>,
     }
@@ -653,7 +768,13 @@ mod tests {
 
         fn get(&self, url: &str) -> Result<Vec<u8>, String> {
             self.asked.borrow_mut().push(url.to_string());
-            self.bodies.get(url).map(|b| b.as_bytes().to_vec()).ok_or_else(|| format!("{url}: 404"))
+            if self.gone.iter().any(|g| g == url) {
+                return Err(format!("{url}: http status: 404"));
+            }
+            self.bodies
+                .get(url)
+                .map(|b| b.as_bytes().to_vec())
+                .ok_or_else(|| format!("{url}: io: connection reset"))
         }
     }
 
@@ -667,6 +788,7 @@ mod tests {
         ];
         Fake {
             bodies: bodies.into_iter().map(|(u, b)| (u, b.to_string())).collect(),
+            gone: vec![],
             asked: RefCell::new(vec![]),
             caps: RefCell::new(vec![]),
         }
@@ -813,7 +935,10 @@ mod tests {
         let mut f = fake();
         f.bodies.retain(|u, _| !u.ends_with("/1.json"));
         let stopped = fetch_digest(&f, "B", None, Duration::ZERO, &items(), "16.23.1").unwrap_err();
-        assert!(stopped.error.contains("ARAMKit champion 1") && stopped.error.contains("1.json: 404"));
+        assert!(
+            stopped.error.contains("ARAMKit champion 1")
+                && stopped.error.contains("1.json: io: connection reset")
+        );
         let partial = stopped.partial.unwrap();
         assert_eq!((partial.complete, partial.done.clone()), (false, vec![22]));
         let partial = Digest::from_json(&partial.to_json()).unwrap(); // saved and read back
@@ -823,7 +948,12 @@ mod tests {
         assert_eq!(resume.asked.borrow().len(), 3, "versions, rankings and the one missing champion");
         assert_eq!((d.complete, d.done.len()), (true, 0));
         assert_eq!(d.pairs, BTreeMap::from([(22, vec![[1388, 2087]])]));
-        let none = Fake { bodies: HashMap::new(), asked: RefCell::new(vec![]), caps: RefCell::new(vec![]) };
+        let none = Fake {
+            bodies: HashMap::new(),
+            gone: vec![],
+            asked: RefCell::new(vec![]),
+            caps: RefCell::new(vec![]),
+        };
         assert!(
             fetch_digest(&none, "B", None, Duration::ZERO, &items(), "16.23.1")
                 .unwrap_err()
@@ -1239,5 +1369,120 @@ mod tests {
         let again = fetch_digest(&net, "B", Some(&d), Duration::ZERO, &items(), "16.24.1").unwrap();
         assert_eq!(again.ddragon, "16.24.1");
         assert!(net.asked.borrow().len() > asked + 2, "a new Data Dragon version reads every champion again");
+    }
+
+    const SET: &str = "data/16.23-20261202-0210df8b018f";
+
+    /// A set ranking champions 1..=n, each with Annie's file (it reads, with nothing to judge), but those in
+    /// `gone`, which ARAMKit doesn't have (a 404).
+    fn ranked(n: i64, gone: &[i64]) -> Fake {
+        let p = format!("B/{SET}/stats/all");
+        let rows: Vec<String> = (1..=n).map(|id| format!(r#"{{"id": {id}, "tier": "A"}}"#)).collect();
+        let mut bodies = HashMap::from([
+            ("B/data/versions.json".to_string(), VERSIONS.to_string()),
+            (format!("{p}/champion-rankings.json"), format!(r#"{{"rows": [{}]}}"#, rows.join(", "))),
+        ]);
+        for id in (1..=n).filter(|id| !gone.contains(id)) {
+            bodies.insert(format!("{p}/champion-details/{id}.json"), ANNIE.to_string());
+        }
+        let gone = gone.iter().map(|id| format!("{p}/champion-details/{id}.json")).collect();
+        Fake { bodies, gone, asked: RefCell::new(vec![]), caps: RefCell::new(vec![]) }
+    }
+
+    /// The last set's digest (another data path, the same rule): champion 7 had a pair, a strong pair and a
+    /// main build.
+    fn last_set() -> Digest {
+        Digest::from_json(&format!(
+            r#"{{"rule": {RULE}, "ddragon": "16.22.1", "data_path": "data/16.22-20261115-1574a0cb06d7",
+                "complete": true, "pairs": {{"7": [[1, 2]]}}, "strong": {{"7": [[1, 2]]}}, "main_build": {{"7": "ap"}}}}"#
+        ))
+        .unwrap()
+    }
+
+    fn digest(net: &Fake, previous: Option<&Digest>) -> Result<Digest, Stopped> {
+        fetch_digest(net, "B", previous, Duration::ZERO, &items(), "16.23.1")
+    }
+
+    #[test]
+    fn a_champion_file_that_is_not_found_is_listed_and_keeps_the_last_sets_entries() {
+        let d = digest(&ranked(10, &[7]), Some(&last_set())).unwrap();
+        assert!(d.complete && d.done.is_empty());
+        assert_eq!(d.missing, [7]);
+        assert_eq!(
+            (d.pairs[&7].clone(), d.strong[&7].clone(), d.main_build[&7]),
+            (vec![[1, 2]], vec![[1, 2]], Family::Ap)
+        );
+        assert_eq!(Digest::from_json(&d.to_json()).unwrap(), d, "kept, so a reused digest still says so");
+        let bare = digest(&ranked(10, &[7]), None).unwrap();
+        assert!(bare.missing == [7] && !bare.pairs.contains_key(&7), "nothing to keep without a last set");
+        let whole = digest(&ranked(10, &[]), None).unwrap();
+        assert!(
+            whole.missing.is_empty() && !whole.to_json().contains("missing"),
+            "no field when none is missing"
+        );
+    }
+
+    #[test]
+    fn a_reused_digest_asks_again_for_the_champions_it_missed() {
+        // Twenty champions, so two missing stay under the one-in-ten floor.
+        let d = digest(&ranked(20, &[6, 7]), Some(&last_set())).unwrap();
+        // Champion 7's file has come since; 6's still hasn't.
+        let later = ranked(20, &[6]);
+        let again = digest(&later, Some(&d)).unwrap();
+        let p = format!("B/{SET}/stats/all/champion-details");
+        assert_eq!(
+            *later.asked.borrow(),
+            ["B/data/versions.json".to_string(), format!("{p}/6.json"), format!("{p}/7.json")]
+        );
+        assert_eq!(again.missing, [6]);
+        assert!(
+            !again.pairs.contains_key(&7) && !again.main_build.contains_key(&7),
+            "7's own file replaced what it kept"
+        );
+        assert!(again.complete);
+        let none_missing = digest(&ranked(10, &[]), None).unwrap();
+        let same = ranked(10, &[]);
+        assert_eq!(digest(&same, Some(&none_missing)).unwrap(), none_missing);
+        assert_eq!(
+            *same.asked.borrow(),
+            ["B/data/versions.json"],
+            "nothing missed: one small file, as before"
+        );
+        let mut broken = ranked(20, &[6]);
+        broken.bodies.remove(&format!("{p}/7.json"));
+        let kept = digest(&broken, Some(&d)).unwrap();
+        assert_eq!(kept.missing, [6, 7], "a file that won't read keeps its champion missing");
+        assert_eq!(kept.pairs.get(&7), d.pairs.get(&7), "with what it kept");
+    }
+
+    #[test]
+    fn carried_entries_go_back_one_set_at_most() {
+        let mut last = last_set();
+        last.missing = vec![7]; // the last set carried 7 itself
+        let d = digest(&ranked(10, &[7]), Some(&last)).unwrap();
+        assert!(d.missing == [7] && !d.pairs.contains_key(&7) && !d.main_build.contains_key(&7));
+    }
+
+    #[test]
+    fn a_missing_champions_carried_augments_are_cut_to_the_patchs() {
+        let mut d = digest(&ranked(10, &[7]), Some(&last_set())).unwrap();
+        d.pairs.insert(7, vec![[1, 2], [1, 99]]);
+        d.pairs.insert(8, vec![[1, 99]]); // read from this set: left alone
+        trim_missing(&mut d, &|a| a != 99);
+        assert_eq!((d.pairs[&7].clone(), d.pairs[&8].clone()), (vec![[1, 2]], vec![[1, 99]]));
+    }
+
+    #[test]
+    fn more_than_one_in_ten_champion_files_not_found_stops_unsaved_and_names_the_first() {
+        assert!(digest(&ranked(10, &[3]), None).is_ok(), "one in ten");
+        let stopped = digest(&ranked(10, &[3, 4]), None).unwrap_err();
+        assert!(stopped.partial.is_none(), "nothing saved");
+        let first = format!("B/{SET}/stats/all/champion-details/3.json: ");
+        assert!(stopped.error.starts_with(&first), "{}", stopped.error);
+        assert!(
+            stopped.error.contains("1 more of the set's 10") && !stopped.error.contains("http status"),
+            "{}",
+            stopped.error
+        );
     }
 }
