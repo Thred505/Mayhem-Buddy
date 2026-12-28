@@ -34,15 +34,17 @@ mkdir -p "$tmp/bin" "$tmp/ix" "$tmp/issue"
 cat > "$tmp/bin/curl" << 'SH'
 #!/usr/bin/env bash
 # Writes the fixture for the URL to the -o file. FAKE_CURL_FAIL names fixtures that fail (after
-# leaving an empty file behind, as a cut transfer can). Real curl -o prints nothing on stdout; this
+# leaving an empty file behind, as a cut transfer can). FAKE_CURL_BLIP names fixtures whose first try
+# fails; with --retry the next try serves it, inside the same call, as curl's retries are. Real curl -o prints nothing on stdout; this
 # one does, so a script that lets curl's stdout through fails its test.
 printf '%s\n' "$*" >> "$CURL_LOG"
 echo "fake curl stdout"
-out="" url=""
+out="" url="" retries=0
 while (($#)); do
   case $1 in
     -o) out=$2; shift 2 ;;
-    -A | --max-time | --max-filesize | --proto | --proto-redir) shift 2 ;;
+    --retry) retries=$2; shift 2 ;;
+    -A | --max-time | --max-filesize | --proto | --proto-redir | --retry-delay | --retry-max-time) shift 2 ;;
     -*) shift ;;
     *) url=$1; shift ;;
   esac
@@ -54,7 +56,7 @@ case $url in
   https://raw.communitydragon.org/latest/content-metadata.json) f=cdragon.json ;;
   *) echo "curl: (6) Could not resolve host" >&2; exit 6 ;;
 esac
-if [[ " ${FAKE_CURL_FAIL:-} " == *" $f "* ]]; then
+if [[ " ${FAKE_CURL_FAIL:-} " == *" $f "* || (" ${FAKE_CURL_BLIP:-} " == *" $f "* && $retries == 0) ]]; then
   : > "$out"
   echo "curl: (22) The requested URL returned error: 503" >&2
   exit 22
@@ -109,7 +111,7 @@ chmod +x "$tmp/bin/curl" "$tmp/bin/gh"
 export PATH="$tmp/bin:$PATH" GITHUB_REPOSITORY=o/r CURL_LOG="$tmp/curl.log" FAKE_IX="$tmp/ix" \
   GH_STATE="$tmp/gh.json" GH_LOG="$tmp/gh.log" ISSUE_LOG="$tmp/issue.log" ISSUE_DIR="$tmp/issue" \
   REAL_ISSUE="$here/data-issue.sh"
-unset GH_FAIL FAKE_CURL_FAIL EVENT REF AUTOPUBLISH IN_PUBLISH IN_FORCE GITHUB_STEP_SUMMARY
+unset GH_FAIL FAKE_CURL_FAIL FAKE_CURL_BLIP EVENT REF AUTOPUBLISH IN_PUBLISH IN_FORCE GITHUB_STEP_SUMMARY
 
 PATH_NOW=data/16.24-20261215-9ef25a21d7a7
 CD=16.24.8469498+branch.releases-16-24.content.release
@@ -235,10 +237,14 @@ for f in aramhex.json aramkit.json ddragon.json cdragon.json; do
 done
 expect "indexes: four fetches" "$(grep -c . "$CURL_LOG")" 4
 expect "indexes: each fetch bounded and named" \
-  "$(grep -cF -- '-sSfL --proto =https --proto-redir =https --max-time 60 --max-filesize 1048576 -A Mayhem-Buddy data check -o ' "$CURL_LOG")" 4
+  "$(grep -cF -- '-sSfL --proto =https --proto-redir =https --max-time 40 --retry 2 --retry-delay 5 --retry-max-time 90 --retry-all-errors --max-filesize 1048576 -A Mayhem-Buddy data check -o ' "$CURL_LOG")" 4
 urls=$(grep -oE 'https://[^ ]+$' "$CURL_LOG" | sort | tr '\n' ' ')
 expect "indexes: the four URLs" "$urls" "https://data.aramkit.com/data/versions.json https://ddragon.leagueoflegends.com/api/versions.json https://raw.communitydragon.org/latest/content-metadata.json https://raw.githubusercontent.com/czgreat/aramhex-data/main/latest.json "
 expect "indexes: nothing on stdout" "$(cat "$tmp/ix.out")" ""
+# a blip on one index is tried again, so the folder still gets all four
+rm -rf "$tmp/got"
+(cd / && FAKE_CURL_BLIP=aramhex.json bash "$W/scripts/data-indexes.sh" "$tmp/got" > /dev/null 2> "$tmp/ix.err")
+if cmp -s "$tmp/ix/aramhex.json" "$tmp/got/aramhex.json"; then ok; else not_ok "indexes: a one-off blip is retried"; fi
 rm -rf "$tmp/got"
 (cd / && FAKE_CURL_FAIL=aramkit.json bash "$W/scripts/data-indexes.sh" "$tmp/got" > /dev/null 2> "$tmp/ix.err")
 expect "indexes: a failed fetch still exits 0" $? 0

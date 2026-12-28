@@ -10,9 +10,12 @@
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd) || exit 1
 
-# fetch <dir> <file> <url>: a cut or refused transfer leaves no file behind.
+# fetch <dir> <file> <url>: a cut or refused transfer leaves no file behind. Up to three tries on any error, 5 s
+# apart, so a blip neither skips a day nor throws away a build. curl waits longer when a 429 or 503 says
+# Retry-After; no try starts after 90 s, so one fetch ends within 90 + 40 s, under the check job's 5 minutes.
 fetch() {
-  curl -sSfL --proto =https --proto-redir =https --max-time 60 --max-filesize 1048576 -A "Mayhem-Buddy data check" -o "$1/$2" "$3" >&2 || rm -f "$1/$2"
+  curl -sSfL --proto =https --proto-redir =https --max-time 40 --retry 2 --retry-delay 5 --retry-max-time 90 \
+    --retry-all-errors --max-filesize 1048576 -A "Mayhem-Buddy data check" -o "$1/$2" "$3" >&2 || rm -f "$1/$2"
 }
 # fetch_all <dir>: the four at once, so the slowest bounds the wait.
 fetch_all() {
