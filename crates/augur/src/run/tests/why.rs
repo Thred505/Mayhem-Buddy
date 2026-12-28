@@ -87,7 +87,7 @@ fn why_once_a_game(client: Rect) {
     click_card(&mut env, client, 0);
     r.tick(&mut env, ms(t0, 200));
     let at = close_cards(&mut r, &mut env, t0, 200);
-    assert!(r.why_now.is_none() && r.why_closed.is_some());
+    assert!(r.game.why_now.is_none() && r.game.why_closed.is_some());
     // Level 7: Punch loop's play and its goal fill the two lines, so Blade Waltz's Waltz waits.
     // The block has room for it, under Punch loop's plan, named.
     *ocr.0.borrow_mut() = read_on(client, vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5)]);
@@ -96,7 +96,7 @@ fn why_once_a_game(client: Rect) {
     let level7 = 2000.max(at + 200);
     // The level comes with the next Live Client answer; then the reader looks.
     tick_until(&mut r, &mut env, t0, level7, level7 + 3_000);
-    assert!(r.tracker.cards_up());
+    assert!(r.game.tracker.cards_up());
     let log = this_game(&dir);
     if block {
         assert_eq!(in_block(&r), Some(why_of(Some("Waltz"), WALTZ)));
@@ -125,7 +125,7 @@ fn why_once_a_game(client: Rect) {
     env.build(3, false);
     env.screen = Some(screen_of(&env, true));
     tick_until(&mut r, &mut env, t0, at, at + 3_000);
-    assert!(r.tracker.cards_up());
+    assert!(r.game.tracker.cards_up());
     assert_eq!(this_game(&dir).matches("Why: Punch loop").count(), 1, "the new game's lines");
     assert_eq!(read_log(&dir, "augur.log").matches("Why: Punch loop").count(), 2);
     let _ = std::fs::remove_dir_all(&dir);
@@ -164,7 +164,7 @@ fn second_style_s_why(client: Rect) {
     let level7 = 2000.max(at + 200);
     // The level comes with the next Live Client answer; then the reader looks.
     tick_until(&mut r, &mut env, t0, level7, level7 + 3_000);
-    assert!(r.tracker.cards_up());
+    assert!(r.game.tracker.cards_up());
     // Punch loop's why has shown; Blade Waltz unlocks Waltz, whose why is the second line. In the
     // block it goes under Punch loop's plan, named.
     if block {
@@ -185,7 +185,7 @@ fn second_style_s_why(client: Rect) {
     env.screen = Some(screen_of(&env, false));
     tick_until(&mut r, &mut env, t0, level7 + 3_000, level7 + 3_200);
     let o = r.overlay();
-    assert!(o.combo.is_some() && o.under.is_empty() && o.pick.is_none() && r.why_now.is_some(), "{o:?}");
+    assert!(o.combo.is_some() && o.under.is_empty() && o.pick.is_none() && r.game.why_now.is_some(), "{o:?}");
     let log = this_game(&dir);
     let said = if block {
         "Plan on the left: Punch loop: Weave autos between spells.; why Waltz"
@@ -230,7 +230,7 @@ fn a_reroll_s_why(client: Rect) {
     } else {
         assert!(r.overlay().under.is_empty());
     }
-    assert!(r.why_now.is_none());
+    assert!(r.game.why_now.is_none());
     // The middle card rerolls into Mystic Punch (the band memo trusts a read for 10 s).
     *ocr.0.borrow_mut() = read_on(
         client,
@@ -256,16 +256,16 @@ fn a_reroll_s_why(client: Rect) {
     env.screen = Some(screen_of(&env, false));
     r.tick(&mut env, ms(t0, 11_200));
     let o = r.overlay();
-    assert!(r.why_now.is_some() && o.under.is_empty() && o.pick.is_none(), "{o:?}");
+    assert!(r.game.why_now.is_some() && o.under.is_empty() && o.pick.is_none(), "{o:?}");
     // The cards go for five looks with no click: hidden, not a pick. They come back: the same
     // screen, the same why, said once.
     let at = close_cards(&mut r, &mut env, t0, 11_200);
-    assert!(r.tracker.hidden() && r.tracker.picks().is_empty());
+    assert!(r.game.tracker.hidden() && r.game.tracker.picks().is_empty());
     let o = r.overlay();
     assert!(o.under.is_empty() && o.pick.is_none(), "{o:?}");
     env.screen = Some(screen_of(&env, true));
     tick_until(&mut r, &mut env, t0, at, at + 2_000);
-    assert!(r.tracker.cards_up() && r.tracker.picks().is_empty());
+    assert!(r.game.tracker.cards_up() && r.game.tracker.picks().is_empty());
     shows_punch(&r);
     let log = this_game(&dir);
     assert!(
@@ -315,15 +315,15 @@ fn a_why_through_a_hide(client: Rect) {
     click_card(&mut env, client, 1);
     let gone = close_cards(&mut r, &mut env, t0, 200);
     let o = r.overlay();
-    assert!(r.tracker.hidden() && o.under.is_empty() && o.pick.is_none(), "{o:?}");
-    assert!(r.why_now.is_none() && r.why_closed.is_some(), "set aside while hidden");
+    assert!(r.game.tracker.hidden() && o.under.is_empty() && o.pick.is_none(), "{o:?}");
+    assert!(r.game.why_now.is_none() && r.game.why_closed.is_some(), "set aside while hidden");
     // The watch ends: that click is the pick, the cards still hidden.
     tick_until(&mut r, &mut env, t0, gone, 21_500);
-    assert_eq!(r.tracker.picks(), &[Pick::Known(2)]);
+    assert_eq!(r.game.tracker.picks(), &[Pick::Known(2)]);
     // The same cards back undo it, and their why comes back with them, said once.
     unhide(&mut env, &ocr);
     tick_until(&mut r, &mut env, t0, 21_500, 25_000);
-    assert!(r.tracker.cards_up() && r.tracker.picks().is_empty());
+    assert!(r.game.tracker.cards_up() && r.game.tracker.picks().is_empty());
     shows_punch(&r);
     let game = this_game(&dir);
     assert!(game.contains("that close wasn't a pick"), "{game}");
@@ -368,8 +368,8 @@ fn a_why_shows_once_a_real_game_through_a_restart_of_the_same_game() {
     // Its cards again: Punch loop's why has shown this game.
     unhide(&mut env, &ocr);
     tick_until(&mut r, &mut env, t0, at + 2_000, at + 4_000);
-    assert!(r.tracker.cards_up());
-    assert!(r.why_now.is_none(), "{:?}", r.why_now);
+    assert!(r.game.tracker.cards_up());
+    assert!(r.game.why_now.is_none(), "{:?}", r.game.why_now);
     assert_eq!(read_log(&dir, "augur.log").matches("Why: Punch loop").count(), 1);
     // A new game: its own whys.
     let mut at = hide(&mut r, &mut env, &ocr, t0, at + 4_000);
@@ -380,7 +380,7 @@ fn a_why_shows_once_a_real_game_through_a_restart_of_the_same_game() {
     }
     unhide(&mut env, &ocr);
     tick_until(&mut r, &mut env, t0, at, at + 3_000);
-    assert!(r.tracker.cards_up());
+    assert!(r.game.tracker.cards_up());
     assert_eq!(read_log(&dir, "augur.log").matches("Why: Punch loop").count(), 2);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -404,7 +404,7 @@ fn a_new_screen_s_return(client: Rect) {
     click_card(&mut env, client, 0);
     r.tick(&mut env, ms(t0, 200));
     let at = close_cards(&mut r, &mut env, t0, 200);
-    assert!(r.why_now.is_none() && r.why_closed.is_some());
+    assert!(r.game.why_now.is_none() && r.game.why_closed.is_some());
     // Level 7's screen, with no why of its own, hidden and back.
     let level7 = read_on(client, vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5)]);
     *ocr.0.borrow_mut() = level7.clone();
@@ -412,9 +412,9 @@ fn a_new_screen_s_return(client: Rect) {
     env.screen = Some(screen_of(&env, true));
     let from = 2000.max(at + 200);
     tick_until(&mut r, &mut env, t0, from, from + 3_000);
-    assert!(r.tracker.cards_up());
+    assert!(r.game.tracker.cards_up());
     let at = hide(&mut r, &mut env, &ocr, t0, from + 3_000);
-    assert!(r.tracker.hidden());
+    assert!(r.game.tracker.hidden());
     *ocr.0.borrow_mut() = level7;
     env.screen = Some(screen_of(&env, true));
     tick_until(&mut r, &mut env, t0, at, at + 2_000);
@@ -427,7 +427,7 @@ fn a_new_screen_s_return(client: Rect) {
     } else {
         assert_eq!(r.overlay().under, ["Punch loop: Weave autos between spells."]);
     }
-    assert!(r.why_now.is_none());
+    assert!(r.game.why_now.is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -460,9 +460,9 @@ fn a_card_read_late(client: Rect) {
     r.tick(&mut env, t0);
     if block {
         assert_eq!(in_block(&r), Some(None));
-        assert!(r.why_now.is_none());
+        assert!(r.game.why_now.is_none());
     } else {
-        assert!(r.why_now.is_none() && r.overlay().under.is_empty());
+        assert!(r.game.why_now.is_none() && r.overlay().under.is_empty());
     }
     *ocr.0.borrow_mut() = read_on(client, three_cards().0.unwrap());
     tick_until(&mut r, &mut env, t0, 0, 12_000);
@@ -526,10 +526,10 @@ fn a_why_stays_with_its_screen(client: Rect) {
     click_card(&mut env, client, 0);
     r.tick(&mut env, ms(t0, 11_200));
     let at = close_cards(&mut r, &mut env, t0, 11_200);
-    assert_eq!(r.tracker.picks(), &[Pick::Known(1)]);
+    assert_eq!(r.game.tracker.picks(), &[Pick::Known(1)]);
     env.screen = Some(screen_of(&env, true));
     tick_until(&mut r, &mut env, t0, at, at + 2_000);
-    assert!(r.tracker.cards_up() && r.tracker.picks().is_empty());
+    assert!(r.game.tracker.cards_up() && r.game.tracker.picks().is_empty());
     shows_punch(&r);
     let log = this_game(&dir);
     assert!(log.contains("that close wasn't a pick"), "{log}");
@@ -541,7 +541,7 @@ fn a_why_stays_with_its_screen(client: Rect) {
     let at = at + 2_000;
     env.session("EndOfGame", 2400, 77);
     tick_until(&mut r, &mut env, t0, at, at + 2_000);
-    assert!(r.why_now.is_some());
+    assert!(r.game.why_now.is_some());
     env.screen = Some(screen_of(&env, false));
     ocr.0.borrow_mut().clear();
     let mut at = at + 2_000;
@@ -550,7 +550,7 @@ fn a_why_stays_with_its_screen(client: Rect) {
         tick_until(&mut r, &mut env, t0, at, at + 2_000);
         at += 2_000;
     }
-    assert!(r.why_now.is_none() && r.why_closed.is_none() && r.whys_shown.is_empty());
+    assert!(r.game.why_now.is_none() && r.game.why_closed.is_none() && r.whys_shown.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -584,16 +584,16 @@ fn the_why_s_room_is_judged_on_the_game_window_with_league_in_front_or_behind() 
             click_card(&mut env, client, 0);
             r.tick(&mut env, ms(t0, 200));
             let at = close_cards(&mut r, &mut env, t0, 200);
-            assert_eq!(r.tracker.known(), [1]);
+            assert_eq!(r.game.tracker.known(), [1]);
             env.build(7, false);
             tick_until(&mut r, &mut env, t0, at, at + 2_500);
             assert_eq!(r.watcher.game().map(|g| g.level), Some(7));
             r.game_window = Some(Window { rect: client, foreground });
-            let events = r.tracker.seen(&[Some(2), Some(4), None], click_areas(client, Layout::Three));
+            let events = r.game.tracker.seen(&[Some(2), Some(4), None], click_areas(client, Layout::Three));
             assert!(matches!(events.first(), Some(Event::Shown(_))), "{events:?}");
             r.report(events);
             let case = format!("{client:?}, in front {foreground}");
-            let why = r.why_now.as_ref().map(|w| w.name.as_str());
+            let why = r.game.why_now.as_ref().map(|w| w.name.as_str());
             assert_eq!(why, (client == CLIENT).then_some("Waltz"), "{case}");
             assert_eq!(r.pick_mode().is_some(), client == CLIENT, "{case}");
             if !foreground {
@@ -617,12 +617,12 @@ fn a_flip_to_the_block_brings_the_why_the_lines_held_back_and_a_flip_back_drops_
     // Level 7's cards on 4:3: Punch loop's plan and goal fill the two lines, so Waltz's why waits.
     to_level7(&mut r, &mut env, &ocr, t0, LINES_CLIENT);
     let plan = ["Punch loop: Weave autos between spells.", "haste 85 / 135 · Q 2.2 s, W 7.6 s"];
-    assert_eq!((r.overlay().under, r.why_now.is_none()), (plan.map(String::from).to_vec(), true));
+    assert_eq!((r.overlay().under, r.game.why_now.is_none()), (plan.map(String::from).to_vec(), true));
     // League goes 16:9 between two looks: the block fits, and brings Waltz's why, named.
     let looked = looks(&env);
     *ocr.0.borrow_mut() = read_on(CLIENT, vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5)]);
     at_client(&mut env, CLIENT, true);
-    let between = r.next_scan.expect("a look due") - Duration::from_millis(1);
+    let between = r.game.next_scan.expect("a look due") - Duration::from_millis(1);
     tick_at(&mut r, &mut env, between);
     assert_eq!(looks(&env), looked, "a pass without a look");
     assert_eq!(in_block(&r), Some(why_of(Some("Waltz"), WALTZ)));
@@ -640,12 +640,12 @@ fn a_flip_to_the_block_brings_the_why_the_lines_held_back_and_a_flip_back_drops_
     let looked = looks(&env);
     *ocr.0.borrow_mut() = read_on(LINES_CLIENT, vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5)]);
     at_client(&mut env, LINES_CLIENT, true);
-    let between = r.next_scan.expect("a look due") - Duration::from_millis(1);
+    let between = r.game.next_scan.expect("a look due") - Duration::from_millis(1);
     tick_at(&mut r, &mut env, between);
     assert_eq!(looks(&env), looked, "a pass without a look");
     let o = r.overlay();
     assert_eq!((o.under, o.pick), (plan.map(String::from).to_vec(), None));
-    assert!(r.why_now.is_some(), "still the screen's, with no room to show");
+    assert!(r.game.why_now.is_some(), "still the screen's, with no room to show");
     let log = this_game(&dir);
     assert_eq!(log.matches("Why: ").count(), 2, "{log}");
     assert_eq!((log.matches(&left).count(), log.matches(&above).count()), (1, 2), "{log}");
@@ -665,25 +665,25 @@ fn a_flip_while_the_marks_are_off_spends_no_why_until_the_cards_are_drawn_again(
     env.build(3, false);
     // Level 7's cards on 4:3: two lines, so Waltz's why waits.
     to_level7(&mut r, &mut env, &ocr, t0, LINES_CLIENT);
-    assert!(r.why_now.is_none());
+    assert!(r.game.why_now.is_none());
     // A look without the cards: the marks go while the pick waits.
     env.screen = Some(screen_of(&env, false));
-    let look = r.next_scan.expect("a look due");
+    let look = r.game.next_scan.expect("a look due");
     tick_at(&mut r, &mut env, look);
-    assert!(r.cards_gone && r.tracker.cards_up() && r.overlay().cards.is_empty());
+    assert!(r.game.cards_gone && r.game.tracker.cards_up() && r.overlay().cards.is_empty());
     // League goes 16:9 meanwhile, between two looks: nothing is drawn, so no why is spent.
     *ocr.0.borrow_mut() = read_on(CLIENT, vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5)]);
     at_client(&mut env, CLIENT, true);
     let looked = looks(&env);
-    let between = r.next_scan.expect("a look due") - Duration::from_millis(1);
+    let between = r.game.next_scan.expect("a look due") - Duration::from_millis(1);
     tick_at(&mut r, &mut env, between);
     assert_eq!(looks(&env), looked, "a pass without a look");
-    assert!(r.why_now.is_none() && !r.whys_shown.contains("waltz"));
+    assert!(r.game.why_now.is_none() && !r.whys_shown.contains("waltz"));
     assert!(!this_game(&dir).contains("Why: Waltz"));
     // The cards drawn again, at 16:9: the block, and the why it has room for.
-    let look = r.next_scan.expect("a look due");
+    let look = r.game.next_scan.expect("a look due");
     tick_at(&mut r, &mut env, look);
-    assert!(!r.cards_gone && r.tracker.cards_up());
+    assert!(!r.game.cards_gone && r.game.tracker.cards_up());
     assert_eq!(in_block(&r), Some(why_of(Some("Waltz"), WALTZ)));
     let log = this_game(&dir);
     assert_eq!(log.matches("Why: Waltz").count(), 1, "{log}");
@@ -709,9 +709,9 @@ fn a_flip_with_a_why_up_keeps_it_and_brings_no_other() {
     // League goes 16:9 between two looks: the why that's up moves into the block, and no other comes.
     *ocr.0.borrow_mut() = read_on(CLIENT, three);
     at_client(&mut env, CLIENT, true);
-    let between = r.next_scan.expect("a look due") - Duration::from_millis(1);
+    let between = r.game.next_scan.expect("a look due") - Duration::from_millis(1);
     tick_at(&mut r, &mut env, between);
-    assert_eq!(r.why_now.as_ref().map(|w| w.name.as_str()), Some("Punch loop"));
+    assert_eq!(r.game.why_now.as_ref().map(|w| w.name.as_str()), Some("Punch loop"));
     assert_eq!(in_block(&r), Some(why_of(Some("Punch loop"), PUNCH)));
     let log = this_game(&dir);
     assert!(!r.whys_shown.contains("waltz") && !log.contains("Why: Waltz"), "{log}");

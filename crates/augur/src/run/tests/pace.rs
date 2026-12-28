@@ -114,12 +114,12 @@ fn after_a_pick_the_reader_looks_each_half_second_for_5_s_then_at_the_heartbeat(
             r.tick(&mut env, ms(t0, 200));
             let at = close_cards(&mut r, &mut env, t0, 200);
             ocr.0.borrow_mut().clear();
-            assert_eq!(r.tracker.picks(), &[Pick::Unknown]);
+            assert_eq!(r.game.tracker.picks(), &[Pick::Unknown]);
             let unknown = "Cards closed after a click on card 3, whose name was never read: unknown pick";
             assert!(this_game(&dir).contains(unknown));
             at
         };
-        assert_eq!(r.tracker.picks().len(), picks_due(3));
+        assert_eq!(r.game.tracker.picks().len(), picks_due(3));
         let looks = looks_until(&mut r, &mut env, t0, picked, picked + 12_000);
         let fast = (picked + 500..=picked + 5_000).step_by(500);
         let want: Vec<u64> =
@@ -210,7 +210,7 @@ fn ocr_up(
     *ocr.0.borrow_mut() = lines;
     env.screen = Some(capture_of(&screen_with_cards(true)).0);
     let mut at = from;
-    while !r.tracker.cards_up() {
+    while !r.game.tracker.cards_up() {
         assert!(at < from + 5_000, "no cards up by {at}");
         at = (r.tick(env, ms(t0, at)).saturating_duration_since(t0).as_millis() as u64).max(at + 1);
     }
@@ -236,7 +236,7 @@ fn a_screen_nobody_expected_well_before_a_pick_level_leaves_that_level_s_pick_ow
     r.tick(&mut env, ms(t0, at + 200));
     let second = close_cards(&mut r, &mut env, t0, at + 200);
     ocr.0.borrow_mut().clear();
-    assert_eq!((r.tracker.picks().len(), r.regular_picks()), (2, 1));
+    assert_eq!((r.game.tracker.picks().len(), r.regular_picks()), (2, 1));
     // Level 7 well after that pick (`FAST_WINDOW`): its pick is owed, so the pace stays fast past
     // the window until that pick.
     tick_until(&mut r, &mut env, t0, second, second + 5_500);
@@ -302,14 +302,14 @@ fn an_event_s_screen_right_after_a_pick_never_counts_for_the_level_read_next() {
     r.tick(&mut env, ms(t0, at + 200));
     let second = close_cards(&mut r, &mut env, t0, at + 200);
     ocr.0.borrow_mut().clear();
-    assert_eq!(r.tracker.known(), vec![3, EVENT_CARDS[0]]);
+    assert_eq!(r.game.tracker.known(), vec![3, EVENT_CARDS[0]]);
     // Level 7 read within `FAST_WINDOW` of it: HEAVY stays the event's, and level 7's pick is
     // owed.
     env.build(7, false);
     let learned = next_live(&r, t0);
     assert!(learned < second + 5_000, "{second} {learned}");
     tick_until(&mut r, &mut env, t0, second, learned + 200);
-    assert_eq!(r.counts.iter().map(|c| matches!(c, Counts::Event)).collect::<Vec<_>>(), [false, true]);
+    assert_eq!(r.game.counts.iter().map(|c| matches!(c, Counts::Event)).collect::<Vec<_>>(), [false, true]);
     assert_eq!(levels(&r), vec![true, false]);
     assert_eq!(r.pace(7, ms(t0, learned + 6_000)), Some(Pace::Owed));
     let _ = std::fs::remove_dir_all(&dir);
@@ -317,7 +317,7 @@ fn an_event_s_screen_right_after_a_pick_never_counts_for_the_level_read_next() {
 
 /// Whether each pick the tracker holds this game counts for a pick level.
 fn levels(r: &Runner) -> Vec<bool> {
-    r.counts.iter().map(|c| *c == Counts::Level).collect()
+    r.game.counts.iter().map(|c| *c == Counts::Level).collect()
 }
 
 #[test]
@@ -360,7 +360,7 @@ fn a_pick_from_an_event_s_screen_leaves_the_pick_level_s_pick_owed_and_a_misread
         let mut r = Runner::new(&ocr, pack, &dir, t0);
         let mut env = FakeEnv::default();
         let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
-        assert_eq!(r.tracker.picks().len(), 1);
+        assert_eq!(r.game.tracker.picks().len(), 1);
         // Past the fast window after the pick: the level 3 pick is still owed after an event's.
         let pace = r.pace(3, ms(t0, picked + 6_000));
         assert_eq!(pace, Some(if owed { Pace::Owed } else { Pace::Alive }), "event {owed}");
@@ -381,7 +381,7 @@ fn a_pick_from_an_event_s_screen_leaves_the_pick_level_s_pick_owed_and_a_misread
         *ocr.0.borrow_mut() = vec![line("Blade Waltz", 0.26), line("Mystic Punch", 0.5)];
         env.screen = Some(capture_of(&screen_with_cards(true)).0);
         tick_until(&mut r, &mut env, t0, hidden, hidden + 500);
-        assert_eq!(r.tracker.picks(), &[Pick::Unknown]);
+        assert_eq!(r.game.tracker.picks(), &[Pick::Unknown]);
         assert_eq!(r.regular_picks(), if owed { 0 } else { 1 }, "event {owed}");
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -405,16 +405,16 @@ fn a_screen_closed_while_no_pick_is_due_is_an_extra_and_a_pick_level_s_screen_op
     let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
     screen(&ocr, &mut env, ["Sneakerhead", "Blade Waltz"]);
     tick_until(&mut r, &mut env, t0, picked, picked + 1_000);
-    assert!(r.tracker.cards_up());
+    assert!(r.game.tracker.cards_up());
     ocr.0.borrow_mut().clear();
     env.clicks = vec![unread_card];
     let closed = close_cards(&mut r, &mut env, t0, picked + 1_000);
-    assert_eq!(r.tracker.picks(), &[Pick::Known(3), Pick::Unknown]);
+    assert_eq!(r.game.tracker.picks(), &[Pick::Known(3), Pick::Unknown]);
     assert_eq!((levels(&r), r.regular_picks()), (vec![true, false], 1));
     // The same cards back: that close wasn't a pick, and it leaves the count too.
     screen(&ocr, &mut env, ["Sneakerhead", "Blade Waltz"]);
     tick_until(&mut r, &mut env, t0, closed, closed + 1_000);
-    assert_eq!(r.tracker.picks(), &[Pick::Known(3)]);
+    assert_eq!(r.game.tracker.picks(), &[Pick::Known(3)]);
     assert_eq!(levels(&r), vec![true]);
     ocr.0.borrow_mut().clear();
     env.clicks = vec![unread_card];
@@ -455,7 +455,7 @@ fn an_extra_screen_held_past_a_pick_level_counts_in_its_place_and_the_total_stay
     tick_until(&mut r, &mut env, t0, picked, picked + 2_000);
     screen(&ocr, &mut env, ["Sneakerhead", "Blade Waltz"]);
     tick_until(&mut r, &mut env, t0, picked + 2_000, picked + 3_000);
-    assert!(r.tracker.cards_up());
+    assert!(r.game.tracker.cards_up());
     env.build(7, false);
     tick_until(&mut r, &mut env, t0, picked + 3_000, picked + 5_000);
     assert_eq!(r.watcher.game().map(|g| g.level), Some(7));
@@ -493,7 +493,7 @@ fn an_augur_started_late_counts_its_first_screen_as_a_pick_level_s() {
     ocr.0.borrow_mut().clear();
     env.clicks = vec![(CLIENT.x + 1300, CLIENT.y + 450)];
     let closed = close_cards(&mut r, &mut env, t0, 1_000);
-    assert_eq!((r.tracker.picks(), levels(&r)), (&[Pick::Unknown][..], vec![true]));
+    assert_eq!((r.game.tracker.picks(), levels(&r)), (&[Pick::Unknown][..], vec![true]));
     assert_eq!(r.pace(12, ms(t0, closed + 6_000)), Some(Pace::Owed), "two more due");
     let _ = std::fs::remove_dir_all(&dir);
 }

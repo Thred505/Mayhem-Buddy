@@ -8,45 +8,45 @@ impl<'a> Runner<'a> {
     /// One look at the cards, when one is due.
     pub(super) fn scan(&mut self, env: &mut dyn Env, now: Instant) {
         if self.reading_off {
-            self.next_scan = None;
-            self.reader.at(None, now);
+            self.game.next_scan = None;
+            self.game.reader.at(None, now);
             return;
         }
         let Some(level) = self.watcher.game().map(|g| g.level) else {
-            self.next_scan = None;
-            self.reader.at(None, now);
+            self.game.next_scan = None;
+            self.game.reader.at(None, now);
             return;
         };
         let Some(pace) = self.pace(level, now) else {
-            self.next_scan = None;
-            self.reader.at(None, now);
+            self.game.next_scan = None;
+            self.game.reader.at(None, now);
             return;
         };
         // Every pass of a game, so the time goes to the pace the reader kept, looking or not.
-        self.reader.at(Some(pace), now);
+        self.game.reader.at(Some(pace), now);
         let pause = pace.pause();
         // While the cards are hidden, a click brings the next look sooner (though never within
         // `click_gap` of the last): if it was on the cards coming back, that look still finds them.
         // Not while captures fail: the tries keep their pace (the heartbeat past `FAILING_SLOW`),
         // and the clicks wait for the next.
-        if self.listening && self.tracker.hidden() && self.failing_since.is_none() {
+        if self.listening && self.game.tracker.hidden() && self.game.failing_since.is_none() {
             let clicks = env.clicks();
             if !clicks.is_empty() {
-                self.clicks_waiting.extend(clicks);
-                let soon = self.looked_at.map_or(now, |at| at + self.click_gap(now));
-                self.next_scan = Some(self.next_scan.map_or(soon, |at| at.min(soon)));
+                self.game.clicks_waiting.extend(clicks);
+                let soon = self.game.looked_at.map_or(now, |at| at + self.click_gap(now));
+                self.game.next_scan = Some(self.game.next_scan.map_or(soon, |at| at.min(soon)));
             }
         }
-        if self.next_scan.is_some_and(|at| now < at) {
+        if self.game.next_scan.is_some_and(|at| now < at) {
             return;
         }
-        self.next_scan = Some(now + pause);
-        self.looked_at = Some(now);
+        self.game.next_scan = Some(now + pause);
+        self.game.looked_at = Some(now);
         if self.fullscreen {
             // Clicks in Fullscreen can't be placed on the cards: drop them, and stop the hook until
             // League is in Borderless again.
             let _ = env.clicks();
-            self.clicks_waiting.clear();
+            self.game.clicks_waiting.clear();
             if self.listening {
                 self.listen(env, false);
             }
@@ -54,7 +54,7 @@ impl<'a> Runner<'a> {
         }
         // Clicks first: they came before this look's picture. Clicks made while League isn't in
         // front belong to other apps: drop them.
-        let mut clicks = std::mem::take(&mut self.clicks_waiting);
+        let mut clicks = std::mem::take(&mut self.game.clicks_waiting);
         clicks.extend(env.clicks());
         let Some(window) = self.read_window(env).filter(|w| w.foreground) else {
             // The next look in front turns the hook back on; the pace stays, so that comes quickly.
@@ -64,7 +64,7 @@ impl<'a> Runner<'a> {
             return;
         };
         for (x, y) in clicks {
-            let events = self.tracker.click(x, y);
+            let events = self.game.tracker.click(x, y);
             self.report(events);
         }
         let cap = capture_rect(window.rect);
@@ -76,20 +76,20 @@ impl<'a> Runner<'a> {
         let Some((w, h)) = cap.pixel_size().and_then(|size| env.capture(cap, &mut bgra).then_some(size))
         else {
             self.frame = bgra;
-            if !self.capture_failed {
+            if !self.game.capture_failed {
                 self.say("Capture failed");
-                self.capture_failed = true;
+                self.game.capture_failed = true;
             }
-            self.tracker.no_look();
+            self.game.tracker.no_look();
             self.failed_capture(now, pause);
             return;
         };
         let captured = std::time::Instant::now();
-        if self.capture_failed {
+        if self.game.capture_failed {
             self.say("Capture working again");
-            self.capture_failed = false;
+            self.game.capture_failed = false;
         }
-        self.failing_since = None;
+        self.game.failing_since = None;
         // What the overlay draws now and drew a moment ago, followed even while it's kept out of
         // captures, so a change of that is known. While its marks show in captures, they're
         // blanked first; while card marks are blanked, carried ones too, the band stands in for
@@ -102,26 +102,28 @@ impl<'a> Runner<'a> {
         }
         // After a card was chosen, cards left unread may be the next set coming in: a changed band is read
         // sooner.
-        self.watch.read_soon(self.tracker.unread_after_choice().is_some(), self.tracker.just_clicked());
-        let seen = self.watch.look(self.ocr, &self.matcher, &bgra, w, h, now, marks_up);
-        self.reader.look(captured - started, captured.elapsed(), self.watch.read_text());
-        if self.watch.read_text() {
-            self.last_ocr = Some(now);
+        self.game
+            .watch
+            .read_soon(self.game.tracker.unread_after_choice().is_some(), self.game.tracker.just_clicked());
+        let seen = self.game.watch.look(self.ocr, &self.matcher, &bgra, w, h, now, marks_up);
+        self.game.reader.look(captured - started, captured.elapsed(), self.game.watch.read_text());
+        if self.game.watch.read_text() {
+            self.game.last_ocr = Some(now);
         }
-        self.cards_gone = matches!(seen, Seen::NoCards);
+        self.game.cards_gone = matches!(seen, Seen::NoCards);
         // An unread look, or a `Same` that repeats one (a read's `Same` keeps its slots).
-        let unread =
-            matches!(seen, Seen::Unread { .. }) || (matches!(seen, Seen::Same) && self.last_slots.is_none());
+        let unread = matches!(seen, Seen::Unread { .. })
+            || (matches!(seen, Seen::Same) && self.game.last_slots.is_none());
         let slots = match seen {
             Seen::Read { reading: r, overruled } => {
-                if overruled && !self.pixel_missed {
-                    self.pixel_missed = true;
+                if overruled && !self.game.pixel_missed {
+                    self.game.pixel_missed = true;
                     self.say("Cards read though the pixel check missed them");
                 }
-                self.read_lines = r.lines;
+                self.game.read_lines = r.lines;
                 Some((r.layout, r.slots))
             }
-            Seen::Same => self.last_slots.clone(),
+            Seen::Same => self.game.last_slots.clone(),
             Seen::Unread { reading, evidence } => {
                 if evidence {
                     self.unread_band(&bgra, w, h, reading.engine_failed, now);
@@ -134,21 +136,21 @@ impl<'a> Runner<'a> {
             self.unread_slots(read, *layout, w, h, now);
         }
         self.frame = bgra;
-        self.last_slots = slots.clone();
+        self.game.last_slots = slots.clone();
         let mut events = match slots {
-            Some((layout, slots)) => self.tracker.seen(&slots, click_areas(window.rect, layout)),
-            None if unread => self.tracker.unread(),
-            None => self.tracker.missed(),
+            Some((layout, slots)) => self.game.tracker.seen(&slots, click_areas(window.rect, layout)),
+            None if unread => self.game.tracker.unread(),
+            None => self.game.tracker.missed(),
         };
         if events.iter().any(|e| matches!(e, Event::Hidden { .. })) {
-            (self.hidden_at, self.hides) = (Some(now), self.hides + 1);
+            (self.game.hidden_at, self.game.hides) = (Some(now), self.game.hides + 1);
         }
         // The watch is over with no Back: a card clicked as the cards went is the pick.
-        if self.hidden_at.is_some() && !self.watching(now) {
-            events.extend(self.tracker.settle());
+        if self.game.hidden_at.is_some() && !self.watching(now) {
+            events.extend(self.game.tracker.settle());
         }
-        if !self.tracker.hidden()
-            && let Some(at) = self.hidden_at.take()
+        if !self.game.tracker.hidden()
+            && let Some(at) = self.game.hidden_at.take()
         {
             self.hide_ended(now.saturating_duration_since(at));
         }
@@ -158,26 +160,27 @@ impl<'a> Runner<'a> {
             .any(|e| matches!(e, Event::Picked(_) | Event::PickedGoing(_) | Event::UnknownPick { .. }))
         {
             // A screen that follows a pick comes while the shop is still open.
-            self.fast_until = Some(now + FAST_WINDOW);
+            self.game.fast_until = Some(now + FAST_WINDOW);
             // The next screen's cards are new: each slot may say its line again, and the hook may
             // be started again.
-            (self.slot_unread, self.slot_said, self.hook_restarted) = ([None; 4], [false; 4], false);
+            (self.game.slot_unread, self.game.slot_said, self.game.hook_restarted) =
+                ([None; 4], [false; 4], false);
         }
         // The hook stays on while the cards are hidden: a click as they come back counts.
-        let want = self.tracker.cards_up() || self.tracker.hidden();
+        let want = self.game.tracker.cards_up() || self.game.tracker.hidden();
         if want != self.listening {
             self.listen(env, want);
-        } else if want && !self.hook_restarted && !env.hook_hears() {
+        } else if want && !self.game.hook_restarted && !env.hook_hears() {
             // Windows drops a hook that answers late, and its thread can end: started again, once a
             // screen, said at the game's first and counted at its end. Clicks it still holds wait
             // for the next look.
-            self.hook_restarted = true;
-            self.hook_restarts += 1;
-            if self.hook_restarts == 1 {
+            self.game.hook_restarted = true;
+            self.game.hook_restarts += 1;
+            if self.game.hook_restarts == 1 {
                 self.say("The mouse hook heard nothing while the mouse moved, so it was started again");
             }
             let held = env.clicks();
-            self.clicks_waiting.extend(held);
+            self.game.clicks_waiting.extend(held);
             env.listen_clicks(false);
             self.listen(env, true);
         }
@@ -185,12 +188,12 @@ impl<'a> Runner<'a> {
         // a pick the fast window.
         let pace = self.pace(level, now);
         if let Some(pace) = pace {
-            self.next_scan = Some(now + pace.pause());
+            self.game.next_scan = Some(now + pace.pause());
         }
-        self.reader.at(pace, now);
+        self.game.reader.at(pace, now);
         self.report(events);
         // After a click, cards this look couldn't read (another screen, or a hover) lost their marks.
-        if let Some(k) = self.tracker.unread_after_choice()
+        if let Some(k) = self.game.tracker.unread_after_choice()
             && !std::mem::replace(&mut self.marks_off_said, true)
         {
             self.say(&format!("Cards unread after the click on card {}: marks off until they read", k + 1));
@@ -199,9 +202,9 @@ impl<'a> Runner<'a> {
 
     /// The card reader's pace at `level`: dead is the Live Client's, as for the tracker.
     pub(super) fn pace(&self, level: i64, now: Instant) -> Option<Pace> {
-        let dead = self.build.as_ref().is_some_and(|(b, _)| b.dead);
-        let window = self.fast_until.is_some_and(|end| now < end);
-        let cards = self.tracker.cards_up() || (self.tracker.hidden() && self.watching(now));
+        let dead = self.game.build.as_ref().is_some_and(|(b, _)| b.dead);
+        let window = self.game.fast_until.is_some_and(|end| now < end);
+        let cards = self.game.tracker.cards_up() || (self.game.tracker.hidden() && self.watching(now));
         Pace::of(level, self.regular_picks(), cards, dead, window)
     }
 
@@ -214,16 +217,16 @@ impl<'a> Runner<'a> {
     /// total stays right. A pick level read within `FAST_WINDOW` after an extra's pick makes it that
     /// level's: its screen was picked before Augur read the level.
     fn count_picks(&mut self, level: i64, now: Instant) {
-        let picks = self.tracker.picks().len();
-        self.counts.truncate(picks);
+        let picks = self.game.tracker.picks().len();
+        self.game.counts.truncate(picks);
         // An event's screen shows only its cards (`EVENT_CARDS`): one such card among others is a
         // misread.
-        let screen = self.tracker.closed().unwrap_or_default();
+        let screen = self.game.tracker.closed().unwrap_or_default();
         let read: Vec<i64> = screen.iter().flatten().copied().collect();
         let event = read.len() >= 2 && read.iter().all(|id| EVENT_CARDS.contains(id));
-        for _ in self.counts.len()..picks {
+        for _ in self.game.counts.len()..picks {
             let due = picks_due(level) > self.regular_picks();
-            self.counts.push(match (due, event) {
+            self.game.counts.push(match (due, event) {
                 (_, true) => Counts::Event,
                 (true, false) => Counts::Level,
                 (false, false) => Counts::Extra(now),
@@ -231,7 +234,7 @@ impl<'a> Runner<'a> {
         }
         if picks_due(level) > self.regular_picks()
             && let Some(late) =
-                self.counts.iter_mut().rev().find(
+                self.game.counts.iter_mut().rev().find(
                     |c| matches!(c, Counts::Extra(at) if now.saturating_duration_since(*at) <= FAST_WINDOW),
                 )
         {
@@ -241,18 +244,18 @@ impl<'a> Runner<'a> {
 
     /// The picks this game that count for the four pick levels.
     pub(super) fn regular_picks(&self) -> usize {
-        self.counts.iter().filter(|c| **c == Counts::Level).count()
+        self.game.counts.iter().filter(|c| **c == Counts::Level).count()
     }
 
     /// A hide that lasted `took`.
     pub(super) fn hide_ended(&mut self, took: Duration) {
-        self.hidden_for += took;
-        self.longest_hide = self.longest_hide.max(took);
+        self.game.hidden_for += took;
+        self.game.longest_hide = self.game.longest_hide.max(took);
     }
 
     /// Hidden cards still in `HIDDEN_WATCH`.
     fn watching(&self, now: Instant) -> bool {
-        self.hidden_at.is_some_and(|at| now.saturating_duration_since(at) < HIDDEN_WATCH)
+        self.game.hidden_at.is_some_and(|at| now.saturating_duration_since(at) < HIDDEN_WATCH)
     }
 
     /// How soon after the last look a click while hidden can bring the next: the cards-up pace in
@@ -263,8 +266,8 @@ impl<'a> Runner<'a> {
 
     /// The outside clicks past `OUTSIDE_SAID`, in one line, then the count starts again.
     pub(super) fn say_outside_more(&mut self) {
-        let n = std::mem::take(&mut self.outside_more);
-        self.outside_said = 0;
+        let n = std::mem::take(&mut self.game.outside_more);
+        self.game.outside_said = 0;
         if n > 0 {
             self.say(&format!("…and {n} more click{} outside the cards", if n == 1 { "" } else { "s" }));
         }
@@ -297,9 +300,9 @@ impl<'a> Runner<'a> {
     /// A failed capture with League in front. The hook stays: clicks still count against the cards'
     /// last frames. After `FAILING_SLOW` of these, the reader looks at the heartbeat's pace.
     fn failed_capture(&mut self, now: Instant, pause: Duration) {
-        let since = *self.failing_since.get_or_insert(now);
+        let since = *self.game.failing_since.get_or_insert(now);
         if now.saturating_duration_since(since) >= FAILING_SLOW {
-            self.next_scan = Some(now + pause.max(HEARTBEAT));
+            self.game.next_scan = Some(now + pause.max(HEARTBEAT));
         }
     }
 
@@ -308,10 +311,10 @@ impl<'a> Runner<'a> {
         self.listening = on;
         let hooked = env.listen_clicks(on);
         if on {
-            self.tracker.clicks_seen(hooked);
+            self.game.tracker.clicks_seen(hooked);
         }
-        if !hooked && on && !self.hook_refused {
-            self.hook_refused = true;
+        if !hooked && on && !self.game.hook_refused {
+            self.game.hook_refused = true;
             self.say(
                 "The mouse hook was refused, so picks will be unknown, and a card left unread shows no mark until it reads",
             );
@@ -333,19 +336,19 @@ impl<'a> Runner<'a> {
         h: u32,
         now: Instant,
     ) {
-        for (k, slot) in slots.iter().enumerate().take(self.slot_unread.len()) {
+        for (k, slot) in slots.iter().enumerate().take(self.game.slot_unread.len()) {
             if slot.is_some() {
-                (self.slot_unread[k], self.slot_said[k]) = (None, false);
+                (self.game.slot_unread[k], self.game.slot_said[k]) = (None, false);
                 continue;
             }
-            let since = *self.slot_unread[k].get_or_insert(now);
-            if self.slot_said[k] || now.saturating_duration_since(since) < UNREAD_SLOT_AFTER {
+            let since = *self.game.slot_unread[k].get_or_insert(now);
+            if self.game.slot_said[k] || now.saturating_duration_since(since) < UNREAD_SLOT_AFTER {
                 continue;
             }
-            self.slot_said[k] = true;
-            if self.slot_lines < UNREAD_SLOT_LINES {
-                self.slot_lines += 1;
-                let line = unread_slot_line(k, &self.read_lines, layout, w, h);
+            self.game.slot_said[k] = true;
+            if self.game.slot_lines < UNREAD_SLOT_LINES {
+                self.game.slot_lines += 1;
+                let line = unread_slot_line(k, &self.game.read_lines, layout, w, h);
                 self.say(&line);
             }
         }
@@ -355,18 +358,19 @@ impl<'a> Runner<'a> {
     /// game, then the line alone, at most once every `UNREAD_SAY_EVERY`.
     fn unread_band(&mut self, bgra: &[u8], w: u32, h: u32, engine_failed: bool, now: Instant) {
         let what = if engine_failed { "OCR engine failed" } else { "Cards up but unread" };
-        if self.bands_saved < BANDS_PER_GAME {
-            self.bands_saved += 1;
+        if self.game.bands_saved < BANDS_PER_GAME {
+            self.game.bands_saved += 1;
             match save_band(&self.logs, bgra, w, h, BANDS_KEPT) {
                 Ok(path) => self.say(&format!("{what}. Saved {}", augur_core::cache::file_name(&path))),
                 Err(e) => self.say(&format!("{what}. Couldn't save the title band: {e}")),
             }
-        } else if self.unread_said.is_none_or(|at| now.saturating_duration_since(at) >= UNREAD_SAY_EVERY) {
+        } else if self.game.unread_said.is_none_or(|at| now.saturating_duration_since(at) >= UNREAD_SAY_EVERY)
+        {
             self.say(&format!("{what}. Not saved: this game has {BANDS_PER_GAME} card images already"));
         } else {
             return;
         }
-        self.unread_said = Some(now);
+        self.game.unread_said = Some(now);
     }
 
     pub(super) fn report(&mut self, events: Vec<Event>) {
@@ -379,13 +383,13 @@ impl<'a> Runner<'a> {
                 | Event::UnknownPick { .. }
                 | Event::Hidden { .. } => {
                     // Only a why that's up: a pick settled while hidden finds it set aside already.
-                    if let Some(why) = self.why_now.take() {
-                        self.why_closed = Some(why);
+                    if let Some(why) = self.game.why_now.take() {
+                        self.game.why_closed = Some(why);
                     }
                 }
                 Event::Reopened | Event::Back => {
-                    if let Some(why) = self.why_closed.take() {
-                        self.why_now = Some(why);
+                    if let Some(why) = self.game.why_closed.take() {
+                        self.game.why_now = Some(why);
                     }
                 }
                 _ => {}
@@ -397,7 +401,7 @@ impl<'a> Runner<'a> {
             let line = match &event {
                 Event::Shown(slots) => format!("Cards: {}", self.views(slots)),
                 Event::Rerolled { slot, from, to } => {
-                    let now = self.tracker.slots().map(|s| self.views(&s)).unwrap_or_default();
+                    let now = self.game.tracker.slots().map(|s| self.views(&s)).unwrap_or_default();
                     format!(
                         "Reroll, card {}: {} -> {}. Cards: {now}",
                         slot + 1,
@@ -406,7 +410,7 @@ impl<'a> Runner<'a> {
                     )
                 }
                 Event::RerollUnread { slot, from } => {
-                    let now = self.tracker.slots().map(|s| self.views(&s)).unwrap_or_default();
+                    let now = self.game.tracker.slots().map(|s| self.views(&s)).unwrap_or_default();
                     format!("Reroll, card {}: {} -> (unread). Cards: {now}", slot + 1, self.name(*from))
                 }
                 Event::ReadLate { slot, id } => format!("Card {} read: {}", slot + 1, self.name(*id)),
@@ -428,11 +432,11 @@ impl<'a> Runner<'a> {
                     let Some(at) = self.in_window(*x, *y) else {
                         continue;
                     };
-                    if self.outside_said == OUTSIDE_SAID {
-                        self.outside_more += 1;
+                    if self.game.outside_said == OUTSIDE_SAID {
+                        self.game.outside_more += 1;
                         continue;
                     }
-                    self.outside_said += 1;
+                    self.game.outside_said += 1;
                     let held = if *held { ", made while they were out of view" } else { "" };
                     format!("Click outside the cards at {at}{held}")
                 }
@@ -483,8 +487,8 @@ impl<'a> Runner<'a> {
                 Event::Shown(slots) => {
                     self.marks_off_said = false;
                     // A new screen, or the cards that came back (whose why is back already).
-                    self.why_closed = None;
-                    if self.why_now.is_none() {
+                    self.game.why_closed = None;
+                    if self.game.why_now.is_none() {
                         self.show_why(slots);
                     }
                     if let Some(line) = self.plan_said() {
@@ -493,8 +497,8 @@ impl<'a> Runner<'a> {
                     self.pick_was = Some(self.pick_mode());
                 }
                 // A reroll, or a card read late, can bring a why while none shows.
-                Event::Rerolled { .. } | Event::ReadLate { .. } if self.why_now.is_none() => {
-                    if let Some(slots) = self.tracker.slots() {
+                Event::Rerolled { .. } | Event::ReadLate { .. } if self.game.why_now.is_none() => {
+                    if let Some(slots) = self.game.tracker.slots() {
                         self.show_why(&slots);
                     }
                 }
@@ -509,12 +513,12 @@ impl<'a> Runner<'a> {
     fn plan_said(&self) -> Option<String> {
         let mut under = self.with_scene(|s| s.under()).unwrap_or_default();
         if self.pick_mode().is_none() {
-            if let Some(why) = &self.why_now {
+            if let Some(why) = &self.game.why_now {
                 with_why(&mut under, why);
             }
             return (!under.is_empty()).then(|| format!("Above the cards: {}", under.join(" / ")));
         }
-        let why = self.why_now.as_ref().map(|why| format!("why {}", why.name));
+        let why = self.game.why_now.as_ref().map(|why| format!("why {}", why.name));
         let lines = (!under.is_empty()).then(|| under.join(" / "));
         let said: Vec<String> = lines.into_iter().chain(why).collect();
         (!said.is_empty()).then(|| format!("Plan on the left: {}", said.join("; ")))
@@ -526,7 +530,7 @@ impl<'a> Runner<'a> {
     /// the plan's place again. While the cards are hidden or their marks are off for a look, nothing
     /// is drawn, so nothing is said or spent; the change lands once they're drawn again.
     pub(super) fn follow_pick(&mut self) {
-        if !self.tracker.cards_up() && !self.tracker.hidden() {
+        if !self.game.tracker.cards_up() && !self.game.tracker.hidden() {
             // No screen: the next one's place is said with its cards.
             self.pick_was = None;
             return;
@@ -539,8 +543,8 @@ impl<'a> Runner<'a> {
         if pick == was {
             return;
         }
-        if self.why_now.is_none()
-            && let Some(slots) = self.tracker.slots()
+        if self.game.why_now.is_none()
+            && let Some(slots) = self.game.tracker.slots()
         {
             self.show_why(&slots);
         }
@@ -565,7 +569,7 @@ impl<'a> Runner<'a> {
         };
         self.say(&format!("Why: {}", why.name));
         self.whys_shown.insert(why.id.clone());
-        self.why_now = Some(why);
+        self.game.why_now = Some(why);
     }
 
     /// What the overlay would show: "S 54.2% Mystic Punch, unlocks Punch loop | B 49.8% Sneakerhead,
@@ -573,7 +577,7 @@ impl<'a> Runner<'a> {
     /// reasons.
     fn views(&self, slots: &[Option<i64>]) -> String {
         let champion = self.watcher.game().and_then(|g| g.champion);
-        let picked = self.tracker.known();
+        let picked = self.game.tracker.known();
         let cards: Vec<String> = slots
             .iter()
             .map(|slot| {

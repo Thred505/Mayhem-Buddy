@@ -3,6 +3,151 @@
 use super::*;
 use crate::resources::Kept;
 
+/// What the game loop keeps for one game: made fresh at each game's start (`Game::new`), the same game
+/// started again keeping only its picks and how they count. A game's end resets a few of these itself
+/// (`game_ended`); the rest wait for the next start, as nothing after an end reads them for a game.
+pub(super) struct Game {
+    pub(super) tracker: Tracker,
+    pub(super) watch: Watch,
+    /// The layout and slots of the last band read, for a look the memo answers.
+    pub(super) last_slots: Option<(Layout, Vec<Option<i64>>)>,
+    /// The last look's pixel check found no cards: their marks go, though the pick waits.
+    pub(super) cards_gone: bool,
+    /// `None` while the reader is off.
+    pub(super) next_scan: Option<Instant>,
+    /// The end of the reader's fast window: `FAST_WINDOW` after a pick level or a pick.
+    pub(super) fast_until: Option<Instant>,
+    /// The picks due at the game's last level: one more opens the fast window.
+    pub(super) due: usize,
+    /// How each pick the tracker holds this game counts, in order (see `count_picks`).
+    pub(super) counts: Vec<Counts>,
+    pub(super) capture_failed: bool,
+    /// Since when the captures have been failing.
+    pub(super) failing_since: Option<Instant>,
+    /// Said once per game that the mouse hook was refused.
+    pub(super) hook_refused: bool,
+    /// The mouse hook was started again on this card screen: once a screen.
+    pub(super) hook_restarted: bool,
+    /// How many times the mouse hook was started again this game, for the game-end "Mouse hook"
+    /// line.
+    pub(super) hook_restarts: u32,
+    /// Said once per game that a request ran out the game loop's deadline.
+    pub(super) slow_said: bool,
+    /// Said once per game that a full read found cards the pixel check missed.
+    pub(super) pixel_missed: bool,
+    /// This game's saved title bands, and when an unread look was last said.
+    pub(super) bands_saved: u32,
+    pub(super) unread_said: Option<Instant>,
+    /// Since when each card slot has been unread while the cards around it read, whether its line
+    /// was said for this pick's screen, and this game's such lines.
+    pub(super) slot_unread: [Option<Instant>; 4],
+    pub(super) slot_said: [bool; 4],
+    pub(super) slot_lines: u32,
+    /// The lines of the last look that read the cards, for what an unread card's column held.
+    pub(super) read_lines: Vec<Line>,
+    /// This game's looks: how many, their time, and the pace they kept.
+    pub(super) reader: ReaderLog,
+    /// This game's requests to League's two local APIs, for the line its end says.
+    pub(super) api: ApiLog,
+    /// When the cards were last hidden, the hides this game, all their time and the longest.
+    pub(super) hidden_at: Option<Instant>,
+    pub(super) hides: u32,
+    pub(super) hidden_for: Duration,
+    pub(super) longest_hide: Duration,
+    /// Clicks taken from the hook while the cards were hidden, for the look they bring.
+    pub(super) clicks_waiting: Vec<(i32, i32)>,
+    /// When the reader last looked.
+    pub(super) looked_at: Option<Instant>,
+    /// Outside-click lines said for this screen, and the clicks past them.
+    pub(super) outside_said: usize,
+    pub(super) outside_more: usize,
+    /// Your build from the last Live Client answer, and when it came.
+    pub(super) build: Option<(Build, Instant)>,
+    /// When you last respawned in this game, as the Live Client said it; `None` while dead and
+    /// before a first death.
+    pub(super) respawned: Option<Instant>,
+    /// When this game's starting items show, and what you've held since its first answer.
+    pub(super) start: StartWindow,
+    /// The items said this game not to be a buy for the starting items, by base id.
+    pub(super) not_buys_said: Vec<i64>,
+    /// This game's names for the items you've held, as the game sends them, by base id: for an item
+    /// the list doesn't name.
+    pub(super) game_names: BTreeMap<i64, String>,
+    /// The why line above the cards that are up, from the screen's first look, a reroll or a card
+    /// read late, or back with the same cards.
+    pub(super) why_now: Option<Why>,
+    /// The why of the cards that closed or hid last, back if the same cards come back.
+    pub(super) why_closed: Option<Why>,
+    /// When a look last ran OCR this game.
+    pub(super) last_ocr: Option<Instant>,
+    /// Said this game: which stats the game sends, and the starting items; said for this death:
+    /// what to buy.
+    pub(super) stats_said: bool,
+    pub(super) stats_none_said: bool,
+    pub(super) start_said: bool,
+    /// The `Start now:` line was said, or the `Start:` line already showed Weapon of Destiny's part.
+    pub(super) start_now_said: bool,
+    /// The first of this game's answers with a clock (when, and the game's clock then), and whether
+    /// its `Clock:` line was said: once a game.
+    pub(super) first_clock: Option<(Instant, Duration)>,
+    pub(super) clock_said: bool,
+    pub(super) dead_said: bool,
+}
+
+impl Game {
+    /// A game before its first pass: what a new loop holds, and what each game's start resets to.
+    pub(super) fn new() -> Game {
+        Game {
+            tracker: Tracker::default(),
+            watch: Watch::default(),
+            last_slots: None,
+            cards_gone: false,
+            next_scan: None,
+            fast_until: None,
+            due: 0,
+            counts: Vec::new(),
+            capture_failed: false,
+            failing_since: None,
+            hook_refused: false,
+            hook_restarted: false,
+            hook_restarts: 0,
+            slow_said: false,
+            pixel_missed: false,
+            bands_saved: 0,
+            unread_said: None,
+            slot_unread: [None; 4],
+            slot_said: [false; 4],
+            slot_lines: 0,
+            read_lines: Vec::new(),
+            reader: ReaderLog::default(),
+            api: ApiLog::new(QUICK),
+            hidden_at: None,
+            hides: 0,
+            hidden_for: Duration::ZERO,
+            longest_hide: Duration::ZERO,
+            clicks_waiting: Vec::new(),
+            looked_at: None,
+            outside_said: 0,
+            outside_more: 0,
+            build: None,
+            respawned: None,
+            start: StartWindow::default(),
+            not_buys_said: Vec::new(),
+            game_names: BTreeMap::new(),
+            why_now: None,
+            why_closed: None,
+            last_ocr: None,
+            stats_said: false,
+            stats_none_said: false,
+            start_said: false,
+            start_now_said: false,
+            first_clock: None,
+            clock_said: false,
+            dead_said: false,
+        }
+    }
+}
+
 impl<'a> Runner<'a> {
     pub(super) fn game_started(&mut self, env: &mut dyn Env, now: Instant) {
         let id = self.watcher.game().and_then(|g| g.id);
@@ -54,7 +199,6 @@ impl<'a> Runner<'a> {
         if let Some(line) = crate::resources::ready_line(ready, kept, before.as_ref(), after.as_ref()) {
             self.say(&line);
         }
-        self.last_ocr = None;
         // A game again within the second after an end: that end's walk would land in it.
         self.after_end = None;
         if self.reading_off {
@@ -68,32 +212,15 @@ impl<'a> Runner<'a> {
         if !again {
             self.whys_shown = BTreeSet::new();
         }
-        (self.why_now, self.why_closed) = (None, None);
         self.counted = id;
-        (self.build, self.respawned) = (None, None);
-        (self.start, self.start_said, self.start_now_said) = (StartWindow::default(), false, false);
-        (self.game_began, self.first_clock, self.clock_said) = (Some(now), None, false);
-        (self.not_buys_said, self.game_names) = (Vec::new(), BTreeMap::new());
-        (self.stats_said, self.stats_none_said, self.dead_said) = (false, false, false);
-        (self.tracker, self.counts) =
+        // Everything this game keeps starts as a new loop has it; the same game started again goes on
+        // from its picks.
+        let (tracker, counts) =
             carried.map_or_else(Default::default, |(_, tracker, counts)| (tracker, counts));
-        (self.hidden_at, self.hides, self.hidden_for, self.longest_hide) =
-            (None, 0, Duration::ZERO, Duration::ZERO);
-        (self.clicks_waiting, self.looked_at, self.outside_said, self.outside_more) =
-            (Vec::new(), None, 0, 0);
+        self.game = Game { tracker, counts, ..Game::new() };
+        self.game_began = Some(now);
         // The hook's counts so far belong to no game.
         let _ = env.hook_stats();
-        self.watch = Watch::default();
-        (self.hook_refused, self.pixel_missed, self.slow_said, self.failing_since, self.capture_failed) =
-            (false, false, false, None, false);
-        (self.bands_saved, self.unread_said) = (0, None);
-        (self.hook_restarted, self.hook_restarts) = (false, 0);
-        (self.slot_unread, self.slot_said, self.slot_lines) = ([None; 4], [false; 4], 0);
-        self.read_lines = Vec::new();
-        (self.last_slots, self.cards_gone, self.next_scan) = (None, false, None);
-        (self.fast_until, self.due) = (None, 0);
-        self.reader = ReaderLog::default();
-        self.api = ApiLog::new(QUICK);
         // A new game's Live Client hasn't answered yet, and each API's lines count again; the same game
         // started again keeps them (its Live answered, its champion line is said).
         if !again {
@@ -142,29 +269,29 @@ impl<'a> Runner<'a> {
         self.listening = false;
         env.listen_clicks(false);
         // Cards still hidden at the end were that pick: unknown, or the card clicked as they went.
-        if let Some(at) = self.hidden_at.take() {
+        if let Some(at) = self.game.hidden_at.take() {
             self.hide_ended(now.saturating_duration_since(at));
         }
-        let events = self.tracker.finish();
+        let events = self.game.tracker.finish();
         // No `count_picks` here: the same game started again counts what it carries at its next look.
         self.report(events);
         self.say_outside_more(); // the cards in view at the end
-        let picks = self.tracker.picks().to_vec();
+        let picks = self.game.tracker.picks().to_vec();
         let line = format!("Game over. Picks recorded: {}", self.pick_names(&picks));
         self.say(&line);
-        self.reader.at(None, now);
-        for line in self.reader.lines() {
+        self.game.reader.at(None, now);
+        for line in self.game.reader.lines() {
             self.say(&line);
         }
-        let line = self.api.line();
+        let line = self.game.api.line();
         self.say(&line);
-        let hidden = match self.hides {
+        let hidden = match self.game.hides {
             0 => "Cards hidden: never".to_string(),
             n => format!(
                 "Cards hidden: {n} time{}, {} s in all, the longest {} s",
                 if n == 1 { "" } else { "s" },
-                self.hidden_for.as_secs_f64().round(),
-                self.longest_hide.as_secs_f64().round()
+                self.game.hidden_for.as_secs_f64().round(),
+                self.game.longest_hide.as_secs_f64().round()
             ),
         };
         let mut hook = match env.hook_stats() {
@@ -173,8 +300,8 @@ impl<'a> Runner<'a> {
                 "Mouse hook: {events} mouse events, the slowest reached Augur {late} ms after it happened"
             ),
         };
-        if self.hook_restarts > 0 {
-            let n = self.hook_restarts;
+        if self.game.hook_restarts > 0 {
+            let n = self.game.hook_restarts;
             hook.push_str(&format!("; started again {n} time{}", if n == 1 { "" } else { "s" }));
         }
         self.say(&hidden);
@@ -196,7 +323,7 @@ impl<'a> Runner<'a> {
             self.say(&trim.line());
             self.last_end = Some(last);
             if let Some(memory) = env.memory() {
-                let last_ocr = self.last_ocr.map(|at| now.saturating_duration_since(at));
+                let last_ocr = self.game.last_ocr.map(|at| now.saturating_duration_since(at));
                 self.say(&memory.line(last_ocr));
             }
         } else if !keep {
@@ -205,15 +332,17 @@ impl<'a> Runner<'a> {
             self.ocr.release();
         }
         // The same game may start again (`again`): it goes on from its picks.
-        let (tracker, counts) = (std::mem::take(&mut self.tracker), std::mem::take(&mut self.counts));
+        let (tracker, counts) =
+            (std::mem::take(&mut self.game.tracker), std::mem::take(&mut self.game.counts));
         self.carried = id.map(|id| (id, tracker.for_restart(), counts));
-        (self.next_scan, self.fast_until, self.fullscreen, self.failing_since) = (None, None, false, None);
+        (self.game.next_scan, self.game.fast_until, self.fullscreen, self.game.failing_since) =
+            (None, None, false, None);
         self.game_window = None;
         self.after_end = Some(now + WALK_AFTER);
         // The game's clock, if the starting items never said it. Nothing after a game's end reads
         // them; a window left showing would wake the loop at its cap and log its end.
         self.say_clock(None);
-        self.start = StartWindow::default();
+        self.game.start = StartWindow::default();
         match id {
             Some(game_id) => {
                 self.history = Some(HistoryCheck { game_id, picks, tries: 0, at: now + HISTORY_TRIES[0] })

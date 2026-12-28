@@ -111,7 +111,7 @@ fn the_start_shows_10_s_into_the_game_on_its_clock_on_the_answer_that_says_so() 
     env.running(t0, 2.5);
     r.swap_styles(start_styles(), "built in", &[]);
     let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
-    assert_eq!((picked, r.tracker.known()), (1_200, vec![3]), "Symphony of War is in no style");
+    assert_eq!((picked, r.game.tracker.known()), (1_200, vec![3]), "Symphony of War is in no style");
     // The answers every 2 s: 8.5 s at 6 s, short of 10; 10.5 s at 8 s.
     let asked = tick_until(&mut r, &mut env, t0, picked, 7_999);
     assert_eq!(r.overlay(), Overlay::default(), "no tracker: nothing to track yet");
@@ -155,10 +155,10 @@ fn the_first_cards_up_at_10_s_hold_the_start_until_they_go_and_its_90_s_count_fr
     assert_eq!(start_left(&r), None);
     // The first look without cards takes their marks down, and the Start tracker comes up.
     close_cards(&mut r, &mut env, t0, 6_200);
-    assert_eq!(r.tracker.known(), vec![3]);
+    assert_eq!(r.game.tracker.known(), vec![3]);
     assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Dagger", 2)]));
-    assert_eq!(r.start.shown_into(), Some(Duration::from_millis(15_400)), "10 s, then 5.4 s of cards");
-    assert_eq!(r.start.ends(), Some(ms(t0, 96_400)));
+    assert_eq!(r.game.start.shown_into(), Some(Duration::from_millis(15_400)), "10 s, then 5.4 s of cards");
+    assert_eq!(r.game.start.ends(), Some(ms(t0, 96_400)));
     let game = this_game(&dir);
     assert_eq!(game.matches("Start: Doran's Ring, Dagger ×2 (at 0:15 of the game)").count(), 1, "{game}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -191,7 +191,7 @@ fn a_start_held_by_the_cards_shows_when_a_click_leaves_them_unread() {
     assert!(r.overlay().cards.is_empty(), "no marks over the other screen");
     assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Dagger", 2)]), "beside the other screen");
     close_cards(&mut r, &mut env, t0, 6_400);
-    assert_eq!(r.tracker.known(), vec![3]);
+    assert_eq!(r.game.tracker.known(), vec![3]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -495,13 +495,13 @@ fn each_game_has_its_own_start() {
     *ocr.0.borrow_mut() = three_cards().0.unwrap();
     env.screen = Some(capture_of(&screen_with_cards(true)).0);
     tick_until(&mut r, &mut env, t0, at, at + 1_000);
-    assert!(r.tracker.cards_up());
+    assert!(r.game.tracker.cards_up());
     env.clicks = vec![(CLIENT.x + 1300, CLIENT.y + 450)];
     tick_until(&mut r, &mut env, t0, at + 1_000, at + 1_200);
     env.screen = Some(capture_of(&screen_with_cards(false)).0);
     ocr.0.borrow_mut().clear();
     tick_until(&mut r, &mut env, t0, at + 1_200, at + 2_400);
-    assert_eq!(r.tracker.known(), vec![3]);
+    assert_eq!(r.game.tracker.known(), vec![3]);
     assert_eq!(start_left(&r), None, "the new game's start waits for its own 10 s");
     tick_until(&mut r, &mut env, t0, at + 2_400, 25_999);
     assert_eq!(start_left(&r), None);
@@ -552,7 +552,10 @@ fn the_start_wins_over_the_dead_tracker_the_cards_over_the_start_and_no_starters
     let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
     tick_until(&mut r, &mut env, t0, picked, 20_000);
     assert_eq!(r.overlay(), Overlay::default());
-    assert!(!r.start.open() && r.start.seen().crossed.is_some(), "settled at 10 s: nothing to show");
+    assert!(
+        !r.game.start.open() && r.game.start.seen().crossed.is_some(),
+        "settled at 10 s: nothing to show"
+    );
     env.session("EndOfGame", 2400, 77);
     tick_until(&mut r, &mut env, t0, 20_000, 22_000);
     let game = this_game(&dir);
@@ -586,11 +589,11 @@ fn a_start_the_list_names_none_of_leaves_the_usual_tracker_and_says_nothing() {
     tick_at(&mut r, &mut env, ms(t0, 200));
     let picked = close_cards(&mut r, &mut env, t0, 200);
     ocr.0.borrow_mut().clear();
-    assert_eq!(r.tracker.known(), vec![1]);
+    assert_eq!(r.game.tracker.known(), vec![1]);
     // It's due at 10 s, but there's nothing to list: the usual tracker stays.
     let punch_loop = |r: &Runner| r.overlay().combo.map(|c| (c.title, c.expanded));
     tick_until(&mut r, &mut env, t0, picked, 20_000);
-    assert!(r.start.showing(ms(t0, 20_000)), "shown since 10 s, with nothing named");
+    assert!(r.game.start.showing(ms(t0, 20_000)), "shown since 10 s, with nothing named");
     assert_eq!(punch_loop(&r), Some(("Punch loop".to_string(), false)), "while it shows");
     tick_until(&mut r, &mut env, t0, 20_000, 98_000);
     assert_eq!(punch_loop(&r), Some(("Punch loop".to_string(), false)), "after its 90 s");
@@ -685,7 +688,7 @@ fn dead_after_weapon_of_destiny_with(
     env.build_with(3, true, held);
     tick_at(&mut r, &mut env, ms(t0, at + 2000));
     let copies = held.iter().map(|(_, n)| *n as usize).sum();
-    assert_eq!(r.build.as_ref().map(|(b, _)| b.items.len()), Some(copies), "each copy held");
+    assert_eq!(r.game.build.as_ref().map(|(b, _)| b.items.len()), Some(copies), "each copy held");
     let overlay = r.overlay();
     let game = this_game(&dir);
     assert!(game.contains("Picked Weapon of Destiny"), "{game}");
@@ -994,7 +997,10 @@ fn a_start_due_but_held_by_cards_to_the_game_s_end_says_it_was_due() {
     *ocr.0.borrow_mut() = three_cards().0.unwrap();
     env.screen = Some(capture_of(&screen_with_cards(true)).0);
     tick_until(&mut r, &mut env, t0, 8_000, 12_000);
-    assert!(r.start.open() && r.start.shown_into().is_none() && start_left(&r).is_none(), "due, held");
+    assert!(
+        r.game.start.open() && r.game.start.shown_into().is_none() && start_left(&r).is_none(),
+        "due, held"
+    );
     env.session("EndOfGame", 2400, 77);
     tick_until(&mut r, &mut env, t0, 12_000, 14_000);
     let game = this_game(&dir);
@@ -1082,7 +1088,7 @@ fn a_weapon_of_destiny_pick_on_the_first_cards_starts_with_its_part_once_the_pic
     for at in [6_600, 6_800, 7_000, 7_200] {
         tick_at(&mut r, &mut env, ms(t0, at));
     }
-    assert_eq!(r.tracker.known(), vec![augur_core::styles::WEAPON_OF_DESTINY]);
+    assert_eq!(r.game.tracker.known(), vec![augur_core::styles::WEAPON_OF_DESTINY]);
     let combo = r.overlay().combo.expect("the Start once the pick lands");
     assert_eq!((combo.title.as_str(), combo.destiny), ("Start", true));
     assert_eq!(start_left(&r), left(&[("Needlessly Large Rod", 1)]));
@@ -1184,7 +1190,7 @@ fn a_priced_buy_before_the_destiny_pick_lands_ends_the_start_on_that_pass() {
     }
     assert!(!this_game(&dir).contains("Start not shown"), "the pick hasn't landed");
     tick_at(&mut r, &mut env, ms(t0, 7_200));
-    assert_eq!(r.tracker.known(), vec![augur_core::styles::WEAPON_OF_DESTINY]);
+    assert_eq!(r.game.tracker.known(), vec![augur_core::styles::WEAPON_OF_DESTINY]);
     let game = this_game(&dir);
     assert_eq!(game.matches("Start not shown: bought Doran's Ring first").count(), 1, "{game}");
     assert!(!game.contains("Start:"), "no Start line: {game}");
@@ -1219,7 +1225,7 @@ fn a_usual_start_with_a_priced_buy_then_a_late_destiny_pick_ends_on_that_pass() 
     show_destiny_cards(&mut env, &ocr);
     tick_until(&mut r, &mut env, t0, 5_000, 6_000);
     let at = pick_first_and_close(&mut r, &mut env, t0, 6_000);
-    assert_eq!(r.tracker.known(), vec![augur_core::styles::WEAPON_OF_DESTINY], "{at}");
+    assert_eq!(r.game.tracker.known(), vec![augur_core::styles::WEAPON_OF_DESTINY], "{at}");
     let game = this_game(&dir);
     assert_eq!(game.matches("Start gone: bought Doran's Ring").count(), 1, "{game}");
     assert!(!game.contains("Start now:"), "{game}");
@@ -1258,7 +1264,7 @@ fn a_small_buy_before_the_destiny_pick_leaves_the_destiny_start() {
     tick_until(&mut r, &mut env, t0, 3_500, 6_000);
     let at = pick_first_and_close(&mut r, &mut env, t0, 6_000);
     tick_until(&mut r, &mut env, t0, at, at + 1_000);
-    assert_eq!(r.tracker.known(), vec![augur_core::styles::WEAPON_OF_DESTINY]);
+    assert_eq!(r.game.tracker.known(), vec![augur_core::styles::WEAPON_OF_DESTINY]);
     assert_eq!(start_left(&r), left(&[("Needlessly Large Rod", 1)]));
     let game = this_game(&dir);
     assert!(game.contains("Start: Needlessly Large Rod (Destiny) (at "), "{game}");
@@ -1277,7 +1283,7 @@ fn without_a_destiny_pick_an_unpriced_buy_off_the_usual_sets_ends_the_start() {
     tick_until(&mut r, &mut env, t0, 6_000, 6_200);
     let at = close_cards(&mut r, &mut env, t0, 6_200);
     assert_eq!(start_left(&r), left(&[("Doran's Ring", 1), ("Dagger", 2)]));
-    assert!(!r.tracker.known().contains(&augur_core::styles::WEAPON_OF_DESTINY));
+    assert!(!r.game.tracker.known().contains(&augur_core::styles::WEAPON_OF_DESTINY));
     env.build_with(3, false, &[(1001, 1)]);
     tick_until(&mut r, &mut env, t0, at, at + 2_500);
     assert_eq!(r.overlay().combo.filter(|c| c.title == "Start"), None);
@@ -1346,7 +1352,7 @@ fn destiny_picked_after_the_start_was_bought_changes_nothing() {
     tick_until(&mut r, &mut env, t0, 10_000, 12_000);
     let at = pick_first_and_close(&mut r, &mut env, t0, 12_000);
     tick_until(&mut r, &mut env, t0, at, at + 3_000);
-    assert!(r.tracker.known().contains(&augur_core::styles::WEAPON_OF_DESTINY));
+    assert!(r.game.tracker.known().contains(&augur_core::styles::WEAPON_OF_DESTINY));
     assert_eq!(r.overlay().combo.filter(|c| c.title == "Start"), None);
     let game = this_game(&dir);
     assert_eq!(game.matches("Start: ").count(), 1, "{game}");

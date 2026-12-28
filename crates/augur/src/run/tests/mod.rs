@@ -731,13 +731,13 @@ fn to_level7(r: &mut Runner, env: &mut FakeEnv, ocr: &Script, t0: Instant, clien
     click_card(env, client, 0);
     tick_at(r, env, ms(t0, 200));
     let at = close_cards(r, env, t0, 200);
-    assert_eq!(r.tracker.known(), [1], "Mystic Punch picked");
+    assert_eq!(r.game.tracker.known(), [1], "Mystic Punch picked");
     *ocr.0.borrow_mut() = read_on(client, vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5)]);
     env.build(7, false);
     env.screen = Some(screen_of(env, true));
     let level7 = 2000.max(at + 200);
     tick_until(r, env, t0, level7, level7 + 1_000);
-    assert!(r.tracker.cards_up() && r.overlay().cards.len() == 2, "{:?}", r.overlay());
+    assert!(r.game.tracker.cards_up() && r.overlay().cards.len() == 2, "{:?}", r.overlay());
     level7 + 1_000
 }
 

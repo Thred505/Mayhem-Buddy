@@ -94,7 +94,7 @@ fn the_overlay_is_empty_with_league_behind_in_fullscreen_or_without_a_window() {
     assert_eq!(r.overlay().cards.len(), 3);
     env.window = Some(Window { rect: CLIENT, foreground: false });
     r.tick(&mut env, ms(t0, 200));
-    assert!(r.tracker.cards_up(), "the cards are still up behind");
+    assert!(r.game.tracker.cards_up(), "the cards are still up behind");
     assert_eq!(r.overlay(), Overlay::default(), "League behind");
     env.window = None;
     r.tick(&mut env, ms(t0, 400));
@@ -135,7 +135,7 @@ fn the_marks_go_with_the_first_look_without_cards_and_stay_through_an_unread_one
     assert_eq!(r.overlay().cards.len(), 3, "a second unread look keeps them too");
     env.screen = Some(capture_of(&screen_with_cards(false)).0);
     r.tick(&mut env, ms(t0, 13_200));
-    assert!(r.tracker.cards_up(), "the pick waits out a flicker");
+    assert!(r.game.tracker.cards_up(), "the pick waits out a flicker");
     assert!(r.overlay().cards.is_empty(), "the marks go with the cards");
     // The cards were only flickering: back at the next look.
     *ocr.0.borrow_mut() = three_cards().0.unwrap();
@@ -197,7 +197,7 @@ fn after_a_click_on_a_card_a_screen_it_can_t_read_has_no_marks() {
     tick_until(&mut r, &mut env, t0, 600, 1_400);
     let o = r.overlay();
     assert!(o.cards.is_empty() && o.pick.is_none() && o.under.is_empty(), "no marks over the shards: {o:?}");
-    assert!(r.tracker.cards_up(), "the pick still waits for the close");
+    assert!(r.game.tracker.cards_up(), "the pick still waits for the close");
     click_card(&mut env, CLIENT, 2);
     tick_until(&mut r, &mut env, t0, 1_400, 1_800);
     assert!(r.overlay().cards.is_empty(), "a click on a shard brings nothing back");
@@ -206,7 +206,7 @@ fn after_a_click_on_a_card_a_screen_it_can_t_read_has_no_marks() {
     assert_eq!(game.matches(&marks_off(2)).count(), 1, "once a screen: {game}");
     assert!(game.contains("stays chosen\n"), "{game}");
     assert!(game.contains("Picked Sneakerhead\n"), "{game}");
-    assert_eq!(r.tracker.picks(), &[Pick::Known(2)]);
+    assert_eq!(r.game.tracker.picks(), &[Pick::Known(2)]);
     let _ = std::fs::remove_dir_all(&dir);
     // Shards straight after the click, with no look without cards between: the marks go too.
     let dir = logs_dir("overlay-after-click-no-gap");
@@ -247,7 +247,7 @@ fn after_a_pick_while_dead_the_shop_over_the_cards_has_no_marks() {
     assert_eq!(r.overlay(), without, "over the shop: what's drawn with no cards");
     assert!(this_game(&dir).contains(&marks_off(1)), "the shop was looked at, unread");
     close_cards(&mut r, &mut env, t0, 1_000);
-    assert_eq!(r.tracker.picks(), &[Pick::Known(1)]);
+    assert_eq!(r.game.tracker.picks(), &[Pick::Known(1)]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -267,7 +267,7 @@ fn a_second_set_right_after_a_pick_gets_its_own_marks() {
     *ocr.0.borrow_mut() = next_set();
     env.screen = Some(band_at_client(0).0);
     tick_until(&mut r, &mut env, t0, 200, 400);
-    assert_eq!(r.tracker.slots(), Some(vec![Some(2), Some(4), Some(3)]));
+    assert_eq!(r.game.tracker.slots(), Some(vec![Some(2), Some(4), Some(3)]));
     assert_eq!(r.overlay().cards.len(), 3, "the next set's own marks at its first look");
     let game = this_game(&dir);
     assert!(game.contains("Picked Mystic Punch\n"), "{game}");
@@ -288,7 +288,7 @@ fn a_second_set_right_after_a_pick_gets_its_own_marks() {
     *ocr.0.borrow_mut() = next_set();
     env.screen = Some(screen_of(&env, true));
     tick_until(&mut r, &mut env, t0, 400, 600);
-    assert_eq!(r.tracker.slots(), Some(vec![Some(2), Some(4), Some(3)]));
+    assert_eq!(r.game.tracker.slots(), Some(vec![Some(2), Some(4), Some(3)]));
     assert_eq!(r.overlay().cards.len(), 3, "the new set's own marks");
     assert!(this_game(&dir).contains("Picked Mystic Punch\n"));
     // Its own click and unread look get their own line: the flag starts again with each screen.
@@ -328,7 +328,7 @@ fn two_sets_back_to_back_the_second_gets_its_marks_as_soon_as_it_reads() {
     *ocr.0.borrow_mut() = next_set();
     env.screen = Some(screen_of(&env, true));
     let mut at = 600;
-    while r.tracker.slots() != Some(vec![Some(2), Some(4), Some(3)]) {
+    while r.game.tracker.slots() != Some(vec![Some(2), Some(4), Some(3)]) {
         assert!(r.overlay().cards.is_empty(), "{at} ms: no marks while the next set isn't read");
         assert!(at < 1_000, "read 400 ms after the last unread read (600 ms)");
         tick_until(&mut r, &mut env, t0, at, at + 200);
@@ -362,20 +362,20 @@ fn a_click_on_the_next_set_before_it_reads_is_that_set_s_pick() {
     click_card(&mut env, CLIENT, 1);
     tick_until(&mut r, &mut env, t0, 600, 800);
     assert_eq!(
-        r.tracker.slots(),
+        r.game.tracker.slots(),
         Some(vec![Some(2), Some(4), Some(3)]),
         "the click's own look reads the next set"
     );
     // Still up at the next look.
     tick_until(&mut r, &mut env, t0, 800, 1_000);
-    assert_eq!(r.tracker.picks(), &[Pick::Known(1)], "the first set keeps card 1");
+    assert_eq!(r.game.tracker.picks(), &[Pick::Known(1)], "the first set keeps card 1");
     assert_eq!(
         r.overlay().cards.len(),
         3,
         "the next set's own marks: the moved choice doesn't take them off"
     );
     close_cards(&mut r, &mut env, t0, 1_000);
-    assert_eq!(r.tracker.picks(), &[Pick::Known(1), Pick::Known(4)], "card 2 of the next set");
+    assert_eq!(r.game.tracker.picks(), &[Pick::Known(1), Pick::Known(4)], "card 2 of the next set");
     let game = this_game(&dir);
     let line = game.lines().find(|l| l.contains("Clicked card 2 at "));
     assert!(line.is_some_and(|l| l.ends_with(", made before they read")), "{game}");
@@ -406,7 +406,7 @@ fn a_click_on_the_next_set_before_it_reads_is_its_pick_though_the_set_goes_at_th
     click_card(&mut env, CLIENT, 1);
     tick_until(&mut r, &mut env, t0, 600, 800);
     close_cards(&mut r, &mut env, t0, 800);
-    assert_eq!(r.tracker.picks(), &[Pick::Known(1), Pick::Known(4)], "card 2 of the next set");
+    assert_eq!(r.game.tracker.picks(), &[Pick::Known(1), Pick::Known(4)], "card 2 of the next set");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -430,13 +430,13 @@ fn a_click_the_next_set_shows_wasn_t_its_pick_goes_back_to_the_cards_before() {
     *ocr.0.borrow_mut() = next_set();
     env.screen = Some(screen_of(&env, true));
     tick_until(&mut r, &mut env, t0, 600, 800);
-    assert_eq!(r.tracker.slots(), Some(vec![Some(2), Some(4), Some(3)]), "the next set read at 800 ms");
-    assert_eq!(r.tracker.picks(), &[Pick::Known(1)]);
+    assert_eq!(r.game.tracker.slots(), Some(vec![Some(2), Some(4), Some(3)]), "the next set read at 800 ms");
+    assert_eq!(r.game.tracker.picks(), &[Pick::Known(1)]);
     click_card(&mut env, CLIENT, 2);
     tick_until(&mut r, &mut env, t0, 800, 1_000);
-    assert_eq!(r.tracker.picks(), &[Pick::Known(2)], "the first set's pick: Sneakerhead, as today");
+    assert_eq!(r.game.tracker.picks(), &[Pick::Known(2)], "the first set's pick: Sneakerhead, as today");
     close_cards(&mut r, &mut env, t0, 1_000);
-    assert_eq!(r.tracker.picks(), &[Pick::Known(2), Pick::Known(3)]);
+    assert_eq!(r.game.tracker.picks(), &[Pick::Known(2), Pick::Known(3)]);
     let game = this_game(&dir);
     let line =
         "The click made before these cards read was on the cards before them: picked Sneakerhead there\n";
@@ -462,7 +462,7 @@ fn reads_over_unread_looks(name: &str, click: bool, bands: &[u8]) -> u32 {
     tick_until(&mut r, &mut env, t0, 200, 600);
     // Each band's screen built once: building one is most of the test's time.
     let screens: Vec<Vec<u8>> = bands.iter().map(|&v| band_at_client(v).0).collect();
-    let before = r.reader.reads();
+    let before = r.game.reader.reads();
     let mut at = 600;
     for screen in screens.iter().cycle().take(30) {
         ocr.0.borrow_mut().clear();
@@ -470,9 +470,9 @@ fn reads_over_unread_looks(name: &str, click: bool, bands: &[u8]) -> u32 {
         tick_until(&mut r, &mut env, t0, at, at + 200);
         at += 200;
     }
-    assert!(r.tracker.cards_up(), "{name}: still up, unread");
+    assert!(r.game.tracker.cards_up(), "{name}: still up, unread");
     let _ = std::fs::remove_dir_all(&dir);
-    r.reader.reads() - before
+    r.game.reader.reads() - before
 }
 
 #[test]
@@ -509,7 +509,7 @@ fn after_a_click_the_game_didn_t_take_the_marks_come_back_when_the_cards_read_ag
     env.screen = Some(screen_of(&env, true));
     tick_until(&mut r, &mut env, t0, 600, 800);
     assert_eq!(r.overlay().cards.len(), 3, "the same cards read: their marks are back");
-    assert!(r.tracker.picks().is_empty());
+    assert!(r.game.tracker.picks().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -776,7 +776,7 @@ fn one_unread_look_with_the_marks_up_doesn_t_close_the_cards() {
     assert_eq!(r.overlay().cards.len(), 3, "read again at the next look");
     for at in (600..=3000).step_by(200) {
         r.tick(&mut env, ms(t0, at));
-        assert!(r.tracker.cards_up(), "still up at {at} ms");
+        assert!(r.game.tracker.cards_up(), "still up at {at} ms");
     }
     let game = this_game(&dir);
     assert!(!game.contains("Cards closed"), "{game}");
@@ -809,11 +809,11 @@ fn the_panel_while_dead_is_blanked_over_the_maestro_left_card_until_the_cards_co
     }
     env.screen = Some(four);
     r.tick(&mut env, ms(t0, 500));
-    assert_eq!(r.tracker.slots(), Some(vec![None, Some(2), Some(3), Some(4)]), "blanked with the panel");
+    assert_eq!(r.game.tracker.slots(), Some(vec![None, Some(2), Some(3), Some(4)]), "blanked with the panel");
     // The cards win, so the panel goes, and its ink isn't carried: the left title reads at the
     // next look.
     r.tick(&mut env, ms(t0, 700));
-    assert_eq!(r.tracker.slots(), Some(vec![Some(1), Some(2), Some(3), Some(4)]));
+    assert_eq!(r.game.tracker.slots(), Some(vec![Some(1), Some(2), Some(3), Some(4)]));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1029,7 +1029,7 @@ fn with_card_slots_up_the_tracker_shows_only_in_the_pick_block_where_it_fits() {
         // Dead at the pick: still compact, and still only in the block.
         env.build(7, true);
         tick_until(&mut r, &mut env, t0, at, at + 2_500);
-        assert!(r.expanded() && r.tracker.cards_up());
+        assert!(r.expanded() && r.game.tracker.cards_up());
         let o = r.overlay();
         assert_eq!(o.combo, None);
         assert_eq!(
@@ -1106,7 +1106,7 @@ fn pick_mode_is_pick_fits_on_the_overlay_s_client_and_look() {
         let mut env = FakeEnv::default();
         overlay_game_at(&mut r, &mut env, client, true, false);
         r.tick(&mut env, t0);
-        assert_eq!(r.tracker.slots().map(|s| s.len()), Some(3));
+        assert_eq!(r.game.tracker.slots().map(|s| s.len()), Some(3));
         for (choice, fits) in [Choice::default(), big, moved].into_iter().zip(fits) {
             r.set_choice(choice);
             let at = decided(&r, Layout::Three);
@@ -1132,7 +1132,7 @@ fn pick_mode_is_pick_fits_on_the_overlay_s_client_and_look() {
     }
     env.screen = Some(four);
     r.tick(&mut env, t0);
-    assert_eq!(r.tracker.slots().map(|s| s.len()), Some(4));
+    assert_eq!(r.game.tracker.slots().map(|s| s.len()), Some(4));
     assert_eq!((r.pick_mode(), decided(&r, Layout::Four)), (None, None));
     assert!(decided(&r, Layout::Three).is_some());
     let _ = std::fs::remove_dir_all(&dir);
@@ -1152,17 +1152,17 @@ fn the_pick_s_decision_needs_an_answer_from_the_game_this_game_a_game_window_and
     assert!(r.pick_mode().is_some());
     // No answer from the game this game: nothing can draw the tracker, so the lines above the
     // cards say the plan, as before the block.
-    let build = r.build.take();
+    let build = r.game.build.take();
     assert_eq!(r.pick_mode(), None);
     let o = r.overlay();
     assert_eq!((o.pick, o.under), (None, vec!["Punch loop: Weave autos between spells.".to_string()]));
-    r.build = build;
+    r.game.build = build;
     // No game window known, or no card slots: no decision.
     let window = r.game_window.take();
     assert_eq!(r.pick_mode(), None);
     r.game_window = window;
     assert!(r.pick_mode().is_some());
-    r.tracker = Tracker::default();
+    r.game.tracker = Tracker::default();
     assert_eq!(r.pick_mode(), None);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1285,7 +1285,7 @@ fn the_overlay_with_cards_up_takes_at_most_50_us() {
     let level7 = 2000.max(at + 200);
     tick_until(&mut r, &mut env, t0, level7, level7 + 1_000);
     let o = r.overlay();
-    assert!(r.tracker.cards_up() && o.cards.len() == 2, "{o:?}");
+    assert!(r.game.tracker.cards_up() && o.cards.len() == 2, "{o:?}");
     assert!(o.pick.is_some(), "the pick block's path is timed: {o:?}");
     let mut took: Vec<Duration> = (0..1_000)
         .map(|_| {
@@ -1358,7 +1358,7 @@ fn a_second_screen(answered: bool) -> (usize, String, Overlay) {
     click_card(&mut env, CLIENT, 0);
     tick_at(&mut r, &mut env, ms(t0, 200));
     let at = close_cards(&mut r, &mut env, t0, 200);
-    assert_eq!(r.tracker.known(), [1], "Mystic Punch picked");
+    assert_eq!(r.game.tracker.known(), [1], "Mystic Punch picked");
     // An idle look a second and more on: nothing of the first screen is carried, so the second
     // screen's block is a mask appearing for the first time.
     let idle = at + 1_200;
@@ -1380,7 +1380,7 @@ fn a_second_screen(answered: bool) -> (usize, String, Overlay) {
         // No answer from the game for the rest of the game (the Live Client's port closed): the
         // build isn't known, nothing can draw the tracker, and the plan goes above the cards.
         env.live = None;
-        r.build = None;
+        r.game.build = None;
     }
     let before = ocr.passes.get();
     for ms_on in (idle + 200..idle + 4_000).step_by(200) {
@@ -1451,7 +1451,13 @@ fn a_maestro_screen_read_as_three_for_one_look_recovers_from_its_three_visible_t
         tick_at(&mut r, &mut env, now);
         let o = r.overlay();
         let carried = r.ink.at(&o, now).contains(&screen);
-        timeline.push((at, o.cards.len(), o.pick.is_some(), carried, r.tracker.slots().map(|s| s.len())));
+        timeline.push((
+            at,
+            o.cards.len(),
+            o.pick.is_some(),
+            carried,
+            r.game.tracker.slots().map(|s| s.len()),
+        ));
     }
     let _ = std::fs::remove_dir_all(&dir);
     // Four from the first look after, from the three titles, with no block beside them.
@@ -1491,7 +1497,7 @@ fn the_overlay_with_cards_up_and_a_fallback_goal_takes_at_most_50_us() {
     let level7 = 2000.max(at + 200);
     tick_until(&mut r, &mut env, t0, level7, level7 + 1_000);
     let o = r.overlay();
-    assert!(r.tracker.cards_up() && o.cards.len() == 2, "{o:?}");
+    assert!(r.game.tracker.cards_up() && o.cards.len() == 2, "{o:?}");
     let tip = o.pick.as_ref().and_then(|p| p.combo.as_ref()).and_then(|c| c.condition.as_deref());
     assert_eq!(tip, Some(augur_core::goals::LOOP_TIP), "the fallback's path is timed: {o:?}");
     let mut took: Vec<Duration> = (0..1_000)

@@ -6,7 +6,11 @@ use super::*;
 /// The 46 fields kept for one game, in order, each as its `Debug` text.
 fn per_game(r: &Runner) -> Vec<(&'static str, String)> {
     macro_rules! fields {
-        ($($f:ident),* $(,)?) => { vec![$((stringify!($f), format!("{:?}", r.$f))),*] };
+        ($($f:ident),* $(,)?) => {{
+            // Every field of `Game`, by name: one added there and not here doesn't compile.
+            let Game { $($f: _),* } = &r.game;
+            vec![$((stringify!($f), format!("{:?}", r.game.$f))),*]
+        }};
     }
     fields!(
         tracker,
@@ -192,25 +196,34 @@ fn in_session(phase: Phase, id: i64) -> Option<Session> {
 /// set already) and the three a restart keeps, set away from a new loop's values at `now`.
 fn dirty(r: &mut Runner, now: Instant) {
     let before = |ago: u64| now.checked_sub(Duration::from_millis(ago)).unwrap();
-    r.last_slots = Some((Layout::Three, vec![Some(1), None, None]));
-    (r.cards_gone, r.next_scan, r.fast_until, r.due) = (true, Some(now), Some(now), 2);
-    (r.capture_failed, r.failing_since) = (true, Some(now));
-    (r.hook_refused, r.hook_restarted, r.hook_restarts, r.slow_said, r.pixel_missed) =
-        (true, true, 2, true, true);
-    (r.bands_saved, r.unread_said) = (2, Some(now));
-    (r.slot_unread, r.slot_said, r.slot_lines) =
+    r.game.last_slots = Some((Layout::Three, vec![Some(1), None, None]));
+    (r.game.cards_gone, r.game.next_scan, r.game.fast_until, r.game.due) = (true, Some(now), Some(now), 2);
+    (r.game.capture_failed, r.game.failing_since) = (true, Some(now));
+    (
+        r.game.hook_refused,
+        r.game.hook_restarted,
+        r.game.hook_restarts,
+        r.game.slow_said,
+        r.game.pixel_missed,
+    ) = (true, true, 2, true, true);
+    (r.game.bands_saved, r.game.unread_said) = (2, Some(now));
+    (r.game.slot_unread, r.game.slot_said, r.game.slot_lines) =
         ([Some(now), None, None, None], [true, false, false, false], 1);
-    r.read_lines = vec![line("Sneakerhead", 0.26)];
-    (r.hidden_at, r.hides) = (Some(before(2_000)), 3);
-    (r.hidden_for, r.longest_hide) = (Duration::from_secs(7), Duration::from_secs(5));
-    (r.clicks_waiting, r.looked_at, r.outside_said, r.outside_more) = (vec![(1, 2)], Some(now), 2, 3);
-    r.build = Some((Build { dead: true, ..Build::default() }, now));
-    r.respawned = Some(now);
-    let _ = r.start.answer(&[1055], &[], None, GameStart::NoEvents, now);
-    (r.not_buys_said, r.game_names) = (vec![1055], BTreeMap::from([(1055, "Doran's Blade".to_string())]));
-    (r.why_now, r.why_closed, r.last_ocr) = (Some(why("now")), Some(why("closed")), Some(now));
-    (r.stats_said, r.stats_none_said, r.start_said, r.start_now_said) = (true, true, true, true);
-    (r.first_clock, r.clock_said, r.dead_said) = (Some((now, Duration::from_secs(9))), true, true);
+    r.game.read_lines = vec![line("Sneakerhead", 0.26)];
+    (r.game.hidden_at, r.game.hides) = (Some(before(2_000)), 3);
+    (r.game.hidden_for, r.game.longest_hide) = (Duration::from_secs(7), Duration::from_secs(5));
+    (r.game.clicks_waiting, r.game.looked_at, r.game.outside_said, r.game.outside_more) =
+        (vec![(1, 2)], Some(now), 2, 3);
+    r.game.build = Some((Build { dead: true, ..Build::default() }, now));
+    r.game.respawned = Some(now);
+    let _ = r.game.start.answer(&[1055], &[], None, GameStart::NoEvents, now);
+    (r.game.not_buys_said, r.game.game_names) =
+        (vec![1055], BTreeMap::from([(1055, "Doran's Blade".to_string())]));
+    (r.game.why_now, r.game.why_closed, r.game.last_ocr) = (Some(why("now")), Some(why("closed")), Some(now));
+    (r.game.stats_said, r.game.stats_none_said, r.game.start_said, r.game.start_now_said) =
+        (true, true, true, true);
+    (r.game.first_clock, r.game.clock_said, r.game.dead_said) =
+        (Some((now, Duration::from_secs(9))), true, true);
     r.whys_shown = BTreeSet::from(["dirty".to_string()]);
     (r.fields_saved, r.champion_said) = (true, true);
 }
@@ -369,7 +382,7 @@ fn a_game_pass_with_a_look_costs_what_it_did() {
         let mut env = FakeEnv::default();
         overlay_game(&mut r, &mut env, true, false);
         tick_until(&mut r, &mut env, t0, 0, 4_000);
-        assert!(r.tracker.cards_up());
+        assert!(r.game.tracker.cards_up());
         median_pass(&mut r, &mut env, ms(t0, 4_200), Duration::from_millis(200), 1_000)
     };
     println!(

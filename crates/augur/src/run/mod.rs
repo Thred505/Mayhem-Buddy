@@ -51,6 +51,8 @@ mod game;
 mod reader;
 mod spells;
 mod start;
+
+use self::game::Game;
 #[cfg(windows)]
 pub use app_loop::{AppWindows, run};
 #[cfg(test)]
@@ -334,6 +336,8 @@ pub struct Runner<'a> {
     /// The size at which augur.log rolls over: `LOG_CAP`, smaller in tests.
     log_cap: u64,
     watcher: Watcher,
+    /// What this game keeps: made fresh at each game's start, in one place (`Game::new`).
+    game: Game,
     lock: Option<Lockfile>,
     /// The account playing this game, or the last one, read at the game's start (or at its pick
     /// check when the client wasn't there then): the match history's picks are found by it.
@@ -342,16 +346,10 @@ pub struct Runner<'a> {
     fullscreen: bool,
     /// When to read the window mode again, in a game.
     next_settings: Instant,
-    tracker: Tracker,
     history: Option<HistoryCheck>,
     next_client: Instant,
     next_session: Instant,
     next_live: Instant,
-    watch: Watch,
-    /// The layout and slots of the last band read, for a look the memo answers.
-    last_slots: Option<(Layout, Vec<Option<i64>>)>,
-    /// The last look's pixel check found no cards: their marks go, though the pick waits.
-    cards_gone: bool,
     /// This screen's marks went for a look it couldn't read after a card was clicked, and the log said
     /// so. Once a screen: a new one starts it again.
     marks_off_said: bool,
@@ -362,34 +360,14 @@ pub struct Runner<'a> {
     /// The last look's capture, kept for the next look's, so a look doesn't allocate one. Let go at
     /// the game's end.
     frame: Vec<u8>,
-    /// `None` while the reader is off.
-    next_scan: Option<Instant>,
-    /// The end of the reader's fast window: `FAST_WINDOW` after a pick level or a pick.
-    fast_until: Option<Instant>,
-    /// The picks due at the game's last level: one more opens the fast window.
-    due: usize,
-    /// How each pick the tracker holds this game counts, in order (see `count_picks`).
-    counts: Vec<Counts>,
-    capture_failed: bool,
     /// Windows has no English OCR: the reader never captures this run.
     reading_off: bool,
-    /// Since when the captures have been failing.
-    failing_since: Option<Instant>,
     /// The League window as last read, while in a game: where the overlay goes.
     game_window: Option<Window>,
     /// This pass has read the League window already.
     window_read: bool,
     /// The mouse hook was asked for, and not stopped since.
     listening: bool,
-    /// Said once per game that the mouse hook was refused.
-    hook_refused: bool,
-    /// The mouse hook was started again on this card screen: once a screen.
-    hook_restarted: bool,
-    /// How many times the mouse hook was started again this game, for the game-end "Mouse hook"
-    /// line.
-    hook_restarts: u32,
-    /// Said once per game that a request ran out the game loop's deadline.
-    slow_said: bool,
     /// The League client's and the Live Client's runs of failed reads (`api_fail`).
     lcu_fail: ApiFail,
     live_fail: ApiFail,
@@ -401,34 +379,6 @@ pub struct Runner<'a> {
     /// patch last said to be behind.
     game_version: Option<String>,
     version_said: Option<(String, String)>,
-    /// Said once per game that a full read found cards the pixel check missed.
-    pixel_missed: bool,
-    /// This game's saved title bands, and when an unread look was last said.
-    bands_saved: u32,
-    unread_said: Option<Instant>,
-    /// Since when each card slot has been unread while the cards around it read, whether its line
-    /// was said for this pick's screen, and this game's such lines.
-    slot_unread: [Option<Instant>; 4],
-    slot_said: [bool; 4],
-    slot_lines: u32,
-    /// The lines of the last look that read the cards, for what an unread card's column held.
-    read_lines: Vec<Line>,
-    /// This game's looks: how many, their time, and the pace they kept.
-    reader: ReaderLog,
-    /// This game's requests to League's two local APIs, for the line its end says.
-    api: ApiLog,
-    /// When the cards were last hidden, the hides this game, all their time and the longest.
-    hidden_at: Option<Instant>,
-    hides: u32,
-    hidden_for: Duration,
-    longest_hide: Duration,
-    /// Clicks taken from the hook while the cards were hidden, for the look they bring.
-    clicks_waiting: Vec<(i32, i32)>,
-    /// When the reader last looked.
-    looked_at: Option<Instant>,
-    /// Outside-click lines said for this screen, and the clicks past them.
-    outside_said: usize,
-    outside_more: usize,
     /// The play-style list as loaded, kept whole only while a pack may still come to fit it again
     /// (until the startup update's list, its last message); the same list fitted to the data pack;
     /// and how many styles the whole list has, for the main window.
@@ -442,27 +392,10 @@ pub struct Runner<'a> {
     shared_said: Vec<augur_core::matcher::Shared>,
     /// The card reasons: none until the built-in or cached ones are swapped in.
     reasons: Reasons,
-    /// Your build from the last Live Client answer, and when it came.
-    build: Option<(Build, Instant)>,
-    /// When you last respawned in this game, as the Live Client said it; `None` while dead and
-    /// before a first death.
-    respawned: Option<Instant>,
-    /// When this game's starting items show, and what you've held since its first answer.
-    start: StartWindow,
-    /// The items said this game not to be a buy for the starting items, by base id.
-    not_buys_said: Vec<i64>,
-    /// This game's names for the items you've held, as the game sends them, by base id: for an item
-    /// the list doesn't name.
-    game_names: BTreeMap<i64, String>,
     /// This game's Live Client field names were said (and saved, when one has "augment" in it): once a game.
     fields_saved: bool,
     /// The styles whose why line has shown this game, by id: each shows once a game.
     whys_shown: BTreeSet<String>,
-    /// The why line above the cards that are up, from the screen's first look, a reroll or a card
-    /// read late, or back with the same cards.
-    why_now: Option<Why>,
-    /// The why of the cards that closed or hid last, back if the same cards come back.
-    why_closed: Option<Why>,
     /// Where the pick block went for the screen up (`pick_mode`): set as its cards are shown, then
     /// followed while they're drawn (`follow_pick`); `None` with no screen up.
     pick_was: Option<Option<PickAt>>,
@@ -476,8 +409,6 @@ pub struct Runner<'a> {
     /// `WALK_AFTER` on, once.
     after_end: Option<Instant>,
     after_champ: Option<Instant>,
-    /// When a look last ran OCR this game.
-    last_ocr: Option<Instant>,
     /// The last game's session was lost and its OCR engine kept for the same game started again:
     /// let go at the next idle mark or at another game's start.
     engine_kept: bool,
@@ -496,19 +427,8 @@ pub struct Runner<'a> {
     counted: Option<i64>,
     /// When the current pass started: how old `build` is.
     clock: Instant,
-    /// Said this game: which stats the game sends, and the starting items; said for this death:
-    /// what to buy.
-    stats_said: bool,
-    stats_none_said: bool,
-    start_said: bool,
-    /// The `Start now:` line was said, or the `Start:` line already showed Weapon of Destiny's part.
-    start_now_said: bool,
-    /// When this game started, the first of its answers with a clock (when, and the game's clock
-    /// then), and whether its `Clock:` line was said: once a game.
+    /// When this game started.
     game_began: Option<Instant>,
-    first_clock: Option<(Instant, Duration)>,
-    clock_said: bool,
-    dead_said: bool,
     /// The last gameflow read was a Mayhem champion select. A failed read keeps it; the client
     /// closing ends it.
     champ_select: bool,
@@ -609,77 +529,41 @@ impl<'a> Runner<'a> {
             cleared: 0,
             log_cap: LOG_CAP,
             watcher: Watcher::default(),
+            game: Game::new(),
             lock: None,
             puuid: None,
             shown: None,
             fullscreen: false,
             next_settings: now,
-            tracker: Tracker::default(),
             history: None,
             next_client: now,
             next_session: now,
             next_live: now,
-            watch: Watch::default(),
-            last_slots: None,
-            cards_gone: false,
             marks_off_said: false,
             ink_in_captures: false,
             ink: Ink::default(),
             frame: Vec::new(),
-            next_scan: None,
-            fast_until: None,
-            due: 0,
-            capture_failed: false,
             reading_off: false,
-            failing_since: None,
             game_window: None,
             window_read: false,
             listening: false,
-            hook_refused: false,
-            hook_restarted: false,
-            hook_restarts: 0,
-            slow_said: false,
             lcu_fail: ApiFail::new("League client"),
             live_fail: ApiFail::new("Live Client"),
             champion_said: false,
             phases_said: Vec::new(),
             game_version: None,
             version_said: None,
-            pixel_missed: false,
-            bands_saved: 0,
-            unread_said: None,
-            slot_unread: [None; 4],
-            slot_said: [false; 4],
-            slot_lines: 0,
-            read_lines: Vec::new(),
-            reader: ReaderLog::default(),
-            api: ApiLog::new(QUICK),
-            hidden_at: None,
-            hides: 0,
-            hidden_for: Duration::ZERO,
-            longest_hide: Duration::ZERO,
-            clicks_waiting: Vec::new(),
-            looked_at: None,
-            outside_said: 0,
-            outside_more: 0,
-            counts: Vec::new(),
             styles_all: None,
             styles_count: None,
             styles: None,
             fit_said: Vec::new(),
             shared_said: Vec::new(),
             reasons: Reasons::default(),
-            build: None,
-            respawned: None,
-            start: StartWindow::default(),
-            not_buys_said: Vec::new(),
-            game_names: BTreeMap::new(),
             games: 0,
             resources_said: None,
             last_end: None,
             after_end: None,
             after_champ: None,
-            last_ocr: None,
             engine_kept: false,
             carried: None,
             engine_held: false,
@@ -688,18 +572,9 @@ impl<'a> Runner<'a> {
             counted: None,
             fields_saved: false,
             whys_shown: BTreeSet::new(),
-            why_now: None,
-            why_closed: None,
             pick_was: None,
             clock: now,
-            stats_said: false,
-            stats_none_said: false,
-            start_said: false,
-            start_now_said: false,
             game_began: None,
-            first_clock: None,
-            clock_said: false,
-            dead_said: false,
             champ_select: false,
             next_lobby: now,
             lobby_answered: false,
@@ -941,20 +816,21 @@ impl<'a> Runner<'a> {
     /// stale; everything else takes `with_scene`'s. `None` without a list.
     fn with_pick_scene<T>(&self, f: impl FnOnce(&Scene, bool) -> T) -> Option<T> {
         let fresh = self.fresh_build().is_some();
-        self.scene_with(self.build.as_ref().map(|(b, _)| b), |s| f(s, fresh))
+        self.scene_with(self.game.build.as_ref().map(|(b, _)| b), |s| f(s, fresh))
     }
 
     /// The play styles' view of this moment with `build` as your build. `None` without a list.
     fn scene_with<T>(&self, build: Option<&Build>, f: impl FnOnce(&Scene) -> T) -> Option<T> {
         let styles = self.styles.as_ref()?;
-        let picks = self.tracker.known();
+        let picks = self.game.tracker.known();
         let champion = self.watcher.game().and_then(|g| g.champion);
         Some(f(&Scene { pack: &self.pack, styles, champion, picks: &picks, build, reasons: &self.reasons }))
     }
 
     /// Your build from the last answer, while it's at most `BUILD_FRESH` old.
     fn fresh_build(&self) -> Option<&Build> {
-        self.build
+        self.game
+            .build
             .as_ref()
             .filter(|(_, at)| self.clock.saturating_duration_since(*at) <= BUILD_FRESH)
             .map(|(b, _)| b)
@@ -1058,11 +934,11 @@ impl<'a> Runner<'a> {
             return Overlay::default();
         };
         let drawn = self.cards_drawn();
-        let slots = self.tracker.slots().filter(|_| drawn);
+        let slots = self.game.tracker.slots().filter(|_| drawn);
         let expanded = self.expanded();
         // The starting items take the tracker's place while they show and no cards are drawn. Here,
         // before the emptiness check: with no style started there's no tracker.
-        let held = (self.start.showing(self.clock) && !drawn).then(|| self.start.held());
+        let held = (self.game.start.showing(self.clock) && !drawn).then(|| self.game.start.held());
         let pick = self.pick_mode();
         self.with_scene(|s| {
             let mut o = Overlay::new(s, slots.as_deref(), w.rect, expanded);
@@ -1074,7 +950,7 @@ impl<'a> Runner<'a> {
             }
             // The plan and the why ride with the card marks: in the pick block beside the cards where
             // it fits, else in the lines above them, the why where they leave room this frame.
-            o.add_plan(pick, self.why_now.as_ref(), |at, why| {
+            o.add_plan(pick, self.game.why_now.as_ref(), |at, why| {
                 self.with_pick_scene(|s, fresh| s.pick_block(at, why, fresh))
             });
             o
@@ -1095,9 +971,9 @@ impl<'a> Runner<'a> {
     /// no answer from the game this game (no tracker to draw: the lines say the plan), no game
     /// window known, or no slots. One decision a pass for the overlay, the why and the log.
     pub(crate) fn pick_mode(&self) -> Option<PickAt> {
-        self.build.as_ref()?;
+        self.game.build.as_ref()?;
         let w = self.game_window?;
-        let layout = if self.tracker.slots()?.len() == 4 { Layout::Four } else { Layout::Three };
+        let layout = if self.game.tracker.slots()?.len() == 4 { Layout::Four } else { Layout::Three };
         pick_fits(w.rect, layout, &self.look(w.rect), Scale::new(w.rect.h, 1.0))
     }
 
@@ -1106,14 +982,16 @@ impl<'a> Runner<'a> {
     /// screen in their frame (the shard cards that can follow a pick, the shop while dead), or a
     /// hover the click came with or that followed a click the game didn't take.
     fn cards_drawn(&self) -> bool {
-        self.tracker.cards_up() && !self.cards_gone && self.tracker.unread_after_choice().is_none()
+        self.game.tracker.cards_up()
+            && !self.game.cards_gone
+            && self.game.tracker.unread_after_choice().is_none()
     }
 
     /// What Augur is doing now.
     pub fn status(&self) -> Status {
         match self.watcher.status() {
             Status::InGame if self.fullscreen => Status::SetBorderless,
-            Status::InGame if self.tracker.cards_up() => Status::ReadingCards,
+            Status::InGame if self.game.tracker.cards_up() => Status::ReadingCards,
             s => s,
         }
     }
@@ -1166,15 +1044,15 @@ impl<'a> Runner<'a> {
             {
                 // The game's first clock, from any answer, with your entry or not: a loading screen's
                 // counts here, though the starting items never see it.
-                if self.first_clock.is_none() {
-                    self.first_clock = live.game_time.map(|clock| (now, clock));
+                if self.game.first_clock.is_none() {
+                    self.game.first_clock = live.game_time.map(|clock| (now, clock));
                 }
                 self.got_build(live.build, live.game_time, live.game_start, &live.item_facts, now);
                 // The first answer after the game's first known pick: its field names, once a game, to
                 // learn whether the game lists the picks. The answer was read anyway. (An unknown pick
                 // may be cards that weren't read for a moment, and come back.)
                 if !self.fields_saved
-                    && self.tracker.picks().iter().any(|p| matches!(p, Pick::Known(_)))
+                    && self.game.tracker.picks().iter().any(|p| matches!(p, Pick::Known(_)))
                     && let Some(text) = &text
                 {
                     self.save_fields(text);
@@ -1256,8 +1134,8 @@ impl<'a> Runner<'a> {
 
     /// The tracker shows expanded: while you're dead, and for `AFTER_RESPAWN` after you respawn.
     fn expanded(&self) -> bool {
-        self.build.as_ref().is_some_and(|(b, _)| b.dead)
-            || self.respawned.is_some_and(|at| self.clock.saturating_duration_since(at) < AFTER_RESPAWN)
+        self.game.build.as_ref().is_some_and(|(b, _)| b.dead)
+            || self.game.respawned.is_some_and(|at| self.clock.saturating_duration_since(at) < AFTER_RESPAWN)
     }
 
     fn next_due(&self, now: Instant) -> Instant {
@@ -1271,7 +1149,7 @@ impl<'a> Runner<'a> {
         for at in [self.after_end, self.after_champ].into_iter().flatten() {
             next = next.min(at);
         }
-        if let Some(scan) = self.next_scan {
+        if let Some(scan) = self.game.next_scan {
             next = next.min(scan);
         }
         if self.champ_select {
@@ -1279,12 +1157,12 @@ impl<'a> Runner<'a> {
         }
         // Wake at the end of the tracker's 15 s, even when it can't show (cards up, League behind):
         // that costs one wake per respawn.
-        if let Some(end) = self.respawned.map(|at| at + AFTER_RESPAWN).filter(|end| *end > now) {
+        if let Some(end) = self.game.respawned.map(|at| at + AFTER_RESPAWN).filter(|end| *end > now) {
             next = next.min(end);
         }
         // The same at the starting items' cap: one wake a game. They're due on the answer that says
         // so, and show on its pass, so that needs no wake of its own.
-        if let Some(end) = self.start.ends().filter(|end| *end > now) {
+        if let Some(end) = self.game.start.ends().filter(|end| *end > now) {
             next = next.min(end);
         }
         // While the cards are hidden, check for a click every `CLICK_CHECK`, but only when one could
@@ -1292,9 +1170,9 @@ impl<'a> Runner<'a> {
         // half a second the floor is the pace, so the check would only add wakes. Not while captures
         // fail: a click can't bring a try sooner then.
         if self.listening
-            && self.tracker.hidden()
-            && self.failing_since.is_none()
-            && let (Some(scan), Some(at)) = (self.next_scan, self.looked_at)
+            && self.game.tracker.hidden()
+            && self.game.failing_since.is_none()
+            && let (Some(scan), Some(at)) = (self.game.next_scan, self.game.looked_at)
             && scan > at + self.click_gap(now)
         {
             next = next.min(now + CLICK_CHECK);
@@ -1351,10 +1229,10 @@ impl<'a> Runner<'a> {
                     self.say(&format!("Level {level}"));
                     // A pick level reached: a look in this pass, then the fast window.
                     let due = picks_due(level);
-                    if due > self.due {
-                        (self.fast_until, self.next_scan) = (Some(now + FAST_WINDOW), None);
+                    if due > self.game.due {
+                        (self.game.fast_until, self.game.next_scan) = (Some(now + FAST_WINDOW), None);
                     }
-                    self.due = due;
+                    self.game.due = due;
                 }
             }
         }

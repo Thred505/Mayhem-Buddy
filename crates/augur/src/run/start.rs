@@ -15,15 +15,15 @@ impl<'a> Runner<'a> {
         facts: &BTreeMap<i64, ItemFacts>,
         now: Instant,
     ) {
-        if !self.stats_said {
+        if !self.game.stats_said {
             if build.stats.is_empty() {
                 // Keep waiting: this line is how the first game shows the field name.
-                if !self.stats_none_said {
-                    self.stats_none_said = true;
+                if !self.game.stats_none_said {
+                    self.game.stats_none_said = true;
                     self.say("Live stats: none yet");
                 }
             } else {
-                self.stats_said = true;
+                self.game.stats_said = true;
                 let names: Vec<&str> = build.stats.keys().map(String::as_str).collect();
                 self.say(&format!("Live stats: {}", names.join(", ")));
             }
@@ -31,14 +31,14 @@ impl<'a> Runner<'a> {
         // The starting items count what you hold from the game's first answer that knows your
         // champion on: an answer without your entry has neither your items nor your starters.
         for (id, name) in facts.iter().filter_map(|(id, f)| Some((base_item(*id), f.name.clone()?))) {
-            self.game_names.entry(id).or_insert(name);
+            self.game.game_names.entry(id).or_insert(name);
         }
         if self.watcher.game().is_some_and(|g| g.champion.is_some()) {
-            let first = self.start.baseline().is_none();
+            let first = self.game.start.baseline().is_none();
             let (starts, destiny) = self.starts();
             let (items, not_buys) = self.buys_counted(&build.items, &starts, facts);
             let ends = Self::ends_start(self.styles.as_ref(), destiny);
-            let end = self.start.answer_with(&items, &starts, ends, clock, game_start, now);
+            let end = self.game.start.answer_with(&items, &starts, ends, clock, game_start, now);
             if first {
                 // The only build log line that writes ×N: it reports what `Build.items` holds, stacks included.
                 let line = format!("Start baseline: holding {}", self.holding(&build.items));
@@ -51,23 +51,23 @@ impl<'a> Runner<'a> {
         }
         // The tracker stays expanded for a while after you respawn: count from the first alive
         // answer after a dead one.
-        let was_dead = self.build.as_ref().is_some_and(|(b, _)| b.dead);
+        let was_dead = self.game.build.as_ref().is_some_and(|(b, _)| b.dead);
         if build.dead {
-            self.respawned = None;
+            self.game.respawned = None;
         } else if was_dead {
-            self.respawned = Some(now);
+            self.game.respawned = Some(now);
         }
         let dead = build.dead;
-        self.build = Some((build, now));
+        self.game.build = Some((build, now));
         if !dead {
-            self.dead_said = false;
+            self.game.dead_said = false;
             return;
         }
-        if self.dead_said {
+        if self.game.dead_said {
             return;
         }
         if let Some(Some((d, destiny))) = self.with_scene(|s| s.dead().map(|d| (d, s.destiny()))) {
-            self.dead_said = true;
+            self.game.dead_said = true;
             let line = dead_line(&d, destiny, |id| self.item_name(id));
             self.say(&line);
         }
@@ -108,9 +108,9 @@ impl<'a> Runner<'a> {
     /// items are due or show.
     fn say_not_buys(&mut self, not_buys: &[(i64, &str)]) {
         for &(base, why) in not_buys {
-            if self.start.open() && !self.not_buys_said.contains(&base) {
-                self.not_buys_said.push(base);
-                let name = self.game_names.get(&base).map(|n| format!(" (\"{n}\")")).unwrap_or_default();
+            if self.game.start.open() && !self.game.not_buys_said.contains(&base) {
+                self.game.not_buys_said.push(base);
+                let name = self.game.game_names.get(&base).map(|n| format!(" (\"{n}\")")).unwrap_or_default();
                 self.say(&format!("Item {base}{name} {why}, so it isn't a buy"));
             }
         }
@@ -153,44 +153,44 @@ impl<'a> Runner<'a> {
     /// items first show; and their end at the cap. Past `ITEMS` starting items, the list ends ", and N
     /// more as you buy".
     pub(super) fn say_start(&mut self, now: Instant) {
-        if let Some(end) = self.start.capped(now) {
+        if let Some(end) = self.game.start.capped(now) {
             self.say_end(end);
         }
         // Between answers the sets change only with a Weapon of Destiny pick (one landing; one undone, or a
         // list swap, waits for the next answer). Without one known, skip the judge and the `Start now:`
         // check.
-        let picked = (self.tracker.picks().iter())
+        let picked = (self.game.tracker.picks().iter())
             .any(|p| matches!(p, Pick::Known(id) if *id == augur_core::styles::WEAPON_OF_DESTINY));
         // Judge what you hold against them now, so a buy off Destiny's part ends the Start on that pass.
-        if picked && self.start.open() {
+        if picked && self.game.start.open() {
             let (starts, destiny) = self.starts();
             let ends = Self::ends_start(self.styles.as_ref(), destiny);
-            if let Some(end) = self.start.judge(&starts, ends) {
+            if let Some(end) = self.game.start.judge(&starts, ends) {
                 self.say_end(end);
             }
         }
         // Weapon of Destiny changes the Start, and its pick lands at the close, four looks after the
         // first without cards: the first show waits for it. Every other pick shows the Start as before.
         let held_off =
-            self.cards_drawn() || self.tracker.choosing() == Some(augur_core::styles::WEAPON_OF_DESTINY);
-        self.start.show(now, held_off);
-        if !self.start.showing(now) || (self.start_said && (self.start_now_said || !picked)) {
+            self.cards_drawn() || self.game.tracker.choosing() == Some(augur_core::styles::WEAPON_OF_DESTINY);
+        self.game.start.show(now, held_off);
+        if !self.game.start.showing(now) || (self.game.start_said && (self.game.start_now_said || !picked)) {
             return;
         }
-        let held = self.start.held();
+        let held = self.game.start.held();
         let Some(Some((start, more))) = self.with_scene(|s| combo::start_with_more(s, &held)) else {
             return;
         };
         let items = start_items(&start, more);
-        if !self.start_said {
-            self.start_said = true;
-            self.start_now_said = start.destiny;
-            let at = game_clock(self.start.shown_into().unwrap_or_default());
+        if !self.game.start_said {
+            self.game.start_said = true;
+            self.game.start_now_said = start.destiny;
+            let at = game_clock(self.game.start.shown_into().unwrap_or_default());
             self.say(&format!("Start: {items} (at {at} of the game)"));
             self.say_clock(None);
         } else if start.destiny {
             // A Weapon of Destiny pick that landed after the `Start:` line: what it shows now, once.
-            self.start_now_said = true;
+            self.game.start_now_said = true;
             self.say(&format!("Start now: {items}"));
         }
     }
@@ -200,13 +200,13 @@ impl<'a> Runner<'a> {
     /// and this PC's since the game started. `gone` is why the starting items never showed, when
     /// that's what says it.
     pub(super) fn say_clock(&mut self, gone: Option<StartGone>) {
-        if std::mem::replace(&mut self.clock_said, true) {
+        if std::mem::replace(&mut self.game.clock_said, true) {
             return;
         }
         let began = self.game_began;
         let after = |at: Instant| began.map_or(0.0, |g| at.saturating_duration_since(g).as_secs_f64());
-        let seen = self.start.seen();
-        let first = match self.first_clock {
+        let seen = self.game.start.seen();
+        let first = match self.game.first_clock {
             Some((at, clock)) => format!("first answer {:.2} at {:.1} s", clock.as_secs_f64(), after(at)),
             None => "first answer none".to_string(),
         };
@@ -234,7 +234,7 @@ impl<'a> Runner<'a> {
     /// showed, what ended them first: a buy, or a start of only potions.
     fn say_end(&mut self, end: StartEnd) {
         let line = match end {
-            StartEnd::Gone(_) if !self.start_said => return,
+            StartEnd::Gone(_) if !self.game.start_said => return,
             StartEnd::Gone(StartGone::AllBought) => "Start gone: all bought".to_string(),
             StartEnd::Gone(StartGone::OffList(id)) => format!("Start gone: bought {}", self.item_name(id)),
             StartEnd::Gone(StartGone::Cap) => format!("Start gone: {} s", START_CAP.as_secs()),
@@ -267,7 +267,7 @@ impl<'a> Runner<'a> {
     /// The list's name for the item `id` (a base id), else the game's, else "item 3089".
     fn item_name(&self, id: i64) -> String {
         let listed = self.styles.as_ref().and_then(|s| s.items.get(&id));
-        listed.or(self.game_names.get(&id)).cloned().unwrap_or_else(|| format!("item {id}"))
+        listed.or(self.game.game_names.get(&id)).cloned().unwrap_or_else(|| format!("item {id}"))
     }
 }
 
