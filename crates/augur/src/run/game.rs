@@ -186,7 +186,11 @@ impl<'a> Runner<'a> {
         // What memory the game starts from: champion select's share shows against the last end.
         let before = env.resources();
         // And what memory is made of then: the one walk taken at the same point of every game.
-        let walk = before.and_then(|_| env.memory());
+        let number = if again { self.games } else { self.games + 1 };
+        let walk = before.and_then(|_| env.memory()).map(|mut m| {
+            self.see_memory(&mut m, ReadAt::GameStart(number));
+            m
+        });
         if let Some(held) = before {
             self.say(&crate::resources::start_line(&held, self.last_end.as_ref(), walk.as_ref()));
         }
@@ -322,7 +326,8 @@ impl<'a> Runner<'a> {
             let (trim, last) = self.trim_steps(env, held, keep);
             self.say(&trim.line());
             self.last_end = Some(last);
-            if let Some(memory) = env.memory() {
+            if let Some(mut memory) = env.memory() {
+                self.see_memory(&mut memory, ReadAt::GameEnd(self.games));
                 let last_ocr = self.game.last_ocr.map(|at| now.saturating_duration_since(at));
                 self.say(&memory.line(last_ocr));
             }

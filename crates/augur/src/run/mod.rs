@@ -3,6 +3,7 @@
 //! its own thread and publishes what the main window shows; augur.log carries the rest. The
 //! Windows calls sit behind `Env`, so the whole loop runs with fakes on Linux.
 
+use crate::allocs::ReadAt;
 use crate::api_fail::{ApiFail, live_failure, session_failure};
 use crate::api_log::ApiLog;
 use crate::ink::{self, Ink};
@@ -421,6 +422,8 @@ pub struct Runner<'a> {
     /// marks (`idle_mark`) this spell has passed (`follow_idle`).
     idle_since: Option<Instant>,
     idle_marks: u32,
+    /// Which allocation is which across the memory readings (`allocs`).
+    allocs: crate::allocs::Allocs,
     /// The client's id for the game counted last: a game started again with the same id (its session
     /// lost for a moment during the loading screen, or the client restarted) still counts once. A game
     /// counted before its id came takes the id when it comes.
@@ -569,6 +572,7 @@ impl<'a> Runner<'a> {
             engine_held: false,
             idle_since: None,
             idle_marks: 0,
+            allocs: crate::allocs::Allocs::default(),
             counted: None,
             fields_saved: false,
             whys_shown: BTreeSet::new(),
@@ -1094,12 +1098,19 @@ impl<'a> Runner<'a> {
                 continue;
             }
             *due = None;
-            if let Some(m) = env.memory()
+            if let Some(mut m) = env.memory()
                 && let Some(held) = env.resources()
             {
+                let at = if champ { ReadAt::ChampSelect(self.games) } else { ReadAt::AfterEnd(self.games) };
+                self.see_memory(&mut m, at);
                 self.say(&crate::resources::walk_line(head, &held, &m));
             }
         }
+    }
+
+    /// Name `m`'s largest allocations by the reading that first saw each, taken now at `at`.
+    pub fn see_memory(&mut self, m: &mut Memory, at: ReadAt) {
+        self.allocs.see(m, at);
     }
 
     /// Count the time with no Mayhem game and no Mayhem champion select up; at each of its marks
@@ -1128,7 +1139,11 @@ impl<'a> Runner<'a> {
             return;
         };
         let (trim, _) = self.trim_steps(env, held, false);
-        let memory = env.memory();
+        let minutes = idle.as_secs() / 60;
+        let memory = env.memory().map(|mut m| {
+            self.see_memory(&mut m, ReadAt::Idle { minutes, games: self.games });
+            m
+        });
         self.say(&crate::resources::idle_line(idle, &trim, memory.as_ref()));
     }
 

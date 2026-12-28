@@ -688,6 +688,7 @@ fn split() -> Memory {
         largest: vec![20 * MB, 8 * MB],
         big: 1,
         found: vec![],
+        shown: vec![],
         heap: Some((61 * MB, 70 * MB)),
         heaps: 3,
         handles: 412,
@@ -818,6 +819,45 @@ fn the_memory_line_follows_the_resources_line_once_a_game() {
     let augur = read_log(&dir, "augur.log");
     assert_eq!(augur.matches("Memory after the trim: ").count(), 2, "{augur}");
     assert!(augur.contains("Memory after the trim: 120 MB private in all"), "{augur}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_game_s_readings_name_each_allocation_s_first_reading() {
+    use crate::walk::Allocation;
+    let dir = logs_dir("memory-births");
+    let ocr = FakeOcr(Some(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut before = Memory {
+        found: vec![Allocation { base: 0x10, committed: 30 * MB, reserved: 32 * MB, heap: None }],
+        ..split()
+    };
+    r.see_memory(&mut before, crate::allocs::ReadAt::Windows);
+    let found = vec![
+        Allocation { base: 0x10, committed: 30 * MB, reserved: 32 * MB, heap: None },
+        Allocation { base: 0x20, committed: 9 * MB, reserved: 9 * MB, heap: None },
+    ];
+    let mut env = FakeEnv {
+        lock: Some(lock()),
+        resources: Some(held(97 * MB, 131 * MB)),
+        memory: Some(Memory { found, ..split() }),
+        ..FakeEnv::default()
+    };
+    overlay_game(&mut r, &mut env, false, false);
+    tick_until(&mut r, &mut env, t0, 0, 4_000);
+    env.session("EndOfGame", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 4_000, 6_000);
+    let augur = read_log(&dir, "augur.log");
+    let start = augur.lines().find(|l| l.contains("Memory at the game's start: ")).expect("start line");
+    assert!(
+        start.contains("the largest allocations 30 of 32 MB (since the windows) and 9 of 9 MB ("),
+        "{start}"
+    );
+    let end = augur.lines().find(|l| l.contains("Memory after the trim: ")).expect("end line");
+    // The 9 MB one keeps the reading that first saw it, whichever came first in `overlay_game`.
+    let birth = start.split("9 of 9 MB (").nth(1).and_then(|s| s.split(')').next()).expect("a birth");
+    assert!(end.contains(&format!("9 of 9 MB ({birth})")), "{end}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

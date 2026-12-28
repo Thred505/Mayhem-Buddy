@@ -11,6 +11,9 @@
 // No console window for a double-click run; `win::attach_console` serves the flags.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+// Tags the memory walk's allocations on the game loop; on Linux its tests only.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod allocs;
 #[cfg(windows)]
 mod app;
 // Used by the game loop; on Linux its tests only.

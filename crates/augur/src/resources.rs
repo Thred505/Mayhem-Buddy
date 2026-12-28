@@ -224,6 +224,8 @@ pub struct Memory {
     /// The private allocations followed (`walk::FOLLOWED_FROM` or more reserved), the most committed
     /// first, as the walk found them; `allocs::Allocs::see` takes them.
     pub found: Vec<crate::walk::Allocation>,
+    /// Its largest allocations as named by `allocs::Allocs::see`; empty until then.
+    pub shown: Vec<crate::allocs::Shown>,
     /// The process heap: bytes in use and bytes it holds committed. `None` when Windows can't say.
     pub heap: Option<(u64, u64)>,
     /// Heaps in the process; 0 when Windows can't say.
@@ -264,6 +266,9 @@ impl Memory {
                 walk += &format!(", the largest block{s} {list} MB ({big} of {} MB or more)", mb(BIG));
             }
             parts.push(walk);
+        }
+        if let Some(named) = crate::allocs::part(&self.shown) {
+            parts.push(named);
         }
         if let Some(ram) = self.ram {
             parts.push(format!("Task Manager shows {} MB", mb(ram)));
@@ -442,6 +447,7 @@ mod tests {
             largest: vec![20 * MB, 8 * MB, 4 * MB, 2 * MB, 2 * MB],
             big: 3,
             found: vec![],
+            shown: vec![],
             heap: Some((61 * MB, 70 * MB)),
             heaps: 3,
             handles: 412,
@@ -753,5 +759,16 @@ mod tests {
         assert_eq!(atlas(), Some((16384, 64)));
         set_atlas([2048, 256]);
         assert_eq!(atlas(), Some((2048, 256)));
+    }
+
+    #[test]
+    fn the_allocations_follow_the_walk_part_and_are_left_out_without_any() {
+        use crate::allocs::{ReadAt, Shown};
+        let shown = vec![Shown { committed: 38 * MB, reserved: 64 * MB, heap: None, since: ReadAt::Windows }];
+        let m = Memory { shown, ..memory() };
+        assert!(m.line(None).starts_with(
+            "Memory after the trim: 111 MB private in all, the largest blocks 20, 8, 4, 2 and 2 MB (3 of 4 MB or more); the largest allocation 38 of 64 MB (since the windows); the heap uses 61 MB"
+        ), "{}", m.line(None));
+        assert!(!memory().line(None).contains("allocation"));
     }
 }

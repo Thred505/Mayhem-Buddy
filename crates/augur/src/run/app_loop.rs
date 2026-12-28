@@ -147,12 +147,12 @@ pub fn run(
         std::thread::sleep(FIRST_PASS_POLL);
     }
     // What memory holds now, with the windows drawn, before Windows' OCR library comes in.
-    let before_ocr = crate::win::memory();
+    let mut before_ocr = crate::win::memory();
     let ocr = crate::win::ocr::WinOcr::english(ocr_log);
     // The engine `english` made told the language: it goes now, and each game makes its own.
     // Without a language tag it stays, and the library's line says it's in the figure.
     let let_go = ocr.as_ref().is_some_and(|o| o.release());
-    let with_ocr = ocr.as_ref().map(|_| crate::win::memory());
+    let mut with_ocr = ocr.as_ref().map(|_| crate::win::memory());
     let mut env = crate::win::env::WinEnv::new();
     let engine: &dyn Ocr = match &ocr {
         Some(o) => o,
@@ -168,14 +168,20 @@ pub fn run(
         runner.reading_off();
     }
     runner.say_loaded(loaded, icons_version);
+    // Each startup walk names its allocations, in the order they were read.
+    let mut before_windows = crate::resources::before_windows();
+    if let Some(m) = before_windows.as_mut() {
+        runner.see_memory(m, ReadAt::BeforeWindows);
+    }
+    runner.see_memory(&mut before_ocr, ReadAt::Windows);
+    if let Some(m) = with_ocr.as_mut() {
+        runner.see_memory(m, ReadAt::OcrLibrary);
+    }
     // The floor's shares, once a run, before the first pass: before the windows (main's walk), with
     // them, and what Windows' OCR library added.
-    for line in crate::resources::startup_lines(
-        crate::resources::before_windows().as_ref(),
-        &before_ocr,
-        with_ocr.as_ref(),
-        let_go,
-    ) {
+    for line in
+        crate::resources::startup_lines(before_windows.as_ref(), &before_ocr, with_ocr.as_ref(), let_go)
+    {
         runner.say(&line);
     }
     runner.swap_styles(styles, &loaded.styles, &loaded.style_warnings);
