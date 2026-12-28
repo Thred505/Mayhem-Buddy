@@ -69,6 +69,14 @@ pub const LONG_ULT: &[(i64, &str)] = &[
     (800, "Mel"),
 ];
 
+/// Basic spells Data Dragon gives no plain cooldown (every rank 0) whose real cooldown is short in
+/// play; they count as short spells. Veigar's W drops with his Phenomenal Evil stacks.
+pub const STACKED_COOLDOWNS: &[(i64, &str, Slot)] = &[(45, "Veigar", Slot::W)];
+
+pub fn stacked_cooldown(id: i64, slot: Slot) -> bool {
+    STACKED_COOLDOWNS.iter().any(|(i, _, s)| *i == id && *s == slot)
+}
+
 /// One plain description per card, true to its text: the line when no rule about the
 /// champion applies. Sorted by id.
 pub const WHAT: &[(i64, &str, &str)] = &[
@@ -1162,10 +1170,12 @@ pub fn check(pack: &DataPack, items: &BTreeMap<i64, String>) -> Vec<String> {
             out.push(format!("card reasons: item {id} is now called {now}, not {name}"));
         }
     }
-    for (id, name) in LONG_ULT {
-        match pack.champions.iter().find(|c| c.id == *id) {
+    let champions =
+        LONG_ULT.iter().copied().chain(STACKED_COOLDOWNS.iter().map(|(id, name, _)| (*id, *name)));
+    for (id, name) in champions {
+        match pack.champions.iter().find(|c| c.id == id) {
             None => out.push(format!("card reasons: champion {id} ({name}) isn't in the champion list")),
-            Some(c) if c.name != *name => {
+            Some(c) if c.name != name => {
                 out.push(format!("card reasons: champion {id} is now called {}, not {name}", c.name))
             }
             Some(_) => {}
@@ -1192,7 +1202,14 @@ mod tests {
         assert!(has("item 3057 is now called Sheen Mk II, not Sheen"), "{warnings:?}");
         assert!(has("champion 222 is now called Jinx Prime, not Jinx"), "{warnings:?}");
         assert!(has("champion 81 (Ezreal) isn't in the champion list"), "{warnings:?}");
+        assert!(has("champion 45 (Veigar) isn't in the champion list"), "{warnings:?}");
         assert!(!warnings.iter().any(|w| w.contains("3084") || w.contains("champion 22 ")), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_stacked_cooldown_is_one_champions_one_spell() {
+        assert!(stacked_cooldown(45, Slot::W));
+        assert!(!stacked_cooldown(45, Slot::Q) && !stacked_cooldown(22, Slot::Q));
     }
 
     use crate::card_reasons::rules::check_line;

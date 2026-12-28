@@ -141,7 +141,8 @@ pub struct Champion {
     pub ult_cd: f64,
     /// The AramHex core build, in order.
     pub core: Vec<CoreItem>,
-    /// The second-fastest basic spell is 6 s or less at max rank.
+    /// The second-fastest basic spell with a cooldown is 6 s or less at max rank (a 0 counts only
+    /// for `tables::STACKED_COOLDOWNS`).
     pub short_cds: bool,
     pub long_ult: bool,
     pub frontline: bool,
@@ -174,9 +175,14 @@ impl Champion {
         let r_last = data.cooldowns.r.last().copied().unwrap_or(0.0);
         let ult_cd =
             [kit.ult_cd, deep.map_or(0.0, |d| d.ult_cd)].into_iter().find(|cd| *cd != 0.0).unwrap_or(r_last);
-        let mut basics: Vec<f64> = [&data.cooldowns.q, &data.cooldowns.w, &data.cooldowns.e]
+        // A 0 is no plain cooldown (an ammo, stack or passive spell, `champdata`), so it isn't a short
+        // spell, except the few whose real cooldown is short in play.
+        let cds = &data.cooldowns;
+        let mut basics: Vec<f64> = [(Slot::Q, &cds.q), (Slot::W, &cds.w), (Slot::E, &cds.e)]
             .into_iter()
-            .filter_map(|c| c.last().copied())
+            .filter_map(|(slot, c)| {
+                c.last().copied().filter(|cd| *cd > 0.0 || tables::stacked_cooldown(champion.id, slot))
+            })
             .collect();
         basics.sort_by(f64::total_cmp);
         let ratio = |keys: [&str; 2]| deep.is_some_and(|d| keys.iter().any(|k| d.ratios.contains(*k)));
@@ -575,7 +581,8 @@ mod tests {
             archmage: None,
         });
         assert_eq!((ashe.moves, ashe.moves_sure, ashe.onhit, ashe.ult_cd), (0, false, 0, 60.0));
-        assert!(ashe.long_ult && ashe.attacker && ashe.ranged() && ashe.short_cds);
+        assert!(ashe.long_ult && ashe.attacker && ashe.ranged());
+        assert!(!ashe.short_cds, "Q has no cooldown (0), so W is her only short spell");
         let armored = Champion::new(ChampionInputs {
             champion: &champ(54, "Malphite"),
             data: &data(&["tank"], Damage::Ap, &[], &[], &[], &[]),
@@ -585,6 +592,27 @@ mod tests {
             archmage: None,
         });
         assert!(armored.armor_scaling && !armored.mr_scaling && !armored.moves_sure);
+    }
+
+    #[test]
+    fn a_zero_cooldown_is_no_short_spell_except_a_stacked_one() {
+        let items = BTreeMap::new();
+        let make = |id: i64, name: &str, q: &[f64], w: &[f64], e: &[f64]| {
+            Champion::new(ChampionInputs {
+                champion: &champ(id, name),
+                data: &data(&["mage"], Damage::Ap, q, w, e, &[]),
+                kit: Kit { attack_range: 550.0, ..Kit::default() },
+                deep: None,
+                items: &items,
+                archmage: None,
+            })
+        };
+        // Vayne: W is passive (0); Q 2 s and E 12 s leave one short spell.
+        assert!(!make(67, "Vayne", &[2.0], &[0.0], &[12.0]).short_cds, "a 0 isn't the fastest spell");
+        // Veigar: Data Dragon gives W no plain cooldown, but his stacks cut its real one short.
+        assert!(make(45, "Veigar", &[4.0], &[0.0], &[14.0]).short_cds, "STACKED_COOLDOWNS counts his W");
+        // The same kit on another champion has one short spell.
+        assert!(!make(1, "Annie", &[4.0], &[0.0], &[14.0]).short_cds);
     }
 
     #[test]
