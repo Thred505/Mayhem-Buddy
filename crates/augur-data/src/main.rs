@@ -180,12 +180,25 @@ fn build(dir: &Path, args: &BuildArgs) -> Result<(), String> {
 
     println!("AramHex stats…");
     let latest = aramhex::fetch_latest(&net, aramhex::BASE)?;
-    let total = aramhex::download(&net, aramhex::BASE, &latest, aramhex::TOTAL_FILE)?;
-    let casual = aramhex::download(&net, aramhex::BASE, &latest, aramhex::CASUAL_FILE)?;
+    let stats = |file| aramhex_bytes(&net, aramhex::BASE, &latest, file, aramhex::STATS_MAX_BYTES);
+    let total = aramhex::parse_stats(stats(aramhex::TOTAL_FILE)?)?;
+    let casual = aramhex::parse_stats(stats(aramhex::CASUAL_FILE)?)?;
     aramhex::check_rates(&total, aramhex::TOTAL_FILE)?;
     aramhex::check_rates(&casual, aramhex::CASUAL_FILE)?;
-    let spell_stats = aramhex::download_spells(&net, aramhex::BASE, &latest)?;
-    let hero_stats = aramhex::download_heroes(&net, aramhex::BASE, &latest)?;
+    let spell_stats = aramhex::parse_hero_spells(&text(aramhex_bytes(
+        &net,
+        aramhex::BASE,
+        &latest,
+        aramhex::SPELLS_FILE,
+        aramhex::SPELLS_MAX_BYTES,
+    )?)?)?;
+    let hero_stats = aramhex::parse_heroes(&text(aramhex_bytes(
+        &net,
+        aramhex::BASE,
+        &latest,
+        aramhex::HEROES_FILE,
+        aramhex::HEROES_MAX_BYTES,
+    )?)?)?;
     let tiers::Table { tiers, rates } = tiers::compute(&augments, &total, &casual);
     let spells = spell_pairs::rank(&spell_stats);
     let champion_rates = champion_rates::rates(&hero_stats);
@@ -274,7 +287,7 @@ fn build_styles(
     let summoner =
         summoner::Spells::parse(&get(&summoner::summoner_url(version), summoner::SUMMONER_MAX_BYTES)?)?;
     let spell_names = summoner.names(pack.spells.values().flatten().flat_map(|p| p.spells))?;
-    let core_bytes = aramhex::download_bytes(
+    let core_bytes = aramhex_bytes(
         http,
         aramhex::BASE,
         latest,
@@ -283,17 +296,12 @@ fn build_styles(
     )?;
     let core_text = text(core_bytes)?;
     let core_builds = items::core_builds(&core_text)?;
-    let averages = aramhex::download_bytes(
-        http,
-        aramhex::BASE,
-        latest,
-        paths::AVERAGES_FILE,
-        paths::AVERAGES_MAX_BYTES,
-    )?;
+    let averages =
+        aramhex_bytes(http, aramhex::BASE, latest, paths::AVERAGES_FILE, paths::AVERAGES_MAX_BYTES)?;
     let aramhex_rows = paths::aramhex_rows(&core_text)?;
     let fallback_paths =
         paths::aramhex_paths(&aramhex_rows, &paths::aramhex_averages(&text(averages)?)?, &items);
-    let wod_bytes = aramhex::download_bytes(
+    let wod_bytes = aramhex_bytes(
         http,
         aramhex::BASE,
         latest,
@@ -605,6 +613,24 @@ fn bump_cmd(dir: &Path, rev: &str) -> Result<(), String> {
         println!("{line}");
     }
     Ok(())
+}
+
+/// One file of AramHex's `latest`, verified against its SHA-256. A body that fails it is fetched once
+/// more (a CDN can hand out a copy cut short); a second failure names the URL, so the Data workflow
+/// reads it as a download another day may fix. The app's refresh asks once, on purpose.
+fn aramhex_bytes(
+    fetch: &dyn Fetch,
+    base: &str,
+    latest: &aramhex::Latest,
+    file: &str,
+    max: u64,
+) -> Result<Vec<u8>, String> {
+    let sha = |e: &String| e.contains("SHA-256 mismatch");
+    match aramhex::download_bytes(fetch, base, latest, file, max) {
+        Err(e) if sha(&e) => aramhex::download_bytes(fetch, base, latest, file, max)
+            .map_err(|e| if sha(&e) { format!("{}: {e}", aramhex::file_url(base, latest, file)) } else { e }),
+        done => done,
+    }
 }
 
 /// `data/sources/card-text.json`, or an empty record (every hand style held) when there is none.
@@ -1006,5 +1032,55 @@ mod icon_tests {
         assert!(err.contains("icons.bin"), "{err}");
         let small = icons(3, 100);
         assert_eq!(Icons::decode(&loadable_icons(&small).unwrap()).unwrap(), small);
+    }
+}
+
+#[cfg(test)]
+mod aramhex_bytes_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// Serves `bodies` in turn for any URL, then fails like a 404; counts the asks.
+    struct InTurn(Mutex<Vec<Vec<u8>>>, Mutex<u32>);
+
+    impl Fetch for InTurn {
+        fn get(&self, url: &str) -> Result<Vec<u8>, String> {
+            *self.1.lock().unwrap() += 1;
+            let mut left = self.0.lock().unwrap();
+            if left.is_empty() { Err(format!("{url}: http status: 404")) } else { Ok(left.remove(0)) }
+        }
+    }
+
+    const JSON: &str = r#"{"1": {"games": 9000, "wins": 4600, "win_rate": 0.511111, "low_sample": false}}"#;
+    const URL: &str = "B/data-v24/patches/16.23/normal/bands/casual/heroes.json";
+
+    fn latest() -> aramhex::Latest {
+        aramhex::parse_latest(&format!(
+            r#"{{"patch": "16.23", "mode": "normal", "path": "patches/16.23/normal", "seq": 24,
+                 "files": {{"bands/casual/heroes.json": {{"sha256": "{}"}}}}}}"#,
+            aramhex::sha256_hex(JSON.as_bytes())
+        ))
+        .unwrap()
+    }
+
+    fn get(bodies: &[&str]) -> (Result<Vec<u8>, String>, u32) {
+        let net = InTurn(Mutex::new(bodies.iter().map(|b| b.as_bytes().to_vec()).collect()), Mutex::new(0));
+        let got = aramhex_bytes(&net, "B", &latest(), aramhex::HEROES_FILE, aramhex::HEROES_MAX_BYTES);
+        (got, *net.1.lock().unwrap())
+    }
+
+    #[test]
+    fn a_file_that_fails_its_sha_is_fetched_once_more_and_a_second_failure_names_its_url() {
+        assert_eq!(get(&[JSON]), (Ok(JSON.as_bytes().to_vec()), 1));
+        assert_eq!(get(&[r#"{"1": {"#, JSON]), (Ok(JSON.as_bytes().to_vec()), 2));
+        let (err, asks) = get(&["{}", "{}", JSON]);
+        let err = err.unwrap_err();
+        assert!(err.starts_with(&format!("{URL}: AramHex ")) && err.contains("SHA-256 mismatch"), "{err}");
+        assert_eq!(asks, 2, "once more, not until it matches");
+    }
+
+    #[test]
+    fn a_download_that_fails_on_its_second_try_keeps_its_own_words() {
+        assert_eq!(get(&["{}"]), (Err(format!("{URL}: http status: 404")), 2));
     }
 }
