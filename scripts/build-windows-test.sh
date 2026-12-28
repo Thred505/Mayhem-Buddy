@@ -11,8 +11,9 @@ cp "$here/build-windows.sh" "$tmp/repo/scripts/"
 # A small PE: one .rdata section holding a "repro" debug entry (type 16) whose stamp is the
 # header's, as lld writes with -Brepro. "other" gives the entry another stamp; "codeview" makes it
 # a CodeView entry (type 2) with the header's link time, as lld writes for an unstripped exe
-# without the flag; "time" writes no entry (a link time, as a stripped exe without the flag);
-# "none" writes no PE at all.
+# without the flag; "time" writes the entry but no debug directory pointing at it (a link time,
+# as a stripped exe without the flag), so a reader must go through the directory; "none" writes
+# no PE at all.
 cat >"$tmp/pe.py" <<'EOF'
 import struct, sys
 
@@ -89,9 +90,12 @@ brepro=$(grep -c -- "'-Clink-arg=-Wl,-Brepro'" "$log" || true)
 if [ "$brepro" = 2 ]; then ok; else not_ok "each run's build.rustflags has -Brepro, got $brepro" "$(cat "$log")"; fi
 stamped=$(grep -c "header stamp 0x5a17c0de, the build's hash" <<<"$out" || true)
 if [ "$stamped" = 2 ]; then ok; else not_ok "both exes' stamps are read as the build hash, got $stamped" "$out"; fi
-if grep -qF -- "--remap-path-prefix=$tmp/repo/target=/target" "$log"; then ok; else
-  not_ok "the repo's own target/ is remapped to /target, as a CARGO_TARGET_DIR is" "$(cat "$log")"
-fi
+# After the repo's /augur remap, since rustc applies the last one that matches.
+config_line=$(grep -F -- "--remap-path-prefix=$tmp/repo/target=/target" "$log" | head -1 || true)
+case $config_line in
+  *"'--remap-path-prefix=$tmp/repo=/augur'"*"'--remap-path-prefix=$tmp/repo/target=/target'"*) ok ;;
+  *) not_ok "the repo's own target/ is remapped to /target, after the repo's /augur" "$(cat "$log")" ;;
+esac
 
 # With CARGO_TARGET_DIR set (each worktree has its own), the exes are checked and kept there,
 # and that folder is remapped like the others.

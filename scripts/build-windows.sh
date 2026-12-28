@@ -2,9 +2,9 @@
 # Cross-compile the app (augur-app.exe) and the launcher (augur.exe) for Windows
 # (x86_64-pc-windows-gnu) with zig as the linker.
 # Paths from this machine (the home folder, the cargo and rustup folders, the standard library's
-# sources, the repo, and CARGO_TARGET_DIR when it's set) are rewritten in the exe to ~, /cargo,
-# /rustup, /rustc/<commit>, /augur and /target, so an exe built here names no user. The build
-# fails if one is still there.
+# sources, the repo, and the target folder: CARGO_TARGET_DIR, or the repo's target/) are rewritten
+# in the exe to ~, /cargo, /rustup, /rustc/<commit>, /augur and /target, so an exe built here
+# names no user. The build fails if one is still there.
 # lld would write the link time into each exe's header; -Brepro has it write a hash of the exe
 # there instead, so two builds of the same code give the same files. The build fails if an exe's
 # header stamp isn't that hash.
@@ -54,8 +54,9 @@ remap "$(cd "$target_dir" && pwd)" /target
 rustflags=("${remaps[@]}" '-Clink-arg=-Wl,-Brepro')
 
 # RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS override every other rustflags source in cargo, so when
-# the caller set one, the remaps and -Brepro are added to it. Otherwise they go in as build.rustflags, which
-# cargo merges with build.rustflags from config files and CARGO_BUILD_RUSTFLAGS.
+# the caller set one, the remaps and -Brepro are added to it. Otherwise they go in as
+# build.rustflags, which cargo merges with build.rustflags from config files and
+# CARGO_BUILD_RUSTFLAGS.
 config=()
 if [ -n "${CARGO_ENCODED_RUSTFLAGS+set}" ] || [ -n "${RUSTFLAGS+set}" ]; then
   flags=()
