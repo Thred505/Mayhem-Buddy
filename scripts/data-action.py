@@ -108,7 +108,7 @@ def root_manifest(text):
     out, section = [], ""
     for line in text.splitlines():
         s = line.strip()
-        if line.startswith("["):
+        if s.startswith("["):
             section = s.split("#", 1)[0].strip()
         if not s or s.startswith("#") or DEV_TABLE.fullmatch(section):
             continue

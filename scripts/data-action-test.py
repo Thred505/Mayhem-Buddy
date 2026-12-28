@@ -488,6 +488,10 @@ class Inputs(unittest.TestCase):
         self.write(r, "Cargo.toml", base + ROOT_PROFILES.format(dev=1, test=0) + "[profile.bench]\ndebug = 1\n")
         self.commit(r)
         self.assertNotEqual(self.now(r), before, "every other table counts")
+        indented = '  [profile.release.package.x]\nopt-level = 2\n'
+        self.write(r, "Cargo.toml", base + ROOT_PROFILES.format(dev=1, test=0) + indented)
+        self.commit(r)
+        self.assertNotEqual(self.now(r), before, "an indented header ends a dev or test table too")
 
     def test_the_commit_not_the_working_tree(self):
         r = self.repo()
