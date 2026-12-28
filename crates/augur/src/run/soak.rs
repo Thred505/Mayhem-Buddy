@@ -82,6 +82,7 @@ fn with_memory() -> Counted {
         private: 111 * mb,
         largest: vec![20 * mb, 8 * mb, 4 * mb, 2 * mb, 2 * mb],
         big: 3,
+        found: vec![],
         heap: Some((61 * mb, 70 * mb)),
         heaps: 3,
         handles: 412,

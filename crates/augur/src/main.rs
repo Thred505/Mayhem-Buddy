@@ -64,6 +64,9 @@ mod side_window;
 mod spells_window;
 #[cfg(test)]
 mod testkit;
+// Fed by the Windows memory walk; on Linux its tests only.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod walk;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod watch;
 #[cfg(windows)]

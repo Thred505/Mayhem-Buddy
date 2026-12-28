@@ -687,6 +687,7 @@ fn split() -> Memory {
         private: 111 * MB,
         largest: vec![20 * MB, 8 * MB],
         big: 1,
+        found: vec![],
         heap: Some((61 * MB, 70 * MB)),
         heaps: 3,
         handles: 412,

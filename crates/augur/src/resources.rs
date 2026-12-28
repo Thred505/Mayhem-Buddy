@@ -51,7 +51,7 @@ fn ms(time: Duration) -> u128 {
 }
 
 /// Private memory in whole MB, as every line shows it.
-fn mb(bytes: u64) -> u64 {
+pub(crate) fn mb(bytes: u64) -> u64 {
     (bytes + (1 << 19)) >> 20
 }
 
@@ -221,6 +221,9 @@ pub struct Memory {
     pub largest: Vec<u64>,
     /// How many committed private regions are `BIG` or more.
     pub big: u32,
+    /// The private allocations followed (`walk::FOLLOWED_FROM` or more reserved), the most committed
+    /// first, as the walk found them; `allocs::Allocs::see` takes them.
+    pub found: Vec<crate::walk::Allocation>,
     /// The process heap: bytes in use and bytes it holds committed. `None` when Windows can't say.
     pub heap: Option<(u64, u64)>,
     /// Heaps in the process; 0 when Windows can't say.
@@ -438,6 +441,7 @@ mod tests {
             private: 111 * MB,
             largest: vec![20 * MB, 8 * MB, 4 * MB, 2 * MB, 2 * MB],
             big: 3,
+            found: vec![],
             heap: Some((61 * MB, 70 * MB)),
             heaps: 3,
             handles: 412,
