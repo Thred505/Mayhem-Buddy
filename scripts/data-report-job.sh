@@ -123,9 +123,9 @@ case ${OUTCOME:-} in
     ;;
   moved) quiet "Main moved during the run; nothing published; the next run builds on the new main." ;;
   unchanged) quiet "data/ already equals main's; nothing published." ;;
-  refused) stop "The push to main failed (a rule on main, or the network). After fixing a rule, dispatch with force." false ;;
+  refused) stop "The push to main failed: a rule, a permission or the login refused it. After fixing it, dispatch with force." false ;;
   unverified) stop "Pushed $COMMIT, but a raw file didn't read back with its sha256." true ;;
-  failed) stop "The publish failed before the push; nothing published." true ;;
+  failed) stop "The publish failed before main took the commit; nothing published. The next run tries again." true ;;
   *)
     if [[ -n ${COMMIT:-} ]]; then stop "Pushed $COMMIT; the read-back didn't finish." true; fi
     stop "The publish ended without an outcome (${OUTCOME:-none}); check main for a Data commit before dispatching again." true

@@ -3,8 +3,10 @@
 #   data-publish.sh <base-sha> <artifact-dir> <report-dir> 3><out-file>
 # Run in a checkout of main with push credentials. fd 3 gets only outcome=... and commit=<sha> lines;
 # everything else goes to stderr. Exit: 0 published and read back; 3 main moved (nothing published);
-# 4 published, read-back failed; 5 the push failed otherwise; 6 data/ already equals main's;
-# 1 failed before the push. Env: RAW_BASE, READBACK_SECONDS (default 720), RUN_URL, GIT_REMOTE.
+# 4 published, read-back failed; 5 the push failed: refused by a rule, a permission or the login (outcome
+# refused), or on the network three times (outcome failed); 6 data/ already equals main's;
+# 1 failed before the push. Env: RAW_BASE, READBACK_SECONDS (default 720), PUSH_PAUSE (seconds between push
+# tries, default 10), RUN_URL, GIT_REMOTE.
 set -uo pipefail
 base=${1:-} art=${2:-} r=${3:-}
 remote=${GIT_REMOTE:-origin}
@@ -25,6 +27,8 @@ raw=${RAW_BASE:-}
 [[ $raw != https://raw.githubusercontent.com/ ]] || fail "neither RAW_BASE nor GITHUB_REPOSITORY is set"
 seconds=${READBACK_SECONDS:-720}
 [[ $seconds =~ ^[0-9]+$ ]] || fail "READBACK_SECONDS is not a number"
+pause=${PUSH_PAUSE:-10}
+[[ $pause =~ ^[0-9]+$ ]] || fail "PUSH_PAUSE is not a number"
 git fetch -q "$remote" main >&2 || fail "fetch failed"
 target=$(git rev-parse "$remote/main") || fail "no $remote/main"
 [[ $target == "$base" ]] || fail "main moved: $base -> $target" moved 3
@@ -62,18 +66,25 @@ outside=$(git diff --name-only "$base" HEAD | grep -v '^data/' || true)
 tracked=$(git ls-tree -r --name-only HEAD -- data | sort)
 [[ $tracked == "$listed" ]] || fail "the committed files are not the manifest's files"
 
-if ! msg=$(git push "$remote" "HEAD:refs/heads/main" 2>&1); then
+# Three tries. A push whose answer got lost may still have landed; non-fast-forward means another commit came
+# first; a rule, a permission or the login says no again on every try (refused, which waits for a person); anything
+# else is the network: tried again, then failed, which is transient (nothing reached main; the next run pushes again).
+for try in 1 2 3; do
+  msg=$(git push "$remote" "HEAD:refs/heads/main" 2>&1) && break
   echo "$msg" >&2
-  # A push whose answer got lost may still have landed.
   remote_main=$(git ls-remote "$remote" refs/heads/main | cut -f1)
   if [[ $remote_main == "$sha" ]]; then
     echo "the push reported a failure but main is at $sha" >&2
+    break
   elif grep -qE 'non-fast-forward|fetch first' <<< "$msg"; then
     fail "main moved during the push" moved 3
-  else
-    fail "the push failed" refused 5
+  elif grep -qiE 'GH0[0-9]{2}|protected branch|rule violation|declined|denied|could not read Username|Authentication failed|returned error: 40[13]' <<< "$msg"; then
+    fail "the push was refused" refused 5
+  elif ((try == 3)); then
+    fail "the push failed three times" failed 5
   fi
-fi
+  sleep "$pause"
+done
 out commit "$sha"
 
 deadline=$((SECONDS + seconds))

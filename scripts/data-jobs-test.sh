@@ -676,7 +676,8 @@ stops "report, main moved while stale" "No data published for 7 days or more. Th
 quiet "report, data/ already main's" "data/ already equals main's" OUTCOME=unchanged COMMIT=
 stops "report, push refused" "The push to main failed" "$K" PUBLISH=failure OUTCOME=refused COMMIT=
 stops "report, unverified" "Pushed $C, but a raw file didn't read back with its sha256." "" PUBLISH=failure OUTCOME=unverified
-stops "report, failed before the push" "The publish failed before the push; nothing published." "" PUBLISH=failure \
+stops "report, failed before main took the commit" \
+  "The publish failed before main took the commit; nothing published. The next run tries again." "" PUBLISH=failure \
   OUTCOME=failed COMMIT=
 stops "report, no outcome" \
   "The publish ended without an outcome (none); check main for a Data commit before dispatching again." "" OUTCOME= COMMIT=

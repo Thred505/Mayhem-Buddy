@@ -60,7 +60,7 @@ go() {
   fd3=$tmp/fd3 err=$tmp/err stdout=$tmp/stdout
   : > "$fd3"
   (cd "$run" && RAW_BASE="file://$served" READBACK_SECONDS=${READBACK_SECONDS:-5} RUN_URL=${RUN_URL:-} \
-    bash "$pub" "$base" "$art" "$rep" 3> "$fd3" > "$stdout" 2> "$err")
+    PUSH_PAUSE=${PUSH_PAUSE:-0} bash "$pub" "$base" "$art" "$rep" 3> "$fd3" > "$stdout" 2> "$err")
   rc=$?
   if [[ ! -s $stdout ]]; then ok; else not_ok "stdout is not empty"; fi
 }
@@ -177,6 +177,11 @@ setup badsecs
 READBACK_SECONDS=abc go
 if [[ $rc -eq 1 && $(origin_head) == "$base" ]]; then ok; else not_ok "bad READBACK_SECONDS: exit 1, nothing pushed"; fi
 
+# a bad PUSH_PAUSE stops before the push
+setup badpause
+PUSH_PAUSE=abc go
+if [[ $rc -eq 1 && $(origin_head) == "$base" ]]; then ok; else not_ok "bad PUSH_PAUSE: exit 1, nothing pushed"; fi
+
 # no RAW_BASE and no repository: stops before the push
 setup noraw
 (cd "$run" && env -u GITHUB_REPOSITORY -u RAW_BASE bash "$pub" "$base" "$art" "$rep" 3> /dev/null 2> /dev/null > /dev/null)
@@ -259,6 +264,47 @@ go
 if [[ $rc -eq 5 ]]; then ok; else not_ok "rule refusal: exit 5"; fi
 if has outcome=refused; then ok; else not_ok "rule refusal: outcome refused"; fi
 if ! grep -q '^commit=' "$fd3"; then ok; else not_ok "rule refusal: no commit line"; fi
+
+# flaky_git <dir> <text>: a git first on PATH whose first push fails with <text>; every other call is the real git
+flaky_git() {
+  local real
+  real=$(command -v git)
+  mkdir -p "$1/bin"
+  cat > "$1/bin/git" << SH
+#!/usr/bin/env bash
+if [[ \$1 == push && ! -e "$1/failed-once" ]]; then
+  touch "$1/failed-once"
+  echo "$2" >&2
+  exit 1
+fi
+exec "$real" "\$@"
+SH
+  chmod +x "$1/bin/git"
+}
+
+# a push that can't reach the remote is tried three times, then fails transient
+setup unreachable
+git -C "$run" remote set-url --push origin "$tmp/unreachable/nowhere.git"
+go
+if [[ $rc -eq 5 ]]; then ok; else not_ok "unreachable: exit 5 (rc $rc)"; fi
+if has outcome=failed; then ok; else not_ok "unreachable: outcome failed"; fi
+if [[ $(grep -c 'does not appear to be a git repository' "$err") -eq 3 ]]; then ok; else not_ok "unreachable: three tries"; fi
+if [[ $(origin_head) == "$base" ]]; then ok; else not_ok "unreachable: nothing pushed"; fi
+if ! grep -q '^commit=' "$fd3"; then ok; else not_ok "unreachable: no commit line"; fi
+
+# a push that fails once on the network lands on the second try
+setup blip
+flaky_git "$tmp/blip" "error: RPC failed; HTTP 502 curl 22 The requested URL returned error: 502"
+PATH="$tmp/blip/bin:$PATH" go
+if [[ $rc -eq 0 ]] && has outcome=published; then ok; else not_ok "blip: published on the second try (rc $rc)"; fi
+if [[ $(origin_head) == "$(sed -n 's/^commit=//p' "$fd3")" ]]; then ok; else not_ok "blip: main is the commit"; fi
+
+# a login the remote refuses is refused at once: another try can't fix it
+setup login
+flaky_git "$tmp/login" "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+PATH="$tmp/login/bin:$PATH" go
+if [[ $rc -eq 5 ]] && has outcome=refused; then ok; else not_ok "login: exit 5, outcome refused (rc $rc)"; fi
+if [[ $(grep -c 'could not read Username' "$err") -eq 1 ]]; then ok; else not_ok "login: one try"; fi
 
 # artifact equal to main's data/
 setup same
