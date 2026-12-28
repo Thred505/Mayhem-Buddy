@@ -1659,6 +1659,62 @@ mod tests {
     }
 
     #[test]
+    fn the_logged_shard_clicks_stay_chosen_and_the_card_picked_is_the_pick() {
+        // The 14 shard clicks in the PC logs of 2026-12-21, -22 and -24: the card picked in view, then each
+        // click on the shards with the looks since the pick as the log gives them (read, unread, without cards).
+        // Looks without cards come before the unread ones: the last look before each click was unread. The
+        // fifth screen's first click came one look without cards after the pick.
+        let l = |read, unread, gone| Looks { read, unread, gone };
+        let screens: [(usize, &[(usize, Looks)]); 9] = [
+            (1, &[(2, l(0, 9, 3))]),
+            (0, &[(2, l(1, 6, 2)), (2, l(1, 14, 4))]),
+            (0, &[(2, l(0, 6, 3))]),
+            (0, &[(1, l(0, 5, 2)), (1, l(0, 34, 4))]),
+            (1, &[(0, l(0, 10, 1)), (0, l(0, 22, 3))]),
+            (1, &[(1, l(0, 30, 3))]),
+            (1, &[(2, l(1, 11, 2)), (0, l(1, 19, 4))]),
+            (0, &[(1, l(1, 11, 3))]),
+            (0, &[(1, l(0, 23, 2)), (0, l(0, 38, 4))]),
+        ];
+        let at = [LEFT, MIDDLE, RIGHT];
+        for (n, &(picked, clicks)) in screens.iter().enumerate() {
+            let mut t = Tracker::default();
+            t.seen(&ABC, frames());
+            t.click(at[picked].0, at[picked].1);
+            let mut was = l(clicks[0].1.read, 0, 0);
+            for _ in 0..was.read {
+                t.seen(&ABC, frames());
+            }
+            let mut out = Vec::new();
+            for &(slot, looks) in clicks {
+                for _ in was.gone..looks.gone {
+                    out.extend(t.missed());
+                }
+                for _ in was.unread..looks.unread {
+                    out.extend(t.unread());
+                }
+                assert_eq!(t.click(at[slot].0, at[slot].1), vec![], "screen {n}: waits");
+                was = looks;
+            }
+            for _ in was.gone..u16::from(MISSES_TO_CLOSE) {
+                out.extend(t.missed());
+            }
+            let id = ABC[picked].unwrap();
+            let mut want: Vec<Event> = (clicks.iter())
+                .map(|&(slot, looks)| Event::Kept {
+                    slot,
+                    x: at[slot].0,
+                    y: at[slot].1,
+                    earlier: Earlier { slot: picked, looks },
+                })
+                .collect();
+            want.push(Event::Picked(id));
+            assert_eq!(out, want, "screen {n}");
+            assert_eq!(t.picks(), &[Pick::Known(id)], "screen {n}");
+        }
+    }
+
+    #[test]
     fn pending_clicks_are_decided_before_a_long_unread_close() {
         // A failed capture keeps them waiting; the 75th unread look (15 s) decides them, then closes.
         let mut t = Tracker::default();
