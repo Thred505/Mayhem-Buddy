@@ -71,15 +71,20 @@ mod tests {
     }
 
     #[test]
-    fn each_count_only_climbs() {
+    fn each_count_climbs_by_its_own_calls() {
+        // Only the Windows app counts: on Linux this test is the only caller.
         let before = now();
         window_made();
-        resized();
-        passed();
-        connected();
+        (0..2).for_each(|_| resized());
+        (0..3).for_each(|_| passed());
+        (0..4).for_each(|_| connected());
         let after = now();
-        // Other tests may count too: each moved by one or more.
-        assert!(after.windows > before.windows && after.resizes > before.resizes);
-        assert!(after.passes > before.passes && after.connections > before.connections);
+        let moved = (
+            after.windows - before.windows,
+            after.resizes - before.resizes,
+            after.passes - before.passes,
+            after.connections - before.connections,
+        );
+        assert_eq!(moved, (1, 2, 3, 4));
     }
 }
