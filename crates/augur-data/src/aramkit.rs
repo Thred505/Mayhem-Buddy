@@ -504,8 +504,9 @@ pub fn fetch_digest(
                 digest.done.push(id);
             }
             Err(e) if crate::retry::is_not_found(&e) => {
-                // One set back at most: what the last set itself kept for a champion isn't kept again.
-                if let Some(old) = older.filter(|o| !o.missing.contains(&id)) {
+                // One set back at most: what the last set itself kept for a champion isn't kept again, unless
+                // the last digest is this set's own (read again for a new Data Dragon version).
+                if let Some(old) = older.filter(|o| o.data_path == data_path || !o.missing.contains(&id)) {
                     carry(&mut digest, old, id);
                 }
                 digest.missing.push(id);
@@ -1461,6 +1462,21 @@ mod tests {
         last.missing = vec![7]; // the last set carried 7 itself
         let d = digest(&ranked(10, &[7]), Some(&last)).unwrap();
         assert!(d.missing == [7] && !d.pairs.contains_key(&7) && !d.main_build.contains_key(&7));
+    }
+
+    #[test]
+    fn a_set_read_again_on_a_new_data_dragon_keeps_what_it_kept() {
+        // This very set, judged on the last Data Dragon: 7 was missing and kept the last set's entries.
+        let mut this_set = last_set();
+        this_set.data_path = SET.to_string();
+        this_set.missing = vec![7];
+        let d = digest(&ranked(10, &[7]), Some(&this_set)).unwrap();
+        assert_eq!(d.missing, [7]);
+        assert_eq!(
+            (d.pairs[&7].clone(), d.strong[&7].clone(), d.main_build[&7]),
+            (vec![[1, 2]], vec![[1, 2]], Family::Ap),
+            "still the set after the one 7 went missing in"
+        );
     }
 
     #[test]
