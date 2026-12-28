@@ -15,6 +15,7 @@ mod idle;
 mod labels;
 mod overlay;
 mod pace;
+mod per_game;
 mod reader;
 mod spells;
 mod start;

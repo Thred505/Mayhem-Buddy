@@ -57,7 +57,7 @@ pub enum Seen {
 /// What identifies a title band: its signature (when it has one) and the capture size.
 type Key = (Option<u64>, u32, u32);
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Watch {
     /// The last band read well with a working engine, from the title band or the whole capture,
     /// and how long it's trusted.
