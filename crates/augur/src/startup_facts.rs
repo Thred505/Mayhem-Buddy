@@ -97,6 +97,15 @@ pub fn gl_line(vendor: &str, renderer: &str, version: &str) -> String {
     format!("GL: {}; {}; {}", gl_text(vendor), gl_text(renderer), gl_text(version))
 }
 
+/// The Windows folder from a buffer Windows filled with `n` characters: `None` when the call failed
+/// (0), the buffer was too small (more than its length: then nothing is filled), or it holds no name.
+/// Without it, every DLL would look like one from outside Windows.
+pub fn windows_folder(buf: &[u16], n: usize) -> Option<String> {
+    let name = String::from_utf16_lossy(buf.get(..n)?);
+    let name = name.trim_matches(char::from(0)).trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
 /// The file names of `paths` that come from outside Windows (`from_outside`), sorted, each once.
 pub fn outside_names(paths: &[String], windows: &str, own: &str, user: Option<&str>) -> Vec<String> {
     let mut names: Vec<String> =
@@ -170,6 +179,18 @@ mod tests {
             "GL: NVIDIA Corporation; NVIDIA GeForce RTX 3060/PCIe/SSE2; 4.6.0 NVIDIA 566.36"
         );
         assert_eq!(gl_line("", " x\ny ", &"v".repeat(300)), format!("GL: unknown; x y; {}", "v".repeat(120)));
+    }
+
+    #[test]
+    fn the_windows_folder_is_only_what_windows_filled() {
+        let mut buf = [0u16; 16];
+        for (b, c) in buf.iter_mut().zip("C:\\Windows".encode_utf16()) {
+            *b = c;
+        }
+        assert_eq!(windows_folder(&buf, 10).as_deref(), Some("C:\\Windows"));
+        assert_eq!(windows_folder(&buf, 0), None, "the call failed");
+        assert_eq!(windows_folder(&buf, 17), None, "the buffer was too small: nothing filled");
+        assert_eq!(windows_folder(&[0u16; 4], 3), None, "nothing but NULs");
     }
 
     #[test]

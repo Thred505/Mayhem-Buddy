@@ -78,8 +78,8 @@ pub fn heap_check() -> Option<crate::startup_facts::HeapCheck> {
 }
 
 /// The loaded DLLs from outside Windows, by file name (`startup_facts::outside_names`), and how long
-/// listing them took.
-pub fn outside_dlls() -> (Vec<String>, std::time::Duration) {
+/// listing them took; `None` when Windows doesn't give its folder.
+pub fn outside_dlls() -> Option<(Vec<String>, std::time::Duration)> {
     use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
     let started = Instant::now();
     let mut modules: Vec<usize> = Vec::new();
@@ -92,12 +92,12 @@ pub fn outside_dlls() -> (Vec<String>, std::time::Duration) {
     // gives the user's private one instead.
     let mut dir = [0u16; 512];
     let n = unsafe { GetSystemWindowsDirectoryW(Some(&mut dir)) } as usize;
-    let windows = String::from_utf16_lossy(&dir[..n.min(dir.len())]);
+    let windows = crate::startup_facts::windows_folder(&dir, n)?;
     let own = super::module_path(None).unwrap_or_default();
     let paths: Vec<String> = modules
         .into_iter()
         .filter_map(|m| super::module_path(Some(HMODULE(std::ptr::without_provenance_mut(m)))))
         .collect();
     let user = std::env::var("USERNAME").ok();
-    (crate::startup_facts::outside_names(&paths, &windows, &own, user.as_deref()), started.elapsed())
+    Some((crate::startup_facts::outside_names(&paths, &windows, &own, user.as_deref()), started.elapsed()))
 }
