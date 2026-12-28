@@ -227,11 +227,11 @@ fn other_build(input: &Inputs, c: &pack::Champion) -> Option<(Champion, BTreeSet
     Some((champion(input, c, &ChampionData { damage, ..data.clone() })?, cards))
 }
 
-/// Champion `id`'s Archmage loop target, from the spell loop with Archmage in its core, whatever its
-/// id: the style the app's notes read as the Archmage loop.
+/// Champion `id`'s Archmage loop target: from the first spell loop with Archmage in its core that has
+/// one for it, whatever its id (`augur_core::notes::archmage_loop`, the test the app's notes use).
 fn archmage_target(styles: &StylePack, id: i64) -> Option<f64> {
-    let style = styles.styles.iter().find(|s| augur_core::notes::archmage_loop(s))?;
-    style.targets.get(&id).map(|t| t.value)
+    let mut loops = styles.styles.iter().filter(|s| augur_core::notes::archmage_loop(s));
+    loops.find_map(|s| s.targets.get(&id)).map(|t| t.value)
 }
 
 /// The rules' view of a champion with `data` from the style list, or `None` when a source lacks it.
@@ -754,5 +754,20 @@ mod tests {
             loop_style("archmage-loop", vec![goals::ARCHMAGE], None),
         ];
         assert_eq!(archmage_target(&styles, 104), None, "only a spell loop with Archmage in its core counts");
+        // Two Archmage loops: each champion's target comes from the loop that has one, as the app reads them.
+        let mut first = loop_style(
+            "archmage-first",
+            vec![goals::ARCHMAGE],
+            Some(Goal::SpellLoop { loop_s: 0.75, refund: 0.3 }),
+        );
+        first.targets =
+            BTreeMap::from([(223, Target { spells: vec!["Q".into(), "E".into()], value: 90.0, hold: None })]);
+        let second = loop_style(
+            "archmage-loop",
+            vec![goals::ARCHMAGE],
+            Some(Goal::SpellLoop { loop_s: 0.75, refund: 0.3 }),
+        );
+        styles.styles = vec![first, second];
+        assert_eq!((archmage_target(&styles, 223), archmage_target(&styles, 104)), (Some(90.0), Some(120.0)));
     }
 }
