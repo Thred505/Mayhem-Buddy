@@ -64,9 +64,38 @@ pub fn span(g: &Grown) -> Span {
     Span { base: g.base, len: g.reserved }
 }
 
+/// How many heaps a scan counts one by one; the rest are counted together.
+pub const HEAPS_MOST: usize = 8;
+
+/// The heaps' addresses as a scan compares them: the first `HEAPS_MOST` in a fixed-size list, so the
+/// compare for each value unrolls, and the rest together.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeapSet {
+    /// The first `HEAPS_MOST`; unused places hold 0, which no counted value equals.
+    first: [usize; HEAPS_MOST],
+    rest: Vec<usize>,
+}
+
+impl HeapSet {
+    pub fn new(addrs: &[usize]) -> HeapSet {
+        let mut first = [0usize; HEAPS_MOST];
+        for (place, &a) in first.iter_mut().zip(addrs) {
+            *place = a;
+        }
+        HeapSet { first, rest: addrs.iter().skip(HEAPS_MOST).copied().collect() }
+    }
+}
+
 /// In `chunk`, read from an 8-byte-aligned address: add to `into` the 8-byte values that point into
-/// `span`, and to `at_heaps[i]` the ones equal to `heaps[i]`. A tail shorter than 8 bytes is left.
-pub fn tally(chunk: &[u8], span: Option<Span>, heaps: &[usize], into: &mut u32, at_heaps: &mut [u32]) {
+/// `span`, to `at_heaps[i]` the ones equal to the `i`th of `heaps`' first, and to
+/// `at_heaps[HEAPS_MOST]` the ones equal to any of the rest. A tail shorter than 8 bytes is left.
+pub fn tally(
+    chunk: &[u8],
+    span: Option<Span>,
+    heaps: &HeapSet,
+    into: &mut u32,
+    at_heaps: &mut [u32; HEAPS_MOST + 1],
+) {
     for word in chunk.chunks_exact(8) {
         let mut bytes = [0u8; 8];
         bytes.copy_from_slice(word);
@@ -77,10 +106,11 @@ pub fn tally(chunk: &[u8], span: Option<Span>, heaps: &[usize], into: &mut u32, 
         if span.is_some_and(|s| s.holds(v)) {
             *into += 1;
         }
-        for (h, n) in heaps.iter().zip(at_heaps.iter_mut()) {
-            if v == *h {
-                *n += 1;
-            }
+        for (h, n) in heaps.first.iter().zip(at_heaps.iter_mut()) {
+            *n += u32::from(v == *h);
+        }
+        if !heaps.rest.is_empty() && heaps.rest.contains(&v) {
+            at_heaps[HEAPS_MOST] += 1;
         }
     }
 }
@@ -161,8 +191,11 @@ pub struct ScanPart {
 pub struct Holders {
     /// The DLLs with values pointing into the grown allocation (`top_two`).
     pub into: Vec<(String, u32)>,
-    /// Each heap, and the DLLs holding its address (`top_two`).
+    /// Each heap, the process heap first, `HEAPS_MOST` at most, and the DLLs holding its address
+    /// (`top_two`).
     pub heaps: Vec<(HeapIs, Vec<(String, u32)>)>,
+    /// Past `HEAPS_MOST`: how many heaps more, and the DLLs holding any of their addresses.
+    pub others: Option<(usize, Vec<(String, u32)>)>,
     /// Bytes read and counted, and bytes there were to read.
     pub read: u64,
     pub total: u64,
@@ -175,7 +208,8 @@ pub struct Holders {
 }
 
 /// Scan `parts` (in address order): count what points into `span` and at each of `heaps` (an
-/// address and which heap it is). `read(at, buf)` fills `buf` from address `at` and gives how many
+/// address and which heap it is; the process heap is counted first, and past `HEAPS_MOST` the rest
+/// together). `read(at, buf)` fills `buf` from address `at` and gives how many
 /// bytes it read (`None` when it couldn't); `name(module)` gives a DLL's name for a line (`None`
 /// when Windows can't say); `clock()` gives the time since the scan began. Stops at `caps`.
 pub fn scan(
@@ -187,15 +221,18 @@ pub fn scan(
     mut name: impl FnMut(usize) -> Option<String>,
     mut clock: impl FnMut() -> Duration,
 ) -> Holders {
+    let mut heaps = heaps.to_vec();
+    heaps.sort_by_key(|&(_, which)| which != HeapIs::Process);
     let addrs: Vec<usize> = heaps.iter().map(|&(at, _)| at).collect();
+    let set = HeapSet::new(&addrs);
     let total = parts.iter().map(|p| p.size as u64).sum();
     let mut buf = vec![0u8; CHUNK];
-    // Each DLL's counts: its module, values into the span, values at each heap.
-    let mut tallies: Vec<(usize, u32, Vec<u32>)> = Vec::new();
+    // Each DLL's counts: its module, values into the span, values at each heap (the rest last).
+    let mut tallies: Vec<(usize, u32, [u32; HEAPS_MOST + 1])> = Vec::new();
     let (mut done, mut unread, mut stopped) = (0u64, 0u32, None);
     'parts: for p in parts {
         if tallies.last().is_none_or(|t| t.0 != p.module) {
-            tallies.push((p.module, 0, vec![0; addrs.len()]));
+            tallies.push((p.module, 0, [0; HEAPS_MOST + 1]));
         }
         let Some(t) = tallies.last_mut() else { break };
         let mut off = 0usize;
@@ -207,7 +244,7 @@ pub fn scan(
             let len = CHUNK.min(p.size - off);
             match read(p.base + off, &mut buf[..len]) {
                 Some(got) if got == len => {
-                    tally(&buf[..len], span, &addrs, &mut t.1, &mut t.2);
+                    tally(&buf[..len], span, &set, &mut t.1, &mut t.2);
                     done += len as u64;
                 }
                 _ => unread += 1,
@@ -229,15 +266,28 @@ pub fn scan(
     for t in tallies.iter().filter(|t| t.1 > 0) {
         into.push((named(t.0), t.1));
     }
-    let mut held = Vec::new();
-    for (i, &(_, which)) in heaps.iter().enumerate() {
+    let mut holding = |i: usize| {
         let mut list = Vec::new();
         for t in tallies.iter().filter(|t| t.2[i] > 0) {
             list.push((named(t.0), t.2[i]));
         }
-        held.push((which, top_two(list)));
+        top_two(list)
+    };
+    let held =
+        heaps.iter().take(HEAPS_MOST).enumerate().map(|(i, &(_, which))| (which, holding(i))).collect();
+    let more = heaps.len().saturating_sub(HEAPS_MOST);
+    let others = (more > 0).then(|| (more, holding(HEAPS_MOST)));
+    Holders {
+        into: top_two(into),
+        heaps: held,
+        others,
+        read: done,
+        total,
+        unread,
+        took: clock(),
+        stopped,
+        caps,
     }
-    Holders { into: top_two(into), heaps: held, read: done, total, unread, took: clock(), stopped, caps }
 }
 
 /// "Memory holders (<when>): the allocation that grew most by game 3's start, 31 of 64 MB (+27 MB
@@ -273,6 +323,10 @@ pub fn line(when: &str, grown: Option<&Grown>, against: Against, h: &Holders) ->
             HeapIs::Process => "the process heap".to_string(),
             HeapIs::Other(k) => format!("heap {k}"),
         };
+        parts.push(format!("{name} from {}", from(list)));
+    }
+    if let Some((more, list)) = &h.others {
+        let name = if *more == 1 { "the other heap".to_string() } else { format!("the other {more} heaps") };
         parts.push(format!("{name} from {}", from(list)));
     }
     let mut read = format!("{} MB of DLL data read in {} ms", mb(h.read), ms(h.took));
@@ -322,16 +376,56 @@ mod tests {
             0x50_0000,
             7,
         ]);
-        let (mut into, mut at) = (0, [0u32; 2]);
+        let heaps = HeapSet::new(&heaps);
+        let (mut into, mut at) = (0, [0u32; HEAPS_MOST + 1]);
         tally(&chunk, Some(span), &heaps, &mut into, &mut at);
         assert_eq!(into, 2, "the first byte and the last byte in, one past and one before out");
-        assert_eq!(at, [2, 1]);
-        let (mut into, mut at) = (0, [0u32; 2]);
+        assert_eq!(at, [2, 1, 0, 0, 0, 0, 0, 0, 0]);
+        let (mut into, mut at) = (0, [0u32; HEAPS_MOST + 1]);
         tally(&chunk, None, &heaps, &mut into, &mut at);
-        assert_eq!((into, at), (0, [2, 1]), "no span: heaps only");
-        let (mut into, mut at) = (0, [0u32; 2]);
+        assert_eq!((into, &at[..2]), (0, &[2, 1][..]), "no span: heaps only");
+        let (mut into, mut at) = (0, [0u32; HEAPS_MOST + 1]);
         tally(&chunk[..12], Some(span), &heaps, &mut into, &mut at);
         assert_eq!(into, 0, "a tail under 8 bytes is left");
+    }
+
+    #[test]
+    fn past_eight_heaps_the_rest_are_counted_together() {
+        let addrs: Vec<usize> = (1..=10).map(|k| k * 0x10_0000).collect();
+        let heaps = HeapSet::new(&addrs);
+        let chunk = words(&[0x10_0000, 0x80_0000, 0x90_0000, 0xA0_0000, 0xA0_0000, 0xB0_0000]);
+        let (mut into, mut at) = (0, [0u32; HEAPS_MOST + 1]);
+        tally(&chunk, None, &heaps, &mut into, &mut at);
+        assert_eq!(at, [1, 0, 0, 0, 0, 0, 0, 1, 3], "heap 1, heap 8, then heaps 9 and 10 as one");
+    }
+
+    #[test]
+    fn the_process_heap_comes_first_and_heaps_past_eight_are_one_count() {
+        // Ten heaps; the process heap is the tenth Windows lists.
+        let heaps: Vec<(usize, HeapIs)> = (1..=10usize)
+            .map(|k| (k * 0x10_0000, if k == 10 { HeapIs::Process } else { HeapIs::Other(k as u8) }))
+            .collect();
+        let parts = [ScanPart { module: 0xA000, base: 0xA000_0000, size: CHUNK }];
+        let starts =
+            HashMap::from([(0xA000_0000, vec![0xA0_0000, 0x90_0000, 0x90_0000, 0x80_0000, 0x10_0000])]);
+        let read = reader(starts, vec![], vec![]);
+        let h = scan(&parts, None, &heaps, ScanCaps::REAL, read, |_| Some("a.dll".into()), clock_at(vec![0]));
+        let order: Vec<HeapIs> = h.heaps.iter().map(|x| x.0).collect();
+        let mut first = vec![HeapIs::Process];
+        first.extend((1..=7).map(HeapIs::Other));
+        assert_eq!(order, first);
+        assert_eq!((&h.heaps[0].1, &h.heaps[1].1), (&vec![("a.dll".into(), 1)], &vec![("a.dll".into(), 1)]));
+        assert_eq!(h.others, Some((2, vec![("a.dll".into(), 3)])), "heaps 8 and 9: one and two");
+        let few = scan(
+            &parts,
+            None,
+            &heaps[..3],
+            ScanCaps::REAL,
+            reader(HashMap::new(), vec![], vec![]),
+            |_| None,
+            clock_at(vec![0]),
+        );
+        assert_eq!(few.others, None);
     }
 
     #[test]
@@ -522,6 +616,7 @@ mod tests {
         let h = Holders {
             into: vec![("nvoglv64.dll".into(), 6), ("opengl32.dll".into(), 1)],
             heaps: vec![(HeapIs::Process, vec![("ntdll.dll".into(), 3)]), (HeapIs::Other(2), vec![])],
+            others: None,
             read: 21 * MB,
             total: 21 * MB,
             unread: 0,
@@ -557,5 +652,12 @@ mod tests {
             line("a second after game 3's end", None, gone, &h)
                 .contains(": the allocation that grew most by game 3's start is gone;")
         );
+        let others = Holders { others: Some((2, vec![("a.dll".into(), 3)])), ..h.clone() };
+        assert!(
+            line("x", None, gone, &others)
+                .contains("; heap 2 from no DLL; the other 2 heaps from a.dll (3); 21 MB")
+        );
+        let other = Holders { others: Some((1, vec![])), ..h.clone() };
+        assert!(line("x", None, gone, &other).contains("; the other heap from no DLL; 21 MB"));
     }
 }
