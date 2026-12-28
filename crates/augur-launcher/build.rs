@@ -1,6 +1,7 @@
 //! Gives augur.exe, the launcher, Augur's icon and version info when building for Windows: the
-//! file people download and double-click. The resource script is the app's
-//! (crates/shared/windows_resources.rs); without zig the build carries on without them.
+//! file people download and double-click. The resource script is shared with the app
+//! (crates/shared/windows_resources.rs) and compiled with `zig rc`; without zig the build carries on
+//! without them.
 
 use std::env;
 

@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 
-/// Writes `<name>.rc` into OUT_DIR for `exe`, with the icon at `ico` (parts of a path under the crate's
-/// folder), compiles it to `<name>.res` and gives that file's path.
+/// Writes `<name>.rc` into OUT_DIR for `exe`, with the icon at `ico` (parts of a path relative to the
+/// crate's folder, CARGO_MANIFEST_DIR), compiles it to `<name>.res` and gives that file's path.
 pub fn compile(ico: &[&str], name: &str, exe: &str) -> Result<PathBuf, String> {
     let out_dir = PathBuf::from(env::var("OUT_DIR").map_err(|e| e.to_string())?);
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").map_err(|e| e.to_string())?);
