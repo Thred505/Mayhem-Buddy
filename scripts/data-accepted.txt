@@ -22,6 +22,7 @@ skip_auto: no auto entry is called auto-taliyah-eureka-one-hit-wonder any more
 skip_auto: no auto entry is called auto-aurora-don-t-blink-shadow-runner any more
 skip_auto: no auto entry is called auto-yasuo-tank-it-or-leave-it-critical-healing any more
 skip_auto: no auto entry is called auto-varus-master-of-duality-thread-the-needle any more
+skip_auto: no auto entry is called auto-lillia-infinite-recursion-one-hit-wonder any more
 
 # No name fits Corki's chain on a card's note, so it stays out.
 auto-corki-jeweled-gauntlet-draw-your-sword: no name fits a card's note; left out
@@ -34,3 +35,6 @@ review: Start: Nasus (AP) wins more with AD: Long Sword, Guardian's Blade (#) ov
 review: Start: Kalista (AD) wins more with AP: Boots, Amplifying Tome, Scout's Slingshot (#) over Pickaxe, Dagger ×# (#)
 shared auto-galio-soul-eater-infinite-recursion ~ durand-shield: Infinite Recursion, Steel Your Heart
 shared auto-syndra-eureka-recursion ~ one-big-spell: Recursion, Infinite Recursion
+
+# Volibear's Start leans to AD over his AP build; the Start stays as the data has it (read 2026-12-25).
+review: Start: Volibear (AP) wins more with AD: Pickaxe, Dagger ×# (#) over Dagger ×#, Aether Wisp (#)
