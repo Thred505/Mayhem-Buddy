@@ -76,8 +76,8 @@ pub enum Event {
     },
     /// A click on card `slot` made after an unread look, once the cards had gone from view since
     /// card `earlier.slot` was chosen (or clicked as they went) and before they were read in view
-    /// `TENTATIVE_READS` times: that card stays chosen (or the card clicked as they went), as firm or
-    /// tentative as it was.
+    /// `TENTATIVE_READS` times: that card stays chosen, as firm or tentative as it was, and one clicked as
+    /// they went stays the card the cards went with.
     Kept {
         slot: usize,
         x: i32,
@@ -228,7 +228,8 @@ struct Screen {
     chosen: Option<usize>,
     /// Reads left before a tentative choice is dropped; 0 for a firm one (or none).
     tentative: u8,
-    /// Looks since the card chosen was clicked (with none chosen, since a click as the cards went).
+    /// Looks since the last click that chose a card or, with none chosen, was made as the cards went (before
+    /// either, since the cards came up).
     since: Looks,
     /// Looks without the cards since the last read.
     misses: u8,
@@ -364,7 +365,8 @@ impl Screen {
     }
 
     /// The clicks pending, on these cards: each chooses as it would have when it was made, with the looks
-    /// counted then (`Event::Kept`, or a tentative `Event::Chose`).
+    /// counted then (`Event::Kept`, or a tentative `Event::Chose`), save that a click as the cards went no
+    /// longer stands once a look reads them or at the long unread close.
     fn resolve(&mut self) -> Vec<Event> {
         let (now, mut base) = (self.since, Looks::default());
         let mut out = Vec::new();
@@ -1669,9 +1671,9 @@ mod tests {
     #[test]
     fn the_logged_shard_clicks_stay_chosen_and_the_card_picked_is_the_pick() {
         // The 14 shard clicks in the PC logs of 2026-12-21, -22 and -24: the card picked in view, then each
-        // click on the shards with the looks since the pick as the log gives them (read, unread, without cards).
-        // Looks without cards come before the unread ones: the last look before each click was unread. The
-        // fifth screen's first click came one look without cards after the pick.
+        // click on the shards with the looks since the pick as the log gives them (read, unread, without
+        // cards). Looks without cards come before the unread ones: the last look before each click was
+        // unread. The fifth screen's first click came one look without cards after the pick.
         let l = |read, unread, gone| Looks { read, unread, gone };
         let screens: [(usize, &[(usize, Looks)]); 9] = [
             (1, &[(2, l(0, 9, 3))]),
@@ -2713,8 +2715,14 @@ mod tests {
         }
         assert_eq!(t.seen(&DEF, frames()), vec![Event::ChoiceDropped(1)]);
         assert_eq!(t.picks(), &[Pick::Known(1)]);
-        // With no look without the first set after that click, card 1 doesn't stand: the click goes back to
-        // the first set, whose pick becomes card 2, as for a chosen card.
+        // With no look without the first set after that click, card 1 doesn't stand. The next set read and
+        // gone: the click was its pick, as after a choice.
+        let mut t = gone_then_clicked(0);
+        t.seen(&DEF, frames());
+        assert_eq!(close_cards(&mut t), vec![Event::Picked(5)], "the next set read and gone: its pick");
+        assert_eq!(t.picks(), &[Pick::Known(1), Pick::Known(5)]);
+        // With the next set staying up, the click goes back to the first set, whose pick becomes card 2, as
+        // for a chosen card.
         let mut t = gone_then_clicked(0);
         assert_eq!(
             t.seen(&DEF, frames()),
