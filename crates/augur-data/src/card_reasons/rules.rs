@@ -251,14 +251,15 @@ impl Rules {
     fn kit_line(&self, kind: Kind, id: i64, c: &Champion) -> Option<String> {
         if let Some(&(item, name)) = self.upgrades.get(&id) {
             let built = c.has_core(item);
+            let words = item_words(name);
             match kind {
                 Kind::Strong if built => {
-                    return fit(&[format!("Upgrades your {name}"), "Upgrades an item in your build".into()]);
+                    return fit(&[format!("Upgrades your {words}"), "Upgrades an item in your build".into()]);
                 }
                 Kind::Weak if !built => {
                     return fit(&[
-                        format!("No {name} in your core build"),
-                        format!("No {name} in your build"),
+                        format!("No {words} in your core build"),
+                        format!("No {words} in your build"),
                     ]);
                 }
                 _ => {}
@@ -270,6 +271,11 @@ impl Rules {
         };
         table.get(&id)?.iter().find(|case| (case.when)(c)).and_then(|case| case.say.text(c))
     }
+}
+
+/// An item's name as a line says it after "your" or "No": "The Collector" reads "Collector".
+fn item_words(name: &str) -> &str {
+    name.strip_prefix("The ").unwrap_or(name)
 }
 
 fn slot_line(s: Slot, kind: SlotKind, c: &Champion) -> Option<String> {
@@ -807,5 +813,17 @@ mod tests {
             said(Strong, &c, 2018, casts, 0.08),
             line("casts_mage", "More casts of your short spells")
         );
+    }
+
+    #[test]
+    fn an_item_called_the_something_reads_without_its_article() {
+        let mut c = champion(1, "Test", &["marksman"], Damage::Ad, Kit::default());
+        let none = AugmentFacts::default();
+        assert_eq!(
+            said(Weak, &c, 1320, none.clone(), 0.1),
+            line("aug_kit", "No Collector in your core build")
+        );
+        c.core = vec![item(6676, "The Collector")];
+        assert_eq!(said(Strong, &c, 1320, none, 0.1), line("aug_kit", "Upgrades your Collector"));
     }
 }
