@@ -201,6 +201,7 @@ impl OverlayWindow {
         for _ in 0..2 {
             unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE) }
                 .map_err(|e| code(&e))?;
+            crate::counts::resized();
             got = self.client().map_err(|e| code(&e))?;
             if place::covers(got, client) {
                 self.clip(client);
@@ -262,6 +263,9 @@ impl OverlayWindow {
                 let _ = ShowWindow(hwnd, SW_HIDE);
                 SetWindowPos(hwnd, None, 0, 0, 1, 1, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE).is_ok()
             };
+            if shrunk {
+                crate::counts::resized();
+            }
             (self.shown, self.placed) = (false, None);
             // A shrink that failed sent no resize: the next hide tries again.
             self.sized &= !shrunk;

@@ -23,6 +23,9 @@ mod api_fail;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod api_log;
 mod check;
+// Counted by the Windows app's windows and requests; on Linux its tests only.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod counts;
 // Used by the Windows overlay window; on Linux its tests only.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod exclude;

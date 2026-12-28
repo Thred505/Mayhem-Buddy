@@ -170,6 +170,7 @@ pub fn run(
                 options_shown: false,
                 place,
                 place_shown: false,
+                overlay_made: false,
             }))
         }),
     )
@@ -204,6 +205,8 @@ struct App {
     place: Arc<Mutex<PlaceWindow>>,
     /// Whether this window's last pass showed the box window.
     place_shown: bool,
+    /// Whether the overlay window was asked for yet: it's made once, at the first pass.
+    overlay_made: bool,
 }
 
 /// The Options window across passes, on the UI thread. Locks: PlaceWindow's, then this one, then
@@ -253,6 +256,7 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        crate::counts::passed();
         // The clear is see-through, for the overlay, so this window paints its own body. Past its
         // edges, so the fill's anti-aliased fringe falls outside the window.
         ui.painter().rect_filled(ui.ctx().viewport_rect().expand(2.0), 0.0, theme::BG);
@@ -288,6 +292,10 @@ impl App {
     /// The overlay window, on every pass from the first: egui makes a window during its parent's
     /// pass and closes one that a pass leaves out. Its own passes run `overlay_pass`.
     fn keep_overlay(&mut self, ctx: &egui::Context) {
+        if !self.overlay_made {
+            self.overlay_made = true;
+            crate::counts::window_made();
+        }
         // Found, and made safe, while it's still hidden; and a window that never came gets said.
         let now = Instant::now();
         let (failed, excluded, waiting) = {
@@ -308,8 +316,12 @@ impl App {
         // egui close it, and its GL memory goes with it.
         let lobby = Shared::lock(&self.shared).lobby.is_some();
         if lobby {
+            if !self.spells_shown {
+                crate::counts::window_made();
+            }
             let (shared, spells, icons) = (self.shared.clone(), self.spells.clone(), self.icons.clone());
             ctx.show_viewport_deferred(spells_id(), spells_viewport(), move |ui, _| {
+                crate::counts::passed();
                 lock(&spells).pass(ui, &shared, &icons);
             });
             // A window made in this pass gets its first pass from this, not only from the resize
@@ -339,6 +351,9 @@ impl App {
     /// memory goes with it.
     fn keep_options(&mut self, ctx: &egui::Context) {
         let open = Shared::lock(&self.shared).options_open;
+        if open && !self.options_shown {
+            crate::counts::window_made();
+        }
         self.options_shown = open;
         if !open {
             lock(&self.options).content = None;
@@ -366,10 +381,14 @@ impl App {
             let placing = options.content.as_ref().is_some_and(Options::placing);
             box_shows(placing, Shared::lock(&self.shared).view.status)
         };
+        if shows && !self.place_shown {
+            crate::counts::window_made();
+        }
         self.place_shown = shows;
         if shows {
             let (state, place, shared) = (self.options.clone(), self.place.clone(), self.shared.clone());
             ctx.show_viewport_deferred(place_id(), place_viewport(), move |ui, _| {
+                crate::counts::passed();
                 lock(&place).pass(ui, &state, &shared);
             });
             if lock(&self.place).awaited() {
@@ -390,6 +409,7 @@ fn overlay_pass(
     overlay: &Mutex<OverlayState>,
     icons: &Mutex<ItemIcons>,
 ) {
+    crate::counts::passed();
     // The lock goes before any Win32 call or painting.
     let (drawn, new_icons) = {
         let mut shared = Shared::lock(shared);
@@ -445,6 +465,7 @@ fn options_pass(
     logs: &Path,
     log: &mpsc::Sender<String>,
 ) {
+    crate::counts::passed();
     let now = Instant::now();
     // What it shows, copied, so the workers can publish while it paints.
     let (view, save_failed) = {

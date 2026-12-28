@@ -100,6 +100,7 @@ fn with_memory() -> Counted {
             },
         ],
         shown: vec![],
+        counts: Some(crate::counts::Counts { windows: 3, resizes: 120, passes: 4000, connections: 300 }),
         heap: Some((61 * mb, 70 * mb)),
         heaps: 3,
         handles: 412,
@@ -1284,13 +1285,13 @@ fn fifty_games_with_restarts_stay_bounded() {
     let growth: Vec<(u64, u64)> = sizes.windows(2).zip(1..).map(|(w, g)| (g, w[1] - w[0])).collect();
     // At most this many bytes of augur.log a game: 2304, plus 80 for `Card reader time: …`, 170
     // for `Game data: …` (165 measured, with its `, 1 refused`), 80 for where the game's two card
-    // clicks landed (`at x …, y … of the game window`), and the memory lines: 560 for `Memory at
+    // clicks landed (`at x …, y … of the game window`), and the memory lines: 630 for `Memory at
     // the game's start`, 120 for `OCR engine for this game`, 190 for `Resources at the game's end`,
-    // 210 for `Trim at the game's end`, 510 for `Memory after the trim` and 510 for `Memory a second
-    // after the game's end` (553, 117, 186, 174, 506 and 505 measured, each walk with its five
-    // largest allocations), and 160 for `Cards hidden: …` and `Mouse hook: …`, measured on their
-    // short forms (no hide, no mouse events: 40 and 58).
-    let most = 2304 + 80 + 170 + 80 + 560 + 120 + 190 + 210 + 510 + 510 + 160;
+    // 210 for `Trim at the game's end`, 590 for `Memory after the trim` and 590 for `Memory a second
+    // after the game's end` (628, 117, 186, 174, 581 and 580 measured, each walk with its five
+    // largest allocations and the counts so far), and 160 for `Cards hidden: …` and `Mouse hook: …`,
+    // measured on their short forms (no hide, no mouse events: 40 and 58).
+    let most = 2304 + 80 + 170 + 80 + 630 + 120 + 190 + 210 + 590 + 590 + 160;
     for restart in [false, true] {
         let kind: Vec<(u64, u64)> =
             growth.iter().copied().filter(|(g, _)| (g % 10 == 0) == restart).collect();

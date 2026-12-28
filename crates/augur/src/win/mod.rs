@@ -260,6 +260,7 @@ pub fn memory() -> crate::resources::Memory {
     }
     m.atlas = crate::resources::atlas();
     m.overlay = overlay::seen();
+    m.counts = Some(crate::counts::now());
     m.read = started.elapsed();
     m
 }

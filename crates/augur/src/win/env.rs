@@ -32,6 +32,7 @@ impl Env for WinEnv {
     }
 
     fn lcu(&mut self, lock: &Lockfile, path: &str) -> Result<Response, String> {
+        crate::counts::connected();
         // A game's match history is big and read only after the game, so it gets the long
         // deadline. The other reads are small, and the game loop waits on each.
         let deadline = if path.starts_with("/lol-match-history/") { SLOW } else { QUICK };
@@ -39,10 +40,12 @@ impl Env for WinEnv {
     }
 
     fn lcu_patch(&mut self, lock: &Lockfile, path: &str, json: &str) -> Result<Response, String> {
+        crate::counts::connected();
         self.api.patch(lock.port, path, Some(&lock.password), json, QUICK)
     }
 
     fn live(&mut self, path: &str) -> Result<Response, String> {
+        crate::counts::connected();
         self.api.get(LIVE_PORT, path, None, QUICK)
     }
 

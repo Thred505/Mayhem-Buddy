@@ -226,6 +226,8 @@ pub struct Memory {
     pub found: Vec<crate::walk::Allocation>,
     /// Its largest allocations as named by `allocs::Allocs::see`; empty until then.
     pub shown: Vec<crate::allocs::Shown>,
+    /// This run's counts when this was read (`counts::now`); `None` off Windows.
+    pub counts: Option<crate::counts::Counts>,
     /// The process heap: bytes in use and bytes it holds committed. `None` when Windows can't say.
     pub heap: Option<(u64, u64)>,
     /// Heaps in the process; 0 when Windows can't say.
@@ -244,8 +246,9 @@ pub struct Memory {
 }
 
 impl Memory {
-    /// The views, in the lines' order: the walk, Task Manager's figure, the process heap, the counts,
-    /// and with `ui` the font atlas and the overlay: the UI thread's.
+    /// The views, in the lines' order: the walk, its largest allocations, Task Manager's figure, the
+    /// process heap, the counts, what the windows and requests have done so far, and with `ui` the font
+    /// atlas and the overlay: the UI thread's.
     pub fn parts(&self, ui: bool) -> Vec<String> {
         let mut parts = Vec::new();
         // The walk: nothing when it found nothing.
@@ -284,6 +287,9 @@ impl Memory {
             .collect();
         if !counts.is_empty() {
             parts.push(counts.join(", "));
+        }
+        if let Some(c) = &self.counts {
+            parts.push(c.part());
         }
         if ui {
             parts.push(match self.atlas {
@@ -448,6 +454,7 @@ mod tests {
             big: 3,
             found: vec![],
             shown: vec![],
+            counts: None,
             heap: Some((61 * MB, 70 * MB)),
             heaps: 3,
             handles: 412,
@@ -770,5 +777,13 @@ mod tests {
             "Memory after the trim: 111 MB private in all, the largest blocks 20, 8, 4, 2 and 2 MB (3 of 4 MB or more); the largest allocation 38 of 64 MB (since the windows); the heap uses 61 MB"
         ), "{}", m.line(None));
         assert!(!memory().line(None).contains("allocation"));
+    }
+
+    #[test]
+    fn the_counts_come_after_the_heaps_and_handles() {
+        let counts = crate::counts::Counts { windows: 3, resizes: 120, passes: 4000, connections: 300 };
+        let m = Memory { counts: Some(counts), ..memory() };
+        assert!(m.line(None).contains("; 3 heaps, 412 handles; so far 3 windows made, 120 resizes, 4000 passes drawn and 300 connections; font atlas"), "{}", m.line(None));
+        assert!(m.line_as("Memory before Windows OCR").contains("; so far 3 windows made"));
     }
 }

@@ -689,6 +689,7 @@ fn split() -> Memory {
         big: 1,
         found: vec![],
         shown: vec![],
+        counts: None,
         heap: Some((61 * MB, 70 * MB)),
         heaps: 3,
         handles: 412,
