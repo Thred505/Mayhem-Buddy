@@ -2,7 +2,6 @@
 
 use crate::fetch::Fetch;
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Mutex;
 
 /// Serves fixed bodies by URL and records every URL asked for. Unknown URLs fail like a 404. It
@@ -159,7 +158,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         /// Gives `locked` its write bit back when it drops: declared after the folder's guard, it
         /// drops first, so a failing assert can't leave a folder nobody can remove.
-        struct Unlock(PathBuf);
+        struct Unlock(std::path::PathBuf);
         impl Drop for Unlock {
             fn drop(&mut self) {
                 let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
