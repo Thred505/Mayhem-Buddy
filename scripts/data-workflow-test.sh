@@ -232,6 +232,7 @@ ft=$(grep -oE 'curl [^|]*--max-time [0-9]+ "\$raw/' "$here/data-publish.sh" | gr
 nf=$(find "$here/../data" -type f | grep -c .)
 pt=$(awk -F'\t' '$1 == "publish" && $2 == 0 && $3 == "key" && $4 ~ /^    timeout-minutes: / { sub(/^ +timeout-minutes: */, "", $4); print $4 }' "$view")
 none "the workflow leaves the read-back deadline alone" "$(grep -n 'READBACK_SECONDS' "$wf" || true)"
+none "the workflow leaves DATA_TESTS unset: the Action runs the full tests" "$(grep -n 'DATA_TESTS' "$wf" || true)"
 if [[ $rb =~ ^[0-9]+$ && $ft =~ ^[0-9]+$ && $nf -gt 0 && $pt =~ ^[0-9]+$ ]] &&
   ((pt * 60 >= rb + 2 * nf * ft + 300)); then
   ok

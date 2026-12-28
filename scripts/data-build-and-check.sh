@@ -6,13 +6,20 @@
 # inputs it was made from. The tests are cargo's and the script suites CI runs (scripts/script-tests.sh),
 # on the data this build made.
 # <report-dir> is an absolute path outside the checkout (a directory inside it would dirty the tree).
-# Env: CARGO_TARGET_DIR, AUGUR_DATA_BIN (the built binary), DECIDE_WHY (written to why.txt).
+# Env: CARGO_TARGET_DIR, AUGUR_DATA_BIN (the built binary), DECIDE_WHY (written to why.txt), DATA_TESTS: unset or
+# "all", the tests CI runs, as the Data workflow does; "crates", only augur-core's and augur-data's, for a local
+# run under one cargo job (scripts/data-preview.sh --tests crates).
 # Tests: bash scripts/data-build-and-check-test.sh
 set -uo pipefail
 r=${1:?usage: $0 <report-dir> <indexes-script>}
 ix=${2:?usage: $0 <report-dir> <indexes-script>}
 [[ $r == /* ]] || {
   echo "the report directory must be an absolute path" >&2
+  exit 2
+}
+tests=${DATA_TESTS:-all}
+[[ $tests == all || $tests == crates ]] || {
+  echo "DATA_TESTS must be all or crates, not: $tests" >&2
   exit 2
 }
 before="" snap=""
@@ -71,7 +78,11 @@ if [[ $(cat "$r/build.exit") == 0 ]]; then
   COVER_DATA="$root/data" COVER_BEFORE="$before" COVER_OUT="$r/coverage.txt" \
     cargo test --locked -p augur-data --test coverage -- --ignored > "$r/coverage.log" 2>&1
   echo $? > "$r/coverage.exit"
-  { cargo test --locked --workspace && bash scripts/script-tests.sh; } > "$r/tests.txt" 2>&1
+  if [[ $tests == all ]]; then
+    { cargo test --locked --workspace && bash scripts/script-tests.sh; } > "$r/tests.txt" 2>&1
+  else
+    { cargo test --locked -p augur-core && cargo test --locked -p augur-data; } > "$r/tests.txt" 2>&1
+  fi
   echo $? > "$r/tests.exit"
   if diff -r "$snap" data > /dev/null; then echo same; else echo changed; fi > "$r/same-after-tests.txt"
   scripts/data-guards.sh message "$before" data > "$r/message.txt"

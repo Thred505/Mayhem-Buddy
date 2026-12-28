@@ -36,7 +36,7 @@ build)
 test)
   if [[ \$* == *"--test coverage"* ]]; then
     cp "$fix/coverage.txt" "\$COVER_OUT"
-  elif [[ \$* == *"--workspace"* ]]; then
+  elif [[ \$* == *"--workspace"* || \$* == *"-p augur-core"* || \$* == *"-p augur-data"* ]]; then
     [[ -n \${FAKE_TOUCH:-} ]] && echo >> data/styles.json
     if [[ -n \${FAKE_TESTS_FAIL:-} ]]; then echo "test result: FAILED. 0 passed; 1 failed"; exit 101; fi
     echo "test result: ok. 1 passed"
@@ -119,7 +119,8 @@ STUB
 run() {
   local d="$tmp/$1"
   shift
-  (cd "$d/repo" && env PATH="$fakes:$PATH" AUGUR_DATA_BIN="$fakes/augur-data" FAKE_LOG="$d/cargo.log" \
+  # -u first: env reads its options before the assignments, and "$@" may set DATA_TESTS again.
+  (cd "$d/repo" && env -u DATA_TESTS PATH="$fakes:$PATH" AUGUR_DATA_BIN="$fakes/augur-data" FAKE_LOG="$d/cargo.log" \
     FAKE_COUNT="$d/count" DECIDE_WHY="a new patch" "$@" \
     bash scripts/data-build-and-check.sh "$d/report" "$fakes/indexes.sh" > "$d/out.txt" 2> "$d/err.txt"
   echo $? > "$d/code.txt")
@@ -158,6 +159,20 @@ check "the cargo runs are locked and crate-scoped" bash -c "grep -q 'build --rel
 check "the script suites run once, after cargo's tests" bash -c "
   [[ \$(grep -c '^script-tests\$' '$tmp/clean/cargo.log') == 1 ]] &&
   [[ \$(grep -n -e '^test --locked --workspace' -e '^script-tests\$' '$tmp/clean/cargo.log' | cut -d: -f2 | tr '\n' ' ') == 'test --locked --workspace script-tests ' ]]"
+
+# 1b. DATA_TESTS=crates: the two crates' tests instead of the workspace's and the script suites.
+mk crates && run crates DATA_TESTS=crates
+expect "crates run exits 0" "$(code crates)" 0 "$(cat "$tmp/crates/err.txt")"
+expect "crates run says publish" "$(verdict crates)" publish "$(cat "$tmp/crates/report/report.md" 2> /dev/null)"
+check "crates: augur-core then augur-data, no workspace, no suites" bash -c "
+  [[ \$(grep -e '^test --locked -p augur-core\$' -e '^test --locked -p augur-data\$' -e '--workspace' -e '^script-tests\$' \
+    '$tmp/crates/cargo.log' | tr '\n' ' ') == 'test --locked -p augur-core test --locked -p augur-data ' ]]"
+
+# 1c. Any other value stops before anything is fetched or built.
+mk badtests && run badtests DATA_TESTS=workspace
+expect "a bad DATA_TESTS exits 2" "$(code badtests)" 2
+check "a bad DATA_TESTS says so" grep -q 'DATA_TESTS must be all or crates' "$tmp/badtests/err.txt"
+check "a bad DATA_TESTS runs no cargo and writes no report" bash -c "[[ ! -s '$tmp/badtests/cargo.log' && ! -e '$tmp/badtests/report' ]]"
 
 # 2. A dirty checkout is exit 2, with nothing built.
 mk dirty && echo x >> "$tmp/dirty/repo/README.md" && run dirty
