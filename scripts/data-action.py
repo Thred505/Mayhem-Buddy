@@ -78,8 +78,9 @@ def stop_key(line, tree):
 # What the published data is built from in this repo, besides the sources: the hand files, and the code that
 # builds it: augur-data and the crates it builds on (augur-core, whose types it writes; augur-ui, whose note fit
 # and fonts name the autos), plus Cargo.lock's crates from outside the repo. Tests, test data and docs sit
-# outside these paths. The root Cargo.toml counts (its workspace dependencies and features) but for its
-# workspace version line, and Cargo.lock's entries for our own crates are left out: every release moves those.
+# outside these paths. The root Cargo.toml counts (its workspace dependencies, features and release profile) but
+# for its workspace version line, which every release moves, its dev and test profiles, which the --release build
+# doesn't read, and its comments; Cargo.lock's entries for our own crates are left out too: every release moves those.
 # The workflow's own scripts and its pinned toolchain aren't inputs: a change there that should rebuild the
 # data needs a forced run. The build writes the record (INPUTS_FILE); decide compares main's with it.
 # data-action-test.py's InputSet checks this list against the crates' Cargo.toml and HAND_FILES.
@@ -96,13 +97,22 @@ def outside_crates(lock):
     return "\n\n".join(b.strip("\n") for b in lock.split("\n\n") if b.startswith("[[package]]") and "\nsource = " in b)
 
 
+# Tables only debug and test builds read: the data is built with --release.
+DEV_TABLE = re.compile(r"\[profile\.(dev|test)(\.[^\]]+)?\]")
+
+
 def root_manifest(text):
-    """The root Cargo.toml without [workspace.package]'s version line, which every release moves."""
+    """The root Cargo.toml without what can't change the data: [workspace.package]'s version line, which every
+    release moves; the [profile.dev…] and [profile.test…] tables, which only debug and test builds read; and
+    comment-only and blank lines."""
     out, section = [], ""
     for line in text.splitlines():
+        s = line.strip()
         if line.startswith("["):
-            section = line.strip()
-        elif section == "[workspace.package]" and line.startswith("version = "):
+            section = s.split("#", 1)[0].strip()
+        if not s or s.startswith("#") or DEV_TABLE.fullmatch(section):
+            continue
+        if section == "[workspace.package]" and line.startswith("version = "):
             continue
         out.append(line)
     return "\n".join(out)
@@ -110,7 +120,8 @@ def root_manifest(text):
 
 def inputs(repo):
     """sha256 over git's entries (mode, blob id, path) for INPUTS at HEAD, then HEAD's Cargo.lock entries for
-    crates from outside and its root Cargo.toml but the version: the commit's inputs, not the working tree's."""
+    crates from outside and its root Cargo.toml as root_manifest reads it: the commit's inputs, not the working
+    tree's."""
     git = ["git", "-C", repo]
     try:
         tree = subprocess.run([*git, "ls-tree", "-r", "-z", "--full-tree", "HEAD", "--", *INPUTS], capture_output=True)

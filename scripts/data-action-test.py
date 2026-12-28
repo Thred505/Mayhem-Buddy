@@ -372,11 +372,15 @@ LOCK = ('version = 4\n\n[[package]]\nname = "augur-data"\nversion = "{own}"\ndep
 ROOT_TOML = ('[workspace]\nmembers = ["crates/augur-data"]\n\n'
              '[workspace.package]\nversion = "{own}"\nedition = "2024"\n\n'
              '[workspace.dependencies]\nimage = {{ version = "0.25", features = ["{feat}"] }}\n')
+ROOT_PROFILES = ('[profile.release]\nlto = "thin"\n\n'
+                 '# Debug and test builds: some crates optimised.\n'
+                 '[profile.dev.package.egui]\nopt-level = {dev}\n'
+                 '[profile.test]\nopt-level = {test}\n')
 
 
 class Inputs(unittest.TestCase):
     """inputs: a sha256 over git's entries for INPUTS at HEAD, Cargo.lock's crates from outside the repo and the
-    root Cargo.toml but its version line."""
+    root Cargo.toml but its version line, its dev and test profiles and its comments."""
 
     FILES = {"crates/augur-data/src/main.rs": "fn main() {}\n", "crates/augur-data/Cargo.toml": "[package]\n",
              "crates/augur-data/tests/t.rs": "\n", "crates/augur-data/testdata/x.json": "{}\n",
@@ -463,6 +467,27 @@ class Inputs(unittest.TestCase):
         self.write(r, "Cargo.toml", ROOT_TOML.format(own="0.7.4", feat="jpeg"))
         self.commit(r)
         self.assertNotEqual(self.now(r), before, "a workspace dependency's features")
+
+    def test_dev_and_test_profiles_and_comments_are_not_inputs(self):
+        r = self.repo()
+        base = ROOT_TOML.format(own="0.7.3", feat="png")
+        self.write(r, "Cargo.toml", base + ROOT_PROFILES.format(dev=1, test=0))
+        self.commit(r)
+        before = self.now(r)
+        for text in (ROOT_PROFILES.format(dev=2, test=0), ROOT_PROFILES.format(dev=1, test=1),
+                     ROOT_PROFILES.format(dev=1, test=0).replace("some crates", "these crates") + "\n\n# more\n",
+                     ROOT_PROFILES.format(dev=1, test=0) + "[profile.dev]\ndebug = 1\n"
+                     "[profile.dev.build-override] # build scripts\nopt-level = 3\n"):
+            with self.subTest(text=text):
+                self.write(r, "Cargo.toml", base + text)
+                self.commit(r)
+                self.assertEqual(self.now(r), before)
+        self.write(r, "Cargo.toml", base + ROOT_PROFILES.format(dev=1, test=0).replace('"thin"', '"fat"'))
+        self.commit(r)
+        self.assertNotEqual(self.now(r), before, "[profile.release] counts")
+        self.write(r, "Cargo.toml", base + ROOT_PROFILES.format(dev=1, test=0) + "[profile.bench]\ndebug = 1\n")
+        self.commit(r)
+        self.assertNotEqual(self.now(r), before, "every other table counts")
 
     def test_the_commit_not_the_working_tree(self):
         r = self.repo()
