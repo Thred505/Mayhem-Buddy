@@ -101,8 +101,18 @@ impl Fetch for Http {
     }
 
     fn get_capped_within(&self, url: &str, max: u64, within: Duration) -> Result<Vec<u8>, String> {
-        let call = self.agent.get(url).config().timeout_global(Some(within.min(self.global))).build().call();
+        // The status is read here, not by ureq, so a 429's or 503's Retry-After isn't lost with the answer.
+        let call = (self.agent.get(url).config())
+            .timeout_global(Some(within.min(self.global)))
+            .http_status_as_error(false)
+            .build()
+            .call();
         let mut res = call.map_err(|e| format!("{url}: {e}"))?;
+        let status = res.status();
+        if status.is_client_error() || status.is_server_error() {
+            let wait = res.headers().get("retry-after").and_then(|v| v.to_str().ok());
+            return Err(status_error(url, status.as_u16(), wait));
+        }
         res.body_mut().with_config().limit(max).read_to_vec().map_err(|e| format!("{url}: {e}"))
     }
 }
@@ -161,6 +171,24 @@ impl Fetch for Deadline<'_> {
     }
 }
 
+/// A 4xx or 5xx answer in ureq's own words ("<url>: http status: 503"), and for a 429 or a 503 the wait the
+/// server asked for in whole seconds, when it gave one: "<url>: http status: 429 (retry after 30 s)". A date
+/// isn't read.
+pub fn status_error(url: &str, code: u16, retry_after: Option<&str>) -> String {
+    let status = ureq::Error::StatusCode(code);
+    let wait = matches!(code, 429 | 503).then(|| retry_after?.trim().parse::<u64>().ok()).flatten();
+    match wait {
+        Some(s) => format!("{url}: {status} (retry after {s} s)"),
+        None => format!("{url}: {status}"),
+    }
+}
+
+/// The wait `status_error` kept in an error text.
+pub fn retry_after(error: &str) -> Option<Duration> {
+    let (_, tail) = error.rsplit_once(" (retry after ")?;
+    tail.strip_suffix(" s)")?.parse().ok().map(Duration::from_secs)
+}
+
 pub fn text(bytes: Vec<u8>) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|e| format!("not UTF-8: {e}"))
 }
@@ -209,6 +237,63 @@ mod tests {
             }
         });
         (url, handle)
+    }
+
+    /// A loopback server that answers one request with `head` (a status line and headers, no body).
+    fn answer(head: &'static str) -> (String, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/f", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf);
+            let _ = s.write_all(head.as_bytes());
+        });
+        (url, handle)
+    }
+
+    #[test]
+    fn an_error_status_reads_in_ureqs_words_and_a_429_or_503_keeps_its_wait() {
+        let http = Http::unencrypted_for_tests(Timeouts::default());
+        for (head, tail) in [
+            ("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", "http status: 404"),
+            (
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "http status: 503",
+            ),
+            (
+                "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 30\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "http status: 429 (retry after 30 s)",
+            ),
+            (
+                "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 7\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "http status: 503 (retry after 7 s)",
+            ),
+            // Only a 429 or a 503 asks to come back later, and a date isn't read.
+            (
+                "HTTP/1.1 500 Internal Server Error\r\nRetry-After: 30\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "http status: 500",
+            ),
+            (
+                "HTTP/1.1 429 Too Many Requests\r\nRetry-After: Wed, 21 Oct 2026 07:28:00 GMT\r\nContent-Length: 0\r\n\
+                 Connection: close\r\n\r\n",
+                "http status: 429",
+            ),
+        ] {
+            let (url, server) = answer(head);
+            assert_eq!(http.get(&url).unwrap_err(), format!("{url}: {tail}"));
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn the_wait_reads_back_from_the_error_text() {
+        assert_eq!(retry_after(&status_error("u", 429, Some(" 30 "))), Some(Duration::from_secs(30)));
+        assert_eq!(retry_after(&status_error("u", 503, Some("0"))), Some(Duration::ZERO));
+        assert_eq!(retry_after(&status_error("u", 503, None)), None);
+        assert_eq!(retry_after(&status_error("u", 404, Some("30"))), None);
+        assert_eq!(retry_after("u: timeout: global"), None);
+        assert_eq!(status_error("u", 404, None), format!("u: {}", ureq::Error::StatusCode(404)));
     }
 
     #[test]

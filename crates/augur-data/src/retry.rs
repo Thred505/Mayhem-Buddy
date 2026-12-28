@@ -1,6 +1,7 @@
 //! The data tool's downloads. One build makes about 500 requests over ten minutes, so each one is
-//! tried up to three times, a few seconds apart, unless the server said no (a 4xx answer) or the
-//! body was over its cap. The app tries once per start, on purpose (augur-core `update`).
+//! tried up to three times, a few seconds apart (or as long as a 429 or 503 asks, up to a minute),
+//! unless the server said no (a 4xx answer) or the body was over its cap. The app tries once per
+//! start, on purpose (augur-core `update`).
 
 use augur_core::fetch::{Fetch, Timeouts};
 use std::time::Duration;
@@ -9,6 +10,8 @@ use std::time::Duration;
 pub const TRIES: u32 = 3;
 /// The wait before the second and the third try.
 pub const PAUSE: Duration = Duration::from_secs(5);
+/// The longest a server's Retry-After is waited for, so one file can't hold the build for long.
+pub const MAX_WAIT: Duration = Duration::from_secs(60);
 
 /// The app's limits, with ten minutes for a whole download: the string table is about 32 MiB.
 /// The 30 s limit on each read still drops a server that goes quiet.
@@ -20,6 +23,7 @@ pub fn timeouts() -> Timeouts {
 pub struct Retry<'a> {
     inner: &'a dyn Fetch,
     pause: Duration,
+    sleep: &'a dyn Fn(Duration),
 }
 
 impl<'a> Retry<'a> {
@@ -28,7 +32,18 @@ impl<'a> Retry<'a> {
     }
 
     pub fn with_pause(inner: &'a dyn Fetch, pause: Duration) -> Retry<'a> {
-        Retry { inner, pause }
+        Retry::with_sleep(inner, pause, &std::thread::sleep)
+    }
+
+    /// `with_pause` with its own clock for the waits, for tests.
+    pub fn with_sleep(inner: &'a dyn Fetch, pause: Duration, sleep: &'a dyn Fn(Duration)) -> Retry<'a> {
+        Retry { inner, pause, sleep }
+    }
+
+    /// The wait before the next try: what a 429 or 503 asked for (`fetch::retry_after`), at most
+    /// `MAX_WAIT`, and never less than the pause.
+    fn wait_after(&self, e: &str) -> Duration {
+        augur_core::fetch::retry_after(e).map_or(self.pause, |asked| asked.min(MAX_WAIT).max(self.pause))
     }
 
     fn tries(&self, once: impl Fn() -> Result<Vec<u8>, String>) -> Result<Vec<u8>, String> {
@@ -36,8 +51,9 @@ impl<'a> Retry<'a> {
         loop {
             match once() {
                 Err(e) if n < TRIES && !is_final(&e) => {
-                    println!("  {e}; trying again in {} s", self.pause.as_secs());
-                    std::thread::sleep(self.pause);
+                    let wait = self.wait_after(&e);
+                    println!("  {e}; trying again in {} s", wait.as_secs());
+                    (self.sleep)(wait);
                     n += 1;
                 }
                 done => return done,
@@ -59,7 +75,7 @@ impl Fetch for Retry<'_> {
 /// The server said no (a 4xx answer other than 408 or 429, which ask to come back later), or the
 /// body was over its cap: another try won't change it.
 pub fn is_final(e: &str) -> bool {
-    let status = e.rsplit_once("http status: ").and_then(|(_, n)| n.trim().parse::<u16>().ok());
+    let status = e.rsplit_once("http status: ").and_then(|(_, n)| n.get(..3)?.parse::<u16>().ok());
     matches!(status, Some(s) if (400..500).contains(&s) && s != 408 && s != 429)
         || e.contains("larger than request limit")
         || e.contains("-byte cap")
@@ -73,7 +89,7 @@ pub fn is_not_found(e: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
 
     /// Fails `fails` times with `error`, then serves "ok".
     struct Flaky {
@@ -138,6 +154,33 @@ mod tests {
         assert!(!is_not_found("u: http status: 403"));
         assert!(is_final(&format!("u: {}", ureq::Error::BodyExceedsLimit(10))));
         assert!(!is_final(&format!("u: {}", ureq::Error::HostNotFound)));
+        let kept = augur_core::fetch::status_error("u", 429, Some("9"));
+        assert_eq!(augur_core::fetch::retry_after(&kept), Some(Duration::from_secs(9)));
+    }
+
+    #[test]
+    fn a_429_or_503_waits_what_the_server_asked_up_to_a_minute_and_never_less_than_the_pause() {
+        for (error, waited) in [
+            ("u: http status: 429 (retry after 30 s)", 30),
+            ("u: http status: 503 (retry after 600 s)", 60),
+            ("u: http status: 503 (retry after 1 s)", 5),
+            ("u: http status: 503", 5),
+            ("u: io: connection reset", 5),
+        ] {
+            let waits = RefCell::new(Vec::new());
+            let sleep = |d: Duration| waits.borrow_mut().push(d);
+            let net = Flaky::new(1, error);
+            assert!(Retry::with_sleep(&net, PAUSE, &sleep).get("u").is_ok(), "{error}");
+            assert_eq!(*waits.borrow(), [Duration::from_secs(waited)], "{error}");
+        }
+    }
+
+    #[test]
+    fn a_final_status_is_read_from_its_three_digits() {
+        assert!(is_final("u: http status: 404"));
+        assert!(is_final("u: http status: 404 (retry after 3 s)"));
+        assert!(!is_final("u: http status: 429 (retry after 30 s)"));
+        assert!(!is_final("u: http status: 503 (retry after 30 s)"));
     }
 
     #[test]
