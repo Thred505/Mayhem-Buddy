@@ -1,6 +1,7 @@
 //! The data tool's downloads. One build makes about 500 requests over ten minutes, so each one is
 //! tried up to three times, a few seconds apart (or as long as a 429 or 503 asks, up to a minute),
-//! unless the server said no (a 4xx answer) or the body was over its cap. The app tries once per
+//! unless the server said no (a 4xx answer) or the body was over its cap. A JSON file's body that
+//! ends early is tried again too. The app tries once per
 //! start, on purpose (augur-core `update`).
 
 use augur_core::fetch::{Fetch, Timeouts};
@@ -46,10 +47,10 @@ impl<'a> Retry<'a> {
         augur_core::fetch::retry_after(e).map_or(self.pause, |asked| asked.min(MAX_WAIT).max(self.pause))
     }
 
-    fn tries(&self, once: impl Fn() -> Result<Vec<u8>, String>) -> Result<Vec<u8>, String> {
+    fn tries(&self, url: &str, once: impl Fn() -> Result<Vec<u8>, String>) -> Result<Vec<u8>, String> {
         let mut n = 1;
         loop {
-            match once() {
+            match once().and_then(|body| cut_short(url, &body).map_or(Ok(body), Err)) {
                 Err(e) if n < TRIES && !is_final(&e) => {
                     let wait = self.wait_after(&e);
                     println!("  {e}; trying again in {} s", wait.as_secs());
@@ -64,11 +65,26 @@ impl<'a> Retry<'a> {
 
 impl Fetch for Retry<'_> {
     fn get(&self, url: &str) -> Result<Vec<u8>, String> {
-        self.tries(|| self.inner.get(url))
+        self.tries(url, || self.inner.get(url))
     }
 
     fn get_capped(&self, url: &str, max: u64) -> Result<Vec<u8>, String> {
-        self.tries(|| self.inner.get_capped(url, max))
+        self.tries(url, || self.inner.get_capped(url, max))
+    }
+}
+
+/// A JSON file's body that ends before its value does (a close-delimited body cut short, or an
+/// empty one): an error another try can fix, naming the URL, so the Data workflow also reads it as
+/// transient. Only the URL's path says a body is JSON; any other parse error is left to its reader,
+/// which stops the build as a format change.
+fn cut_short(url: &str, body: &[u8]) -> Option<String> {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    if !path.ends_with(".json") {
+        return None;
+    }
+    match serde_json::from_slice::<serde::de::IgnoredAny>(body) {
+        Err(e) if e.is_eof() => Some(format!("{url}: the body ends early ({e})")),
+        _ => None,
     }
 }
 
@@ -181,6 +197,44 @@ mod tests {
         assert!(is_final("u: http status: 404 (retry after 3 s)"));
         assert!(!is_final("u: http status: 429 (retry after 30 s)"));
         assert!(!is_final("u: http status: 503 (retry after 30 s)"));
+    }
+
+    /// Serves `bodies` in turn.
+    struct Bodies(RefCell<Vec<&'static str>>, Cell<u32>);
+
+    impl Fetch for Bodies {
+        fn get(&self, _url: &str) -> Result<Vec<u8>, String> {
+            self.1.set(self.1.get() + 1);
+            Ok(self.0.borrow_mut().remove(0).as_bytes().to_vec())
+        }
+    }
+
+    #[test]
+    fn a_json_body_cut_short_is_tried_again_and_its_last_error_names_the_url() {
+        let u = "https://x.org/a/b.json?raw=1";
+        let quiet = |_: Duration| {};
+        let net = Bodies(RefCell::new(vec![r#"{"a": [1, 2"#, "", r#"{"a": [1, 2]}"#]), Cell::new(0));
+        assert_eq!(Retry::with_sleep(&net, PAUSE, &quiet).get(u).unwrap(), br#"{"a": [1, 2]}"#);
+        assert_eq!(net.1.get(), 3);
+        let net = Bodies(RefCell::new(vec![r#"{"a""#; 3]), Cell::new(0));
+        let err = Retry::with_sleep(&net, PAUSE, &quiet).get_capped(u, 100).unwrap_err();
+        assert!(err.starts_with(&format!("{u}: the body ends early (")), "{err}");
+        assert!(!is_final(&err));
+    }
+
+    #[test]
+    fn only_a_json_files_end_is_checked_and_other_parse_errors_pass_as_they_came() {
+        let quiet = |_: Duration| {};
+        for (u, body) in [
+            ("https://x.org/a.json", "<html>not json</html>"), // a format change: its reader says so
+            ("https://x.org/a.json", r#"{"a": 1} trailing"#),
+            ("https://x.org/refs?service=git-upload-pack", "001e# service"),
+            ("https://x.org/i.png", ""), // empty, but not JSON: its reader says what it is
+        ] {
+            let net = Bodies(RefCell::new(vec![body]), Cell::new(0));
+            assert_eq!(Retry::with_sleep(&net, PAUSE, &quiet).get(u).unwrap(), body.as_bytes(), "{u}");
+            assert_eq!(net.1.get(), 1, "{u}");
+        }
     }
 
     #[test]
