@@ -100,4 +100,7 @@ impl Env for WinEnv {
     fn trim_heaps(&mut self) -> Result<std::time::Duration, String> {
         super::trim_heaps()
     }
+    fn holders(&mut self, span: Option<crate::holders::Span>) -> Option<crate::holders::Holders> {
+        Some(super::holders::holders(span))
+    }
 }

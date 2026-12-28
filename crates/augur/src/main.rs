@@ -34,6 +34,9 @@ mod exclude;
 mod heap;
 #[cfg(test)]
 mod ui_soak;
+// The DLL scan's counting and its line; the Windows side reads. On Linux its tests only.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod holders;
 // Used by the game loop's reader; on Linux its tests only.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod ink;

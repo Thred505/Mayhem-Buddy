@@ -327,3 +327,22 @@ fn a_champion_select_in_another_queue_counts_as_idle() {
     assert!(lines.len() == 1 && lines[0].starts_with("Idle for 5 min: "), "{lines:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_idle_spell_scans_once_at_its_first_mark() {
+    let dir = logs_dir("idle-holders");
+    let ocr = FakeOcr(Some(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv { holders: Some(crate::holders::Holders::default()), ..idle_env() };
+    env.session("Lobby", 2400, 0);
+    tick_until(&mut r, &mut env, t0, 0, 125 * MIN);
+    let augur = read_log(&dir, "augur.log");
+    assert_eq!(augur.matches("Memory holders (5 min idle before any game): ").count(), 1, "{augur}");
+    assert_eq!(
+        (augur.matches("Memory holders (").count(), env.holders_asked),
+        (1, 1),
+        "the 60 and 120 min marks don't scan"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

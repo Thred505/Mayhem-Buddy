@@ -110,6 +110,17 @@ fn with_memory() -> Counted {
         read: std::time::Duration::from_millis(3),
     });
     e.env.trim = Some(std::time::Duration::from_millis(1));
+    e.env.holders = Some(crate::holders::Holders {
+        into: vec![("nvoglv64.dll".into(), 6), ("opengl32.dll".into(), 1)],
+        heaps: vec![
+            (crate::walk::HeapIs::Process, vec![("ntdll.dll".into(), 3)]),
+            (crate::walk::HeapIs::Other(2), vec![("nvoglv64.dll".into(), 1)]),
+        ],
+        read: 21 << 20,
+        total: 21 << 20,
+        took: std::time::Duration::from_millis(14),
+        ..crate::holders::Holders::default()
+    });
     e
 }
 
@@ -167,6 +178,9 @@ impl Env for Counted {
     }
     fn trim_heaps(&mut self) -> Result<Duration, String> {
         self.env.trim_heaps()
+    }
+    fn holders(&mut self, span: Option<crate::holders::Span>) -> Option<crate::holders::Holders> {
+        self.env.holders(span)
     }
 }
 
@@ -1289,9 +1303,10 @@ fn fifty_games_with_restarts_stay_bounded() {
     // the game's start`, 120 for `OCR engine for this game`, 190 for `Resources at the game's end`,
     // 210 for `Trim at the game's end`, 590 for `Memory after the trim` and 590 for `Memory a second
     // after the game's end` (628, 117, 186, 174, 581 and 580 measured, each walk with its five
-    // largest allocations and the counts so far), and 160 for `Cards hidden: …` and `Mouse hook: …`,
-    // measured on their short forms (no hide, no mouse events: 40 and 58).
-    let most = 2304 + 80 + 170 + 80 + 630 + 120 + 190 + 210 + 590 + 590 + 160;
+    // largest allocations and the counts so far), 220 for `Memory holders` (217 measured, with
+    // nothing grown), and 160 for `Cards hidden: …` and `Mouse hook: …`, measured on their short
+    // forms (no hide, no mouse events: 40 and 58).
+    let most = 2304 + 80 + 170 + 80 + 630 + 120 + 190 + 210 + 590 + 590 + 220 + 160;
     for restart in [false, true] {
         let kind: Vec<(u64, u64)> =
             growth.iter().copied().filter(|(g, _)| (g % 10 == 0) == restart).collect();

@@ -89,6 +89,9 @@ pub struct FakeEnv {
     pub game: Option<Running>,
     /// This PC's time of the pass in progress, which a running clock reads: `tick_at` sets it.
     pub now: Option<Instant>,
+    /// What `holders` returns, and how many times it was called.
+    pub holders: Option<crate::holders::Holders>,
+    pub holders_asked: usize,
 }
 
 /// A game clock that runs with this PC's: `clock` s into the game at `from`, and what the answers'
@@ -250,6 +253,10 @@ impl Env for FakeEnv {
         note(&self.steps, "trim");
         self.trims += 1;
         self.trim.ok_or_else(|| "refused".into())
+    }
+    fn holders(&mut self, _span: Option<crate::holders::Span>) -> Option<crate::holders::Holders> {
+        self.holders_asked += 1;
+        self.holders.clone()
     }
 }
 

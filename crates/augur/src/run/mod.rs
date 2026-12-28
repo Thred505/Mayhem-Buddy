@@ -253,6 +253,11 @@ pub trait Env {
     fn trim_heaps(&mut self) -> Result<Duration, String> {
         Err("not on this system".into())
     }
+
+    /// Which loaded DLLs point into `span` and at each heap (`win::holders`); `None` off Windows.
+    fn holders(&mut self, _span: Option<crate::holders::Span>) -> Option<crate::holders::Holders> {
+        None
+    }
 }
 
 /// What the startup update sends the game loop, in this order: the data pack as soon as it's
@@ -424,6 +429,8 @@ pub struct Runner<'a> {
     idle_marks: u32,
     /// Which allocation is which across the memory readings (`allocs`).
     allocs: crate::allocs::Allocs,
+    /// The idle spell's scan was made (`say_holders`): once a spell.
+    idle_scanned: bool,
     /// The client's id for the game counted last: a game started again with the same id (its session
     /// lost for a moment during the loading screen, or the client restarted) still counts once. A game
     /// counted before its id came takes the id when it comes.
@@ -573,6 +580,7 @@ impl<'a> Runner<'a> {
             idle_since: None,
             idle_marks: 0,
             allocs: crate::allocs::Allocs::default(),
+            idle_scanned: false,
             counted: None,
             fields_saved: false,
             whys_shown: BTreeSet::new(),
@@ -1104,7 +1112,19 @@ impl<'a> Runner<'a> {
                 let at = if champ { ReadAt::ChampSelect(self.games) } else { ReadAt::AfterEnd(self.games) };
                 self.see_memory(&mut m, at);
                 self.say(&crate::resources::walk_line(head, &held, &m));
+                if !champ {
+                    self.say_holders(env, at);
+                }
             }
+        }
+    }
+
+    /// Which DLLs point at the allocation that grew most by the last game's start, and at each heap,
+    /// said at `at`: a second after a game's end, and once an idle spell.
+    fn say_holders(&mut self, env: &mut dyn Env, at: ReadAt) {
+        let grown = self.allocs.grown_most();
+        if let Some(h) = env.holders(grown.as_ref().map(crate::holders::span)) {
+            self.say(&crate::holders::line(&at.text(), grown.as_ref(), self.allocs.against(), &h));
         }
     }
 
@@ -1120,7 +1140,7 @@ impl<'a> Runner<'a> {
     /// say costs one read a mark.
     fn follow_idle(&mut self, env: &mut dyn Env, now: Instant) {
         if self.watcher.game().is_some() || self.champ_select {
-            (self.idle_since, self.idle_marks) = (None, 0);
+            (self.idle_since, self.idle_marks, self.idle_scanned) = (None, 0, false);
             return;
         }
         let since = *self.idle_since.get_or_insert(now);
@@ -1145,6 +1165,9 @@ impl<'a> Runner<'a> {
             m
         });
         self.say(&crate::resources::idle_line(idle, &trim, memory.as_ref()));
+        if !std::mem::replace(&mut self.idle_scanned, true) {
+            self.say_holders(env, ReadAt::Idle { minutes, games: self.games });
+        }
     }
 
     /// The tracker shows expanded: while you're dead, and for `AFTER_RESPAWN` after you respawn.

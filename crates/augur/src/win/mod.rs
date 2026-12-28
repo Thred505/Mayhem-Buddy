@@ -5,6 +5,7 @@ pub mod capture;
 pub mod client;
 pub mod client_window;
 pub mod env;
+pub mod holders;
 pub mod hook;
 pub mod ocr;
 pub mod overlay;
@@ -309,6 +310,14 @@ pub(crate) fn heap_list() -> (Vec<usize>, Option<usize>, u32) {
     let heaps =
         if n as usize <= buf.len() { buf[..n as usize].iter().map(|h| h.0.addr()).collect() } else { vec![] };
     (heaps, unsafe { GetProcessHeap() }.ok().map(|h| h.0.addr()), n)
+}
+
+/// The file path of the loaded module `module` (`None`: this exe), or `None` when Windows can't say.
+pub(crate) fn module_path(module: Option<windows::Win32::Foundation::HMODULE>) -> Option<String> {
+    use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
+    let mut path = [0u16; 1024];
+    let n = unsafe { GetModuleFileNameW(module, &mut path) } as usize;
+    (n > 0).then(|| String::from_utf16_lossy(&path[..n.min(path.len())]))
 }
 
 /// The process heap's bytes in use and bytes committed, by `HeapSummary` looked up by name:

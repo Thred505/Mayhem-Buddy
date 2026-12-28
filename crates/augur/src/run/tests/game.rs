@@ -1662,3 +1662,38 @@ fn a_reconnect_keeps_how_each_pick_counted() {
     assert_eq!(r.regular_picks(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_second_after_the_end_the_holders_line_follows_the_walk_but_not_after_champion_select() {
+    let dir = logs_dir("memory-holders");
+    let ocr = FakeOcr(Some(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv {
+        lock: Some(lock()),
+        resources: Some(held(97 * MB, 131 * MB)),
+        memory: Some(split()),
+        holders: Some(crate::holders::Holders::default()),
+        ..FakeEnv::default()
+    };
+    // A dodge first: its walk has no holders line.
+    env.session("ChampSelect", 2400, 0);
+    tick_until(&mut r, &mut env, t0, 0, 3_000);
+    env.session("Lobby", 2400, 0);
+    let (left, _) = pass_when(&mut r, &mut env, t0, 3_000, |r| !r.champ_select);
+    tick_until(&mut r, &mut env, t0, left, left + 3_000);
+    assert!(read_log(&dir, "augur.log").contains("Memory after champion select"));
+    assert_eq!(env.holders_asked, 0, "no scan after champion select");
+    // A game and its end.
+    let at = left + 3_000;
+    env.session("InProgress", 2400, 77);
+    tick_until(&mut r, &mut env, t0, at, at + 4_000);
+    env.session("EndOfGame", 2400, 77);
+    tick_until(&mut r, &mut env, t0, at + 4_000, at + 8_000);
+    let augur = read_log(&dir, "augur.log");
+    let walk = augur.find("Memory a second after the game's end").expect("walk");
+    let holders = augur.find("Memory holders (a second after game 1's end): ").expect("holders");
+    assert!(walk < holders, "{augur}");
+    assert_eq!(env.holders_asked, 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -46,7 +46,7 @@ impl Resources {
 }
 
 /// A time in whole ms, as every line shows it.
-fn ms(time: Duration) -> u128 {
+pub(crate) fn ms(time: Duration) -> u128 {
     (time.as_micros() + 500) / 1000
 }
 
