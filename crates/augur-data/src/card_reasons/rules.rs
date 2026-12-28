@@ -156,11 +156,13 @@ impl Rules {
         }
         if let Some(item) = core_match(a.text, c) {
             let text = if item == "Hydras" {
-                "Hydras are in your build".to_string()
+                Some("Hydras are in your build".to_string())
             } else {
-                format!("{item} is in your build")
+                fit(&[format!("{item} is in your build"), "Uses an item in your build".into()])
             };
-            return said("core_item", text);
+            if let Some(text) = text {
+                return said("core_item", text);
+            }
         }
         let marksman = c.has_role("marksman");
         if f.range && marksman && c.range <= 550.0 {
@@ -250,7 +252,9 @@ impl Rules {
         if let Some(&(item, name)) = self.upgrades.get(&id) {
             let built = c.has_core(item);
             match kind {
-                Kind::Strong if built => return Some(format!("Upgrades your {name}")),
+                Kind::Strong if built => {
+                    return fit(&[format!("Upgrades your {name}"), "Upgrades an item in your build".into()]);
+                }
                 Kind::Weak if !built => {
                     return fit(&[
                         format!("No {name} in your core build"),
@@ -719,6 +723,70 @@ mod tests {
         assert_eq!(
             Rules::from_tables().line(Strong, &card, &y),
             line("core_item", "Infinity Edge is in your build")
+        );
+    }
+
+    /// Every name-built case, on a champion whose name, spells, items and resource are all too long for
+    /// a line: what it says still passes the line rules (a short form, or nothing).
+    #[test]
+    fn every_name_built_line_fits_with_long_names() {
+        let long = "Abcdefghij Klmnopqrst Uvwxyzabcd Efgh";
+        assert_eq!(long.chars().count(), 37);
+        let mut c = champion(1, long, &["tank", "fighter", "marksman"], Damage::Ap, Kit::default());
+        c.kit.names = names([long, long, long, long]);
+        c.kit.partype = long.into();
+        c.core = tables::SHEEN
+            .iter()
+            .chain(tables::CRIT_ITEMS)
+            .chain(tables::HYDRAS)
+            .map(|(id, _)| item(*id, long))
+            .collect();
+        let rows: Vec<tables::Row> = tables::strong_rows().into_iter().chain(tables::weak_rows()).collect();
+        for row in &rows {
+            for case in &row.cases {
+                if let Some(text) = case.say.text(&c) {
+                    check_line(&text).unwrap_or_else(|e| panic!("{}: {e}", row.name));
+                }
+            }
+        }
+        let none = AugmentFacts::default();
+        assert_eq!(said(Strong, &c, 1996, none.clone(), 0.1), line("aug_kit", "Upgrades your Sheen item"));
+        assert_eq!(said(Weak, &c, 1027, none.clone(), 0.1), line("aug_kit", "Needs dashes; you have none"));
+        assert_eq!(said(Weak, &c, 1019, none, 0.1), line("aug_kit", "Needs dashes; you have none"));
+    }
+
+    #[test]
+    fn an_item_upgrade_too_long_to_name_says_so_shorter() {
+        let mut rules = Rules::from_tables();
+        rules.upgrades.insert(1379, (4011, "Sword of Blossoming Dawns Mk II"));
+        let mut c = champion(1, "Test", &["support"], Damage::Ap, Kit::default());
+        c.core = vec![item(4011, "Sword of Blossoming Dawn")];
+        let none = AugmentFacts::default();
+        let card = Card { id: 1379, text: "", facts: &none, broad: 0.1 };
+        assert_eq!(rules.line(Strong, &card, &c), line("aug_kit", "Upgrades an item in your build"));
+        assert_eq!(
+            Rules::from_tables().line(Strong, &card, &c),
+            line("aug_kit", "Upgrades your Sword of Blossoming Dawn"),
+            "38 characters still fits"
+        );
+    }
+
+    #[test]
+    fn a_core_item_too_long_to_name_says_so_shorter() {
+        let mut c = champion(1, "Test", &["support"], Damage::Ap, Kit::default());
+        c.core = vec![item(3190, "Locket of the Iron Solari")];
+        let none = AugmentFacts::default();
+        let card =
+            Card { id: 9999, text: "Gain a Locket of the Iron Solari shield.", facts: &none, broad: 0.1 };
+        assert_eq!(
+            Rules::from_tables().line(Strong, &card, &c),
+            line("core_item", "Uses an item in your build")
+        );
+        c.core = vec![item(3084, "Heartsteel")];
+        let card = Card { text: "Heartsteel stacks twice.", ..card };
+        assert_eq!(
+            Rules::from_tables().line(Strong, &card, &c),
+            line("core_item", "Heartsteel is in your build")
         );
     }
 }

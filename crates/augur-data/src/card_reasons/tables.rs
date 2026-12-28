@@ -782,7 +782,12 @@ pub fn strong_rows() -> Vec<Row> {
             "Upgrade Sheen",
             vec![case(
                 |c| c.first_core_in(SHEEN).is_some(),
-                With(|c| Some(format!("Upgrades your {}", c.first_core_in(SHEEN)?))),
+                With(|c| {
+                    fit(&[
+                        format!("Upgrades your {}", c.first_core_in(SHEEN)?),
+                        "Upgrades your Sheen item".into(),
+                    ])
+                }),
             )],
         ),
         row(
@@ -996,7 +1001,15 @@ pub fn weak_rows() -> Vec<Row> {
             1027,
             "Earthwake",
             vec![
-                case(|c| c.moves == 0, With(|c| Some(format!("Needs dashes; {} has none", c.name)))),
+                case(
+                    |c| c.moves == 0,
+                    With(|c| {
+                        fit(&[
+                            format!("Needs dashes; {} has none", c.name),
+                            "Needs dashes; you have none".into(),
+                        ])
+                    }),
+                ),
                 case(|c| c.moves == 1, Text("Only your one dash triggers it")),
                 case(|c| c.has_role("tank"), Text("Trails scale with AD or AP; you tank")),
             ],
@@ -1079,7 +1092,15 @@ pub fn weak_rows() -> Vec<Row> {
             1019,
             "Dashing",
             vec![
-                case(|c| c.moves == 0, With(|c| Some(format!("Needs dashes; {} has none", c.name)))),
+                case(
+                    |c| c.moves == 0,
+                    With(|c| {
+                        fit(&[
+                            format!("Needs dashes; {} has none", c.name),
+                            "Needs dashes; you have none".into(),
+                        ])
+                    }),
+                ),
                 case(|c| c.moves == 1, Text("Only speeds up your one dash")),
             ],
         ),
