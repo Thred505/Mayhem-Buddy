@@ -770,6 +770,11 @@ class Classify(unittest.TestCase):
             ("error: arammeta: https://example.org/refs: http status: 404; arammeta: "
              "https://example.org/tier-list.json: http status: 503 (pinned with --arammeta-commit, so the build stops)",
              "true"),
+            (f"error: {url}: http status: 429 (retry after 30 s)", "true"),
+            (f"error: {url}: the body ends early (EOF while parsing a value at line 1 column 0)", "true"),
+            ("error: https://raw.githubusercontent.com/czgreat/aramhex-data/data-v28/patches/16.24/normal/bands/total/"
+             "hero_augments.json: AramHex hero_augments.json: SHA-256 mismatch (got 00ff)", "true"),
+            ("error: AramHex hero_augments.json: SHA-256 mismatch (got 00ff)", "false"),
         ):
             with self.subTest(line=line):
                 r = Report(self)
@@ -953,6 +958,25 @@ class Classify(unittest.TestCase):
                 self.assertIn(line, res.quoted("notice.md"))
                 self.assertIn(line, res.file("body.txt"))
 
+    def test_classify_12b_arammeta_unread_on_the_network_holds_a_day(self):
+        refs = "https://github.com/Lanternko/arammeta.git/info/refs?service=git-upload-pack"
+        tier = ("https://raw.githubusercontent.com/Lanternko/arammeta/6213ca62c25960210246437921148ee3a8a1255f/docs/api/"
+                "tier-list.json")
+        for err in (f"{refs}: http status: 503", f"{refs}: http status: 429 (retry after 30 s)",
+                    f"{refs}: timeout: global",
+                    f"{tier}: the body ends early (EOF while parsing an object at line 9 column 0)"):
+            with self.subTest(err=err):
+                r = Report(self)
+                r.append("build.txt", f"review: arammeta: {err}; Destiny shows AramHex's item alone")
+                res = self.stops(r, "AramMeta unread", err[:40], transient="true")
+                self.assertEqual(res.file("accept-keys.txt"), "")
+        for err in (f"{tier}: http status: 404", "AramMeta's ref list names no main commit",
+                    "its file is for patch 16.23, the build's is 16.24"):
+            with self.subTest(err=err):
+                r = Report(self)
+                r.append("build.txt", f"review: arammeta: {err}; Destiny shows AramHex's item alone")
+                self.assertEqual(self.publishes(r).out["notice"], "true")
+
     def test_classify_13_summary(self):
         r = Report(self)
         r.replace("summary.txt", "  ad: 49 / 1035 -> 49 / 1035", "  ad: 49 / 1035 -> 30 / 600")
@@ -1006,6 +1030,15 @@ class Classify(unittest.TestCase):
         r.write("tests.exit", "101\n")
         r.append("tests.txt", "test the_shipped_list_x ... FAILED")
         self.stops(r, "the tests exited 101", "the_shipped_list_x ... FAILED")
+
+    def test_classify_15b_an_unread_index_after_the_build_stays_transient(self):
+        r = Report(self)
+        r.write("sources-after.txt", "\n")
+        r.write("sources.txt", "\n")  # a build with AramMeta unread prints no commit line either
+        self.stops(r, "a source moved during the build", "the commit text is missing a part", transient="true")
+        r = Report(self)
+        r.write("sources.txt", "")  # the index read, yet the part is missing: the script's own fault
+        self.stops(r, "the commit text is missing a part", transient="false")
 
     def test_classify_16_default_deny(self):
         r = Report(self)

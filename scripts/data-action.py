@@ -268,6 +268,22 @@ def leans(m, ctx):
 
 
 by_line = lambda line, m, ctx: norm(line)
+
+
+def arammeta_unread(m, ctx):
+    """AramMeta unread: a download another day may fix holds the publish a day (a transient stop), so the pack
+    never ships thinner than the live one for a blip; a 404, a format change or the patch before publishes, with
+    the notice."""
+    if is_transient(m[1]):
+        return "stop", "a download another day may fix; the next run reads it again", True
+    return "notice"
+
+
+def kind_parts(kind):
+    """A row's kind as (kind, why, transient): a kind function gives the kind alone, with why, or with why and
+    whether the next run may clear it."""
+    t = kind if isinstance(kind, tuple) else (kind,)
+    return t + ("", False)[len(t) - 1:]
 # The styles with a spell_loop goal in data/styles.edits.json: the build prints `review: <id>: <Champion> (<why>)`
 # for each champion one can't loop. A new one goes here; until then its lines stop as review lines no row knows.
 LOOP_STYLES = ("archmage-loop",)
@@ -324,7 +340,7 @@ BUILD_ROWS = [
     ("a champion without spell tags", r"^reasons: .+: no spell tags \(.*\); only hand lines for it$", "stop", None),
     ("an item transform the app's table doesn't match", r"^review: item transform( gone| chain)?: ", "notice",
      None),
-    ("AramMeta unread; Destiny shows AramHex's item", r"^review: arammeta: ", "notice", None),
+    ("AramMeta unread", r"^review: arammeta: (.*)$", arammeta_unread, None),
     ("a loop style without a target", rf"^review: ({'|'.join(LOOP_STYLES)}): .+ \(.+\)$", "list", None),
     ("an auto chain renamed to fit a card's note", r"^  \S+: \".*\" doesn't fit a card's note; named \".*\"$", "list",
      None),
@@ -551,13 +567,12 @@ def sort_lines(name, rows, lines, ctx, found):
                 break
         else:  # every table ends with a row for any other line
             raise ValueError(f"{name}: no row for a line")
-        kind = kind(m, ctx) if callable(kind) else kind
-        kind, why = kind if isinstance(kind, tuple) else (kind, "")
+        kind, why, transient = kind_parts(kind(m, ctx) if callable(kind) else kind)
         if not line.startswith(" "):
             ctx["section"] = row
         if kind != "info":
             found.append(Item(kind, f"{row}{', ' + why if why else ''} ({name})", line.strip(),
-                              key(line, m, ctx) if key and kind == "judge" else None))
+                              key(line, m, ctx) if key and kind == "judge" else None, transient=transient))
 
 
 def is_transient(error):
@@ -649,9 +664,13 @@ def check_after(r, ctx, found):
     if got is None or [x.strip() for x in got] != ["same"]:
         found.append(Item("stop", "data/ changed during the tests",
                           f"same-after-tests.txt says {' '.join(got or ['nothing'])[:60]}"))
+    # sources.txt starts with the indexes' line after the build: unread, check_sources has stopped already,
+    # transient, and this part adds no reason of its own.
+    after_unread = not " ".join(lines_of(os.path.join(r, "sources-after.txt")) or []).strip()
     for name in ("message.txt", "sources.txt"):
         if not "".join(lines_of(os.path.join(r, name)) or []).strip():
-            found.append(Item("stop", "the commit text is missing a part", f"{name} is missing or empty"))
+            found.append(Item("stop", "the commit text is missing a part", f"{name} is missing or empty",
+                              transient=name == "sources.txt" and after_unread))
     before, after = ctx["before"], ctx["after"]
     if after is None:
         found.append(Item("stop", "the new ARAMKit digest is missing or doesn't parse", "after/sources/aramkit.json"))
