@@ -789,4 +789,23 @@ mod tests {
             line("core_item", "Heartsteel is in your build")
         );
     }
+
+    /// Ashe's two cards: the short-spells rule doesn't speak for a champion with one short spell, so Mad
+    /// Scientist (S or A nearly everywhere) gets the broad gate and Purist - Caster its description.
+    #[test]
+    fn a_marksman_mage_with_one_short_spell_gets_no_short_spells_line() {
+        let kit = Kit { attack_range: 600.0, ..Kit::default() };
+        let mut c = champion(22, "Ashe", &["marksman", "support"], Damage::Ap, kit);
+        let casts = AugmentFacts { casts: true, ..AugmentFacts::default() };
+        assert_eq!(said(Strong, &c, 1053, casts.clone(), 0.99), Said::Broad);
+        assert_eq!(
+            said(Strong, &c, 2018, casts.clone(), 0.08),
+            line("what", "All your attack speed becomes haste")
+        );
+        c.short_cds = true;
+        assert_eq!(
+            said(Strong, &c, 2018, casts, 0.08),
+            line("casts_mage", "More casts of your short spells")
+        );
+    }
 }
