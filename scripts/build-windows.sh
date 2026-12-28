@@ -38,15 +38,15 @@ remap "${RUSTUP_HOME:-$home/.rustup}" /rustup
 # Only there when the rust-src component is installed (not in CI).
 remap "$sysroot/lib/rustlib/src/rust" "/rustc/${commit:-unknown}"
 remap "$(pwd)" /augur
-# Cargo builds under CARGO_TARGET_DIR when it's set (each worktree can have its own). That folder
-# may be outside the repo, so it gets its own remap, after the repo's so that it wins for a folder
-# inside the repo. It's made first so that its first build is remapped too. A relative one is
-# from the repo root, where cargo runs; it's made absolute first, so only full paths are looked
-# for in the exe (a bare "target/" is in every remapped path).
-if [ -n "${CARGO_TARGET_DIR:-}" ]; then
-  mkdir -p "$CARGO_TARGET_DIR"
-  remap "$(cd "$CARGO_TARGET_DIR" && pwd)" /target
-fi
+# Cargo builds under CARGO_TARGET_DIR when it's set (each worktree can have its own), else in the
+# repo's target/. Either way that folder is remapped to /target, after the repo's remap so that it
+# wins for a folder inside the repo: an exe then names it the same wherever it was built. It's
+# made first so that its first build is remapped too. A relative one is from the repo root, where
+# cargo runs; it's made absolute first, so only full paths are looked for in the exe (a bare
+# "target/" is in every remapped path).
+target_dir=${CARGO_TARGET_DIR:-target}
+mkdir -p "$target_dir"
+remap "$(cd "$target_dir" && pwd)" /target
 # zig takes -Brepro (not GNU ld's --no-insert-timestamp) and passes it on to lld, which then also
 # writes a "repro" debug entry holding the hash. It's a rustflag for the Windows units only
 # (cargo gives build scripts none when --target is given). A change of rustflags rebuilds the
@@ -81,7 +81,7 @@ else
   config=(--config "build.rustflags = [$list]")
 fi
 
-release=${CARGO_TARGET_DIR:-target}/x86_64-pc-windows-gnu/release
+release=$target_dir/x86_64-pc-windows-gnu/release
 leaked=0
 unstamped=0
 # Off CI, the user name must not be there at all, for example in a path outside the home folder.

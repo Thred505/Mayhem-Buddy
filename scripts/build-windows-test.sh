@@ -89,6 +89,9 @@ brepro=$(grep -c -- "'-Clink-arg=-Wl,-Brepro'" "$log" || true)
 if [ "$brepro" = 2 ]; then ok; else not_ok "each run's build.rustflags has -Brepro, got $brepro" "$(cat "$log")"; fi
 stamped=$(grep -c "header stamp 0x5a17c0de, the build's hash" <<<"$out" || true)
 if [ "$stamped" = 2 ]; then ok; else not_ok "both exes' stamps are read as the build hash, got $stamped" "$out"; fi
+if grep -qF -- "--remap-path-prefix=$tmp/repo/target=/target" "$log"; then ok; else
+  not_ok "the repo's own target/ is remapped to /target, as a CARGO_TARGET_DIR is" "$(cat "$log")"
+fi
 
 # With CARGO_TARGET_DIR set (each worktree has its own), the exes are checked and kept there,
 # and that folder is remapped like the others.
