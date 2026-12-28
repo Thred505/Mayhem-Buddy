@@ -1697,3 +1697,34 @@ fn a_second_after_the_end_the_holders_line_follows_the_walk_but_not_after_champi
     assert_eq!(env.holders_asked, 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_dlls_from_outside_windows_are_said_at_startup_and_new_ones_at_the_first_game() {
+    let dir = logs_dir("outside-dlls");
+    let ocr = FakeOcr(Some(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let ms = Duration::from_millis(2);
+    let mut env = FakeEnv {
+        lock: Some(lock()),
+        outside: Some((vec!["nvoglv64.dll".into()], ms)),
+        ..FakeEnv::default()
+    };
+    r.say_outside(&mut env);
+    env.outside = Some((vec!["nvoglv64.dll".into(), "RTSSHooks64.dll".into()], ms));
+    overlay_game(&mut r, &mut env, false, false);
+    tick_until(&mut r, &mut env, t0, 0, 4_000);
+    env.session("EndOfGame", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 4_000, 6_000);
+    env.outside = Some((vec!["late.dll".into()], ms));
+    env.session("InProgress", 2400, 78);
+    tick_until(&mut r, &mut env, t0, 6_000, 10_000);
+    let augur = read_log(&dir, "augur.log");
+    assert!(augur.contains("DLLs from outside Windows: nvoglv64.dll; listed in 2 ms\n"), "{augur}");
+    assert!(
+        augur.contains("DLLs from outside Windows, new since startup: RTSSHooks64.dll; listed in 2 ms\n"),
+        "{augur}"
+    );
+    assert!(!augur.contains("late.dll"), "only the first game looks again: {augur}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

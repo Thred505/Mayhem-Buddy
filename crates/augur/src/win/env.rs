@@ -103,4 +103,7 @@ impl Env for WinEnv {
     fn holders(&mut self, span: Option<crate::holders::Span>) -> Option<crate::holders::Holders> {
         Some(super::holders::holders(span))
     }
+    fn outside_dlls(&mut self) -> Option<(Vec<String>, std::time::Duration)> {
+        Some(super::holders::outside_dlls())
+    }
 }

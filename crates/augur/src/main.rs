@@ -71,6 +71,9 @@ mod settings_file;
 mod side_window;
 #[cfg(windows)]
 mod spells_window;
+// Said once a run at startup; on Linux its tests only.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod startup_facts;
 #[cfg(test)]
 mod testkit;
 // Fed by the Windows memory walk; on Linux its tests only.

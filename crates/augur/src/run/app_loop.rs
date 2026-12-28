@@ -184,6 +184,10 @@ pub fn run(
     {
         runner.say(&line);
     }
+    if let Some(check) = crate::win::holders::heap_check() {
+        runner.say(&crate::startup_facts::heap_check_line(&check));
+    }
+    runner.say_outside(&mut env);
     runner.swap_styles(styles, &loaded.styles, &loaded.style_warnings);
     runner.swap_reasons(reasons, &loaded.reasons);
     let mut shown = None;

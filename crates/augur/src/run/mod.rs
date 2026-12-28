@@ -258,6 +258,12 @@ pub trait Env {
     fn holders(&mut self, _span: Option<crate::holders::Span>) -> Option<crate::holders::Holders> {
         None
     }
+
+    /// The loaded DLLs from outside Windows, by file name, and how long listing them took; `None` off
+    /// Windows.
+    fn outside_dlls(&mut self) -> Option<(Vec<String>, std::time::Duration)> {
+        None
+    }
 }
 
 /// What the startup update sends the game loop, in this order: the data pack as soon as it's
@@ -431,6 +437,9 @@ pub struct Runner<'a> {
     allocs: crate::allocs::Allocs,
     /// The idle spell's scan was made (`say_holders`): once a spell.
     idle_scanned: bool,
+    /// The DLLs from outside Windows said at startup, and whether the first game's start looked again.
+    dlls_said: Option<Vec<String>>,
+    dlls_checked: bool,
     /// The client's id for the game counted last: a game started again with the same id (its session
     /// lost for a moment during the loading screen, or the client restarted) still counts once. A game
     /// counted before its id came takes the id when it comes.
@@ -581,6 +590,8 @@ impl<'a> Runner<'a> {
             idle_marks: 0,
             allocs: crate::allocs::Allocs::default(),
             idle_scanned: false,
+            dlls_said: None,
+            dlls_checked: false,
             counted: None,
             fields_saved: false,
             whys_shown: BTreeSet::new(),
@@ -1115,6 +1126,30 @@ impl<'a> Runner<'a> {
                 if !champ {
                     self.say_holders(env, at);
                 }
+            }
+        }
+    }
+
+    /// The DLLs from outside Windows: all of them the first time, and at the next call (the first
+    /// game's start) only ones that came since, when there are; later calls say nothing.
+    pub fn say_outside(&mut self, env: &mut dyn Env) {
+        if self.dlls_checked {
+            return;
+        }
+        let Some((now, took)) = env.outside_dlls() else { return };
+        match self.dlls_said.take() {
+            None => {
+                self.say(&crate::startup_facts::outside_line("DLLs from outside Windows", &now, took));
+                self.dlls_said = Some(now);
+            }
+            Some(before) => {
+                let new: Vec<String> = now.iter().filter(|n| !before.contains(n)).cloned().collect();
+                if !new.is_empty() {
+                    let head = "DLLs from outside Windows, new since startup";
+                    self.say(&crate::startup_facts::outside_line(head, &new, took));
+                }
+                self.dlls_said = Some(now);
+                self.dlls_checked = true;
             }
         }
     }

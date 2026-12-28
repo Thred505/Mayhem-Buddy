@@ -163,6 +163,7 @@ impl<'a> Runner<'a> {
         }
         self.logs_for_game();
         self.say("Mayhem game started");
+        self.say_outside(env);
         if let Some((_, tracker, _)) = &carried
             && !tracker.picks().is_empty()
         {

@@ -92,6 +92,8 @@ pub struct FakeEnv {
     /// What `holders` returns, and how many times it was called.
     pub holders: Option<crate::holders::Holders>,
     pub holders_asked: usize,
+    /// What `outside_dlls` returns.
+    pub outside: Option<(Vec<String>, Duration)>,
 }
 
 /// A game clock that runs with this PC's: `clock` s into the game at `from`, and what the answers'
@@ -257,6 +259,9 @@ impl Env for FakeEnv {
     fn holders(&mut self, _span: Option<crate::holders::Span>) -> Option<crate::holders::Holders> {
         self.holders_asked += 1;
         self.holders.clone()
+    }
+    fn outside_dlls(&mut self) -> Option<(Vec<String>, Duration)> {
+        self.outside.clone()
     }
 }
 

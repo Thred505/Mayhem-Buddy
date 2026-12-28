@@ -52,3 +52,52 @@ pub fn holders(span: Option<Span>) -> Holders {
     };
     holders::scan(&parts(), span, &named, ScanCaps::REAL, read, name, || started.elapsed())
 }
+
+/// Allocate a `startup_facts::CHECK_BLOCK` block as Rust does (the process heap), and read the
+/// heap's bytes in use before, with it and after it's freed, and whether it was an allocation of its
+/// own. `None` when Windows doesn't give the heap's figure.
+pub fn heap_check() -> Option<crate::startup_facts::HeapCheck> {
+    use windows::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
+    let started = Instant::now();
+    let used = || super::heap_summary().map(|(used, _)| used);
+    let before = used()?;
+    let mut block = vec![0u8; crate::startup_facts::CHECK_BLOCK];
+    let last = block.len() - 1;
+    (block[0], block[last]) = (1, 1);
+    let block = std::hint::black_box(block);
+    let with = used()?;
+    let at = block.as_ptr().addr();
+    let mut r = MEMORY_BASIC_INFORMATION::default();
+    let size = std::mem::size_of::<MEMORY_BASIC_INFORMATION>();
+    let queried = unsafe { VirtualQuery(Some(block.as_ptr().cast()), &mut r, size) } != 0;
+    let (heaps, _, _) = super::heap_list();
+    let own = queried && crate::startup_facts::own_allocation(at, r.AllocationBase.addr(), &heaps);
+    drop(block);
+    let after = used()?;
+    Some(crate::startup_facts::HeapCheck { before, with, after, own, took: started.elapsed() })
+}
+
+/// The loaded DLLs from outside Windows, by file name (`startup_facts::outside_names`), and how long
+/// listing them took.
+pub fn outside_dlls() -> (Vec<String>, std::time::Duration) {
+    use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+    let started = Instant::now();
+    let mut modules: Vec<usize> = Vec::new();
+    super::regions(|r| {
+        if r.Type == MEM_IMAGE && modules.last() != Some(&r.AllocationBase.addr()) {
+            modules.push(r.AllocationBase.addr());
+        }
+    });
+    // The system's own Windows folder: on a shared (Terminal Server) install, GetWindowsDirectoryW
+    // gives the user's private one instead.
+    let mut dir = [0u16; 512];
+    let n = unsafe { GetSystemWindowsDirectoryW(Some(&mut dir)) } as usize;
+    let windows = String::from_utf16_lossy(&dir[..n.min(dir.len())]);
+    let own = super::module_path(None).unwrap_or_default();
+    let paths: Vec<String> = modules
+        .into_iter()
+        .filter_map(|m| super::module_path(Some(HMODULE(std::ptr::without_provenance_mut(m)))))
+        .collect();
+    let user = std::env::var("USERNAME").ok();
+    (crate::startup_facts::outside_names(&paths, &windows, &own, user.as_deref()), started.elapsed())
+}

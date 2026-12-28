@@ -171,6 +171,7 @@ pub fn run(
                 place,
                 place_shown: false,
                 overlay_made: false,
+                gl_said: false,
             }))
         }),
     )
@@ -207,6 +208,8 @@ struct App {
     place_shown: bool,
     /// Whether the overlay window was asked for yet: it's made once, at the first pass.
     overlay_made: bool,
+    /// Whether the GL driver's line was said: once a run.
+    gl_said: bool,
 }
 
 /// The Options window across passes, on the UI thread. Locks: PlaceWindow's, then this one, then
@@ -255,8 +258,23 @@ impl eframe::App for App {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, eframe_frame: &mut eframe::Frame) {
         crate::counts::passed();
+        // The GL driver, once a run: whose memory the GL windows use.
+        if !self.gl_said {
+            self.gl_said = true;
+            if let Some(gl) = eframe_frame.gl() {
+                use eframe::glow::HasContext as _;
+                let (vendor, renderer, version) = unsafe {
+                    (
+                        gl.get_parameter_string(eframe::glow::VENDOR),
+                        gl.get_parameter_string(eframe::glow::RENDERER),
+                        gl.get_parameter_string(eframe::glow::VERSION),
+                    )
+                };
+                let _ = self.log.send(crate::startup_facts::gl_line(&vendor, &renderer, &version));
+            }
+        }
         // The clear is see-through, for the overlay, so this window paints its own body. Past its
         // edges, so the fill's anti-aliased fringe falls outside the window.
         ui.painter().rect_filled(ui.ctx().viewport_rect().expand(2.0), 0.0, theme::BG);
