@@ -639,6 +639,9 @@ fn build_style(
         if o.hold.is_some() && !matches!(e.goal, Some(EditGoal::SpellLoop { .. })) {
             return Err(format!("{name}: a hold is for a spell_loop goal"));
         }
+        if let Some(t) = o.target.filter(|t| *t <= 0.0) {
+            return Err(format!("{name}: the target {t} isn't above 0"));
+        }
         let id = champion_id(pack, name)?;
         if let Some(hold) = hand_hold(name, o)? {
             holds.insert(id, hold);
@@ -2767,5 +2770,49 @@ mod tests {
             .collect();
         assert!(!loops.is_empty(), "the hand list has a spell loop");
         assert_eq!(listed, loops, "scripts/data-action.py LOOP_STYLES must name every spell_loop style");
+    }
+
+    /// A goal number out of range stops the build through augur-core's load check, whichever way it came in.
+    #[test]
+    fn a_goal_number_out_of_range_stops_the_build() {
+        let goal = r#""goal": {"type": "spell_loop", "loop_s": 0.75}"#;
+        let with_goal = |g: &str| {
+            let edits = EDITS.replace(goal, g);
+            assert_ne!(edits, EDITS, "EDITS' goal changed");
+            edits
+        };
+        for bad in [
+            r#""goal": {"type": "spell_loop", "loop_s": 0}"#,
+            r#""goal": {"type": "spell_loop", "loop_s": 0.75, "refund": 30}"#,
+            r#""goal": {"type": "spell_loop", "loop_s": 0.75, "refund": 1}"#,
+            r#""goal": {"type": "spell_loop", "loop_s": 0.75, "refund": 0}"#,
+        ] {
+            let err = run(&with_goal(bad), None).err().expect("an error");
+            assert!(err.contains("archmage-loop: bad goal"), "{bad}: {err}");
+        }
+        let near = with_goal(r#""goal": {"type": "spell_loop", "loop_s": 0.75, "refund": 0.99}"#);
+        assert!(run(&near, None).is_ok(), "a refund under 1 is a share");
+        let mut f = fixture();
+        f.values.get_mut(&2087).unwrap().insert("RefundPercent".into(), 30.0);
+        let err = run_fixture(EDITS, None, &Auto::default(), &f).err().expect("an error");
+        assert!(err.contains("archmage-loop: bad goal"), "a percent where a share belongs: {err}");
+        let stat = r#"{"styles": [{"id": "crit", "name": "Crit spells", "kind": "champion",
+            "champions": ["Annie"], "core": ["Archmage"], "play": "Crit everything.",
+            "goal": {"type": "stat", "stat": "crit", "target": 0}}]}"#;
+        assert!(run(stat, None).err().unwrap().contains("crit: bad goal"));
+    }
+
+    #[test]
+    fn a_hand_target_of_nothing_stops_the_build_with_its_style() {
+        let target = EDITS
+            .replace(r#""spells": ["W", "E"], "items""#, r#""spells": ["W", "E"], "target": 0, "items""#);
+        assert_ne!(target, EDITS);
+        let err = run(&target, None).err().expect("an error");
+        assert_eq!(err, "style archmage-loop: Miss Fortune: the target 0 isn't above 0");
+        let stat = r#"{"styles": [{"id": "crit", "name": "Crit spells", "kind": "champion",
+            "champions": ["Annie"], "core": ["Archmage"], "play": "Crit everything.",
+            "goal": {"type": "stat", "stat": "crit", "target": 1.0},
+            "overrides": {"Annie": {"target": -0.5}}}]}"#;
+        assert_eq!(run(stat, None).err().unwrap(), "style crit: Annie: the target -0.5 isn't above 0");
     }
 }
