@@ -131,11 +131,7 @@ fn a_click_as_the_cards_go_is_the_pick_after_twenty_seconds_and_their_return_und
     // Past the fast window, at the heartbeat: find a look, then click 100 ms after it, with the
     // cards back. The look comes half a second after the last (the floor), not at once.
     tick_until(&mut r, &mut env, t0, 21_500, 28_000);
-    let (before, mut at) = (looks(&env), 28_000);
-    while looks(&env) == before {
-        at += 50;
-        r.tick(&mut env, ms(t0, at));
-    }
+    let at = tick_until_look(&mut r, &mut env, t0, 28_000, 30_000);
     unhide(&mut env, &ocr);
     env.clicks = vec![(592, 450)];
     let before = looks(&env);

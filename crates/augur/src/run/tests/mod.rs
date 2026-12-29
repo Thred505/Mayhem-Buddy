@@ -804,6 +804,42 @@ fn tick_until(r: &mut Runner, env: &mut FakeEnv, t0: Instant, from: u64, until: 
     asked
 }
 
+/// Tick every 50 ms from `from` until a look is made, at most until `cap` ms after `t0`. The time of the pass that
+/// made it. A rule that never looks fails here, with the times, rather than hanging.
+fn tick_until_look(r: &mut Runner, env: &mut FakeEnv, t0: Instant, from: u64, cap: u64) -> u64 {
+    tick_while(r, env, t0, from, cap, "look", |_, env, before| looks(env) == before)
+}
+
+/// Tick every 50 ms from `from` while `waiting` says so, at most until `cap` ms; `what` names what it waits for.
+fn tick_while(
+    r: &mut Runner,
+    env: &mut FakeEnv,
+    t0: Instant,
+    from: u64,
+    cap: u64,
+    what: &str,
+    waiting: impl Fn(&Runner, &FakeEnv, usize) -> bool,
+) -> u64 {
+    let (before, mut at) = (looks(env), from);
+    while waiting(r, env, before) {
+        assert!(at < cap, "no {what} from {from} ms to {cap} ms after the start");
+        at += 50;
+        tick_at(r, env, ms(t0, at));
+    }
+    at
+}
+
+#[test]
+#[should_panic(expected = "no look from 0 ms to 2000 ms")]
+fn a_wait_for_a_look_stops_at_its_cap() {
+    let dir = logs_dir("wait-cap");
+    let ocr = Script(std::cell::RefCell::new(Vec::new()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default(); // no game: never a look
+    tick_until_look(&mut r, &mut env, t0, 0, 2_000);
+}
+
 /// One pass at `now`, which a running game clock reads.
 fn tick_at(r: &mut Runner, env: &mut FakeEnv, now: Instant) -> Instant {
     env.now = Some(now);
