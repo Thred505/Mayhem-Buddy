@@ -2,10 +2,11 @@
 # The fakes the data build suites share: cargo, the augur-data build, its fit lines and an indexes script,
 # written into <dir>. Sourced by data-build-and-check-test.sh and data-preview-test.sh; no network.
 #   data_build_fakes <dir> <fixture-dir>
-# The fake cargo logs each call to FAKE_LOG. On build: FAKE_MARKER (touched first), FAKE_CARGO_SLEEP,
-# FAKE_COMPILE_FAIL, FAKE_PLACE_BIN (the fake build copied to $CARGO_TARGET_DIR/release/augur-data). The fake
-# build: FAKE_BUILD_EXTRA (a line), FAKE_BUILD_MARKER, FAKE_BUILD_SLEEP, FAKE_REVIEW_FILE (target/card-text.md),
-# FAKE_PUSH_PROBE (a push's exit code, with REAL_GIT), FAKE_BUILD_EXIT, FAKE_BUILD_FAIL, FAKE_BUILD_SAME.
+# The fake cargo logs each call to FAKE_LOG. On build: FAKE_MARKER (touched first), FAKE_CARGO_HOLD (waits
+# up to 30 s for that file), FAKE_COMPILE_FAIL, FAKE_PLACE_BIN (the fake build copied to
+# $CARGO_TARGET_DIR/release/augur-data). The fake build: FAKE_BUILD_EXTRA (a line), FAKE_BUILD_MARKER,
+# FAKE_BUILD_SLEEP, FAKE_REVIEW_FILE (target/card-text.md), FAKE_PUSH_PROBE (a push's exit code, with REAL_GIT),
+# FAKE_BUILD_EXIT, FAKE_BUILD_FAIL, FAKE_BUILD_SAME.
 data_build_fakes() {
   local fakes=$1 fix=$2
   mkdir -p "$fakes" || return 1
@@ -15,7 +16,9 @@ echo "\$*" >> "\$FAKE_LOG"
 case \$1 in
 build)
   [[ -z \${FAKE_MARKER:-} ]] || : > "\$FAKE_MARKER"
-  [[ -z \${FAKE_CARGO_SLEEP:-} ]] || sleep "\$FAKE_CARGO_SLEEP"
+  if [[ -n \${FAKE_CARGO_HOLD:-} ]]; then
+    for ((i = 0; i < 300; i++)); do [[ -e \$FAKE_CARGO_HOLD ]] && break; sleep 0.1; done
+  fi
   if [[ -n \${FAKE_COMPILE_FAIL:-} ]]; then echo "error: could not compile"; exit 101; fi
   echo "   Compiling augur-data v0.0.0"
   echo "warning: something"

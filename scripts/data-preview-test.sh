@@ -2,20 +2,37 @@
 # Tests for scripts/data-preview.sh, on temp clones of this repo with fake cargo, curl, gh and augur-data
 # first on PATH, and a git that logs every call before it runs the real one. No network; no tags or history
 # needed from this checkout, and the fixture's sources and record come from its own data, so the suite runs
-# the same on CI's shallow checkout and on a Data build's new data. Run: bash scripts/data-preview-test.sh
+# the same on CI's shallow checkout and on a Data build's new data. The cases run in four lanes at once, each
+# case on its own copy of one fixture clone. Run: bash scripts/data-preview-test.sh
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/.." && pwd)
 fix="$here/testdata/data-action"
 tmp=$(mktemp -d)
-groups=()
+lanes=() finished=""
+# groups: the lanes and the signal cases' previews, each a process group of its own.
+groups() { printf '%s\n' ${lanes[@]+"${lanes[@]}"} && cat "$tmp/groups" 2> /dev/null; }
+# On an exit before the end: stop the groups, TERM first so the scripts' own traps clean up, KILL what is left
+# after 3 s. Then the temp dir goes. Its stderr goes too, as bash reports each lane it stopped.
 done_() {
-  local g
-  for g in "${groups[@]}"; do kill -KILL -- "-$g" 2> /dev/null; done
-  chmod -R u+rwx "$tmp" 2> /dev/null
+  local g i alive
+  if [[ -z $finished ]]; then
+    for g in $(groups); do kill -TERM -- "-$g"; done
+    for ((i = 0; i < 30; i++)); do
+      alive=""
+      for g in $(groups); do kill -0 -- "-$g" && alive=1; done
+      [[ -n $alive ]] || break
+      sleep 0.1
+    done
+    for g in $(groups); do kill -KILL -- "-$g"; done
+  fi
+  chmod -R u+rwx "$tmp"
   rm -rf "$tmp"
-}
+} 2> /dev/null
 trap done_ EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 passed=0
 failed=0
 ok() { passed=$((passed + 1)); }
@@ -145,8 +162,11 @@ PY
   "${g[@]}" add -A && "${g[@]}" commit -qm fixture || return 1
   python3 -I scripts/data-action.py inputs --write data/sources/inputs.json || return 1
   "${g[@]}" add -A && "${g[@]}" commit -qm record --allow-empty || return 1
-  "${g[@]}" tag v0.5.0 && "${g[@]}" tag v0.6.0 || return 1
-  "${g[@]}" clone -q --bare . "$tmp/base-origin.git" && "${g[@]}" remote set-url origin "$tmp/base-origin.git"
+  "${g[@]}" tag v0.5.0 && "${g[@]}" tag v0.6.0 && "${g[@]}" remote remove origin || return 1
+  # Each case's clone starts as a copy of this one, on main, with the tags and its own bare origin.
+  "${g[@]}" clone -q "$base" "$tmp/tpl/repo" && "${g[@]}" -C "$tmp/tpl/repo" checkout -qB main &&
+    grep -qx v0.6.0 < <("${g[@]}" -C "$tmp/tpl/repo" tag -l) &&
+    "${g[@]}" clone -q --bare "$tmp/tpl/repo" "$tmp/tpl/origin.git"
 }
 (setup) > "$tmp/setup.log" 2>&1 || {
   echo "could not make the fixture" >&2
@@ -155,12 +175,11 @@ PY
 }
 mkix "$tmp/ix" "$base"
 
-# mk <name>: a clone of the base fixture with its own bare origin.
+# mk <name>: a copy of the fixture's clone with its own bare origin (a copy costs a tenth of a clone).
 mk() {
   local d="$tmp/$1"
-  mkdir -p "$d" && "${g[@]}" clone -q "$base" "$d/repo" && "${g[@]}" -C "$d/repo" checkout -qB main &&
-    grep -qx v0.6.0 < <("${g[@]}" -C "$d/repo" tag -l) &&
-    "${g[@]}" clone -q --bare "$d/repo" "$d/origin.git" && "${g[@]}" -C "$d/repo" remote set-url origin "$d/origin.git"
+  mkdir -p "$d" && cp -a "$tmp/tpl/repo" "$tmp/tpl/origin.git" "$d/" &&
+    "${g[@]}" -C "$d/repo" remote set-url origin "$d/origin.git"
 }
 # commit <name> <file> <text>: appends a line to a file in the clone and commits it.
 commit() {
@@ -195,151 +214,171 @@ clean() {
     [[ $(git -C "$d" worktree list | wc -l) == 1 ]] && [[ ! -e $(wd "$1")/checkout ]]
 }
 
+# --- the cases: each a function on its own clone(s), named after its first one --------------------------
+
 # 1. Inputs moved: it builds and publishes, prints the Action's report, and leaves no trace in the clone.
 # It also proves the preview's no-push rules: no push, commit or tag on its path, no gh call, and a push
 # tried from inside it goes nowhere.
-mk moved && commit moved crates/augur-data/src/main.rs "// a line no fake compiles"
-run moved GITHUB_REPOSITORY=owner/repo GH_TOKEN=x FAKE_REVIEW_FILE=1 FAKE_PUSH_PROBE="$tmp/moved/push.exit" \
-  AUGUR_DATA_BIN=/nonexistent
-expect "inputs moved: exit 0" "$(code moved)" 0 "$(cat "$(out moved)")"
-has "inputs moved: the check's why" "$(out moved)" "Check: the run would build: hand files or data code changed"
-has "inputs moved: publish" "$(out moved)" "Verdict: publish"
-has "inputs moved: the Action's report" "$(out moved)" "### Data build: publish"
-has "inputs moved: the legs not run here" "$(out moved)" "Not run here: the old-loader legs"
-has "inputs moved: DATA_AUTOPUBLISH assumed" "$(out moved)" "the run publishes only when DATA_AUTOPUBLISH is true"
-has "inputs moved: the report path" "$(out moved)" "Report: $(wd moved)/report"
-lacks "inputs moved: no Base line" "$(out moved)" "Base:"
-check "inputs moved: the clone is untouched and the scratch checkout gone" clean moved
-check "inputs moved: the built data is kept, one version up" bash -c "
-  [[ \$(jq .version '$(wd moved)/data-built/styles.json') == \$((\$(git -C '$tmp/moved/repo' show HEAD:data/styles.json | jq .version) + 1)) ]]"
-check "inputs moved: the review files are kept" test -s "$(wd moved)/review/card-text.md"
-check "inputs moved: the full tests (the workspace, then the suites)" bash -c "
-  grep -qx 'test --locked --workspace' '$tmp/moved/cargo.log' && grep -qx script-tests '$tmp/moved/cargo.log'"
-check "no push, commit or tag on the path" bash -c "! grep -E '^(push|commit) |^tag ' '$tmp/moved/git.log' | grep -v '^tag -l'"
-check "the path ran git (the log is real)" grep -q '^worktree add' "$tmp/moved/git.log"
-check "no gh call" test ! -s "$tmp/moved/gh.log"
-check "a push from inside the preview fails" bash -c "[[ \$(cat '$tmp/moved/push.exit') != 0 ]]"
-check "and reached nothing" bash -c "[[ -z \$(git -C '$tmp/moved/origin.git' for-each-ref refs/heads/probe) ]]"
-check "the script itself has no push, commit, tag or gh" bash -c "
-  ! grep -vE '^[[:space:]]*#' '$here/data-preview.sh' | grep -E '\bgit (push|commit|tag )|(^|[^a-z_])gh '"
+case_moved() {
+  mk moved && commit moved crates/augur-data/src/main.rs "// a line no fake compiles"
+  run moved GITHUB_REPOSITORY=owner/repo GH_TOKEN=x FAKE_REVIEW_FILE=1 FAKE_PUSH_PROBE="$tmp/moved/push.exit" \
+    AUGUR_DATA_BIN=/nonexistent
+  expect "inputs moved: exit 0" "$(code moved)" 0 "$(cat "$(out moved)")"
+  has "inputs moved: the check's why" "$(out moved)" "Check: the run would build: hand files or data code changed"
+  has "inputs moved: publish" "$(out moved)" "Verdict: publish"
+  has "inputs moved: the Action's report" "$(out moved)" "### Data build: publish"
+  has "inputs moved: the legs not run here" "$(out moved)" "Not run here: the old-loader legs"
+  has "inputs moved: DATA_AUTOPUBLISH assumed" "$(out moved)" "the run publishes only when DATA_AUTOPUBLISH is true"
+  has "inputs moved: the report path" "$(out moved)" "Report: $(wd moved)/report"
+  lacks "inputs moved: no Base line" "$(out moved)" "Base:"
+  check "inputs moved: the clone is untouched and the scratch checkout gone" clean moved
+  check "inputs moved: the built data is kept, one version up" bash -c "
+    [[ \$(jq .version '$(wd moved)/data-built/styles.json') == \$((\$(git -C '$tmp/moved/repo' show HEAD:data/styles.json | jq .version) + 1)) ]]"
+  check "inputs moved: the review files are kept" test -s "$(wd moved)/review/card-text.md"
+  check "inputs moved: the full tests (the workspace, then the suites)" bash -c "
+    grep -qx 'test --locked --workspace' '$tmp/moved/cargo.log' && grep -qx script-tests '$tmp/moved/cargo.log'"
+  check "no push, commit or tag on the path" bash -c "! grep -E '^(push|commit) |^tag ' '$tmp/moved/git.log' | grep -v '^tag -l'"
+  check "the path ran git (the log is real)" grep -q '^worktree add' "$tmp/moved/git.log"
+  check "no gh call" test ! -s "$tmp/moved/gh.log"
+  check "a push from inside the preview fails" bash -c "[[ \$(cat '$tmp/moved/push.exit') != 0 ]]"
+  check "and reached nothing" bash -c "[[ -z \$(git -C '$tmp/moved/origin.git' for-each-ref refs/heads/probe) ]]"
+  check "the script itself has no push, commit, tag or gh" bash -c "
+    ! grep -vE '^[[:space:]]*#' '$here/data-preview.sh' | grep -E '\bgit (push|commit|tag )|(^|[^a-z_])gh '"
+}
 
 # 2. Nothing moved: no build, exit 0, no cargo call; with --force it builds.
-mk same && run same
-expect "nothing moved: exit 0" "$(code same)" 0 "$(cat "$(out same)")"
-has "nothing moved: says so" "$(out same)" "Tomorrow's run would not build: nothing moved"
-check "nothing moved: no cargo call" test ! -e "$tmp/same/cargo.log"
-check "nothing moved: clean" clean same
-run same -- --force --tests crates
-expect "--force: exit 0" "$(code same)" 0 "$(cat "$(out same)")"
-has "--force: builds, asked" "$(out same)" "Check: the run would build: asked"
-check "--force: cargo built" grep -q '^build --release' "$tmp/same/cargo.log"
-
 # 3. --tests crates: the two crates' tests only, and the summary says what that leaves out.
-has "crates: says what it leaves out" "$(out same)" \
-  "tests: augur-core and augur-data only; the run also tests the whole workspace and runs the script suites"
-check "crates: no workspace tests, no suites" bash -c "
-  grep -qx 'test --locked -p augur-core' '$tmp/same/cargo.log' && ! grep -q -- '--workspace' '$tmp/same/cargo.log' &&
-  ! grep -qx script-tests '$tmp/same/cargo.log'"
+case_same() {
+  mk same && run same
+  expect "nothing moved: exit 0" "$(code same)" 0 "$(cat "$(out same)")"
+  has "nothing moved: says so" "$(out same)" "Tomorrow's run would not build: nothing moved"
+  check "nothing moved: no cargo call" test ! -e "$tmp/same/cargo.log"
+  check "nothing moved: clean" clean same
+  run same -- --force --tests crates
+  expect "--force: exit 0" "$(code same)" 0 "$(cat "$(out same)")"
+  has "--force: builds, asked" "$(out same)" "Check: the run would build: asked"
+  check "--force: cargo built" grep -q '^build --release' "$tmp/same/cargo.log"
+  has "crates: says what it leaves out" "$(out same)" \
+    "tests: augur-core and augur-data only; the run also tests the whole workspace and runs the script suites"
+  check "crates: no workspace tests, no suites" bash -c "
+    grep -qx 'test --locked -p augur-core' '$tmp/same/cargo.log' && ! grep -q -- '--workspace' '$tmp/same/cargo.log' &&
+    ! grep -qx script-tests '$tmp/same/cargo.log'"
+}
 
 # 4. A stop: the Action's report and the key; then the key accepted, it publishes.
-mk stop && run stop GITHUB_REPOSITORY=owner/repo GH_TOKEN=x FAKE_BUILD_EXTRA='review: a line for the preview' \
-  -- --force --tests crates
-expect "a stop: exit 1" "$(code stop)" 1 "$(cat "$(out stop)")"
-has "a stop: verdict" "$(out stop)" "Verdict: stop"
-has "a stop: the line in the report" "$(out stop)" "review: a line for the preview"
-has "a stop: the keys" "$(out stop)" "Accept keys (exactly as they go in scripts/data-accepted.txt):"
-check "a stop: the key itself" grep -qx '  review: a line for the preview' "$(out stop)"
-check "a stop: no push, commit or tag" bash -c "! grep -E '^(push|commit) |^tag ' '$tmp/stop/git.log' | grep -v '^tag -l'"
-check "a stop: no gh call" test ! -s "$tmp/stop/gh.log"
-check "a stop: clean" clean stop
-commit stop scripts/data-accepted.txt "review: a line for the preview"
-run stop FAKE_BUILD_EXTRA='review: a line for the preview' -- --force --tests crates
-expect "the key accepted: exit 0" "$(code stop)" 0 "$(cat "$(out stop)")"
-has "the key accepted: publish" "$(out stop)" "Verdict: publish"
+case_stop() {
+  mk stop && run stop GITHUB_REPOSITORY=owner/repo GH_TOKEN=x FAKE_BUILD_EXTRA='review: a line for the preview' \
+    -- --force --tests crates
+  expect "a stop: exit 1" "$(code stop)" 1 "$(cat "$(out stop)")"
+  has "a stop: verdict" "$(out stop)" "Verdict: stop"
+  has "a stop: the line in the report" "$(out stop)" "review: a line for the preview"
+  has "a stop: the keys" "$(out stop)" "Accept keys (exactly as they go in scripts/data-accepted.txt):"
+  check "a stop: the key itself" grep -qx '  review: a line for the preview' "$(out stop)"
+  check "a stop: no push, commit or tag" bash -c "! grep -E '^(push|commit) |^tag ' '$tmp/stop/git.log' | grep -v '^tag -l'"
+  check "a stop: no gh call" test ! -s "$tmp/stop/gh.log"
+  check "a stop: clean" clean stop
+  commit stop scripts/data-accepted.txt "review: a line for the preview"
+  run stop FAKE_BUILD_EXTRA='review: a line for the preview' -- --force --tests crates
+  expect "the key accepted: exit 0" "$(code stop)" 0 "$(cat "$(out stop)")"
+  has "the key accepted: publish" "$(out stop)" "Verdict: publish"
+}
 
 # 5. A compile error.
-mk compile && run compile FAKE_COMPILE_FAIL=1 -- --force
-expect "a compile error: exit 2" "$(code compile)" 2
-has "a compile error: says so" "$(out compile)" "augur-data didn't compile; see $(wd compile)/report/compile.txt"
-check "a compile error: clean" clean compile
+case_compile() {
+  mk compile && run compile FAKE_COMPILE_FAIL=1 -- --force
+  expect "a compile error: exit 2" "$(code compile)" 2
+  has "a compile error: says so" "$(out compile)" "augur-data didn't compile; see $(wd compile)/report/compile.txt"
+  check "a compile error: clean" clean compile
+}
 
 # 6. --rev judges another commit; a name that isn't one is refused; crates mode on a script without it too.
-mk rev && commit rev crates/augur-data/src/main.rs "// a line no fake compiles" && run rev -- --rev HEAD~1
-expect "--rev HEAD~1: exit 0" "$(code rev)" 0 "$(cat "$(out rev)")"
-has "--rev HEAD~1: judged that commit" "$(out rev)" "Data preview of $(git -C "$tmp/rev/repo" rev-parse --short HEAD~1)"
-has "--rev HEAD~1: nothing moved there" "$(out rev)" "Tomorrow's run would not build: nothing moved"
-run rev -- --rev nosuch
-expect "--rev nosuch: exit 2" "$(code rev)" 2
-has "--rev nosuch: says so" "$(out rev)" "not a commit: nosuch"
-sed -i 's/DATA_TESTS/DATA_SUITES/g' "$tmp/rev/repo/scripts/data-build-and-check.sh" &&
-  "${g[@]}" -C "$tmp/rev/repo" commit -qam "an older build script"
-run rev -- --tests crates
-expect "crates on a script without DATA_TESTS: exit 2" "$(code rev)" 2
-has "crates on a script without DATA_TESTS: says so" "$(out rev)" "build script has no DATA_TESTS; preview it with --tests all"
-check "crates on a script without DATA_TESTS: no work dir made" test ! -e "$(wd rev)"
+case_rev() {
+  mk rev && commit rev crates/augur-data/src/main.rs "// a line no fake compiles" && run rev -- --rev HEAD~1
+  expect "--rev HEAD~1: exit 0" "$(code rev)" 0 "$(cat "$(out rev)")"
+  has "--rev HEAD~1: judged that commit" "$(out rev)" "Data preview of $(git -C "$tmp/rev/repo" rev-parse --short HEAD~1)"
+  has "--rev HEAD~1: nothing moved there" "$(out rev)" "Tomorrow's run would not build: nothing moved"
+  run rev -- --rev nosuch
+  expect "--rev nosuch: exit 2" "$(code rev)" 2
+  has "--rev nosuch: says so" "$(out rev)" "not a commit: nosuch"
+  sed -i 's/DATA_TESTS/DATA_SUITES/g' "$tmp/rev/repo/scripts/data-build-and-check.sh" &&
+    "${g[@]}" -C "$tmp/rev/repo" commit -qam "an older build script"
+  run rev -- --tests crates
+  expect "crates on a script without DATA_TESTS: exit 2" "$(code rev)" 2
+  has "crates on a script without DATA_TESTS: says so" "$(out rev)" "build script has no DATA_TESTS; preview it with --tests all"
+  check "crates on a script without DATA_TESTS: no work dir made" test ! -e "$(wd rev)"
+}
 
 # 7. Uncommitted changes aren't judged, and stay as they were.
-mk dirty && echo x > "$tmp/dirty/repo/untracked.txt" && run dirty
-expect "a dirty tree: exit 0" "$(code dirty)" 0 "$(cat "$(out dirty)")"
-has "a dirty tree: says so" "$(out dirty)" "Your uncommitted changes are not in what's judged."
-check "a dirty tree: the file is still there" test -s "$tmp/dirty/repo/untracked.txt"
+case_dirty() {
+  mk dirty && echo x > "$tmp/dirty/repo/untracked.txt" && run dirty
+  expect "a dirty tree: exit 0" "$(code dirty)" 0 "$(cat "$(out dirty)")"
+  has "a dirty tree: says so" "$(out dirty)" "Your uncommitted changes are not in what's judged."
+  check "a dirty tree: the file is still there" test -s "$tmp/dirty/repo/untracked.txt"
+}
 
 # 8. The work dir and the options.
-mk wdir
-NOWD=1 run wdir -- "$tmp/wdir/repo/inside"
-expect "a work dir inside the checkout: exit 2" "$(code wdir)" 2
-has "a work dir inside the checkout: says so" "$(out wdir)" "the work dir must be outside the checkout and empty"
-check "a work dir inside the checkout: nothing made" bash -c "[[ ! -e '$tmp/wdir/repo/inside' && -z \$(git -C '$tmp/wdir/repo' status --porcelain) ]]"
-mkdir -p "$tmp/wdir/full" && touch "$tmp/wdir/full/x"
-NOWD=1 run wdir -- "$tmp/wdir/full"
-expect "a work dir that isn't empty: exit 2" "$(code wdir)" 2
-NOWD=1 run wdir -- "$tmp/wdir/no/such/w"
-expect "a work dir with no parent: exit 2" "$(code wdir)" 2
-has "a work dir with no parent: says so" "$(out wdir)" "the work dir's parent doesn't exist"
-SUBDIR=scripts NOWD=1 run wdir -- ../../rel
-expect "a relative work dir: exit 0" "$(code wdir)" 0 "$(cat "$(out wdir)")"
-check "a relative work dir is read from the caller's directory" bash -c "[[ -d '$tmp/wdir/rel' && ! -e '$tmp/rel' ]]"
-SUBDIR=scripts NOWD=1 run wdir -- ../w
-expect "../w from scripts/ is inside the checkout: exit 2" "$(code wdir)" 2
-for bad in --nope "--tests x" --rev; do
-  # shellcheck disable=SC2086 # split on purpose: the option and its value
-  NOWD=1 run wdir -- $bad
-  expect "$bad: exit 2" "$(code wdir)" 2
-  has "$bad: the usage line" "$(out wdir)" "usage:"
-done
-mkdir -p "$tmp/wdir/ro" && chmod 555 "$tmp/wdir/ro"
-if [[ $(id -u) != 0 ]]; then
-  NOWD=1 run wdir -- "$tmp/wdir/ro"
-  expect "a work dir it can't write: exit 2" "$(code wdir)" 2
-  has "a work dir it can't write: says so" "$(out wdir)" "couldn't check"
-fi
-check "the work dir cases: clean" bash -c "[[ -z \$(git -C '$tmp/wdir/repo' status --porcelain) && \$(git -C '$tmp/wdir/repo' worktree list | wc -l) == 1 ]]"
+case_wdir() {
+  local bad
+  mk wdir
+  NOWD=1 run wdir -- "$tmp/wdir/repo/inside"
+  expect "a work dir inside the checkout: exit 2" "$(code wdir)" 2
+  has "a work dir inside the checkout: says so" "$(out wdir)" "the work dir must be outside the checkout and empty"
+  check "a work dir inside the checkout: nothing made" bash -c "[[ ! -e '$tmp/wdir/repo/inside' && -z \$(git -C '$tmp/wdir/repo' status --porcelain) ]]"
+  mkdir -p "$tmp/wdir/full" && touch "$tmp/wdir/full/x"
+  NOWD=1 run wdir -- "$tmp/wdir/full"
+  expect "a work dir that isn't empty: exit 2" "$(code wdir)" 2
+  NOWD=1 run wdir -- "$tmp/wdir/no/such/w"
+  expect "a work dir with no parent: exit 2" "$(code wdir)" 2
+  has "a work dir with no parent: says so" "$(out wdir)" "the work dir's parent doesn't exist"
+  SUBDIR=scripts NOWD=1 run wdir -- ../../rel
+  expect "a relative work dir: exit 0" "$(code wdir)" 0 "$(cat "$(out wdir)")"
+  check "a relative work dir is read from the caller's directory" bash -c "[[ -d '$tmp/wdir/rel' && ! -e '$tmp/rel' ]]"
+  SUBDIR=scripts NOWD=1 run wdir -- ../w
+  expect "../w from scripts/ is inside the checkout: exit 2" "$(code wdir)" 2
+  for bad in --nope "--tests x" --rev; do
+    # shellcheck disable=SC2086 # split on purpose: the option and its value
+    NOWD=1 run wdir -- $bad
+    expect "$bad: exit 2" "$(code wdir)" 2
+    has "$bad: the usage line" "$(out wdir)" "usage:"
+  done
+  mkdir -p "$tmp/wdir/ro" && chmod 555 "$tmp/wdir/ro"
+  if [[ $(id -u) != 0 ]]; then
+    NOWD=1 run wdir -- "$tmp/wdir/ro"
+    expect "a work dir it can't write: exit 2" "$(code wdir)" 2
+    has "a work dir it can't write: says so" "$(out wdir)" "couldn't check"
+  fi
+  check "the work dir cases: clean" bash -c "[[ -z \$(git -C '$tmp/wdir/repo' status --porcelain) && \$(git -C '$tmp/wdir/repo' worktree list | wc -l) == 1 ]]"
+}
 
 # 9. A source unreadable here: inconclusive.
-mk unread && run unread FAKE_CURL_FAIL=aramkit.json -- --force
-expect "an unreadable source: exit 2" "$(code unread)" 2
-has "an unreadable source: says so" "$(out unread)" "Couldn't read a source here (unreadable: ARAMKit); this says nothing about tomorrow: run it again."
-check "an unreadable source: no cargo call" test ! -e "$tmp/unread/cargo.log"
-check "an unreadable source: clean" clean unread
-
+case_unread() {
+  mk unread && run unread FAKE_CURL_FAIL=aramkit.json -- --force
+  expect "an unreadable source: exit 2" "$(code unread)" 2
+  has "an unreadable source: says so" "$(out unread)" "Couldn't read a source here (unreadable: ARAMKit); this says nothing about tomorrow: run it again."
+  check "an unreadable source: no cargo call" test ! -e "$tmp/unread/cargo.log"
+  check "an unreadable source: clean" clean unread
+}
 
 # 11. The base: GitHub's main ahead of the judged commit; and unreadable.
-mk base && "${g[@]}" clone -q "$tmp/base/origin.git" "$tmp/base/other" && echo x >> "$tmp/base/other/README.md" &&
-  "${g[@]}" -C "$tmp/base/other" commit -qam ahead && "${g[@]}" -C "$tmp/base/other" push -q origin HEAD:main
-run base
-ahead=$(git -C "$tmp/base/origin.git" rev-parse --short=7 main)
-expect "main ahead, no build: exit 0" "$(code base)" 0 "$(cat "$(out base)")"
-check "main ahead, no build: the Base line, top and bottom" bash -c "[[ \$(grep -c \"^Base: GitHub's main is at $ahead\" '$(out base)') == 2 ]]"
-# 10. With a build too, here one whose every stop reason is transient: inconclusive, with the report.
-run base FAKE_BUILD_EXTRA='error: https://example.org/x.json: http status: 503' FAKE_BUILD_EXIT=1 -- --force --tests crates
-check "main ahead, a build: the Base line, top and bottom" bash -c "[[ \$(grep -c \"^Base: GitHub's main is at $ahead\" '$(out base)') == 2 ]]"
-expect "a transient-only stop: exit 2" "$(code base)" 2 "$(cat "$(out base)")"
-has "a transient-only stop: the report" "$(out base)" "http status: 503"
-has "a transient-only stop: says so" "$(out base)" "Every reason is a source failing here; this says nothing certain about tomorrow: run it again."
-"${g[@]}" -C "$tmp/base/repo" remote remove origin
-run base
-expect "no origin: exit 0" "$(code base)" 0
-has "no origin: says so" "$(out base)" "Base: GitHub's main couldn't be read; not checked."
+case_ahead() {
+  local ahead
+  mk ahead && "${g[@]}" clone -q "$tmp/ahead/origin.git" "$tmp/ahead/other" && echo x >> "$tmp/ahead/other/README.md" &&
+    "${g[@]}" -C "$tmp/ahead/other" commit -qam ahead && "${g[@]}" -C "$tmp/ahead/other" push -q origin HEAD:main
+  run ahead
+  ahead=$(git -C "$tmp/ahead/origin.git" rev-parse --short=7 main)
+  expect "main ahead, no build: exit 0" "$(code ahead)" 0 "$(cat "$(out ahead)")"
+  check "main ahead, no build: the Base line, top and bottom" bash -c "[[ \$(grep -c \"^Base: GitHub's main is at $ahead\" '$(out ahead)') == 2 ]]"
+  # 10. With a build too, here one whose every stop reason is transient: inconclusive, with the report.
+  run ahead FAKE_BUILD_EXTRA='error: https://example.org/x.json: http status: 503' FAKE_BUILD_EXIT=1 -- --force --tests crates
+  check "main ahead, a build: the Base line, top and bottom" bash -c "[[ \$(grep -c \"^Base: GitHub's main is at $ahead\" '$(out ahead)') == 2 ]]"
+  expect "a transient-only stop: exit 2" "$(code ahead)" 2 "$(cat "$(out ahead)")"
+  has "a transient-only stop: the report" "$(out ahead)" "http status: 503"
+  has "a transient-only stop: says so" "$(out ahead)" "Every reason is a source failing here; this says nothing certain about tomorrow: run it again."
+  "${g[@]}" -C "$tmp/ahead/repo" remote remove origin
+  run ahead
+  expect "no origin: exit 0" "$(code ahead)" 0
+  has "no origin: says so" "$(out ahead)" "Base: GitHub's main couldn't be read; not checked."
+}
 
 # 12. Interrupted: a signal to the group stops it, removes the scratch checkout and says so. INT needs
 # SIGINT back to its default first, since a background job starts with it ignored.
@@ -355,7 +394,7 @@ os.execvp(sys.argv[1], sys.argv[1:])')
     FAKE_BUILD_MARKER="$d/marker" FAKE_BUILD_SLEEP=30 \
     bash scripts/data-preview.sh --force --tests crates "$d/w" > "$d/out.txt" 2>&1) &
   local pid=$! i
-  groups+=("$pid")
+  echo "$pid" >> "$tmp/groups"
   for ((i = 0; i < 200; i++)); do [[ -e $d/marker ]] && break; sleep 0.1; done
   kill "-$2" -- "-$pid"
   wait "$pid"
@@ -363,38 +402,44 @@ os.execvp(sys.argv[1], sys.argv[1:])')
   has "$2: says so" "$d/out.txt" "interrupted; the scratch checkout is removed"
   check "$2: the scratch checkout is gone" bash -c "[[ ! -e '$d/w/checkout' && \$(git -C '$d/repo' worktree list | wc -l) == 1 ]]"
 }
-signal term TERM 143
-signal hup HUP 129
-signal int INT 130
+case_term() { signal term TERM 143; }
+case_hup() { signal hup HUP 129; }
+case_int() { signal int INT 130; }
 
 # 13. The check job fails.
-mk nolock && "${g[@]}" -C "$tmp/nolock/repo" rm -q Cargo.lock && "${g[@]}" -C "$tmp/nolock/repo" commit -qm "no lock"
-run nolock
-expect "the check job fails: exit 2" "$(code nolock)" 2
-has "the check job fails: says so" "$(out nolock)" "the check job failed; its log:"
-check "the check job fails: no cargo call" test ! -e "$tmp/nolock/cargo.log"
-check "the check job fails: clean" clean nolock
+case_nolock() {
+  mk nolock && "${g[@]}" -C "$tmp/nolock/repo" rm -q Cargo.lock && "${g[@]}" -C "$tmp/nolock/repo" commit -qm "no lock"
+  run nolock
+  expect "the check job fails: exit 2" "$(code nolock)" 2
+  has "the check job fails: says so" "$(out nolock)" "the check job failed; its log:"
+  check "the check job fails: no cargo call" test ! -e "$tmp/nolock/cargo.log"
+  check "the check job fails: clean" clean nolock
+}
 
 # 14. The check's other answers: AramHex went back (an alarm); data/ stale, with and without a build.
-mk back && mkix "$tmp/back/ix" "$base" -1 && run back FAKE_IX="$tmp/back/ix"
-expect "AramHex went back: exit 0" "$(code back)" 0 "$(cat "$(out back)")"
-has "AramHex went back: says so, an alarm" "$(out back)" "(an alarm: the run raises an issue)"
-has "AramHex went back: the why" "$(out back)" "Tomorrow's run would not build: AramHex went back"
-mk stale && echo >> "$tmp/stale/repo/data/sources/inputs.json" &&
-  GIT_COMMITTER_DATE="$(date -d '8 days ago' -R)" "${g[@]}" -C "$tmp/stale/repo" commit -qam "data, 8 days back"
-mkix "$tmp/stale/ix" "$base" 1
-# The same build shows a scratch checkout that doesn't come off: said, removed by hand, the verdict stands.
-run stale FAKE_IX="$tmp/stale/ix" FAKE_GIT_FAIL=worktree-remove -- --tests crates
-has "stale, a build: the stale line" "$(out stale)" "No data published for 7 days or more."
-has "stale, a build: it builds" "$(out stale)" "Check: the run would build:"
-expect "a failed scratch removal: the verdict's exit" "$(code stale)" 0 "$(cat "$(out stale)")"
-has "a failed scratch removal: says so" "$(out stale)" "the scratch checkout didn't come off cleanly"
-check "a failed scratch removal: gone anyway" clean stale
-has "a failed scratch removal: git's own line is kept" "$(wd stale)/worktree.txt" "fatal: failing on purpose"
-mkix "$tmp/stale/ix2" "$base" 1 false
-run stale FAKE_IX="$tmp/stale/ix2"
-has "stale, no bands: no build" "$(out stale)" "has no rank bands yet"
-has "stale, no bands: the stale line" "$(out stale)" "No data published for 7 days or more."
+case_back() {
+  mk back && mkix "$tmp/back/ix" "$base" -1 && run back FAKE_IX="$tmp/back/ix"
+  expect "AramHex went back: exit 0" "$(code back)" 0 "$(cat "$(out back)")"
+  has "AramHex went back: says so, an alarm" "$(out back)" "(an alarm: the run raises an issue)"
+  has "AramHex went back: the why" "$(out back)" "Tomorrow's run would not build: AramHex went back"
+}
+case_stale() {
+  mk stale && echo >> "$tmp/stale/repo/data/sources/inputs.json" &&
+    GIT_COMMITTER_DATE="$(date -d '8 days ago' -R)" "${g[@]}" -C "$tmp/stale/repo" commit -qam "data, 8 days back"
+  mkix "$tmp/stale/ix" "$base" 1
+  # The same build shows a scratch checkout that doesn't come off: said, removed by hand, the verdict stands.
+  run stale FAKE_IX="$tmp/stale/ix" FAKE_GIT_FAIL=worktree-remove -- --tests crates
+  has "stale, a build: the stale line" "$(out stale)" "No data published for 7 days or more."
+  has "stale, a build: it builds" "$(out stale)" "Check: the run would build:"
+  expect "a failed scratch removal: the verdict's exit" "$(code stale)" 0 "$(cat "$(out stale)")"
+  has "a failed scratch removal: says so" "$(out stale)" "the scratch checkout didn't come off cleanly"
+  check "a failed scratch removal: gone anyway" clean stale
+  has "a failed scratch removal: git's own line is kept" "$(wd stale)/worktree.txt" "fatal: failing on purpose"
+  mkix "$tmp/stale/ix2" "$base" 1 false
+  run stale FAKE_IX="$tmp/stale/ix2"
+  has "stale, no bands: no build" "$(out stale)" "has no rank bands yet"
+  has "stale, no bands: the stale line" "$(out stale)" "No data published for 7 days or more."
+}
 
 # 15. The build script's own answers, from stubs committed in the clone.
 stub() { # <name> <stub body>
@@ -402,33 +447,73 @@ stub() { # <name> <stub body>
   printf '#!/usr/bin/env bash\n# DATA_TESTS\nr=$1\nmkdir -p "$r"\n%s\n' "$2" > "$tmp/$1/repo/scripts/data-build-and-check.sh" &&
     "${g[@]}" -C "$tmp/$1/repo" commit -qam stub
 }
-# shellcheck disable=SC2016 # the stubs' own text, expanded when they run
-mk stub1 && stub stub1 'echo publish > "$r/verdict.txt"; echo false > "$r/transient.txt"; exit 1' && run stub1 -- --force
-expect "a verdict and exit 1: exit 2" "$(code stub1)" 2
-has "a verdict and exit 1: says so" "$(out stub1)" "the build script stopped (exit 1)"
-# shellcheck disable=SC2016 # the stub's own text
-mk stub2 && stub stub2 'echo maybe > "$r/verdict.txt"; exit 0' && run stub2 -- --force
-expect "an odd verdict: exit 2" "$(code stub2)" 2
-# shellcheck disable=SC2016 # the stub's own text
-mk stub3 && stub stub3 'echo "error: x" > "$r/compile.txt"; exit 1' && run stub3 -- --force
-has "compile.txt but exit 1: not a compile error" "$(out stub3)" "the build script stopped (exit 1)"
-lacks "compile.txt but exit 1: not called one" "$(out stub3)" "didn't compile"
+case_stubs() {
+  # shellcheck disable=SC2016 # the stubs' own text, expanded when they run
+  mk stub1 && stub stub1 'echo publish > "$r/verdict.txt"; echo false > "$r/transient.txt"; exit 1' && run stub1 -- --force
+  expect "a verdict and exit 1: exit 2" "$(code stub1)" 2
+  has "a verdict and exit 1: says so" "$(out stub1)" "the build script stopped (exit 1)"
+  # shellcheck disable=SC2016 # the stub's own text
+  mk stub2 && stub stub2 'echo maybe > "$r/verdict.txt"; exit 0' && run stub2 -- --force
+  expect "an odd verdict: exit 2" "$(code stub2)" 2
+  # shellcheck disable=SC2016 # the stub's own text
+  mk stub3 && stub stub3 'echo "error: x" > "$r/compile.txt"; exit 1' && run stub3 -- --force
+  has "compile.txt but exit 1: not a compile error" "$(out stub3)" "the build script stopped (exit 1)"
+  lacks "compile.txt but exit 1: not called one" "$(out stub3)" "didn't compile"
+}
 
-# 16. Two previews on one target: the second says so and makes nothing.
-mk lock
-(run lock FAKE_CARGO_SLEEP=2 FAKE_MARKER="$tmp/lock/marker" -- --force --tests crates) &
-a=$!
-for ((i = 0; i < 200; i++)); do [[ -e $tmp/lock/marker ]] && break; sleep 0.1; done
-mkdir -p "$tmp/lockb" && "${g[@]}" clone -q "$base" "$tmp/lockb/repo"
-(cd "$tmp/lockb/repo" && env -u GITHUB_REPOSITORY -u GIT_CONFIG_COUNT PATH="$fakes:$PATH" FAKE_IX="$tmp/ix" \
-  CARGO_TARGET_DIR="$tmp/lock/target" \
-  bash scripts/data-preview.sh --force "$tmp/lockb/w" > "$tmp/lockb/out.txt" 2>&1
+# 16. Two previews on one target: the second says so and makes nothing. The first holds its build until the
+# second is done.
+case_lock() {
+  local a i
+  mk lock && mk lockb
+  (run lock FAKE_CARGO_HOLD="$tmp/lock/go" FAKE_MARKER="$tmp/lock/marker" -- --force --tests crates) &
+  a=$!
+  for ((i = 0; i < 200; i++)); do [[ -e $tmp/lock/marker ]] && break; sleep 0.1; done
+  (cd "$tmp/lockb/repo" && env -u GITHUB_REPOSITORY -u GIT_CONFIG_COUNT PATH="$fakes:$PATH" FAKE_IX="$tmp/ix" \
+    CARGO_TARGET_DIR="$tmp/lock/target" \
+    bash scripts/data-preview.sh --force "$tmp/lockb/w" > "$tmp/lockb/out.txt" 2>&1
   echo $? > "$tmp/lockb/code.txt")
-wait "$a"
-expect "a second preview on the target: exit 2" "$(cat "$tmp/lockb/code.txt")" 2
-has "a second preview on the target: says so" "$tmp/lockb/out.txt" "another preview is using $tmp/lock/target/data-preview"
-check "a second preview on the target: its work dir never made" test ! -e "$tmp/lockb/w"
-expect "the first preview finishes" "$(code lock)" 0 "$(cat "$(out lock)")"
+  touch "$tmp/lock/go"
+  wait "$a"
+  expect "a second preview on the target: exit 2" "$(cat "$tmp/lockb/code.txt")" 2
+  has "a second preview on the target: says so" "$tmp/lockb/out.txt" "another preview is using $tmp/lock/target/data-preview"
+  check "a second preview on the target: its work dir never made" test ! -e "$tmp/lockb/w"
+  expect "the first preview finishes" "$(code lock)" 0 "$(cat "$(out lock)")"
+}
+
+# --- the lanes ------------------------------------------------------------------------------------
+# lane <k> <case...>: runs the cases one after another in the background, in a process group of its own (so
+# done_ can stop it whole), and writes its counts to count.<k> and its lines to lane.<k>. The lanes are
+# balanced by the cases' measured times.
+lane() {
+  local k=$1
+  shift
+  set -m
+  (
+    set +m
+    # shellcheck disable=SC2030 # each lane counts its own; the counts come back through count.<k>
+    passed=0 failed=0
+    for c in "$@"; do "case_$c"; done
+    echo "$passed $failed" > "$tmp/count.$k"
+  ) < /dev/null > "$tmp/lane.$k" 2>&1 &
+  lanes+=("$!")
+  set +m
+}
+lane 1 stop compile dirty unread
+lane 2 same stale nolock
+lane 3 moved lock rev back
+lane 4 ahead stubs term hup int wdir
+wait
+for k in 1 2 3 4; do
+  cat "$tmp/lane.$k"
+  if read -r p f < "$tmp/count.$k" 2> /dev/null; then
+    # shellcheck disable=SC2031 # the parent's counts, plus each lane's
+    passed=$((passed + p)) failed=$((failed + f))
+  else
+    not_ok "lane $k didn't finish"
+  fi
+done
+finished=1
 
 printf 'data-preview-test: %d passed, %d failed\n' "$passed" "$failed"
 [[ $failed == 0 ]]
