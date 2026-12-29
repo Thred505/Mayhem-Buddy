@@ -59,9 +59,20 @@ class Fixture:
         save(os.path.join(self.data, "starter.json"), {"patch": "16.24", "aramhex_seq": 27})
         self.digest(rule=9, ddragon="16.24.1", data_path=PATH_OLD)
         self.record(BUILT_FROM)
+        self.list_pack_file = None
 
-    def record(self, value):
-        save(os.path.join(self.data, "sources", "inputs.json"), {"inputs": value})
+    def record(self, value, patch=None, seq=None):
+        doc = {"inputs": value}
+        if patch is not None:
+            doc["patch"] = patch
+        if seq is not None:
+            doc["aramhex_seq"] = seq
+        save(os.path.join(self.data, "sources", "inputs.json"), doc)
+
+    def list_pack(self, patch, seq):
+        """data/starter.json as the list's last commit had it."""
+        self.list_pack_file = os.path.join(self.root, "list-pack.json")
+        save(self.list_pack_file, {"patch": patch, "aramhex_seq": seq})
 
     def set_rule(self, n):
         with open(self.rule_file, "w", encoding="utf-8") as f:
@@ -85,9 +96,11 @@ class Fixture:
     def digest(self, **kw):
         save(os.path.join(self.data, "sources", "aramkit.json"), kw)
 
-    def decide(self, age=0, tree=TREE, stopped=None, force=False, inputs=BUILT_FROM):
+    def decide(self, age=0, tree=TREE, stopped=None, force=False, inputs=BUILT_FROM, pack_age=0):
         args = ["decide", "--indexes", self.ix, "--data", self.data, "--rule-file", self.rule_file,
-                "--age-days", str(age), "--tree", tree, "--inputs", inputs]
+                "--age-days", str(age), "--tree", tree, "--inputs", inputs, "--pack-age-days", str(pack_age)]
+        if self.list_pack_file:
+            args += ["--list-pack", self.list_pack_file]
         if stopped:
             args += ["--stopped-key", stopped]
         if force:
@@ -298,6 +311,73 @@ class Decide(unittest.TestCase):
         f = Fixture(self)
         f.aramhex(seq=28, bands=False)
         self.check(f, False, False, "has no rank bands yet", inputs="c" * 64)
+
+    def quiet(self, f, **kw):
+        """A quiet run: decide once for the key, then again stopped on it."""
+        _, first = f.decide(**kw)
+        code, out = f.decide(stopped=first["key"], **kw)
+        self.assertEqual((code, out["build"]), (0, "false"), out)
+        return out
+
+    def test_the_list_behind_the_pack_builds(self):
+        f = Fixture(self)
+        f.record(BUILT_FROM, patch="16.24", seq=26)  # the list was built from seq 26; the pack is at 27
+        self.check(f, True, why="play styles built from 16.24 seq 26 -> AramHex 16.24 seq 27")
+
+    def test_a_record_without_a_seq_reads_as_the_pack_s(self):
+        self.check(Fixture(self), False, why="nothing moved")  # today's record: {"inputs": …}
+
+    def test_the_pack_alarm_needs_two_days_and_a_seq_with_bands(self):
+        f = Fixture(self)
+        f.aramhex(seq=28)
+        out = self.quiet(f, pack_age=2)
+        self.assertEqual((out["stale_pack"], out["stale"], out["alarm"]), ("true", "false", "false"))
+        self.assertEqual(self.quiet(f, pack_age=1)["stale_pack"], "false")
+        f.aramhex(seq=28, bands=False)
+        _, out = f.decide(pack_age=5)
+        self.assertEqual((out["stale_pack"], out["alarm"]), ("false", "false"), "no bands: nothing can build")
+        f.aramhex(seq=28, mode="event")
+        _, out = f.decide(pack_age=5)
+        self.assertEqual((out["stale_pack"], out["alarm"]), ("false", "false"), "not normal: nothing can build")
+
+    def test_the_pack_alarm_raises_the_alarm_while_waiting(self):
+        f = Fixture(self)
+        f.aramhex(seq=28)
+        f.ddragon(["16.25.1"])
+        self.check(f, False, True, "waiting for Data Dragon", pack_age=2)
+
+    def test_the_pack_alarm_counts_an_unreadable_aramhex(self):
+        f = Fixture(self)
+        os.remove(os.path.join(f.ix, "aramhex.json"))
+        _, out = f.decide(pack_age=2)
+        self.assertEqual((out["stale_pack"], out["alarm"]), ("true", "true"))
+
+    def test_the_list_alarm_reads_the_list_s_seq(self):
+        f = Fixture(self)
+        f.record(BUILT_FROM, patch="16.24", seq=26)
+        out = self.quiet(f, age=7)
+        self.assertEqual((out["stale"], out["stale_pack"]), ("true", "false"))
+
+    def test_a_record_without_a_seq_reads_the_pack_of_the_list_s_last_commit(self):
+        # A tiers-only publish over today's record: the pack moved on, the list's commit still had seq 26.
+        f = Fixture(self)
+        f.list_pack("16.24", 26)
+        self.check(f, True, why="play styles built from 16.24 seq 26 -> AramHex 16.24 seq 27")
+        out = self.quiet(f, age=7)
+        self.assertEqual((out["stale"], out["stale_pack"]), ("true", "false"))
+        self.assertEqual(self.quiet(f, age=6)["stale"], "false")
+
+    def test_the_record_s_seq_wins_over_the_list_s_last_commit(self):
+        f = Fixture(self)
+        f.record(BUILT_FROM, patch="16.24", seq=27)
+        f.list_pack("16.24", 26)
+        self.check(f, False, why="nothing moved")
+
+    def test_a_list_pack_without_both_fields_reads_as_the_pack_s(self):
+        for patch, seq in (("x", 26), ("16.24", None), ("16.24", -1)):
+            f = Fixture(self)
+            f.list_pack(patch, seq)
+            self.check(f, False, why="nothing moved")
 
 
 class Key(unittest.TestCase):
@@ -514,6 +594,43 @@ class Inputs(unittest.TestCase):
         self.assertEqual((p.returncode, p.stdout), (0, ""), p.stderr)
         with open(out, encoding="utf-8") as f:
             self.assertEqual(f.read(), json.dumps({"inputs": self.now(r)}) + "\n")
+
+    def test_the_tree_key_leaves_out_the_pack_files(self):
+        r = self.repo()
+        for name in ("data/starter.json", "data/tags.auto.json"):
+            self.write(r, name, "1\n")
+        self.commit(r)
+        tree = lambda: run("tree", "--repo", r).stdout.strip()
+        k = tree()
+        self.assertRegex(k, r"^[0-9a-f]{64}$")
+        self.write(r, "data/starter.json", "2\n")
+        self.write(r, "data/tags.auto.json", "2\n")
+        self.commit(r)
+        self.assertEqual(tree(), k, "a tiers-only commit keeps the key")
+        self.write(r, "data/styles.json", "2\n")
+        self.commit(r)
+        self.assertNotEqual(tree(), k)
+
+    def test_the_tree_key_without_a_repo_exits_2(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.assertEqual(run("tree", "--repo", tmp.name).returncode, 2)
+
+    def test_the_inputs_record_names_the_pack_it_was_built_with(self):
+        r = self.repo()
+        starter, out = os.path.join(r, "s.json"), os.path.join(r, "rec.json")
+        save(starter, {"patch": "16.24", "aramhex_seq": 29})
+        self.assertEqual(run("inputs", "--repo", r, "--write", out, "--pack", starter).returncode, 0)
+        with open(out, encoding="utf-8") as h:
+            rec = json.load(h)
+        self.assertEqual((sorted(rec), rec["patch"], rec["aramhex_seq"]),
+                         (["aramhex_seq", "inputs", "patch"], "16.24", 29))
+        save(starter, {"patch": "x", "aramhex_seq": 29})
+        self.assertEqual(run("inputs", "--repo", r, "--write", out, "--pack", starter).returncode, 2, "a bad patch")
+        save(starter, {"patch": "16.24", "aramhex_seq": True})
+        self.assertEqual(run("inputs", "--repo", r, "--write", out, "--pack", starter).returncode, 2, "a bad seq")
+        os.remove(starter)
+        self.assertEqual(run("inputs", "--repo", r, "--write", out, "--pack", starter).returncode, 2, "no pack")
 
     def test_what_it_cannot_read_exits_2(self):
         tmp = tempfile.TemporaryDirectory()

@@ -3,8 +3,10 @@
 
     python3 -I scripts/data-action.py decide --indexes DIR --data DIR --rule-file F --age-days N --tree SHA
                                              --inputs HEX [--stopped-key HEX] [--force]
+                                             [--pack-age-days N] [--list-pack FILE]
     python3 -I scripts/data-action.py key --sources LINE --tree SHA
-    python3 -I scripts/data-action.py inputs [--repo DIR] [--write FILE]
+    python3 -I scripts/data-action.py inputs [--repo DIR] [--write FILE [--pack STARTER]]
+    python3 -I scripts/data-action.py tree [--repo DIR]
     python3 -I scripts/data-action.py tags --git-tags FILE --base SHA
     python3 -I scripts/data-action.py classify REPORT_DIR ACCEPTED_FILE
     python3 -I scripts/data-action.py notes OLD_LOADERS_DIR
@@ -14,6 +16,8 @@ classify exits 0 on publish or unchanged, 1 on stop, 2 if it can't run.
 import argparse, glob, hashlib, json, os, re, subprocess, sys
 
 STALE_DAYS = 7
+PACK_STALE_DAYS = 2  # the tiers: once Augur takes them only from here, a stuck pack reaches every player
+PACK_FILES = ("data/starter.json", "data/tags.auto.json")
 PATTERNS = {
     "aramhex_patch": re.compile(r"^[0-9]{1,3}\.[0-9]{1,3}$"),
     "ddragon": re.compile(r"^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$"),
@@ -140,7 +144,35 @@ def inputs(repo):
     return h.hexdigest()
 
 
-def decide(ix, data, rule, age_days, tree, stopped, force, inputs_now):
+def tree_key(repo):
+    """HEAD's tree as the stop key reads it: every entry (mode, type, id, path) but PACK_FILES, so a tiers-only
+    commit doesn't clear a stop on the play styles. sha256, 64 hex."""
+    try:
+        out = subprocess.run(["git", "-C", repo, "ls-tree", "-r", "-z", "--full-tree", "HEAD"], capture_output=True)
+    except OSError as e:  # no git on the path
+        print(f"tree: {e}", file=sys.stderr)
+        raise SystemExit(2)
+    if out.returncode or not out.stdout:
+        print("tree: git can't read HEAD's tree", file=sys.stderr)
+        raise SystemExit(2)
+    keep = [e for e in out.stdout.split(b"\0")
+            if e and e.split(b"\t", 1)[1].decode("utf-8", "replace") not in PACK_FILES]
+    return hashlib.sha256(b"\0".join(keep)).hexdigest()
+
+
+def list_have(record, pack_have):
+    """The (patch, seq) the published list was built from, and its name: sources/inputs.json's patch and
+    aramhex_seq. For a record without them (from before the tiers published alone), `pack_have` and no name: the
+    pack the list's last commit had (--list-pack), else the current pack's."""
+    try:
+        p, s = record["patch"], record["aramhex_seq"]
+        assert PATTERNS["aramhex_patch"].fullmatch(p) and type(s) is int and s >= 0
+        return (key2(p), s), f"{p} seq {s}"
+    except Exception:
+        return pack_have, None
+
+
+def decide(ix, data, rule, age_days, tree, stopped, force, inputs_now, pack_age_days=0, list_pack=None):
     starter = read(os.path.join(data, "starter.json"))
     if starter is None:
         raise SystemExit(2)
@@ -148,34 +180,46 @@ def decide(ix, data, rule, age_days, tree, stopped, force, inputs_now):
     record = read(os.path.join(data, INPUTS_FILE))
     built_from = record.get("inputs") if isinstance(record, dict) else None
     have = (key2(starter["patch"]), int(starter["aramhex_seq"]))
+    list_pack_have = list_have(read(list_pack) if list_pack else None, None)[0]
+    lhave, lname = list_have(record, list_pack_have or have)
+    lname = lname or f"{'.'.join(map(str, lhave[0]))} seq {lhave[1]}"
     s, bad = sources(ix)
-    newer = "ah_patch" in s and (key2(s["ah_patch"]), s["ah_seq"]) > have
-    stale = age_days >= STALE_DAYS and (newer or "AramHex" in bad)
-    out = {"build": False, "alarm": False, "stale": stale, "why": "", "sources": "", "key": "0" * 64}
+    ah = (key2(s["ah_patch"]), s["ah_seq"]) if "ah_patch" in s else None
+    newer_pack = ah is not None and ah > have
+    newer_list = ah is not None and ah > lhave
+    buildable = s.get("bands") and s.get("mode") == "normal"  # a seq with no rank bands can't become a pack
+    stale = age_days >= STALE_DAYS and (newer_list or "AramHex" in bad)
+    stale_pack = pack_age_days >= PACK_STALE_DAYS and bool((newer_pack and buildable) or "AramHex" in bad)
+    out = {"build": False, "alarm": False, "stale": stale, "stale_pack": stale_pack, "why": "", "sources": "",
+           "key": "0" * 64}
     if bad:
-        out.update(why="unreadable: " + ", ".join(bad), alarm=stale)
+        out.update(why="unreadable: " + ", ".join(bad), alarm=stale or stale_pack)
         return out
     line = (f"dd {s['dd']} | cd {s['cd']} | aramhex {s['ah_patch']} seq {s['ah_seq']} | aramkit {s['ak_path']}"
             f" | rule {rule}")
     key = stop_key(line, tree)
     out.update(sources=line, key=key)
     mm = lambda v: ".".join(v.split(".")[:2])
-    if (key2(s["ah_patch"]), s["ah_seq"]) < have:
+    if ah < have:
         out.update(why=f"AramHex went back: {s['ah_patch']} seq {s['ah_seq']} under ours "
                        f"{starter['patch']} seq {starter['aramhex_seq']}", alarm=True)
         return out
     if mm(s["dd"]) != mm(s["cd"]):
-        out.update(why=f"waiting for Data Dragon and CommunityDragon to agree: {s['dd']} vs {mm(s['cd'])}", alarm=stale)
+        out.update(why=f"waiting for Data Dragon and CommunityDragon to agree: {s['dd']} vs {mm(s['cd'])}",
+                   alarm=stale or stale_pack)
         return out
     if s["mode"] != "normal":
-        out.update(why="AramHex latest is not in its normal mode", alarm=stale)
+        out.update(why="AramHex latest is not in its normal mode", alarm=stale or stale_pack)
         return out
     if not s["bands"]:
-        out.update(why=f"AramHex {s['ah_patch']} seq {s['ah_seq']} has no rank bands yet", alarm=stale)
+        out.update(why=f"AramHex {s['ah_patch']} seq {s['ah_seq']} has no rank bands yet",
+                   alarm=stale or stale_pack)
         return out
     moved = []
-    if newer:
+    if newer_pack:
         moved.append(f"AramHex {starter['patch']} seq {starter['aramhex_seq']} -> {s['ah_patch']} seq {s['ah_seq']}")
+    elif newer_list:
+        moved.append(f"play styles built from {lname} -> AramHex {s['ah_patch']} seq {s['ah_seq']}")
     if not digest:
         moved.append("ARAMKit digest missing")
     else:
@@ -885,12 +929,16 @@ def main(argv=None):
     d.add_argument("--stopped-key", default="")
     d.add_argument("--force", action="store_true")
     d.add_argument("--inputs", required=True)
+    d.add_argument("--pack-age-days", type=int, default=0)
+    d.add_argument("--list-pack", default="")
     k = sub.add_parser("key")
     k.add_argument("--sources", required=True)
     k.add_argument("--tree", required=True)
     i = sub.add_parser("inputs")
     i.add_argument("--repo", default=".")
     i.add_argument("--write", default="")
+    i.add_argument("--pack", default="")
+    sub.add_parser("tree").add_argument("--repo", default=".")
     t = sub.add_parser("tags")
     t.add_argument("--git-tags", required=True)
     t.add_argument("--base", required=True)
@@ -914,14 +962,23 @@ def main(argv=None):
             print("decide: --inputs is not 64 lowercase hex", file=sys.stderr)
             return 2
         show(decide(a.indexes, a.data, rule_from(a.rule_file), a.age_days, a.tree, a.stopped_key, a.force,
-                    a.inputs))
+                    a.inputs, a.pack_age_days, a.list_pack))
     elif a.cmd == "inputs":
         h = inputs(a.repo)
+        record = {"inputs": h}
+        if a.pack:
+            pack = read(a.pack)
+            if list_have(pack, None)[0] is None:
+                print("inputs: --pack has no readable patch and aramhex_seq", file=sys.stderr)
+                return 2
+            record.update(patch=pack["patch"], aramhex_seq=pack["aramhex_seq"])
         if a.write:
             with open(a.write, "w", encoding="utf-8") as f:
-                f.write(json.dumps({"inputs": h}) + "\n")
+                f.write(json.dumps(record) + "\n")
         else:
             print(h)
+    elif a.cmd == "tree":
+        print(tree_key(a.repo))
     elif a.cmd == "key":
         print(stop_key(a.sources, a.tree))
     else:
