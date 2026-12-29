@@ -39,4 +39,5 @@ pub mod styles;
 #[cfg(test)]
 pub(crate) mod testkit;
 pub mod tiers;
+pub mod triggers;
 pub mod update;
