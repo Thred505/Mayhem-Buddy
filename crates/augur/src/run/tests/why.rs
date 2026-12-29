@@ -878,6 +878,37 @@ fn a_why_two_cards_came_with_stays_while_one_of_them_is_up() {
 }
 
 #[test]
+fn a_reroll_of_the_card_a_why_came_with_keeps_it_while_a_card_up_now_leads_to_it() {
+    // Punch loop's why came with card 3 (as the scene read it then); Mystic Punch, still up, leads
+    // to it now.
+    let dir = logs_dir("why-led-now");
+    let ocr = Script(std::cell::RefCell::new(read_on(CLIENT, three_cards().0.unwrap())));
+    let (mut r, areas) = punch_s_why_up(&dir, &ocr, Instant::now());
+    r.game.why_cards = vec![3];
+    click_reroll(&mut r, &areas, 2);
+    let events = r.game.tracker.seen(&[Some(1), Some(2), Some(4)], areas);
+    assert!(events.contains(&Event::Rerolled { slot: 2, from: 3, to: 4 }), "{events:?}");
+    r.report(events);
+    assert_eq!(r.game.why_now.as_ref().map(|w| w.id.as_str()), Some("punch-loop"));
+    assert!(!this_game(&dir).contains("Why gone:"), "{}", this_game(&dir));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_reroll_takes_no_why_it_didn_t_come_with_even_one_whose_cards_are_gone() {
+    let dir = logs_dir("why-not-its-card");
+    let ocr = Script(std::cell::RefCell::new(read_on(CLIENT, three_cards().0.unwrap())));
+    let (mut r, areas, lost) = a_why_the_scene_lost(&dir, &ocr, &[9]);
+    click_reroll(&mut r, &areas, 1);
+    let events = r.game.tracker.seen(&[Some(1), Some(4), Some(3)], areas);
+    assert!(events.contains(&Event::Rerolled { slot: 1, from: 2, to: 4 }), "{events:?}");
+    r.report(events);
+    assert_eq!(r.game.why_now, Some(lost));
+    assert!(!this_game(&dir).contains("Why gone:"), "{}", this_game(&dir));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_log_s_ult_encore_goes_when_ultimate_revolution_is_rerolled_away() {
     // Katarina's 22:38 screen in the v0.7.7 log: Ultimate Unstoppable and Ethereal Weapon picked,
     // Ultimate Revolution's ✦ Ult encore why above the cards, then card 3 rerolled into Overloaded.
