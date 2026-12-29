@@ -40,7 +40,7 @@ mod wod;
 
 use augur_core::fetch::{Fetch, Http, text};
 use augur_core::icons::Icons;
-use augur_core::pack::{Champion, DataPack};
+use augur_core::pack::{self, Champion, DataPack};
 use augur_core::reasons::REASONS_FILE;
 use augur_core::{aramhex, cdragon, champion_rates, score, spell_pairs, styles, tiers};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -78,6 +78,41 @@ fn check_champion_rates(pack: &DataPack) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// data/starter.json as main published it, or none before the first build. One that doesn't load stops the
+/// build: the shrink check needs it, and a format Augur can't read back would strand every saved copy.
+fn published_pack(dir: &Path) -> Result<Option<DataPack>, String> {
+    let path = dir.join("starter.json");
+    if !path.exists() {
+        return Ok(None);
+    }
+    let json = std::fs::read_to_string(&path).map_err(|e| format!("data/starter.json: {e}"))?;
+    DataPack::from_json(&json)
+        .map(Some)
+        .map_err(|e| format!("data/starter.json (the published pack) doesn't load: {e}"))
+}
+
+/// 1 for the first pack, or after one from before versions; else the published one's, one up when anything
+/// else in it changed. Augur takes a downloaded pack only at a higher version.
+fn pack_version(new: &DataPack, old: Option<&DataPack>) -> u64 {
+    match old {
+        Some(o) if o.version > 0 => {
+            let mut same = new.clone();
+            same.version = o.version;
+            if same == *o { o.version } else { o.version + 1 }
+        }
+        _ => 1,
+    }
+}
+
+/// The app's shrink rules against the published pack: a source gone thin is held here, before any player.
+fn check_against_published(new: &DataPack, old: Option<&DataPack>) -> Result<(), String> {
+    match old {
+        Some(o) => pack::shrink_check(new, o)
+            .map_err(|s| format!("the new data/starter.json {s}; not taking it, so the published one stays")),
+        None => Ok(()),
+    }
 }
 
 fn data_dir() -> PathBuf {
@@ -146,6 +181,8 @@ fn build_args(args: &[String]) -> Result<BuildArgs, String> {
 }
 
 fn build(dir: &Path, args: &BuildArgs) -> Result<(), String> {
+    // Read first, so a damaged copy stops the build before any download.
+    let published = published_pack(dir)?;
     let patch_mix = args.patch_mix;
     let http = Http::with_timeouts(retry::timeouts());
     let net = retry::Retry::new(&http);
@@ -220,6 +257,8 @@ fn build(dir: &Path, args: &BuildArgs) -> Result<(), String> {
     }
     // The bench shows these numbers, and a fresh install has only this copy.
     check_champion_rates(&pack)?;
+    check_against_published(&pack, published.as_ref())?;
+    pack.version = pack_version(&pack, published.as_ref());
     let json = pack.to_json();
     DataPack::from_json(&json)?; // what Augur will load must load
     // The play-style stage downloads the most and fails the most; it goes first so all five files
@@ -1146,5 +1185,56 @@ mod missing_line_tests {
                 format!("ARAMKit has no file for champion 999 (999) {at}; it has no ARAMKit data"),
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod published_pack_tests {
+    use super::*;
+    use crate::testkit::temp_dir;
+
+    fn shipped() -> DataPack {
+        DataPack::from_json(include_str!("../../../data/starter.json")).unwrap()
+    }
+
+    #[test]
+    fn the_pack_starts_at_v1_and_goes_up_one_only_when_it_changes() {
+        let mut new = shipped();
+        new.version = 0;
+        assert_eq!(pack_version(&new, None), 1, "no published pack");
+        let mut old = shipped();
+        old.version = 0;
+        assert_eq!(pack_version(&new, Some(&old)), 1, "a published pack from before versions");
+        old.version = 41;
+        assert_eq!(pack_version(&new, Some(&old)), 41, "the same content keeps its version");
+        new.aramhex_seq += 1;
+        assert_eq!(pack_version(&new, Some(&old)), 42);
+        new.aramhex_seq -= 1;
+        new.augments[0].tags.push("new-tag".into());
+        assert_eq!(pack_version(&new, Some(&old)), 42, "a tag fix is a change too");
+    }
+
+    #[test]
+    fn a_pack_that_shrank_against_the_published_one_is_refused() {
+        let old = shipped();
+        let mut new = old.clone();
+        assert_eq!(check_against_published(&new, Some(&old)), Ok(()));
+        assert_eq!(check_against_published(&new, None), Ok(()), "nothing published to compare with");
+        let keep: Vec<i64> = new.tiers.keys().copied().take(new.tiers.len() / 2).collect();
+        new.tiers.retain(|id, _| keep.contains(id));
+        let e = check_against_published(&new, Some(&old)).unwrap_err();
+        assert!(e.starts_with("the new data/starter.json has tier rows for "), "{e}");
+        assert!(e.ends_with("; not taking it, so the published one stays"), "{e}");
+    }
+
+    #[test]
+    fn a_published_pack_that_doesn_t_load_stops_the_build() {
+        let dir = temp_dir("published-pack");
+        assert_eq!(published_pack(&dir).unwrap(), None);
+        std::fs::write(dir.join("starter.json"), shipped().to_json()).unwrap();
+        assert_eq!(published_pack(&dir).unwrap(), Some(shipped()));
+        std::fs::write(dir.join("starter.json"), "{").unwrap();
+        let e = published_pack(&dir).unwrap_err();
+        assert!(e.starts_with("data/starter.json (the published pack) doesn't load: "), "{e}");
     }
 }
