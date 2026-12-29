@@ -1,27 +1,22 @@
-//! What the card reader cost in one game, by what set its pace: the lines the game's end logs, so
-//! a later change to the reader's pace can be judged against them.
+//! What the card reader cost in one game, by what made it look: the lines the game's end logs, so
+//! a later change to when it looks can be judged against them.
 
-use augur_core::game::Pace;
+use augur_core::triggers::{ScanFor, Trigger};
 use std::time::{Duration, Instant};
 
-/// The paces, in the order the second line names them.
-const PACES: [&str; 6] =
-    ["a pick owed alive", "dead", "fast window", "nothing owed", "after the 4th pick", "cards up"];
+/// The parts the second line names: each trigger, then the cards up.
+const PARTS: usize = Trigger::ALL.len() + 1;
 
-/// Where `pace` is in `PACES`: a new pace doesn't build until it has a name.
-fn index(pace: Pace) -> usize {
-    match pace {
-        Pace::Owed => 0,
-        Pace::Dead => 1,
-        Pace::Window => 2,
-        Pace::Alive => 3,
-        Pace::Finished => 4,
-        Pace::Cards => 5,
+/// Where `why` is in the second line.
+fn index(why: ScanFor) -> usize {
+    match why {
+        ScanFor::By(t) => t as usize,
+        ScanFor::Cards => Trigger::ALL.len(),
     }
 }
 
-/// One game's looks: without and with an OCR read, the slowest, and per `Pace` how many and how long
-/// the reader kept it.
+/// One game's looks: without and with an OCR read, the slowest, how many each trigger and the cards up
+/// made, and the time with the level known.
 #[derive(Debug, Default)]
 pub struct ReaderLog {
     plain: (u32, Duration),
@@ -30,33 +25,44 @@ pub struct ReaderLog {
     /// Of all looks: the time their captures took, and the time the rest of them took.
     capture: Duration,
     check: Duration,
-    /// In `Pace`'s order: looks, and time.
-    waits: [(u32, Duration); PACES.len()],
-    /// The reader's pace since when; `None` while the level isn't known.
-    since: Option<(Pace, Instant)>,
+    /// In `Trigger::ALL`'s order, then the cards up.
+    looks: [u32; PARTS],
+    /// The game's time with the level known.
+    known: Duration,
+    /// The last pass with the level known; `None` while it isn't.
+    since: Option<Instant>,
 }
 
 impl ReaderLog {
-    /// The reader keeps `pace` from `now` (`None`: no pace, the level isn't known). The time since
-    /// the last call goes to the pace it kept then.
-    pub fn at(&mut self, pace: Option<Pace>, now: Instant) {
-        if let Some((p, from)) = self.since {
-            self.waits[index(p)].1 += now.saturating_duration_since(from);
+    /// A pass with the level known: the time since the last such pass counts.
+    pub fn known(&mut self, now: Instant) {
+        self.count(now);
+        self.since = Some(now);
+    }
+
+    /// A pass without it: the time since the last pass with it counts, and the clock stops.
+    pub fn unknown(&mut self, now: Instant) {
+        self.count(now);
+        self.since = None;
+    }
+
+    fn count(&mut self, now: Instant) {
+        if let Some(from) = self.since {
+            self.known += now.saturating_duration_since(from);
         }
-        self.since = pace.map(|p| (p, now));
     }
 
     /// One look: its capture took `captured`, and the rest of it (blanking the marks, the check, any
-    /// OCR read) `checked`; `read` when it ran the OCR. It counts for the pace the reader kept when
-    /// it looked.
-    pub fn look(&mut self, captured: Duration, checked: Duration, read: bool) {
+    /// OCR read) `checked`; `read` when it ran the OCR. It counts for `why`, what made it, while the
+    /// level is known.
+    pub fn look(&mut self, captured: Duration, checked: Duration, read: bool, why: ScanFor) {
         let took = captured + checked;
         let looks = if read { &mut self.read } else { &mut self.plain };
         (looks.0, looks.1) = (looks.0 + 1, looks.1 + took);
         self.slowest = self.slowest.max(took);
         (self.capture, self.check) = (self.capture + captured, self.check + checked);
-        if let Some((p, _)) = self.since {
-            self.waits[index(p)].0 += 1;
+        if self.since.is_some() {
+            self.looks[index(why)] += 1;
         }
     }
 
@@ -67,8 +73,9 @@ impl ReaderLog {
     }
 
     /// "Card reader: 812 looks (3 ms on average), 9 of them read text (88 ms on average), the slowest
-    /// 140 ms"; then, when the level was known for any time, the looks by the pace the reader kept
-    /// over those minutes; then, when it looked at all, the capture's and the rest's average time a look.
+    /// 140 ms"; then, when the level was known for any time, those minutes and the looks each trigger
+    /// and the cards up made in them; then, when it looked at all, the capture's and the rest's average
+    /// time a look.
     pub fn lines(&self) -> Vec<String> {
         let average = |(n, t): (u32, Duration)| if n == 0 { 0 } else { t.as_millis() / n as u128 };
         let (plain, read) = (self.plain, self.read);
@@ -81,27 +88,18 @@ impl ReaderLog {
             average(read),
             self.slowest.as_millis()
         )];
-        let total: Duration = self.waits.iter().map(|w| w.1).sum();
-        if !total.is_zero() {
-            let minutes = |t: Duration| t.as_secs_f64() / 60.0;
-            let parts: Vec<String> = (PACES.iter().zip(self.waits))
+        if !self.known.is_zero() {
+            let names = Trigger::ALL.map(Trigger::name).into_iter().chain(["cards up"]);
+            let parts: Vec<String> = (names.zip(self.looks))
                 .enumerate()
-                .map(|(k, (name, (n, t)))| {
-                    let looks = match (k, n) {
-                        (0, 1) => "1 look".to_string(),
-                        (0, n) => format!("{n} looks"),
-                        (_, n) => n.to_string(),
-                    };
-                    // Under a second gives no honest rate.
-                    let rate = if t >= Duration::from_secs(1) {
-                        format!(" ({:.0} a minute)", n as f64 / minutes(t))
-                    } else {
-                        String::new()
-                    };
-                    format!("{name} {looks} in {:.1} min{rate}", minutes(t))
+                .map(|(k, (name, n))| match (k, n) {
+                    (0, 1) => format!("{name} 1 look"),
+                    (0, n) => format!("{name} {n} looks"),
+                    (_, n) => format!("{name} {n}"),
                 })
                 .collect();
-            lines.push(format!("Card reader in {:.1} min of game: {}", minutes(total), parts.join("; ")));
+            let minutes = self.known.as_secs_f64() / 60.0;
+            lines.push(format!("Card reader in {minutes:.1} min of game: {}", parts.join("; ")));
         }
         let looks = plain.0 + read.0;
         if looks > 0 {
@@ -121,62 +119,57 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_pace_gets_its_looks_and_its_time() {
+    fn each_trigger_gets_its_looks_and_the_minutes_count_each_pass_with_the_level_known() {
         let t0 = Instant::now();
         let at = |s: u64| t0 + Duration::from_secs(s);
+        let ms = Duration::from_millis;
         let mut log = ReaderLog::default();
-        // 30 s owed alive with 60 looks, the cards up for 30 s with 150 (one of them reads, 120 ms),
-        // 20 s dead with 40, 18 s in fast windows with 36, 15 min with nothing owed with 600, then
-        // 3 min 22 s after the 4th pick with 41.
-        log.at(Some(Pace::Owed), at(0));
-        (0..60).for_each(|_| log.look(Duration::from_millis(2), Duration::from_millis(1), false));
-        log.at(Some(Pace::Cards), at(30));
-        (0..149).for_each(|_| log.look(Duration::from_millis(2), Duration::from_millis(1), false));
-        log.look(Duration::from_millis(2), Duration::from_millis(118), true);
-        log.at(Some(Pace::Dead), at(60));
-        (0..40).for_each(|_| log.look(Duration::from_millis(2), Duration::from_millis(1), false));
-        log.at(Some(Pace::Window), at(80));
-        (0..36).for_each(|_| log.look(Duration::from_millis(2), Duration::from_millis(1), false));
-        log.at(Some(Pace::Alive), at(98));
-        (0..600).for_each(|_| log.look(Duration::from_millis(2), Duration::from_millis(1), false));
-        log.at(Some(Pace::Finished), at(998));
-        (0..41).for_each(|_| log.look(Duration::from_millis(2), Duration::from_millis(1), false));
-        log.at(None, at(1200));
-        // The level unknown: no time and no pace.
-        log.look(Duration::from_millis(2), Duration::from_millis(1), false);
-        log.at(None, at(1300));
+        // The level known from 0 s to 18 min 12 s: each trigger's looks, and the cards up for 348 (one of them
+        // reads, 120 ms). Then unknown to 20 min.
+        log.known(at(0));
+        for (t, n) in Trigger::ALL.into_iter().zip([8, 20, 4, 32, 18, 0, 0, 100, 0]) {
+            (0..n).for_each(|_| log.look(ms(2), ms(1), false, ScanFor::By(t)));
+        }
+        (0..347).for_each(|_| log.look(ms(2), ms(1), false, ScanFor::Cards));
+        log.look(ms(2), ms(118), true, ScanFor::Cards);
+        log.known(at(546));
+        log.unknown(at(1_092));
+        // The level unknown: a look counts in the first line only.
+        log.look(ms(2), ms(1), false, ScanFor::Cards);
+        log.unknown(at(1_200));
         assert_eq!(
             log.lines(),
             [
-                "Card reader: 928 looks (3 ms on average), 1 of them read text (120 ms on average), the \
+                "Card reader: 531 looks (3 ms on average), 1 of them read text (120 ms on average), the \
                  slowest 120 ms",
-                "Card reader in 20.0 min of game: a pick owed alive 60 looks in 0.5 min (120 a minute); dead \
-                 40 in 0.3 min (120 a minute); fast window 36 in 0.3 min (120 a minute); nothing owed 600 in \
-                 15.0 min (40 a minute); after the 4th pick 41 in 3.4 min (12 a minute); cards up 150 in 0.5 \
-                 min (300 a minute)",
-                "Card reader time: capture 2.0 ms, check 1.1 ms on average",
+                "Card reader in 18.2 min of game: level 3 8 looks; pick level 20; death with a pick owed 4; \
+                 after a pick 32; level-up while dead 18; after a missed look 0; hidden cards 0; death check \
+                 100; can't tell 0; cards up 348",
+                "Card reader time: capture 2.0 ms, check 1.2 ms on average",
             ]
         );
     }
 
     #[test]
-    fn a_pace_under_a_second_has_no_rate_and_no_time_has_no_second_line() {
+    fn no_time_with_the_level_known_has_no_second_line() {
         assert_eq!(
             ReaderLog::default().lines(),
             [
                 "Card reader: 0 looks (0 ms on average), 0 of them read text (0 ms on average), the slowest 0 ms"
             ]
         );
+        // One pass with the level known, and its look: no time with it.
         let t0 = Instant::now();
         let mut log = ReaderLog::default();
-        log.at(Some(Pace::Owed), t0);
-        log.look(Duration::from_millis(4), Duration::from_millis(1), false);
-        log.at(None, t0 + Duration::from_millis(400));
+        log.known(t0);
+        log.look(Duration::from_millis(4), Duration::from_millis(1), false, ScanFor::By(Trigger::Start));
+        log.unknown(t0);
         assert_eq!(
-            log.lines()[1],
-            "Card reader in 0.0 min of game: a pick owed alive 1 look in 0.0 min; dead 0 in 0.0 min; fast \
-             window 0 in 0.0 min; nothing owed 0 in 0.0 min; after the 4th pick 0 in 0.0 min; cards up 0 in \
-             0.0 min"
+            log.lines(),
+            [
+                "Card reader: 1 looks (5 ms on average), 0 of them read text (0 ms on average), the slowest 5 ms",
+                "Card reader time: capture 4.0 ms, check 1.0 ms on average",
+            ]
         );
     }
 
@@ -184,9 +177,9 @@ mod tests {
     fn the_third_line_splits_a_look_into_its_capture_and_its_check() {
         let us = Duration::from_micros;
         let mut log = ReaderLog::default();
-        log.look(us(11_400), us(300), false);
-        log.look(us(12_600), us(85_700), true);
-        // No pace was kept, so there's no time line; the first is as it was.
+        log.look(us(11_400), us(300), false, ScanFor::Cards);
+        log.look(us(12_600), us(85_700), true, ScanFor::Cards);
+        // No minute of game was counted, so there's no time line; the first is as it was.
         assert_eq!(
             log.lines(),
             [

@@ -871,11 +871,12 @@ fn a_game_saves_five_unread_bands_then_says_so_once_a_minute() {
 }
 
 /// What changes at a time in `partly_read_until`: OCR's answer (with another title band), a click,
-/// or the screen without cards (until the next answer).
+/// the screen without cards (until the next answer), or the game's level.
 enum Step<'s> {
     Answer(&'s [Line]),
     Click((i32, i32)),
     Close,
+    Level(i64),
 }
 
 /// Cards up in the small game until `millis`, OCR answering `answers` (each from its time in ms, the
@@ -901,6 +902,20 @@ fn partly_read<'a>(
     events: &[(u64, Option<(i32, i32)>)],
     setup: impl FnOnce(&mut Runner<'a>, &mut Counted),
 ) -> Runner<'a> {
+    let mut steps: Vec<(u64, Step)> = answers.iter().map(|(t, names)| (*t, Step::Answer(names))).collect();
+    steps.extend(events.iter().map(|(t, click)| (*t, click.map_or(Step::Close, Step::Click))));
+    partly_read_steps(ocr, dir, millis, steps, setup)
+}
+
+/// `partly_read`, with `steps` at their times in ms (an answer at 0 first; at the same time, in their
+/// order).
+fn partly_read_steps<'a>(
+    ocr: &'a Lines,
+    dir: &Path,
+    millis: u64,
+    mut steps: Vec<(u64, Step)>,
+    setup: impl FnOnce(&mut Runner<'a>, &mut Counted),
+) -> Runner<'a> {
     let t0 = Instant::now();
     let mut r = Runner::new(ocr, pack(), dir, t0);
     let mut e = Counted::default();
@@ -908,8 +923,6 @@ fn partly_read<'a>(
     in_game(&mut e.env, 77);
     e.env.window = Some(SMALL);
     let (base, w, h) = capture_of(&screen_sized(480, 270, true));
-    let mut steps: Vec<(u64, Step)> = answers.iter().map(|(t, names)| (*t, Step::Answer(names))).collect();
-    steps.extend(events.iter().map(|(t, click)| (*t, click.map_or(Step::Close, Step::Click))));
     steps.sort_by_key(|s| s.0);
     let mut at = 0;
     for (k, (from, step)) in steps.into_iter().enumerate() {
@@ -921,6 +934,7 @@ fn partly_read<'a>(
             }
             Step::Click(click) => e.env.clicks = vec![click],
             Step::Close => e.env.screen = Some(small_no_cards()),
+            Step::Level(level) => e.env.level(level),
         }
     }
     run_until(&mut r, &mut e, t0, &mut at, millis);
@@ -1000,8 +1014,16 @@ fn after_a_pick_the_next_screens_unread_card_is_said_too() {
     // Each pick's screen is new cards: a card unread on the next one is said as well.
     let ocr = Lines(RefCell::new(vec![]));
     let dir = logs_dir("partly-read-two-picks");
-    let answers = [(0, two_names()), (12_000, vec![line("Symphony of War", 0.26), line("Sneakerhead", 0.5)])];
-    let r = partly_read_until(&ocr, &dir, 24_000, &answers, &[(5_000, Some(LEFT_CARD)), (6_000, None)]);
+    let (first, next) = (two_names(), vec![line("Symphony of War", 0.26), line("Sneakerhead", 0.5)]);
+    // The next screen comes at level 7: a pick level, when the reader looks for it.
+    let steps = vec![
+        (0, Step::Answer(&first)),
+        (5_000, Step::Click(LEFT_CARD)),
+        (6_000, Step::Close),
+        (12_000, Step::Level(7)),
+        (12_000, Step::Answer(&next)),
+    ];
+    let r = partly_read_steps(&ocr, &dir, 24_000, steps, |_, _| {});
     assert_eq!(r.game.tracker.picks(), &[Pick::Known(1)], "{}", read_log(&dir, "augur.log"));
     assert_eq!(still_unread(&dir).len(), 2);
     let _ = std::fs::remove_dir_all(&dir);
@@ -1375,8 +1397,8 @@ fn fifty_games_with_restarts_stay_bounded() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// What a look allocates, besides what the game loop does anyway: SMALL's screen, no cards, alive
-/// at level 11, for 20 s at the reader's pace.
+/// What a look allocates, besides what the game loop does anyway: SMALL's screen, no cards, dead
+/// at level 11 with its picks owed, for 20 s of the death's looks.
 #[test]
 fn a_look_allocates_no_frame() {
     let dir = logs_dir("look-bytes");
@@ -1389,7 +1411,8 @@ fn a_look_allocates_no_frame() {
     e.env.lock = Some(lockfile(50_000));
     e.env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));
     e.env.session("InProgress", 2400, 1000);
-    e.env.build(11, false);
+    // Dead with a pick owed: a look each half second all through.
+    e.env.build(11, true);
     e.env.window = Some(SMALL);
     e.env.screen = Some(empty.clone());
     let mut at = 0;
@@ -1511,7 +1534,8 @@ fn each_state_wakes_the_loop_within_its_budget() {
     assert!(r.lobby().is_none());
     let (wakes, ..) = a_minute(&mut r, &mut e, t0, &mut at);
     assert!(wakes <= 31, "the lobby after champion select: {wakes} wakes");
-    // In a game at level 3: the first pick is owed.
+    // In a game at level 3, the first level read (no wait, as at a restart): the start's looks,
+    // each half second while its pick is owed.
     in_game(&mut e.env, 77);
     e.env.window = Some(SMALL);
     e.env.screen = Some(small_no_cards());
@@ -1519,8 +1543,8 @@ fn each_state_wakes_the_loop_within_its_budget() {
     assert_eq!(r.status(), Status::InGame);
     let (wakes, ..) = a_minute(&mut r, &mut e, t0, &mut at);
     assert!(wakes <= 125, "pick owed: {wakes} wakes");
-    // Cards hidden, after the 20 s watch: a look every 0.5 s (a pick owed), and no click check (a
-    // click can't bring a look sooner at that pace).
+    // Cards hidden, after the 20 s watch, their pick still owed: a look every 0.5 s (for 2 min
+    // after the watch), and no click check (a click can't bring a look sooner at that pace).
     e.env.window = Some(SMALL);
     e.env.screen = Some(small_cards()); // the small game's cards (see `small_no_cards`)
     *ocr.0.borrow_mut() = three_names();
@@ -1533,20 +1557,31 @@ fn each_state_wakes_the_loop_within_its_budget() {
     // Measured 150 wakes: 120 looks at 0.5 s and 30 two-second polls, because after the hide's
     // 200 ms looks the looks are off the poll grid; plus 20 %.
     assert!(wakes <= 180 && captures <= 125, "hidden: {wakes} wakes, {captures} captures");
-    // The cards come up, the middle one is clicked, they close.
+    // Past those 2 min nothing holds (the pick waits for a death): no look, and the click check
+    // every 50 ms for a click on the cards back. Measured 1,200 wakes, the polls among them; plus
+    // 20 %.
+    run_like_app(&mut r, &mut e, t0, &mut at, 60_000);
+    assert!(r.game.tracker.hidden());
+    let (wakes, captures, _) = a_minute(&mut r, &mut e, t0, &mut at);
+    assert!(wakes <= 1_440 && captures == 0, "hidden, nothing holding: {wakes} wakes, {captures} captures");
+    // The cards come up: no look. The middle one is clicked, the click's look reads them, and they
+    // go at once, as a pick makes them.
     *ocr.0.borrow_mut() = three_names();
     e.env.screen = Some(small_cards());
+    let captures = e.captures;
     run_like_app(&mut r, &mut e, t0, &mut at, 1_000);
+    assert_eq!(e.captures, captures, "nothing holds: no look at the cards back");
     e.env.clicks = vec![MIDDLE_CARD];
-    run_like_app(&mut r, &mut e, t0, &mut at, 1_000);
+    run_like_app(&mut r, &mut e, t0, &mut at, 200);
+    assert!(r.game.tracker.cards_up(), "the click's look read them");
     ocr.0.borrow_mut().clear();
     e.env.screen = Some(small_no_cards());
     run_like_app(&mut r, &mut e, t0, &mut at, 2_000);
     assert_eq!(r.game.tracker.picks(), &[Pick::Known(2)]);
-    let (wakes, ..) = a_minute(&mut r, &mut e, t0, &mut at);
-    // Measured 75: the heartbeat and the 2 s polls, after the 5 s of looks each half second that
-    // follow the pick; plus 20 %.
-    assert!(wakes <= 90, "picked: {wakes} wakes");
+    let (wakes, captures, _) = a_minute(&mut r, &mut e, t0, &mut at);
+    // Alive with nothing owed: after the 4 s of looks that follow the pick, no wake but the 2 s
+    // polls. Measured 34 wakes and 5 captures (the last of those 4 s); plus 20 %.
+    assert!(wakes <= 41 && captures <= 6, "picked: {wakes} wakes, {captures} captures");
     // Dead for a minute: the panel comes up once and the overlay follows League at its tick.
     e.env.build(3, true);
     let (wakes, captures, published) = a_minute(&mut r, &mut e, t0, &mut at);
@@ -1561,9 +1596,9 @@ fn each_state_wakes_the_loop_within_its_budget() {
     e.env.screen = Some(small_cards());
     run_like_app(&mut r, &mut e, t0, &mut at, 2_000);
     assert!(r.game.tracker.cards_up() && e.hooked);
-    // Behind, and in Fullscreen below, the loop keeps the cards' pace with nothing captured: five
-    // wakes a second, and the 2 s polls when they fall between them; this first minute also has
-    // one wake for the end of the tracker's 15 s after the respawn.
+    // Behind, the loop keeps the cards' pace with nothing captured: five wakes a second, and the
+    // 2 s polls when they fall between them; this first minute also has one wake for the end of
+    // the tracker's 15 s after the respawn.
     e.env.window = Some(Window { foreground: false, ..SMALL });
     let (wakes, captures, _) = a_minute(&mut r, &mut e, t0, &mut at);
     assert!(wakes <= 331 && captures == 0, "behind: {wakes} wakes, {captures} captures");
@@ -1576,8 +1611,10 @@ fn each_state_wakes_the_loop_within_its_budget() {
     e.env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":0}}"#.into()));
     run_like_app(&mut r, &mut e, t0, &mut at, 12_000);
     assert_eq!(r.status(), Status::SetBorderless);
+    // In Fullscreen the passes come with the 2 s polls: the settings' read that says Borderless
+    // again comes in one, and that pass looks. Measured 30 wakes; plus 20 %.
     let (wakes, captures, _) = a_minute(&mut r, &mut e, t0, &mut at);
-    assert!(wakes <= 330 && captures == 0, "Fullscreen: {wakes} wakes, {captures} captures");
+    assert!(wakes <= 36 && captures == 0, "Fullscreen: {wakes} wakes, {captures} captures");
     assert!(!e.hooked && on_screen(&e).is_none(), "Fullscreen: the hook is off and the overlay hidden");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1639,8 +1676,8 @@ fn a_settled_hide_through_a_fight_of_clicks_keeps_to_the_hidden_budget() {
 const DEAD_WAKES: usize = 610;
 /// Overlays published in a minute dead: the panel, once or twice.
 const DEAD_PUBLISHED: usize = 2;
-/// Captures in a minute dead: a look each half second, a pick owed or not. Measured 120 either way
-/// (with nothing owed, 40 before the dead pace).
+/// Captures in a minute dead: a look each half second with a pick owed, measured 120; with nothing
+/// owed, the death's 5 s of looks, measured 10.
 const DEAD_CAPTURES: usize = 125;
 
 #[test]
@@ -1668,7 +1705,8 @@ fn dead_with_two_path_rows_keeps_to_the_dead_budget() {
 }
 
 /// Wakes and captures in a minute alive with the compact tracker up. Measured: 600 wakes a minute
-/// (the overlay's 100 ms tick), 0 overlays and views published, about 40 captures; a pass costs
+/// (the overlay's 100 ms tick), 0 overlays and views published, 1 capture (with nothing owed, the
+/// last of the looks after the pick); a pass costs
 /// about 41-44 us in debug and 4 us in release on Linux; +20 %.
 const ALIVE_COMPACT_WAKES: usize = 720;
 const ALIVE_COMPACT_CAPTURES: usize = 48;
@@ -1941,9 +1979,11 @@ fn fifty_games_moving_fullscreen_and_swapping() {
             }));
             why = reason(g + 1);
         }
-        // Level 3, then the cards come up: read at the next look, half a second at most.
+        // Level 3 (the next 2 s poll reads it), then the cards come up: read at the next look, half a
+        // second at most. The game read level 1 first, a real start: its looks begin 5 s after level 3's
+        // answer, so the cards come after that.
         e.env.build(3, false);
-        run_like_app(&mut r, &mut e, t0, &mut at, 2_500);
+        run_like_app(&mut r, &mut e, t0, &mut at, 2_500 + START_WAIT.as_millis() as u64);
         *ocr.0.borrow_mut() = offered.clone();
         e.env.screen = Some(small_cards());
         let up = run_like_app_until(&mut r, &mut e, t0, &mut at, 600, |r, _| r.game.tracker.cards_up());
@@ -2038,14 +2078,14 @@ fn fifty_games_moving_fullscreen_and_swapping() {
         let files = files_in(&dir);
         assert!(files.iter().all(|(name, _)| ours(name)), "game {g}: {files:?}");
         assert_eq!(names_in(&dir), ["augur.log"], "game {g}: {files:?}");
-        // What a game costs, the ones with Fullscreen the most: 9 to 13 overlays published, 42 to 70
-        // requests to the local APIs (one a game reads the client's version) and 42 to 90 captures
-        // (the looks each half second for 5 s after the pick, and while dead).
+        // What a game costs, the ones with Fullscreen the most: 9 to 13 overlays published, 48 to 72
+        // requests to the local APIs (one a game reads the client's version) and 35 to 84 captures
+        // (the start's looks until the cards, the cards', 4 s after the pick and the death's 5 s).
         let requests = e.env.asked.iter().filter(|a| *a != "capture").count();
         let (published, captures) = (e.published.len() - published, e.captures - captures);
         assert!(published <= 14, "game {g}: {published} overlays published");
-        assert!(requests <= 72, "game {g}: {requests} requests");
-        assert!(captures <= 94, "game {g}: {captures} captures");
+        assert!(requests <= 74, "game {g}: {requests} requests");
+        assert!(captures <= 88, "game {g}: {captures} captures");
     }
     // The hook came on with each game's cards, and again after each Fullscreen.
     assert_eq!((e.starts, e.stops), (60, 60));

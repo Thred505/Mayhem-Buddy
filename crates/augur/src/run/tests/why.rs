@@ -361,12 +361,13 @@ fn a_why_shows_once_a_real_game_through_a_restart_of_the_same_game() {
     let (session, live) = (env.lcu.remove(SESSION).unwrap(), env.live.take());
     tick_until(&mut r, &mut env, t0, at, at + 7_000);
     (env.live, at) = (live, at + 7_000);
+    // Its cards again, up as the game comes back: the restart's first look reads them (a restart doesn't
+    // wait), and Punch loop's why has shown this game.
+    unhide(&mut env, &ocr);
     env.lcu.insert(SESSION.into(), session);
     tick_until(&mut r, &mut env, t0, at, at + 2_000);
     let log = read_log(&dir, "augur.log");
     assert_eq!((log.matches("Mayhem game started").count(), r.games()), (2, 1), "{log}");
-    // Its cards again: Punch loop's why has shown this game.
-    unhide(&mut env, &ocr);
     tick_until(&mut r, &mut env, t0, at + 2_000, at + 4_000);
     assert!(r.game.tracker.cards_up());
     assert!(r.game.why_now.is_none(), "{:?}", r.game.why_now);

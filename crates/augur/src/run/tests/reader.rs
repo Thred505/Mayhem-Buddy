@@ -128,17 +128,12 @@ fn a_click_as_the_cards_go_is_the_pick_after_twenty_seconds_and_their_return_und
     assert!(this_game(&dir).contains("Picked Sneakerhead (clicked as the cards went out of view)"));
     assert_eq!(r.game.tracker.picks(), &[Pick::Known(2)]);
     assert!(r.game.tracker.hidden() && env.listening, "still hidden, the hook on");
-    // Past the fast window, at the heartbeat: find a look, then click 100 ms after it, with the
-    // cards back. The look comes half a second after the last (the floor), not at once.
+    // Past the looks after that pick, nothing is owed: the cards back get no look of their own. A
+    // click on them brings one at the click check, 50 ms on.
     tick_until(&mut r, &mut env, t0, 21_500, 28_000);
-    let at = tick_until_look(&mut r, &mut env, t0, 28_000, 30_000);
     unhide(&mut env, &ocr);
     env.clicks = vec![(592, 450)];
-    let before = looks(&env);
-    tick_until(&mut r, &mut env, t0, at + 100, at + 450);
-    assert_eq!(looks(&env), before, "no look within half a second of the last");
-    tick_until(&mut r, &mut env, t0, at + 450, at + 550);
-    assert_eq!(looks(&env) - before, 1, "the click's look, at the floor");
+    let at = tick_until_look(&mut r, &mut env, t0, 28_000, 28_100);
     let game = this_game(&dir);
     assert!(
         game.contains("The same cards are back: that close wasn't a pick") && game.contains("Clicked card 1"),
@@ -146,7 +141,7 @@ fn a_click_as_the_cards_go_is_the_pick_after_twenty_seconds_and_their_return_und
     );
     assert_eq!(r.game.tracker.picks(), &[]);
     ocr.0.borrow_mut().clear();
-    close_cards(&mut r, &mut env, t0, at + 550);
+    close_cards(&mut r, &mut env, t0, at);
     assert_eq!(r.game.tracker.picks(), &[Pick::Known(1)]);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -511,18 +506,21 @@ fn reads_the_cards_tracks_a_click_and_records_the_pick() {
         assert!(game.contains(line), "{line:?} in\n{game}");
     }
     assert_eq!(game.matches("Clicked card").count(), 1, "the reroll button is outside the frames");
-    // Picked: the fast window, a look every half second; after it, the heartbeat.
+    // Picked at 1.2 s: a look every half second for the 4 s after it, then none (the next wake is
+    // the 2 s polls').
     assert_eq!(r.tick(&mut env, ms(t0, 2000)), ms(t0, 2500));
+    assert_eq!(r.tick(&mut env, ms(t0, 5200)), ms(t0, 7200));
     env.session("EndOfGame", 2400, 77);
-    r.tick(&mut env, ms(t0, 4000));
+    r.tick(&mut env, ms(t0, 8000));
     let game = this_game(&dir);
+    // Level 3's, the six while the cards were up or closing, and the one after the pick.
     assert!(game.contains("Card reader: 8 looks ("), "{game}");
     assert!(game.contains("), 1 of them read text ("), "{game}");
     assert!(
         game.contains(
-            "Card reader in 0.1 min of game: a pick owed alive 1 look in 0.0 min; dead 0 in 0.0 min; \
-             fast window 1 in 0.0 min (21 a minute); nothing owed 0 in 0.0 min; after the 4th pick 0 in \
-             0.0 min; cards up 6 in 0.0 min (300 a minute)"
+            "Card reader in 0.1 min of game: level 3 1 look; pick level 0; death with a pick owed 0; \
+             after a pick 1; level-up while dead 0; after a missed look 0; hidden cards 0; death check 0; \
+             can't tell 0; cards up 6"
         ),
         "{game}"
     );

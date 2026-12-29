@@ -188,35 +188,46 @@ fn a_game_counted_before_its_id_came_counts_once_when_it_starts_again_with_it() 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A pick of card 2 from `at`, in a game already started: the cards come, the click, they close.
+/// A pick of card 2 from `at`, in a game already started: you die, the cards come, the click, they close.
 /// Returns when the cards have closed.
 fn pick_card_2(r: &mut Runner, env: &mut FakeEnv, ocr: &Script, t0: Instant, at: u64) -> u64 {
     *ocr.0.borrow_mut() = three_cards().0.unwrap();
-    env.screen = Some(capture_of(&screen_with_cards(true)).0);
-    tick_until(r, env, t0, at, at + 1_000);
-    assert!(r.game.tracker.cards_up());
-    env.clicks = vec![(CLIENT.x + 1300, CLIENT.y + 450)];
-    tick_until(r, env, t0, at + 1_000, at + 1_200);
-    env.screen = Some(capture_of(&screen_with_cards(false)).0);
-    ocr.0.borrow_mut().clear();
-    tick_until(r, env, t0, at + 1_200, at + 2_400);
+    let closed = pick_at_a_death(r, env, ocr, t0, at, CLIENT.x + 1300);
     assert_eq!(r.game.tracker.known(), vec![3]);
-    at + 2_400
+    closed
 }
 
 /// A pick of card 1 from `at`, in a game already started: Blade Waltz, on cards that share only Symphony of
 /// War with `three_cards()`, so they aren't that screen again. Returns when the cards have closed.
 fn pick_blade_waltz(r: &mut Runner, env: &mut FakeEnv, ocr: &Script, t0: Instant, at: u64) -> u64 {
     *ocr.0.borrow_mut() = vec![line("Blade Waltz", 0.26), line("Symphony of War", 0.74)];
+    pick_at_a_death(r, env, ocr, t0, at, CLIENT.x + 592)
+}
+
+/// From `at`: you die and the cards OCR reads come up; once a death's look reads them, a click at `x`, then
+/// they close and you're alive again. With nothing owed, a death is when the reader looks. Returns when the
+/// cards have closed.
+fn pick_at_a_death(r: &mut Runner, env: &mut FakeEnv, ocr: &Script, t0: Instant, at: u64, x: i32) -> u64 {
+    answer_dead(env, true);
     env.screen = Some(capture_of(&screen_with_cards(true)).0);
-    tick_until(r, env, t0, at, at + 1_000);
-    assert!(r.game.tracker.cards_up());
-    env.clicks = vec![(CLIENT.x + 592, CLIENT.y + 450)];
-    tick_until(r, env, t0, at + 1_000, at + 1_200);
+    // The next answer says it (2 s at most), and the death's looks start a second on.
+    let read = tick_while(r, env, t0, at, at + 3_500, "read", |r, _, _| !r.game.tracker.cards_up());
+    env.clicks = vec![(x, CLIENT.y + 450)];
+    tick_until(r, env, t0, read, read + 200);
     env.screen = Some(capture_of(&screen_with_cards(false)).0);
     ocr.0.borrow_mut().clear();
-    tick_until(r, env, t0, at + 1_200, at + 2_400);
-    at + 2_400
+    // Five looks without them, each half second while dead.
+    tick_until(r, env, t0, read + 200, read + 3_000);
+    answer_dead(env, false);
+    read + 3_000
+}
+
+/// `env`'s Live Client answer with you `dead` or not, the rest of it as it is.
+fn answer_dead(env: &mut FakeEnv, dead: bool) {
+    let (status, body) = env.live.take().expect("a Live Client answer");
+    let (from, to) = (format!(r#""isDead":{}"#, !dead), format!(r#""isDead":{dead}"#));
+    assert!(body.contains(&from) || body.contains(&to), "an answer that says whether you're dead: {body}");
+    env.live = Some((status, body.replacen(&from, &to, 1)));
 }
 
 /// The Live Client field-name files in `dir`, oldest first.
@@ -349,8 +360,8 @@ fn an_unknown_pick_saves_no_field_names_and_the_known_one_after_it_does() {
     assert_eq!(r.game.tracker.picks(), &[Pick::Unknown]);
     tick_until(&mut r, &mut env, t0, at, at + 6_000);
     assert!(field_files(&dir).is_empty(), "{:?}", field_files(&dir));
-    // The same cards are back (that close wasn't a pick: the next look sees them), and a click
-    // picks one.
+    // The same cards are back (that close wasn't a pick: the next look, at a death, sees them), and a
+    // click picks one.
     *ocr.0.borrow_mut() = three_cards().0.unwrap();
     env.screen = Some(capture_of(&screen_with_cards(true)).0);
     tick_until(&mut r, &mut env, t0, at + 6_000, at + 8_000);
@@ -1614,9 +1625,11 @@ fn cards_hidden_at_the_loss_come_back_as_the_same_screen() {
         &[Pick::Known(3), Pick::Unknown],
         "the hidden cards closed at the end"
     );
+    // The cards back at a death: the level-3 pick carried, nothing is owed, so a death is when the reader looks.
     *ocr.0.borrow_mut() = next;
+    answer_dead(&mut env, true);
     env.screen = Some(capture_of(&screen_with_cards(true)).0);
-    tick_until(&mut r, &mut env, t0, at, at + 1_000);
+    tick_until(&mut r, &mut env, t0, at, at + 3_500);
     let log = read_log(&dir, "augur.log");
     assert!(log.contains("The same cards are back: that close wasn't a pick"), "{log}");
     assert_eq!(r.game.tracker.picks(), &[Pick::Known(3)], "{log}");

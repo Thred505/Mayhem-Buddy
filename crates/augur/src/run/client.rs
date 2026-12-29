@@ -12,7 +12,7 @@ impl<'a> Runner<'a> {
             self.next_client = now + CLIENT_EVERY;
             let Some(lock) = env.lockfile() else {
                 let changes = self.watcher.no_client();
-                self.apply(env, changes, now);
+                self.apply(env, changes, self.dead(now) == Some(true), now);
                 return;
             };
             self.say(&format!("League client found (port {})", lock.port));
@@ -51,7 +51,7 @@ impl<'a> Runner<'a> {
                     self.lock = None;
                     self.next_client = now + CLIENT_EVERY;
                     let changes = self.watcher.no_client();
-                    self.apply(env, changes, now);
+                    self.apply(env, changes, self.dead(now) == Some(true), now);
                     return;
                 }
             }
@@ -71,7 +71,7 @@ impl<'a> Runner<'a> {
             self.champ_select_is(s.phase == Phase::ChampSelect && s.queue == Some(riot::MAYHEM_QUEUE), now);
         }
         let changes = self.watcher.session(read);
-        self.apply(env, changes, now);
+        self.apply(env, changes, self.dead(now) == Some(true), now);
         // A game counted before the client gave its id takes the id once it comes: started again
         // with it, it's still one game.
         if self.counted.is_none() {

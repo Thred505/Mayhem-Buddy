@@ -1,34 +1,29 @@
-//! The card reader: each look, its pace, the picks it counts, the clicks on the cards, the why
-//! line, and what it logs.
+//! The card reader: each look and why it is made, the picks it counts, the clicks on the cards, the
+//! why line, and what it logs.
 
 use super::*;
 use augur_core::geometry::{band_rows, card_span, slot_of};
 
 impl<'a> Runner<'a> {
-    /// One look at the cards, when one is due.
+    /// One look at the cards, when one is due: the cards are up, or a trigger holds (`scan_for`).
     pub(super) fn scan(&mut self, env: &mut dyn Env, now: Instant) {
         if self.reading_off {
             self.game.next_scan = None;
-            self.game.reader.at(None, now);
+            self.game.reader.unknown(now);
             return;
         }
-        let Some(level) = self.watcher.game().map(|g| g.level) else {
+        // The loading screen, before the first level, isn't a minute of game.
+        let Some(level) = self.watcher.game().map(|g| g.level).filter(|level| *level > 0) else {
             self.game.next_scan = None;
-            self.game.reader.at(None, now);
+            self.game.reader.unknown(now);
             return;
         };
-        let Some(pace) = self.pace(level, now) else {
-            self.game.next_scan = None;
-            self.game.reader.at(None, now);
-            return;
-        };
-        // Every pass of a game, so the time goes to the pace the reader kept, looking or not.
-        self.game.reader.at(Some(pace), now);
-        let pause = pace.pause();
+        // Every pass with the level known counts for the game's minutes, looking or not.
+        self.game.reader.known(now);
         // While the cards are hidden, a click brings the next look sooner (though never within
         // `click_gap` of the last): if it was on the cards coming back, that look still finds them.
-        // Not while captures fail: the tries keep their pace (the heartbeat past `FAILING_SLOW`),
-        // and the clicks wait for the next.
+        // Past the watch it is what makes that look. Not while captures fail: the tries keep their
+        // pace (the heartbeat past `FAILING_SLOW`), and the clicks wait for the next.
         if self.listening && self.game.tracker.hidden() && self.game.failing_since.is_none() {
             let clicks = env.clicks();
             if !clicks.is_empty() {
@@ -37,6 +32,12 @@ impl<'a> Runner<'a> {
                 self.game.next_scan = Some(self.game.next_scan.map_or(soon, |at| at.min(soon)));
             }
         }
+        let Some(why) = self.scan_for(level, now) else {
+            // No look. A floor whose time has passed would wake the loop at every pass.
+            self.game.next_scan = self.game.next_scan.filter(|at| *at > now);
+            return;
+        };
+        let pause = why.pause();
         if self.game.next_scan.is_some_and(|at| now < at) {
             return;
         }
@@ -44,12 +45,15 @@ impl<'a> Runner<'a> {
         self.game.looked_at = Some(now);
         if self.fullscreen {
             // Clicks in Fullscreen can't be placed on the cards: drop them, and stop the hook until
-            // League is in Borderless again.
+            // League is in Borderless again. The look is missed, and the passes wait for the polls:
+            // the settings' read that says Borderless again comes in one, and that pass looks.
             let _ = env.clicks();
             self.game.clicks_waiting.clear();
             if self.listening {
                 self.listen(env, false);
             }
+            self.game.triggers.look_missed();
+            self.game.next_scan = None;
             return;
         }
         // Clicks first: they came before this look's picture. Clicks made while League isn't in
@@ -57,10 +61,11 @@ impl<'a> Runner<'a> {
         let mut clicks = std::mem::take(&mut self.game.clicks_waiting);
         clicks.extend(env.clicks());
         let Some(window) = self.read_window(env).filter(|w| w.foreground) else {
-            // The next look in front turns the hook back on; the pace stays, so that comes quickly.
+            // The next look in front turns the hook back on; the floor stays, so that comes quickly.
             if self.listening {
                 self.listen(env, false);
             }
+            self.game.triggers.look_missed();
             return;
         };
         for (x, y) in clicks {
@@ -81,6 +86,7 @@ impl<'a> Runner<'a> {
                 self.game.capture_failed = true;
             }
             self.game.tracker.no_look();
+            self.game.triggers.look_missed();
             self.failed_capture(now, pause);
             return;
         };
@@ -90,6 +96,7 @@ impl<'a> Runner<'a> {
             self.game.capture_failed = false;
         }
         self.game.failing_since = None;
+        self.game.triggers.looked(now);
         // What the overlay draws now and drew a moment ago, followed even while it's kept out of
         // captures, so a change of that is known. While its marks show in captures, they're
         // blanked first; while card marks are blanked, carried ones too, the band stands in for
@@ -106,7 +113,7 @@ impl<'a> Runner<'a> {
             .watch
             .read_soon(self.game.tracker.unread_after_choice().is_some(), self.game.tracker.just_clicked());
         let seen = self.game.watch.look(self.ocr, &self.matcher, &bgra, w, h, now, marks_up);
-        self.game.reader.look(captured - started, captured.elapsed(), self.game.watch.read_text());
+        self.game.reader.look(captured - started, captured.elapsed(), self.game.watch.read_text(), why);
         if self.game.watch.read_text() {
             self.game.last_ocr = Some(now);
         }
@@ -144,6 +151,7 @@ impl<'a> Runner<'a> {
         };
         if events.iter().any(|e| matches!(e, Event::Hidden { .. })) {
             (self.game.hidden_at, self.game.hides) = (Some(now), self.game.hides + 1);
+            self.game.triggers.hidden(now + HIDDEN_WATCH);
         }
         // The watch is over with no Back: a card clicked as the cards went is the pick.
         if self.game.hidden_at.is_some() && !self.watching(now) {
@@ -153,6 +161,7 @@ impl<'a> Runner<'a> {
             && let Some(at) = self.game.hidden_at.take()
         {
             self.hide_ended(now.saturating_duration_since(at));
+            self.game.triggers.shown();
         }
         self.count_picks(level, now);
         if events
@@ -160,7 +169,7 @@ impl<'a> Runner<'a> {
             .any(|e| matches!(e, Event::Picked(_) | Event::PickedGoing(_) | Event::UnknownPick { .. }))
         {
             // A screen that follows a pick comes while the shop is still open.
-            self.game.fast_until = Some(now + FAST_WINDOW);
+            self.game.triggers.picked(now);
             // The next screen's cards are new: each slot may say its line again, and the hook may
             // be started again.
             (self.game.slot_unread, self.game.slot_said, self.game.hook_restarted) =
@@ -185,12 +194,10 @@ impl<'a> Runner<'a> {
             self.listen(env, true);
         }
         // The next look follows what this one found: cards that just came up get the cards-up pace,
-        // a pick the fast window.
-        let pace = self.pace(level, now);
-        if let Some(pace) = pace {
-            self.game.next_scan = Some(now + pace.pause());
+        // a pick its looks after. With none due, this look's pause stays the floor.
+        if let Some(next) = self.scan_for(level, now) {
+            self.game.next_scan = Some(now + next.pause());
         }
-        self.game.reader.at(pace, now);
         self.report(events);
         // After a click, cards this look couldn't read (another screen, or a hover) lost their marks.
         if let Some(k) = self.game.tracker.unread_after_choice()
@@ -200,15 +207,35 @@ impl<'a> Runner<'a> {
         }
     }
 
-    /// The card reader's pace at `level`: dead is the Live Client's, as for the tracker.
-    pub(super) fn pace(&self, level: i64, now: Instant) -> Option<Pace> {
-        let dead = self.game.build.as_ref().is_some_and(|(b, _)| b.dead);
-        let window = self.game.fast_until.is_some_and(|end| now < end);
-        let cards = self.game.tracker.cards_up() || (self.game.tracker.hidden() && self.watching(now));
-        Pace::of(level, self.regular_picks(), cards, dead, window)
+    /// Why a look is due at `level` now: the cards (up, hidden in the watch, or a click waiting while hidden), else
+    /// the first trigger that holds; `None`: no look.
+    pub(super) fn scan_for(&self, level: i64, now: Instant) -> Option<ScanFor> {
+        let hidden = self.game.tracker.hidden();
+        if self.game.tracker.cards_up()
+            || (hidden && (self.watching(now) || !self.game.clicks_waiting.is_empty()))
+        {
+            return Some(ScanFor::Cards);
+        }
+        self.game.triggers.holds(now, self.owed(level), self.dead(now)).map(ScanFor::By)
     }
 
-    /// Follow the tracker's picks at `level`, at `now`. A new one is one of the four pick levels'
+    /// The picks owed at `level`: the owed levels reached less the picks that count for them.
+    pub(super) fn owed(&self, level: i64) -> usize {
+        owed_levels(level).saturating_sub(self.regular_picks())
+    }
+
+    /// Dead, as the last answer said; `None` when Augur can't tell: that answer had no entry for you, or it is
+    /// older than `BUILD_FRESH`. No death can be learned then.
+    pub(super) fn dead(&self, now: Instant) -> Option<bool> {
+        match &self.game.build {
+            Some((b, at)) if !self.game.you_missing && now.saturating_duration_since(*at) <= BUILD_FRESH => {
+                Some(b.dead)
+            }
+            _ => None,
+        }
+    }
+
+    /// Follow the tracker's picks at `level`, at `now`. A new one is one of the owed levels'
     /// when a pick was due as it was recorded and its screen isn't an event's; else an extra, or an
     /// event's. So an extra screen (an event's, or a pick level's follow-up) doesn't count, a pick
     /// level's screen opened late does, and so does an unknown pick on a screen that was due. A pick
@@ -225,14 +252,14 @@ impl<'a> Runner<'a> {
         let read: Vec<i64> = screen.iter().flatten().copied().collect();
         let event = read.len() >= 2 && read.iter().all(|id| EVENT_CARDS.contains(id));
         for _ in self.game.counts.len()..picks {
-            let due = picks_due(level) > self.regular_picks();
+            let due = owed_levels(level) > self.regular_picks();
             self.game.counts.push(match (due, event) {
                 (_, true) => Counts::Event,
                 (true, false) => Counts::Level,
                 (false, false) => Counts::Extra(now),
             });
         }
-        if picks_due(level) > self.regular_picks()
+        if owed_levels(level) > self.regular_picks()
             && let Some(late) =
                 self.game.counts.iter_mut().rev().find(
                     |c| matches!(c, Counts::Extra(at) if now.saturating_duration_since(*at) <= FAST_WINDOW),
@@ -242,7 +269,7 @@ impl<'a> Runner<'a> {
         }
     }
 
-    /// The picks this game that count for the four pick levels.
+    /// The picks this game that count for the owed levels.
     pub(super) fn regular_picks(&self) -> usize {
         self.game.counts.iter().filter(|c| **c == Counts::Level).count()
     }

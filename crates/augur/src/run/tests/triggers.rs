@@ -1,0 +1,1093 @@
+//! When the card reader looks: a test for each trigger and each edge state, driven at the loop's own times; and
+//! the picks owed, which the triggers read, as the picks count.
+
+use super::*;
+use augur_core::triggers::Trigger;
+
+/// Tick at the times the loop asks for, from `from` to `until` ms after `t0`, the last tick at `until`: the times
+/// it asked for, and the times of the passes that captured the screen (the looks), in ms after `t0`.
+fn passes_until(
+    r: &mut Runner,
+    env: &mut FakeEnv,
+    t0: Instant,
+    from: u64,
+    until: u64,
+) -> (Vec<u64>, Vec<u64>) {
+    let (mut at, mut asked, mut looked) = (from, Vec::new(), Vec::new());
+    loop {
+        let before = looks(env);
+        let next = after(t0, tick_at(r, env, ms(t0, at)));
+        asked.push(next);
+        if looks(env) > before {
+            looked.push(at);
+        }
+        if at >= until {
+            return (asked, looked);
+        }
+        at = next.clamp(at + 1, until);
+    }
+}
+
+/// The looks `passes_until` finds.
+fn looks_until(r: &mut Runner, env: &mut FakeEnv, t0: Instant, from: u64, until: u64) -> Vec<u64> {
+    passes_until(r, env, t0, from, until).1
+}
+
+/// The gaps between `looks`, in ms.
+fn gaps(looks: &[u64]) -> Vec<u64> {
+    looks.windows(2).map(|w| w[1] - w[0]).collect()
+}
+
+/// Every `step` ms from `from`, before `to`.
+fn every(from: u64, to: u64, step: usize) -> Vec<u64> {
+    (from..to).step_by(step).collect()
+}
+
+/// `at` in ms after `t0`.
+fn after(t0: Instant, at: Instant) -> u64 {
+    at.saturating_duration_since(t0).as_millis() as u64
+}
+
+/// When the next Live Client read is due, in ms after `t0`.
+fn next_live(r: &Runner, t0: Instant) -> u64 {
+    after(t0, r.next_live)
+}
+
+/// A Mayhem game whose first answer, at `t0`, says level `level`, alive: League in front at `CLIENT`, with no
+/// cards on its screen.
+fn game_from(r: &mut Runner, env: &mut FakeEnv, t0: Instant, level: i64) {
+    in_mayhem_game(env);
+    env.build(level, false);
+    at_client(env, CLIENT, false);
+    tick_at(r, env, t0);
+}
+
+/// Cards reading `names`, in the first slots of three, up on League's screen at `CLIENT`.
+fn cards(env: &mut FakeEnv, ocr: &Script, names: &[&str]) {
+    *ocr.0.borrow_mut() = names.iter().zip([0.26, 0.5, 0.74]).map(|(name, x)| line(name, x)).collect();
+    env.screen = Some(screen_of(env, true));
+}
+
+/// Tick every 50 ms from `from` until a look reads the cards, at most until `cap`: that look's time.
+fn read_by(r: &mut Runner, env: &mut FakeEnv, t0: Instant, from: u64, cap: u64) -> u64 {
+    tick_while(r, env, t0, from, cap, "read", |r, _, _| !r.game.tracker.cards_up())
+}
+
+/// Card `slot` of the cards up clicked at `at` ms after `t0`, the click taken at the next look, then the cards
+/// gone: their pick is recorded at the fifth look without them. That look's time.
+fn pick_at(r: &mut Runner, env: &mut FakeEnv, ocr: &Script, t0: Instant, at: u64, slot: usize) -> u64 {
+    click_card(env, CLIENT, slot);
+    let clicked = tick_until_look(r, env, t0, at, at + 1_000);
+    ocr.0.borrow_mut().clear();
+    close_cards(r, env, t0, clicked)
+}
+
+/// Cards reading `names` put up at `at`, read by a look before `cap`, and their first card picked: the time of
+/// the pick.
+fn up_and_picked(
+    r: &mut Runner,
+    env: &mut FakeEnv,
+    ocr: &Script,
+    t0: Instant,
+    (at, cap): (u64, u64),
+    names: &[&str],
+) -> u64 {
+    cards(env, ocr, names);
+    let up = read_by(r, env, t0, at, cap);
+    pick_at(r, env, ocr, t0, up, 0)
+}
+
+/// A Live Client answer at `level` whose player list has no entry for you (`Me#1`): another player's only.
+fn no_entry(env: &mut FakeEnv, level: i64) {
+    let body = format!(
+        r#"{{"activePlayer":{{"level":{level},"riotId":"Me#1"}},
+                "allPlayers":[{{"riotId":"Other#2","championName":"Annie","isDead":true,
+                                "rawChampionName":"game_character_displayname_Annie"}}],
+                "gameData":{{"gameMode":"KIWI","gameTime":{:?}}}}}"#,
+        env.clock.max(JUST_STARTED)
+    );
+    env.live = Some((200, body));
+}
+
+/// The session and the Live Client both lost from `at`: the game ends within 20 s. When that is.
+fn lose(r: &mut Runner, env: &mut FakeEnv, t0: Instant, at: u64) -> u64 {
+    env.lock = None;
+    env.lcu.remove(SESSION);
+    env.live = None;
+    tick_until(r, env, t0, at, at + 20_000);
+    assert!(r.watcher.game().is_none(), "the game ended");
+    at + 20_000
+}
+
+#[test]
+fn level_3_s_cards_wait_5_s_then_are_looked_for_each_half_second_until_the_pick() {
+    let dir = logs_dir("triggers-start");
+    let ocr = Script(std::cell::RefCell::new(Vec::new()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    // The game's start: level 1, then level 3 at the next answer. Its cards come 7 s on at the earliest.
+    game_from(&mut r, &mut env, t0, 1);
+    env.build(3, false);
+    let level3 = next_live(&r, t0);
+    let (asked, looks) = passes_until(&mut r, &mut env, t0, 0, level3 + 8_600);
+    assert!(asked.contains(&(level3 + 5_000)), "the first look wakes the loop, between the polls: {asked:?}");
+    assert_eq!(looks, every(level3 + 5_000, level3 + 9_000, 500), "none for 5 s, then each half second");
+    // The cards at 9 s: read at that look, and picked.
+    unhide(&mut env, &ocr);
+    tick_until(&mut r, &mut env, t0, level3 + 8_600, level3 + 9_000);
+    assert!(r.game.tracker.cards_up());
+    let picked = pick_at(&mut r, &mut env, &ocr, t0, level3 + 9_000, 0);
+    assert_eq!(r.game.tracker.picks(), &[Pick::Known(1)]);
+    let looks = looks_until(&mut r, &mut env, t0, picked, picked + 20_000);
+    assert_eq!(looks, every(picked + 500, picked + 4_000, 500), "the pick's 4 s, then none");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn level_3_s_looks_stop_after_2_min_without_a_pick_and_the_next_death_looks_whole() {
+    let dir = logs_dir("triggers-start-cap");
+    let ocr = Script(std::cell::RefCell::new(Vec::new()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    game_from(&mut r, &mut env, t0, 1);
+    env.build(3, false);
+    let level3 = next_live(&r, t0);
+    let looks = looks_until(&mut r, &mut env, t0, 0, level3 + 140_000);
+    assert_eq!(looks, every(level3 + 5_000, level3 + 125_000, 500), "2 min from the first look");
+    // The pick still owed, the next death is looked at from 1 s after it's learned, all of it.
+    env.build(3, true);
+    let died = next_live(&r, t0);
+    let mut looks = looks_until(&mut r, &mut env, t0, level3 + 140_000, died + 30_000);
+    env.build(3, false);
+    let alive = next_live(&r, t0);
+    looks.extend(looks_until(&mut r, &mut env, t0, died + 30_000, alive + 20_000));
+    assert_eq!(looks, every(died + 1_000, alive, 500), "until the answer that says alive");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_pick_level_reached_alive_gets_a_look_at_once_then_5_s_then_none() {
+    let dir = logs_dir("triggers-level");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    tick_until(&mut r, &mut env, t0, picked, picked + 6_000);
+    env.build(7, false);
+    let level7 = next_live(&r, t0);
+    let looks = looks_until(&mut r, &mut env, t0, picked + 6_000, level7 + 30_000);
+    assert_eq!(looks, every(level7, level7 + 5_000, 500), "a look in the pass that learns it, then 5 s");
+    assert_eq!(r.owed(7), 1, "owed alive: none of its own until a death");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_death_with_a_pick_owed_is_looked_at_from_1_s_until_the_respawn() {
+    let dir = logs_dir("triggers-death-owed");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    env.build(7, false);
+    tick_until(&mut r, &mut env, t0, picked, picked + 12_000);
+    assert_eq!(r.owed(7), 1);
+    env.build(7, true);
+    let died = next_live(&r, t0);
+    let mut looks = looks_until(&mut r, &mut env, t0, picked + 12_000, died + 15_000);
+    env.build(7, false);
+    let alive = next_live(&r, t0);
+    looks.extend(looks_until(&mut r, &mut env, t0, died + 15_000, alive + 10_000));
+    assert_eq!(looks, every(died + 1_000, alive, 500), "from 1 s after the death is learned to the respawn");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_death_with_nothing_owed_gets_its_5_s_check_and_a_card_there_is_read() {
+    let dir = logs_dir("triggers-death-check");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    tick_until(&mut r, &mut env, t0, picked, picked + 6_000);
+    env.build(3, true);
+    let died = next_live(&r, t0);
+    let looks = looks_until(&mut r, &mut env, t0, picked + 6_000, died + 20_000);
+    assert_eq!(looks, every(died + 1_000, died + 6_000, 500), "its 5 s, then none however long it lasts");
+    // The next death, with a screen shown 2 s in: read at the check's next look.
+    env.build(3, false);
+    let alive = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, died + 20_000, alive + 10_000);
+    env.build(3, true);
+    let died = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, alive + 10_000, died + 2_000);
+    cards(&mut env, &ocr, &["Blade Waltz", "Symphony of War"]);
+    tick_until(&mut r, &mut env, t0, died + 2_000, died + 2_500);
+    assert!(r.game.tracker.cards_up(), "read half a second on");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn each_pick_looks_4_s_and_a_screen_that_follows_is_read() {
+    let dir = logs_dir("triggers-after-pick");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    // Blade Waltz with HEAVY's id, and POWER: the event's cards.
+    let mut pack = pack();
+    pack.augments.iter_mut().find(|a| a.id == 4).unwrap().id = EVENT_CARDS[0];
+    pack.augments.push(Augment {
+        id: EVENT_CARDS[1],
+        name: "POWER".into(),
+        rarity: Rarity::Gold,
+        tags: vec![],
+    });
+    let mut r = Runner::new(&ocr, pack, &dir, t0);
+    let mut env = FakeEnv::default();
+    let first = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    // The event's screen at once: read in the pick's 4 s, and picked.
+    let second = up_and_picked(&mut r, &mut env, &ocr, t0, (first, first + 1_000), &["Blade Waltz", "POWER"]);
+    assert_eq!(r.game.tracker.known(), vec![3, EVENT_CARDS[0]]);
+    let looks = looks_until(&mut r, &mut env, t0, second, second + 20_000);
+    assert_eq!(looks, every(second + 500, second + 4_000, 500), "the second pick's own 4 s, then none");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_level_up_while_dead_looks_5_s_and_alive_it_doesn_t() {
+    let dir = logs_dir("triggers-level-dead");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    tick_until(&mut r, &mut env, t0, picked, picked + 6_000);
+    env.build(4, false);
+    let level4 = next_live(&r, t0);
+    let looks = looks_until(&mut r, &mut env, t0, picked + 6_000, level4 + 6_000);
+    assert_eq!(looks, Vec::<u64>::new(), "alive: nothing");
+    // One answer brings a level-up and the death: its own dead says so, so that pass looks. The death's check
+    // follows.
+    env.build(5, true);
+    let level5 = next_live(&r, t0);
+    let looks = looks_until(&mut r, &mut env, t0, level4 + 6_000, level5 + 10_000);
+    assert_eq!(looks, every(level5, level5 + 6_000, 500), "at once, then 5 s and the check");
+    // Still dead past the check: another level-up looks 5 s.
+    env.build(6, true);
+    let level6 = next_live(&r, t0);
+    let looks = looks_until(&mut r, &mut env, t0, level5 + 10_000, level6 + 10_000);
+    assert_eq!(looks, every(level6, level6 + 5_000, 500), "dead: 5 s from the level-up");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn with_nothing_owed_alive_the_reader_makes_no_capture_and_wakes_only_for_the_polls() {
+    let dir = logs_dir("triggers-quiet");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    tick_until(&mut r, &mut env, t0, picked, picked + 4_000);
+    // After the pick's 4 s, alive with nothing owed: the loop wakes for the polls (2 s) alone.
+    let (asked, looks) = passes_until(&mut r, &mut env, t0, picked + 4_000, picked + 60_000);
+    assert_eq!(looks, Vec::<u64>::new());
+    assert!(asked.iter().all(|at| at % 2_000 == 0), "the polls only: {asked:?}");
+    // Dead with nothing owed: the check, then the polls (half a second dead) alone.
+    env.build(3, true);
+    let died = next_live(&r, t0);
+    let (asked, looks) = passes_until(&mut r, &mut env, t0, picked + 60_000, died + 30_000);
+    assert_eq!(looks, every(died + 1_000, died + 6_000, 500), "the death's check");
+    let late: Vec<u64> = asked.into_iter().filter(|at| *at > died + 6_000).collect();
+    assert_eq!(late, every(died + 6_500, died + 30_501, 500), "the dead polls only");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_death_learned_brings_the_loop_awake_for_its_first_look() {
+    let dir = logs_dir("triggers-death-wake");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    tick_until(&mut r, &mut env, t0, picked, picked + 6_000);
+    env.build(3, true);
+    let died = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, picked + 6_000, died);
+    // Revived at the next answer: alive, so the poll after it is 2 s on, past the death's first look.
+    env.build(3, false);
+    tick_until(&mut r, &mut env, t0, died, died + 500);
+    assert_eq!(next_live(&r, t0), died + 2_500);
+    let (asked, looks) = passes_until(&mut r, &mut env, t0, died + 500, died + 3_000);
+    assert_eq!(asked.first(), Some(&(died + 1_000)), "the wake");
+    assert_eq!(looks.first(), Some(&(died + 1_000)), "its look");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn level_21_owes_a_fifth_pick_and_its_pick_counts() {
+    let dir = logs_dir("triggers-21");
+    let ocr = Script(std::cell::RefCell::new(Vec::new()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    // The four pick levels' picks, each screen sharing no card with the one before.
+    let (one, two) = (["Mystic Punch", "Sneakerhead"], ["Blade Waltz", "Symphony of War"]);
+    game_from(&mut r, &mut env, t0, 3);
+    let mut at = up_and_picked(&mut r, &mut env, &ocr, t0, (0, 1_000), &one);
+    for (level, names) in [(7, two), (11, one), (15, two)] {
+        env.build(level, false);
+        let learned = next_live(&r, t0);
+        tick_until(&mut r, &mut env, t0, at, learned);
+        at = up_and_picked(&mut r, &mut env, &ocr, t0, (learned, learned + 1_000), &names);
+    }
+    assert_eq!((levels(&r), r.owed(15)), (vec![true; 4], 0));
+    tick_until(&mut r, &mut env, t0, at, at + 6_000);
+    // Level 21: a fifth pick owed, a look at once.
+    env.build(21, false);
+    let level21 = next_live(&r, t0);
+    let looks = looks_until(&mut r, &mut env, t0, at + 6_000, level21);
+    assert_eq!(looks, [level21], "the pass that learns it");
+    assert_eq!(r.owed(21), 1);
+    up_and_picked(&mut r, &mut env, &ocr, t0, (level21, level21 + 1_000), &one);
+    assert_eq!((levels(&r), r.owed(21)), (vec![true; 5], 0), "it counts for level 21");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_same_game_started_again_at_level_9_with_its_picks_looks_5_s_and_owes_none() {
+    let dir = logs_dir("triggers-again-9");
+    let ocr = Script(std::cell::RefCell::new(Vec::new()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    game_from(&mut r, &mut env, t0, 3);
+    let at = up_and_picked(&mut r, &mut env, &ocr, t0, (0, 1_000), &["Mystic Punch", "Sneakerhead"]);
+    env.build(7, false);
+    let level7 = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, at, level7);
+    let next = ["Blade Waltz", "Symphony of War"];
+    let at = up_and_picked(&mut r, &mut env, &ocr, t0, (level7, level7 + 1_000), &next);
+    assert_eq!(r.regular_picks(), 2);
+    // Lost, then the same game again, its first answer at level 9: a pick level's 5 s, and nothing owed.
+    let lost = lose(&mut r, &mut env, t0, at);
+    env.lock = Some(lock());
+    env.session("InProgress", 2400, 77);
+    env.build(9, false);
+    // Its first answer: at the client's next check, or the Live Client's next read if that's later.
+    let again = after(t0, r.next_client.max(r.next_live));
+    let looks = looks_until(&mut r, &mut env, t0, lost, again + 20_000);
+    assert_eq!(looks, every(again, again + 5_000, 500), "{}", this_game(&dir));
+    assert!(this_game(&dir).contains("The same game started again"), "{}", this_game(&dir));
+    assert_eq!((r.game.tracker.picks().len(), r.owed(9)), (2, 0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_same_game_started_again_at_level_3_with_the_cards_up_looks_at_once_and_records_the_pick() {
+    let dir = logs_dir("triggers-again-3");
+    let ocr = Script(std::cell::RefCell::new(Vec::new()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    // A real start, level 1 then 3; lost within the start's wait.
+    game_from(&mut r, &mut env, t0, 1);
+    env.build(3, false);
+    let level3 = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, 0, level3);
+    let lost = lose(&mut r, &mut env, t0, level3);
+    // The same game again with the cards up: its first answer, level 3, brings a capture in that pass.
+    env.lock = Some(lock());
+    env.session("InProgress", 2400, 77);
+    env.build(3, false);
+    unhide(&mut env, &ocr);
+    let again = after(t0, r.next_client.max(r.next_live));
+    let before = looks(&env);
+    tick_until(&mut r, &mut env, t0, lost, again);
+    assert_eq!(looks(&env), before + 1, "{}", this_game(&dir));
+    assert!(r.game.tracker.cards_up());
+    // The click 3 s on is the pick.
+    tick_until(&mut r, &mut env, t0, again, again + 3_000);
+    let picked = pick_at(&mut r, &mut env, &ocr, t0, again + 3_000, 0);
+    assert_eq!(r.game.tracker.picks(), &[Pick::Known(1)]);
+    // A new game from level 1 still waits 5 s after its level 3.
+    env.session("EndOfGame", 2400, 77);
+    tick_until(&mut r, &mut env, t0, picked, picked + 4_000);
+    env.build(1, false);
+    let mut at = picked + 4_000;
+    for (phase, id) in [("Lobby", 0), ("InProgress", 78)] {
+        env.session(phase, 2400, id);
+        tick_until(&mut r, &mut env, t0, at, at + 4_000);
+        at += 4_000;
+    }
+    assert_eq!(r.games(), 2);
+    env.build(3, false);
+    let level3 = next_live(&r, t0);
+    let looks = looks_until(&mut r, &mut env, t0, at, level3 + 6_000);
+    assert_eq!(looks.first(), Some(&(level3 + 5_000)), "{looks:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_augur_started_mid_game_looks_5_s_then_each_death_whole() {
+    let dir = logs_dir("triggers-late-9");
+    let ocr = Script(std::cell::RefCell::new(Vec::new()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    // Started at level 9 with no pick recorded: two owed, so every death is looked at whole.
+    game_from(&mut r, &mut env, t0, 9);
+    assert_eq!(looks(&env), 1, "a look in the first pass");
+    let looks = looks_until(&mut r, &mut env, t0, 0, 20_000);
+    assert_eq!(looks, every(500, 5_000, 500), "a pick level's 5 s, then none alive");
+    assert_eq!(r.owed(9), 2);
+    let mut at = 20_000;
+    for death in 1..=2 {
+        env.build(9, true);
+        let died = next_live(&r, t0);
+        let mut looks = looks_until(&mut r, &mut env, t0, at, died + 12_000);
+        env.build(9, false);
+        let alive = next_live(&r, t0);
+        looks.extend(looks_until(&mut r, &mut env, t0, died + 12_000, alive + 10_000));
+        assert_eq!(looks, every(died + 1_000, alive, 500), "death {death}");
+        at = alive + 10_000;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_unknown_pick_counts_and_opens_the_4_s() {
+    let dir = logs_dir("triggers-unknown");
+    // Two names read, and a click on the card whose name never was: an unknown pick.
+    let ocr = Script(std::cell::RefCell::new(vec![line("Mystic Punch", 0.26), line("Sneakerhead", 0.5)]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    in_mayhem_game(&mut env);
+    env.build(3, false);
+    env.window = Some(Window { rect: CLIENT, foreground: true });
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    tick_at(&mut r, &mut env, t0);
+    env.clicks = vec![(CLIENT.x + 1300, CLIENT.y + 450)];
+    tick_at(&mut r, &mut env, ms(t0, 200));
+    ocr.0.borrow_mut().clear();
+    let picked = close_cards(&mut r, &mut env, t0, 200);
+    assert_eq!(r.game.tracker.picks(), &[Pick::Unknown]);
+    assert_eq!((r.regular_picks(), r.owed(3)), (1, 0), "it counts");
+    let looks = looks_until(&mut r, &mut env, t0, picked, picked + 20_000);
+    assert_eq!(looks, every(picked + 500, picked + 4_000, 500));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_count_one_short_still_reads_a_card_at_the_next_death() {
+    let dir = logs_dir("triggers-count-short");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let first = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    // An extra screen right after that pick, picked; level 7 read within 5 s of it counts it for level 7, though
+    // level 7's own screen is still to come: one short.
+    let extra =
+        up_and_picked(&mut r, &mut env, &ocr, t0, (first, first + 1_000), &["Blade Waltz", "Mystic Punch"]);
+    env.build(7, false);
+    let level7 = next_live(&r, t0);
+    assert!(level7 < extra + 5_000, "{extra} {level7}");
+    tick_until(&mut r, &mut env, t0, extra, level7 + 6_000);
+    assert_eq!((levels(&r), r.owed(7)), (vec![true, true], 0));
+    // Level 7's screen up alive with nothing owed: not looked at. The next death's check reads it.
+    cards(&mut env, &ocr, &["Sneakerhead", "Symphony of War"]);
+    let before = looks(&env);
+    tick_until(&mut r, &mut env, t0, level7 + 6_000, level7 + 30_000);
+    assert_eq!(looks(&env), before, "alive, nothing owed");
+    env.build(7, true);
+    let died = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, level7 + 30_000, died + 1_000);
+    assert!(r.game.tracker.cards_up(), "read at the death's first look");
+    pick_at(&mut r, &mut env, &ocr, t0, died + 1_000, 0);
+    assert_eq!(r.game.tracker.known(), vec![3, 4, 2], "its pick recorded");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_answer_without_your_entry_mid_death_can_t_tell_and_the_next_dead_answer_is_a_new_death() {
+    let dir = logs_dir("triggers-no-entry-dead");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    tick_until(&mut r, &mut env, t0, picked, picked + 6_000);
+    env.build(3, true);
+    let died = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, picked + 6_000, died + 10_000);
+    // Past the death's check, an answer without your entry: that pass can't tell, and looks.
+    no_entry(&mut env, 3);
+    let missing = next_live(&r, t0);
+    let before = looks(&env);
+    tick_until(&mut r, &mut env, t0, died + 10_000, missing);
+    let now = ms(t0, missing);
+    assert_eq!((r.dead(now), looks(&env)), (None, before + 1));
+    assert_eq!(r.scan_for(3, now), Some(ScanFor::By(Trigger::CantTell)), "nothing owed: at the heartbeat");
+    assert_eq!(r.game.triggers.holds(now, 1, r.dead(now)), Some(Trigger::DeathOwed), "owed: at once");
+    // The next answer with your entry says dead: a new death, looked at from 1 s on.
+    env.build(3, true);
+    let dead = next_live(&r, t0);
+    let looks = looks_until(&mut r, &mut env, t0, missing, dead + 10_000);
+    let want: Vec<u64> =
+        [missing + 1_500].into_iter().chain(every(dead + 1_000, dead + 6_000, 500)).collect();
+    assert_eq!(looks, want);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn hidden_cards_past_the_watch_get_a_look_at_a_click_within_the_click_check() {
+    let dir = logs_dir("triggers-hidden-click");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let first = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    // A screen right after that pick, hidden with no click: nothing is owed, so nothing holds past the watch.
+    let names = ["Blade Waltz", "Mystic Punch"];
+    cards(&mut env, &ocr, &names);
+    let up = read_by(&mut r, &mut env, t0, first, first + 1_000);
+    let hidden = hide(&mut r, &mut env, &ocr, t0, up);
+    assert!(r.game.tracker.hidden());
+    let (asked, looks) = passes_until(&mut r, &mut env, t0, hidden, hidden + 30_000);
+    assert!(looks.iter().all(|at| *at < hidden + 20_000), "no look of its own past the watch: {looks:?}");
+    let checks: Vec<u64> = asked.into_iter().filter(|at| *at > hidden + 21_000).collect();
+    assert_eq!(gaps(&checks), vec![50; checks.len() - 1], "the click check");
+    // The cards back and clicked: the click brings a look at the next check.
+    cards(&mut env, &ocr, &names);
+    click_card(&mut env, CLIENT, 1);
+    let looks = looks_until(&mut r, &mut env, t0, hidden + 30_050, hidden + 31_000);
+    assert_eq!(looks.first(), Some(&(hidden + 30_050)), "{looks:?}");
+    assert!(this_game(&dir).contains("Clicked card 2"), "{}", this_game(&dir));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn hidden_cards_past_the_watch_with_a_pick_owed_are_looked_at_each_half_second_for_2_min() {
+    let dir = logs_dir("triggers-hidden-owed");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let first = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    tick_until(&mut r, &mut env, t0, first, first + 6_000);
+    // Level 7's cards, alive, shown and hidden with no click: the cards' pace in the watch, then each half
+    // second while the pick is owed.
+    env.build(7, false);
+    let level7 = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, first + 6_000, level7);
+    let names = ["Blade Waltz", "Mystic Punch"];
+    cards(&mut env, &ocr, &names);
+    let up = read_by(&mut r, &mut env, t0, level7, level7 + 1_000);
+    let hidden = hide(&mut r, &mut env, &ocr, t0, up);
+    let looks = looks_until(&mut r, &mut env, t0, hidden, hidden + 60_000);
+    let (watch, past): (Vec<u64>, Vec<u64>) = looks.into_iter().partition(|at| *at < hidden + 20_000);
+    assert_eq!(watch, every(hidden + 200, hidden + 20_000, 200), "the watch");
+    assert_eq!(past, every(hidden + 20_000, hidden + 60_001, 500), "past it");
+    // Back at 60 s with no click: read within half a second, and the hide is over.
+    cards(&mut env, &ocr, &names);
+    tick_until(&mut r, &mut env, t0, hidden + 60_000, hidden + 60_500);
+    assert!(r.game.tracker.cards_up());
+    let now = ms(t0, hidden + 60_500);
+    assert_ne!(r.game.triggers.holds(now, r.owed(7), r.dead(now)), Some(Trigger::Hidden));
+    // Hidden again and left so: 2 min of looks from the watch's end, then none of its own.
+    let hidden = hide(&mut r, &mut env, &ocr, t0, hidden + 60_500);
+    let looks = looks_until(&mut r, &mut env, t0, hidden, hidden + 200_000);
+    let past: Vec<u64> = looks.into_iter().filter(|at| *at >= hidden + 20_000).collect();
+    assert_eq!(past, every(hidden + 20_000, hidden + 140_000, 500));
+    // With nothing owed, none: the click alone brings one (the test before).
+    assert_eq!(r.game.triggers.holds(ms(t0, hidden + 60_000), 0, Some(false)), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_death_spent_with_league_behind_is_looked_at_when_league_is_back_and_its_pick_is_recorded() {
+    let dir = logs_dir("triggers-missed-behind");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let first = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    tick_until(&mut r, &mut env, t0, first, first + 6_000);
+    env.build(7, false);
+    let level7 = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, first + 6_000, level7 + 6_000);
+    assert_eq!(r.owed(7), 1);
+    // The whole death with League behind, level 7's cards up.
+    env.window = Some(Window { rect: CLIENT, foreground: false });
+    cards(&mut env, &ocr, &["Blade Waltz", "Mystic Punch"]);
+    env.build(7, true);
+    let died = next_live(&r, t0);
+    let before = looks(&env);
+    tick_until(&mut r, &mut env, t0, level7 + 6_000, died + 10_000);
+    env.build(7, false);
+    tick_until(&mut r, &mut env, t0, died + 10_000, died + 15_000);
+    assert_eq!(looks(&env), before, "League behind: no capture");
+    // League in front alive, past the death's triggers: the missed look holds, and that pass reads the cards.
+    env.window = Some(Window { rect: CLIENT, foreground: true });
+    let front = died + 15_500;
+    assert_eq!(r.scan_for(7, ms(t0, front)), Some(ScanFor::By(Trigger::Missed)));
+    tick_until(&mut r, &mut env, t0, died + 15_000, front);
+    assert!(r.game.tracker.cards_up(), "read at the first pass with League in front");
+    let picked = pick_at(&mut r, &mut env, &ocr, t0, front, 0);
+    assert_eq!(r.game.tracker.known(), vec![3, 4], "the click is the pick");
+    let looks = looks_until(&mut r, &mut env, t0, picked, front + 20_000);
+    assert_eq!(looks, every(picked + 500, front + 5_000, 500), "5 s from League's return, then none");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cards_up_through_fullscreen_are_read_at_the_first_pass_in_borderless_whatever_the_count() {
+    let dir = logs_dir("triggers-missed-fullscreen");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let first = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    tick_until(&mut r, &mut env, t0, first, first + 6_000);
+    // In Fullscreen, nothing owed, a death with cards up: its check holds, and makes no capture.
+    r.fullscreen = true;
+    cards(&mut env, &ocr, &["Blade Waltz", "Mystic Punch"]);
+    env.build(3, true);
+    let died = next_live(&r, t0);
+    let before = looks(&env);
+    tick_until(&mut r, &mut env, t0, first + 6_000, died + 8_000);
+    env.build(3, false);
+    let alive = next_live(&r, t0);
+    // Alive with the missed look waiting: the passes come with the polls (the Live Client's, the session's).
+    let (asked, _) = passes_until(&mut r, &mut env, t0, died + 8_000, died + 20_000);
+    let polls = |at: &u64| at.is_multiple_of(2_000) || (at - alive).is_multiple_of(2_000);
+    let alive_asked: Vec<u64> = asked.into_iter().filter(|at| *at > alive).collect();
+    assert!(alive_asked.iter().all(polls), "the polls only: {alive_asked:?}");
+    assert_eq!(looks(&env), before, "no capture in Fullscreen");
+    // Borderless at the settings' next read, later than the death's triggers: that pass looks.
+    env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));
+    let borderless = after(t0, r.next_settings);
+    assert!(borderless > died + 6_000);
+    assert_eq!(r.scan_for(3, ms(t0, borderless)), Some(ScanFor::By(Trigger::Missed)));
+    tick_until(&mut r, &mut env, t0, died + 20_000, borderless);
+    assert!(!r.fullscreen && r.game.tracker.cards_up(), "read in the pass that reads Borderless");
+    let picked = pick_at(&mut r, &mut env, &ocr, t0, borderless, 0);
+    let looks = looks_until(&mut r, &mut env, t0, picked, borderless + 20_000);
+    assert_eq!(looks, every(picked + 500, borderless + 5_000, 500), "5 s from it, then none");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn captures_failing_through_a_death_look_on_once_they_work() {
+    let dir = logs_dir("triggers-missed-capture");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let first = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    tick_until(&mut r, &mut env, t0, first, first + 6_000);
+    // The captures fail from before a death with nothing owed: each half second, then the heartbeat's pace once
+    // they've failed for 5 s.
+    env.screen = None;
+    env.build(3, true);
+    let died = next_live(&r, t0);
+    let mut tries = looks_until(&mut r, &mut env, t0, first + 6_000, died + 8_000);
+    env.build(3, false);
+    tries.extend(looks_until(&mut r, &mut env, t0, died + 8_000, died + 12_000));
+    let want: Vec<u64> = every(died + 1_000, died + 6_001, 500)
+        .into_iter()
+        .chain(every(died + 7_500, died + 12_001, 1_500))
+        .collect();
+    assert_eq!(tries, want, "the slowdown kept while they fail");
+    // Alive and past the death's triggers, the next try works: 5 s from it, then none.
+    env.screen = Some(screen_of(&env, false));
+    let looks = looks_until(&mut r, &mut env, t0, died + 12_000, died + 40_000);
+    let works = died + 13_500;
+    assert_eq!(looks, every(works, works + 5_000, 500));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_augur_started_at_level_4_looks_at_once_and_its_pick_is_recorded() {
+    let dir = logs_dir("triggers-late-4");
+    let ocr = Script(std::cell::RefCell::new(Vec::new()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    // Augur started at level 4 with the cards up: no wait, the first pass captures and reads them.
+    in_mayhem_game(&mut env);
+    env.build(4, false);
+    env.window = Some(Window { rect: CLIENT, foreground: true });
+    unhide(&mut env, &ocr);
+    tick_at(&mut r, &mut env, t0);
+    assert_eq!(looks(&env), 1);
+    assert!(r.game.tracker.cards_up());
+    // As the start's: up to 2 min while the pick is owed.
+    assert_eq!(r.game.triggers.holds(ms(t0, 119_999), 1, Some(false)), Some(Trigger::Start));
+    assert_eq!(r.game.triggers.holds(ms(t0, 120_000), 1, Some(false)), None);
+    tick_until(&mut r, &mut env, t0, 0, 3_000);
+    pick_at(&mut r, &mut env, &ocr, t0, 3_000, 0);
+    assert_eq!(r.game.tracker.picks(), &[Pick::Known(1)]);
+    assert_eq!((levels(&r), r.owed(4)), (vec![true], 0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn with_no_entry_for_you_in_the_answers_a_card_at_a_death_is_read_while_a_pick_is_owed() {
+    let dir = logs_dir("triggers-no-entry");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    // Level 3's pick with your entry in the answers; from level 7, answers without it.
+    let first = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    tick_until(&mut r, &mut env, t0, first, first + 6_000);
+    no_entry(&mut env, 7);
+    let level7 = next_live(&r, t0);
+    let looks = looks_until(&mut r, &mut env, t0, first + 6_000, level7 + 30_000);
+    assert_eq!(looks, every(level7, level7 + 30_001, 500), "each half second while owed");
+    // A card shown 30 s on: read within half a second, and its pick recorded.
+    cards(&mut env, &ocr, &["Blade Waltz", "Mystic Punch"]);
+    tick_until(&mut r, &mut env, t0, level7 + 30_000, level7 + 30_500);
+    assert!(r.game.tracker.cards_up());
+    let picked = pick_at(&mut r, &mut env, &ocr, t0, level7 + 30_500, 0);
+    assert_eq!((r.game.tracker.known(), r.owed(7)), (vec![3, 4], 0));
+    // Nothing owed: past the pick's 4 s, it can't tell, so a look each 1.5 s.
+    let looks = looks_until(&mut r, &mut env, t0, picked, picked + 20_000);
+    let past: Vec<u64> = looks.into_iter().filter(|at| *at >= picked + 4_000).collect();
+    assert_eq!(past, every(picked + 4_000, picked + 20_001, 1_500));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_death_while_the_live_client_is_quiet_is_looked_at_while_a_pick_is_owed() {
+    let dir = logs_dir("triggers-quiet-live");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let first = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    tick_until(&mut r, &mut env, t0, first, first + 6_000);
+    env.build(7, false);
+    let level7 = next_live(&r, t0);
+    // The last answer, alive with level 7's pick owed; then the Live Client fails.
+    let answered = level7 + 6_000;
+    tick_until(&mut r, &mut env, t0, first + 6_000, answered);
+    env.live = None;
+    let looks = looks_until(&mut r, &mut env, t0, answered, answered + 15_000);
+    assert_eq!(looks, every(answered + 12_000, answered + 15_001, 500), "none while it's fresh, 10 s");
+    // A card shown 15 s on is read.
+    cards(&mut env, &ocr, &["Blade Waltz", "Mystic Punch"]);
+    tick_until(&mut r, &mut env, t0, answered + 15_000, answered + 15_500);
+    assert!(r.game.tracker.cards_up());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Put cards reading `lines` on the screen at `from` and tick until the reader has them up.
+/// Returns when.
+fn ocr_up(
+    r: &mut Runner,
+    env: &mut FakeEnv,
+    ocr: &Script,
+    t0: Instant,
+    from: u64,
+    lines: Vec<augur_core::matcher::Line>,
+) -> u64 {
+    *ocr.0.borrow_mut() = lines;
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    let mut at = from;
+    while !r.game.tracker.cards_up() {
+        assert!(at < from + 5_000, "no cards up by {at}");
+        at = (r.tick(env, ms(t0, at)).saturating_duration_since(t0).as_millis() as u64).max(at + 1);
+    }
+    at
+}
+
+#[test]
+fn a_screen_nobody_expected_well_before_a_pick_level_leaves_that_level_s_pick_owed() {
+    let dir = logs_dir("pace-extend");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    r.swap_styles(styles(), "built in", &[]);
+    let first = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    // A screen nobody expected at level 6, two of its names read, Blade Waltz picked: two picks
+    // recorded, but only level 3's counts. It comes at a death, whose check looks.
+    tick_until(&mut r, &mut env, t0, first, first + 6_000);
+    env.build(6, true);
+    let died = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, first + 6_000, died);
+    let lines = vec![line("Blade Waltz", 0.26), line("Mystic Punch", 0.74)];
+    let at = ocr_up(&mut r, &mut env, &ocr, t0, died, lines);
+    env.clicks = vec![(CLIENT.x + 500, CLIENT.y + 450)];
+    r.tick(&mut env, ms(t0, at + 200));
+    let second = close_cards(&mut r, &mut env, t0, at + 200);
+    ocr.0.borrow_mut().clear();
+    assert_eq!((r.game.tracker.picks().len(), r.regular_picks()), (2, 1));
+    // Level 7 well after that pick (`FAST_WINDOW`), alive: its pick is owed.
+    env.build(6, false);
+    tick_until(&mut r, &mut env, t0, second, second + 5_500);
+    env.build(7, false);
+    let learned = next_live(&r, t0);
+    assert!(learned > second + 5_500 && learned < second + 8_000, "{second} {learned}");
+    tick_until(&mut r, &mut env, t0, second + 5_500, learned + 9_000);
+    assert_eq!(r.owed(7), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_pick_level_s_screen_picked_before_augur_reads_the_level_counts_for_it() {
+    let dir = logs_dir("pace-stale-level");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let first = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    // Level 7's screen picked while Augur still reads level 6: not due as it's recorded. It comes at a
+    // death, whose check looks.
+    tick_until(&mut r, &mut env, t0, first, first + 6_000);
+    env.build(6, true);
+    let died = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, first + 6_000, died);
+    let lines = vec![line("Blade Waltz", 0.26), line("Mystic Punch", 0.74)];
+    let at = ocr_up(&mut r, &mut env, &ocr, t0, died, lines);
+    env.clicks = vec![(CLIENT.x + 500, CLIENT.y + 450)];
+    r.tick(&mut env, ms(t0, at + 200));
+    let second = close_cards(&mut r, &mut env, t0, at + 200);
+    ocr.0.borrow_mut().clear();
+    assert_eq!(levels(&r), vec![true, false]);
+    // Level 7 read within `FAST_WINDOW` of that pick: it counts for level 7 after all.
+    env.build(7, true);
+    let learned = next_live(&r, t0);
+    assert!(learned < second + 5_000, "{second} {learned}");
+    tick_until(&mut r, &mut env, t0, second, learned + 200);
+    assert_eq!(levels(&r), vec![true, true]);
+    assert_eq!(r.owed(7), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_event_s_screen_right_after_a_pick_never_counts_for_the_level_read_next() {
+    let dir = logs_dir("pace-event-window");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    // Blade Waltz with HEAVY's id, and POWER: the event's cards.
+    let mut pack = pack();
+    pack.augments.iter_mut().find(|a| a.id == 4).unwrap().id = EVENT_CARDS[0];
+    pack.augments.push(Augment {
+        id: EVENT_CARDS[1],
+        name: "POWER".into(),
+        rarity: Rarity::Gold,
+        tags: vec![],
+    });
+    let mut r = Runner::new(&ocr, pack, &dir, t0);
+    let mut env = FakeEnv::default();
+    let first = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    // The event's screen 1 s after level 3's pick, HEAVY picked.
+    let lines = vec![line("Blade Waltz", 0.26), line("POWER", 0.74)];
+    let at = ocr_up(&mut r, &mut env, &ocr, t0, first + 1_000, lines);
+    env.clicks = vec![(CLIENT.x + 500, CLIENT.y + 450)];
+    r.tick(&mut env, ms(t0, at + 200));
+    let second = close_cards(&mut r, &mut env, t0, at + 200);
+    ocr.0.borrow_mut().clear();
+    assert_eq!(r.game.tracker.known(), vec![3, EVENT_CARDS[0]]);
+    // Level 7 read within `FAST_WINDOW` of it: HEAVY stays the event's, and level 7's pick is
+    // owed.
+    env.build(7, false);
+    let learned = next_live(&r, t0);
+    assert!(learned < second + 5_000, "{second} {learned}");
+    tick_until(&mut r, &mut env, t0, second, learned + 200);
+    assert_eq!(r.game.counts.iter().map(|c| matches!(c, Counts::Event)).collect::<Vec<_>>(), [false, true]);
+    assert_eq!(levels(&r), vec![true, false]);
+    assert_eq!(r.owed(7), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Whether each pick the tracker holds this game counts for a pick level.
+fn levels(r: &Runner) -> Vec<bool> {
+    r.game.counts.iter().map(|c| *c == Counts::Level).collect()
+}
+
+#[test]
+fn nothing_is_captured_before_the_level_is_known_or_while_league_is_behind() {
+    let dir = logs_dir("idle");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    in_mayhem_game(&mut env);
+    env.live = None;
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    r.tick(&mut env, t0);
+    assert!(!env.asked.iter().any(|a| a == "capture"), "the game hasn't answered: no level");
+    env.level(3);
+    env.window = Some(Window { rect: Rect { x: 0, y: 0, w: 1920, h: 1080 }, foreground: false });
+    r.tick(&mut env, ms(t0, 2000));
+    assert!(!env.asked.iter().any(|a| a == "capture"), "League is in the background");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_pick_from_an_event_s_screen_leaves_the_pick_level_s_pick_owed_and_a_misread_card_counts() {
+    let t0 = Instant::now();
+    let dir = logs_dir("event-pick");
+    // The pack with the first three cards' ids changed.
+    let ids = |ids: [i64; 3]| {
+        let mut pack = pack();
+        for (a, id) in pack.augments.iter_mut().zip(ids) {
+            a.id = id;
+        }
+        pack
+    };
+    // All three cards the event's: an event's screen. Only Symphony of War DOOM's: a pick
+    // level's screen with a card misread as an event's, as in the Smolder game.
+    let event = ids([EVENT_CARDS[1], EVENT_CARDS[2], EVENT_CARDS[0]]);
+    let misread = ids([1, 2, EVENT_CARDS[3]]);
+    for (pack, owed) in [(event.clone(), true), (misread, false), (pack(), false)] {
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let mut r = Runner::new(&ocr, pack, &dir, t0);
+        let mut env = FakeEnv::default();
+        pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+        assert_eq!(r.game.tracker.picks().len(), 1);
+        // The level 3 pick is still owed after an event's.
+        assert_eq!(r.owed(3), usize::from(owed), "event {owed}");
+    }
+    // Cards hidden with no click, then another screen: an unknown pick, the event's on its
+    // screen, else a pick level's.
+    for (pack, owed) in [(event, true), (pack(), false)] {
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let mut r = Runner::new(&ocr, pack, &dir, t0);
+        let mut env = FakeEnv::default();
+        in_mayhem_game(&mut env);
+        env.build(3, false);
+        env.window = Some(Window { rect: CLIENT, foreground: true });
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        r.tick(&mut env, t0);
+        let hidden = close_cards(&mut r, &mut env, t0, 0);
+        // Two cards changed: another screen, for both packs.
+        *ocr.0.borrow_mut() = vec![line("Blade Waltz", 0.26), line("Mystic Punch", 0.5)];
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+        tick_until(&mut r, &mut env, t0, hidden, hidden + 500);
+        assert_eq!(r.game.tracker.picks(), &[Pick::Unknown]);
+        assert_eq!(r.regular_picks(), if owed { 0 } else { 1 }, "event {owed}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_screen_closed_while_no_pick_is_due_is_an_extra_and_a_pick_level_s_screen_opened_late_counts() {
+    let dir = logs_dir("extra-screens");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let screen = |ocr: &Script, env: &mut FakeEnv, names: [&str; 2]| {
+        *ocr.0.borrow_mut() = vec![line(names[0], 0.26), line(names[1], 0.5)];
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    };
+    // A click on the third card, whose name these screens never read: an unknown pick.
+    let unread_card = (CLIENT.x + 1300, CLIENT.y + 450);
+    // Level 3's pick, then a screen right after it (an event's follow-up), closed with no pick
+    // known.
+    let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    screen(&ocr, &mut env, ["Sneakerhead", "Blade Waltz"]);
+    tick_until(&mut r, &mut env, t0, picked, picked + 1_000);
+    assert!(r.game.tracker.cards_up());
+    ocr.0.borrow_mut().clear();
+    env.clicks = vec![unread_card];
+    let closed = close_cards(&mut r, &mut env, t0, picked + 1_000);
+    assert_eq!(r.game.tracker.picks(), &[Pick::Known(3), Pick::Unknown]);
+    assert_eq!((levels(&r), r.regular_picks()), (vec![true, false], 1));
+    // The same cards back: that close wasn't a pick, and it leaves the count too.
+    screen(&ocr, &mut env, ["Sneakerhead", "Blade Waltz"]);
+    tick_until(&mut r, &mut env, t0, closed, closed + 1_000);
+    assert_eq!(r.game.tracker.picks(), &[Pick::Known(3)]);
+    assert_eq!(levels(&r), vec![true]);
+    ocr.0.borrow_mut().clear();
+    env.clicks = vec![unread_card];
+    let closed = close_cards(&mut r, &mut env, t0, closed + 1_000);
+    assert_eq!(levels(&r), vec![true, false]);
+    // Well past that close (`FAST_WINDOW`), level 7 reached, its screen opened only at level 9: it
+    // counts.
+    tick_until(&mut r, &mut env, t0, closed, closed + 6_000);
+    let closed = closed + 6_000;
+    env.build(9, false);
+    tick_until(&mut r, &mut env, t0, closed, closed + 2_000);
+    screen(&ocr, &mut env, ["Mystic Punch", "Blade Waltz"]);
+    tick_until(&mut r, &mut env, t0, closed + 2_000, closed + 3_000);
+    ocr.0.borrow_mut().clear();
+    env.clicks = vec![unread_card];
+    close_cards(&mut r, &mut env, t0, closed + 3_000);
+    assert_eq!(levels(&r), vec![true, false, true]);
+    assert_eq!(r.owed(9), 0, "both pick levels' picks are in");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_extra_screen_held_past_a_pick_level_counts_in_its_place_and_the_total_stays_right() {
+    let dir = logs_dir("extra-held");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let screen = |ocr: &Script, env: &mut FakeEnv, names: [&str; 2]| {
+        *ocr.0.borrow_mut() = vec![line(names[0], 0.26), line(names[1], 0.5)];
+        env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    };
+    // A click on the third card, whose name these screens never read: an unknown pick.
+    let unread_card = (CLIENT.x + 1300, CLIENT.y + 450);
+    let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    // An extra screen first shown at level 6, still up when level 7 comes, then closed.
+    env.build(6, false);
+    tick_until(&mut r, &mut env, t0, picked, picked + 2_000);
+    screen(&ocr, &mut env, ["Sneakerhead", "Blade Waltz"]);
+    tick_until(&mut r, &mut env, t0, picked + 2_000, picked + 3_000);
+    assert!(r.game.tracker.cards_up());
+    env.build(7, false);
+    tick_until(&mut r, &mut env, t0, picked + 3_000, picked + 5_000);
+    assert_eq!(r.watcher.game().map(|g| g.level), Some(7));
+    ocr.0.borrow_mut().clear();
+    env.clicks = vec![unread_card];
+    let closed = close_cards(&mut r, &mut env, t0, picked + 5_000);
+    assert_eq!(levels(&r), vec![true, true], "due when it closed: it counts for level 7");
+    // Level 7's own screen after it: the extra, by count.
+    screen(&ocr, &mut env, ["Mystic Punch", "Blade Waltz"]);
+    tick_until(&mut r, &mut env, t0, closed, closed + 1_000);
+    ocr.0.borrow_mut().clear();
+    env.clicks = vec![unread_card];
+    close_cards(&mut r, &mut env, t0, closed + 1_000);
+    assert_eq!(levels(&r), vec![true, true, false]);
+    assert_eq!(r.regular_picks(), 2, "two pick levels, two picks: neither counted twice");
+    assert_eq!(r.owed(7), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_augur_started_late_counts_its_first_screen_as_a_pick_level_s() {
+    let dir = logs_dir("late-screen");
+    let two = vec![line("Mystic Punch", 0.26), line("Sneakerhead", 0.5)];
+    let ocr = Script(std::cell::RefCell::new(two));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    // Augur comes in at level 12, with three picks due and none recorded; a screen closes
+    // after a click on its card never read.
+    in_mayhem_game(&mut env);
+    env.build(12, false);
+    env.window = Some(Window { rect: CLIENT, foreground: true });
+    env.screen = Some(capture_of(&screen_with_cards(true)).0);
+    tick_until(&mut r, &mut env, t0, 0, 1_000);
+    ocr.0.borrow_mut().clear();
+    env.clicks = vec![(CLIENT.x + 1300, CLIENT.y + 450)];
+    close_cards(&mut r, &mut env, t0, 1_000);
+    assert_eq!((r.game.tracker.picks(), levels(&r)), (&[Pick::Unknown][..], vec![true]));
+    assert_eq!(r.owed(12), 2, "two more due");
+    let _ = std::fs::remove_dir_all(&dir);
+}

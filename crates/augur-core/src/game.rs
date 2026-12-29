@@ -1,15 +1,13 @@
-//! The game watcher's rules: what League is doing, when a Mayhem game starts and ends, your
-//! champion and level, and how often the card reader looks. The requests and the clock belong to
-//! the caller, so this runs on Linux. The phase grouping, the pick levels and the scan pauses are
-//! Hexsight's, tuned in real games (adapted from Hexsight (github.com/bard58/hexsight, MIT; see
-//! THIRD-PARTY-NOTICES.md)).
+//! The game watcher's rules: what League is doing, when a Mayhem game starts and ends, and your
+//! champion and level; and the card reader's pauses between looks (when it looks is `triggers`').
+//! The requests and the clock belong to the caller, so this runs on Linux. The phase grouping, the
+//! pick levels and the scan pauses are Hexsight's, tuned in real games (adapted from Hexsight
+//! (github.com/bard58/hexsight, MIT; see THIRD-PARTY-NOTICES.md)).
 
 use crate::pack::DataPack;
 use crate::riot::{Live, MAYHEM_MODE, MAYHEM_QUEUE, Phase, Session, champion_of};
 use std::time::Duration;
 
-/// The levels of the pick screens. A screen at another level is still seen: see `Pace`.
-pub const PICK_LEVELS: [i64; 4] = [3, 7, 11, 15];
 /// Failed session reads in a row before the phase counts as lost. One slow reply doesn't end a game.
 const SESSION_MISSES: u32 = 3;
 /// Live Client reads in a row without an answer before a game the session no longer vouches for
@@ -22,20 +20,16 @@ const LOADING_MISSES: u32 = 150;
 /// How often the card reader looks while the cards are up: a reroll shows within a fifth of a
 /// second. A look at an unchanged title band costs a capture and a hash, no OCR.
 pub const SCAN_CARDS: Duration = Duration::from_millis(200);
-/// How often the card reader looks while a pick is owed (from the moment its level is reached
-/// until it is recorded), while you're dead, and for `FAST_WINDOW` after a pick level or a pick.
-/// The game holds a pick until your shop opens (at spawn, while dead, or in the fountain), so the
-/// wait can be long, and a screen nobody expected comes while the shop is open too; a look without
-/// cards costs a capture and the pixel check, no OCR.
+/// The card reader's pause between looks while a trigger holds (`triggers`). The game holds a pick
+/// until your shop opens (at spawn, while dead, or in the fountain), so the wait can be long; a look
+/// without cards costs a capture and the pixel check, no OCR.
 pub const SCAN_FAST: Duration = Duration::from_millis(500);
-/// How long the card reader stays fast after a pick level is reached or a pick is recorded: a
-/// screen that follows a pick comes while the shop is still open.
+/// How soon after an extra screen's pick a pick level must be read for that pick to count as the
+/// level's: its screen was picked before the level was read.
 pub const FAST_WINDOW: Duration = Duration::from_secs(5);
-/// How often the card reader looks the rest of the game: a pick screen can come when nobody
-/// expected it (a Headliner's extra screen, for one).
+/// How often the card reader looks while it can't tell whether you're dead, and the least pause
+/// between its tries while captures fail.
 pub const HEARTBEAT: Duration = Duration::from_millis(1500);
-/// The pace alive after the four normal picks: a fifth screen is rare.
-pub const HEARTBEAT_FINISHED: Duration = Duration::from_secs(5);
 
 /// What the tray will say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -243,65 +237,8 @@ impl Watcher {
     }
 }
 
-/// Pick screens due by `level`.
-pub fn picks_due(level: i64) -> usize {
-    PICK_LEVELS.iter().filter(|&&l| level >= l).count()
-}
-
-/// What sets the card reader's pace: `Pace::of` decides it; the timing log names them in this order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Pace {
-    /// A pick is owed and you're alive, the first pick's at spawn included: `SCAN_FAST`.
-    Owed,
-    /// You're dead, as the Live Client says, a pick owed or not: your shop is open. A revive (an
-    /// ally's, or an augment's) ends it as a respawn does: the next answer says alive. `SCAN_FAST`.
-    Dead,
-    /// Nothing owed, within `FAST_WINDOW` of a pick level or a pick: `SCAN_FAST`.
-    Window,
-    /// Alive with nothing owed: `HEARTBEAT`.
-    Alive,
-    /// Alive after the four normal picks: `HEARTBEAT_FINISHED`.
-    Finished,
-    /// The cards are up: `SCAN_CARDS`.
-    Cards,
-}
-
-impl Pace {
-    /// The pace at `level` with `picks` of the four pick levels' so far; `window` while within
-    /// `FAST_WINDOW` of a pick level or a pick. The cards up win, then dead, then a pick owed, then
-    /// the window. `None` while the level isn't known.
-    pub fn of(level: i64, picks: usize, cards_up: bool, dead: bool, window: bool) -> Option<Pace> {
-        if level <= 0 {
-            return None;
-        }
-        Some(if cards_up {
-            Pace::Cards
-        } else if dead {
-            Pace::Dead
-        } else if picks_due(level) > picks {
-            Pace::Owed
-        } else if window {
-            Pace::Window
-        } else if picks >= PICK_LEVELS.len() {
-            Pace::Finished
-        } else {
-            Pace::Alive
-        })
-    }
-
-    /// The pause before the card reader's next look.
-    pub fn pause(self) -> Duration {
-        match self {
-            Pace::Owed | Pace::Dead | Pace::Window => SCAN_FAST,
-            Pace::Alive => HEARTBEAT,
-            Pace::Finished => HEARTBEAT_FINISHED,
-            Pace::Cards => SCAN_CARDS,
-        }
-    }
-}
-
 /// The Pentakill event's cards, GoH_PentakillAug_Q, W, E and R: HEAVY, POWER, THRASH and DOOM. One
-/// comes on a screen of its own, beside the four pick levels', so it never counts as theirs, and the
+/// comes on a screen of its own, beside the pick levels', so it never counts as theirs, and the
 /// match history lists it out of place. 3176 is the event's HUD holder, never a card.
 pub const EVENT_CARDS: [i64; 4] = [3170, 3171, 3172, 3173];
 /// Ids the match history lists that are never a card, with the name the pick check gives them: an
@@ -630,53 +567,5 @@ mod tests {
         assert!(started >= 50 && ended + 1 >= started, "{started} games started, {ended} ended");
         assert!(held >= 500 && closed >= 400, "{held} reads held, {closed} with the client closed");
         assert!(other_queue >= 100, "only {other_queue} reads checked another queue");
-    }
-
-    #[test]
-    fn picks_come_at_three_seven_eleven_and_fifteen() {
-        let due: Vec<usize> = [1, 2, 3, 6, 7, 10, 11, 14, 15, 18].map(picks_due).to_vec();
-        assert_eq!(due, vec![0, 0, 1, 1, 2, 2, 3, 3, 4, 4]);
-    }
-
-    #[test]
-    fn the_reader_s_pace_in_the_order_that_decides_it() {
-        use Pace::*;
-        // (level, picks, cards up, dead, window): the pace.
-        let rows = [
-            ((0, 0, true, true, true), None),
-            // The cards up win.
-            ((3, 0, true, true, true), Some(Cards)),
-            ((6, 1, true, false, false), Some(Cards)),
-            ((15, 4, true, false, false), Some(Cards)),
-            // Then dead, owed or not, after the four picks too.
-            ((3, 0, false, true, true), Some(Dead)),
-            ((3, 0, false, true, false), Some(Dead)),
-            ((6, 1, false, true, false), Some(Dead)),
-            ((15, 4, false, true, false), Some(Dead)),
-            // Then a pick owed: the first one at spawn, and however long it waits.
-            ((3, 0, false, false, false), Some(Owed)),
-            ((7, 1, false, false, false), Some(Owed)),
-            ((12, 0, false, false, false), Some(Owed)),
-            ((7, 1, false, false, true), Some(Owed)),
-            // Then the window.
-            ((3, 1, false, false, true), Some(Window)),
-            ((7, 2, false, false, true), Some(Window)),
-            ((15, 4, false, false, true), Some(Window)),
-            // Then the heartbeat, and after the four picks the finished pace.
-            ((1, 0, false, false, false), Some(Alive)),
-            ((3, 1, false, false, false), Some(Alive)),
-            ((6, 2, false, false, false), Some(Alive)),
-            ((12, 3, false, false, false), Some(Alive)),
-            ((15, 4, false, false, false), Some(Finished)),
-            ((18, 5, false, false, false), Some(Finished)),
-        ];
-        for ((level, picks, cards_up, dead, window), pace) in rows {
-            let row = (level, picks, cards_up, dead, window);
-            assert_eq!(Pace::of(level, picks, cards_up, dead, window), pace, "{row:?}");
-        }
-        let pauses = [Owed, Dead, Window, Alive, Finished, Cards].map(Pace::pause);
-        let want = [SCAN_FAST, SCAN_FAST, SCAN_FAST, HEARTBEAT, HEARTBEAT_FINISHED, SCAN_CARDS];
-        assert_eq!(pauses, want);
-        assert!(SCAN_CARDS < SCAN_FAST && SCAN_FAST < HEARTBEAT && HEARTBEAT < HEARTBEAT_FINISHED);
     }
 }

@@ -16,9 +16,7 @@ use crate::watch::{Seen, Watch};
 use augur_core::bench;
 use augur_core::builds::lift_number;
 use augur_core::combo::{self, AFTER_RESPAWN, Combo};
-use augur_core::game::{
-    Change, EVENT_CARDS, FAST_WINDOW, HEARTBEAT, Pace, SCAN_CARDS, SCAN_FAST, Status, Watcher, picks_due,
-};
+use augur_core::game::{Change, EVENT_CARDS, FAST_WINDOW, HEARTBEAT, SCAN_CARDS, SCAN_FAST, Status, Watcher};
 use augur_core::geometry::{Layout, PickAt, Rect, capture_rect, click_areas};
 use augur_core::live_fields;
 use augur_core::lobby::LobbySpells;
@@ -35,6 +33,7 @@ use augur_core::riot::{self, Build, GameStart, ItemFacts, Lockfile, Phase, Sessi
 use augur_core::settings::Choice;
 use augur_core::start::{NOT_A_BUY, POTIONS, START_CAP, StartEnd, StartGone, StartWindow};
 use augur_core::styles::StylePack;
+use augur_core::triggers::{START_WAIT, ScanFor, Triggers, owed_levels};
 use augur_core::update::{UPDATE_TIME, Updated};
 use augur_ui::lobby;
 use augur_ui::place::{Scale, pick_fits};
@@ -523,10 +522,10 @@ pub struct Runner<'a> {
     shrunk_said: bool,
 }
 
-/// How a pick counts for the pace.
+/// How a pick counts for the picks owed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Counts {
-    /// One of the four pick levels'.
+    /// One of the owed levels'.
     Level,
     /// An extra screen's, recorded then: a pick level's still, if that level is read within
     /// `FAST_WINDOW`.
@@ -1069,7 +1068,7 @@ impl<'a> Runner<'a> {
             let dead = live.as_ref().is_some_and(|l| l.build.dead);
             self.next_live = now + if dead { DEAD_POLL_EVERY } else { POLL_EVERY };
             let changes = self.watcher.live(live.as_ref(), &self.pack);
-            self.apply(env, changes, now);
+            self.apply(env, changes, dead, now);
             // After `apply`: a game this answer started has its start's reset behind it. Without a
             // game (one without a queue before its first answer, a custom game, say) nothing counts.
             let line = match &live {
@@ -1091,6 +1090,8 @@ impl<'a> Runner<'a> {
             if let Some(live) = live
                 && self.watcher.game().is_some()
             {
+                // Dead or not comes from your entry: without one, Augur can't tell.
+                self.game.you_missing = live.champion_raw.is_empty() && live.champion_name.is_empty();
                 // The game's first clock, from any answer, with your entry or not: a loading screen's
                 // counts here, though the starting items never see it.
                 if self.game.first_clock.is_none() {
@@ -1289,6 +1290,10 @@ impl<'a> Runner<'a> {
         if let Some(scan) = self.game.next_scan {
             next = next.min(scan);
         }
+        // A trigger that opens with no answer or look to bring it: the start's first look, a death's.
+        if let Some(at) = self.game.triggers.next_open(now) {
+            next = next.min(at);
+        }
         if self.champ_select {
             next = next.min(self.next_lobby);
         }
@@ -1303,14 +1308,14 @@ impl<'a> Runner<'a> {
             next = next.min(end);
         }
         // While the cards are hidden, check for a click every `CLICK_CHECK`, but only when one could
-        // bring a look sooner than the pace: past the watch, at the heartbeat. In the watch and at
-        // half a second the floor is the pace, so the check would only add wakes. Not while captures
-        // fail: a click can't bring a try sooner then.
+        // bring a look sooner: past the watch, with no look due or one at the heartbeat. In the watch
+        // and at half a second the floor is the pace, so the check would only add wakes. Not while
+        // captures fail: a click can't bring a try sooner then.
         if self.listening
             && self.game.tracker.hidden()
             && self.game.failing_since.is_none()
-            && let (Some(scan), Some(at)) = (self.game.next_scan, self.game.looked_at)
-            && scan > at + self.click_gap(now)
+            && let Some(at) = self.game.looked_at
+            && self.game.next_scan.is_none_or(|scan| scan > at + self.click_gap(now))
         {
             next = next.min(now + CLICK_CHECK);
         }
@@ -1351,7 +1356,8 @@ impl<'a> Runner<'a> {
         self.say(&cleared.line());
     }
 
-    fn apply(&mut self, env: &mut dyn Env, changes: Vec<Change>, now: Instant) {
+    /// Follow the watcher's `changes`, from an answer or a session read at `now` that says `dead`.
+    fn apply(&mut self, env: &mut dyn Env, changes: Vec<Change>, dead: bool, now: Instant) {
         for change in changes {
             match change {
                 Change::Started => self.game_started(env, now),
@@ -1364,12 +1370,17 @@ impl<'a> Runner<'a> {
                 }
                 Change::Level(level) => {
                     self.say(&format!("Level {level}"));
-                    // A pick level reached: a look in this pass, then the fast window.
-                    let due = picks_due(level);
-                    if due > self.game.due {
-                        (self.game.fast_until, self.game.next_scan) = (Some(now + FAST_WINDOW), None);
+                    // A real start reads a level below 3 first, and its level-3 cards come 7 s on at the
+                    // earliest. A restart or a late Augur reads 3 or more first: its cards may be up
+                    // already, so it looks at once.
+                    self.game.low_start |= (1..3).contains(&level);
+                    let wait = if self.game.low_start { START_WAIT } else { Duration::ZERO };
+                    // A pick level: a look in this pass (the start's after its wait, through the wake); a
+                    // level-up while dead too.
+                    if self.game.triggers.level(level, self.game.due, dead, wait, now) == Some(now) {
+                        self.game.next_scan = None;
                     }
-                    self.game.due = due;
+                    self.game.due = owed_levels(level);
                 }
             }
         }

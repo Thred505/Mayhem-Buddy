@@ -15,9 +15,13 @@ pub(super) struct Game {
     pub(super) cards_gone: bool,
     /// `None` while the reader is off.
     pub(super) next_scan: Option<Instant>,
-    /// The end of the reader's fast window: `FAST_WINDOW` after a pick level or a pick.
-    pub(super) fast_until: Option<Instant>,
-    /// The picks due at the game's last level: one more opens the fast window.
+    /// When the reader looks this game: each trigger's cause.
+    pub(super) triggers: Triggers,
+    /// This game read a level below 3: a real start, whose level-3 cards come 7 s later at the earliest.
+    pub(super) low_start: bool,
+    /// The last Live answer had no entry for you: Augur can't tell if you're dead.
+    pub(super) you_missing: bool,
+    /// The owed levels at the game's last level.
     pub(super) due: usize,
     /// How each pick the tracker holds this game counts, in order (see `count_picks`).
     pub(super) counts: Vec<Counts>,
@@ -45,7 +49,7 @@ pub(super) struct Game {
     pub(super) slot_lines: u32,
     /// The lines of the last look that read the cards, for what an unread card's column held.
     pub(super) read_lines: Vec<Line>,
-    /// This game's looks: how many, their time, and the pace they kept.
+    /// This game's looks: how many, their time, and what made them.
     pub(super) reader: ReaderLog,
     /// This game's requests to League's two local APIs, for the line its end says.
     pub(super) api: ApiLog,
@@ -106,7 +110,9 @@ impl Game {
             last_slots: None,
             cards_gone: false,
             next_scan: None,
-            fast_until: None,
+            triggers: Triggers::default(),
+            low_start: false,
+            you_missing: false,
             due: 0,
             counts: Vec::new(),
             capture_failed: false,
@@ -293,7 +299,7 @@ impl<'a> Runner<'a> {
         let picks = self.game.tracker.picks().to_vec();
         let line = format!("Game over. Picks recorded: {}", self.pick_names(&picks));
         self.say(&line);
-        self.game.reader.at(None, now);
+        self.game.reader.unknown(now);
         for line in self.game.reader.lines() {
             self.say(&line);
         }
@@ -352,8 +358,8 @@ impl<'a> Runner<'a> {
         let (tracker, counts) =
             (std::mem::take(&mut self.game.tracker), std::mem::take(&mut self.game.counts));
         self.carried = id.map(|id| (id, tracker.for_restart(), counts));
-        (self.game.next_scan, self.game.fast_until, self.fullscreen, self.game.failing_since) =
-            (None, None, false, None);
+        (self.game.next_scan, self.game.triggers, self.fullscreen, self.game.failing_since) =
+            (None, Triggers::default(), false, None);
         self.game_window = None;
         self.after_end = Some(now + WALK_AFTER);
         // The game's clock, if the starting items never said it. Nothing after a game's end reads

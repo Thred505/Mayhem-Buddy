@@ -3,7 +3,7 @@
 
 use super::*;
 
-/// The 47 fields kept for one game, in order, each as its `Debug` text.
+/// The 49 fields kept for one game, in order, each as its `Debug` text.
 fn per_game(r: &Runner) -> Vec<(&'static str, String)> {
     macro_rules! fields {
         ($($f:ident),* $(,)?) => {{
@@ -18,7 +18,9 @@ fn per_game(r: &Runner) -> Vec<(&'static str, String)> {
         last_slots,
         cards_gone,
         next_scan,
-        fast_until,
+        triggers,
+        low_start,
+        you_missing,
         due,
         counts,
         capture_failed,
@@ -63,7 +65,7 @@ fn per_game(r: &Runner) -> Vec<(&'static str, String)> {
     )
 }
 
-/// What a new loop holds in each of the 47, in the same order: written out here, not read from
+/// What a new loop holds in each of the 49, in the same order: written out here, not read from
 /// `Runner::new`, so a wrong starting value in either place shows.
 fn new_values() -> Vec<(&'static str, String)> {
     let (none, no, zero, empty) = ("None", "false", "0", "[]");
@@ -71,7 +73,8 @@ fn new_values() -> Vec<(&'static str, String)> {
         ("last_slots", none),
         ("cards_gone", no),
         ("next_scan", none),
-        ("fast_until", none),
+        ("low_start", no),
+        ("you_missing", no),
         ("due", zero),
         ("counts", empty),
         ("capture_failed", no),
@@ -117,6 +120,7 @@ fn new_values() -> Vec<(&'static str, String)> {
         ("reader", format!("{:?}", ReaderLog::default())),
         ("api", format!("{:?}", ApiLog::new(QUICK))),
         ("start", format!("{:?}", StartWindow::default())),
+        ("triggers", format!("{:?}", Triggers::default())),
     ];
     let order = [
         "tracker",
@@ -124,7 +128,9 @@ fn new_values() -> Vec<(&'static str, String)> {
         "last_slots",
         "cards_gone",
         "next_scan",
-        "fast_until",
+        "triggers",
+        "low_start",
+        "you_missing",
         "due",
         "counts",
         "capture_failed",
@@ -200,7 +206,9 @@ fn in_session(phase: Phase, id: i64) -> Option<Session> {
 fn dirty(r: &mut Runner, now: Instant) {
     let before = |ago: u64| now.checked_sub(Duration::from_millis(ago)).unwrap();
     r.game.last_slots = Some((Layout::Three, vec![Some(1), None, None]));
-    (r.game.cards_gone, r.game.next_scan, r.game.fast_until, r.game.due) = (true, Some(now), Some(now), 2);
+    (r.game.cards_gone, r.game.next_scan, r.game.due) = (true, Some(now), 2);
+    r.game.triggers.picked(now);
+    (r.game.low_start, r.game.you_missing) = (true, true);
     (r.game.capture_failed, r.game.failing_since) = (true, Some(now));
     (
         r.game.hook_refused,
@@ -240,7 +248,7 @@ fn dirty_game<'a>(ocr: &'a Script, dir: &Path, t0: Instant) -> (Runner<'a>, Fake
     overlay_game(&mut r, &mut env, true, false);
     let now = ms(t0, to_level7(&mut r, &mut env, ocr, t0, CLIENT));
     dirty(&mut r, now);
-    assert_eq!(differ(&per_game(&r), &new_values()).len(), 47, "every field is dirty: {:?}", per_game(&r));
+    assert_eq!(differ(&per_game(&r), &new_values()).len(), 49, "every field is dirty: {:?}", per_game(&r));
     // The start sends no request: what it resets stays as it made it.
     r.lock = None;
     (r, env, now)
@@ -299,7 +307,7 @@ fn the_same_game_started_again_carries_its_picks_and_starts_the_rest_fresh() {
     // Its end reset some: everything (but the carried two) is dirty again before the start.
     dirty(&mut r, now);
     let dirty_now = differ(&per_game(&r), &fresh);
-    assert_eq!(dirty_now.len(), 45, "all but tracker and counts: {dirty_now:?}");
+    assert_eq!(dirty_now.len(), 47, "all but tracker and counts: {dirty_now:?}");
     assert_eq!(r.watcher.session(in_session(Phase::InGame, 77)), vec![Change::Started]);
     r.game_started(&mut env, now);
     let after = per_game(&r);
@@ -323,14 +331,14 @@ fn a_game_s_end_resets_what_it_did_and_leaves_the_rest() {
     let before = per_game(&r);
     r.game_ended(&mut env, Some(77), now);
     let after = per_game(&r);
-    // The cards are up, not hidden, at the end: no pick is closed, so the whys stay. The reader's last
-    // pace ends, the hide that was on ends (2 s more hidden), and the outside clicks are said.
+    // The cards are up, not hidden, at the end: no pick is closed, so the whys stay. The reader's
+    // minutes of game end, the hide that was on ends (2 s more hidden), and the outside clicks are said.
     assert_eq!(
         differ(&after, &before),
         [
             "tracker",
             "next_scan",
-            "fast_until",
+            "triggers",
             "counts",
             "failing_since",
             "reader",
@@ -341,7 +349,7 @@ fn a_game_s_end_resets_what_it_did_and_leaves_the_rest() {
             "start",
         ]
     );
-    for name in ["tracker", "next_scan", "fast_until", "counts", "failing_since", "hidden_at", "start"] {
+    for name in ["tracker", "next_scan", "triggers", "counts", "failing_since", "hidden_at", "start"] {
         assert_eq!(text(&after, name), text(&fresh, name), "{name} is reset at the end");
     }
     assert_eq!((text(&after, "hidden_for"), text(&after, "outside_said")), ("9s", "0"));

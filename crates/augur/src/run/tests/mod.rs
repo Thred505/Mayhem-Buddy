@@ -15,11 +15,11 @@ mod gl;
 mod idle;
 mod labels;
 mod overlay;
-mod pace;
 mod per_game;
 mod reader;
 mod spells;
 mod start;
+mod triggers;
 mod why;
 
 /// The clock a game's answers carry once it has just started, in seconds: a clock of 0 (the
