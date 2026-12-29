@@ -21,6 +21,8 @@ pub(super) struct Game {
     pub(super) low_start: bool,
     /// The last Live answer had no entry for you: Augur can't tell if you're dead.
     pub(super) you_missing: bool,
+    /// Said once per game that the reader looked while Augur couldn't tell if you're dead.
+    pub(super) cant_tell_said: bool,
     /// The owed levels at the game's last level.
     pub(super) due: usize,
     /// How each pick the tracker holds this game counts, in order (see `count_picks`).
@@ -113,6 +115,7 @@ impl Game {
             triggers: Triggers::default(),
             low_start: false,
             you_missing: false,
+            cant_tell_said: false,
             due: 0,
             counts: Vec::new(),
             capture_failed: false,

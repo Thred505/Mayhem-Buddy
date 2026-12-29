@@ -16,7 +16,7 @@ fn index(why: ScanFor) -> usize {
 }
 
 /// One game's looks: without and with an OCR read, the slowest, how many each trigger and the cards up
-/// made, and the time with the level known.
+/// made, the new screens each trigger found, and the time with the level known.
 #[derive(Debug, Default)]
 pub struct ReaderLog {
     plain: (u32, Duration),
@@ -27,6 +27,8 @@ pub struct ReaderLog {
     check: Duration,
     /// In `Trigger::ALL`'s order, then the cards up.
     looks: [u32; PARTS],
+    /// In `Trigger::ALL`'s order: the new screens each found, the soonest and the latest after its cause.
+    found: [(u32, Duration, Duration); Trigger::ALL.len()],
     /// The game's time with the level known.
     known: Duration,
     /// The last pass with the level known; `None` while it isn't.
@@ -66,6 +68,14 @@ impl ReaderLog {
         }
     }
 
+    /// A look held by `by` found a new screen, `after` its cause.
+    pub fn cards(&mut self, by: Trigger, after: Duration) {
+        let (n, soonest, latest) = &mut self.found[by as usize];
+        (*soonest, *latest) =
+            if *n == 0 { (after, after) } else { ((*soonest).min(after), (*latest).max(after)) };
+        *n += 1;
+    }
+
     /// How many looks ran the OCR.
     #[cfg(test)]
     pub fn reads(&self) -> u32 {
@@ -74,8 +84,9 @@ impl ReaderLog {
 
     /// "Card reader: 812 looks (3 ms on average), 9 of them read text (88 ms on average), the slowest
     /// 140 ms"; then, when the level was known for any time, those minutes and the looks each trigger
-    /// and the cards up made in them; then, when it looked at all, the capture's and the rest's average
-    /// time a look.
+    /// and the cards up made in them, with the screens each trigger found and how soon after its cause, in
+    /// whole seconds ("death with a pick owed 4, cards 2× after 1–3 s"); then, when it looked at all, the
+    /// capture's and the rest's average time a look.
     pub fn lines(&self) -> Vec<String> {
         let average = |(n, t): (u32, Duration)| if n == 0 { 0 } else { t.as_millis() / n as u128 };
         let (plain, read) = (self.plain, self.read);
@@ -90,12 +101,24 @@ impl ReaderLog {
         )];
         if !self.known.is_zero() {
             let names = Trigger::ALL.map(Trigger::name).into_iter().chain(["cards up"]);
+            let whole = |t: Duration| t.as_secs_f64().round() as u64;
             let parts: Vec<String> = (names.zip(self.looks))
                 .enumerate()
-                .map(|(k, (name, n))| match (k, n) {
-                    (0, 1) => format!("{name} 1 look"),
-                    (0, n) => format!("{name} {n} looks"),
-                    (_, n) => format!("{name} {n}"),
+                .map(|(k, (name, n))| {
+                    let looks = match (k, n) {
+                        (0, 1) => format!("{name} 1 look"),
+                        (0, n) => format!("{name} {n} looks"),
+                        (_, n) => format!("{name} {n}"),
+                    };
+                    // The cards up have no screens of their own.
+                    match self.found.get(k) {
+                        Some(&(cards, soonest, latest)) if cards > 0 => {
+                            let (a, b) = (whole(soonest), whole(latest));
+                            let after = if a == b { format!("{a}") } else { format!("{a}–{b}") };
+                            format!("{looks}, cards {cards}× after {after} s")
+                        }
+                        _ => looks,
+                    }
                 })
                 .collect();
             let minutes = self.known.as_secs_f64() / 60.0;
@@ -119,10 +142,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_trigger_gets_its_looks_and_the_minutes_count_each_pass_with_the_level_known() {
+    fn each_trigger_gets_its_looks_and_cards_times_and_the_minutes_count_passes_with_the_level_known() {
         let t0 = Instant::now();
         let at = |s: u64| t0 + Duration::from_secs(s);
         let ms = Duration::from_millis;
+        let s = Duration::from_secs;
         let mut log = ReaderLog::default();
         // The level known from 0 s to 18 min 12 s: each trigger's looks, and the cards up for 348 (one of them
         // reads, 120 ms). Then unknown to 20 min.
@@ -130,6 +154,13 @@ mod tests {
         for (t, n) in Trigger::ALL.into_iter().zip([8, 20, 4, 32, 18, 0, 0, 100, 0]) {
             (0..n).for_each(|_| log.look(ms(2), ms(1), false, ScanFor::By(t)));
         }
+        // The screens they found, each this long after its trigger's cause.
+        log.cards(Trigger::Start, s(9));
+        log.cards(Trigger::PickLevel, s(1));
+        log.cards(Trigger::PickLevel, s(0));
+        log.cards(Trigger::DeathOwed, s(3));
+        log.cards(Trigger::DeathOwed, s(1));
+        log.cards(Trigger::AfterPick, s(0));
         (0..347).for_each(|_| log.look(ms(2), ms(1), false, ScanFor::Cards));
         log.look(ms(2), ms(118), true, ScanFor::Cards);
         log.known(at(546));
@@ -142,9 +173,10 @@ mod tests {
             [
                 "Card reader: 531 looks (3 ms on average), 1 of them read text (120 ms on average), the \
                  slowest 120 ms",
-                "Card reader in 18.2 min of game: level 3 8 looks; pick level 20; death with a pick owed 4; \
-                 after a pick 32; level-up while dead 18; after a missed look 0; hidden cards 0; death check \
-                 100; can't tell 0; cards up 348",
+                "Card reader in 18.2 min of game: level 3 8 looks, cards 1× after 9 s; pick level 20, \
+                 cards 2× after 0–1 s; death with a pick owed 4, cards 2× after 1–3 s; after a pick 32, \
+                 cards 1× after 0 s; level-up while dead 18; after a missed look 0; hidden cards 0; death \
+                 check 100; can't tell 0; cards up 348",
                 "Card reader time: capture 2.0 ms, check 1.2 ms on average",
             ]
         );

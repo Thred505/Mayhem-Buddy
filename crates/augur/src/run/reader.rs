@@ -3,6 +3,7 @@
 
 use super::*;
 use augur_core::geometry::{band_rows, card_span, slot_of};
+use augur_core::triggers::Trigger;
 
 impl<'a> Runner<'a> {
     /// One look at the cards, when one is due: the cards are up, or a trigger holds (`scan_for`).
@@ -97,6 +98,15 @@ impl<'a> Runner<'a> {
         }
         self.game.failing_since = None;
         self.game.triggers.looked(now);
+        // While Augur can't tell whether you're dead, the reader looks as it did before the triggers:
+        // said once a game, from level 3 (an answer early in the loading may have no entry for you yet).
+        if level >= 3 && self.dead(now).is_none() && !std::mem::replace(&mut self.game.cant_tell_said, true) {
+            self.say(&format!(
+                "Card reader: can't tell from the Live Client whether you're dead (no entry for you, or no \
+                 answer for {} s); looking as before until it can",
+                BUILD_FRESH.as_secs()
+            ));
+        }
         // What the overlay draws now and drew a moment ago, followed even while it's kept out of
         // captures, so a change of that is known. While its marks show in captures, they're
         // blanked first; while card marks are blanked, carried ones too, the band stands in for
@@ -149,6 +159,23 @@ impl<'a> Runner<'a> {
             None if unread => self.game.tracker.unread(),
             None => self.game.tracker.missed(),
         };
+        // A new screen (not one reopened, whose cards come again) found by a trigger: how soon after its
+        // cause, before this look's pick moves it. While Augur can't tell whether you're dead, no death is
+        // a cause.
+        if let ScanFor::By(t) = why
+            && t != Trigger::CantTell
+            && self.dead(now).is_some()
+            && events.iter().any(|e| matches!(e, Event::Shown(_)))
+            && !events.iter().any(|e| matches!(e, Event::Reopened))
+        {
+            self.game.reader.cards(t, self.game.triggers.since(t, now));
+            // A screen at a death the count owes nothing at: a pick it missed, or an extra screen.
+            if matches!(t, Trigger::DeathCheck | Trigger::LevelUpDead) && self.owed(level) == 0 {
+                let n = self.regular_picks();
+                let s = if n == 1 { "" } else { "s" };
+                self.say(&format!("Cards at a death with nothing owed (level {level}, {n} pick{s} counted)"));
+            }
+        }
         if events.iter().any(|e| matches!(e, Event::Hidden { .. })) {
             (self.game.hidden_at, self.game.hides) = (Some(now), self.game.hides + 1);
             self.game.triggers.hidden(now + HIDDEN_WATCH);

@@ -518,9 +518,9 @@ fn reads_the_cards_tracks_a_click_and_records_the_pick() {
     assert!(game.contains("), 1 of them read text ("), "{game}");
     assert!(
         game.contains(
-            "Card reader in 0.1 min of game: level 3 1 look; pick level 0; death with a pick owed 0; \
-             after a pick 1; level-up while dead 0; after a missed look 0; hidden cards 0; death check 0; \
-             can't tell 0; cards up 6"
+            "Card reader in 0.1 min of game: level 3 1 look, cards 1× after 0 s; pick level 0; death with a \
+             pick owed 0; after a pick 1; level-up while dead 0; after a missed look 0; hidden cards 0; \
+             death check 0; can't tell 0; cards up 6"
         ),
         "{game}"
     );

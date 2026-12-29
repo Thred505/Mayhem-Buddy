@@ -109,6 +109,13 @@ fn no_entry(env: &mut FakeEnv, level: i64) {
     env.live = Some((200, body));
 }
 
+/// What a new screen at a death says when the count owes nothing there.
+const NOTHING_OWED: &str = "Cards at a death with nothing owed";
+
+/// What the first look Augur makes while it can't tell whether you're dead says, once a game.
+const CANT_TELL: &str = "Card reader: can't tell from the Live Client whether you're dead (no entry for \
+                         you, or no answer for 10 s); looking as before until it can";
+
 /// The session and the Live Client both lost from `at`: the game ends within 20 s. When that is.
 fn lose(r: &mut Runner, env: &mut FakeEnv, t0: Instant, at: u64) -> u64 {
     env.lock = None;
@@ -202,6 +209,18 @@ fn a_death_with_a_pick_owed_is_looked_at_from_1_s_until_the_respawn() {
     let alive = next_live(&r, t0);
     looks.extend(looks_until(&mut r, &mut env, t0, died + 15_000, alive + 10_000));
     assert_eq!(looks, every(died + 1_000, alive, 500), "from 1 s after the death is learned to the respawn");
+    // The next death, revived inside its check with the pick still owed: a screen there is read at the
+    // check's look, and as the count owes a pick, nothing more is said.
+    env.build(7, true);
+    let died = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, alive + 10_000, died + 1_000);
+    env.build(7, false);
+    tick_until(&mut r, &mut env, t0, died + 1_000, died + 2_000);
+    assert_eq!(r.dead(ms(t0, died + 2_000)), Some(false), "revived");
+    assert_eq!(r.scan_for(7, ms(t0, died + 2_500)), Some(ScanFor::By(Trigger::DeathCheck)));
+    cards(&mut env, &ocr, &["Blade Waltz", "Mystic Punch"]);
+    assert_eq!(read_by(&mut r, &mut env, t0, died + 2_000, died + 3_000), died + 2_500);
+    assert!(!this_game(&dir).contains(NOTHING_OWED), "{}", this_game(&dir));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -228,6 +247,31 @@ fn a_death_with_nothing_owed_gets_its_5_s_check_and_a_card_there_is_read() {
     cards(&mut env, &ocr, &["Blade Waltz", "Symphony of War"]);
     tick_until(&mut r, &mut env, t0, died + 2_000, died + 2_500);
     assert!(r.game.tracker.cards_up(), "read half a second on");
+    // The count owes nothing there, and the screen says so, once: its next look says nothing.
+    let said =
+        || this_game(&dir).matches("Cards at a death with nothing owed (level 3, 1 pick counted)").count();
+    assert_eq!(said(), 1, "{}", this_game(&dir));
+    tick_until(&mut r, &mut env, t0, died + 2_500, died + 2_700);
+    assert_eq!(said(), 1, "its next look");
+    // Picked, and the same screen back at the next death's check: reopened, its cards come again, and say
+    // nothing more.
+    let picked = pick_at(&mut r, &mut env, &ocr, t0, died + 2_700, 0);
+    env.build(3, false);
+    let alive = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, picked, alive + 10_000);
+    env.build(3, true);
+    let died = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, alive + 10_000, died + 2_000);
+    cards(&mut env, &ocr, &["Blade Waltz", "Symphony of War"]);
+    assert_eq!(r.scan_for(3, ms(t0, died + 2_500)), Some(ScanFor::By(Trigger::DeathCheck)));
+    tick_until(&mut r, &mut env, t0, died + 2_000, died + 2_500);
+    assert!(
+        this_game(&dir).contains("The same cards are back: that close wasn't a pick"),
+        "{}",
+        this_game(&dir)
+    );
+    assert_eq!(said(), 1, "reopened");
+    assert_eq!(this_game(&dir).matches(NOTHING_OWED).count(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -762,6 +806,19 @@ fn with_no_entry_for_you_in_the_answers_a_card_at_a_death_is_read_while_a_pick_i
     let looks = looks_until(&mut r, &mut env, t0, picked, picked + 20_000);
     let past: Vec<u64> = looks.into_iter().filter(|at| *at >= picked + 4_000).collect();
     assert_eq!(past, every(picked + 4_000, picked + 20_001, 1_500));
+    // Said once a game, from the first look that couldn't tell.
+    assert_eq!(this_game(&dir).matches(CANT_TELL).count(), 1, "{}", this_game(&dir));
+    // A game whose answers at level 1 have no entry for you, as early in the loading: its looks say nothing.
+    let early = logs_dir("triggers-no-entry-1");
+    let none = Script(std::cell::RefCell::new(Vec::new()));
+    let mut r = Runner::new(&none, pack(), &early, t0);
+    let mut env = FakeEnv::default();
+    in_mayhem_game(&mut env);
+    no_entry(&mut env, 1);
+    at_client(&mut env, CLIENT, false);
+    assert_eq!(looks_until(&mut r, &mut env, t0, 0, 10_000), every(0, 10_001, 1_500), "at the heartbeat");
+    assert!(!this_game(&early).contains("can't tell"), "{}", this_game(&early));
+    let _ = std::fs::remove_dir_all(&early);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -786,6 +843,88 @@ fn a_death_while_the_live_client_is_quiet_is_looked_at_while_a_pick_is_owed() {
     cards(&mut env, &ocr, &["Blade Waltz", "Mystic Punch"]);
     tick_until(&mut r, &mut env, t0, answered + 15_000, answered + 15_500);
     assert!(r.game.tracker.cards_up());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_game_s_end_logs_the_looks_by_trigger() {
+    let dir = logs_dir("triggers-end-line");
+    let ocr = Script(std::cell::RefCell::new(Vec::new()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    // 4 s of loading: the game is on, and the Live Client doesn't answer yet. Then level 1, and level 3.
+    in_mayhem_game(&mut env);
+    env.live = None;
+    at_client(&mut env, CLIENT, false);
+    tick_until(&mut r, &mut env, t0, 0, 3_000);
+    env.build(1, false);
+    let level1 = next_live(&r, t0);
+    assert_eq!(level1, 4_000);
+    tick_until(&mut r, &mut env, t0, 3_000, level1);
+    env.build(3, false);
+    let level3 = next_live(&r, t0);
+    // The start's cards at 9 s, read at that look, and picked.
+    tick_until(&mut r, &mut env, t0, level1, level3 + 8_600);
+    cards(&mut env, &ocr, &["Mystic Punch", "Sneakerhead"]);
+    assert_eq!(read_by(&mut r, &mut env, t0, level3 + 8_600, level3 + 9_500), level3 + 9_000);
+    let picked = pick_at(&mut r, &mut env, &ocr, t0, level3 + 9_000, 0);
+    // Level 7 alive, out of base: its 5 s find nothing.
+    tick_until(&mut r, &mut env, t0, picked, picked + 4_000);
+    env.build(7, false);
+    let level7 = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, picked + 4_000, level7 + 5_000);
+    // A death with its pick owed: the cards 2 s after it's learned, read at that look, and picked.
+    env.build(7, true);
+    let died = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, level7 + 5_000, died + 1_600);
+    cards(&mut env, &ocr, &["Blade Waltz", "Symphony of War"]);
+    assert_eq!(read_by(&mut r, &mut env, t0, died + 1_600, died + 2_500), died + 2_000);
+    let picked = pick_at(&mut r, &mut env, &ocr, t0, died + 2_000, 0);
+    tick_until(&mut r, &mut env, t0, picked, died + 10_000);
+    env.build(7, false);
+    let alive = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, died + 10_000, alive + 4_000);
+    // A death with nothing owed: its check finds nothing.
+    env.build(7, true);
+    let died = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, alive + 4_000, died + 8_000);
+    env.build(7, false);
+    let alive = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, died + 8_000, alive + 2_000);
+    // Level 11 alive, in base with its cards up: read in the pass that learns it, and picked.
+    cards(&mut env, &ocr, &["Mystic Punch", "Sneakerhead"]);
+    env.build(11, false);
+    let level11 = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, alive + 2_000, level11);
+    assert!(r.game.tracker.cards_up());
+    let picked = pick_at(&mut r, &mut env, &ocr, t0, level11, 0);
+    assert_eq!(r.game.tracker.picks().len(), 3);
+    // The end at the session's read at 64 s: 60 s with the level known read 1.0 min, where the loading's 4 s
+    // more would read 1.1, and the 7 s before the first look less 0.9.
+    assert!(picked < 63_000, "{picked}");
+    tick_until(&mut r, &mut env, t0, picked, 63_000);
+    env.session("EndOfGame", 2400, 77);
+    let end = after(t0, r.next_session);
+    assert_eq!(end, 64_000);
+    tick_until(&mut r, &mut env, t0, 63_000, end);
+    assert!(r.watcher.game().is_none(), "the game ended");
+    // Each part prints, 0 included, in the triggers' order and then the cards up; one with cards says how
+    // many screens it found and how soon after its cause. Level 11's pick came inside the level's 5 s, so
+    // its looks after it count for the pick level, which comes first.
+    let game = this_game(&dir);
+    let line = game.lines().find_map(|l| l.split_once("Card reader in ")).map(|(_, line)| line);
+    assert_eq!(
+        line,
+        Some(
+            "1.0 min of game: level 3 9 looks, cards 1× after 9 s; pick level 18, cards 1× after 0 s; death \
+             with a pick owed 3, cards 1× after 2 s; after a pick 14; level-up while dead 0; after a missed \
+             look 0; hidden cards 0; death check 10; can't tell 0; cards up 18"
+        ),
+        "{game}"
+    );
+    // The owed death's cards say nothing of a death with nothing owed.
+    assert!(!game.contains(NOTHING_OWED), "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
