@@ -57,8 +57,11 @@ pub fn bump(current: &Files, published: &Published, rev: &str) -> Result<Bumped,
         Some(s) => Some(Reasons::from_json_as_is(s).map_err(|e| format!("{rev}:data/reasons.json: {e}"))?),
         None => None,
     };
+    // Not `from_json`, which checks the pack: a published one that fails is what a rollback is for.
     let old_pack = match &published.starter {
-        Some(s) => Some(DataPack::from_json(s).map_err(|e| format!("{rev}:data/starter.json: {e}"))?),
+        Some(s) => {
+            Some(serde_json::from_str::<DataPack>(s).map_err(|e| format!("{rev}:data/starter.json: {e}"))?)
+        }
         None => None,
     };
 
@@ -328,6 +331,22 @@ mod tests {
         assert_eq!(back.aramhex_seq, now.aramhex_seq, "the content is the reverted one");
         assert_eq!(out.files.styles, STYLES, "the list matches HEAD, so it stays");
         assert!(out.log.iter().any(|l| l.starts_with("data/starter.json v")), "{:?}", out.log);
+        assert_eq!(out.files.starter, back.to_json() + "\n", "the bumped pack is as the build writes it");
+    }
+
+    #[test]
+    fn a_published_pack_that_fails_its_checks_is_still_bumped_over() {
+        // The rollback after a bad hand push: HEAD's pack parses, but no app would load it.
+        let now = DataPack::from_json(STARTER).unwrap();
+        let mut bad = now.clone();
+        bad.version = now.version + 3;
+        bad.augments.swap(0, 1);
+        let bad = bad.to_json() + "\n";
+        assert!(DataPack::from_json(&bad).is_err(), "apps refuse it");
+        let published =
+            Published { styles: Some(STYLES.into()), reasons: Some(REASONS.into()), starter: Some(bad) };
+        let out = bump(&shipped(), &published, "HEAD").unwrap();
+        assert_eq!(DataPack::from_json(&out.files.starter).unwrap().version, now.version + 4);
     }
 
     #[test]
@@ -412,7 +431,10 @@ mod tests {
             starter: Some(STARTER.into()),
         };
         let e = bump(&shipped(), &published, "HEAD").err().unwrap();
-        assert!(e.contains("nothing to bump"), "{e}");
+        assert_eq!(
+            e,
+            "nothing to bump: data/styles.json, data/reasons.json and data/starter.json match HEAD"
+        );
     }
 
     #[test]
