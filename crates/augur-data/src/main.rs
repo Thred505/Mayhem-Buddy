@@ -637,7 +637,7 @@ fn build_styles(
     Ok(Styled { files, wrote, card_lines })
 }
 
-/// Rewrite the list, its icons and the card reasons at versions above what `rev` published.
+/// Rewrite the list, its icons, the card reasons and the pack at versions above what `rev` published.
 fn bump_cmd(dir: &Path, rev: &str) -> Result<(), String> {
     let read = |name: &str| std::fs::read(dir.join(name)).map_err(|e| format!("data/{name}: {e}"));
     let read_text = |name: &str| text(read(name)?).map_err(|e| format!("data/{name}: {e}"));
@@ -645,10 +645,12 @@ fn bump_cmd(dir: &Path, rev: &str) -> Result<(), String> {
         styles: read_text(styles::STYLES_FILE)?,
         icons: read(styles::ICONS_FILE)?,
         reasons: read_text(REASONS_FILE)?,
+        starter: read_text("starter.json")?,
     };
     let published = bump::Published {
         styles: bump::git_show(dir, rev, styles::STYLES_FILE)?,
         reasons: bump::git_show(dir, rev, REASONS_FILE)?,
+        starter: bump::git_show(dir, rev, "starter.json")?,
     };
     let out = bump::bump(&current, &published, rev)?;
     let mut files: Vec<(&str, &[u8])> = Vec::new();
@@ -658,6 +660,9 @@ fn bump_cmd(dir: &Path, rev: &str) -> Result<(), String> {
     }
     if out.files.reasons != current.reasons {
         files.push((REASONS_FILE, out.files.reasons.as_bytes()));
+    }
+    if out.files.starter != current.starter {
+        files.push(("starter.json", out.files.starter.as_bytes()));
     }
     write_all(dir, &files)?;
     for line in &out.log {

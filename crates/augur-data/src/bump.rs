@@ -1,32 +1,35 @@
-//! `augur-data bump`: makes data/'s play-style list and card reasons win over what a commit
-//! published. Augur takes a file only when its version is higher than the copy it has, so a
-//! rollback (the last good files brought back at their old, lower versions) must also carry a
-//! version above the bad one. After `git checkout <good> -- data`, `bump` reads the versions HEAD
-//! published and raises each file whose content differs to one above; icons.bin is re-encoded at
-//! the list's new version, because Augur refuses icons made for another version. The published
+//! `augur-data bump`: makes data/'s play-style list, card reasons and tier pack (starter.json) win
+//! over what a commit published. Augur takes a file only when its version is higher than the copy
+//! it has, so a rollback (the last good files brought back at their old, lower versions) must also
+//! carry a version above the bad one. After `git checkout <good> -- data`, `bump` reads the versions
+//! HEAD published and raises each file whose content differs to one above; icons.bin is re-encoded
+//! at the list's new version, because Augur refuses icons made for another version. The published
 //! list is read as it is, so a style or an entry no app loads still counts as a difference, and a
 //! file that matches but sits below what was published goes above it as well.
 
 use crate::style_build::file_text;
 use augur_core::icons::Icons;
+use augur_core::pack::DataPack;
 use augur_core::reasons::Reasons;
 use augur_core::styles::{SCHEMA, StylePack};
 use serde_json::Value;
 use std::path::Path;
 use std::process::{Command, Output};
 
-/// data/'s three versioned files as they are on disk.
+/// data/'s versioned files, and the icons that go with the list, as they are on disk.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Files {
     pub styles: String,
     pub icons: Vec<u8>,
     pub reasons: String,
+    pub starter: String,
 }
 
-/// The list and the reasons as a commit has them; `None` when it has no such file.
+/// The list, the reasons and the pack as a commit has them; `None` when it has no such file.
 pub struct Published {
     pub styles: Option<String>,
     pub reasons: Option<String>,
+    pub starter: Option<String>,
 }
 
 pub struct Bumped {
@@ -45,6 +48,7 @@ pub fn bump(current: &Files, published: &Published, rev: &str) -> Result<Bumped,
         ));
     }
     let mut reasons = own_reasons(&current.reasons)?;
+    let mut pack = own_pack(&current.starter)?;
     let old_styles = match &published.styles {
         Some(s) => Some(as_is(s).map_err(|e| format!("{rev}:data/styles.json: {e}"))?),
         None => None,
@@ -53,12 +57,16 @@ pub fn bump(current: &Files, published: &Published, rev: &str) -> Result<Bumped,
         Some(s) => Some(Reasons::from_json_as_is(s).map_err(|e| format!("{rev}:data/reasons.json: {e}"))?),
         None => None,
     };
+    let old_pack = match &published.starter {
+        Some(s) => Some(DataPack::from_json(s).map_err(|e| format!("{rev}:data/starter.json: {e}"))?),
+        None => None,
+    };
 
     let mut files = current.clone();
     let mut log = Vec::new();
     let mut moved = false;
 
-    // A match below what was published goes above it too, for both files: the next build counts on
+    // A match below what was published goes above it too, for every file: the next build counts on
     // from this file's version, and apps take nothing that isn't above the one they hold.
     let over = old_styles.as_ref().map_or(0, |(v, _)| *v);
     // As they are: what a published list holds that no app loads still counts.
@@ -95,8 +103,26 @@ pub fn bump(current: &Files, published: &Published, rev: &str) -> Result<Bumped,
         moved = true;
     }
 
+    let over = old_pack.as_ref().map_or(0, |p| p.version);
+    let matches = old_pack.as_ref().is_some_and(|old| {
+        let mut p = pack.clone();
+        p.version = old.version;
+        p == *old
+    });
+    if matches && over <= pack.version {
+        log.push(format!("data/starter.json matches {rev}: stays at v{}", pack.version));
+    } else {
+        let v = above(pack.version, over, "data/starter.json")?;
+        log.push(moves("data/starter.json", pack.version, v, over, matches, rev));
+        pack.version = v;
+        files.starter = pack.to_json() + "\n";
+        moved = true;
+    }
+
     if !moved {
-        return Err(format!("nothing to bump: data/styles.json and data/reasons.json match {rev}"));
+        return Err(format!(
+            "nothing to bump: data/styles.json, data/reasons.json and data/starter.json match {rev}"
+        ));
     }
     Ok(Bumped { files, log })
 }
@@ -113,6 +139,19 @@ fn own_reasons(text: &str) -> Result<Reasons, String> {
     let r = Reasons::from_json(text).map_err(|e| format!("data/reasons.json: {e}"))?;
     only_layout_differs("data/reasons.json", text, &r.to_json())?;
     Ok(r)
+}
+
+/// The working copy's pack, which bump also writes back. `to_json` always writes `version`; a copy from
+/// before versions has none, so the comparison leaves it out of the rewrite for such a copy.
+fn own_pack(text: &str) -> Result<DataPack, String> {
+    let p = DataPack::from_json(text).map_err(|e| format!("data/starter.json: {e}"))?;
+    let mut rewritten: Value = serde_json::from_str(&p.to_json()).expect("a pack serializes to JSON");
+    let had = serde_json::from_str::<Value>(text).ok().is_some_and(|v| v.get("version").is_some());
+    if !had {
+        rewritten.as_object_mut().expect("an object").remove("version");
+    }
+    only_layout_differs("data/starter.json", text, &rewritten.to_string())?;
+    Ok(p)
 }
 
 /// A list as it is, for its version and content: a JSON object with a schema this build reads and a
@@ -186,9 +225,23 @@ mod tests {
     const STYLES: &str = include_str!("../../../data/styles.json");
     const ICONS: &[u8] = include_bytes!("../../../data/icons.bin");
     const REASONS: &str = include_str!("../../../data/reasons.json");
+    const STARTER: &str = include_str!("../../../data/starter.json");
 
     fn shipped() -> Files {
-        Files { styles: STYLES.into(), icons: ICONS.to_vec(), reasons: REASONS.into() }
+        Files {
+            styles: STYLES.into(),
+            icons: ICONS.to_vec(),
+            reasons: REASONS.into(),
+            starter: STARTER.into(),
+        }
+    }
+
+    /// The shipped pack at `version`, `seq_up` AramHex seqs on.
+    fn starter_v(version: u64, seq_up: u64) -> String {
+        let mut p = DataPack::from_json(STARTER).unwrap();
+        p.version = version;
+        p.aramhex_seq += seq_up;
+        p.to_json() + "\n"
     }
 
     fn styles_v(version: u64, play: &str) -> String {
@@ -213,7 +266,8 @@ mod tests {
     fn a_reverted_list_goes_one_above_what_was_published() {
         let (now, _) = StylePack::from_json(STYLES).unwrap();
         let bad = styles_v(now.version + 1, "a bad play line");
-        let published = Published { styles: Some(bad), reasons: Some(REASONS.into()) };
+        let published =
+            Published { styles: Some(bad), reasons: Some(REASONS.into()), starter: Some(STARTER.into()) };
         let out = bump(&shipped(), &published, "HEAD").unwrap();
         assert_eq!(version_of_styles(&out.files.styles), now.version + 2);
         let icons = Icons::decode(&out.files.icons).unwrap();
@@ -233,6 +287,7 @@ mod tests {
         let published = Published {
             styles: Some(STYLES.into()),
             reasons: Some(reasons_v(now.version + 3, "a bad line")),
+            starter: Some(STARTER.into()),
         };
         let out = bump(&shipped(), &published, "abc123").unwrap();
         assert_eq!(Reasons::from_json(&out.files.reasons).unwrap().version, now.version + 4);
@@ -242,12 +297,84 @@ mod tests {
     }
 
     #[test]
+    fn a_matching_pack_moves_only_when_it_is_below_what_was_published() {
+        // The same content at another version: below what was published it goes above it, and at
+        // or above it the file stays.
+        let at = |version| starter_v(version, 0);
+        let published = |v| Published {
+            styles: Some(STYLES.into()),
+            reasons: Some(reasons_v(Reasons::from_json(REASONS).unwrap().version + 1, "x")),
+            starter: Some(at(v)),
+        };
+        let out = bump(&Files { starter: at(2), ..shipped() }, &published(5), "HEAD").unwrap();
+        assert_eq!(DataPack::from_json(&out.files.starter).unwrap().version, 6);
+        let says = "data/starter.json matches HEAD, but HEAD's v5 is above it: v2 → v6";
+        assert!(out.log.iter().any(|l| l == says), "{:?}", out.log);
+        let out = bump(&Files { starter: at(7), ..shipped() }, &published(5), "HEAD").unwrap();
+        assert_eq!(out.files.starter, at(7));
+    }
+
+    #[test]
+    fn a_reverted_pack_goes_one_above_what_was_published() {
+        let now = DataPack::from_json(STARTER).unwrap();
+        let published = Published {
+            styles: Some(STYLES.into()),
+            reasons: Some(REASONS.into()),
+            starter: Some(starter_v(now.version + 3, 1)),
+        };
+        let out = bump(&shipped(), &published, "HEAD").unwrap();
+        let back = DataPack::from_json(&out.files.starter).unwrap();
+        assert_eq!(back.version, now.version + 4);
+        assert_eq!(back.aramhex_seq, now.aramhex_seq, "the content is the reverted one");
+        assert_eq!(out.files.styles, STYLES, "the list matches HEAD, so it stays");
+        assert!(out.log.iter().any(|l| l.starts_with("data/starter.json v")), "{:?}", out.log);
+    }
+
+    #[test]
+    fn a_pack_that_matches_what_was_published_stays() {
+        let mut published = Published {
+            styles: Some(STYLES.into()),
+            reasons: Some(REASONS.into()),
+            starter: Some(STARTER.into()),
+        };
+        published.reasons = Some(reasons_v(Reasons::from_json(REASONS).unwrap().version + 1, "x"));
+        let out = bump(&shipped(), &published, "HEAD").unwrap();
+        assert_eq!(out.files.starter, STARTER);
+        assert!(
+            out.log.iter().any(|l| l.starts_with("data/starter.json matches HEAD: stays at v")),
+            "{:?}",
+            out.log
+        );
+    }
+
+    #[test]
+    fn a_pack_from_before_versions_bumps_to_one_above() {
+        // A rollback to a commit from before the pack had a version brings back a file without one.
+        let now = DataPack::from_json(STARTER).unwrap();
+        let mut unversioned: Value = serde_json::from_str(STARTER).unwrap();
+        unversioned.as_object_mut().unwrap().remove("version");
+        let files = Files { starter: serde_json::to_string_pretty(&unversioned).unwrap(), ..shipped() };
+        let published = Published {
+            styles: Some(STYLES.into()),
+            reasons: Some(REASONS.into()),
+            starter: Some(starter_v(3, 1)),
+        };
+        let out = bump(&files, &published, "HEAD").unwrap();
+        let written: Value = serde_json::from_str(&out.files.starter).unwrap();
+        assert_eq!(written["version"], 4);
+        let mut back = DataPack::from_json(&out.files.starter).unwrap();
+        back.version = now.version;
+        assert_eq!(back, now, "the content is the current one");
+    }
+
+    #[test]
     fn a_published_file_with_a_line_no_app_can_show_is_still_bumped_over() {
         // The rollback after a bad data push: HEAD's file is read only for its version and content.
         let now = Reasons::from_json(REASONS).unwrap();
         let published = Published {
             styles: Some(STYLES.into()),
             reasons: Some(reasons_v(now.version + 3, "A bell\u{7}")),
+            starter: Some(STARTER.into()),
         };
         let out = bump(&shipped(), &published, "abc123").unwrap();
         assert_eq!(Reasons::from_json(&out.files.reasons).unwrap().version, now.version + 4);
@@ -256,7 +383,11 @@ mod tests {
     #[test]
     fn a_working_copy_already_above_what_was_published_still_goes_up_by_one() {
         let (now, _) = StylePack::from_json(STYLES).unwrap();
-        let published = Published { styles: Some(styles_v(1, "old")), reasons: Some(REASONS.into()) };
+        let published = Published {
+            styles: Some(styles_v(1, "old")),
+            reasons: Some(REASONS.into()),
+            starter: Some(STARTER.into()),
+        };
         let out = bump(&shipped(), &published, "HEAD").unwrap();
         assert_eq!(version_of_styles(&out.files.styles), now.version + 1);
     }
@@ -264,14 +395,22 @@ mod tests {
     #[test]
     fn a_file_the_commit_did_not_have_counts_as_version_zero() {
         let (now, _) = StylePack::from_json(STYLES).unwrap();
-        let out =
-            bump(&shipped(), &Published { styles: None, reasons: Some(REASONS.into()) }, "HEAD").unwrap();
+        let out = bump(
+            &shipped(),
+            &Published { styles: None, reasons: Some(REASONS.into()), starter: Some(STARTER.into()) },
+            "HEAD",
+        )
+        .unwrap();
         assert_eq!(version_of_styles(&out.files.styles), now.version + 1);
     }
 
     #[test]
     fn nothing_to_roll_back_is_an_error() {
-        let published = Published { styles: Some(STYLES.into()), reasons: Some(REASONS.into()) };
+        let published = Published {
+            styles: Some(STYLES.into()),
+            reasons: Some(REASONS.into()),
+            starter: Some(STARTER.into()),
+        };
         let e = bump(&shipped(), &published, "HEAD").err().unwrap();
         assert!(e.contains("nothing to bump"), "{e}");
     }
@@ -280,7 +419,8 @@ mod tests {
     fn a_file_in_another_layout_comes_back_in_the_builds() {
         let (now, _) = StylePack::from_json(STYLES).unwrap();
         let spaced = Files { styles: STYLES.replace("\n", "\n "), ..shipped() };
-        let published = Published { styles: None, reasons: Some(REASONS.into()) };
+        let published =
+            Published { styles: None, reasons: Some(REASONS.into()), starter: Some(STARTER.into()) };
         let out = bump(&spaced, &published, "HEAD").unwrap();
         let (mut back, _) = StylePack::from_json(&out.files.styles).unwrap();
         assert_eq!(file_text(&back), out.files.styles);
@@ -290,7 +430,7 @@ mod tests {
 
     #[test]
     fn a_file_bump_would_change_or_mismatched_icons_are_refused() {
-        let published = Published { styles: None, reasons: None };
+        let published = Published { styles: None, reasons: None, starter: Some(STARTER.into()) };
         let extra = Files { styles: STYLES.replacen('{', "{\n  \"extra\": 1,", 1), ..shipped() };
         assert!(bump(&extra, &published, "HEAD").err().unwrap().contains("bump would change it"));
         let extra = Files { reasons: REASONS.replacen('{', "{\n  \"extra\": 1,", 1), ..shipped() };
@@ -301,6 +441,10 @@ mod tests {
         assert!(bump(&off, &published, "HEAD").err().unwrap().contains("icons.bin is for"));
         let broken = Files { reasons: "{".into(), ..shipped() };
         assert!(bump(&broken, &published, "HEAD").err().unwrap().contains("data/reasons.json"));
+        let extra = Files { starter: STARTER.replacen('{', "{\n  \"extra\": 1,", 1), ..shipped() };
+        assert!(bump(&extra, &published, "HEAD").err().unwrap().contains("data/starter.json holds"));
+        let published = Published { styles: None, reasons: None, starter: Some("{".into()) };
+        assert!(bump(&shipped(), &published, "HEAD").err().unwrap().starts_with("HEAD:data/starter.json: "));
     }
 
     /// The shipped list at `version`, with `edit` made to it as plain JSON: what a bad push could
@@ -351,8 +495,11 @@ mod tests {
             assert_eq!(loaded, now, "{what}: apps see today's list");
         }
         for &(what, edit) in edits {
-            let published =
-                Published { styles: Some(styles_edited(now.version, edit)), reasons: Some(REASONS.into()) };
+            let published = Published {
+                styles: Some(styles_edited(now.version, edit)),
+                reasons: Some(REASONS.into()),
+                starter: Some(STARTER.into()),
+            };
             let out = bump(&shipped(), &published, "HEAD").unwrap_or_else(|e| panic!("{what}: {e}"));
             assert_eq!(version_of_styles(&out.files.styles), now.version + 1, "{what}");
             assert_eq!(Icons::decode(&out.files.icons).unwrap().version, now.version + 1, "{what}");
@@ -365,7 +512,8 @@ mod tests {
         let (now, _) = StylePack::from_json(STYLES).unwrap();
         let refused = styles_edited(now.version, |v| v["styles"] = "not a list".into());
         assert!(StylePack::from_json(&refused).is_err(), "apps refuse it whole");
-        let published = Published { styles: Some(refused), reasons: Some(REASONS.into()) };
+        let published =
+            Published { styles: Some(refused), reasons: Some(REASONS.into()), starter: Some(STARTER.into()) };
         let out = bump(&shipped(), &published, "HEAD").unwrap();
         assert_eq!(version_of_styles(&out.files.styles), now.version + 1);
         // Without a version, a schema this build reads, or JSON at all, there's nothing to go above.
@@ -391,7 +539,11 @@ mod tests {
             ("{".to_string(), "HEAD:data/styles.json: styles: "),
         ];
         for (text, says) in cases {
-            let published = Published { styles: Some(text), reasons: Some(REASONS.into()) };
+            let published = Published {
+                styles: Some(text),
+                reasons: Some(REASONS.into()),
+                starter: Some(STARTER.into()),
+            };
             let e = bump(&shipped(), &published, "HEAD").err().unwrap();
             assert!(e.contains(says), "{says}: {e}");
         }
@@ -400,10 +552,18 @@ mod tests {
     #[test]
     fn a_version_that_can_t_go_any_higher_is_refused() {
         let at_the_top = styles_edited(u64::MAX, |v| with_extra_style(v, "more", "name", "More"));
-        let published = Published { styles: Some(at_the_top), reasons: Some(REASONS.into()) };
+        let published = Published {
+            styles: Some(at_the_top),
+            reasons: Some(REASONS.into()),
+            starter: Some(STARTER.into()),
+        };
         let e = bump(&shipped(), &published, "HEAD").err().unwrap();
         assert_eq!(e, format!("data/styles.json: v{} can't go any higher", u64::MAX));
-        let published = Published { styles: Some(STYLES.into()), reasons: Some(reasons_v(u64::MAX, "more")) };
+        let published = Published {
+            styles: Some(STYLES.into()),
+            reasons: Some(reasons_v(u64::MAX, "more")),
+            starter: Some(STARTER.into()),
+        };
         let e = bump(&shipped(), &published, "HEAD").err().unwrap();
         assert_eq!(e, format!("data/reasons.json: v{} can't go any higher", u64::MAX));
     }
@@ -422,11 +582,20 @@ mod tests {
             icons.version = list.version;
             let mut own = reasons.clone();
             own.version += ahead;
-            let files =
-                Files { styles: file_text(&list), icons: icons.encode(), reasons: own.to_json() + "\n" };
+            let files = Files {
+                styles: file_text(&list),
+                icons: icons.encode(),
+                reasons: own.to_json() + "\n",
+                starter: STARTER.into(),
+            };
+            let pack_stays = format!(
+                "data/starter.json matches HEAD: stays at v{}",
+                DataPack::from_json(STARTER).unwrap().version
+            );
             let at_own = Published {
                 styles: Some(styles_edited(list.version, |_| {})),
                 reasons: Some(REASONS.into()),
+                starter: Some(STARTER.into()),
             };
             let e = bump(&files, &at_own, "HEAD").err().unwrap();
             assert!(e.contains("nothing to bump"), "ahead {ahead}: the content matches: {e}");
@@ -434,6 +603,7 @@ mod tests {
             let published = Published {
                 styles: Some(styles_edited(now.version + 3, |_| {})),
                 reasons: Some(REASONS.into()),
+                starter: Some(STARTER.into()),
             };
             let out = bump(&files, &published, "HEAD").unwrap();
             let v = version_of_styles(&out.files.styles);
@@ -450,12 +620,17 @@ mod tests {
                     list.version
                 ),
                 format!("data/reasons.json matches HEAD: stays at v{}", own.version),
+                pack_stays.clone(),
             ];
             assert_eq!(out.log, says, "ahead {ahead}");
 
             let mut higher = reasons.clone();
             higher.version += 3;
-            let published = Published { styles: Some(STYLES.into()), reasons: Some(higher.to_json() + "\n") };
+            let published = Published {
+                styles: Some(STYLES.into()),
+                reasons: Some(higher.to_json() + "\n"),
+                starter: Some(STARTER.into()),
+            };
             let out = bump(&files, &published, "HEAD").unwrap();
             let v = Reasons::from_json(&out.files.reasons).unwrap().version;
             assert!(v > higher.version && v > own.version, "v{v}, ahead {ahead}");
@@ -468,6 +643,7 @@ mod tests {
                     "data/reasons.json matches HEAD, but HEAD's v{} is above it: v{} → v{v}",
                     higher.version, own.version
                 ),
+                pack_stays,
             ];
             assert_eq!(out.log, says, "ahead {ahead}");
         }
@@ -481,7 +657,8 @@ mod tests {
         let (now, _) = StylePack::from_json(STYLES).unwrap();
         let relaid = styles_edited(now.version, |_| {}).replace('\n', "\n   ");
         assert_ne!(relaid.replace(char::is_whitespace, ""), STYLES.replace(char::is_whitespace, ""));
-        let published = Published { styles: Some(relaid), reasons: Some(REASONS.into()) };
+        let published =
+            Published { styles: Some(relaid), reasons: Some(REASONS.into()), starter: Some(STARTER.into()) };
         let e = bump(&shipped(), &published, "HEAD").err().unwrap();
         assert!(e.contains("nothing to bump"), "{e}");
     }
