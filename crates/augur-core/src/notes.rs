@@ -478,10 +478,11 @@ impl Scene<'_> {
             Some(play) => format!("{}: {play}", style.name),
             None => {
                 let left = self.left(style);
-                if left.is_empty() {
-                    style.name.clone()
-                } else {
-                    format!("{}: {}", style.name, left.join(", "))
+                match left.as_slice() {
+                    [] => style.name.clone(),
+                    // A chain named after the one card it still needs says that name once.
+                    [only] if style.name.strip_suffix(" chain") == Some(only.as_str()) => style.name.clone(),
+                    _ => format!("{}: {}", style.name, left.join(", ")),
                 }
             }
         };
@@ -1366,6 +1367,29 @@ mod tests {
         // Without Magic Missile there's no loop, so no goal.
         let s = scene(&pack, &styles, 1, &[1002], Some(&b));
         assert_eq!((s.goal_line(), s.under()), (None, vec!["Waltz chain: Shield Bash".to_string()]));
+    }
+
+    #[test]
+    fn a_chain_with_only_its_namesake_left_says_its_name_alone() {
+        // Katarina's "Spin To Win chain: Spin To Win" in the v0.7.7 log: an auto chain named after the one
+        // card it still needs says the name once. A chain named otherwise, or with more left, lists them.
+        let pack = sample_pack();
+        let chain = |name: &str| {
+            let mut styles = with_chain();
+            let c = styles.styles.last_mut().unwrap();
+            (c.name, c.core, c.full) = (name.into(), vec![1003, 1002, 1004], 3);
+            styles
+        };
+        let under = |styles: &StylePack, picks: &[i64]| {
+            let s = scene(&pack, styles, 1, picks, None);
+            assert_eq!(s.active().map(|a| a.id.as_str()), Some("auto-annie-waltz"), "{picks:?}");
+            s.under()
+        };
+        let named = chain("Shield Bash chain");
+        assert_eq!(under(&named, &[1003, 1002]), ["Shield Bash chain"]);
+        assert_eq!(under(&named, &[1003]), ["Shield Bash chain: Blade Waltz, Shield Bash"]);
+        let both = chain("Blade Waltz + Shield Bash chain");
+        assert_eq!(under(&both, &[1003, 1002]), ["Blade Waltz + Shield Bash chain: Shield Bash"]);
     }
 
     #[test]

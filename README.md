@@ -70,8 +70,9 @@ to play it, and the items that fit. There are two kinds in `data/styles.json`:
 
   Each augment in a chain must be C tier or better for that champion in AramHex (or have too few
   games to tell). Chains of one champion that share two augments are combined. An auto entry has
-  no play line yet, so the line above the cards lists the augments still to pick. Its id names the
-  champion and its first two augments, e.g. `auto-pantheon-steel-your-heart-tank-engine`.
+  no play line yet, so the line above the cards lists the augments still to pick; with only the one
+  the chain is named after left, it says the chain's name alone. Its id names the champion and its
+  first two augments, e.g. `auto-pantheon-steel-your-heart-tank-engine`.
 
 The build checks every name and writes `data/styles.json` and `data/icons.bin`; never edit those
 two. Their version goes up by one whenever anything in them changes. Never delete
