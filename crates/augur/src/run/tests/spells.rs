@@ -405,6 +405,24 @@ fn a_champion_select_read_that_fails_keeps_the_spells_without_a_blink() {
 }
 
 #[test]
+fn a_slow_champion_select_read_before_any_game_is_no_game_s() {
+    let dir = logs_dir("lobby-slow");
+    let ocr = FakeOcr(None);
+    let t0 = Instant::now();
+    let (mut r, mut env) = in_champ_select(&ocr, &dir, t0, 2400, 1);
+    r.tick(&mut env, t0);
+    env.timed_out.push(riot::CHAMP_SELECT.into());
+    r.tick(&mut env, ms(t0, 1000));
+    let log = read_log(&dir, "augur.log");
+    assert!(
+        log.contains("With no game followed, League took over 0.75 s to answer; Augur keeps trying\n"),
+        "{log}"
+    );
+    assert!(!log.contains("The game's data took over"), "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_spells_go_when_the_game_loads_on_a_dodge_and_with_the_client() {
     let dir = logs_dir("lobby-clears");
     let ocr = FakeOcr(None);

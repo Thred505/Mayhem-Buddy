@@ -228,6 +228,7 @@ impl<'a> Runner<'a> {
             carried.map_or_else(Default::default, |(_, tracker, counts)| (tracker, counts));
         self.game = Game { tracker, counts, ..Game::new() };
         self.game_began = Some(now);
+        self.no_game_slow_said = false;
         // The hook's counts so far belong to no game.
         let _ = env.hook_stats();
         // A new game's Live Client hasn't answered yet, and each API's lines count again; the same game

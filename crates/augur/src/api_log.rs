@@ -63,7 +63,7 @@ impl ApiLog {
             Err(e) if e.ends_with(REFUSED) => self.refused += 1,
             _ => {}
         }
-        let timed_out = error.is_some_and(|e| e.contains(&self.timed_out_words));
+        let timed_out = self.timed_out(answer);
         self.requests += 1;
         self.waited += took;
         self.late += u32::from(took > LATE);
@@ -71,6 +71,11 @@ impl ApiLog {
         self.timed_out += u32::from(timed_out);
         self.unconnected += u32::from(error.is_some_and(|e| e.contains(&self.unconnected_words)));
         timed_out
+    }
+
+    /// Whether `answer` ran out the deadline, as `answer` counts it; nothing is counted.
+    pub fn timed_out(&self, answer: &Result<Response, String>) -> bool {
+        answer.as_ref().err().is_some_and(|e| e.contains(&self.timed_out_words))
     }
 
     /// "Game data: 2412 requests (2.7 ms on average), 5 over 100 ms, the slowest 640 ms, 0 timed
@@ -132,6 +137,21 @@ mod tests {
             ApiLog::new(ms(750)).line(),
             "Game data: 0 requests (0.0 ms on average), 0 over 100 ms, the slowest 0 ms, 0 timed out at 750 ms, 0 couldn't connect within 250 ms"
         );
+    }
+
+    #[test]
+    fn timed_out_says_what_answer_counts_and_counts_nothing() {
+        let ms = Duration::from_millis;
+        let mut log = ApiLog::new(ms(750));
+        let ran_out = Err(format!("127.0.0.1:2999/x: {}", timed_out_after(ms(750))));
+        let refused = Err(format!("127.0.0.1:2999/x: {REFUSED}"));
+        for answer in [ran_out, refused, ok(200), ok(503)] {
+            let said = log.timed_out(&answer);
+            assert_eq!(said, log.answer(ms(5), &answer), "{answer:?}");
+        }
+        let before = log.line();
+        assert!(log.timed_out(&Err(format!("x: {}", timed_out_after(ms(750))))));
+        assert_eq!(log.line(), before);
     }
 
     #[test]

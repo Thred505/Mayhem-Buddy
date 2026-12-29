@@ -500,6 +500,56 @@ fn says_once_a_game_that_league_took_too_long_to_answer() {
 }
 
 #[test]
+fn a_slow_answer_with_no_game_followed_counts_for_no_game_and_is_said_once_a_stretch() {
+    let dir = logs_dir("deadline-no-game");
+    let ocr = FakeOcr(None);
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+    env.lcu.insert(GAME_SETTINGS.into(), (200, r#"{"General":{"WindowMode":2}}"#.into()));
+    let in_game = "The game's data took over 0.75 s to answer; Augur keeps trying";
+    let no_game = "With no game followed, League took over 0.75 s to answer; Augur keeps trying";
+    let count = |line: &str| read_log(&dir, "augur.log").matches(line).count();
+    // Game 1 ends with no slow answer. No game id, so neither game waits for a pick check.
+    env.session("InProgress", 2400, 0);
+    r.tick(&mut env, t0);
+    r.tick(&mut env, ms(t0, 2_000));
+    env.session("EndOfGame", 2400, 0);
+    r.tick(&mut env, ms(t0, 4_000));
+    assert!(r.watcher.game().is_none());
+    let counted = r.game.api.line();
+    // The client's session read runs out its deadline twice after the end, as it did 2 s after
+    // "Game over" in the v0.7.7 log: said once, and in no game's counts.
+    env.timed_out = vec![SESSION.into()];
+    r.tick(&mut env, ms(t0, 6_000));
+    r.tick(&mut env, ms(t0, 8_000));
+    env.timed_out.clear();
+    assert_eq!((count(no_game), count(in_game)), (1, 0), "{}", read_log(&dir, "augur.log"));
+    assert_eq!(r.game.api.line(), counted, "the finished game's counts stay as its end said them");
+    // Game 2: a slow answer in it is its own, and its end counts it.
+    env.session("InProgress", 2400, 0);
+    r.tick(&mut env, ms(t0, 10_000));
+    env.timed_out = vec![SESSION.into()];
+    r.tick(&mut env, ms(t0, 12_000));
+    env.timed_out.clear();
+    env.session("EndOfGame", 2400, 0);
+    r.tick(&mut env, ms(t0, 14_000));
+    assert_eq!(count(in_game), 1, "{}", read_log(&dir, "augur.log"));
+    let log = read_log(&dir, "augur.log");
+    let ends: Vec<&str> = log.lines().filter(|l| l.contains("Game data: ")).collect();
+    assert_eq!(ends.len(), 2, "{log}");
+    assert!(
+        ends[0].contains(", 0 timed out at 750 ms,") && ends[1].contains(", 1 timed out at 750 ms,"),
+        "{log}"
+    );
+    // The stretch after game 2's end says it again.
+    env.timed_out = vec![SESSION.into()];
+    r.tick(&mut env, ms(t0, 16_000));
+    assert_eq!(count(no_game), 2, "{}", read_log(&dir, "augur.log"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_game_s_end_counts_its_requests_and_the_ones_that_ran_out_their_deadlines() {
     let dir = logs_dir("deadline-count");
     let ocr = FakeOcr(None);

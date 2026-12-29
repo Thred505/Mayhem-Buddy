@@ -440,6 +440,9 @@ pub struct Runner<'a> {
     /// `WALK_AFTER` on, once.
     after_end: Option<Instant>,
     after_champ: Option<Instant>,
+    /// A request ran out its deadline with no game followed since the last game's start: said once
+    /// (`note_answer`). Between a start and the game's end nothing is asked with no game followed.
+    no_game_slow_said: bool,
     /// The last game's session was lost and its OCR engine kept for the same game started again:
     /// let go at the next idle mark or at another game's start.
     engine_kept: bool,
@@ -604,6 +607,7 @@ impl<'a> Runner<'a> {
             last_end: None,
             after_end: None,
             after_champ: None,
+            no_game_slow_said: false,
             engine_kept: false,
             carried: None,
             engine_held: false,

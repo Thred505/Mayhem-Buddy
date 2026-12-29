@@ -151,8 +151,19 @@ impl<'a> Runner<'a> {
     }
 
     /// Count an answer for the game's end line. Say once a game that a request ran out the game
-    /// loop's deadline: League is slow to answer, and the loop waited that long for it.
+    /// loop's deadline: League is slow to answer, and the loop waited that long for it. With no game
+    /// followed, an answer counts for no game (a finished one said its counts at its end), and a slow
+    /// one is said once until the next game starts.
     fn note_answer(&mut self, took: Duration, answer: &Result<Response, String>) {
+        if self.watcher.game().is_none() {
+            if self.game.api.timed_out(answer) && !std::mem::replace(&mut self.no_game_slow_said, true) {
+                let secs = QUICK.as_secs_f64();
+                self.say(&format!(
+                    "With no game followed, League took over {secs} s to answer; Augur keeps trying"
+                ));
+            }
+            return;
+        }
         let timed_out = self.game.api.answer(took, answer);
         if timed_out && !self.game.slow_said {
             self.game.slow_said = true;
