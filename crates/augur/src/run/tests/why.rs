@@ -881,8 +881,8 @@ fn a_why_two_cards_came_with_stays_while_one_of_them_is_up() {
 fn the_log_s_ult_encore_goes_when_ultimate_revolution_is_rerolled_away() {
     // Katarina's 22:38 screen in the v0.7.7 log: Ultimate Unstoppable and Ethereal Weapon picked,
     // Ultimate Revolution's ✦ Ult encore why above the cards, then card 3 rerolled into Overloaded.
-    // The styles are copies of that list's records, so a data refresh can't change the case; the
-    // built-in pack gives only the cards' ids and names.
+    // The styles and the cards are copies of that day's records, so a data refresh can't change the
+    // case.
     let json = r#"{"schema": 1, "version": 20, "patch": "16.24",
           "styles": [
             {"id": "ult-encore", "name": "Ult encore", "kind": "generic", "roles": ["tank", "mage"],
@@ -898,7 +898,30 @@ fn the_log_s_ult_encore_goes_when_ultimate_revolution_is_rerolled_away() {
                         "1": {"roles": ["mage"], "damage": "ap"}, "32": {"roles": ["tank"], "damage": "ap"}}}"#;
     let (styles, warnings) = StylePack::from_json(json).unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
-    let pack = DataPack::from_json(crate::STARTER).unwrap();
+    let aug = |id, name: &str, rarity, tags: &[&str]| Augment {
+        id,
+        name: name.into(),
+        rarity,
+        tags: tags.iter().map(|t| t.to_string()).collect(),
+    };
+    let (silver, gold, prismatic) = (Rarity::Silver, Rarity::Gold, Rarity::Prismatic);
+    let mut pack = pack();
+    // Sorted by id, as a loaded pack is: names are found by binary search.
+    pack.augments = vec![
+        aug(1011, "Can't Touch This", prismatic, &[]),
+        aug(1029, "Ethereal Weapon", gold, &[]),
+        aug(1088, "Ultimate Revolution", prismatic, &[]),
+        aug(1112, "Ultimate Unstoppable", silver, &[]),
+        aug(1115, "Scopiest Weapons", prismatic, &[]),
+        aug(1214, "Spin To Win", silver, &["haste"]),
+        aug(1310, "Clown College", prismatic, &[]),
+        aug(1332, "Ominous Pact", prismatic, &["ap", "tank", "heal", "mobility"]),
+        aug(2087, "Archmage", prismatic, &[]),
+        aug(2123, "Overloaded", prismatic, &[]),
+        aug(3016, "Third Times the Harm", prismatic, &[]),
+    ];
+    pack.champions = vec![Champion { id: 55, name: "Katarina".into(), alias: "Katarina".into() }];
+    pack.tiers.clear();
     let reasons = Reasons::default();
     let picks = [1112, 1029];
     let s = Scene {
@@ -909,22 +932,8 @@ fn the_log_s_ult_encore_goes_when_ultimate_revolution_is_rerolled_away() {
         build: None,
         reasons: &reasons,
     };
-    let name = |id| pack.augment(id).map(|a| a.name.as_str());
     let before = [1011, 1332, 1088, 1115];
     let after = [1011, 2087, 2123, 1310];
-    assert_eq!(
-        before.map(name),
-        [
-            Some("Can't Touch This"),
-            Some("Ominous Pact"),
-            Some("Ultimate Revolution"),
-            Some("Scopiest Weapons")
-        ]
-    );
-    assert_eq!(
-        after.map(name),
-        [Some("Can't Touch This"), Some("Archmage"), Some("Overloaded"), Some("Clown College")]
-    );
     assert_eq!(s.active().map(|a| a.name.as_str()), Some("Ethereal Weapon chain"));
     assert_eq!(s.why(&before, &BTreeSet::new()).map(|w| w.id), Some("ult-encore".into()));
     assert!(s.why_up(&before, "ult-encore"));
