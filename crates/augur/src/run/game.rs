@@ -78,6 +78,9 @@ pub(super) struct Game {
     pub(super) why_now: Option<Why>,
     /// The why of the cards that closed or hid last, back if the same cards come back.
     pub(super) why_closed: Option<Why>,
+    /// The cards up that led to the why when it showed (none for the active style's): a reroll that
+    /// takes the last of them away takes the why, however the cards read since.
+    pub(super) why_cards: Vec<i64>,
     /// When a look last ran OCR this game.
     pub(super) last_ocr: Option<Instant>,
     /// Said this game: which stats the game sends, and the starting items; said for this death:
@@ -136,6 +139,7 @@ impl Game {
             game_names: BTreeMap::new(),
             why_now: None,
             why_closed: None,
+            why_cards: vec![],
             last_ocr: None,
             stats_said: false,
             stats_none_said: false,

@@ -387,6 +387,13 @@ impl Scene<'_> {
         self.why_styles(offers).any(|s| s.id == id)
     }
 
+    /// The offers whose note leads to style `id`, in their order: the cards a why from these offers
+    /// comes with. The active style's why comes with none of them.
+    pub fn why_cards(&self, offers: &[i64], id: &str) -> Vec<i64> {
+        let leads = |o: &i64| self.noted(*o).and_then(|(_, s)| s).is_some_and(|s| s.id == id);
+        offers.iter().copied().filter(leads).collect()
+    }
+
     /// The styles a why comes from, in `why`'s order: the active style, then the style behind each
     /// offer's note, left to right, when that note is Builds or Unlocks.
     fn why_styles<'s>(&'s self, offers: &'s [i64]) -> impl Iterator<Item = &'s Style> + 's {
@@ -3356,6 +3363,23 @@ mod tests {
             let why = s.why(offers, &none).expect("a why");
             assert!(s.why_up(offers, &why.id), "{offers:?}: {}", why.id);
         }
+    }
+
+    #[test]
+    fn a_why_comes_with_the_offered_cards_whose_note_leads_to_its_style() {
+        let (pack, mut styles) = (sample_pack(), sample_styles(1));
+        styles.styles[0].roles.push("fighter".into());
+        (styles.styles[0].fun, styles.styles[0].why) = (true, "Missiles refund the loop.".into());
+        styles.styles[1].why = "Each waltz strike stacks.".into();
+        // Wukong, nothing picked: 1002 and 1004 unlock Waltz Wukong, 1001 ✦ Missile loop.
+        let w = scene(&pack, &styles, 62, &[], None);
+        assert_eq!(w.why_cards(&[1003, 1002, 1001], "waltz-wukong"), [1002]);
+        assert_eq!(w.why_cards(&[1004, 1003, 1002], "waltz-wukong"), [1004, 1002]);
+        assert_eq!(w.why_cards(&[1003, 1002, 1001], "missile-loop"), [1001]);
+        assert!(w.why_cards(&[1003, 1001], "waltz-wukong").is_empty(), "no card up leads to it");
+        // Started: your style's why comes with no card.
+        let on = scene(&pack, &styles, 62, &[1002], None);
+        assert!(on.why_cards(&[1003], "waltz-wukong").is_empty());
     }
 
     #[test]

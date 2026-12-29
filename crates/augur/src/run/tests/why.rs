@@ -794,6 +794,7 @@ fn punch_s_why_up<'a>(dir: &Path, ocr: &'a Script, t0: Instant) -> (Runner<'a>, 
     at_client(&mut env, CLIENT, true);
     r.tick(&mut env, t0);
     assert_eq!(r.game.why_now.as_ref().map(|w| w.id.as_str()), Some("punch-loop"));
+    assert_eq!(r.game.why_cards, [1], "Mystic Punch unlocks it");
     (r, click_areas(CLIENT, Layout::Three))
 }
 
@@ -823,20 +824,55 @@ fn a_reroll_into_a_card_that_doesn_t_read_takes_the_why_and_the_card_read_late_b
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Punch's screen with a why up that came with `cards` and that no card leads to in the scene now,
+/// as when a build turned fresh since it showed and a goal note took its card's place.
+fn a_why_the_scene_lost<'a>(dir: &Path, ocr: &'a Script, cards: &[i64]) -> (Runner<'a>, Vec<Rect>, Why) {
+    let (mut r, areas) = punch_s_why_up(dir, ocr, Instant::now());
+    let lost = Why { id: "lost".into(), name: "Lost".into(), why: "Not these cards now.".into() };
+    r.game.why_now = Some(lost.clone());
+    r.game.why_cards = cards.to_vec();
+    r.whys_shown.insert(lost.id.clone());
+    (r, areas, lost)
+}
+
 #[test]
-fn a_reroll_keeps_a_why_that_the_rerolled_card_didn_t_lead_to() {
-    // A why no card before the reroll leads to either (the build turned fresh since it showed, and a
-    // goal note took its card's place): a reroll of another card doesn't take it away.
+fn a_reroll_keeps_a_why_that_the_rerolled_card_didn_t_come_with() {
     let dir = logs_dir("why-kept");
     let ocr = Script(std::cell::RefCell::new(read_on(CLIENT, three_cards().0.unwrap())));
-    let (mut r, areas) = punch_s_why_up(&dir, &ocr, Instant::now());
-    let elsewhere = Why { id: "elsewhere".into(), name: "Elsewhere".into(), why: "Not these cards.".into() };
-    r.game.why_now = Some(elsewhere.clone());
+    let (mut r, areas, lost) = a_why_the_scene_lost(&dir, &ocr, &[1]);
     click_reroll(&mut r, &areas, 1);
     let events = r.game.tracker.seen(&[Some(1), Some(4), Some(3)], areas);
     assert!(events.contains(&Event::Rerolled { slot: 1, from: 2, to: 4 }), "{events:?}");
     r.report(events);
-    assert_eq!(r.game.why_now, Some(elsewhere));
+    assert_eq!(r.game.why_now, Some(lost));
+    assert!(!this_game(&dir).contains("Why gone:"), "{}", this_game(&dir));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_reroll_of_the_card_a_why_came_with_takes_it_however_that_card_reads_now() {
+    let dir = logs_dir("why-lost-goes");
+    let ocr = Script(std::cell::RefCell::new(read_on(CLIENT, three_cards().0.unwrap())));
+    let (mut r, areas, _) = a_why_the_scene_lost(&dir, &ocr, &[1]);
+    click_reroll(&mut r, &areas, 0);
+    let events = r.game.tracker.seen(&[Some(4), Some(2), Some(3)], areas);
+    assert!(events.contains(&Event::Rerolled { slot: 0, from: 1, to: 4 }), "{events:?}");
+    r.report(events);
+    assert!(r.game.why_now.is_none() && !r.whys_shown.contains("lost"), "{:?}", r.game.why_now);
+    assert!(this_game(&dir).contains("Why gone: Lost (its card was rerolled away)\n"), "{}", this_game(&dir));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_why_two_cards_came_with_stays_while_one_of_them_is_up() {
+    let dir = logs_dir("why-two-cards");
+    let ocr = Script(std::cell::RefCell::new(read_on(CLIENT, three_cards().0.unwrap())));
+    let (mut r, areas, lost) = a_why_the_scene_lost(&dir, &ocr, &[1, 2]);
+    click_reroll(&mut r, &areas, 1);
+    let events = r.game.tracker.seen(&[Some(1), Some(4), Some(3)], areas);
+    assert!(events.contains(&Event::Rerolled { slot: 1, from: 2, to: 4 }), "{events:?}");
+    r.report(events);
+    assert_eq!(r.game.why_now, Some(lost));
     assert!(!this_game(&dir).contains("Why gone:"), "{}", this_game(&dir));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -893,4 +929,5 @@ fn the_log_s_ult_encore_goes_when_ultimate_revolution_is_rerolled_away() {
     assert_eq!(s.why(&before, &BTreeSet::new()).map(|w| w.id), Some("ult-encore".into()));
     assert!(s.why_up(&before, "ult-encore"));
     assert!(!s.why_up(&after, "ult-encore"), "Can't Touch This, still up, is only its support");
+    assert_eq!(s.why_cards(&before, "ult-encore"), [1088], "it comes with Ultimate Revolution alone");
 }

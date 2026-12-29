@@ -3,7 +3,7 @@
 
 use super::*;
 
-/// The 46 fields kept for one game, in order, each as its `Debug` text.
+/// The 47 fields kept for one game, in order, each as its `Debug` text.
 fn per_game(r: &Runner) -> Vec<(&'static str, String)> {
     macro_rules! fields {
         ($($f:ident),* $(,)?) => {{
@@ -51,6 +51,7 @@ fn per_game(r: &Runner) -> Vec<(&'static str, String)> {
         game_names,
         why_now,
         why_closed,
+        why_cards,
         last_ocr,
         stats_said,
         stats_none_said,
@@ -62,7 +63,7 @@ fn per_game(r: &Runner) -> Vec<(&'static str, String)> {
     )
 }
 
-/// What a new loop holds in each of the 46, in the same order: written out here, not read from
+/// What a new loop holds in each of the 47, in the same order: written out here, not read from
 /// `Runner::new`, so a wrong starting value in either place shows.
 fn new_values() -> Vec<(&'static str, String)> {
     let (none, no, zero, empty) = ("None", "false", "0", "[]");
@@ -100,6 +101,7 @@ fn new_values() -> Vec<(&'static str, String)> {
         ("game_names", "{}"),
         ("why_now", none),
         ("why_closed", none),
+        ("why_cards", empty),
         ("last_ocr", none),
         ("stats_said", no),
         ("stats_none_said", no),
@@ -155,6 +157,7 @@ fn new_values() -> Vec<(&'static str, String)> {
         "game_names",
         "why_now",
         "why_closed",
+        "why_cards",
         "last_ocr",
         "stats_said",
         "stats_none_said",
@@ -220,6 +223,7 @@ fn dirty(r: &mut Runner, now: Instant) {
     (r.game.not_buys_said, r.game.game_names) =
         (vec![1055], BTreeMap::from([(1055, "Doran's Blade".to_string())]));
     (r.game.why_now, r.game.why_closed, r.game.last_ocr) = (Some(why("now")), Some(why("closed")), Some(now));
+    r.game.why_cards = vec![1];
     (r.game.stats_said, r.game.stats_none_said, r.game.start_said, r.game.start_now_said) =
         (true, true, true, true);
     (r.game.first_clock, r.game.clock_said, r.game.dead_said) =
@@ -236,7 +240,7 @@ fn dirty_game<'a>(ocr: &'a Script, dir: &Path, t0: Instant) -> (Runner<'a>, Fake
     overlay_game(&mut r, &mut env, true, false);
     let now = ms(t0, to_level7(&mut r, &mut env, ocr, t0, CLIENT));
     dirty(&mut r, now);
-    assert_eq!(differ(&per_game(&r), &new_values()).len(), 46, "every field is dirty: {:?}", per_game(&r));
+    assert_eq!(differ(&per_game(&r), &new_values()).len(), 47, "every field is dirty: {:?}", per_game(&r));
     // The start sends no request: what it resets stays as it made it.
     r.lock = None;
     (r, env, now)
@@ -295,7 +299,7 @@ fn the_same_game_started_again_carries_its_picks_and_starts_the_rest_fresh() {
     // Its end reset some: everything (but the carried two) is dirty again before the start.
     dirty(&mut r, now);
     let dirty_now = differ(&per_game(&r), &fresh);
-    assert_eq!(dirty_now.len(), 44, "all but tracker and counts: {dirty_now:?}");
+    assert_eq!(dirty_now.len(), 45, "all but tracker and counts: {dirty_now:?}");
     assert_eq!(r.watcher.session(in_session(Phase::InGame, 77)), vec![Change::Started]);
     r.game_started(&mut env, now);
     let after = per_game(&r);
