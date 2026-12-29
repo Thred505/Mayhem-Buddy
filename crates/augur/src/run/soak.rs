@@ -86,16 +86,19 @@ fn see_gl_windows(r: &mut Runner, e: &mut Counted) {
     e.gl = Some(Gl::default());
 }
 
-/// Every GL line's "the slowest … ms" is under 1 ms.
-fn gl_reads_quick(dir: &Path) {
+/// The GL lines are there, each ending in its reads' slowest time. The time isn't bounded here: the
+/// fake's read takes nanoseconds, so it would time the scheduler. The real read's time is the PC
+/// log's (logcheck), and the follower's own cost is `gl_mem`'s bench.
+fn gl_lines_say_their_reads(dir: &Path) {
     let augur = read_log(dir, "augur.log");
-    let slowest: Vec<f64> = augur
-        .lines()
-        .filter(|l| l.contains("GL driver memory, "))
-        .filter_map(|l| l.split("the slowest ").nth(1)?.strip_suffix(" ms")?.parse().ok())
-        .collect();
-    assert!(!slowest.is_empty(), "no GL line with its reads");
-    assert!(slowest.iter().all(|&ms| ms < 1.0), "{slowest:?}");
+    let lines = augur.lines().filter(|l| l.contains("GL driver memory, "));
+    let (mut all, mut timed) = (0, 0);
+    for l in lines {
+        all += 1;
+        let ms = l.split("the slowest ").nth(1).and_then(|t| t.strip_suffix(" ms")?.parse::<f64>().ok());
+        timed += usize::from(ms.is_some());
+    }
+    assert!(all > 0 && timed == all, "{timed} of {all} GL lines say their slowest read");
 }
 
 /// `Counted` whose system says what it holds, so each game's start and end say their memory lines.
@@ -1367,7 +1370,7 @@ fn fifty_games_with_restarts_stay_bounded() {
             );
         }
     }
-    gl_reads_quick(&dir);
+    gl_lines_say_their_reads(&dir);
     no_api_trouble(&dir);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1469,7 +1472,7 @@ fn the_loop_s_heap_is_flat_over_twelve_games() {
     // to 100 B.
     let grew = held[11] - held[2];
     assert!(grew <= 1024, "{grew} more bytes held after game 12 than after game 3: {held:?}");
-    gl_reads_quick(&dir);
+    gl_lines_say_their_reads(&dir);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2258,7 +2261,7 @@ fn the_loop_s_heap_is_flat_over_twelve_games_with_champion_select_swaps_and_opti
         .filter_map(|l| l.split("with windows made ").nth(1)?.split(" (").nth(1)?.split(" in ").next())
         .collect();
     assert_eq!(made, ["1"; 12], "{text}");
-    gl_reads_quick(&dir);
+    gl_lines_say_their_reads(&dir);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2313,7 +2316,7 @@ fn eight_hours_in_the_lobby_hold_nothing_new_and_say_nine_idle_lines() {
             && after.iter().skip(1).step_by(2).all(|l| l.contains("GL driver memory, idle to ")),
         "augur.log after the 1st hour: {after:?}"
     );
-    gl_reads_quick(&dir);
+    gl_lines_say_their_reads(&dir);
     assert!(wakes[..8].iter().all(|&n| n <= 60 * 31), "wakes an hour: {wakes:?}");
     assert_eq!(e.captures, 0);
     let grew = held[8] - held[0];

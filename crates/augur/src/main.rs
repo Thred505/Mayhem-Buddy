@@ -29,13 +29,13 @@ mod counts;
 // Used by the Windows overlay window; on Linux its tests only.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod exclude;
+// The GL driver's memory, followed as the windows work.
+mod gl_mem;
 #[cfg(test)]
 #[path = "../../shared/heap.rs"]
 mod heap;
 #[cfg(test)]
 mod ui_soak;
-// The GL driver's memory, followed as the windows work.
-mod gl_mem;
 // The DLL scan's counting and its line; the Windows side reads. On Linux its tests only.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod holders;
