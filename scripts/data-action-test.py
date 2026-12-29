@@ -1455,6 +1455,8 @@ class Classify(unittest.TestCase):
         # test_every_required_guard_row_s_shown_text_matches_it).
         r.write("pack-guards.txt", "".join(shown + "\n" for _, shown in m.GUARD_REQUIRED))
         r.write("pack-guards.exit", "0\n")
+        r.write("pack-coverage.txt", r.read("coverage.txt"))  # a clean run: every required line, no stop
+        r.write("pack-coverage.exit", "0\n")
         r.write("pack-tests.txt", "test result: ok. 1 passed\n" if tests_exit == 0
                 else "test result: FAILED. 0 passed; 1 failed\n")
         r.write("pack-tests.exit", f"{tests_exit}\n")
@@ -1545,6 +1547,8 @@ class Classify(unittest.TestCase):
 
     def test_the_second_pass_s_files_must_all_be_there(self):
         for name, want in (("pack-guards.txt", "the guards on the tiers-only data didn't run"),
+                           ("pack-coverage.txt", "the coverage check on the tiers-only data didn't run"),
+                           ("pack-coverage.exit", "the coverage check on the tiers-only data didn't run"),
                            ("pack-tests.txt", "the tests on the tiers-only data didn't run"),
                            ("pack-tests.exit", "the tests on the tiers-only data didn't run"),
                            ("pack-same-after-tests.txt", "data/ changed during the tests on the tiers-only data")):
@@ -1558,23 +1562,84 @@ class Classify(unittest.TestCase):
         r.write("pack-same-after-tests.txt", "changed\n")
         self.stops(r, "data/ changed during the tests on the tiers-only data")
 
+    def test_an_overlap_with_the_new_tiers_holds_both(self):
+        # Coverage counts a card as offered where it has tier data: the new pack alone can make the live list
+        # overlap.
+        r = Report(self)
+        self.second_pass(r, 0)
+        r.replace("pack-coverage.txt", "overlaps (must be 0): 0\n", "overlaps (must be 0): 1\n  OVERLAP Ahri: a x b\n")
+        res = self.stops(r, "OVERLAP Ahri: a x b")
+        self.assertIn("two star styles start on one card (pack-coverage.txt): OVERLAP Ahri: a x b",
+                      res.file("reasons.txt"))
+
+    def test_a_second_coverage_run_short_of_a_line_holds_both(self):
+        r = Report(self)
+        self.second_pass(r, 0)
+        r.replace("pack-coverage.txt", "COVER never star Unlocks: 36\n", "")
+        self.stops(r, "the coverage check on the tiers-only data printed no line like this",
+                   "COVER never star Unlocks: N")
+
+    def test_a_second_coverage_run_that_exited_holds_both(self):
+        r = Report(self)
+        self.second_pass(r, 0)
+        r.write("pack-coverage.exit", "101\n")
+        self.stops(r, "the coverage check on the tiers-only data exited 101")
+
+    def test_a_clean_second_pass_adds_nothing_to_the_report(self):
+        # The live list's own rows (NEVER, SHARED [kept], PASS lines) are the published list's: none of them shows.
+        r = Report(self)
+        self.second_pass(r, 0)
+        res = self.packs(r)
+        self.assertNotRegex(res.file("report.md"), r"pack-(coverage|guards|tests)\.txt")
+        self.assertEqual(res.file("reasons.txt"), "a skip_auto id no auto chain has (build.txt): " + SKIP_AUTO + "\n")
+
+    def test_a_failed_test_on_the_tiers_only_data_is_named(self):
+        r = Report(self)
+        self.second_pass(r, 101)
+        r.append("pack-tests.txt", "test the_shipped_list_x ... FAILED")
+        res = self.stops(r, "the tests on the tiers-only data exited 101")
+        self.assertIn("a failed test (pack-tests.txt): test the_shipped_list_x ... FAILED", res.file("reasons.txt"))
+
+    def test_on_pack_the_notes_and_listed_lines_say_they_are_not_published(self):
+        r = Report(self)
+        r.append("build.txt", SKIP_AUTO, "review: arammeta: its file is for patch 16.23, the build's is 16.24; "
+                                         "Destiny shows AramHex's item alone")
+        r.write("pack-same.txt", "changed\n")
+        quoted = self.packs(r).quoted()
+        for title in ("Notes", "Listed"):
+            self.assertRegex(quoted, rf"(?m)^{title} \(the play styles' build, not published\)$")
+        r.remove("pack-same.txt")
+        r.accept(SKIP_AUTO)
+        res = self.publishes(r)
+        for title in ("Notes", "Listed"):
+            self.assertRegex(res.quoted(), rf"(?m)^{title}$")
+        self.assertNotIn("not published", res.file("report.md"))
+
     def test_each_check_s_stops_name_their_part(self):
         url = "https://github.com/Lanternko/arammeta.git/info/refs?service=git-upload-pack"
         for what, change, verdict in (
             ("a coverage row", lambda r: r.replace("coverage.txt", "overlaps (must be 0): 0\n",
                                                    "overlaps (must be 0): 1\n  OVERLAP Ahri: a x b\n"), "pack"),
-            ("the coverage check's exit", lambda r: r.write("coverage.exit", "1\n"), "pack"),
-            ("a uniq row", lambda r: r.replace("uniq.txt", "60 ✦", "SAME CORE champion 1: a and b share core [2]\n60 ✦"),
+            # A panic before COVER_OUT is written: no coverage.txt, and cargo's exit.
+            ("a coverage check that panicked", lambda r: (r.remove("coverage.txt"), r.write("coverage.exit", "101\n")),
              "pack"),
-            ("uniq not run", lambda r: r.remove("uniq.txt"), "pack"),
+            ("a coverage check short of a line", lambda r: r.replace("coverage.txt", "COVER never star Unlocks: 36\n", ""),
+             "pack"),
+            # data-uniq.py prints each finding, counts it on its last line and exits 1.
+            ("a uniq row", lambda r: (r.replace("uniq.txt", ": 0 finding(s)", ": 1 finding(s)"),
+                                      r.replace("uniq.txt", "60 ✦", "SAME CORE champion 1: a and b share core [2]\n60 ✦"),
+                                      r.write("uniq.exit", "1\n")), "pack"),
+            ("a uniq run that crashed", lambda r: (r.write("uniq.txt", "Traceback (most recent call last):\n"
+                                                                       "KeyError: 'styles'\n"),
+                                                   r.write("uniq.exit", "1\n")), "pack"),
+            # data-renames.py prints a lone rename on its last line, in place of "none", and exits 0.
             ("a rename row", lambda r: r.replace("renames.txt", "LONE RENAMED (must be none): none\n",
-                                                 "LONE RENAMED (must be none): none\nLONE RENAMED ['auto-x']\n"),
-             "pack"),
+                                                 "LONE RENAMED (must be none): ['auto-x']\n"), "pack"),
             ("a weaker ARAMKit set", lambda r: r.digest("after", strong={}, data_path=PATH_NEW), "pack"),
             ("a list-stage build row", lambda r: r.append("build.txt", "style bowling: every champion it names is "
                                                                        "skipped"), "pack"),
             ("a rename check that printed no last line",
-             lambda r: r.replace("renames.txt", "LONE RENAMED (must be none): none\n", ""), "stop"),
+             lambda r: r.replace("renames.txt", "LONE RENAMED (must be none): none\n", ""), "pack"),
             ("a summary row", lambda r: r.append("summary.txt", "PROBLEM: the digest isn't complete"), "stop"),
             ("the diff's exit", lambda r: r.write("diff.exit", "1\n"), "stop"),
             ("the tests' exit", lambda r: r.write("tests.exit", "101\n"), "stop"),

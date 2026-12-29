@@ -568,6 +568,8 @@ CHECKS = [
 ]
 # The checks that read the play styles alone: their stops hold the list, not the pack.
 LIST_CHECKS = ("coverage", "uniq", "renames")
+# The checks a tiers-only run makes again on data/ as it will be published (pack-<stem>.txt and .exit).
+PACK_CHECKS = ("guards", "coverage", "tests")
 # Guards 12 and 14 read the list alone; guards 2, 3 and 7 name their file first, and these files (or "hand" styles)
 # feed only the play styles and the card reasons. Any other guard line holds both.
 LIST_GUARDS = ("12", "14")
@@ -747,10 +749,16 @@ def panic_blocks(lines):
     return rest, [" ".join(b) for b in panics]
 
 
-def required(called, wants, lines, found):
+def required(called, wants, lines, found, part="both"):
     for want, shown in wants:
         if not any(re.search(want, x.rstrip()) for x in lines):
-            found.append(Item("stop", f"{called} printed no line like this", shown))
+            found.append(Item("stop", f"{called} printed no line like this", shown, part=part))
+
+
+def failed_tests(lines, name):
+    """The failed tests a test run printed, each its own stop (the first twenty)."""
+    failed = [x for x in lines if re.search(r"FAILED|panicked| [1-9][0-9]* failed|^error", x)]
+    return [Item("stop", f"a failed test ({name})", x.strip()) for x in failed[:20]]
 
 
 def check_sources(r, found):
@@ -782,9 +790,10 @@ def check_after(r, ctx, found):
             found.append(Item("stop", f"{called} exited {code}",
                               part=guards_exit_part(code, lines, items) if stem == "guards" else part))
             if stem == "tests":
-                failed = [x for x in lines if re.search(r"FAILED|panicked| [1-9][0-9]* failed|^error", x)]
-                found.extend(Item("stop", "a failed test (tests.txt)", x.strip()) for x in failed[:20])
-        required(called, wants, lines, found)
+                found.extend(failed_tests(lines, "tests.txt"))
+        # A check that stopped short of its last line holds what the check reads: a lone rename, for one, is
+        # printed on that line in place of "none".
+        required(called, wants, lines, found, part)
         found.extend(items)
     got = lines_of(os.path.join(r, "same-after-tests.txt"))
     if got is None or [x.strip() for x in got] != ["same"]:
@@ -815,32 +824,33 @@ def check_after(r, ctx, found):
 
 def check_pack(r, found):
     """The tiers-only pass, after a pack verdict: data/ as it will be published (the published list with the new
-    pack) through the guards and the tests again. Only what holds the tiers counts: the published list's own rows
-    (guard 14 against main's styles.edits.json, for one) are live already."""
+    pack) through the guards, coverage and the tests again. Only what holds the tiers counts: the published list's
+    own rows (guard 14 against main's styles.edits.json, for one) are live already. Coverage counts a card as offered
+    where it has tier data, so the new pack alone can make the live list overlap or hide a card: its stops hold
+    both."""
     if not os.path.exists(os.path.join(r, "pack-guards.exit")):
         return
-    called = "the guards on the tiers-only data"
-    lines = lines_of(os.path.join(r, "pack-guards.txt"))
-    code, why = exit_of(r, "pack-guards")
-    if lines is None:
-        found.append(Item("stop", f"{called} didn't run", "pack-guards.txt is missing"))
-    else:
+    for stem, called, rows, wants in CHECKS:
+        if stem not in PACK_CHECKS:
+            continue
+        stem, called = f"pack-{stem}", f"{called} on the tiers-only data"
+        lines = lines_of(os.path.join(r, f"{stem}.txt"))
+        code, why = exit_of(r, stem)
+        if lines is None:
+            found.append(Item("stop", f"{called} didn't run", f"{stem}.txt is missing"))
+            continue
         items = []
-        sort_lines("pack-guards.txt", GUARD_ROWS, lines, {}, items, guard_row_part)
+        if rows:
+            sort_lines(f"{stem}.txt", rows, lines, {}, items,
+                       guard_row_part if stem == "pack-guards" else lambda row, line: "both")
         if code is None:
             found.append(Item("stop", f"{called} didn't run", why))
-        elif code and guards_exit_part(code, lines, items) == "both":
+        elif code and (stem != "pack-guards" or guards_exit_part(code, lines, items) == "both"):
             found.append(Item("stop", f"{called} exited {code}"))
-        required(called, GUARD_REQUIRED, lines, found)
-        found.extend(it for it in items if it.part == "both")
-    called = "the tests on the tiers-only data"
-    code, why = exit_of(r, "pack-tests")
-    if lines_of(os.path.join(r, "pack-tests.txt")) is None:
-        found.append(Item("stop", f"{called} didn't run", "pack-tests.txt is missing"))
-    elif code is None:
-        found.append(Item("stop", f"{called} didn't run", why))
-    elif code:
-        found.append(Item("stop", f"{called} exited {code}"))
+            if stem == "pack-tests":
+                found.extend(failed_tests(lines, "pack-tests.txt"))
+        required(called, wants, lines, found)
+        found.extend(it for it in items if it.kind in ("stop", "judge") and it.part == "both")
     got = lines_of(os.path.join(r, "pack-same-after-tests.txt"))
     if got is None or [x.strip() for x in got] != ["same"]:
         found.append(Item("stop", "data/ changed during the tests on the tiers-only data",
@@ -949,8 +959,10 @@ def report_text(verdict, found, r, why):
                      "The keys shown are defused: paste them from accept-keys.txt, which holds them exactly.",
              "publish": "Every check passed. The commit lists what is below.",
              "unchanged": "The build changed nothing in data/, so there is nothing to publish."}[verdict]
+    # On pack the notes and listed lines are the play styles' build, which this run doesn't publish.
+    held = " (the play styles' build, not published)" if verdict == "pack" else ""
     return fenced(f"### Data build: {verdict}", intro,
-                  [("Why it stopped", stops), ("Notes", notes), ("Listed", listed)], tail)
+                  [("Why it stopped", stops), ("Notes" + held, notes), ("Listed" + held, listed)], tail)
 
 
 def notice_text(found):
