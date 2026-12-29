@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 20,
+  "version": 21,
   "patch": "16.24",
   "styles": [
     {
@@ -1870,12 +1870,12 @@
       "source": "auto"
     },
     {
-      "id": "auto-alistar-shrink-engine-infinite-recursion",
-      "name": "Shrink Engine chain",
+      "id": "auto-alistar-eureka-shrink-engine",
+      "name": "Eureka chain",
       "kind": "champion",
       "champions": [12],
-      "core": [1373, 1388, 1056, 1060, 1030],
-      "full": 5,
+      "core": [1030, 1373, 1388, 1390],
+      "full": 4,
       "play": "",
       "source": "auto"
     },
@@ -1890,22 +1890,22 @@
       "source": "auto"
     },
     {
-      "id": "auto-ryze-eureka-mind-to-matter",
-      "name": "Eureka chain",
-      "kind": "champion",
-      "champions": [13],
-      "core": [1030, 1056, 1311, 1388],
-      "full": 4,
-      "play": "",
-      "source": "auto"
-    },
-    {
       "id": "auto-ryze-mind-to-matter-wooglet-s-witchcap",
       "name": "Wooglet's Witchcap chain",
       "kind": "champion",
       "champions": [13],
       "core": [1056, 1156, 1041],
       "full": 3,
+      "play": "",
+      "source": "auto"
+    },
+    {
+      "id": "auto-ryze-eureka-mind-to-matter",
+      "name": "Eureka chain",
+      "kind": "champion",
+      "champions": [13],
+      "core": [1030, 1056],
+      "full": 2,
       "play": "",
       "source": "auto"
     },
@@ -2094,8 +2094,8 @@
       "name": "Ice Cold chain",
       "kind": "champion",
       "champions": [21],
-      "core": [1030, 1044, 1056, 1060, 1373],
-      "full": 5,
+      "core": [1030, 1044, 1133, 1151],
+      "full": 4,
       "play": "",
       "source": "auto"
     },
@@ -2286,16 +2286,6 @@
       "champions": [30],
       "core": [1025, 1310, 1325, 1088],
       "full": 4,
-      "play": "",
-      "source": "auto"
-    },
-    {
-      "id": "auto-karthus-mind-to-matter-ocean-soul",
-      "name": "Mind to Matter chain",
-      "kind": "champion",
-      "champions": [30],
-      "core": [1056, 1060],
-      "full": 2,
       "play": "",
       "source": "auto"
     },
@@ -2600,16 +2590,6 @@
       "source": "auto"
     },
     {
-      "id": "auto-blitzcrank-eureka-mind-to-matter",
-      "name": "Mind to Matter chain",
-      "kind": "champion",
-      "champions": [53],
-      "core": [1030, 1056, 1060],
-      "full": 3,
-      "play": "",
-      "source": "auto"
-    },
-    {
       "id": "auto-blitzcrank-it-s-killing-time-clown-college",
       "name": "It's Killing Time chain",
       "kind": "champion",
@@ -2621,7 +2601,7 @@
     },
     {
       "id": "auto-blitzcrank-eureka-soul-eater",
-      "name": "Soul Eater chain",
+      "name": "Eureka chain",
       "kind": "champion",
       "champions": [53],
       "core": [1030, 1375],
@@ -3520,16 +3500,6 @@
       "source": "auto"
     },
     {
-      "id": "auto-aurelionsol-mind-to-matter-ocean-soul",
-      "name": "Mind to Matter chain",
-      "kind": "champion",
-      "champions": [136],
-      "core": [1056, 1060],
-      "full": 2,
-      "play": "",
-      "source": "auto"
-    },
-    {
       "id": "auto-kayn-jeweled-gauntlet-shadow-runner",
       "name": "Jeweled Gauntlet chain",
       "kind": "champion",
@@ -3806,16 +3776,6 @@
       "champions": [245],
       "core": [1048, 1129],
       "full": 2,
-      "play": "",
-      "source": "auto"
-    },
-    {
-      "id": "auto-qiyana-dashing-ocean-soul",
-      "name": "Dashing chain",
-      "kind": "champion",
-      "champions": [246],
-      "core": [1019, 1060, 1373, 2016],
-      "full": 4,
       "play": "",
       "source": "auto"
     },
@@ -6553,8 +6513,7 @@
       ],
       "wod": [2517, 3153],
       "destiny": [
-        [2517, 5983, true, false],
-        [3153, 5484, false, true]
+        [2517, 5983, true, true]
       ],
       "paths": [
         [3153, 6333, 3302, 49],
@@ -7205,7 +7164,8 @@
       ],
       "wod": [6665],
       "destiny": [
-        [6665, 4866, true, false]
+        [6665, 4866, true, false],
+        [3084, null, false, true]
       ],
       "paths": [
         [3084, 3083, 2502, -1],
@@ -10818,8 +10778,7 @@
       ],
       "wod": [4646, 3137, 4628],
       "destiny": [
-        [4646, 5423, true, false],
-        [6655, null, false, true]
+        [4646, 5423, true, false]
       ],
       "paths": [
         [6655, 4646, 3089, 27],
@@ -11450,8 +11409,7 @@
       ],
       "wod": [4646, 4645],
       "destiny": [
-        [4646, 5428, true, false],
-        [6655, null, false, true]
+        [4646, 5428, true, false]
       ],
       "paths": [
         [2503, 4645, 3089, 16],
