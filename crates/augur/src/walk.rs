@@ -130,6 +130,63 @@ impl Walk {
     }
 }
 
+/// One allocation's reads stop past this many regions: a read stays short.
+pub const MOST_REGIONS: u32 = 16_384;
+
+/// One allocation, read from its base.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AllocRead {
+    /// Its committed private bytes, and all it reserves.
+    Held { committed: u64, reserved: u64 },
+    /// No allocation starts there now.
+    Gone,
+    /// More than `MOST_REGIONS` regions: not read to its end.
+    TooMany,
+}
+
+/// One allocation's committed private bytes and its reservation, from regions fed in address order
+/// from its base: the first region must start the allocation, and the first region of another one
+/// ends it.
+#[derive(Debug)]
+pub struct Committed {
+    base: usize,
+    committed: u64,
+    reserved: u64,
+    regions: u32,
+}
+
+impl Committed {
+    pub fn new(base: usize) -> Committed {
+        Committed { base, committed: 0, reserved: 0, regions: 0 }
+    }
+
+    /// Take `r`; `false` once the allocation has ended (or isn't one), and the walk can stop.
+    pub fn add(&mut self, r: &Region) -> bool {
+        if r.alloc != self.base || r.kind == Kind::Free || (self.regions == 0 && r.base != self.base) {
+            return false;
+        }
+        self.regions += 1;
+        if self.regions > MOST_REGIONS {
+            return false;
+        }
+        self.reserved += r.size;
+        if r.committed && r.kind == Kind::Private {
+            self.committed += r.size;
+        }
+        true
+    }
+
+    /// What was read: an allocation that runs to the end of the address space, with no region of
+    /// another after it, is read all the same.
+    pub fn finish(self) -> AllocRead {
+        match self.regions {
+            0 => AllocRead::Gone,
+            n if n > MOST_REGIONS => AllocRead::TooMany,
+            _ => AllocRead::Held { committed: self.committed, reserved: self.reserved },
+        }
+    }
+}
+
 /// The heap that starts at `base`, if one does.
 pub fn heap_is(base: usize, heaps: &[usize], process: Option<usize>) -> Option<HeapIs> {
     if Some(base) == process {
@@ -235,5 +292,37 @@ mod tests {
         let mut w = Walk::default();
         w.add(&private(0x30_0000, 0x30_0000, 2 * MB, true));
         assert_eq!(w.finish(&heaps, Some(0x10_0000)).found[0].heap, Some(HeapIs::Other(3)));
+    }
+
+    #[test]
+    fn committed_sums_one_allocations_private_committed_regions_from_its_base() {
+        let r = |base: usize, alloc: usize, size: u64, committed: bool| Region {
+            base,
+            alloc,
+            size,
+            committed,
+            kind: if alloc == 0 { Kind::Free } else { Kind::Private },
+        };
+        let mut c = Committed::new(0x1000);
+        for region in [
+            r(0x1000, 0x1000, 0x3000, true),
+            r(0x4000, 0x1000, 0x2000, false),
+            r(0x6000, 0x1000, 0x1000, true),
+        ] {
+            assert!(c.add(&region));
+        }
+        assert!(!c.add(&r(0x7000, 0x7000, 0x1000, true)), "the next allocation ends it");
+        assert_eq!(c.finish(), AllocRead::Held { committed: 0x4000, reserved: 0x6000 });
+        // Not an allocation's base (gone, or freed and made again elsewhere).
+        let mut gone = Committed::new(0x1000);
+        assert!(!gone.add(&r(0x1000, 0, 0x3000, false)));
+        assert_eq!(gone.finish(), AllocRead::Gone);
+        // Past MOST_REGIONS regions: a read stays short.
+        let mut long = Committed::new(0x1000);
+        let mut at = 0x1000;
+        while long.add(&r(at, 0x1000, 0x1000, true)) {
+            at += 0x1000;
+        }
+        assert_eq!(long.finish(), AllocRead::TooMany);
     }
 }
