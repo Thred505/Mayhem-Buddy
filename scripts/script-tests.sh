@@ -14,7 +14,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 suites=(
   tag-on-main-test.sh tag-newer-than-latest-test.sh build-windows-test.sh
   data-guards-test.sh data-action-test.py data-uniq-test.py data-renames-test.py data-diff-test.py
-  data-summary-test.py data-build-and-check-test.sh data-publish-test.sh data-issue-test.sh
+  data-summary-test.py data-build-and-check-test.sh data-preview-test.sh data-publish-test.sh data-issue-test.sh
   data-jobs-test.sh data-workflow-test.sh script-tests-test.sh
 )
 if [[ ${1:-} == --list ]]; then
