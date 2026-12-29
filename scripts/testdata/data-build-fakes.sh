@@ -5,8 +5,8 @@
 # The fake cargo logs each call to FAKE_LOG. On build: FAKE_MARKER (touched first), FAKE_CARGO_HOLD (waits
 # up to 30 s for that file), FAKE_COMPILE_FAIL, FAKE_PLACE_BIN (the fake build copied to
 # $CARGO_TARGET_DIR/release/augur-data). The fake build: FAKE_BUILD_EXTRA (a line), FAKE_BUILD_MARKER,
-# FAKE_BUILD_SLEEP, FAKE_REVIEW_FILE (target/card-text.md), FAKE_PUSH_PROBE (a push's exit code, with REAL_GIT),
-# FAKE_BUILD_EXIT, FAKE_BUILD_FAIL, FAKE_BUILD_SAME.
+# FAKE_BUILD_SLEEP, FAKE_REVIEW_FILE (target/card-text.md), FAKE_PUSH_PROBE with FAKE_PUSH_URL and FAKE_PUSH_OTHER
+# (pushes tried with REAL_GIT), FAKE_URL_DUMP, FAKE_BUILD_EXIT, FAKE_BUILD_FAIL, FAKE_BUILD_SAME.
 data_build_fakes() {
   local fakes=$1 fix=$2
   mkdir -p "$fakes" || return 1
@@ -69,11 +69,22 @@ python3 -I "$fakes/fit-lines.py" data
 [[ -z \${FAKE_BUILD_MARKER:-} ]] || : > "\$FAKE_BUILD_MARKER"
 [[ -z \${FAKE_BUILD_SLEEP:-} ]] || sleep "\$FAKE_BUILD_SLEEP"
 if [[ -n \${FAKE_REVIEW_FILE:-} ]]; then mkdir -p target && echo "card text" > target/card-text.md; fi
-# FAKE_PUSH_PROBE: try a push from inside the caller's environment, and write its exit code there.
+# FAKE_PUSH_PROBE: try a push to origin from inside the caller's environment; its exit code goes there and its
+# output to <that>.out. With it, FAKE_PUSH_URL: a push to that URL too (.url, .url.out); FAKE_PUSH_OTHER: a push
+# from that other repo to its own origin (.other, .other.out). FAKE_URL_DUMP: the URL rules git sees, written there.
 if [[ -n \${FAKE_PUSH_PROBE:-} ]]; then
-  "\${REAL_GIT:-git}" push -q origin HEAD:refs/heads/probe > /dev/null 2>&1
+  "\${REAL_GIT:-git}" push -q origin HEAD:refs/heads/probe > "\$FAKE_PUSH_PROBE.out" 2>&1
   echo \$? > "\$FAKE_PUSH_PROBE"
+  if [[ -n \${FAKE_PUSH_URL:-} ]]; then
+    "\${REAL_GIT:-git}" push -q "\$FAKE_PUSH_URL" HEAD:refs/heads/probe > "\$FAKE_PUSH_PROBE.url.out" 2>&1
+    echo \$? > "\$FAKE_PUSH_PROBE.url"
+  fi
+  if [[ -n \${FAKE_PUSH_OTHER:-} ]]; then
+    "\${REAL_GIT:-git}" -C "\$FAKE_PUSH_OTHER" push -q origin HEAD:refs/heads/probe > "\$FAKE_PUSH_PROBE.other.out" 2>&1
+    echo \$? > "\$FAKE_PUSH_PROBE.other"
+  fi
 fi
+[[ -z \${FAKE_URL_DUMP:-} ]] || "\${REAL_GIT:-git}" config --get-regexp '^url\\.' > "\$FAKE_URL_DUMP"
 [[ -z \${FAKE_BUILD_EXIT:-} ]] || exit "\$FAKE_BUILD_EXIT"
 if [[ -n \${FAKE_BUILD_FAIL:-} ]]; then echo "error: the build failed"; exit 1; fi
 [[ -n \${FAKE_BUILD_SAME:-} ]] && exit 0

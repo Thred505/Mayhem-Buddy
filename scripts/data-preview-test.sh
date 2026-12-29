@@ -98,7 +98,7 @@ printf '#!/usr/bin/env bash\necho "gh $*" >> "$FAKE_GHLOG"\nexit 1\n' > "$fakes/
 # shellcheck disable=SC2016 # the fake's own text, expanded when it runs
 printf '#!/usr/bin/env bash\necho "ssh $*" >> "${FAKE_SSHLOG:-/dev/null}"\nexit 255\n' > "$fakes/ssh"
 # git: logs each call's subcommand and the word after it, then runs the real git. FAKE_GIT_FAIL=<sub>-<next>
-# fails that one call.
+# fails that call; with FAKE_GIT_FAIL_ONCE=<file>, only the first time (the file marks it).
 cat > "$fakes/git" << SH
 #!/usr/bin/env bash
 a=("\$@")
@@ -112,7 +112,9 @@ while ((i < \${#a[@]})); do
 done
 sub=\${a[i]:-} next=\${a[i + 1]:-}
 printf '%s %s\n' "\$sub" "\$next" >> "\${FAKE_GITLOG:-/dev/null}"
-if [[ -n \${FAKE_GIT_FAIL:-} && \$FAKE_GIT_FAIL == "\$sub-\$next" ]]; then
+if [[ -n \${FAKE_GIT_FAIL:-} && \$FAKE_GIT_FAIL == "\$sub-\$next" ]] &&
+  ! [[ -n \${FAKE_GIT_FAIL_ONCE:-} && -e \$FAKE_GIT_FAIL_ONCE ]]; then
+  [[ -z \${FAKE_GIT_FAIL_ONCE:-} ]] || : > "\$FAKE_GIT_FAIL_ONCE"
   echo "fatal: failing on purpose" >&2
   exit 1
 fi
@@ -230,11 +232,17 @@ no_fetch() {
 
 # 1. Inputs moved: it builds and publishes, prints the Action's report, and leaves no trace in the clone.
 # It also proves the preview's no-push rules: no push, commit or tag on its path, no gh call, and a push
-# tried from inside it goes nowhere.
+# tried from inside it goes nowhere. The fixture is shallow, so an empty repo a push could reach takes shallow
+# updates.
 case_moved() {
-  mk moved && commit moved crates/augur-data/src/main.rs "// a line no fake compiles"
-  run moved GITHUB_REPOSITORY=owner/repo GH_TOKEN=x FAKE_REVIEW_FILE=1 FAKE_PUSH_PROBE="$tmp/moved/push.exit" \
-    AUGUR_DATA_BIN=/nonexistent
+  local d="$tmp/moved"
+  mk moved && commit moved crates/augur-data/src/main.rs "// a line no fake compiles" &&
+    "${g[@]}" init -q --bare "$d/elsewhere.git" && "${g[@]}" -C "$d/elsewhere.git" config receive.shallowUpdate true &&
+    "${g[@]}" init -q --bare "$d/other.git" &&
+    "${g[@]}" init -q "$d/other" && "${g[@]}" -C "$d/other" commit -q --allow-empty -m other &&
+    "${g[@]}" -C "$d/other" remote add origin "$d/other.git" && "${g[@]}" -C "$d/repo" config remote.blank.url ""
+  run moved GITHUB_REPOSITORY=owner/repo GH_TOKEN=x FAKE_REVIEW_FILE=1 FAKE_PUSH_PROBE="$d/push.exit" \
+    FAKE_PUSH_URL="$d/elsewhere.git" FAKE_PUSH_OTHER="$d/other" AUGUR_DATA_BIN=/nonexistent
   expect "inputs moved: exit 0" "$(code moved)" 0 "$(cat "$(out moved)")"
   has "inputs moved: the check's why" "$(out moved)" "Check: the run would build: hand files or data code changed"
   has "inputs moved: publish" "$(out moved)" "Verdict: publish"
@@ -255,6 +263,17 @@ case_moved() {
   check "a push from inside the preview fails" bash -c "[[ -s '$tmp/moved/push.exit' && \$(cat '$tmp/moved/push.exit') != 0 ]]"
   check "and reached nothing" bash -c "[[ -z \$(git -C '$tmp/moved/origin.git' for-each-ref refs/heads/probe) ]]"
   check "nothing fetches after the base check" no_fetch moved
+  has "the push to origin went nowhere (the URL rules)" "$d/push.exit.out" "the-data-preview-never-pushes"
+  check "a push to any other URL from this repo is refused (the hook)" bash -c "
+    [[ -s '$d/push.exit.url' && \$(cat '$d/push.exit.url') != 0 && -z \$(git -C '$d/elsewhere.git' for-each-ref refs/heads/probe) ]]"
+  has "the hook says so" "$d/push.exit.url.out" "the data preview never pushes"
+  # A remote with an empty URL (remote.blank) gets no rule, which would take every URL.
+  check "a push from another repo passes, as the script suites' to their temp repos" bash -c "
+    [[ \$(cat '$d/push.exit.other') == 0 && -n \$(git -C '$d/other.git' for-each-ref refs/heads/probe) ]]"
+  check "no --no-verify on the path" bash -c "! grep -l -- --no-verify '$here'/data-preview.sh '$here'/data-check-job.sh \
+    '$here'/data-intent.sh '$here'/data-indexes.sh '$here'/data-issue.sh '$here'/data-action.py \
+    '$here'/data-build-and-check.sh '$here'/data-guards.sh '$here'/data-summary.py '$here'/data-renames.py \
+    '$here'/data-diff.py '$here'/data-uniq.py"
   check "the script itself has no push, commit, tag or gh" bash -c "
     ! grep -vE '^[[:space:]]*#' '$here/data-preview.sh' | grep -E '\bgit (push|commit|tag )|(^|[^a-z_])gh '"
 }
@@ -365,6 +384,10 @@ case_wdir() {
     has "a work dir it can't write: says so" "$(out wdir)" "couldn't check"
     lacks "a work dir it can't write: no scratch checkout to take off" "$(out wdir)" "didn't come off cleanly"
   fi
+  run wdir FAKE_GIT_FAIL=worktree-add
+  expect "a scratch checkout git won't make: exit 2" "$(code wdir)" 2
+  has "a scratch checkout git won't make: says so, with git's line" "$(out wdir)" "fatal: failing on purpose"
+  lacks "a scratch checkout git won't make: nothing to take off" "$(out wdir)" "didn't come off cleanly"
   check "the work dir cases: clean" bash -c "[[ -z \$(git -C '$tmp/wdir/repo' status --porcelain) && \$(git -C '$tmp/wdir/repo' worktree list | wc -l) == 1 ]]"
 }
 
@@ -509,11 +532,16 @@ case_lock() {
 # 17. A remote with a push URL of its own: git skips pushInsteadOf for it, so that URL is sent nowhere too. It is
 # set after the base check, so the base, read from the same URL here, is still read.
 case_pushurl() {
-  mk pushurl && "${g[@]}" -C "$tmp/pushurl/repo" config remote.origin.pushurl "$tmp/pushurl/origin.git"
-  run pushurl FAKE_PUSH_PROBE="$tmp/pushurl/push.exit" -- --force --tests crates
+  mk pushurl && "${g[@]}" -C "$tmp/pushurl/repo" config remote.origin.pushurl "$tmp/pushurl/origin.git" &&
+    "${g[@]}" -C "$tmp/pushurl/repo" remote add spare "$tmp/pushurl/spare.git" &&
+    "${g[@]}" -C "$tmp/pushurl/repo" config remote.spare.pushurl ""
+  run pushurl FAKE_PUSH_PROBE="$tmp/pushurl/push.exit" FAKE_URL_DUMP="$tmp/pushurl/url-rules.txt" -- --force --tests crates
+  check "an empty push URL: no rule that takes every URL" bash -c "
+    [[ -s '$tmp/pushurl/url-rules.txt' ]] && ! grep -qE '^url\.[^ ]+\.insteadof ?\$' '$tmp/pushurl/url-rules.txt'"
   expect "a push URL of its own: exit 0" "$(code pushurl)" 0 "$(cat "$(out pushurl)")"
-  check "a push URL of its own: a push from inside fails" bash -c "
-    [[ -s '$tmp/pushurl/push.exit' && \$(cat '$tmp/pushurl/push.exit') != 0 ]]"
+  check "a push URL of its own: a push from inside goes nowhere (the URL rules)" bash -c "
+    [[ -s '$tmp/pushurl/push.exit' && \$(cat '$tmp/pushurl/push.exit') != 0 ]] &&
+    grep -q the-data-preview-never-pushes '$tmp/pushurl/push.exit.out'"
   check "a push URL of its own: and reached nothing" bash -c "
     [[ -z \$(git -C '$tmp/pushurl/origin.git' for-each-ref refs/heads/probe) ]]"
   lacks "a push URL of its own: the base is still read" "$(out pushurl)" "Base:"
@@ -536,6 +564,68 @@ case_ssh() {
   check "a GIT_SSH of the person's own: no other ssh" test ! -e "$d/ssh2.log"
 }
 
+# 19. The person's own URL rules can't send a push on: a pushInsteadOf that sends origin's pushes elsewhere, and an
+# alias whose insteadOf gives origin its URL. The rules are keyed on each remote's URL as written, the longest
+# match, so they win; the base is still read through the alias.
+case_rewrite() {
+  local d="$tmp/rewrite"
+  mk rewrite && "${g[@]}" init -q --bare "$d/real/origin.git" &&
+    "${g[@]}" -C "$d/real/origin.git" config receive.shallowUpdate true &&
+    "${g[@]}" -C "$d/repo" config "url.$d/real/.pushInsteadOf" "$d/"
+  run rewrite FAKE_PUSH_PROBE="$d/push.exit" -- --force --tests crates
+  expect "a pushInsteadOf of the person's: exit 0" "$(code rewrite)" 0 "$(cat "$(out rewrite)")"
+  check "a pushInsteadOf of the person's: the push goes nowhere" bash -c "
+    [[ -s '$d/push.exit' && \$(cat '$d/push.exit') != 0 ]] && grep -q the-data-preview-never-pushes '$d/push.exit.out'"
+  check "a pushInsteadOf of the person's: and reaches neither repo" bash -c "
+    [[ -z \$(git -C '$d/real/origin.git' for-each-ref refs/heads/probe)\$(git -C '$d/origin.git' for-each-ref refs/heads/probe) ]]"
+}
+case_alias() {
+  local d="$tmp/alias"
+  mk alias && "${g[@]}" -C "$d/repo" config "url.$d/.insteadOf" alias: &&
+    "${g[@]}" -C "$d/repo" remote set-url origin alias:origin.git
+  run alias FAKE_PUSH_PROBE="$d/push.exit" -- --force --tests crates
+  expect "an alias of the person's: exit 0" "$(code alias)" 0 "$(cat "$(out alias)")"
+  lacks "an alias of the person's: the base is read through it" "$(out alias)" "Base:"
+  check "an alias of the person's: the push goes nowhere" bash -c "
+    [[ -s '$d/push.exit' && \$(cat '$d/push.exit') != 0 ]] && grep -q the-data-preview-never-pushes '$d/push.exit.out'"
+  check "an alias of the person's: and reaches nothing" bash -c "[[ -z \$(git -C '$d/origin.git' for-each-ref refs/heads/probe) ]]"
+}
+
+# 20. A partial clone whose push URL is its fetch URL: the scratch checkout fetches the blob it lacks, as the push
+# URLs' rule comes after the checkout is made. Its source holds the fixture's tree on a root of its own, as a
+# partial clone of the shallow fixture would fetch over and over.
+case_partial() {
+  local d="$tmp/partial" root top
+  mk partial && root=$("${g[@]}" -C "$d/repo" commit-tree "HEAD^{tree}" -m "the fixture on a root of its own") &&
+    "${g[@]}" -C "$d/repo" checkout -q --detach "$root" && echo "only in the last commit" > "$d/repo/notes.txt" &&
+    "${g[@]}" -C "$d/repo" add notes.txt && "${g[@]}" -C "$d/repo" commit -qm notes && top=$(git -C "$d/repo" rev-parse HEAD) &&
+    "${g[@]}" init -q --bare -b main "$d/src.git" && "${g[@]}" -C "$d/src.git" config uploadpack.allowFilter true &&
+    "${g[@]}" -C "$d/repo" push -q "$d/src.git" "$top:refs/heads/main" "$root:refs/tags/v0.5.0" "$root:refs/tags/v0.6.0" &&
+    mv "$d/repo" "$d/full" && "${g[@]}" clone -q --filter=blob:none --no-checkout "file://$d/src.git" "$d/repo" &&
+    "${g[@]}" -C "$d/repo" checkout -q --detach origin/main~1 &&
+    "${g[@]}" -C "$d/repo" config remote.origin.pushurl "file://$d/src.git"
+  check "a partial clone: main's new blob isn't here" bash -c "
+    git -C '$d/repo' rev-list --objects --missing=print origin/main | grep -q '^?'"
+  run partial -- --rev main
+  expect "a partial clone: exit 0" "$(code partial)" 0 "$(cat "$(out partial)")"
+  has "a partial clone: judged" "$(out partial)" "Tomorrow's run would not build: nothing moved"
+}
+
+# 21. A scratch checkout that doesn't come off at first: its dir is removed by hand and its entry taken off with
+# no prune, so a worktree of the person's whose dir is gone for now stays listed.
+case_away() {
+  local d="$tmp/away"
+  mk away && "${g[@]}" -C "$d/repo" worktree add -q --detach "$d/gone" && rm -rf "$d/gone"
+  run away FAKE_GIT_FAIL=worktree-remove FAKE_GIT_FAIL_ONCE="$d/failed-once"
+  expect "a removal that fails once: exit 0" "$(code away)" 0 "$(cat "$(out away)")"
+  has "a removal that fails once: says so" "$(out away)" "the scratch checkout didn't come off cleanly"
+  has "a removal that fails once: git's own line is kept" "$(wd away)/worktree.txt" "fatal: failing on purpose"
+  check "a removal that fails once: the scratch checkout is gone, dir and entry" bash -c "
+    [[ ! -e '$(wd away)/checkout' ]] && ! git -C '$d/repo' worktree list --porcelain | grep -qxF 'worktree $(wd away)/checkout'"
+  check "a removal that fails once: the person's worktree stays listed" grep -qxF "worktree $d/gone" \
+    <(git -C "$d/repo" worktree list --porcelain)
+}
+
 # --- the lanes ------------------------------------------------------------------------------------
 # lane <k> <case...>: runs the cases one after another in the background, in a process group of its own (so
 # done_ can stop it whole), and writes its counts to count.<k> and its lines to lane.<k>. The lanes are
@@ -553,10 +643,10 @@ lane() {
   ) < /dev/null > "$tmp/lane.$k" 2>&1 &
   set +m
 }
-lane 1 stop compile dirty unread
-lane 2 same stale nolock wdir
-lane 3 moved lock rev back ssh
-lane 4 ahead stubs term hup int pushurl
+lane 1 stop compile dirty rewrite away
+lane 2 same stale nolock wdir partial back
+lane 3 moved lock rev ssh alias
+lane 4 ahead stubs term hup int pushurl unread
 wait
 for k in 1 2 3 4; do
   cat "$tmp/lane.$k"

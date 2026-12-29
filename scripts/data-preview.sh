@@ -15,8 +15,8 @@
 #   <work-dir>      a new or empty directory outside the checkout (default: a new temp dir); it keeps the report
 #                   (report/) and the built data (data-built/)
 # Not run here: the old-loader legs, which the run starts only after a publish verdict.
-# Cargo builds in ${CARGO_TARGET_DIR:-target}/data-preview, a target of its own. After a kill -9, delete
-# <work-dir>/checkout, then run git worktree prune.
+# Cargo builds in ${CARGO_TARGET_DIR:-target}/data-preview, a target of its own. After a kill -9, run
+# git worktree remove --force <work-dir>/checkout.
 # Exit 0: no build, publish or unchanged; 1: a stop; 2: inconclusive (a source failed here) or it couldn't run.
 # Tests: bash scripts/data-preview-test.sh
 set -uo pipefail
@@ -61,17 +61,26 @@ if [[ $tests == crates ]] && ! grep -q DATA_TESTS < <(git show "$commit:scripts/
   echo "${commit:0:7}'s build script has no DATA_TESTS; preview it with --tests all" >&2
   exit 2
 fi
-# Never a push, commit, tag or GitHub call: nothing on this path runs one. As a backstop, every git process
-# started from here pushes to origin or to GitHub, or to any remote's own push URL (after the base check, below),
-# only into a path that doesn't exist. It is set in the environment, so no config file changes.
+# Never a push, commit, tag or GitHub call: nothing on this path runs one. As a backstop, two walls hold for every
+# git process started from here. They are set in the environment (GIT_CONFIG_COUNT), so no config file changes.
+#   1. URL rules: a push to any remote's URL as written, or to GitHub, goes to a path that doesn't exist. git takes
+#      the longest match, and a remote's whole URL is longer than any rule of the person's for it (one naming that
+#      very URL aside). A remote with a push URL of its own skips these, so its push URLs get a rule below.
+#   2. A pre-push hook (after the work dir is made) refuses any push from this repository, whatever the URL.
 nopush=file:///nonexistent/the-data-preview-never-pushes
 n=${GIT_CONFIG_COUNT:-0}
-for prefix in "$(git remote get-url --push origin 2> /dev/null)" git@github.com: ssh://git@github.com/ https://github.com/; do
-  [[ -n $prefix ]] || continue
-  export "GIT_CONFIG_KEY_$n=url.$nopush.pushInsteadOf" "GIT_CONFIG_VALUE_$n=$prefix"
+# add_config <key> <value>: one more config entry in the environment of every git started from here.
+add_config() {
+  export "GIT_CONFIG_KEY_$n=$1" "GIT_CONFIG_VALUE_$n=$2"
   n=$((n + 1))
+  export GIT_CONFIG_COUNT=$n
+}
+while read -r _ url; do
+  [[ -z $url ]] || add_config "url.$nopush.pushInsteadOf" "$url"
+done < <(git config --get-regexp '^remote\..*\.url$')
+for prefix in git@github.com: ssh://git@github.com/ https://github.com/; do
+  add_config "url.$nopush.pushInsteadOf" "$prefix"
 done
-export GIT_CONFIG_COUNT=$n
 unset GITHUB_REPOSITORY GH_TOKEN GITHUB_TOKEN
 export CARGO_TARGET_DIR="$t/data-preview"
 mkdir -p "$t" || exit 2
@@ -97,6 +106,24 @@ else
   fi
   mkdir -p "$w" || exit 2
 fi
+# Wall 2: git runs pre-push for every push. This hook refuses one from this repository (the scratch checkout is a
+# worktree of it) and lets one from any other repo pass, as the script suites make to their temp repos. It also keeps
+# the repository's own hooks out of the scratch checkout, as the Action's checkout has none.
+common=$(cd "$(git rev-parse --path-format=absolute --git-common-dir)" && pwd -P) || exit 2
+printf -v q '%q' "$common"
+hook=$(cat << HOOK
+#!/usr/bin/env bash
+c=\$(git rev-parse --path-format=absolute --git-common-dir 2> /dev/null) && c=\$(cd "\$c" && pwd -P)
+[[ -n \$c && \$c != $q ]] && exit 0
+echo "the data preview never pushes" >&2
+exit 1
+HOOK
+)
+if ! { mkdir -p "$w/hooks" && printf '%s\n' "$hook" > "$w/hooks/pre-push" && chmod +x "$w/hooks/pre-push"; }; then
+  echo "couldn't check ${commit:0:7} out into $w/checkout: the work dir can't be written" >&2
+  exit 2
+fi
+add_config core.hooksPath "$w/hooks"
 co="$w/checkout"
 made=false
 cleanup() {
@@ -104,15 +131,17 @@ cleanup() {
   if [[ ! -e $co/.git ]]; then
     # The add made no checkout, or was cut short: nothing of git's to take off, unless it got as far as the list.
     rm -rf "$co"
-    grep -qxF "worktree $co" < <(git worktree list --porcelain 2> /dev/null) && git worktree prune
+    grep -qxF "worktree $co" < <(git worktree list --porcelain 2> /dev/null) &&
+      { git worktree remove --force "$co" 2> /dev/null || git worktree prune; }
     made=false
     return 0
   fi
   if ! git worktree remove --force "$co" 2>> "$w/worktree.txt"; then
     echo "the scratch checkout didn't come off cleanly (git's line is in $w/worktree.txt); removing its dir" >&2
     rm -rf "$co"
-    # Only here: a prune drops every entry whose dir is gone, the person's own too.
-    git worktree prune 2>> "$w/worktree.txt"
+    # Its entry, now with no dir: remove takes off this one alone. A prune takes every entry whose dir is gone, the
+    # person's own too, so only if that fails.
+    git worktree remove --force "$co" 2>> "$w/worktree.txt" || git worktree prune 2>> "$w/worktree.txt"
   fi
   made=false
 }
@@ -141,20 +170,19 @@ else
   base_note="Base: GitHub's main couldn't be read; not checked."
 fi
 [[ -z $base_note ]] || echo "$base_note"
-# A remote with a push URL of its own skips pushInsteadOf, so that URL is sent nowhere for any use. This comes
-# after the base check, the only read of a remote on this path: a push URL that is also the fetch URL then breaks
-# no read.
-while read -r _ url; do
-  export "GIT_CONFIG_KEY_$n=url.$nopush.insteadOf" "GIT_CONFIG_VALUE_$n=$url"
-  n=$((n + 1))
-done < <(git config --get-regexp '^remote\..*\.pushurl$')
-export GIT_CONFIG_COUNT=$n
 made=true # before the add: a signal right after it still removes the checkout (cleanup copes with no dir)
 if ! git worktree add --quiet --detach "$co" "$commit" > "$w/worktree.txt" 2>&1; then
   echo "couldn't check ${commit:0:7} out into $co:" >&2
   cat "$w/worktree.txt" >&2 2> /dev/null # unreadable when the work dir took no file
   exit 2
 fi
+# Wall 1 for a remote's own push URLs: insteadOf, which pushes and reads alike take. It comes after the base check
+# and the scratch checkout (where a partial clone fetches the blobs it lacks), the only reads of a remote on this
+# path, so a push URL that is also the fetch URL breaks neither. A partial clone that would fetch later can't then:
+# the preview fails rather than pushes.
+while read -r _ url; do
+  [[ -z $url ]] || add_config "url.$nopush.insteadOf" "$url"
+done < <(git config --get-regexp '^remote\..*\.pushurl$')
 pinned=$(sed -n 's/^ *toolchain: *//p' "$co/.github/workflows/data.yml" | head -1)
 have=$(rustc --version 2> /dev/null | cut -d' ' -f2)
 [[ -z $pinned || $have == "$pinned" ]] || echo "Note: rustc here is ${have:-missing}; the run uses $pinned."
