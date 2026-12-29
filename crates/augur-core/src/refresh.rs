@@ -734,10 +734,12 @@ pub(crate) mod tests {
     fn same_patch_recomputes_tiers_without_cdragon() {
         let dir = temp_dir("refresh-same-patch");
         let net = network(19, "16.22");
-        let newer = find_newer(&net, &sources(), &sample_pack(), &dir).unwrap().unwrap();
-        assert_eq!(newer.steps(&sample_pack()), vec![Step::Tiers { patch: "16.22".into() }]);
-        let ((pack, outcome), steps) = refresh_steps(&net, &sources(), &dir, sample_pack());
-        assert_eq!(steps, newer.steps(&sample_pack()));
+        // A published pack has a version; the one built from AramHex must not take it over.
+        let current = DataPack { version: 5, ..sample_pack() };
+        let newer = find_newer(&net, &sources(), &current, &dir).unwrap().unwrap();
+        assert_eq!(newer.steps(&current), vec![Step::Tiers { patch: "16.22".into() }]);
+        let ((pack, outcome), steps) = refresh_steps(&net, &sources(), &dir, current.clone());
+        assert_eq!(steps, newer.steps(&current));
         assert_eq!(outcome, Outcome::Updated);
         assert_eq!(pack.aramhex_seq, 19);
         assert_eq!(pack.version, 0, "a pack Augur builds for itself has no version");
