@@ -25,6 +25,9 @@ pub const LEVEL_DEAD_LOOKS: Duration = Duration::from_secs(5);
 /// How long the reader looks on once a look that couldn't be made (League behind, Fullscreen, a failed capture)
 /// is made at last: a card shown meanwhile is still up, and may be picked at once.
 pub const MISSED_LOOKS: Duration = Duration::from_secs(5);
+/// How long hidden cards are looked for after the hide watch, while a pick is owed: the scoreboard or the shop held
+/// over them longer than the watch, and they may come back without a click.
+pub const HIDDEN_LOOKS: Duration = Duration::from_secs(120);
 
 /// The owed levels reached at `level`.
 pub fn owed_levels(level: i64) -> usize {
@@ -46,6 +49,8 @@ pub enum Trigger {
     LevelUpDead,
     /// A look that couldn't be made, until one is, then `MISSED_LOOKS`.
     Missed,
+    /// Hidden cards past the hide watch, a pick owed: `HIDDEN_LOOKS` from the watch's end.
+    Hidden,
     /// The death check: `DEATH_CHECK` from `DEATH_FIRST`, whatever is owed.
     DeathCheck,
     /// Augur can't tell whether you're dead (no entry for you in the last answer, or none fresh), nothing owed: a
@@ -55,13 +60,14 @@ pub enum Trigger {
 
 impl Trigger {
     /// In declaration order: `t as usize` is `t`'s place here.
-    pub const ALL: [Trigger; 8] = [
+    pub const ALL: [Trigger; 9] = [
         Trigger::Start,
         Trigger::PickLevel,
         Trigger::DeathOwed,
         Trigger::AfterPick,
         Trigger::LevelUpDead,
         Trigger::Missed,
+        Trigger::Hidden,
         Trigger::DeathCheck,
         Trigger::CantTell,
     ];
@@ -75,6 +81,7 @@ impl Trigger {
             Trigger::AfterPick => "after a pick",
             Trigger::LevelUpDead => "level-up while dead",
             Trigger::Missed => "after a missed look",
+            Trigger::Hidden => "hidden cards",
             Trigger::DeathCheck => "death check",
             Trigger::CantTell => "can't tell",
         }
@@ -117,6 +124,8 @@ pub struct Triggers {
     missed: bool,
     /// The first look made after a missed one.
     back: Option<Instant>,
+    /// The end of the hide watch of the cards hidden now.
+    hidden: Option<Instant>,
 }
 
 impl Triggers {
@@ -171,6 +180,16 @@ impl Triggers {
         }
     }
 
+    /// The cards went from view; the hide watch ends at `watch_end`.
+    pub fn hidden(&mut self, watch_end: Instant) {
+        self.hidden = Some(watch_end);
+    }
+
+    /// The hidden cards are back, or closed.
+    pub fn shown(&mut self) {
+        self.hidden = None;
+    }
+
     /// The trigger that holds a look at `now` with `owed` picks owed, `dead` as the last answer said; `None` when
     /// Augur can't tell (no entry for you in it, or it isn't fresh): no death can be learned then.
     pub fn holds(&self, now: Instant, owed: usize, dead: Option<bool>) -> Option<Trigger> {
@@ -191,6 +210,7 @@ impl Triggers {
             Trigger::AfterPick => within(self.pick, PICK_LOOKS),
             Trigger::LevelUpDead => within(self.level_dead, LEVEL_DEAD_LOOKS),
             Trigger::Missed => self.missed || within(self.back, MISSED_LOOKS),
+            Trigger::Hidden => owed > 0 && within(self.hidden, HIDDEN_LOOKS),
             Trigger::DeathCheck => within(first, DEATH_CHECK),
             Trigger::CantTell => dead.is_none(),
         })
@@ -214,6 +234,7 @@ impl Triggers {
             Trigger::AfterPick => self.pick,
             Trigger::LevelUpDead => self.level_dead,
             Trigger::Missed => self.back,
+            Trigger::Hidden => self.hidden,
             Trigger::CantTell => None,
         };
         cause.map_or(Duration::ZERO, |at| now.saturating_duration_since(at))
@@ -377,6 +398,47 @@ mod tests {
     }
 
     #[test]
+    fn hidden_cards_past_the_watch_hold_2_min_while_a_pick_is_owed() {
+        let (t0, mut l) = (Instant::now(), Triggers::default());
+        l.hidden(at(t0, 20_000));
+        assert_eq!(l.holds(at(t0, 19_999), 1, Some(false)), None, "in the watch the cards hold, not this");
+        assert_eq!(l.holds(at(t0, 20_000), 1, Some(false)), Some(Trigger::Hidden));
+        assert_eq!(l.holds(at(t0, 139_999), 1, Some(false)), Some(Trigger::Hidden));
+        assert_eq!(l.holds(at(t0, 140_000), 1, Some(false)), None, "2 min after the watch");
+        assert_eq!(l.holds(at(t0, 60_000), 0, Some(false)), None, "nothing owed");
+        assert_eq!(l.since(Trigger::Hidden, at(t0, 21_000)), Duration::from_secs(1), "from the watch's end");
+        l.died(at(t0, 30_000));
+        assert_eq!(
+            l.holds(at(t0, 31_000), 0, Some(true)),
+            Some(Trigger::DeathCheck),
+            "nothing owed: the death check"
+        );
+        assert_eq!(
+            l.holds(at(t0, 31_000), 1, Some(true)),
+            Some(Trigger::DeathOwed),
+            "a death owed counts first"
+        );
+        assert_eq!(l.holds(at(t0, 31_000), 1, Some(false)), Some(Trigger::Hidden), "before the death check");
+        let mut d = Triggers::default();
+        d.hidden(at(t0, 20_000));
+        d.died(at(t0, 30_000));
+        d.look_missed();
+        d.looked(at(t0, 30_000));
+        assert_eq!(
+            d.holds(at(t0, 36_000), 1, Some(false)),
+            Some(Trigger::Hidden),
+            "after the missed look's 5 s"
+        );
+        assert_eq!(
+            d.holds(at(t0, 31_000), 1, Some(false)),
+            Some(Trigger::Missed),
+            "the missed look counts first"
+        );
+        l.shown();
+        assert_eq!(l.holds(at(t0, 60_000), 1, Some(false)), None, "back, or closed");
+    }
+
+    #[test]
     fn the_cards_look_each_fifth_of_a_second_a_trigger_each_half_can_t_tell_at_the_heartbeat_and_all_is_in_order()
      {
         assert_eq!(ScanFor::Cards.pause(), Duration::from_millis(200));
@@ -393,6 +455,7 @@ mod tests {
                 "after a pick",
                 "level-up while dead",
                 "after a missed look",
+                "hidden cards",
                 "death check",
                 "can't tell",
             ],
