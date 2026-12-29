@@ -190,6 +190,23 @@ fresh
 jqa reasons.json '.version += 100'
 expect_warn "reasons 100 versions up" 3 files
 
+# Guard 3 on the pack. A copy from before versions reads as v0; a new one must carry a version.
+line() { grep -qxF "$2" <<<"$(files)" && ok || not_ok "$1" "$(files)"; }
+fresh; jqb starter.json 'del(.version)'; jqa starter.json '.version = 1 | .aramhex_seq += 1'
+expect_pass "the first versioned pack over one without" files
+line "the first versioned pack reads v0 -> v1" "PASS 3 version: starter.json v0 -> v1"
+fresh; jqb starter.json '.version = 4'; jqa starter.json '.version = 4 | .aramhex_seq += 1'
+expect_fail "a changed pack at the same version" 3 files
+fresh; jqb starter.json '.version = 4'; jqa starter.json '.version = 6 | .aramhex_seq += 1'
+expect_warn "a pack two versions up" 3 files
+fresh; jqb starter.json '.version = 4'; cp "$tmp/before/starter.json" "$tmp/after/starter.json"
+line "an unchanged pack" "PASS 3 version: starter.json unchanged at v4"
+fresh; jqb starter.json '.version = 4'; jqa starter.json 'del(.version) | .aramhex_seq += 1'
+expect_fail "a new pack without a version" 3 files
+fresh; jqb starter.json 'del(.version)'; cp "$tmp/before/starter.json" "$tmp/after/starter.json"
+expect_pass "an unchanged pack from before versions" files
+line "an unchanged pack from before versions" "PASS 3 version: starter.json unchanged at v0"
+
 fresh
 rm "$tmp/after/reasons.json"
 expect_fail "a deleted file" 4 files
@@ -466,13 +483,13 @@ fresh
 jqa starter.json '.aramhex_seq += 101'
 expect_fail "an AramHex seq 101 up (a typo)" 8 files
 fresh
-jqa starter.json '.aramhex_seq += 100'
+jqa starter.json '.aramhex_seq += 100 | .version = (.version // 0) + 1'
 expect_pass "an AramHex seq exactly 100 up" files
 fresh
 jqa starter.json '.patch = "16.9"'
 expect_fail "the patch going back (16.23 -> 16.9)" 8 files
 fresh
-jqa starter.json '.patch = "16.100"'
+jqa starter.json '.patch = "16.100" | .version = (.version // 0) + 1'
 expect_pass "the patch going forward (16.23 -> 16.100)" files
 
 styles=$(jq '.styles | length' "$repo/data/styles.json")

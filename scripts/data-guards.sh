@@ -90,6 +90,8 @@
 #      <good-commit> from before them has none, so keep main's and cp it into "$good/data" before
 #      step 4 (the build and the tests need card-text.json; set inputs.json to {"inputs": ""} so the
 #      next check builds once).
+#      git checkout <good-commit> -- data also brings back the good commit's starter.json, so the
+#      tiers go back too. When only the list is bad, restore only the bad files.
 #      Augur refuses a play-style list or card reasons that keep under a quarter of the styles or
 #      lines it holds, and newer Augurs a list under a quarter of its champions. Guard 7 FAILs a
 #      publish that more than doubles them, so a rollback over one or two publishes stays inside
@@ -107,14 +109,14 @@
 #      published); expected.
 #      Then the versions against main's copy, the one installed apps hold:
 #        scripts/data-guards.sh files "$bad/data" data | grep ' 3 version'
-#      It must print three lines, all PASS (its other checks may FAIL: the patch or seq going back).
+#      It must print four lines, all PASS (its other checks may FAIL: the patch or seq going back).
 #      A FAIL means bump didn't run or didn't work, and no installed Augur would take the files.
 #      bump keeps a file's version ("matches HEAD: stays at v<n>") only when it isn't below main's;
 #      a file that matches main's but sits below it goes one above as well, so guard 3 passes for
 #      every file bump raised. A file it kept is main's content at main's version: if guard 3 still
 #      FAILs it ("changed but is v<n> (was v<n>)"), it is only in an older build's layout; take
-#      main's copy (git checkout "$base" -- data/styles.json data/icons.bin, or data/reasons.json)
-#      and check again.
+#      main's copy (git checkout "$base" -- data/styles.json data/icons.bin, data/reasons.json or
+#      data/starter.json) and check again.
 #      No lines? The check stopped at guard 4 or 5: one copy has a file the other lacks. Make
 #      "$bad/data" match (rm the file you git rm'd, cp the one the checkout brought back).
 #   5. cargo test --workspace (the shipped-data tests too, as in the refresh's step 5). Data an older
@@ -208,11 +210,18 @@ cap() {
   fi
 }
 
-# version_up <file>: a changed file must carry a higher version.
+# version_up <file> [<old default>]: a changed file must carry a higher version. starter.json from before
+# versions has none: its old version reads as the default given (0); a new copy without one still fails.
 version_up() {
   local old new
-  old=$(jq -r '.version' "$before/$1")
+  # An old copy that doesn't read is "none": the run goes on, and guard 7 reports the file.
+  old=$(jq -r --arg d "${2:-}" 'if has("version") then .version elif $d != "" then ($d | tonumber) else null end' "$before/$1") || old=none
   new=$(jq -r '.version' "$after/$1")
+  # A file with a default that didn't change passes whatever it carries: today's unversioned pack.
+  if [[ -n ${2:-} ]] && cmp -s "$before/$1" "$after/$1"; then
+    pass "3 version: $1 unchanged at v$old"
+    return
+  fi
   if ! is_number "$old" || ! is_number "$new"; then
     fail "3 version: $1 has no whole-number version (v$old -> v$new)"
   elif cmp -s "$before/$1" "$after/$1"; then
@@ -337,6 +346,7 @@ files_mode() {
 
   version_up styles.json
   version_up reasons.json
+  version_up starter.json 0
   local iv lv
   iv=$(icons_version "$after/icons.bin")
   lv=$(jq -r .version "$after/styles.json")
