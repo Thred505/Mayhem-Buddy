@@ -204,6 +204,7 @@ fn build(dir: &Path, args: &BuildArgs) -> Result<(), String> {
     let champion_rates = champion_rates::rates(&hero_stats);
 
     let mut pack = DataPack {
+        version: 0,
         patch: latest.patch.clone(),
         aramhex_seq: latest.seq,
         augments,
@@ -717,6 +718,7 @@ fn texts_cmd(dir: &Path, args: &[String]) -> Result<(), String> {
     let cd_base = cdragon::base_for(&folder);
     let list = |file| get(&cdragon::url(&cd_base, file), cdragon::MAX_BYTES);
     let pack = DataPack {
+        version: 0,
         patch: String::new(),
         aramhex_seq: 0,
         augments: cdragon::mayhem_augments(&list(cdragon::CHERRY)?, &list(cdragon::LISTS)?)?,
@@ -1008,6 +1010,7 @@ mod tier_spread_tests {
     fn the_tier_spread_counts_the_letters_that_came_from_fewer_games() {
         let aug = |id| Augment { id, name: format!("A{id}"), rarity: Rarity::Silver, tags: vec![] };
         let pack = DataPack {
+            version: 0,
             patch: "16.24".into(),
             aramhex_seq: 27,
             augments: (1..=5).map(aug).collect(),
@@ -1033,6 +1036,7 @@ mod champion_rates_tests {
     fn a_build_with_win_rates_for_under_nine_in_ten_champions_is_refused() {
         let champion = |id| Champion { id, name: format!("C{id}"), alias: format!("C{id}") };
         let mut pack = DataPack {
+            version: 0,
             patch: "16.24".into(),
             aramhex_seq: 30,
             augments: vec![],

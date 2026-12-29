@@ -460,6 +460,7 @@ pub fn path_styles() -> StylePack {
 pub fn pack() -> DataPack {
     let aug = |id, name: &str| Augment { id, name: name.into(), rarity: Rarity::Gold, tags: vec![] };
     DataPack {
+        version: 0,
         patch: "16.22".into(),
         aramhex_seq: 18,
         augments: vec![

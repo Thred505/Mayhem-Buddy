@@ -83,6 +83,10 @@ const TIER_CHARS: &[u8] = b"SABCD?-";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DataPack {
+    /// Rises by one with every change the Data Action publishes; Augur takes a downloaded pack only at a
+    /// higher version. 0: a pack from before versions, or one an Augur built for itself from AramHex.
+    #[serde(default)]
+    pub version: u64,
     /// AramHex patch the tiers come from, e.g. "16.22".
     pub patch: String,
     /// AramHex `latest.json` sequence number; higher is newer.
@@ -329,6 +333,53 @@ impl DataPack {
     }
 }
 
+/// How a pack shrank past `shrink_check`'s bars, with the counts; each caller words it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shrunk {
+    Tiers { now: usize, was: usize },
+    Augments { now: usize, was: usize },
+    Letters { now: usize, was: usize },
+}
+
+impl std::fmt::Display for Shrunk {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Shrunk::Tiers { now, was } => write!(f, "has tier rows for {now} champions, down from {was}"),
+            Shrunk::Augments { now, was } => write!(f, "has {now} augments, down from {was}"),
+            Shrunk::Letters { now, was } => write!(f, "has {now} lettered cells, down from {was}"),
+        }
+    }
+}
+
+/// A source that suddenly covers far fewer champions, augments or letters is broken, not news: tier rows under
+/// nine tenths of `old`'s, augments under half (only when `old` has tiers: a pack whose tiers were cleared is
+/// rebuilt on purpose), lettered cells under a tenth. A real pool rework of up to half the augments, or a thin
+/// first seq of a patch, passes. The Data build checks a new pack against the published one, and Augur a
+/// downloaded one against its own. Tighten these, never loosen them, while a release that downloads packs is
+/// among the old-loader legs: it refuses what its own copy of the rules refuses.
+pub fn shrink_check(new: &DataPack, old: &DataPack) -> Result<(), Shrunk> {
+    if new.tiers.len() * 10 < old.tiers.len() * 9 {
+        return Err(Shrunk::Tiers { now: new.tiers.len(), was: old.tiers.len() });
+    }
+    if !old.tiers.is_empty() && new.augments.len() * 2 < old.augments.len() {
+        return Err(Shrunk::Augments { now: new.augments.len(), was: old.augments.len() });
+    }
+    let (now, was) = (lettered_cells(new), lettered_cells(old));
+    if now * 10 < was {
+        return Err(Shrunk::Letters { now, was });
+    }
+    Ok(())
+}
+
+/// How many tier cells carry a letter from S to D, over every champion.
+pub fn lettered_cells(pack: &DataPack) -> usize {
+    pack.tiers
+        .values()
+        .flat_map(|row| row.chars())
+        .filter(|c| matches!(c, 'S' | 'A' | 'B' | 'C' | 'D'))
+        .count()
+}
+
 #[cfg(test)]
 pub(crate) fn sample_pack() -> DataPack {
     let aug = |id, name: &str, rarity, tags: &[&str]| Augment {
@@ -338,6 +389,7 @@ pub(crate) fn sample_pack() -> DataPack {
         tags: tags.iter().map(|t| t.to_string()).collect(),
     };
     DataPack {
+        version: 0,
         patch: "16.22".into(),
         aramhex_seq: 18,
         augments: vec![
@@ -678,5 +730,96 @@ mod tests {
         let json = sample_pack().to_json().replace("4+32:4995", &format!("4+32:4995 {euros}"));
         let e = DataPack::from_json(&json).unwrap_err();
         assert!(e.contains(&format!("bad pair \"{}…\"", "€".repeat(40))), "{e}");
+    }
+
+    #[test]
+    fn the_version_is_written_first_and_a_pack_without_one_reads_as_v0() {
+        let mut p = sample_pack();
+        p.version = 7;
+        let json = p.to_json();
+        assert!(json.starts_with("{\n  \"version\": 7,\n  \"patch\": "), "{}", &json[..60]);
+        assert_eq!(DataPack::from_json(&json).unwrap(), p);
+        let before_versions = json.replacen("  \"version\": 7,\n", "", 1);
+        assert_eq!(DataPack::from_json(&before_versions).unwrap().version, 0);
+    }
+
+    #[test]
+    fn a_pack_may_shrink_only_so_far_from_the_one_it_replaces() {
+        // sample_pack: 2 tier rows, 4 augments, 6 lettered cells (Annie S B, Wukong D A C B).
+        let old = sample_pack();
+        assert_eq!(shrink_check(&old, &old), Ok(()));
+        let mut fewer = old.clone();
+        fewer.tiers.remove(&62);
+        assert_eq!(shrink_check(&fewer, &old), Err(Shrunk::Tiers { now: 1, was: 2 }));
+        let mut cut = old.clone();
+        cut.augments.truncate(1);
+        assert_eq!(shrink_check(&cut, &old), Err(Shrunk::Augments { now: 1, was: 4 }));
+        let mut bare = old.clone();
+        bare.tiers.clear();
+        assert_eq!(
+            shrink_check(&cut, &bare),
+            Ok(()),
+            "a pack whose tiers were cleared is rebuilt on purpose"
+        );
+        let mut letterless = old.clone();
+        letterless.tiers = BTreeMap::from([(1, "????".to_string()), (62, "----".to_string())]);
+        assert_eq!(shrink_check(&letterless, &old), Err(Shrunk::Letters { now: 0, was: 6 }));
+        assert_eq!(lettered_cells(&old), 6);
+        assert_eq!(
+            Shrunk::Tiers { now: 1, was: 2 }.to_string(),
+            "has tier rows for 1 champions, down from 2"
+        );
+        assert_eq!(Shrunk::Augments { now: 1, was: 4 }.to_string(), "has 1 augments, down from 4");
+        assert_eq!(Shrunk::Letters { now: 0, was: 6 }.to_string(), "has 0 lettered cells, down from 6");
+    }
+
+    /// A pack with `rows` champions with tiers, `augments` augments, and one letter in each row's first cell.
+    fn shaped(rows: i64, augments: i64) -> DataPack {
+        let aug = |id| Augment { id, name: format!("a{id}"), rarity: Rarity::Gold, tags: vec![] };
+        let row =
+            |letter: bool| (if letter { "S" } else { "?" }).to_string() + &"?".repeat(augments as usize - 1);
+        DataPack {
+            version: 0,
+            patch: "16.24".into(),
+            aramhex_seq: 1,
+            augments: (1..=augments).map(aug).collect(),
+            champions: (1..=rows)
+                .map(|id| Champion { id, name: format!("c{id}"), alias: format!("c{id}") })
+                .collect(),
+            tiers: (1..=rows).map(|id| (id, row(true))).collect(),
+            rates: BTreeMap::new(),
+            spells: BTreeMap::new(),
+            champion_rates: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn the_shrink_bars_sit_exactly_at_nine_tenths_half_and_a_tenth() {
+        let old = shaped(10, 10); // 10 rows, 10 augments, 10 lettered cells
+        let rows = |n| {
+            let mut p = old.clone();
+            p.tiers.retain(|id, _| *id <= n);
+            p
+        };
+        assert_eq!(shrink_check(&rows(9), &old), Ok(()), "nine tenths of the rows pass");
+        assert_eq!(shrink_check(&rows(8), &old), Err(Shrunk::Tiers { now: 8, was: 10 }));
+        let augments = |n: usize| {
+            let mut p = old.clone();
+            p.augments.truncate(n);
+            p
+        };
+        assert_eq!(shrink_check(&augments(5), &old), Ok(()), "half the augments pass");
+        assert_eq!(shrink_check(&augments(4), &old), Err(Shrunk::Augments { now: 4, was: 10 }));
+        let letters = |n: i64| {
+            let mut p = old.clone();
+            for (id, t) in p.tiers.iter_mut() {
+                if *id > n {
+                    *t = "?".repeat(10);
+                }
+            }
+            p
+        };
+        assert_eq!(shrink_check(&letters(1), &old), Ok(()), "a tenth of the letters pass");
+        assert_eq!(shrink_check(&letters(0), &old), Err(Shrunk::Letters { now: 0, was: 10 }));
     }
 }

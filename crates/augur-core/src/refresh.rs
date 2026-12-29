@@ -6,7 +6,7 @@
 
 use crate::cache;
 use crate::fetch::{Fetch, text};
-use crate::pack::DataPack;
+use crate::pack::{self, DataPack, Shrunk};
 use crate::update::Step;
 use crate::{aramhex, cdragon, champion_rates, spell_pairs, styles, tiers};
 use std::collections::BTreeMap;
@@ -282,6 +282,7 @@ fn newer_pack(
     };
     let seq = latest.seq;
     let mut pack = DataPack {
+        version: 0,
         patch: latest.patch,
         aramhex_seq: seq,
         augments,
@@ -292,35 +293,22 @@ fn newer_pack(
         champion_rates: hero_stats.as_ref().map(champion_rates::rates).unwrap_or_default(),
     };
     pack.drop_unknown_tiers();
-    // A source that suddenly covers far fewer champions is broken, not news. Counted after the
-    // drop, so a cut-short champion list counts as fewer champions too.
-    if pack.tiers.len() * 10 < current.tiers.len() * 9 {
-        return Err(refuse(format!(
-            "AramHex seq {seq} has stats for {} listed champions, down from {}; keeping the old data",
-            pack.tiers.len(),
-            current.tiers.len()
-        )));
-    }
-    // The same idea for the augment list and the letters, with looser bars. These guards compare
-    // with the current data, so a refusal lasts until the next release (and, with the lists not
-    // fetched, the seq is remembered as refused): a cut-short list (under
-    // half the augments) or letterless stats (under a tenth of the letters) are caught, while a
-    // real pool rework of up to half the augments, or a thin first seq of a patch, passes. The
-    // augment guard applies only when the current pack has tiers (a pack whose tiers were cleared
-    // is rebuilt on purpose, and may change size).
-    if !current.tiers.is_empty() && pack.augments.len() * 2 < current.augments.len() {
-        return Err(refuse(format!(
-            "CommunityDragon's lists have {} augments, down from {}; keeping the old data",
-            pack.augments.len(),
-            current.augments.len()
-        )));
-    }
-    let (new_cells, old_cells) = (lettered_cells(&pack), lettered_cells(current));
-    if new_cells * 10 < old_cells {
-        return Err(refuse(format!(
-            "AramHex's stats give {new_cells} lettered cells, down from {old_cells}; keeping the old data"
-        )));
-    }
+    // `pack::shrink_check` holds the bars. Checked after the drop, so a cut-short champion list counts as
+    // fewer champions too. These guards compare with the current data, so a refusal lasts until the next
+    // release (and, with the lists not fetched, the seq is remembered as refused).
+    pack::shrink_check(&pack, current).map_err(|s| {
+        refuse(match s {
+            Shrunk::Tiers { now, was } => format!(
+                "AramHex seq {seq} has stats for {now} listed champions, down from {was}; keeping the old data"
+            ),
+            Shrunk::Augments { now, was } => format!(
+                "CommunityDragon's lists have {now} augments, down from {was}; keeping the old data"
+            ),
+            Shrunk::Letters { now, was } => {
+                format!("AramHex's stats give {now} lettered cells, down from {was}; keeping the old data")
+            }
+        })
+    })?;
     // Spell pairs are best-effort. When they failed, or cover far fewer champions, the current ones
     // stay (trimmed to the new champion list) and the tiers still update. Never an empty map: a
     // cache without spells would lose to a starter that has them.
@@ -367,15 +355,6 @@ fn newer_pack(
     pack.validate().map_err(refuse)?;
     let warnings: Vec<String> = [spells_warning, rates_warning].into_iter().flatten().collect();
     Ok((pack, (!warnings.is_empty()).then(|| warnings.join("; "))))
-}
-
-/// How many tier cells carry a letter from S to D, over every champion.
-fn lettered_cells(pack: &DataPack) -> usize {
-    pack.tiers
-        .values()
-        .flat_map(|row| row.chars())
-        .filter(|c| matches!(c, 'S' | 'A' | 'B' | 'C' | 'D'))
-        .count()
 }
 
 #[cfg(test)]
@@ -761,6 +740,7 @@ pub(crate) mod tests {
         assert_eq!(steps, newer.steps(&sample_pack()));
         assert_eq!(outcome, Outcome::Updated);
         assert_eq!(pack.aramhex_seq, 19);
+        assert_eq!(pack.version, 0, "a pack Augur builds for itself has no version");
         assert_eq!(pack.augments, sample_pack().augments);
         assert_eq!(pack.tier(1, 1002), Tier::S);
         assert_eq!(pack.tier(1, 1003), Tier::D);
