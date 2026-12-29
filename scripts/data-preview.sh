@@ -62,8 +62,8 @@ if [[ $tests == crates ]] && ! grep -q DATA_TESTS < <(git show "$commit:scripts/
   exit 2
 fi
 # Never a push, commit, tag or GitHub call: nothing on this path runs one. As a backstop, every git process
-# started from here pushes to origin or to GitHub only into a path that doesn't exist. It is set in the
-# environment, so no config file changes.
+# started from here pushes to origin or to GitHub, or to any remote's own push URL (after the base check, below),
+# only into a path that doesn't exist. It is set in the environment, so no config file changes.
 nopush=file:///nonexistent/the-data-preview-never-pushes
 n=${GIT_CONFIG_COUNT:-0}
 for prefix in "$(git remote get-url --push origin 2> /dev/null)" git@github.com: ssh://git@github.com/ https://github.com/; do
@@ -101,11 +101,19 @@ co="$w/checkout"
 made=false
 cleanup() {
   [[ $made == true ]] || return 0
+  if [[ ! -e $co/.git ]]; then
+    # The add made no checkout, or was cut short: nothing of git's to take off, unless it got as far as the list.
+    rm -rf "$co"
+    grep -qxF "worktree $co" < <(git worktree list --porcelain 2> /dev/null) && git worktree prune
+    made=false
+    return 0
+  fi
   if ! git worktree remove --force "$co" 2>> "$w/worktree.txt"; then
     echo "the scratch checkout didn't come off cleanly (git's line is in $w/worktree.txt); removing its dir" >&2
     rm -rf "$co"
+    # Only here: a prune drops every entry whose dir is gone, the person's own too.
+    git worktree prune 2>> "$w/worktree.txt"
   fi
-  git worktree prune 2>> "$w/worktree.txt"
   made=false
 }
 trap cleanup EXIT
@@ -118,9 +126,11 @@ echo "Data preview of $short on today's sources; work dir $w"
 [[ -z $rev && -n $(git status --porcelain) ]] && echo "Your uncommitted changes are not in what's judged."
 # The base: the run builds on GitHub's main as it is then.
 base_note=""
-# Never a prompt: batch-mode ssh unless the person has their own ssh command (env or core.sshCommand), which wins.
+# Never a prompt: batch-mode ssh unless the person has their own ssh (GIT_SSH_COMMAND, GIT_SSH or
+# core.sshCommand), which wins.
 ssh_cmd=${GIT_SSH_COMMAND:-}
-[[ -n $ssh_cmd || -n $(git config core.sshCommand) ]] || ssh_cmd="ssh -o BatchMode=yes -o ConnectTimeout=10"
+[[ -n $ssh_cmd || -n ${GIT_SSH:-} || -n $(git config core.sshCommand) ]] ||
+  ssh_cmd="ssh -o BatchMode=yes -o ConnectTimeout=10"
 # --foreground: a Ctrl-C reaches git at once (timeout otherwise runs it in a group of its own).
 if main=$(env GIT_TERMINAL_PROMPT=0 ${ssh_cmd:+"GIT_SSH_COMMAND=$ssh_cmd"} \
   timeout --foreground 30 git ls-remote origin refs/heads/main 2> /dev/null | cut -f1) &&
@@ -131,10 +141,18 @@ else
   base_note="Base: GitHub's main couldn't be read; not checked."
 fi
 [[ -z $base_note ]] || echo "$base_note"
+# A remote with a push URL of its own skips pushInsteadOf, so that URL is sent nowhere for any use. This comes
+# after the base check, the only read of a remote on this path: a push URL that is also the fetch URL then breaks
+# no read.
+while read -r _ url; do
+  export "GIT_CONFIG_KEY_$n=url.$nopush.insteadOf" "GIT_CONFIG_VALUE_$n=$url"
+  n=$((n + 1))
+done < <(git config --get-regexp '^remote\..*\.pushurl$')
+export GIT_CONFIG_COUNT=$n
 made=true # before the add: a signal right after it still removes the checkout (cleanup copes with no dir)
 if ! git worktree add --quiet --detach "$co" "$commit" > "$w/worktree.txt" 2>&1; then
   echo "couldn't check ${commit:0:7} out into $co:" >&2
-  cat "$w/worktree.txt" >&2
+  cat "$w/worktree.txt" >&2 2> /dev/null # unreadable when the work dir took no file
   exit 2
 fi
 pinned=$(sed -n 's/^ *toolchain: *//p' "$co/.github/workflows/data.yml" | head -1)

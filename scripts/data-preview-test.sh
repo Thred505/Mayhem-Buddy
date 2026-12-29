@@ -9,22 +9,24 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/.." && pwd)
 fix="$here/testdata/data-action"
 tmp=$(mktemp -d)
-lanes=() finished=""
-# groups: the lanes and the signal cases' previews, each a process group of its own.
-groups() { printf '%s\n' ${lanes[@]+"${lanes[@]}"} && cat "$tmp/groups" 2> /dev/null; }
-# On an exit before the end: stop the groups, TERM first so the scripts' own traps clean up, KILL what is left
-# after 3 s. Then the temp dir goes. Its stderr goes too, as bash reports each lane it stopped.
+finished=""
+# On an exit before the end: stop the lanes still running (bash's own list) and the signal cases' previews not
+# yet waited for (live.<pid>), each a process group of its own. One that has ended is never signalled, as its
+# number may be in use again. TERM first so the scripts' own traps clean up, KILL what is left after 3 s. Then
+# the temp dir goes. Its stderr goes too, as bash reports each lane it stopped.
 done_() {
-  local g i alive
+  local g i alive gs=()
   if [[ -z $finished ]]; then
-    for g in $(groups); do kill -TERM -- "-$g"; done
+    jobs -rp > "$tmp/running"
+    mapfile -t gs < <(cat "$tmp/running" "$tmp"/live.*)
+    for g in ${gs[@]+"${gs[@]}"}; do kill -TERM -- "-$g"; done
     for ((i = 0; i < 30; i++)); do
       alive=""
-      for g in $(groups); do kill -0 -- "-$g" && alive=1; done
+      for g in ${gs[@]+"${gs[@]}"}; do kill -0 -- "-$g" && alive=1; done
       [[ -n $alive ]] || break
       sleep 0.1
     done
-    for g in $(groups); do kill -KILL -- "-$g"; done
+    for g in ${gs[@]+"${gs[@]}"}; do kill -KILL -- "-$g"; done
   fi
   chmod -R u+rwx "$tmp"
   rm -rf "$tmp"
@@ -92,6 +94,9 @@ SH
 # gh: logs and fails; the preview makes no GitHub call, so the log stays empty.
 # shellcheck disable=SC2016 # the fake's own text, expanded when it runs
 printf '#!/usr/bin/env bash\necho "gh $*" >> "$FAKE_GHLOG"\nexit 1\n' > "$fakes/gh"
+# ssh: logs and fails, so a base check over ssh reads nothing and reaches no network.
+# shellcheck disable=SC2016 # the fake's own text, expanded when it runs
+printf '#!/usr/bin/env bash\necho "ssh $*" >> "${FAKE_SSHLOG:-/dev/null}"\nexit 255\n' > "$fakes/ssh"
 # git: logs each call's subcommand and the word after it, then runs the real git. FAKE_GIT_FAIL=<sub>-<next>
 # fails that one call.
 cat > "$fakes/git" << SH
@@ -187,7 +192,7 @@ commit() {
 }
 # run <name> [VAR=value...] [-- preview args...]: runs the preview in the clone with its own new work dir
 # (the last argument, unless the args end in a work dir already: NOWD=1). out.txt has both streams, code.txt
-# the exit code, w.txt the work dir. The caller's DATA_TESTS, GITHUB_*, AUGUR_DATA_BIN and git config env go.
+# the exit code, w.txt the work dir. The caller's DATA_TESTS, GITHUB_*, AUGUR_DATA_BIN, git config and ssh env go.
 run() {
   local d="$tmp/$1" vars=() k
   shift
@@ -199,7 +204,7 @@ run() {
   local args=("$@")
   [[ -n ${NOWD:-} ]] || args+=("$w")
   (cd "$d/repo/${SUBDIR:-}" && env -u DATA_TESTS -u GITHUB_REPOSITORY -u GH_TOKEN -u GITHUB_TOKEN -u AUGUR_DATA_BIN \
-    -u GIT_CONFIG_COUNT PATH="$fakes:$PATH" FAKE_LOG="$d/cargo.log" FAKE_PLACE_BIN=1 FAKE_IX="$tmp/ix" \
+    -u GIT_CONFIG_COUNT -u GIT_SSH -u GIT_SSH_COMMAND PATH="$fakes:$PATH" FAKE_LOG="$d/cargo.log" FAKE_PLACE_BIN=1 FAKE_IX="$tmp/ix" \
     FAKE_GITLOG="$d/git.log" FAKE_GHLOG="$d/gh.log" REAL_GIT="$real_git" CARGO_TARGET_DIR="$d/target" \
     ${vars[@]+"${vars[@]}"} bash "$d/repo/scripts/data-preview.sh" ${args[@]+"${args[@]}"} > "$d/out.txt" 2>&1
   echo $? > "$d/code.txt")
@@ -212,6 +217,13 @@ clean() {
   local d="$tmp/$1/repo"
   [[ -z $(git -C "$d" status --porcelain) ]] && git -C "$d" diff --quiet HEAD &&
     [[ $(git -C "$d" worktree list | wc -l) == 1 ]] && [[ ! -e $(wd "$1")/checkout ]]
+}
+# no_fetch <name>: the git log has the base check's one ls-remote and no fetch, pull, clone, ls-remote, submodule
+# or remote update after it. The push URLs' insteadOf is set after the base check, and would break a later read.
+no_fetch() {
+  awk 'seen && /^(fetch|pull|clone|ls-remote|submodule) |^remote update/ { bad = 1 }
+    /^ls-remote / { seen++ }
+    END { exit !(seen == 1 && !bad) }' "$tmp/$1/git.log"
 }
 
 # --- the cases: each a function on its own clone(s), named after its first one --------------------------
@@ -240,8 +252,9 @@ case_moved() {
   check "no push, commit or tag on the path" bash -c "! grep -E '^(push|commit) |^tag ' '$tmp/moved/git.log' | grep -v '^tag -l'"
   check "the path ran git (the log is real)" grep -q '^worktree add' "$tmp/moved/git.log"
   check "no gh call" test ! -s "$tmp/moved/gh.log"
-  check "a push from inside the preview fails" bash -c "[[ \$(cat '$tmp/moved/push.exit') != 0 ]]"
+  check "a push from inside the preview fails" bash -c "[[ -s '$tmp/moved/push.exit' && \$(cat '$tmp/moved/push.exit') != 0 ]]"
   check "and reached nothing" bash -c "[[ -z \$(git -C '$tmp/moved/origin.git' for-each-ref refs/heads/probe) ]]"
+  check "nothing fetches after the base check" no_fetch moved
   check "the script itself has no push, commit, tag or gh" bash -c "
     ! grep -vE '^[[:space:]]*#' '$here/data-preview.sh' | grep -E '\bgit (push|commit|tag )|(^|[^a-z_])gh '"
 }
@@ -308,12 +321,16 @@ case_rev() {
   check "crates on a script without DATA_TESTS: no work dir made" test ! -e "$(wd rev)"
 }
 
-# 7. Uncommitted changes aren't judged, and stay as they were.
+# 7. Uncommitted changes aren't judged, and stay as they were; so does a worktree of the person's whose dir is
+# gone for now (a prune would drop it).
 case_dirty() {
-  mk dirty && echo x > "$tmp/dirty/repo/untracked.txt" && run dirty
+  mk dirty && echo x > "$tmp/dirty/repo/untracked.txt" &&
+    "${g[@]}" -C "$tmp/dirty/repo" worktree add -q --detach "$tmp/dirty/away" && rm -rf "$tmp/dirty/away" && run dirty
   expect "a dirty tree: exit 0" "$(code dirty)" 0 "$(cat "$(out dirty)")"
   has "a dirty tree: says so" "$(out dirty)" "Your uncommitted changes are not in what's judged."
   check "a dirty tree: the file is still there" test -s "$tmp/dirty/repo/untracked.txt"
+  check "a worktree whose dir is gone: still listed" grep -qxF "worktree $tmp/dirty/away" \
+    <(git -C "$tmp/dirty/repo" worktree list --porcelain)
 }
 
 # 8. The work dir and the options.
@@ -346,6 +363,7 @@ case_wdir() {
     NOWD=1 run wdir -- "$tmp/wdir/ro"
     expect "a work dir it can't write: exit 2" "$(code wdir)" 2
     has "a work dir it can't write: says so" "$(out wdir)" "couldn't check"
+    lacks "a work dir it can't write: no scratch checkout to take off" "$(out wdir)" "didn't come off cleanly"
   fi
   check "the work dir cases: clean" bash -c "[[ -z \$(git -C '$tmp/wdir/repo' status --porcelain) && \$(git -C '$tmp/wdir/repo' worktree list | wc -l) == 1 ]]"
 }
@@ -393,12 +411,19 @@ os.execvp(sys.argv[1], sys.argv[1:])')
     FAKE_LOG="$d/cargo.log" FAKE_PLACE_BIN=1 FAKE_IX="$tmp/ix" CARGO_TARGET_DIR="$d/target" \
     FAKE_BUILD_MARKER="$d/marker" FAKE_BUILD_SLEEP=30 \
     bash scripts/data-preview.sh --force --tests crates "$d/w" > "$d/out.txt" 2>&1) &
-  local pid=$! i
-  echo "$pid" >> "$tmp/groups"
+  local pid=$! i code
+  echo "$pid" > "$tmp/live.$pid"
   for ((i = 0; i < 200; i++)); do [[ -e $d/marker ]] && break; sleep 0.1; done
-  kill "-$2" -- "-$pid"
+  # Sent only while its build runs, so the signal never goes to a group that has ended.
+  if [[ -e $d/marker ]]; then
+    kill "-$2" -- "-$pid"
+  else
+    not_ok "$2: the preview never reached its build" "$(cat "$d/out.txt")"
+  fi
   wait "$pid"
-  expect "$2: exit $3" "$?" "$3" "$(cat "$d/out.txt")"
+  code=$?
+  rm -f "$tmp/live.$pid"
+  expect "$2: exit $3" "$code" "$3" "$(cat "$d/out.txt")"
   has "$2: says so" "$d/out.txt" "interrupted; the scratch checkout is removed"
   check "$2: the scratch checkout is gone" bash -c "[[ ! -e '$d/w/checkout' && \$(git -C '$d/repo' worktree list | wc -l) == 1 ]]"
 }
@@ -481,6 +506,36 @@ case_lock() {
   expect "the first preview finishes" "$(code lock)" 0 "$(cat "$(out lock)")"
 }
 
+# 17. A remote with a push URL of its own: git skips pushInsteadOf for it, so that URL is sent nowhere too. It is
+# set after the base check, so the base, read from the same URL here, is still read.
+case_pushurl() {
+  mk pushurl && "${g[@]}" -C "$tmp/pushurl/repo" config remote.origin.pushurl "$tmp/pushurl/origin.git"
+  run pushurl FAKE_PUSH_PROBE="$tmp/pushurl/push.exit" -- --force --tests crates
+  expect "a push URL of its own: exit 0" "$(code pushurl)" 0 "$(cat "$(out pushurl)")"
+  check "a push URL of its own: a push from inside fails" bash -c "
+    [[ -s '$tmp/pushurl/push.exit' && \$(cat '$tmp/pushurl/push.exit') != 0 ]]"
+  check "a push URL of its own: and reached nothing" bash -c "
+    [[ -z \$(git -C '$tmp/pushurl/origin.git' for-each-ref refs/heads/probe) ]]"
+  lacks "a push URL of its own: the base is still read" "$(out pushurl)" "Base:"
+  check "a push URL of its own: nothing fetches after the base check" no_fetch pushurl
+}
+
+# 18. The base check over ssh never prompts: batch-mode ssh by default, and a GIT_SSH of the person's own is used
+# as it is. The ssh here is a fake, so nothing reaches a network; the git config files are left out, as one could
+# hold core.sshCommand.
+case_ssh() {
+  local d="$tmp/ssh"
+  mk ssh && "${g[@]}" -C "$d/repo" remote set-url origin ssh://git@example.invalid/x.git &&
+    printf '#!/usr/bin/env bash\necho "own $*" >> "%s"\nexit 255\n' "$d/own.log" > "$d/own-ssh" && chmod +x "$d/own-ssh"
+  run ssh GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 FAKE_SSHLOG="$d/ssh1.log"
+  expect "over ssh: exit 0" "$(code ssh)" 0 "$(cat "$(out ssh)")"
+  has "over ssh: not read here" "$(out ssh)" "Base: GitHub's main couldn't be read; not checked."
+  check "over ssh: batch mode" grep -q -- '-o BatchMode=yes' "$d/ssh1.log"
+  run ssh GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 FAKE_SSHLOG="$d/ssh2.log" GIT_SSH="$d/own-ssh"
+  check "a GIT_SSH of the person's own: used" test -s "$d/own.log"
+  check "a GIT_SSH of the person's own: no other ssh" test ! -e "$d/ssh2.log"
+}
+
 # --- the lanes ------------------------------------------------------------------------------------
 # lane <k> <case...>: runs the cases one after another in the background, in a process group of its own (so
 # done_ can stop it whole), and writes its counts to count.<k> and its lines to lane.<k>. The lanes are
@@ -496,13 +551,12 @@ lane() {
     for c in "$@"; do "case_$c"; done
     echo "$passed $failed" > "$tmp/count.$k"
   ) < /dev/null > "$tmp/lane.$k" 2>&1 &
-  lanes+=("$!")
   set +m
 }
 lane 1 stop compile dirty unread
-lane 2 same stale nolock
-lane 3 moved lock rev back
-lane 4 ahead stubs term hup int wdir
+lane 2 same stale nolock wdir
+lane 3 moved lock rev back ssh
+lane 4 ahead stubs term hup int pushurl
 wait
 for k in 1 2 3 4; do
   cat "$tmp/lane.$k"
