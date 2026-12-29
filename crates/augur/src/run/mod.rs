@@ -1134,7 +1134,8 @@ impl<'a> Runner<'a> {
 
     /// A second after a game's end, and after a Mayhem champion select, what memory is made of once more, with the
     /// overlay hidden and the spells window hidden at 1x1: the readings then compare game to game. Said only when
-    /// the system says both, as the game's end does.
+    /// the system says both, as the game's end does. A champion select that no game follows (a dodge, the lobby,
+    /// the client gone) says so then, and its walk says so too.
     fn say_walks(&mut self, env: &mut dyn Env, now: Instant) {
         for (champ, head) in
             [(false, "Memory a second after the game's end"), (true, "Memory after champion select")]
@@ -1144,6 +1145,11 @@ impl<'a> Runner<'a> {
                 continue;
             }
             *due = None;
+            let alone = champ && self.watcher.game().is_none();
+            if alone {
+                self.say("Champion select ended without a game");
+            }
+            let head = if alone { "Memory after a champion select without a game" } else { head };
             if let Some(mut m) = env.memory()
                 && let Some(held) = env.resources()
             {

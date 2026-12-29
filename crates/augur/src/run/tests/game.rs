@@ -987,6 +987,24 @@ fn a_game_that_starts_within_the_second_after_an_end_has_no_walk_after_that_end(
 }
 
 #[test]
+fn a_champion_select_that_ends_without_a_game_says_so_without_memory_figures_too() {
+    let dir = logs_dir("champ-alone");
+    let ocr = FakeOcr(Some(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv { lock: Some(lock()), ..FakeEnv::default() };
+    env.session("ChampSelect", 2400, 0);
+    tick_until(&mut r, &mut env, t0, 0, 3_000);
+    env.session("Lobby", 2400, 0);
+    let (left, _) = pass_when(&mut r, &mut env, t0, 3_000, |r| !r.champ_select);
+    tick_until(&mut r, &mut env, t0, left, left + 3_000);
+    let augur = read_log(&dir, "augur.log");
+    assert_eq!(augur.matches("Champion select ended without a game\n").count(), 1, "{augur}");
+    assert!(!augur.contains("Memory after"), "{augur}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_second_after_each_mayhem_champion_select_ends_memory_is_walked() {
     let dir = logs_dir("champ-walk");
     let ocr = FakeOcr(Some(vec![]));
@@ -1003,9 +1021,11 @@ fn a_second_after_each_mayhem_champion_select_ends_memory_is_walked() {
     let (left, next) = pass_when(&mut r, &mut env, t0, 3_000, |r| !r.champ_select);
     assert_eq!(next, left + 1_000);
     tick_until(&mut r, &mut env, t0, left, left + 8_000);
-    let line = crate::resources::walk_line("Memory after champion select", &first, &split());
+    // No game followed it: said, and so is its walk.
+    let line = crate::resources::walk_line("Memory after a champion select without a game", &first, &split());
     let augur = read_log(&dir, "augur.log");
-    assert_eq!(augur.matches("Memory after champion select").count(), 1, "{augur}");
+    assert_eq!(augur.matches("Champion select ended without a game\n").count(), 1, "{augur}");
+    assert_eq!(augur.matches("Memory after champion select").count(), 0, "{augur}");
     assert!(augur.contains(&line), "{augur}");
     // Champion select, then the game in the same read (GameStart counts as in game): the start line has the
     // walk with champion select's windows up, and the walk a second later is said in the game's loading.
@@ -1014,7 +1034,8 @@ fn a_second_after_each_mayhem_champion_select_ends_memory_is_walked() {
     env.session("GameStart", 2400, 78);
     tick_until(&mut r, &mut env, t0, left + 11_000, left + 20_000);
     let augur = read_log(&dir, "augur.log");
-    assert_eq!(augur.matches("Memory after champion select").count(), 2, "{augur}");
+    assert_eq!(augur.matches("Memory after champion select").count(), 1, "{augur}");
+    assert_eq!(augur.matches("Champion select ended without a game").count(), 1, "{augur}");
     let started = augur.rfind("Mayhem game started").expect("the game");
     assert!(augur.rfind("Memory after champion select").unwrap() > started, "{augur}");
     assert!(augur.contains(&crate::resources::start_line(&first, None, Some(&split()))), "{augur}");
@@ -1682,7 +1703,7 @@ fn a_second_after_the_end_the_holders_line_follows_the_walk_but_not_after_champi
     env.session("Lobby", 2400, 0);
     let (left, _) = pass_when(&mut r, &mut env, t0, 3_000, |r| !r.champ_select);
     tick_until(&mut r, &mut env, t0, left, left + 3_000);
-    assert!(read_log(&dir, "augur.log").contains("Memory after champion select"));
+    assert!(read_log(&dir, "augur.log").contains("Memory after a champion select without a game: "));
     assert_eq!(env.holders_asked, 0, "no scan after champion select");
     // A game and its end.
     let at = left + 3_000;
