@@ -454,11 +454,29 @@ struct Open {
 /// In the lobby after a game: the overlay's window only, with nothing on it.
 const OVERLAY_ONLY: Open = Open { overlay: true, spells: false, options: false, place: false };
 
+/// In the lobby after a game with spells on: the spells window kept too, hidden.
+const OVERLAY_AND_SPELLS: Open = Open { spells: true, ..OVERLAY_ONLY };
+
+/// The windows open at each game's end, as the app keeps them: the overlay's, and the spells
+/// window's from the first game with spells on (`spelled`).
+fn open_at_ends(spelled: &[bool]) -> Vec<Open> {
+    let mut kept = false;
+    spelled
+        .iter()
+        .map(|&s| {
+            kept |= s;
+            if kept { OVERLAY_AND_SPELLS } else { OVERLAY_ONLY }
+        })
+        .collect()
+}
+
 /// What the windows draw, shared with their passes as the app's `Shared` is. The test never holds
 /// its lock across a pass: the passes take it.
 struct Lobby {
     overlay: Overlay,
     spells: Option<LobbySpells>,
+    /// The spells window's viewport is kept (the app's `spells_kept`).
+    spells_kept: bool,
     options: Option<Options>,
     placer: Placer,
     /// The cursor in screen pixels, as `win::cursor()` gives it to the box's window.
@@ -482,6 +500,7 @@ impl Lobby {
         Lobby {
             overlay: Overlay::default(),
             spells: None,
+            spells_kept: false,
             options: None,
             placer: Placer::default(),
             cursor: None,
@@ -503,8 +522,9 @@ impl Lobby {
 }
 
 /// The main window's pass as the app's opens and keeps the others (`open_options`, `keep_overlay`,
-/// `keep_options`): a gear click opens Options; the overlay always; the spells window while there
-/// are spells; the Options window while it's open, and its box while it places the tracker before
+/// `keep_options`): a gear click opens Options; the overlay always; the spells window from the first
+/// champion select with spells on, kept between them (its window is always found here, and paints
+/// nothing without spells); the Options window while it's open, and its box while it places the tracker before
 /// a game. A window left out closes; Options' content and the box's pointer go with theirs. Each
 /// window's pass as the app's: the overlay's paint; Options' content and its `Life` (`options_pass`,
 /// with no work area to keep it in, as when Windows doesn't say, and without `watch`, which gives
@@ -533,7 +553,8 @@ fn keeper(lobby: Arc<Mutex<Lobby>>, icons: Arc<Mutex<ItemIcons>>) -> impl FnMut(
             if !shows {
                 l.placer = Placer::default();
             }
-            (l.spells.is_some(), l.open, l.life.builder(), shows)
+            l.spells_kept = augur_ui::shell::spells_kept(l.spells.is_some(), true, l.spells_kept);
+            (l.spells_kept, l.open, l.life.builder(), shows)
         };
         if spells {
             let (l, i) = (lobby.clone(), icons.clone());
@@ -617,7 +638,8 @@ const TRIED: Choice =
     Choice { tracker_size: 120, tracker_at: None, card_size: 80, card_look: CardLook::Clean };
 
 /// One game on monitor `m`, with each screen shown for two main passes: champion select (the
-/// spells window, and the bench's win rates on the overlay), then the spells window closing; the
+/// spells window, and the bench's win rates on the overlay), then the spells window hidden at the
+/// champion select's end, and kept; the
 /// game's card screens with their rerolls, each screen's pick block on a 1024x576 overlay and its
 /// four-card lines, and the dead panel; the game's end, nothing on the overlay. Then the lobby's
 /// Options round (`options_round`): game `g` even opens today's options and saves, odd opens
@@ -635,18 +657,23 @@ fn a_game(
     let client = GameRect { x: 0, y: 0, w: m.w, h: m.h };
     w.on(m);
     let champion = rng.pick(&d.champions);
-    let spelled = {
+    let (spelled, kept_before) = {
         let mut l = lobby.lock().unwrap();
+        let kept_before = l.spells_kept;
         l.frame = client;
         l.spells = LobbySpells::new(&d.pack, &d.styles, champion);
         let bench = bench::slots(client)
             .into_iter()
             .map(|slot| Label { slot, rate: 45.0 + (rng.next() % 100) as f32 / 10.0 });
         l.overlay = Overlay { client, bench: bench.collect(), ..Overlay::default() };
-        l.spells.is_some()
+        (l.spells.is_some(), kept_before)
     };
     w.passes(FRAMES, keep);
-    assert_eq!(w.is_open(spells_id()), spelled, "the spells window is open while there are spells");
+    assert_eq!(
+        w.is_open(spells_id()),
+        spelled || kept_before,
+        "the spells window is open while there are spells, and kept after"
+    );
     {
         let mut l = lobby.lock().unwrap();
         (l.spells, l.overlay) = (None, Overlay::default());
@@ -780,8 +807,8 @@ fn close_options(w: &mut Viewports, keep: &mut dyn FnMut(&mut egui::Ui), lobby: 
 }
 
 /// Each game's end holds the same as the last game's of the first pass: the windows opened and
-/// closed (the spells window, Options and its box), and Options' Save and Cancel, add nothing. It
-/// would catch a window that stays open, egui keeping state per opening, and Options or the box
+/// closed (Options and its box) or kept hidden (the spells window), and Options' Save and Cancel,
+/// add nothing. It would catch a window that stays open, egui keeping state per opening, and Options or the box
 /// keeping content past their close. Measured: 4 entries in egui's store at every end, the atlas
 /// 16384 x 64, 54 textures; the second pass's ends from 2.3 KB under to 0.7 KB over the first's
 /// last, with no trend (a debug build, about 2 s). The swing is the card
@@ -795,22 +822,21 @@ fn the_windows_hold_nothing_new_over_twelve_games_of_opening_and_closing_them() 
     let mut keep = keeper(lobby.clone(), Arc::new(Mutex::new(icons)));
     let mut w = Viewports::new();
     // Made up front: their own growth would count.
-    let mut passes = [Vec::with_capacity(12), Vec::with_capacity(12)];
-    let mut spelled = 0;
+    let (mut passes, mut spelled) =
+        ([Vec::with_capacity(12), Vec::with_capacity(12)], Vec::with_capacity(24));
     w.pass(&mut keep);
     for ends in &mut passes {
         let mut rng = Rng(SEED);
         for g in 0..12 {
-            spelled += usize::from(a_game(&mut w, &mut keep, &lobby, &d, &mut rng, HD, g));
+            spelled.push(a_game(&mut w, &mut keep, &lobby, &d, &mut rng, HD, g));
             ends.push(w.end());
         }
     }
-    assert!(spelled > 0, "no champion had spells: the spells window never opened");
+    assert!(spelled.contains(&true), "no champion had spells: the spells window never opened");
     let [first, again] = passes;
-    assert!(
-        first.iter().chain(&again).all(|e| e.open == OVERLAY_ONLY),
-        "a window stayed open at a game's end: {first:?} {again:?}"
-    );
+    for (g, (end, want)) in first.iter().chain(&again).zip(open_at_ends(&spelled)).enumerate() {
+        assert_eq!(end.open, want, "game {}: the windows open at its end: {first:?} {again:?}", g + 1);
+    }
     let made = first[11];
     let grew = again.iter().map(|e| e.held - made.held).max().unwrap();
     assert!(grew <= AGAIN_BOUND, "{grew} more bytes held in the same games again: {first:?} {again:?}");
@@ -970,23 +996,25 @@ const MONITORS: [Monitor; 9] = [
 ];
 
 /// Soak A's game once on each of `monitors`, every window at the monitor's scale, `rounds` times:
-/// each round's ends, and the item icons in the file.
-fn games_on(monitors: &[Monitor], rounds: usize) -> (Vec<Vec<Left>>, usize) {
+/// each round's ends, whether each game had spells on (every round's in turn), and the item icons
+/// in the file.
+fn games_on(monitors: &[Monitor], rounds: usize) -> (Vec<Vec<Left>>, Vec<bool>, usize) {
     let (d, icons) = Data::new();
     let lobby = Arc::new(Mutex::new(Lobby::new()));
     let mut keep = keeper(lobby.clone(), Arc::new(Mutex::new(icons)));
     let mut w = Viewports::new();
     // Made up front: their own growth would count.
     let mut ends: Vec<Vec<Left>> = (0..rounds).map(|_| Vec::with_capacity(monitors.len())).collect();
+    let mut spelled = Vec::with_capacity(rounds * monitors.len());
     w.pass(&mut keep);
     for round in &mut ends {
         let mut rng = Rng(SEED);
         for (k, &m) in monitors.iter().enumerate() {
-            a_game(&mut w, &mut keep, &lobby, &d, &mut rng, m, k);
+            spelled.push(a_game(&mut w, &mut keep, &lobby, &d, &mut rng, m, k));
             round.push(w.end());
         }
     }
-    (ends, d.in_file)
+    (ends, spelled, d.in_file)
 }
 
 /// Soak A's game once on each of the nine monitors, every window at the monitor's scale, then the
@@ -999,12 +1027,11 @@ fn games_on(monitors: &[Monitor], rounds: usize) -> (Vec<Vec<Left>>, usize) {
 /// 100 %).
 #[test]
 fn three_resolutions_at_three_scales_hold_nothing_new_the_second_time() {
-    let (rounds, in_file) = games_on(&MONITORS, 2);
+    let (rounds, spelled, in_file) = games_on(&MONITORS, 2);
     let [first, again] = [&rounds[0], &rounds[1]];
-    assert!(
-        first.iter().chain(again).all(|e| e.open == OVERLAY_ONLY),
-        "a window stayed open at a game's end: {first:?} {again:?}"
-    );
+    for (g, (end, want)) in first.iter().chain(again).zip(open_at_ends(&spelled)).enumerate() {
+        assert_eq!(end.open, want, "game {}: the windows open at its end: {first:?} {again:?}", g + 1);
+    }
     let made = *first.last().unwrap();
     assert!(made.textures <= 1 + in_file, "{} textures, {in_file} icons: {first:?}", made.textures);
     let grew = again.iter().map(|e| e.held - made.held).max().unwrap();

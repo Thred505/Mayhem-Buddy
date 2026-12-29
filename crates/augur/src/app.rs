@@ -2,10 +2,10 @@
 //! (`augur_ui::shell`); the overlay window, which exists from the start and stays hidden while it
 //! has nothing to show, for the game's marks over League and, in a Mayhem champion select, for the
 //! bench's win rates over the League client; in a Mayhem champion select the spells window beside
-//! the League client (`spells_window`); and, from the main window's gear, the Options window
-//! (`augur_ui::options`). The startup update and the game-following loop run on their own threads
-//! and publish into `Shared`. The player's options are read once before them, and saved by a thread
-//! of their own (`settings_file`).
+//! the League client (`spells_window`), made at the first one and kept, hidden, between them; and,
+//! from the main window's gear, the Options window (`augur_ui::options`). The startup update and
+//! the game-following loop run on their own threads and publish into `Shared`. The player's options
+//! are read once before them, and saved by a thread of their own (`settings_file`).
 
 use crate::exclude::Exclusion;
 use crate::main_window::{self, GameMinimize};
@@ -152,7 +152,7 @@ pub fn run(
             // Filled from `Shared.icons` by the overlay window's and the spells window's passes;
             // both draw with them.
             let icons = shell.icons();
-            let (minimize, spells_shown) = (GameMinimize::default(), false);
+            let (minimize, spells_kept, spells_lobby) = (GameMinimize::default(), false, false);
             let options_state = Arc::new(Mutex::new(OptionsState { life: Life::new(icon), content: None }));
             Ok(Box::new(App {
                 shell,
@@ -164,7 +164,8 @@ pub fn run(
                 log,
                 games,
                 minimize,
-                spells_shown,
+                spells_kept,
+                spells_lobby,
                 saver,
                 options: options_state,
                 options_shown: false,
@@ -182,7 +183,7 @@ struct App {
     shell: Shell,
     shared: Arc<Mutex<Shared>>,
     overlay: Arc<Mutex<OverlayState>>,
-    /// The spells window, while a Mayhem champion select has spells to show.
+    /// The spells window, from the first Mayhem champion select with spells to show.
     spells: Arc<Mutex<SpellsWindow>>,
     /// The item and spell icons' textures, loaded by the overlay window's or the spells window's
     /// passes, and drawn with by both.
@@ -194,8 +195,10 @@ struct App {
     games: Arc<AtomicU64>,
     /// Which of them this window has minimized for, or left minimized.
     minimize: GameMinimize,
-    /// Whether this window's last pass showed the spells window.
-    spells_shown: bool,
+    /// Whether this window's last pass kept the spells window's viewport.
+    spells_kept: bool,
+    /// Whether a champion select's lobby was up at the last `logic`.
+    spells_lobby: bool,
     /// Saves the player's options, on its own thread.
     saver: Saver,
     /// The Options window: its life, and its content while it's open.
@@ -232,9 +235,15 @@ impl eframe::App for App {
         };
         // The spells window and the Options window come and go only in this window's pass: ask for
         // one when it's due.
-        if lobby != self.spells_shown || options_open != self.options_shown {
+        if lobby != self.spells_lobby || options_open != self.options_shown {
             main_window::ask_for_a_pass(ctx);
         }
+        // The champion select's end hides the spells window here, on the UI thread, before any
+        // pass, so it never waits for a pass of its own to go.
+        if self.spells_lobby && !lobby {
+            lock(&self.spells).lobby_ended();
+        }
+        self.spells_lobby = lobby;
         // An Options window that never came is left out, so the gear can try again; augur.log hears
         // of it once a run.
         let mut options = lock(&self.options);
@@ -330,11 +339,15 @@ impl App {
         ctx.show_viewport_deferred(overlay_id(), overlay_viewport(), move |ui, _| {
             overlay_pass(ui, &shared, &overlay, &icons);
         });
-        // The spells window only while there are spells to show: a pass that leaves it out has
-        // egui close it, and its GL memory goes with it.
+        // The spells window from the first champion select on: a pass that leaves it out has egui
+        // close it, so it's kept, hidden at 1x1 between champion selects, rather than made and closed
+        // each time (the GL driver keeps a little of every window made). One that never came is left
+        // out at its champion select's end.
         let lobby = Shared::lock(&self.shared).lobby.is_some();
-        if lobby {
-            if !self.spells_shown {
+        let found = lock(&self.spells).found();
+        let keep = augur_ui::shell::spells_kept(lobby, found, self.spells_kept);
+        if keep {
+            if !self.spells_kept {
                 crate::counts::window_made();
             }
             let (shared, spells, icons) = (self.shared.clone(), self.spells.clone(), self.icons.clone());
@@ -351,7 +364,7 @@ impl App {
         } else {
             lock(&self.spells).forget();
         }
-        self.spells_shown = lobby;
+        self.spells_kept = keep;
     }
 
     /// The gear: the Options window opens on this window, its content made from the options and the
@@ -874,7 +887,7 @@ impl AppWindows for Windows {
     }
 
     /// The spells window redraws; the main window only when the lobby comes or goes, as its pass
-    /// makes or closes the spells window.
+    /// keeps the spells window and its `logic` hides it at the lobby's end.
     fn lobby(&mut self, lobby: Option<&Lobby>) {
         let came_or_went = {
             let mut shared = Shared::lock(&self.shared);

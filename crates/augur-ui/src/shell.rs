@@ -78,11 +78,19 @@ pub fn spells_id() -> ViewportId {
     ViewportId::from_hash_of("augur-spells")
 }
 
-/// The spells window, made only while a Mayhem champion select has spells to show: see-through
-/// around its ground, clickable (not click-through), always on top, never active, off the taskbar
-/// (`side_viewport`).
+/// The spells window, made at the first Mayhem champion select and kept, hidden, between them
+/// (`spells_kept`): see-through around its ground, clickable (not click-through), always on top,
+/// never active, off the taskbar (`side_viewport`).
 pub fn spells_viewport() -> ViewportBuilder {
     side_viewport(SPELLS_TITLE, false)
+}
+
+/// Whether the spells window's viewport is kept on this pass. It's made at the first Mayhem
+/// champion select. Then it's kept, hidden at 1x1 between champion selects, while its window is
+/// found and kept from the focus. One that never came, or that has to stay hidden, is left out
+/// once its champion select ends (egui closes it), so the next champion select makes a new one.
+pub fn spells_kept(lobby: bool, found: bool, kept: bool) -> bool {
+    lobby || (kept && found)
 }
 
 /// The box window's title: not "Augur" (the one-Augur guard), nor another window's.
@@ -1548,6 +1556,24 @@ mod spells_window_tests {
         assert_ne!(SPELLS_TITLE, OVERLAY_TITLE);
         assert_ne!(SPELLS_TITLE, "Augur", "the one-Augur guard looks for the main window by its title");
         assert_ne!(spells_id(), overlay_id());
+    }
+
+    #[test]
+    fn the_spells_window_is_kept_from_its_first_champion_select_while_its_window_is_found() {
+        // (lobby, found, kept last pass) -> kept this pass
+        let table = [
+            ((false, false, false), false), // no champion select yet: none made
+            ((true, false, false), true),   // the first champion select makes it
+            ((true, false, true), true),    // still being looked for
+            ((true, true, true), true),     // shown beside the client
+            ((false, true, true), true),    // the champion select ended: kept, hidden
+            ((false, false, true), false),  // it never came, or can't be kept from the focus: left out
+            ((true, true, false), true),
+            ((false, true, false), false),
+        ];
+        for ((lobby, found, kept), want) in table {
+            assert_eq!(spells_kept(lobby, found, kept), want, "lobby {lobby}, found {found}, kept {kept}");
+        }
     }
 
     #[test]

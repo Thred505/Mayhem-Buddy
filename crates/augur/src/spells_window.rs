@@ -51,12 +51,28 @@ impl SpellsWindow {
         }
     }
 
-    /// The window is gone with the lobby (egui closes a viewport a pass leaves out): forget it, so
-    /// the next champion select finds its new one.
+    /// The window is gone with its viewport (one that never came, left out at its champion select's
+    /// end): forget it, so the next champion select finds its new one.
     pub fn forget(&mut self) {
         if self.side.looked() {
             *self = SpellsWindow::new(self.log.clone());
         }
+    }
+
+    /// Its window was found and kept from the focus: it's kept, hidden, between champion selects.
+    pub fn found(&self) -> bool {
+        self.side.window.is_some()
+    }
+
+    /// The champion select ended: hide the window now (shrunk to 1x1, as between placements), drop the
+    /// pointer's state and a click in flight, and say a refused place again at the next one.
+    pub fn lobby_ended(&mut self) {
+        if let Some(window) = self.side.window.as_mut() {
+            window.hide();
+        }
+        (self.press, self.rows, self.painted) = (RowPress::default(), Vec::new(), Vec::new());
+        self.in_flight.clear();
+        self.place_said = false;
     }
 
     /// The window isn't found yet: eframe may be making it in this pass.

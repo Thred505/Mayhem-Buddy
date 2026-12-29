@@ -1129,8 +1129,8 @@ impl<'a> Runner<'a> {
     }
 
     /// A second after a game's end, and after a Mayhem champion select, what memory is made of once more, with the
-    /// overlay or the spells window gone: the readings then compare game to game. Said only when the system says
-    /// both, as the game's end does.
+    /// overlay hidden and the spells window hidden at 1x1: the readings then compare game to game. Said only when
+    /// the system says both, as the game's end does.
     fn say_walks(&mut self, env: &mut dyn Env, now: Instant) {
         for (champ, head) in
             [(false, "Memory a second after the game's end"), (true, "Memory after champion select")]
