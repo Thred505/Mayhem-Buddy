@@ -97,6 +97,12 @@ impl Env for WinEnv {
     fn memory(&mut self) -> Option<crate::resources::Memory> {
         Some(super::memory())
     }
+    fn counts(&mut self) -> Option<crate::counts::Counts> {
+        Some(crate::counts::now())
+    }
+    fn allocation(&mut self, base: usize) -> Option<crate::walk::AllocRead> {
+        Some(super::allocation(base))
+    }
     fn trim_heaps(&mut self) -> Result<std::time::Duration, String> {
         super::trim_heaps()
     }

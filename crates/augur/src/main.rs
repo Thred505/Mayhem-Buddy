@@ -34,8 +34,7 @@ mod exclude;
 mod heap;
 #[cfg(test)]
 mod ui_soak;
-// The GL driver's memory, followed as the windows work; the Windows side reads. On Linux its tests only.
-#[cfg_attr(not(windows), allow(dead_code))]
+// The GL driver's memory, followed as the windows work.
 mod gl_mem;
 // The DLL scan's counting and its line; the Windows side reads. On Linux its tests only.
 #[cfg_attr(not(windows), allow(dead_code))]

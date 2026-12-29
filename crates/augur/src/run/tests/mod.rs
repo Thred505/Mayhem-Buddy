@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 
 mod client;
 mod game;
+mod gl;
 mod idle;
 mod labels;
 mod overlay;
@@ -95,6 +96,11 @@ pub struct FakeEnv {
     pub spans: Vec<Option<crate::holders::Span>>,
     /// What `outside_dlls` returns.
     pub outside: Option<(Vec<String>, Duration)>,
+    /// What `counts` returns: the windows' work so far, as the test moves it.
+    pub counts: Option<crate::counts::Counts>,
+    /// What `allocation` returns, for any base, and how many times it was asked.
+    pub arena: Option<crate::walk::AllocRead>,
+    pub arena_reads: u32,
 }
 
 /// A game clock that runs with this PC's: `clock` s into the game at `from`, and what the answers'
@@ -264,6 +270,13 @@ impl Env for FakeEnv {
     }
     fn outside_dlls(&mut self) -> Option<(Vec<String>, Duration)> {
         self.outside.clone()
+    }
+    fn counts(&mut self) -> Option<crate::counts::Counts> {
+        self.counts
+    }
+    fn allocation(&mut self, _base: usize) -> Option<crate::walk::AllocRead> {
+        self.arena_reads += 1;
+        self.arena
     }
 }
 

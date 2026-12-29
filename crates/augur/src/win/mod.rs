@@ -221,7 +221,6 @@ pub fn trim_heaps() -> Result<std::time::Duration, String> {
 /// heap is summarised: another component's heap may be unserialised, or destroyed while it's read.
 pub fn memory() -> crate::resources::Memory {
     use crate::resources::Memory;
-    use windows::Win32::System::Memory::MEM_COMMIT;
     use windows::Win32::System::ProcessStatus::{
         K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2,
     };
@@ -230,15 +229,7 @@ pub fn memory() -> crate::resources::Memory {
     let mut m = Memory::default();
     // Every region into the walk's numbers.
     let mut walk = crate::walk::Walk::default();
-    regions(|r| {
-        walk.add(&crate::walk::Region {
-            base: r.BaseAddress.addr(),
-            alloc: r.AllocationBase.addr(),
-            size: r.RegionSize as u64,
-            committed: r.State == MEM_COMMIT,
-            kind: kind_of(r),
-        });
-    });
+    regions(|r| walk.add(&region_of(r)));
     let (heaps, process, count) = heap_list();
     let walked = walk.finish(&heaps, process);
     (m.private, m.largest, m.big, m.found) = (walked.private, walked.largest, walked.big, walked.found);
@@ -268,20 +259,50 @@ pub fn memory() -> crate::resources::Memory {
 
 /// Every region of this process's address space, from address 0 while Windows answers, in order.
 pub(crate) fn regions(mut f: impl FnMut(&windows::Win32::System::Memory::MEMORY_BASIC_INFORMATION)) {
+    regions_from(0, |r| {
+        f(r);
+        true
+    });
+}
+
+/// The regions of this process's address space from `start`, in order, while Windows answers and `f`
+/// says go on.
+pub(crate) fn regions_from(
+    start: usize,
+    mut f: impl FnMut(&windows::Win32::System::Memory::MEMORY_BASIC_INFORMATION) -> bool,
+) {
     use windows::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
-    let mut at = 0usize;
+    let mut at = start;
     loop {
         let mut region = MEMORY_BASIC_INFORMATION::default();
         let size = std::mem::size_of::<MEMORY_BASIC_INFORMATION>();
         let at_ptr = std::ptr::without_provenance::<core::ffi::c_void>(at);
-        if unsafe { VirtualQuery(Some(at_ptr), &mut region, size) } == 0 {
+        if unsafe { VirtualQuery(Some(at_ptr), &mut region, size) } == 0 || !f(&region) {
             return;
         }
-        f(&region);
         match region.BaseAddress.addr().checked_add(region.RegionSize) {
             Some(next) if next > at => at = next,
             _ => return,
         }
+    }
+}
+
+/// The allocation that starts at `base`, read from there to its end (`walk::Committed`).
+pub fn allocation(base: usize) -> crate::walk::AllocRead {
+    let mut c = crate::walk::Committed::new(base);
+    regions_from(base, |r| c.add(&region_of(r)));
+    c.finish()
+}
+
+/// A VirtualQuery region as the walk takes it.
+fn region_of(r: &windows::Win32::System::Memory::MEMORY_BASIC_INFORMATION) -> crate::walk::Region {
+    use windows::Win32::System::Memory::MEM_COMMIT;
+    crate::walk::Region {
+        base: r.BaseAddress.addr(),
+        alloc: r.AllocationBase.addr(),
+        size: r.RegionSize as u64,
+        committed: r.State == MEM_COMMIT,
+        kind: kind_of(r),
     }
 }
 

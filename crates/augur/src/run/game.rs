@@ -196,6 +196,9 @@ impl<'a> Runner<'a> {
         if let Some(held) = before {
             self.say(&crate::resources::start_line(&held, self.last_end.as_ref(), walk.as_ref()));
         }
+        // What the GL driver's memory did since the last line: champion select's, mostly.
+        let n = if again { self.games } else { self.games + 1 };
+        self.say_gl(env, now, &format!("before game {n}{}", if again { " again" } else { "" }));
         // This game's OCR engine, made now, in the loading screen, so its first cards are read
         // warm: none is held between games (`game_ended`), except one a lost session's end kept for
         // the same game (above).
@@ -338,6 +341,8 @@ impl<'a> Runner<'a> {
             // game's start.
             self.ocr.release();
         }
+        // Said with or without the lines above: the driver's memory is read apart from them.
+        self.say_gl(env, now, &format!("game {}", self.games));
         // The same game may start again (`again`): it goes on from its picks.
         let (tracker, counts) =
             (std::mem::take(&mut self.game.tracker), std::mem::take(&mut self.game.counts));

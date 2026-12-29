@@ -64,6 +64,38 @@ struct Counted {
     client_reads: usize,
     lobby_shown: Option<Option<Lobby>>,
     lobbies: Vec<Option<Lobby>>,
+    /// The GL driver, when the test turns it on (`see_gl_windows`).
+    gl: Option<Gl>,
+}
+
+/// The GL driver as the soaks have it: each `counts` call is a pass, each champion select's end a
+/// window made, and its arena grows 16 KB a pass from 31 MB of its 1024 MB.
+#[derive(Default)]
+struct Gl {
+    counts: crate::counts::Counts,
+    champ_select: bool,
+}
+
+const GL_ARENA: usize = 0x6000_0000;
+
+/// The windows' reading as `app_loop` takes it, holding the arena the model grows, and the model on.
+fn see_gl_windows(r: &mut Runner, e: &mut Counted) {
+    let arena =
+        crate::walk::Allocation { base: GL_ARENA, committed: 31 << 20, reserved: 1024 << 20, heap: None };
+    r.see_memory(&mut Memory { found: vec![arena], ..Memory::default() }, ReadAt::Windows);
+    e.gl = Some(Gl::default());
+}
+
+/// Every GL line's "the slowest … ms" is under 1 ms.
+fn gl_reads_quick(dir: &Path) {
+    let augur = read_log(dir, "augur.log");
+    let slowest: Vec<f64> = augur
+        .lines()
+        .filter(|l| l.contains("GL driver memory, "))
+        .filter_map(|l| l.split("the slowest ").nth(1)?.strip_suffix(" ms")?.parse().ok())
+        .collect();
+    assert!(!slowest.is_empty(), "no GL line with its reads");
+    assert!(slowest.iter().all(|&ms| ms < 1.0), "{slowest:?}");
 }
 
 /// `Counted` whose system says what it holds, so each game's start and end say their memory lines.
@@ -181,6 +213,21 @@ impl Env for Counted {
     }
     fn holders(&mut self, span: Option<crate::holders::Span>) -> Option<crate::holders::Holders> {
         self.env.holders(span)
+    }
+    fn counts(&mut self) -> Option<crate::counts::Counts> {
+        let Some(gl) = self.gl.as_mut() else { return self.env.counts() };
+        let champ_select =
+            self.env.lcu.get(SESSION).is_some_and(|(_, body)| body.contains("\"ChampSelect\""));
+        gl.counts.passes += 1;
+        if std::mem::replace(&mut gl.champ_select, champ_select) && !champ_select {
+            gl.counts.windows += 1;
+        }
+        Some(gl.counts)
+    }
+    fn allocation(&mut self, base: usize) -> Option<crate::walk::AllocRead> {
+        let Some(gl) = &self.gl else { return self.env.allocation(base) };
+        let committed = (31 << 20) + gl.counts.passes * (16 << 10);
+        Some(crate::walk::AllocRead::Held { committed, reserved: 1024 << 20 })
     }
 }
 
@@ -1206,6 +1253,7 @@ fn fifty_games_with_restarts_stay_bounded() {
     let mut r = Runner::new(&ocr, soak_pack(), &dir, t0);
     r.swap_styles(super::tests::styles(), "built in", &[]);
     let mut e = with_memory();
+    see_gl_windows(&mut r, &mut e);
     let (cards, w, h) = capture_of(&screen_sized(480, 270, true));
     let empty = capture_of(&screen_sized(480, 270, false)).0;
     // A reroll changes the middle title.
@@ -1304,9 +1352,10 @@ fn fifty_games_with_restarts_stay_bounded() {
     // 210 for `Trim at the game's end`, 590 for `Memory after the trim` and 590 for `Memory a second
     // after the game's end` (628, 117, 186, 174, 581 and 580 measured, each walk with its five
     // largest allocations and the counts so far), 220 for `Memory holders` (217 measured, with
-    // nothing grown), and 160 for `Cards hidden: …` and `Mouse hook: …`, measured on their short
-    // forms (no hide, no mouse events: 40 and 58).
-    let most = 2304 + 80 + 170 + 80 + 630 + 120 + 190 + 210 + 590 + 590 + 220 + 160;
+    // nothing grown), 160 for `Cards hidden: …` and `Mouse hook: …`, measured on their short
+    // forms (no hide, no mouse events: 40 and 58), and 280 for `GL driver memory, before game N`
+    // and 280 for `GL driver memory, game N` (273 and 269 measured, the arena past 100 MB).
+    let most = 2304 + 80 + 170 + 80 + 630 + 120 + 190 + 210 + 590 + 590 + 220 + 160 + 280 + 280;
     for restart in [false, true] {
         let kind: Vec<(u64, u64)> =
             growth.iter().copied().filter(|(g, _)| (g % 10 == 0) == restart).collect();
@@ -1318,6 +1367,7 @@ fn fifty_games_with_restarts_stay_bounded() {
             );
         }
     }
+    gl_reads_quick(&dir);
     no_api_trouble(&dir);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1361,6 +1411,7 @@ fn the_loop_s_heap_is_flat_over_twelve_games() {
     let mut r = Runner::new(&ocr, soak_pack(), &dir, t0);
     r.swap_styles(super::tests::styles(), "built in", &[]);
     let mut e = with_memory();
+    see_gl_windows(&mut r, &mut e);
     let (cards, w, h) = capture_of(&screen_sized(480, 270, true));
     let empty = capture_of(&screen_sized(480, 270, false)).0;
     let rerolled = retitled(&cards, w, h, 255);
@@ -1418,6 +1469,7 @@ fn the_loop_s_heap_is_flat_over_twelve_games() {
     // to 100 B.
     let grew = held[11] - held[2];
     assert!(grew <= 1024, "{grew} more bytes held after game 12 than after game 3: {held:?}");
+    gl_reads_quick(&dir);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2127,6 +2179,7 @@ fn the_loop_s_heap_is_flat_over_twelve_games_with_champion_select_swaps_and_opti
     r.swap_styles(super::tests::styles(), "built in", &[]);
     r.swap_reasons(reasons(0), "built in");
     let mut e = Counted { shown: Some(Overlay::default()), lobby_shown: Some(None), ..with_memory() };
+    see_gl_windows(&mut r, &mut e);
     e.env.client = Some(super::tests::CLIENT_WINDOW);
     let (cards, w, h) = capture_of(&screen_sized(480, 270, true));
     let empty = capture_of(&screen_sized(480, 270, false)).0;
@@ -2197,16 +2250,26 @@ fn the_loop_s_heap_is_flat_over_twelve_games_with_champion_select_swaps_and_opti
     // a game.
     let grew = held[11] - held[3];
     assert!(grew <= 256, "{grew} more bytes held after game 12 than after game 4: {held:?}");
+    // Each champion select's end made a window, booked before its game.
+    let text = read_log(&dir, "augur.log");
+    let made: Vec<&str> = text
+        .lines()
+        .filter(|l| l.contains("GL driver memory, before game"))
+        .filter_map(|l| l.split("with windows made ").nth(1)?.split(" (").nth(1)?.split(" in ").next())
+        .collect();
+    assert_eq!(made, ["1"; 12], "{text}");
+    gl_reads_quick(&dir);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Eight hours and a minute in the lobby, paced as `run` paces it, with the system's memory to
-/// say: the loop holds nothing more from the 1st hour's end on; it says the idle line at 5 min and
-/// at each hour, nine in all; augur.log grows by those lines only; each hour keeps the lobby's
-/// pace; and nothing is captured or published. It would catch the loop keeping something per pass
-/// or per idle mark, idle lines off their schedule, and augur.log growing in an idle client.
-/// Measured: 0 B more at every hour's end, one 364-byte line an hour, 1,800 wakes an hour (a debug
-/// build, 0.3 s). 64 B kept a mark is 512 B by 8 h.
+/// Eight hours and a minute in the lobby, paced as `run` paces it, with the system's memory and
+/// the GL driver's to say: the loop holds nothing more from the 1st hour's end on; it says the idle
+/// line at 5 min and at each hour, nine in all, each with its GL line; augur.log grows by those
+/// lines only; each hour keeps the lobby's pace; and nothing is captured or published. It would
+/// catch the loop keeping something per pass, per read or per idle mark, idle lines off their
+/// schedule, and augur.log growing in an idle client. Measured: 0 B more at every hour's end, two
+/// lines an hour (725 and 302 bytes), 1,800 wakes an hour (a debug build, 0.3 s). 64 B kept a mark
+/// is 512 B by 8 h.
 #[test]
 fn eight_hours_in_the_lobby_hold_nothing_new_and_say_nine_idle_lines() {
     let dir = logs_dir("soak-eight-hours");
@@ -2215,6 +2278,7 @@ fn eight_hours_in_the_lobby_hold_nothing_new_and_say_nine_idle_lines() {
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
     r.swap_styles(super::tests::styles(), "built in", &[]);
     let mut e = Counted { shown: Some(Overlay::default()), lobby_shown: Some(None), ..with_memory() };
+    see_gl_windows(&mut r, &mut e);
     e.env.lock = Some(lockfile(50_000));
     e.env.session("Lobby", 2400, 0);
     let mut at = 0;
@@ -2241,12 +2305,15 @@ fn eight_hours_in_the_lobby_hold_nothing_new_and_say_nine_idle_lines() {
         ["5 min", "60 min", "120 min", "180 min", "240 min", "300 min", "360 min", "420 min", "480 min"],
         "{text}"
     );
-    // After the 1st hour's end, the 1 h to 8 h marks' lines and nothing else.
+    // After the 1st hour's end, the 1 h to 8 h marks' lines, each with its GL line, and nothing else.
     let after: Vec<&str> = text[log[0]..].lines().collect();
     assert!(
-        after.len() == 8 && after.iter().all(|l| l.contains("Idle for ")),
+        after.len() == 16
+            && after.iter().step_by(2).all(|l| l.contains("Idle for "))
+            && after.iter().skip(1).step_by(2).all(|l| l.contains("GL driver memory, idle to ")),
         "augur.log after the 1st hour: {after:?}"
     );
+    gl_reads_quick(&dir);
     assert!(wakes[..8].iter().all(|&n| n <= 60 * 31), "wakes an hour: {wakes:?}");
     assert_eq!(e.captures, 0);
     let grew = held[8] - held[0];

@@ -183,6 +183,15 @@ pub const SET_SHOWN: Duration = Duration::from_secs(2);
 pub const IDLE_AFTER: Duration = Duration::from_secs(5 * 60);
 pub const IDLE_AGAIN: Duration = Duration::from_secs(60 * 60);
 
+/// "idle to 5 min before any game", "idle to 60 min after game 3": the span an idle mark's GL line
+/// covers.
+fn idle_span(minutes: u64, games: u64) -> String {
+    match games {
+        0 => format!("idle to {minutes} min before any game"),
+        n => format!("idle to {minutes} min after game {n}"),
+    }
+}
+
 /// An idle spell's `n`th mark: `IDLE_AFTER`, then each full `IDLE_AGAIN`.
 fn idle_mark(n: u32) -> Duration {
     if n == 0 { IDLE_AFTER } else { IDLE_AGAIN * n }
@@ -262,6 +271,16 @@ pub trait Env {
     /// The loaded DLLs from outside Windows, by file name, and how long listing them took; `None` off
     /// Windows.
     fn outside_dlls(&mut self) -> Option<(Vec<String>, std::time::Duration)> {
+        None
+    }
+
+    /// This run's counts of what the windows did (`counts::now`); `None` off Windows.
+    fn counts(&mut self) -> Option<crate::counts::Counts> {
+        None
+    }
+
+    /// The allocation at `base`, read (`walk::Committed`); `None` off Windows.
+    fn allocation(&mut self, _base: usize) -> Option<crate::walk::AllocRead> {
         None
     }
 }
@@ -435,6 +454,8 @@ pub struct Runner<'a> {
     idle_marks: u32,
     /// Which allocation is which across the memory readings (`allocs`).
     allocs: crate::allocs::Allocs,
+    /// The GL driver's arena, followed as the windows work (`gl_mem`).
+    gl: crate::gl_mem::GlFollow,
     /// The idle spell's scan was made (`say_holders`): once a spell.
     idle_scanned: bool,
     /// The DLLs from outside Windows said at startup, and whether the first game's start looked again.
@@ -589,6 +610,7 @@ impl<'a> Runner<'a> {
             idle_since: None,
             idle_marks: 0,
             allocs: crate::allocs::Allocs::default(),
+            gl: crate::gl_mem::GlFollow::default(),
             idle_scanned: false,
             dlls_said: None,
             dlls_checked: false,
@@ -1092,6 +1114,7 @@ impl<'a> Runner<'a> {
         self.check_history(env, now);
         self.follow_idle(env, now);
         self.say_walks(env, now);
+        self.follow_gl(env, now, false);
         let status = self.status();
         if self.shown != Some(status) {
             self.shown = Some(status);
@@ -1165,7 +1188,37 @@ impl<'a> Runner<'a> {
 
     /// Name `m`'s largest allocations by the reading that first saw each, taken now at `at`.
     pub fn see_memory(&mut self, m: &mut Memory, at: ReadAt) {
+        // The GL driver's arena comes with the windows: picked from their reading, before it's taken.
+        if at == ReadAt::Windows {
+            let allocs = &self.allocs;
+            if let Some(line) = self.gl.choose(&m.found, |base| allocs.seen(base)) {
+                self.say(&line);
+            }
+        }
         self.allocs.see(m, at);
+    }
+
+    /// Read the GL driver's arena when it's due (`GlFollow::due`), or at once with `force`, so a
+    /// line's totals take in everything up to it.
+    fn follow_gl(&mut self, env: &mut dyn Env, now: Instant, force: bool) {
+        let (Some(arena), Some(counts)) = (self.gl.arena(), env.counts()) else { return };
+        let busy = self.watcher.game().is_some() || self.champ_select;
+        if !force && !self.gl.due(now, counts, busy) {
+            return;
+        }
+        let started = Instant::now();
+        let Some(got) = env.allocation(arena.base) else { return };
+        if let Some(line) = self.gl.read(now, counts, got, started.elapsed()) {
+            self.say(line);
+        }
+    }
+
+    /// What the GL driver's arena did since the last such line, for `span` ("game 3").
+    fn say_gl(&mut self, env: &mut dyn Env, now: Instant, span: &str) {
+        self.follow_gl(env, now, true);
+        if let Some(line) = self.gl.line(span) {
+            self.say(&line);
+        }
     }
 
     /// Count the time with no Mayhem game and no Mayhem champion select up; at each of its marks
@@ -1200,6 +1253,7 @@ impl<'a> Runner<'a> {
             m
         });
         self.say(&crate::resources::idle_line(idle, &trim, memory.as_ref()));
+        self.say_gl(env, now, &idle_span(minutes, self.games));
         if !std::mem::replace(&mut self.idle_scanned, true) {
             self.say_holders(env, ReadAt::Idle { minutes, games: self.games });
         }

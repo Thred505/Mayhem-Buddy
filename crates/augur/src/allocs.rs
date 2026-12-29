@@ -148,6 +148,11 @@ impl Allocs {
             .collect();
     }
 
+    /// Whether the last reading had an allocation at `base`.
+    pub fn seen(&self, base: usize) -> bool {
+        self.born_of(base).is_some()
+    }
+
     fn born_of(&self, base: usize) -> Option<(usize, ReadAt, u64)> {
         self.born.binary_search_by_key(&base, |b| b.0).ok().map(|i| self.born[i])
     }
