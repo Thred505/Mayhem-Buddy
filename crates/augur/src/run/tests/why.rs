@@ -718,3 +718,179 @@ fn a_flip_with_a_why_up_keeps_it_and_brings_no_other() {
     assert_eq!(log.matches("Plan on the left: why Punch loop").count(), 1, "{log}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// On `client`, a reroll that takes away the card a why came from takes the why too: the cards now up
+/// can bring another, and the style's why can come back later in the game.
+fn a_why_goes_with_its_card(client: Rect) {
+    let block = client == CLIENT;
+    let dir = logs_dir(&format!("why-goes-{}", client.w));
+    let ocr = Script(std::cell::RefCell::new(read_on(
+        client,
+        vec![line("Mystic Punch", 0.26), line("Sneakerhead", 0.5), line("Blade Waltz", 0.74)],
+    )));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    r.swap_styles(why_styles(true, true), "built in", &[]);
+    let mut env = FakeEnv::default();
+    in_mayhem_game(&mut env);
+    env.build(3, false);
+    at_client(&mut env, client, true);
+    r.tick(&mut env, t0);
+    let shows = |r: &Runner, name: &str, text: &str| {
+        if block {
+            assert_eq!(in_block(r), Some(why_of(Some(name), text)));
+        } else {
+            assert_eq!(r.overlay().under, [name, text]);
+        }
+    };
+    shows(&r, "Punch loop", PUNCH);
+    // Mystic Punch, Punch loop's card, rerolls into Symphony of War: its why goes and no longer counts
+    // as shown, and Blade Waltz, still up, brings Waltz's.
+    *ocr.0.borrow_mut() = read_on(
+        client,
+        vec![line("Symphony of War", 0.26), line("Sneakerhead", 0.5), line("Blade Waltz", 0.74)],
+    );
+    r.tick(&mut env, ms(t0, 11_000));
+    let log = this_game(&dir);
+    assert!(log.contains("Reroll, card 1: Mystic Punch -> Symphony of War"), "{log}");
+    assert!(log.contains("Why gone: Punch loop (its card was rerolled away)\n"), "{log}");
+    assert!(log.find("Why gone: Punch loop") < log.find("Why: Waltz"), "{log}");
+    shows(&r, "Waltz", WALTZ);
+    assert!(!r.whys_shown.contains("punch-loop") && r.whys_shown.contains("waltz"), "{:?}", r.whys_shown);
+    // Symphony of War picked. Level 7's screen offers Mystic Punch again: Punch loop's why is back.
+    click_card(&mut env, client, 0);
+    r.tick(&mut env, ms(t0, 11_200));
+    let at = close_cards(&mut r, &mut env, t0, 11_200);
+    assert_eq!(r.game.tracker.known(), [3]);
+    *ocr.0.borrow_mut() = read_on(client, vec![line("Mystic Punch", 0.26), line("Sneakerhead", 0.5)]);
+    env.build(7, false);
+    env.screen = Some(screen_of(&env, true));
+    tick_until(&mut r, &mut env, t0, at + 200, at + 3_200);
+    assert!(r.game.tracker.cards_up());
+    shows(&r, "Punch loop", PUNCH);
+    let log = this_game(&dir);
+    assert_eq!(log.matches("Why: Punch loop\n").count(), 2, "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_reroll_takes_away_the_why_of_the_card_it_takes_away() {
+    a_why_goes_with_its_card(LINES_CLIENT);
+}
+
+#[test]
+fn in_the_pick_block_a_reroll_takes_away_the_why_of_the_card_it_takes_away() {
+    a_why_goes_with_its_card(CLIENT);
+}
+
+/// The first screen's three cards on `CLIENT` with Punch loop's why up (Mystic Punch's), and the click
+/// areas the tracker reads them in.
+fn punch_s_why_up<'a>(dir: &Path, ocr: &'a Script, t0: Instant) -> (Runner<'a>, Vec<Rect>) {
+    let mut r = Runner::new(ocr, pack(), dir, t0);
+    r.swap_styles(why_styles(true, false), "built in", &[]);
+    let mut env = FakeEnv::default();
+    in_mayhem_game(&mut env);
+    env.build(3, false);
+    at_client(&mut env, CLIENT, true);
+    r.tick(&mut env, t0);
+    assert_eq!(r.game.why_now.as_ref().map(|w| w.id.as_str()), Some("punch-loop"));
+    (r, click_areas(CLIENT, Layout::Three))
+}
+
+/// A click on the reroll button under card `slot` of `areas`.
+fn click_reroll(r: &mut Runner, areas: &[Rect], slot: usize) {
+    let zone = augur_core::geometry::reroll_zone(areas[slot]);
+    let events = r.game.tracker.click(zone.x + zone.w / 2, zone.y + zone.h / 2);
+    r.report(events);
+}
+
+#[test]
+fn a_reroll_into_a_card_that_doesn_t_read_takes_the_why_and_the_card_read_late_brings_it_back() {
+    let dir = logs_dir("why-goes-unread");
+    let ocr = Script(std::cell::RefCell::new(read_on(CLIENT, three_cards().0.unwrap())));
+    let (mut r, areas) = punch_s_why_up(&dir, &ocr, Instant::now());
+    // Card 1's reroll button, then a look with card 1 unread.
+    click_reroll(&mut r, &areas, 0);
+    let events = r.game.tracker.seen(&[None, Some(2), Some(3)], areas.clone());
+    assert!(events.contains(&Event::RerollUnread { slot: 0, from: 1 }), "{events:?}");
+    r.report(events);
+    assert!(r.game.why_now.is_none() && !r.whys_shown.contains("punch-loop"), "{:?}", r.game.why_now);
+    assert!(this_game(&dir).contains("Why gone: Punch loop (its card was rerolled away)\n"));
+    // It reads late as Mystic Punch (a reroll can land on the same card): its why is back.
+    let events = r.game.tracker.seen(&[Some(1), Some(2), Some(3)], areas);
+    r.report(events);
+    assert_eq!(r.game.why_now.as_ref().map(|w| w.id.as_str()), Some("punch-loop"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_reroll_keeps_a_why_that_the_rerolled_card_didn_t_lead_to() {
+    // A why no card before the reroll leads to either (the build turned fresh since it showed, and a
+    // goal note took its card's place): a reroll of another card doesn't take it away.
+    let dir = logs_dir("why-kept");
+    let ocr = Script(std::cell::RefCell::new(read_on(CLIENT, three_cards().0.unwrap())));
+    let (mut r, areas) = punch_s_why_up(&dir, &ocr, Instant::now());
+    let elsewhere = Why { id: "elsewhere".into(), name: "Elsewhere".into(), why: "Not these cards.".into() };
+    r.game.why_now = Some(elsewhere.clone());
+    click_reroll(&mut r, &areas, 1);
+    let events = r.game.tracker.seen(&[Some(1), Some(4), Some(3)], areas);
+    assert!(events.contains(&Event::Rerolled { slot: 1, from: 2, to: 4 }), "{events:?}");
+    r.report(events);
+    assert_eq!(r.game.why_now, Some(elsewhere));
+    assert!(!this_game(&dir).contains("Why gone:"), "{}", this_game(&dir));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_log_s_ult_encore_goes_when_ultimate_revolution_is_rerolled_away() {
+    // Katarina's 22:38 screen in the v0.7.7 log: Ultimate Unstoppable and Ethereal Weapon picked,
+    // Ultimate Revolution's ✦ Ult encore why above the cards, then card 3 rerolled into Overloaded.
+    // The styles are copies of that list's records, so a data refresh can't change the case; the
+    // built-in pack gives only the cards' ids and names.
+    let json = r#"{"schema": 1, "version": 20, "patch": "16.24",
+          "styles": [
+            {"id": "ult-encore", "name": "Ult encore", "kind": "generic", "roles": ["tank", "mage"],
+             "skip": [1, 32], "core": [1088], "support": [3055, 1011, 1413], "full": 3,
+             "play": "Cast your ult and it comes back at once: cast it again, or save it for the next fight.",
+             "fun": true,
+             "why": "Ultimate Revolution refreshes your ult once, and Can't Touch This makes you invulnerable on each cast."},
+            {"id": "auto-katarina-ethereal-weapon-third-times-the-harm", "name": "Ethereal Weapon chain",
+             "kind": "champion", "champions": [55], "core": [1029, 3016], "full": 2, "play": "", "source": "auto"},
+            {"id": "auto-katarina-ultimate-unstoppable-spin-to-win", "name": "Spin To Win chain",
+             "kind": "champion", "champions": [55], "core": [1112, 1214], "full": 2, "play": "", "source": "auto"}],
+          "champions": {"55": {"roles": ["assassin", "mage"], "damage": "ad"},
+                        "1": {"roles": ["mage"], "damage": "ap"}, "32": {"roles": ["tank"], "damage": "ap"}}}"#;
+    let (styles, warnings) = StylePack::from_json(json).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let pack = DataPack::from_json(crate::STARTER).unwrap();
+    let reasons = Reasons::default();
+    let picks = [1112, 1029];
+    let s = Scene {
+        pack: &pack,
+        styles: &styles,
+        champion: Some(55),
+        picks: &picks,
+        build: None,
+        reasons: &reasons,
+    };
+    let name = |id| pack.augment(id).map(|a| a.name.as_str());
+    let before = [1011, 1332, 1088, 1115];
+    let after = [1011, 2087, 2123, 1310];
+    assert_eq!(
+        before.map(name),
+        [
+            Some("Can't Touch This"),
+            Some("Ominous Pact"),
+            Some("Ultimate Revolution"),
+            Some("Scopiest Weapons")
+        ]
+    );
+    assert_eq!(
+        after.map(name),
+        [Some("Can't Touch This"), Some("Archmage"), Some("Overloaded"), Some("Clown College")]
+    );
+    assert_eq!(s.active().map(|a| a.name.as_str()), Some("Ethereal Weapon chain"));
+    assert_eq!(s.why(&before, &BTreeSet::new()).map(|w| w.id), Some("ult-encore".into()));
+    assert!(s.why_up(&before, "ult-encore"));
+    assert!(!s.why_up(&after, "ult-encore"), "Can't Touch This, still up, is only its support");
+}

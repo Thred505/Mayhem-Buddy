@@ -377,12 +377,21 @@ impl Scene<'_> {
     /// note's own choice gives the style, by id, since auto names repeat. `None` when no style there
     /// has a why left to show.
     pub fn why(&self, offers: &[i64], shown: &BTreeSet<String>) -> Option<Why> {
+        let s = self.why_styles(offers).find(|s| !s.why.is_empty() && !shown.contains(&s.id))?;
+        Some(Why { id: s.id.clone(), name: s.name.clone(), why: s.why.clone() })
+    }
+
+    /// Whether style `id`'s why can come from this moment with `offers` up: the styles `why` walks
+    /// hold it. A why whose card is rerolled away is no longer up.
+    pub fn why_up(&self, offers: &[i64], id: &str) -> bool {
+        self.why_styles(offers).any(|s| s.id == id)
+    }
+
+    /// The styles a why comes from, in `why`'s order: the active style, then the style behind each
+    /// offer's note, left to right, when that note is Builds or Unlocks.
+    fn why_styles<'s>(&'s self, offers: &'s [i64]) -> impl Iterator<Item = &'s Style> + 's {
         let behind = offers.iter().filter_map(|o| self.noted(*o).and_then(|(_, s)| s));
-        self.active()
-            .into_iter()
-            .chain(behind)
-            .find(|s| !s.why.is_empty() && !shown.contains(&s.id))
-            .map(|s| Why { id: s.id.clone(), name: s.name.clone(), why: s.why.clone() })
+        self.active().into_iter().chain(behind)
     }
 
     /// `note`, with the style behind it when the note is Builds or Unlocks.
@@ -3299,6 +3308,30 @@ mod tests {
         styles.styles[0].why.clear();
         let w = scene(&pack, &styles, 62, &[], None);
         assert_eq!(w.why(&[1003, 1002, 1001], &shown), None, "a style with no why is passed over");
+    }
+
+    #[test]
+    fn a_why_is_up_while_the_active_style_is_it_or_an_offered_card_leads_to_it() {
+        let (pack, mut styles) = (sample_pack(), sample_styles(1));
+        styles.styles[0].roles.push("fighter".into());
+        (styles.styles[0].fun, styles.styles[0].why) = (true, "Missiles refund the loop.".into());
+        styles.styles[1].why = "Each waltz strike stacks.".into();
+        // Wukong, nothing picked: 1002 and 1004 unlock Waltz Wukong, 1001 ✦ Missile loop.
+        let w = scene(&pack, &styles, 62, &[], None);
+        assert!(w.why_up(&[1003, 1002, 1001], "waltz-wukong"));
+        assert!(!w.why_up(&[1003, 1001], "waltz-wukong"), "its card rerolled away");
+        assert!(w.why_up(&[1004, 1003], "waltz-wukong"), "another card leads to it too");
+        assert!(!w.why_up(&[], "missile-loop"));
+        // Started: your style's why is up whatever the cards.
+        let on = scene(&pack, &styles, 62, &[1002], None);
+        assert!(on.why_up(&[], "waltz-wukong"), "the active style's");
+        assert!(!on.why_up(&[1003], "missile-loop"));
+        // Whatever `why` gives from these cards is up.
+        let none = BTreeSet::new();
+        for (s, offers) in [(&w, &[1003, 1002, 1001][..]), (&w, &[1001]), (&w, &[1004]), (&on, &[1001])] {
+            let why = s.why(offers, &none).expect("a why");
+            assert!(s.why_up(offers, &why.id), "{offers:?}: {}", why.id);
+        }
     }
 
     #[test]

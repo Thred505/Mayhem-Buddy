@@ -496,8 +496,17 @@ impl<'a> Runner<'a> {
                     }
                     self.pick_was = Some(self.pick_mode());
                 }
-                // A reroll, or a card read late, can bring a why while none shows.
-                Event::Rerolled { .. } | Event::ReadLate { .. } if self.game.why_now.is_none() => {
+                // A reroll takes away the why of the card it takes away, and it can bring one while
+                // none shows; so can a card read late.
+                Event::Rerolled { slot, from, .. } | Event::RerollUnread { slot, from } => {
+                    self.drop_gone_why(*slot, *from);
+                    if self.game.why_now.is_none()
+                        && let Some(slots) = self.game.tracker.slots()
+                    {
+                        self.show_why(&slots);
+                    }
+                }
+                Event::ReadLate { .. } if self.game.why_now.is_none() => {
                     if let Some(slots) = self.game.tracker.slots() {
                         self.show_why(&slots);
                     }
@@ -570,6 +579,28 @@ impl<'a> Runner<'a> {
         self.say(&format!("Why: {}", why.name));
         self.whys_shown.insert(why.id.clone());
         self.game.why_now = Some(why);
+    }
+
+    /// After card `slot` was rerolled from `from`: the why up goes when that card led to it and the cards
+    /// now up don't, and it no longer counts as shown, so it can come back with its card. A why the card
+    /// didn't lead to stays, whatever the cards now say.
+    fn drop_gone_why(&mut self, slot: usize, from: i64) {
+        let (Some(id), Some(slots)) =
+            (self.game.why_now.as_ref().map(|w| w.id.clone()), self.game.tracker.slots())
+        else {
+            return;
+        };
+        let now: Vec<i64> = slots.iter().flatten().copied().collect();
+        let before: Vec<i64> =
+            (slots.iter().enumerate()).filter_map(|(k, s)| if k == slot { Some(from) } else { *s }).collect();
+        let gone = self.with_scene(|s| s.why_up(&before, &id) && !s.why_up(&now, &id));
+        if gone != Some(true) {
+            return;
+        }
+        if let Some(why) = self.game.why_now.take() {
+            self.whys_shown.remove(&why.id);
+            self.say(&format!("Why gone: {} (its card was rerolled away)", why.name));
+        }
     }
 
     /// What the overlay would show: "S 54.2% Mystic Punch, unlocks Punch loop | B 49.8% Sneakerhead,
