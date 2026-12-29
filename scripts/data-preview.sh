@@ -139,9 +139,10 @@ cleanup() {
   if ! git worktree remove --force "$co" 2>> "$w/worktree.txt"; then
     echo "the scratch checkout didn't come off cleanly (git's line is in $w/worktree.txt); removing its dir" >&2
     rm -rf "$co"
-    # Its entry, now with no dir: remove takes off this one alone. A prune takes every entry whose dir is gone, the
-    # person's own too, so only if that fails.
-    git worktree remove --force "$co" 2>> "$w/worktree.txt" || git worktree prune 2>> "$w/worktree.txt"
+    # Its entry, if still there, now with no dir: remove takes off this one alone. A prune takes every entry whose
+    # dir is gone, the person's own too, so only if that fails and the entry is still listed.
+    git worktree remove --force "$co" 2>> "$w/worktree.txt" ||
+      ! grep -qxF "worktree $co" < <(git worktree list --porcelain 2> /dev/null) || git worktree prune 2>> "$w/worktree.txt"
   fi
   made=false
 }

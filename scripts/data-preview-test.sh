@@ -98,7 +98,8 @@ printf '#!/usr/bin/env bash\necho "gh $*" >> "$FAKE_GHLOG"\nexit 1\n' > "$fakes/
 # shellcheck disable=SC2016 # the fake's own text, expanded when it runs
 printf '#!/usr/bin/env bash\necho "ssh $*" >> "${FAKE_SSHLOG:-/dev/null}"\nexit 255\n' > "$fakes/ssh"
 # git: logs each call's subcommand and the word after it, then runs the real git. FAKE_GIT_FAIL=<sub>-<next>
-# fails that call; with FAKE_GIT_FAIL_ONCE=<file>, only the first time (the file marks it).
+# fails that call; with FAKE_GIT_FAIL_ONCE=<file>, only the first time (the file marks it). FAKE_GIT_FAIL_AFTER=
+# <sub>-<next> runs that call, then fails it, as a remove that takes off the entry and then can't delete a file.
 cat > "$fakes/git" << SH
 #!/usr/bin/env bash
 a=("\$@")
@@ -116,6 +117,11 @@ if [[ -n \${FAKE_GIT_FAIL:-} && \$FAKE_GIT_FAIL == "\$sub-\$next" ]] &&
   ! [[ -n \${FAKE_GIT_FAIL_ONCE:-} && -e \$FAKE_GIT_FAIL_ONCE ]]; then
   [[ -z \${FAKE_GIT_FAIL_ONCE:-} ]] || : > "\$FAKE_GIT_FAIL_ONCE"
   echo "fatal: failing on purpose" >&2
+  exit 1
+fi
+if [[ -n \${FAKE_GIT_FAIL_AFTER:-} && \$FAKE_GIT_FAIL_AFTER == "\$sub-\$next" ]]; then
+  "$real_git" "\$@"
+  echo "fatal: failing after the call, on purpose" >&2
   exit 1
 fi
 exec "$real_git" "\$@"
@@ -270,10 +276,10 @@ case_moved() {
   # A remote with an empty URL (remote.blank) gets no rule, which would take every URL.
   check "a push from another repo passes, as the script suites' to their temp repos" bash -c "
     [[ \$(cat '$d/push.exit.other') == 0 && -n \$(git -C '$d/other.git' for-each-ref refs/heads/probe) ]]"
-  check "no --no-verify on the path" bash -c "! grep -l -- --no-verify '$here'/data-preview.sh '$here'/data-check-job.sh \
+  check "no --no-verify on the path" bash -c "grep -l -- --no-verify '$here'/data-preview.sh '$here'/data-check-job.sh \
     '$here'/data-intent.sh '$here'/data-indexes.sh '$here'/data-issue.sh '$here'/data-action.py \
     '$here'/data-build-and-check.sh '$here'/data-guards.sh '$here'/data-summary.py '$here'/data-renames.py \
-    '$here'/data-diff.py '$here'/data-uniq.py"
+    '$here'/data-diff.py '$here'/data-uniq.py; [[ \$? == 1 ]]"
   check "the script itself has no push, commit, tag or gh" bash -c "
     ! grep -vE '^[[:space:]]*#' '$here/data-preview.sh' | grep -E '\bgit (push|commit|tag )|(^|[^a-z_])gh '"
 }
@@ -381,7 +387,8 @@ case_wdir() {
   if [[ $(id -u) != 0 ]]; then
     NOWD=1 run wdir -- "$tmp/wdir/ro"
     expect "a work dir it can't write: exit 2" "$(code wdir)" 2
-    has "a work dir it can't write: says so" "$(out wdir)" "couldn't check"
+    has "a work dir it can't write: says so" "$(out wdir)" "the work dir can't be written"
+    expect "a work dir it can't write: and stops there" "$(grep -c "couldn't check" "$(out wdir)")" 1
     lacks "a work dir it can't write: no scratch checkout to take off" "$(out wdir)" "didn't come off cleanly"
   fi
   run wdir FAKE_GIT_FAIL=worktree-add
@@ -623,6 +630,10 @@ case_away() {
   check "a removal that fails once: the scratch checkout is gone, dir and entry" bash -c "
     [[ ! -e '$(wd away)/checkout' ]] && ! git -C '$d/repo' worktree list --porcelain | grep -qxF 'worktree $(wd away)/checkout'"
   check "a removal that fails once: the person's worktree stays listed" grep -qxF "worktree $d/gone" \
+    <(git -C "$d/repo" worktree list --porcelain)
+  run away FAKE_GIT_FAIL_AFTER=worktree-remove
+  has "a removal that takes off the entry, then fails: says so" "$(out away)" "the scratch checkout didn't come off cleanly"
+  check "a removal that takes off the entry, then fails: no prune" grep -qxF "worktree $d/gone" \
     <(git -C "$d/repo" worktree list --porcelain)
 }
 
