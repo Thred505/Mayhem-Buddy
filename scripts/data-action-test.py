@@ -732,6 +732,7 @@ STAGES = ("Data Dragon and CommunityDragon versions…",
           "Patch 16.24: Data Dragon 16.24.1, CommunityDragon's 16.24 folder.",
           "CommunityDragon augment and champion lists…", "AramHex stats…")
 FENCED = re.compile(r"^```text\n(.*?)^```$", re.S | re.M)
+SKIP_AUTO = "skip_auto: no auto entry is called auto-x any more"  # one of the two 12-25 rows
 
 
 class Run:
@@ -1368,6 +1369,271 @@ class Classify(unittest.TestCase):
         r = Report(self)
         r.accepted = os.path.join(r.tmp, "missing.txt")
         self.assertEqual(r.classify().code, 2)
+
+    def packs(self, r):
+        res = r.classify()
+        self.assertEqual((res.code, res.verdict(), res.out.get("verdict")), (0, "pack", "pack"),
+                         res.file("report.md") + res.stderr)
+        return res
+
+    def test_a_list_only_judge_stop_publishes_the_tiers_alone(self):
+        r = Report(self)
+        r.append("build.txt", SKIP_AUTO)
+        r.write("pack-same.txt", "changed\n")
+        res = self.packs(r)
+        body = res.file("body.txt")
+        self.assertTrue(body.startswith("Data: tiers for patch "), body[:80])
+        self.assertIn("Only the tiers: a check stopped the play styles", body)
+        self.assertNotIn("Listed:", body)
+        self.assertIn("accept with: " + SKIP_AUTO, res.quoted())  # the list's keys still show
+        self.assertEqual(res.file("accept-keys.txt"), SKIP_AUTO + "\n")
+
+    def test_a_list_only_stop_with_the_pack_unchanged_is_a_stop(self):
+        r = Report(self)
+        r.append("build.txt", "review: Start: Volibear leans AD")
+        r.write("pack-same.txt", "same\n")
+        self.stops(r, "a Start that leans to the other damage type")
+
+    def test_a_list_only_stop_without_pack_same_is_a_stop(self):
+        r = Report(self)  # a folder from before the split has no pack-same.txt
+        r.append("build.txt", SKIP_AUTO)
+        self.stops(r)
+
+    def test_a_stop_on_the_pack_holds_both(self):
+        r = Report(self)
+        r.append("build.txt", SKIP_AUTO)
+        r.append("guards.txt", "FAIL 7 counts: starter.json .tiers | length fell from 170 to 100 (more than 10%)")
+        r.write("guards.exit", "1\n")
+        r.write("pack-same.txt", "changed\n")
+        self.stops(r, "a guard failed")
+
+    def test_guard_lines_name_their_part(self):
+        m = load_module()
+        for line, part in [
+            ("WARN 2 size: styles.json is 600000 bytes, over 524288: x", "list"),
+            ("FAIL 2 size: starter.json grew from 1 to 9 bytes, past 150%", "both"),
+            ("FAIL 3 version: icons.bin is for v5, styles.json is v6 (Augur would refuse the icons)", "list"),
+            ("FAIL 3 version: starter.json changed but is v4 (was v4), so no installed Augur would take it", "both"),
+            ("FAIL 7 counts: hand styles missing from styles.json: a", "list"),
+            ("FAIL 7 counts: starter.json .spells | length fell from 9 to 1 (more than 10%)", "both"),
+            ("WARN 12 change share: 9 of 10 list entries changed (over 40%)", "list"),
+            ("WARN 14 held tips: hand styles shipping their card names, not their tip: a", "list"),
+            ("FAIL 5 only known files: new: ./x", "both"),
+            ("FAIL 8 no going back: AramHex seq 29 -> 28", "both"),
+            ("Stopped: the other checks need every JSON file to parse.", "both"),
+        ]:
+            self.assertEqual(m.guard_part(line), part, line)
+
+    def test_guard_lines_on_the_list_s_own_files_name_the_list(self):
+        m = load_module()
+        for line, part in [
+            ("FAIL 2 size: sources/aramkit.json is 300000 bytes, over 262144", "list"),  # ARAMKit feeds the list
+            ("FAIL 2 size: sources/card-text.json is 300000 bytes, over 262144", "list"),  # and card text the reasons
+            ("FAIL 7 counts: reasons.json card lines fell from 6047 to 10 (more than 25%)", "list"),
+            ("FAIL 2 size: tags.auto.json is 300000 bytes, over 262144", "both"),
+            ("FAIL 6 JSON: styles.json isn't a JSON object", "both"),  # only guards 2, 3 and 7 name a file first
+        ]:
+            self.assertEqual(m.guard_part(line), part, line)
+        r = Report(self)
+        r.append("guards.txt", "FAIL 2 size: sources/card-text.json is 300000 bytes, over 262144")
+        r.write("guards.exit", "1\n")
+        r.write("pack-same.txt", "changed\n")
+        self.packs(r)
+
+    def test_every_build_row_that_can_stop_names_its_part(self):
+        m = load_module()
+        quiet = {"info", "notice", "list", "head"}
+        can_stop = {name for name, _, kind, _ in m.BUILD_ROWS if callable(kind) or kind not in quiet}
+        self.assertEqual(can_stop, m.BUILD_LIST_ROWS | m.BUILD_BOTH_ROWS)
+        self.assertFalse(m.BUILD_LIST_ROWS & m.BUILD_BOTH_ROWS)
+
+    def second_pass(self, r, tests_exit):
+        m = load_module()
+        r.append("build.txt", SKIP_AUTO)
+        r.write("pack-same.txt", "changed\n")
+        # One line per required row: each shown text matches its own pattern (asserted once in
+        # test_every_required_guard_row_s_shown_text_matches_it).
+        r.write("pack-guards.txt", "".join(shown + "\n" for _, shown in m.GUARD_REQUIRED))
+        r.write("pack-guards.exit", "0\n")
+        r.write("pack-tests.txt", "test result: ok. 1 passed\n" if tests_exit == 0
+                else "test result: FAILED. 0 passed; 1 failed\n")
+        r.write("pack-tests.exit", f"{tests_exit}\n")
+        r.write("pack-same-after-tests.txt", "same\n")
+
+    def test_a_failed_second_pass_holds_both(self):
+        r = Report(self)
+        self.second_pass(r, 101)
+        res = self.stops(r)
+        self.assertIn("the tests on the tiers-only data exited #", res.file("reasons.txt"))
+
+    def test_a_clean_second_pass_keeps_the_pack_verdict(self):
+        r = Report(self)
+        self.second_pass(r, 0)
+        self.packs(r)
+
+    def test_a_warn_in_the_second_pass_holds_both(self):
+        r = Report(self)
+        self.second_pass(r, 0)
+        r.append("pack-guards.txt", "WARN 3 version: starter.json v4 -> v6 is more than one up")
+        self.stops(r)
+
+    def test_a_list_row_in_the_second_pass_doesn_t_hold_the_tiers(self):
+        r = Report(self)
+        self.second_pass(r, 0)
+        r.append("pack-guards.txt", "WARN 14 held tips: hand styles shipping their card names, not their tip: a")
+        self.packs(r)
+
+    def test_a_guard_fail_on_the_list_alone_lets_the_tiers_publish(self):
+        r = Report(self)
+        r.append("guards.txt", "FAIL 12 change share: 9 of 10 old styles removed or changed (over 50%)")
+        r.write("guards.exit", "1\n")
+        r.write("pack-same.txt", "changed\n")
+        self.packs(r)
+
+    def test_guards_that_exited_1_with_no_fail_line_hold_both(self):
+        r = Report(self)
+        r.write("guards.exit", "1\n")  # every row PASS, yet exit 1: a guard died partway
+        r.write("pack-same.txt", "changed\n")
+        self.stops(r)
+
+    def test_a_second_guards_run_that_died_partway_holds_both(self):
+        r = Report(self)
+        self.second_pass(r, 0)
+        r.write("pack-guards.txt", "PASS 6 JSON: every file parses\njq: error (at <stdin>:0): null has no keys\n")
+        r.write("pack-guards.exit", "5\n")
+        res = self.stops(r)
+        self.assertIn("the guards on the tiers-only data", res.file("reasons.txt"))
+
+    def test_every_required_guard_row_s_shown_text_matches_it(self):
+        m = load_module()
+        for want, shown in m.GUARD_REQUIRED:
+            self.assertRegex(shown, want)
+
+    def test_guards_that_exited_other_than_1_hold_both(self):
+        r = Report(self)
+        r.append("guards.txt", "FAIL 12 change share: 9 of 10 old styles removed or changed (over 50%)")
+        r.write("guards.exit", "2\n")  # only a FAIL's exit 1 can be the list's alone
+        r.write("pack-same.txt", "changed\n")
+        self.stops(r, "the guards exited 2")
+
+    def test_a_missing_guard_row_holds_both(self):
+        r = Report(self)
+        r.replace("guards.txt", "PASS 14 held tips: every hand style ships its own tip\n", "")
+        r.write("pack-same.txt", "changed\n")
+        self.stops(r, "the guards printed no line like this", "PASS 14 …")
+
+    def test_a_second_guards_run_short_of_a_row_holds_both(self):
+        r = Report(self)
+        self.second_pass(r, 0)
+        r.replace("pack-guards.txt", "PASS 8 …\n", "")
+        self.stops(r, "the guards on the tiers-only data printed no line like this", "PASS 8 …")
+
+    def test_a_second_guards_run_that_exited_1_with_no_fail_line_holds_both(self):
+        r = Report(self)
+        self.second_pass(r, 0)
+        r.write("pack-guards.exit", "1\n")
+        self.stops(r, "the guards on the tiers-only data exited 1")
+
+    def test_a_list_fail_in_the_second_pass_neither_holds_the_tiers_nor_joins_the_reasons(self):
+        r = Report(self)
+        self.second_pass(r, 0)
+        r.append("pack-guards.txt", "FAIL 12 change share: 9 of 10 old styles removed or changed (over 50%)")
+        r.write("pack-guards.exit", "1\n")
+        res = self.packs(r)
+        # The published list's own rows are live already: the reasons stay the first pass's.
+        self.assertEqual(res.file("reasons.txt"), "a skip_auto id no auto chain has (build.txt): " + SKIP_AUTO + "\n")
+
+    def test_the_second_pass_s_files_must_all_be_there(self):
+        for name, want in (("pack-guards.txt", "the guards on the tiers-only data didn't run"),
+                           ("pack-tests.txt", "the tests on the tiers-only data didn't run"),
+                           ("pack-tests.exit", "the tests on the tiers-only data didn't run"),
+                           ("pack-same-after-tests.txt", "data/ changed during the tests on the tiers-only data")):
+            with self.subTest(name=name):
+                r = Report(self)
+                self.second_pass(r, 0)
+                r.remove(name)
+                self.stops(r, want)
+        r = Report(self)
+        self.second_pass(r, 0)
+        r.write("pack-same-after-tests.txt", "changed\n")
+        self.stops(r, "data/ changed during the tests on the tiers-only data")
+
+    def test_each_check_s_stops_name_their_part(self):
+        url = "https://github.com/Lanternko/arammeta.git/info/refs?service=git-upload-pack"
+        for what, change, verdict in (
+            ("a coverage row", lambda r: r.replace("coverage.txt", "overlaps (must be 0): 0\n",
+                                                   "overlaps (must be 0): 1\n  OVERLAP Ahri: a x b\n"), "pack"),
+            ("the coverage check's exit", lambda r: r.write("coverage.exit", "1\n"), "pack"),
+            ("a uniq row", lambda r: r.replace("uniq.txt", "60 ✦", "SAME CORE champion 1: a and b share core [2]\n60 ✦"),
+             "pack"),
+            ("uniq not run", lambda r: r.remove("uniq.txt"), "pack"),
+            ("a rename row", lambda r: r.replace("renames.txt", "LONE RENAMED (must be none): none\n",
+                                                 "LONE RENAMED (must be none): none\nLONE RENAMED ['auto-x']\n"),
+             "pack"),
+            ("a weaker ARAMKit set", lambda r: r.digest("after", strong={}, data_path=PATH_NEW), "pack"),
+            ("a list-stage build row", lambda r: r.append("build.txt", "style bowling: every champion it names is "
+                                                                       "skipped"), "pack"),
+            ("a rename check that printed no last line",
+             lambda r: r.replace("renames.txt", "LONE RENAMED (must be none): none\n", ""), "stop"),
+            ("a summary row", lambda r: r.append("summary.txt", "PROBLEM: the digest isn't complete"), "stop"),
+            ("the diff's exit", lambda r: r.write("diff.exit", "1\n"), "stop"),
+            ("the tests' exit", lambda r: r.write("tests.exit", "101\n"), "stop"),
+            ("data/ changed during the tests", lambda r: r.write("same-after-tests.txt", "changed\n"), "stop"),
+            ("the guards not run", lambda r: r.remove("guards.txt"), "stop"),
+            ("a pack-stage build row", lambda r: r.append("build.txt", 'Augments without text: 2 ["A", "B"]'), "stop"),
+            ("a build warning", lambda r: r.append("build.txt", "warning: x"), "stop"),
+            ("a line no build row knows", lambda r: r.append("build.txt", "Spell pairs: 99"), "stop"),
+            ("a source that moved", lambda r: r.write("sources-after.txt", SOURCES_LINE.replace("seq 27", "seq 28")),
+             "stop"),
+            ("AramMeta unread", lambda r: r.append("build.txt", f"review: arammeta: {url}: http status: 503; Destiny "
+                                                                f"shows AramHex's item alone"), "pack"),
+        ):
+            with self.subTest(what=what):
+                r = Report(self)
+                change(r)
+                r.write("pack-same.txt", "changed\n")
+                res = r.classify()
+                self.assertEqual((res.code, res.verdict()), (0 if verdict == "pack" else 1, verdict),
+                                 res.file("report.md") + res.stderr)
+
+    def test_a_pack_s_transient_reads_the_list_s_stops(self):
+        url = "https://github.com/Lanternko/arammeta.git/info/refs?service=git-upload-pack"
+        r = Report(self)
+        r.append("build.txt", f"review: arammeta: {url}: http status: 503; Destiny shows AramHex's item alone")
+        r.write("pack-same.txt", "changed\n")
+        res = self.packs(r)
+        self.assertEqual((res.transient(), res.out["transient"]), ("true", "true"))
+        r.append("build.txt", SKIP_AUTO)
+        res = self.packs(r)
+        self.assertEqual((res.transient(), res.out["transient"]), ("false", "false"))
+
+    def test_the_tiers_only_commit_and_report(self):
+        r = Report(self)
+        r.append("build.txt", SKIP_AUTO, "review: arammeta: its file is for patch 16.23, the build's is 16.24; "
+                                         "Destiny shows AramHex's item alone")
+        r.write("pack-same.txt", "changed\n")
+        r.write("notice.md", "from a run before\n")
+        res = self.packs(r)
+        self.assertEqual(res.file("body.txt"), "Data: tiers for patch 16.24 (AramHex seq 27)\n\n"
+                                               f"Sources: {SOURCES_LINE}\nBuilt because: ARAMKit rule 8 -> 9\n\n"
+                                               "Only the tiers: a check stopped the play styles, which stay as they "
+                                               "were (the data-build issue says why).\n")
+        report = res.file("report.md")
+        self.assertTrue(report.startswith("### Data build: pack\n\nThe play styles stopped, so only the tiers "
+                                          "publish. Each reason is quoted below; one with an accept key stops no "
+                                          "more once a reviewed commit adds that key to scripts/data-accepted.txt. "
+                                          "The keys shown are defused: paste them from accept-keys.txt, which holds "
+                                          "them exactly.\n"), report[:400])
+        self.assertEqual(res.out["notice"], "false")  # the notes are the list's, which isn't published
+        self.assertNotIn("notice.md", res.files)
+
+    def test_a_pack_commit_is_scanned_as_it_is_written(self):
+        r = Report(self)
+        r.append("build.txt", SKIP_AUTO, "review: archmage-loop: Ahri (/home/runner/work)")
+        r.write("pack-same.txt", "changed\n")
+        self.packs(r)  # a listed line isn't in the tiers' commit
+        r.write("why.txt", "asked from /home/runner/work\n")
+        self.stops(r, "the commit text would carry")
 
 
 class Notes(unittest.TestCase):

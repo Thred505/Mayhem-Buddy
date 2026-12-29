@@ -11,7 +11,7 @@
     python3 -I scripts/data-action.py classify REPORT_DIR ACCEPTED_FILE
     python3 -I scripts/data-action.py notes OLD_LOADERS_DIR
 Standard library only. Prints key=value lines; the workflow checks each against a pattern before GITHUB_OUTPUT.
-classify exits 0 on publish or unchanged, 1 on stop, 2 if it can't run.
+classify exits 0 on publish, pack or unchanged, 1 on stop, 2 if it can't run.
 """
 import argparse, glob, hashlib, json, os, re, subprocess, sys
 
@@ -452,6 +452,27 @@ BUILD_ROWS = [
     ("another review line", r"^review: ", "judge", by_line),
     ("a line no rule knows", r"", "judge", by_line),
 ]
+# The build.txt rows that can stop, by the part they hold. The play-style stage's rows (build_styles: the list, its
+# card reasons and icons, every review: line) hold the list alone, so a changed pack can still publish. The pack's
+# own rows feed the tiers and the tags; a panic, a warning, a mix of patches or a line no row knows could come
+# from anywhere: those hold both. data-action-test.py checks every row that can stop is in one of the two.
+BUILD_LIST_ROWS = frozenset({
+    "a hand style's card text changed, so it ships card names, not its tip",
+    "a hand entry no longer matches its auto entry", "a style whose champions are all skipped",
+    "champions Data Dragon lacks", "DeepARAM lists an augment Mayhem lacks", "DeepARAM has two names for one augment",
+    "a card-reason table names something that moved", "a hand reason names no champion",
+    "a hand reason names no augment", "a hand reason sits on a D card", "a hand reason sits on a card that shows no line",
+    "a champion without kit facts", "a strong-pair link dropped", "a Weapon of Destiny line left out", "Start churn",
+    "a Start that leans to the other damage type", "a skip_auto id no auto chain has",
+    "an auto chain left out for want of a name", "an augment DeepARAM's catalog lacks", "a champion without spell tags",
+    "AramMeta unread",
+    "Destiny shows for champions but AramHex gave none of them a win rate (its wins field may be missing)",
+    "another review line",
+})
+BUILD_BOTH_ROWS = frozenset({
+    "a Rust panic", "AramHex augments outside the Mayhem list", "AramHex champions CommunityDragon lacks",
+    "augments without text", "a build warning", "a build across two patches", "a line no rule knows",
+})
 GUARD_ROWS = [
     ("a guard passed", r"^PASS ", "info", None),
     ("a guard failed", r"^FAIL ", "stop", None),
@@ -545,6 +566,14 @@ CHECKS = [
       (r"^AUGMENTS renamed: ", "AUGMENTS renamed: …")]),
     ("tests", "the tests", None, []),
 ]
+# The checks that read the play styles alone: their stops hold the list, not the pack.
+LIST_CHECKS = ("coverage", "uniq", "renames")
+# Guards 12 and 14 read the list alone; guards 2, 3 and 7 name their file first, and these files (or "hand" styles)
+# feed only the play styles and the card reasons. Any other guard line holds both.
+LIST_GUARDS = ("12", "14")
+NAMED_GUARDS = ("2", "3", "7")
+LIST_FILES = ("styles.json", "icons.bin", "reasons.json", "sources/aramkit.json", "sources/card-text.json", "hand")
+GUARD_LINE = re.compile(r"^(?:PASS|WARN|FAIL) ([0-9]+) (?:[^:]*: (\S+))?")
 STATUS = re.compile(r"http status: ([0-9]{3})\b")
 PANIC = re.compile(r"^thread '[^']*' panicked at ")
 CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
@@ -559,10 +588,12 @@ SCAN_WORDS = {"32e83e92d45d71f6"}
 
 
 class Item:
-    """One finding: its kind, where it's from and why, the line it quotes, its accept key."""
+    """One finding: its kind, where it's from and why, the line it quotes, its accept key, and the part it holds
+    when it stops: "list" (the play styles alone) or "both" (the tiers too)."""
 
-    def __init__(self, kind, why, line="", key=None, transient=False):
+    def __init__(self, kind, why, line="", key=None, transient=False, part="both"):
         self.kind, self.why, self.line, self.key, self.transient = kind, why, line, key, transient
+        self.part = part
 
     def text(self):
         return f"{self.why}: {self.line}" if self.line else self.why
@@ -619,7 +650,8 @@ def accepted(path):
                 if x.strip() and not x.lstrip().startswith("#")}
 
 
-def sort_lines(name, rows, lines, ctx, found):
+def sort_lines(name, rows, lines, ctx, found, part):
+    """Each line's finding under the first row it matches; part(row name, line) says which part it holds."""
     ctx["section"] = ""
     for raw in lines:
         line = raw.rstrip()
@@ -634,7 +666,34 @@ def sort_lines(name, rows, lines, ctx, found):
             ctx["section"] = row
         if kind != "info":
             found.append(Item(kind, f"{row}{', ' + why if why else ''} ({name})", line.strip(),
-                              key(line, m, ctx) if key and kind == "judge" else None, transient=transient))
+                              key(line, m, ctx) if key and kind == "judge" else None, transient=transient,
+                              part=part(row, line)))
+
+
+def build_part(row, line):
+    return "list" if row in BUILD_LIST_ROWS else "both"
+
+
+def guard_part(line):
+    """The part a guard line holds: the list for guards 12 and 14, and for guards 2, 3 and 7 on a file only the
+    play styles and the card reasons read; both for any other line."""
+    m = GUARD_LINE.match(line)
+    if not m:
+        return "both"
+    return "list" if m[1] in LIST_GUARDS or (m[1] in NAMED_GUARDS and m[2] in LIST_FILES) else "both"
+
+
+def guard_row_part(row, line):
+    """guard_part as sort_lines asks it: a guard line names its part itself, whatever row it matched."""
+    return guard_part(line)
+
+
+def guards_exit_part(code, lines, items):
+    """The part a guards run's non-zero exit holds. A FAIL exits 1 whichever file it names, so the exit is the
+    list's only when it is 1, a FAIL line is there and every line that stops is the list's; any other exit, or 1
+    with no FAIL line, is a guard that died partway."""
+    on_list = all(it.part == "list" for it in items if it.kind == "stop")
+    return "list" if code == 1 and on_list and any(x.startswith("FAIL ") for x in lines) else "both"
 
 
 def is_transient(error):
@@ -668,7 +727,7 @@ def check_build(r, ctx, found):
             found.append(Item("stop", "the build printed an error line but exited 0", errors[-1].strip()))
     if code == 0:
         required("the build", BUILD_REQUIRED, lines, found)
-    sort_lines("build.txt", BUILD_ROWS, lines, ctx, found)
+    sort_lines("build.txt", BUILD_ROWS, lines, ctx, found, build_part)
     return code
 
 
@@ -709,19 +768,24 @@ def check_after(r, ctx, found):
     for stem, called, rows, wants in CHECKS:
         lines = lines_of(os.path.join(r, f"{stem}.txt"))
         code, why = exit_of(r, stem)
+        part = "list" if stem in LIST_CHECKS else "both"
         if lines is None:
-            found.append(Item("stop", f"{called} didn't run", f"{stem}.txt is missing"))
+            found.append(Item("stop", f"{called} didn't run", f"{stem}.txt is missing", part=part))
             continue
+        items = []  # the check's own lines, sorted first: the guards' exit reads them
+        if rows:
+            sort_lines(f"{stem}.txt", rows, lines, ctx, items,
+                       guard_row_part if stem == "guards" else lambda row, line, p=part: p)
         if code is None:
-            found.append(Item("stop", f"{called} didn't run", why))
+            found.append(Item("stop", f"{called} didn't run", why, part=part))
         elif code:
-            found.append(Item("stop", f"{called} exited {code}"))
+            found.append(Item("stop", f"{called} exited {code}",
+                              part=guards_exit_part(code, lines, items) if stem == "guards" else part))
             if stem == "tests":
                 failed = [x for x in lines if re.search(r"FAILED|panicked| [1-9][0-9]* failed|^error", x)]
                 found.extend(Item("stop", "a failed test (tests.txt)", x.strip()) for x in failed[:20])
         required(called, wants, lines, found)
-        if rows:
-            sort_lines(f"{stem}.txt", rows, lines, ctx, found)
+        found.extend(items)
     got = lines_of(os.path.join(r, "same-after-tests.txt"))
     if got is None or [x.strip() for x in got] != ["same"]:
         found.append(Item("stop", "data/ changed during the tests",
@@ -741,12 +805,46 @@ def check_after(r, ctx, found):
         if now < was and after.get("data_path") != before.get("data_path"):
             found.append(Item("judge", "ARAMKit's new set has strong pairs for fewer champions",
                               f"{now}, down from {was} ({before.get('data_path')} -> {after.get('data_path')})",
-                              key=f"aramkit-set {after.get('data_path')}"))
+                              key=f"aramkit-set {after.get('data_path')}", part="list"))
     same = lines_of(os.path.join(r, "same-as-before.txt"))
     same = " ".join(same).strip() if same is not None else None
     if same not in ("same", "changed"):
         found.append(Item("stop", "same-as-before.txt says neither same nor changed", (same or "missing")[:60]))
     return same
+
+
+def check_pack(r, found):
+    """The tiers-only pass, after a pack verdict: data/ as it will be published (the published list with the new
+    pack) through the guards and the tests again. Only what holds the tiers counts: the published list's own rows
+    (guard 14 against main's styles.edits.json, for one) are live already."""
+    if not os.path.exists(os.path.join(r, "pack-guards.exit")):
+        return
+    called = "the guards on the tiers-only data"
+    lines = lines_of(os.path.join(r, "pack-guards.txt"))
+    code, why = exit_of(r, "pack-guards")
+    if lines is None:
+        found.append(Item("stop", f"{called} didn't run", "pack-guards.txt is missing"))
+    else:
+        items = []
+        sort_lines("pack-guards.txt", GUARD_ROWS, lines, {}, items, guard_row_part)
+        if code is None:
+            found.append(Item("stop", f"{called} didn't run", why))
+        elif code and guards_exit_part(code, lines, items) == "both":
+            found.append(Item("stop", f"{called} exited {code}"))
+        required(called, GUARD_REQUIRED, lines, found)
+        found.extend(it for it in items if it.part == "both")
+    called = "the tests on the tiers-only data"
+    code, why = exit_of(r, "pack-tests")
+    if lines_of(os.path.join(r, "pack-tests.txt")) is None:
+        found.append(Item("stop", f"{called} didn't run", "pack-tests.txt is missing"))
+    elif code is None:
+        found.append(Item("stop", f"{called} didn't run", why))
+    elif code:
+        found.append(Item("stop", f"{called} exited {code}"))
+    got = lines_of(os.path.join(r, "pack-same-after-tests.txt"))
+    if got is None or [x.strip() for x in got] != ["same"]:
+        found.append(Item("stop", "data/ changed during the tests on the tiers-only data",
+                          f"pack-same-after-tests.txt says {' '.join(got or ['nothing'])[:60]}"))
 
 
 def header(r, ctx, found):
@@ -786,14 +884,22 @@ def fit(fixed, sections, limit, size):
     return out
 
 
-def body_text(r, ctx, found, why):
-    """The commit message: message.txt's subject and versions, the header, then the notes and the listed lines."""
+def body_text(r, ctx, found, why, verdict):
+    """The commit message: message.txt's subject and versions, the header, then the notes and the listed lines. A
+    tiers-only commit has its own subject, the sources and why: the rest is the list's, which isn't published."""
     msg = [defuse(x.rstrip()) for x in lines_of(os.path.join(r, "message.txt")) or []][:5]
     # The commit text names its sources and links to none (GitHub would make a URL a link).
     head = [re.sub(r" \(https?://[^\s()]+\)", "", x) for x in header(r, ctx, found)]
-    top = (msg or ["Data: refresh"]) + [""] + [defuse(x) for x in head]
+    if verdict == "pack":
+        subject = (msg or ["Data: refresh"])[0].replace("Data: refresh for", "Data: tiers for", 1)
+        top = [subject, ""] + [defuse(x) for x in head if x.startswith("Sources: ")][:1]
+    else:
+        top = (msg or ["Data: refresh"]) + [""] + [defuse(x) for x in head]
     if why:
         top.append(f"Built because: {defuse(why)}")
+    if verdict == "pack":
+        return "\n".join(top) + ("\n\nOnly the tiers: a check stopped the play styles, which stay as they were (the "
+                                 "data-build issue says why).\n")
     notes, listed = (grouped([it for it in found if it.kind == k]) for k in ("notice", "list"))
     size = lambda x: len(x.encode())
     parts = fit(top, [("Notes:", notes), ("Listed:", listed)], BODY_BYTES, size)
@@ -838,6 +944,9 @@ def report_text(verdict, found, r, why):
     intro = {"stop": "A check stopped the publish. Each reason is quoted below; one with an accept key stops no "
                      "more once a reviewed commit adds that key to scripts/data-accepted.txt. The keys shown are "
                      "defused: paste them from accept-keys.txt, which holds them exactly.",
+             "pack": "The play styles stopped, so only the tiers publish. Each reason is quoted below; one with an "
+                     "accept key stops no more once a reviewed commit adds that key to scripts/data-accepted.txt. "
+                     "The keys shown are defused: paste them from accept-keys.txt, which holds them exactly.",
              "publish": "Every check passed. The commit lists what is below.",
              "unchanged": "The build changed nothing in data/, so there is nothing to publish."}[verdict]
     return fenced(f"### Data build: {verdict}", intro,
@@ -848,6 +957,18 @@ def notice_text(found):
     notes = grouped([it for it in found if it.kind == "notice"])
     return fenced("### Data build notes", "The data is right, but these want a look: a later app release, a hand "
                   "change, or a source that is missing a file.", [("Notes", notes)], [])
+
+
+def verdict_of(found, pack_changed, same):
+    """stop when a stop holds both parts; pack when every stop is the list's and the pack changed (the tiers
+    publish alone); stop when the pack is the same; with no stop, publish or unchanged."""
+    stops = [it for it in found if it.kind == "stop"]
+    both = [it for it in stops if it.part == "both"]
+    if both:
+        return "stop"
+    if stops:
+        return "pack" if pack_changed else "stop"
+    return "unchanged" if same == "same" else "publish"
 
 
 def classify(r, accepted_file):
@@ -862,18 +983,21 @@ def classify(r, accepted_file):
     code = check_build(r, ctx, found)
     check_sources(r, found)
     same = check_after(r, ctx, found) if code == 0 else None
+    check_pack(r, found)
     for it in found:
         if it.kind == "judge":
             it.kind = "accepted" if it.key in acc else "stop"
     why = " ".join(lines_of(os.path.join(r, "why.txt")) or []).strip()
-    body = body_text(r, ctx, found, why)
+    pack_changed = " ".join(lines_of(os.path.join(r, "pack-same.txt")) or []).strip() == "changed"
+    # The commit text depends on the verdict, and a commit text the scan refuses stops both parts.
+    body = body_text(r, ctx, found, why, verdict_of(found, pack_changed, same))
     bad = [i for i, x in enumerate(body.splitlines(), 1) if carries(x)]
     if bad:
         found.append(Item("stop", "the commit text would carry a local path or a word the repo's commit scan "
                                   "refuses", f"body.txt line {bad[0]}"))
     stops = [it for it in found if it.kind == "stop"]
-    verdict = "stop" if stops else "unchanged" if same == "same" else "publish"
-    transient = verdict == "stop" and all(it.transient for it in stops)
+    verdict = verdict_of(found, pack_changed, same)
+    transient = verdict in ("stop", "pack") and all(it.transient for it in stops)
     keys = list(dict.fromkeys(it.key for it in stops if it.key is not None))
     notice = verdict == "publish" and any(it.kind == "notice" for it in found)
     out = {"verdict.txt": verdict + "\n", "transient.txt": f"{str(transient).lower()}\n",
