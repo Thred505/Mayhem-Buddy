@@ -3,7 +3,7 @@
 //! you own, each with a 4th item). Pure: the notes and the combo tracker read what this returns.
 
 use crate::overlay::Item;
-use crate::styles::{BuildOption, Family, FourthItem, ItemPath, StylePack};
+use crate::styles::{BuildOption, Family, FourthItem, ItemPath, StylePack, WEAPON_OF_DESTINY};
 
 /// A finished item costs this much gold or more (builds carry no boots).
 pub const FINISHED_GOLD: u32 = 2000;
@@ -103,6 +103,27 @@ pub fn family_of(builds: &[BuildOption], path: &ItemPath) -> Option<Family> {
         }
     }
     best.map(|(family, _)| family)
+}
+
+/// How many of `picks` lean to each of `builds` (its `cards`), in the builds' order. A card on two
+/// lists counts for both; a pick on none counts for none. Weapon of Destiny never counts: its item
+/// already leads row 1, and it is on most champions' lists.
+pub fn lean_counts(builds: &[BuildOption], picks: &[i64]) -> Vec<usize> {
+    let counted = || picks.iter().filter(|p| **p != WEAPON_OF_DESTINY);
+    builds.iter().map(|b| counted().filter(|p| b.cards.contains(p)).count()).collect()
+}
+
+/// The family of the build your picks lean to: more of them lean to it than to any other build.
+/// `None` with fewer than two builds, no pick that leans, or a tie for the most.
+pub fn leaning(builds: &[BuildOption], picks: &[i64]) -> Option<Family> {
+    if builds.len() < 2 {
+        return None;
+    }
+    let counts = lean_counts(builds, picks);
+    let most = *counts.iter().max()?;
+    let mut top = builds.iter().zip(&counts).filter(|(_, n)| **n == most);
+    let (build, _) = top.next()?;
+    top.next().is_none().then_some(build.family)
 }
 
 /// The finished items in `owned`: each once by the id the list knows it by (`list_id`: a stacked slot
@@ -546,5 +567,35 @@ mod tests {
         assert_eq!(family_of(&[], &path([3084, 3083, 3065], 20)), None);
         assert_eq!([Ap, Ad, Tank].map(family_name), ["AP", "AD", "Tank"]);
         assert!(lists(&urgot[0], 3075) && lists(&urgot[0], 2502) && !lists(&urgot[0], 3071));
+    }
+
+    #[test]
+    fn your_picks_lean_to_the_build_with_the_most_of_them_and_a_tie_leans_nowhere() {
+        let (urgot, trundle) = (urgot(), trundle());
+        assert_eq!(lean_counts(&urgot, &[9002, 9004, 9001, 1234]), vec![1, 2]);
+        assert_eq!(leaning(&urgot, &[]), None, "no picks");
+        assert_eq!(leaning(&urgot, &[1234]), None, "a pick on no list");
+        assert_eq!(leaning(&urgot, &[9002]), Some(Ad));
+        assert_eq!(leaning(&urgot, &[9001, 9002]), None, "one each: a tie");
+        assert_eq!(leaning(&urgot, &[9001, 9002, 9004]), Some(Ad), "two to one");
+        assert_eq!(leaning(&trundle, &[9003]), Some(Ap));
+        assert_eq!(leaning(&trundle, &[9003, 9001]), None, "a tie between two of three");
+        assert_eq!(leaning(&trundle, &[9003, 9001, 9001]), Some(Tank));
+        assert_eq!(leaning(&urgot[..1], &[9001]), None, "one build: nothing to lean between");
+        let mut before = urgot.clone();
+        before.iter_mut().for_each(|b| b.cards.clear());
+        assert_eq!(leaning(&before, &[9002]), None, "a list from before the lean lists");
+        let mut both = urgot.clone();
+        both[0].cards.push(9002);
+        assert_eq!(lean_counts(&both, &[9002]), vec![1, 1], "a card on two lists counts for both");
+        assert_eq!(leaning(&both, &[9002]), None);
+        let mut destined = urgot.clone();
+        destined[1].cards.push(WEAPON_OF_DESTINY);
+        assert_eq!(
+            lean_counts(&destined, &[WEAPON_OF_DESTINY]),
+            vec![0, 0],
+            "Weapon of Destiny isn't counted"
+        );
+        assert_eq!(leaning(&destined, &[WEAPON_OF_DESTINY, 9001]), Some(Tank));
     }
 }
