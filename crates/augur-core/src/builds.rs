@@ -177,6 +177,23 @@ pub fn chosen<'p>(
     (first, second)
 }
 
+/// Row 1 for picks that lean to `family` (`leaning`): the first path that fits what you own (`fitting`)
+/// and is that build's (`family_of`, so a path two builds list alike is the most-played one's); with
+/// Weapon of Destiny's item `destiny`, the first such starting with it, else the first such. `None`
+/// when no fitting path is that build's.
+pub fn lean_first<'p>(
+    paths: &'p [ItemPath],
+    finished: &[i64],
+    destiny: Option<i64>,
+    builds: &[BuildOption],
+    family: Family,
+) -> Option<&'p ItemPath> {
+    let theirs: Vec<&ItemPath> =
+        fitting(paths, finished).into_iter().filter(|p| family_of(builds, p) == Some(family)).collect();
+    let starts = |p: &&&ItemPath| destiny.is_some_and(|w| p.items[0] == w);
+    theirs.iter().find(starts).or(theirs.first()).copied()
+}
+
 /// A measured row: the path's 3 items in order, then the first of `fourth` you don't own that isn't
 /// one of them. With Weapon of Destiny's item `destiny` when the path doesn't start with it, that
 /// item comes first: the items before it in the path move back one, or, when the path doesn't hold
@@ -597,5 +614,26 @@ mod tests {
             "Weapon of Destiny isn't counted"
         );
         assert_eq!(leaning(&destined, &[WEAPON_OF_DESTINY, 9001]), Some(Tank));
+    }
+
+    #[test]
+    fn a_lean_s_row_is_the_first_fitting_path_its_build_lists_most_of() {
+        let urgot = urgot();
+        let (tank, bruiser) = (path([3084, 3083, 2501], 59), path([3084, 3748, 3071], 30));
+        let paths = [tank, bruiser];
+        assert_eq!(lean_first(&paths, &[], None, &urgot, Ad), Some(&bruiser));
+        assert_eq!(
+            lean_first(&paths, &[], None, &urgot, Tank),
+            Some(&tank),
+            "a tie is the most-played build's"
+        );
+        assert_eq!(lean_first(&paths, &[3083], None, &urgot, Ad), None, "Warmog's owned: no AD path fits");
+        assert_eq!(lean_first(&paths, &[3084], None, &urgot, Ad), Some(&bruiser));
+        assert_eq!(lean_first(&paths, &[], None, &urgot, Ap), None, "no build of that family");
+        // With Weapon of Destiny's item: the build's first fitting path starting with it, else its first.
+        let led = path([3748, 3084, 3071], 10);
+        let with = [tank, bruiser, led];
+        assert_eq!(lean_first(&with, &[], Some(3748), &urgot, Ad), Some(&led));
+        assert_eq!(lean_first(&with, &[], Some(3083), &urgot, Ad), Some(&bruiser));
     }
 }
