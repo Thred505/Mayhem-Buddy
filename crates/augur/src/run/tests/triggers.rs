@@ -770,6 +770,98 @@ fn a_hide_settled_at_the_watch_s_end_gets_no_slow_looks() {
 }
 
 #[test]
+fn a_hide_settled_with_a_pick_owed_gets_no_hidden_card_looks_through_the_deaths_and_levels_after() {
+    let dir = logs_dir("triggers-hidden-settled-owed");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let first = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    tick_until(&mut r, &mut env, t0, first, first + 6_000);
+    // Level 7 alive, in base with its cards up: read in the pass that learns it. 3 s on, one look without
+    // them, then card 1 clicked as they go.
+    cards(&mut env, &ocr, &["Blade Waltz", "Mystic Punch"]);
+    env.build(7, false);
+    let level7 = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, first + 6_000, level7 + 3_000);
+    assert!(r.game.tracker.cards_up() && r.owed(7) == 1);
+    ocr.0.borrow_mut().clear();
+    env.screen = Some(screen_of(&env, false));
+    let away = tick_until_look(&mut r, &mut env, t0, level7 + 3_000, level7 + 4_000);
+    click_card(&mut env, CLIENT, 0);
+    let gone = close_cards(&mut r, &mut env, t0, away);
+    let hidden = after(t0, r.game.hidden_at.expect("hidden"));
+    let game = this_game(&dir);
+    assert!(
+        game.contains("Cards hidden right after a click on card 1: that's the pick unless they come back"),
+        "{game}"
+    );
+    // At the watch's end the hidden cards' look, level 7's pick owed, settles it: that click is the pick,
+    // nothing is owed, and the screen stays hidden.
+    tick_until(&mut r, &mut env, t0, gone, hidden + 20_000);
+    assert_eq!(r.game.tracker.picks(), &[Pick::Known(3), Pick::Known(4)], "{}", this_game(&dir));
+    assert!(this_game(&dir).contains("Picked Blade Waltz (clicked as the cards went out of view)"));
+    assert!(r.owed(7) == 0 && r.game.tracker.hidden());
+    // Hidden to the next screen: level 8 alive, a death with nothing owed (each lasts 20 s), levels 9 and 10
+    // alive, another such death, level 11 alive (a pick owed again), then a death with that pick owed.
+    let mut looks = looks_until(&mut r, &mut env, t0, hidden + 20_000, hidden + 52_000);
+    env.build(8, false);
+    looks.extend(looks_until(&mut r, &mut env, t0, hidden + 52_000, hidden + 66_000));
+    env.build(8, true);
+    let died = next_live(&r, t0);
+    looks.extend(looks_until(&mut r, &mut env, t0, hidden + 66_000, died + 20_000));
+    env.build(8, false);
+    looks.extend(looks_until(&mut r, &mut env, t0, died + 20_000, hidden + 118_000));
+    env.build(9, false);
+    looks.extend(looks_until(&mut r, &mut env, t0, hidden + 118_000, hidden + 176_000));
+    env.build(10, false);
+    looks.extend(looks_until(&mut r, &mut env, t0, hidden + 176_000, hidden + 192_000));
+    env.build(10, true);
+    let died2 = next_live(&r, t0);
+    looks.extend(looks_until(&mut r, &mut env, t0, hidden + 192_000, died2 + 20_000));
+    env.build(10, false);
+    looks.extend(looks_until(&mut r, &mut env, t0, died2 + 20_000, hidden + 243_000));
+    env.build(11, false);
+    let level11 = next_live(&r, t0);
+    looks.extend(looks_until(&mut r, &mut env, t0, hidden + 243_000, hidden + 285_000));
+    env.build(11, true);
+    let died3 = next_live(&r, t0);
+    // The next screen 2 s after that death is learned, still dead.
+    looks.extend(looks_until(&mut r, &mut env, t0, hidden + 285_000, died3 + 1_600));
+    cards(&mut env, &ocr, &["Sneakerhead", "Symphony of War"]);
+    looks.extend(looks_until(&mut r, &mut env, t0, died3 + 1_600, died3 + 2_000));
+    let want = [
+        every(hidden + 20_500, hidden + 24_000, 500),
+        every(died + 1_000, died + 6_000, 500),
+        every(died2 + 1_000, died2 + 6_000, 500),
+        every(level11, level11 + 5_000, 500),
+        every(died3 + 1_000, died3 + 2_001, 500),
+    ]
+    .concat();
+    assert_eq!(looks, want, "the pick's 4 s, each death's check, level 11's 5 s, the death with it owed");
+    // Read at that look: its cards up, and the hide over.
+    let game = this_game(&dir);
+    assert!(game.contains("Cards: B Sneakerhead | few games Symphony of War"), "{game}");
+    assert!(r.game.tracker.cards_up() && !r.game.tracker.hidden());
+    env.session("EndOfGame", 2400, 77);
+    let end = after(t0, r.next_session);
+    tick_until(&mut r, &mut env, t0, died3 + 2_000, end);
+    assert!(r.watcher.game().is_none(), "the game ended");
+    let game = this_game(&dir);
+    let line = game.lines().find_map(|l| l.split_once("Card reader in ")).map_or("", |(_, line)| line);
+    // Hidden cards 1: the look at the watch's end, level 7's pick owed until it settled; no pick owed: 0.
+    assert!(
+        line.contains(
+            "; pick level 11, cards 1× after 0 s; death with a pick owed 3, cards 1× after 2 s; after a pick \
+             14; level-up while dead 0; after a missed look 0; hidden cards 1; death check 20; hidden cards \
+             with no pick owed 0; "
+        ),
+        "{game}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_death_spent_with_league_behind_is_looked_at_when_league_is_back_and_its_pick_is_recorded() {
     let dir = logs_dir("triggers-missed-behind");
     let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
