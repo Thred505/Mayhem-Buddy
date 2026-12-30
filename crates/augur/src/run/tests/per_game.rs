@@ -378,18 +378,22 @@ fn median_pass(r: &mut Runner, env: &mut FakeEnv, from: Instant, step: Duration,
 #[ignore = "a timing: run with --release --ignored --nocapture"]
 fn a_game_pass_with_a_look_costs_what_it_did() {
     let (dir_down, dir_up) = (logs_dir("per-game-timing-down"), logs_dir("per-game-timing-up"));
-    // Level 3, a pick owed, no cards: a look every 500 ms that finds none. The engine reads nothing, so
-    // the full read every 30 s finds no cards either.
+    let dir_none = logs_dir("per-game-timing-nothing");
+    // Level 3, dead with its pick owed, no cards: a look every 500 ms that finds none, at every timed pass.
+    // The engine reads nothing, so the full read every 30 s finds no cards either.
     let down = {
         let ocr = Script(std::cell::RefCell::new(Vec::new()));
         let t0 = Instant::now();
         let mut r = Runner::new(&ocr, pack(), &dir_down, t0);
         let mut env = FakeEnv::default();
-        overlay_game(&mut r, &mut env, false, false);
+        overlay_game(&mut r, &mut env, false, true);
         tick_until(&mut r, &mut env, t0, 0, 4_000);
-        median_pass(&mut r, &mut env, ms(t0, 4_500), Duration::from_millis(500), 1_000)
+        let before = looks(&env);
+        let median = median_pass(&mut r, &mut env, ms(t0, 4_500), Duration::from_millis(500), 1_000);
+        assert_eq!(looks(&env) - before, 1_000, "every timed pass looks");
+        median
     };
-    // The cards up: a look every 200 ms, most of them the band read a moment ago.
+    // The cards up: a look every 200 ms, at every timed pass, most of them the band read a moment ago.
     let up = {
         let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
         let t0 = Instant::now();
@@ -398,14 +402,35 @@ fn a_game_pass_with_a_look_costs_what_it_did() {
         overlay_game(&mut r, &mut env, true, false);
         tick_until(&mut r, &mut env, t0, 0, 4_000);
         assert!(r.game.tracker.cards_up());
-        median_pass(&mut r, &mut env, ms(t0, 4_200), Duration::from_millis(200), 1_000)
+        let before = looks(&env);
+        let median = median_pass(&mut r, &mut env, ms(t0, 4_200), Duration::from_millis(200), 1_000);
+        assert_eq!(looks(&env) - before, 1_000, "every timed pass looks");
+        median
+    };
+    // Nothing holding: alive with nothing owed, past the 4 s after level 3's pick. No look; the passes 100 ms
+    // apart, the 2 s polls among them.
+    let none = {
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let mut r = Runner::new(&ocr, pack(), &dir_none, t0);
+        let mut env = FakeEnv::default();
+        r.swap_styles(styles(), "built in", &[]);
+        let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+        tick_until(&mut r, &mut env, t0, picked, picked + 6_000);
+        let before = looks(&env);
+        let median = median_pass(&mut r, &mut env, ms(t0, picked + 6_100), Duration::from_millis(100), 1_000);
+        assert_eq!(looks(&env), before, "nothing holds: no look");
+        median
     };
     println!(
-        "a game pass with a look: cards down {:.1} µs, cards up {:.1} µs (medians of 1,000); Runner {} bytes",
+        "a game pass with a look: cards down {:.1} µs, cards up {:.1} µs; with nothing holding {:.1} µs \
+         (medians of 1,000); Runner {} bytes",
         down.as_secs_f64() * 1e6,
         up.as_secs_f64() * 1e6,
+        none.as_secs_f64() * 1e6,
         std::mem::size_of::<Runner>()
     );
     let _ = std::fs::remove_dir_all(&dir_down);
     let _ = std::fs::remove_dir_all(&dir_up);
+    let _ = std::fs::remove_dir_all(&dir_none);
 }
