@@ -808,6 +808,10 @@ fn with_no_entry_for_you_in_the_answers_a_card_at_a_death_is_read_while_a_pick_i
     assert_eq!(past, every(picked + 4_000, picked + 20_001, 1_500));
     // Said once a game, from the first look that couldn't tell.
     assert_eq!(this_game(&dir).matches(CANT_TELL).count(), 1, "{}", this_game(&dir));
+    // No death was learned, so the card read while it couldn't tell has no cause to be timed from: the looks
+    // past level 7's 5 s, that one's included, count with no cards times.
+    let line = &r.game.reader.lines()[1];
+    assert!(line.contains("; death with a pick owed 52; "), "{line}");
     // A game whose answers at level 1 have no entry for you, as early in the loading: its looks say nothing.
     let early = logs_dir("triggers-no-entry-1");
     let none = Script(std::cell::RefCell::new(Vec::new()));
