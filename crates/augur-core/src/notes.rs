@@ -852,6 +852,16 @@ impl Scene<'_> {
         family.map_or_else(|| CORE_BUILD.to_string(), |f| format!("{} build", builds::family_name(f)))
     }
 
+    /// Your picks that lean to each of your champion's builds (`builds::lean_counts`), by family in the
+    /// builds' order, leaving out a build none leans to, and the build whose path moved row 1
+    /// (`ShownRows::lean`); nothing with fewer than two builds.
+    pub fn leans(&self) -> Leans {
+        let Some(data) = self.data().filter(|d| d.builds.len() > 1) else { return Leans::default() };
+        let counts = builds::lean_counts(&data.builds, self.picks);
+        let counts = (data.builds.iter().zip(counts)).filter(|(_, n)| *n > 0).map(|(b, n)| (b.family, n));
+        Leans { counts: counts.collect(), led: self.shown_rows().lean }
+    }
+
     /// While you're dead: with a style started, the style (and goal); with none, the build title
     /// (`title_for`). Then the items to buy next (`next_items`) and the rows (`rows`). `None` with no
     /// style, no items left and no rows.
@@ -881,6 +891,14 @@ pub(crate) struct ShownRows {
     /// The build your picks lean to, when its path moved row 1 (`builds::leaning`,
     /// `builds::lean_first`); else `None`.
     pub lean: Option<Family>,
+}
+
+/// How your picks lean (`Scene::leans`): each build's leaning picks by family, in the builds' order,
+/// leaving out a build none leans to; and the build whose path moved row 1 (`ShownRows::lean`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Leans {
+    pub counts: Vec<(Family, usize)>,
+    pub led: Option<Family>,
 }
 
 /// A row's items you don't own, in order: what the `Dead:` line names after "buy", and what two rows
@@ -2653,6 +2671,24 @@ mod tests {
         assert_eq!(c.title, "AD build");
         assert_eq!(c.items.iter().map(|i| i.id).collect::<Vec<_>>(), vec![3084, 3748, 3071, 6665], "row 1's");
         assert_eq!(s.dead().unwrap().items, vec![3084, 3748, 3071, 6665]);
+    }
+
+    #[test]
+    fn the_leans_count_each_build_s_leaning_picks_and_name_the_build_that_moved_row_1() {
+        let (pack, styles) = (sample_pack(), fixtures::styles());
+        let none = dead_owning(&[]);
+        let leans = |champion, picks: &[i64]| scene(&pack, &styles, champion, picks, Some(&none)).leans();
+        let of = |counts: Vec<(Family, usize)>, led| Leans { counts, led };
+        let (tank, ad) = (Family::Tank, Family::Ad);
+        assert_eq!(leans(6, &[9002, 9004, 9001]), of(vec![(tank, 1), (ad, 2)], Some(ad)));
+        assert_eq!(leans(6, &[9001]), of(vec![(tank, 1)], None), "Tank's best is row 1 already");
+        assert_eq!(leans(6, &[9002, 9001]), of(vec![(tank, 1), (ad, 1)], None), "a tie");
+        assert_eq!(leans(6, &[]), Leans::default());
+        assert_eq!(leans(222, &[9002]), Leans::default(), "Jinx has one build");
+        let mut destined = fixtures::styles();
+        destined.champions.get_mut(&6).unwrap().builds[1].cards.push(WEAPON_OF_DESTINY);
+        let s = scene(&pack, &destined, 6, &[WEAPON_OF_DESTINY], Some(&none));
+        assert_eq!(s.leans(), Leans::default(), "Weapon of Destiny on AD's list isn't counted");
     }
 
     #[test]

@@ -765,14 +765,14 @@ fn the_dead_line_names_both_rows_with_their_lifts() {
         rows: vec![row((3032, "Yun Tal Wildarrows", false), 34), row((6676, "The Collector", false), 25)],
     };
     assert_eq!(
-        dead_line(&jinx, None, unnamed),
+        dead_line(&jinx, None, &Leans::default(), unnamed),
         "Dead: Core build; buy Yun Tal Wildarrows, Runaan's Hurricane, Infinity Edge, Mortal Reminder \
          (+3.4%); or The Collector, Runaan's Hurricane, Infinity Edge, Mortal Reminder (+2.5%)"
     );
     // One row: no "; or". A lift below zero has a true minus.
     let one = Dead { rows: vec![row((3032, "Yun Tal Wildarrows", false), -14)], ..jinx.clone() };
     assert_eq!(
-        dead_line(&one, None, unnamed),
+        dead_line(&one, None, &Leans::default(), unnamed),
         "Dead: Core build; buy Yun Tal Wildarrows, Runaan's Hurricane, Infinity Edge, Mortal Reminder \
          (\u{2212}1.4%)"
     );
@@ -790,7 +790,7 @@ fn the_dead_line_leaves_out_what_you_own_and_a_style_row_has_no_lift() {
         ],
     };
     assert_eq!(
-        dead_line(&owned, None, unnamed),
+        dead_line(&owned, None, &Leans::default(), unnamed),
         "Dead: Core build; buy all owned (+3.4%); or Luden's Companion (0.0%)"
     );
     let style = Dead {
@@ -802,7 +802,7 @@ fn the_dead_line_leaves_out_what_you_own_and_a_style_row_has_no_lift() {
         ],
     };
     assert_eq!(
-        dead_line(&style, None, unnamed),
+        dead_line(&style, None, &Leans::default(), unnamed),
         "Dead: Punch loop · haste 85 / 135; buy Malignance; or Luden's Companion, Rabadon's Deathcap \
          (+2.5%)"
     );
@@ -820,7 +820,7 @@ fn the_dead_line_marks_weapon_of_destiny_s_item_on_the_first_row_only() {
         ],
     };
     assert_eq!(
-        dead_line(&dead, Some(3089), unnamed),
+        dead_line(&dead, Some(3089), &Leans::default(), unnamed),
         "Dead: Core build; buy Rabadon's Deathcap (Destiny), Malignance (+3.4%); or Luden's Companion, \
          Rabadon's Deathcap (+2.5%)"
     );
@@ -834,13 +834,32 @@ fn without_rows_the_dead_line_is_as_before() {
         _ => format!("item {id}"),
     };
     let dead = Dead { title: "Core build".into(), items: vec![3089, 3118], rows: vec![] };
-    assert_eq!(dead_line(&dead, None, named), "Dead: Core build; buy Rabadon's Deathcap, Malignance");
     assert_eq!(
-        dead_line(&dead, Some(3089), named),
+        dead_line(&dead, None, &Leans::default(), named),
+        "Dead: Core build; buy Rabadon's Deathcap, Malignance"
+    );
+    assert_eq!(
+        dead_line(&dead, Some(3089), &Leans::default(), named),
         "Dead: Core build; buy Rabadon's Deathcap (Destiny), Malignance"
     );
     let none = Dead { title: "Punch loop".into(), items: vec![], rows: vec![] };
-    assert_eq!(dead_line(&none, None, named), "Dead: Punch loop");
+    assert_eq!(dead_line(&none, None, &Leans::default(), named), "Dead: Punch loop");
+}
+
+#[test]
+fn a_dead_line_says_how_your_picks_lean_after_its_title() {
+    let named = |id: i64| match id {
+        3089 => "Rabadon's Deathcap".to_string(),
+        _ => format!("item {id}"),
+    };
+    let dead = Dead { title: "AD build".into(), items: vec![3089], rows: vec![] };
+    let led = Leans { counts: vec![(Family::Tank, 1), (Family::Ad, 2)], led: Some(Family::Ad) };
+    let line = dead_line(&dead, None, &led, named);
+    assert_eq!(line, "Dead: AD build (picks lean Tank 1, AD 2; row 1 AD); buy Rabadon's Deathcap");
+    let none = Dead { title: "Punch loop".into(), items: vec![], rows: vec![] };
+    let one = Leans { counts: vec![(Family::Ap, 1)], led: None };
+    assert_eq!(dead_line(&none, None, &one, named), "Dead: Punch loop (picks lean AP 1)");
+    assert_eq!(dead_line(&none, None, &Leans::default(), named), "Dead: Punch loop");
 }
 
 #[test]

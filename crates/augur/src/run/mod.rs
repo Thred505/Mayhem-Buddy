@@ -22,7 +22,7 @@ use augur_core::live_fields;
 use augur_core::lobby::LobbySpells;
 use augur_core::localapi::{QUICK, Response};
 use augur_core::matcher::{Line, Matcher};
-use augur_core::notes::{Dead, Note, STAR, Scene, Why, base_item};
+use augur_core::notes::{Dead, Leans, Note, STAR, Scene, Why, base_item};
 use augur_core::overlay::{Look, Overlay, with_why};
 use augur_core::pack::DataPack;
 use augur_core::picks::{Check, Event, Looks, Made, Pick, Tracker, check};

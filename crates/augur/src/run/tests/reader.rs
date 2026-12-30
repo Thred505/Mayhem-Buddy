@@ -610,6 +610,58 @@ fn play_styles_add_notes_the_lines_above_the_cards_and_what_to_buy_while_dead() 
 }
 
 #[test]
+fn a_dead_line_after_a_leaning_pick_says_so() {
+    // On a client where the pick block can't clear the cards, so the lines go above them.
+    let client = LINES_CLIENT;
+    let dir = logs_dir("leans");
+    let ocr = Script(std::cell::RefCell::new(read_on(
+        client,
+        vec![line("Mystic Punch", 0.26), line("Sneakerhead", 0.5), line("Symphony of War", 0.74)],
+    )));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut leaning = styles();
+    let build = |family, cards: Vec<i64>| BuildOption {
+        family,
+        items: vec![3118],
+        next: vec![],
+        sets: vec![],
+        cards,
+        starters: vec![],
+    };
+    leaning.champions.get_mut(&1).unwrap().builds =
+        vec![build(Family::Ap, vec![1]), build(Family::Tank, vec![2])];
+    r.swap_styles(leaning, "built in", &[]);
+    let mut env = FakeEnv::default();
+    in_mayhem_game(&mut env);
+    env.build(3, false);
+    at_client(&mut env, client, true);
+    r.tick(&mut env, t0);
+    click_card(&mut env, client, 0);
+    r.tick(&mut env, ms(t0, 200));
+    let at = close_cards(&mut r, &mut env, t0, 200);
+    // Level 7: new cards (only Sneakerhead was on the last screen, so it's a new one), and
+    // Mystic Punch has started the loop.
+    *ocr.0.borrow_mut() = read_on(client, vec![line("Sneakerhead", 0.26), line("Blade Waltz", 0.5)]);
+    env.build(7, false);
+    env.screen = Some(screen_of(&env, true));
+    let level7 = 2000.max(at + 200);
+    for step in 0..3 {
+        r.tick(&mut env, ms(t0, level7 + step * 200));
+    }
+    env.build(7, true);
+    r.tick(&mut env, ms(t0, level7 + 2000));
+    r.tick(&mut env, ms(t0, level7 + 4000)); // still dead: said once
+    let game = this_game(&dir);
+    for line in ["Picked Mystic Punch", "Dead: Punch loop · haste 85 / 135 (picks lean AP 1); buy Malignance"]
+    {
+        assert!(game.contains(line), "{line:?} in\n{game}");
+    }
+    assert_eq!(game.matches("Dead:").count(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_card_reasons_add_why_a_card_stands_out_on_your_champion() {
     let dir = logs_dir("reasons");
     let ocr =

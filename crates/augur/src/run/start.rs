@@ -75,9 +75,11 @@ impl<'a> Runner<'a> {
         if self.game.dead_said {
             return;
         }
-        if let Some(Some((d, destiny))) = self.with_scene(|s| s.dead().map(|d| (d, s.destiny()))) {
+        if let Some(Some((d, destiny, leans))) =
+            self.with_scene(|s| s.dead().map(|d| (d, s.destiny(), s.leans())))
+        {
             self.game.dead_said = true;
-            let line = dead_line(&d, destiny, |id| self.item_name(id));
+            let line = dead_line(&d, destiny, &leans, |id| self.item_name(id));
             self.say(&line);
         }
     }
@@ -336,16 +338,30 @@ fn start_items(start: &Combo, more: usize) -> String {
 /// The `Dead:` line: the title, then what to buy. Without rows, `dead.items`, named by `name`. With
 /// rows, each row's items you don't own (`all owned` when none are left) and a measured row's ±, the
 /// second row after "; or". Weapon of Destiny's item (`destiny`) is marked where the tracker labels
-/// it: in the items, or on the first row.
-pub(super) fn dead_line(dead: &Dead, destiny: Option<i64>, name: impl Fn(i64) -> String) -> String {
+/// it: in the items, or on the first row. After the title, how your picks lean (`Scene::leans`) when
+/// any does: the counts, and the build that moved row 1.
+pub(super) fn dead_line(
+    dead: &Dead,
+    destiny: Option<i64>,
+    leans: &Leans,
+    name: impl Fn(i64) -> String,
+) -> String {
     let mark = |id, label: String| if destiny == Some(id) { format!("{label} (Destiny)") } else { label };
+    let family = augur_core::builds::family_name;
+    let title = if leans.counts.is_empty() {
+        dead.title.clone()
+    } else {
+        let counts: Vec<String> = leans.counts.iter().map(|(f, n)| format!("{} {n}", family(*f))).collect();
+        let led = leans.led.map(|f| format!("; row 1 {}", family(f))).unwrap_or_default();
+        format!("{} (picks lean {}{led})", dead.title, counts.join(", "))
+    };
     if dead.rows.is_empty() {
         let items: Vec<String> = dead.items.iter().map(|&id| mark(id, name(id))).collect();
         let buy = if items.is_empty() { String::new() } else { format!("; buy {}", items.join(", ")) };
-        return format!("Dead: {}{buy}", dead.title);
+        return format!("Dead: {title}{buy}");
     }
     let item = |k: usize, i: &RowItem| {
         if k == 0 { mark(i.item.id, i.item.name.clone()) } else { i.item.name.clone() }
     };
-    format!("Dead: {}; buy {}", dead.title, rows_text(&dead.rows, item))
+    format!("Dead: {title}; buy {}", rows_text(&dead.rows, item))
 }
