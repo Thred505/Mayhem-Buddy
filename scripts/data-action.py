@@ -569,7 +569,7 @@ CHECKS = [
 # The checks that read the play styles alone: their stops hold the list, not the pack.
 LIST_CHECKS = ("coverage", "uniq", "renames")
 # The checks a tiers-only run makes again on data/ as it will be published (pack-<stem>.txt and .exit).
-PACK_CHECKS = ("guards", "coverage", "tests")
+PACK_CHECKS = ("guards", "summary", "coverage", "tests")
 # Guards 12 and 14 read the list alone; guards 2, 3 and 7 name their file first, and these files (or "hand" styles)
 # feed only the play styles and the card reasons. Any other guard line holds both.
 LIST_GUARDS = ("12", "14")
@@ -824,10 +824,10 @@ def check_after(r, ctx, found):
 
 def check_pack(r, found):
     """The tiers-only pass, after a pack verdict: data/ as it will be published (the published list with the new
-    pack) through the guards, coverage and the tests again. Only what holds the tiers counts: the published list's
-    own rows (guard 14 against main's styles.edits.json, for one) are live already. Coverage counts a card as offered
-    where it has tier data, so the new pack alone can make the live list overlap or hide a card: its stops hold
-    both."""
+    pack) through the guards, the summary, coverage and the tests again. Only what holds the tiers counts: the
+    published list's own rows (guard 14 against main's styles.edits.json, for one) are live already. The summary
+    checks the list against the pack (cards are Mayhem augments, linked and split cards) and coverage counts a card
+    as offered where it has tier data, so the new pack alone can fail the live list: their stops hold both."""
     if not os.path.exists(os.path.join(r, "pack-guards.exit")):
         return
     for stem, called, rows, wants in CHECKS:

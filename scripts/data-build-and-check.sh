@@ -7,8 +7,8 @@
 # (scripts/script-tests.sh), on the data this build made.
 # pack: only the play styles' checks stopped and the build changed the tiers (data/starter.json). data/ then
 # becomes the published copy with the new data/starter.json and data/tags.auto.json, goes through the guards,
-# the coverage check and the tests again as it will be published, and a second classify gives the verdict:
-# pack (the tiers publish alone) or stop.
+# the summary, the coverage check and the tests again as it will be published (the pack-*.txt files), and a
+# second classify gives the verdict: pack (the tiers publish alone) or stop.
 # <report-dir> is an absolute path outside the checkout (a directory inside it would dirty the tree).
 # Env: CARGO_TARGET_DIR, AUGUR_DATA_BIN (the built binary), DECIDE_WHY (written to why.txt), DATA_TESTS: unset or
 # "all", the tests CI runs, as the Data workflow does; "crates", only augur-core's and augur-data's, for a local
@@ -45,6 +45,34 @@ quiet() {
   [[ -s $1 && $(tail -c1 "$1") != "" ]] && echo
   echo "::$t::"
 }
+# The checks both passes run on data/, each writing $r/<stem><check>.txt and .exit: stem "" for the data the build
+# made, "pack-" for data/ as a tiers-only commit publishes it. One set for both, so the passes can't drift apart.
+# Both guard modes run whatever the first says, so a FAIL in files still prints paths' rows (a missing row would
+# hold both parts). A subshell: exit inside { } would end the script.
+run_guards() {
+  ( scripts/data-guards.sh files "$before" data; a=$?; scripts/data-guards.sh paths "$base"; b=$?; exit $((a | b)) ) > "$r/${1}guards.txt" 2>&1
+  echo $? > "$r/${1}guards.exit"
+}
+run_summary() {
+  python3 -I scripts/data-summary.py "$before" data > "$r/${1}summary.txt" 2>&1
+  echo $? > "$r/${1}summary.exit"
+}
+run_coverage() {
+  COVER_DATA="$root/data" COVER_BEFORE="$before" COVER_OUT="$r/${1}coverage.txt" \
+    cargo test --locked -p augur-data --test coverage -- --ignored > "$r/${1}coverage.log" 2>&1
+  echo $? > "$r/${1}coverage.exit"
+}
+# run_tests <stem> <snapshot>: the tests DATA_TESTS names, then whether data/ is still the snapshot taken right
+# after the pass's manifest (so a check or a test that wrote into data/ shows).
+run_tests() {
+  if [[ $tests == all ]]; then
+    { cargo test --locked --workspace && bash scripts/script-tests.sh; } > "$r/${1}tests.txt" 2>&1
+  else
+    { cargo test --locked -p augur-core && cargo test --locked -p augur-data; } > "$r/${1}tests.txt" 2>&1
+  fi
+  echo $? > "$r/${1}tests.exit"
+  if diff -r "$2" data > /dev/null; then echo same; else echo changed; fi > "$r/${1}same-after-tests.txt"
+}
 printf '%s\n' "${DECIDE_WHY:-}" > "$r/why.txt"
 bash "$ix" > "$r/sources-before.txt" 2> "$r/sources-before.log"
 line=$(cat "$r/sources-before.txt") # empty: a source was unreadable, so no key (the classifier stops, transient)
@@ -73,28 +101,16 @@ if [[ $(cat "$r/build.exit") == 0 ]]; then
   { cmp -s "$before/starter.json" data/starter.json && echo same || echo changed; } > "$r/pack-same.txt"
   snap=$(mktemp -d) && cp -R data/. "$snap/" || exit 2
   cp data/sources/aramkit.json "$r/after/sources/" 2> /dev/null
-  # Both modes run whatever the first says, so a FAIL in files still prints paths' rows (a missing row would hold
-  # both parts). A subshell: exit inside { } would end the script.
-  ( scripts/data-guards.sh files "$before" data; a=$?; scripts/data-guards.sh paths "$base"; b=$?; exit $((a | b)) ) > "$r/guards.txt" 2>&1
-  echo $? > "$r/guards.exit"
-  python3 -I scripts/data-summary.py "$before" data > "$r/summary.txt" 2>&1
-  echo $? > "$r/summary.exit"
+  run_guards ""
+  run_summary ""
   python3 -I scripts/data-renames.py "$before" data "$r/build.txt" > "$r/renames.txt" 2>&1
   echo $? > "$r/renames.exit"
   python3 -I scripts/data-diff.py "$before" data > "$r/diff.txt" 2>&1
   echo $? > "$r/diff.exit"
   python3 -I scripts/data-uniq.py data/styles.json > "$r/uniq.txt" 2>&1
   echo $? > "$r/uniq.exit"
-  COVER_DATA="$root/data" COVER_BEFORE="$before" COVER_OUT="$r/coverage.txt" \
-    cargo test --locked -p augur-data --test coverage -- --ignored > "$r/coverage.log" 2>&1
-  echo $? > "$r/coverage.exit"
-  if [[ $tests == all ]]; then
-    { cargo test --locked --workspace && bash scripts/script-tests.sh; } > "$r/tests.txt" 2>&1
-  else
-    { cargo test --locked -p augur-core && cargo test --locked -p augur-data; } > "$r/tests.txt" 2>&1
-  fi
-  echo $? > "$r/tests.exit"
-  if diff -r "$snap" data > /dev/null; then echo same; else echo changed; fi > "$r/same-after-tests.txt"
+  run_coverage ""
+  run_tests "" "$snap"
   scripts/data-guards.sh message "$before" data > "$r/message.txt"
   # What the build read: the indexes' line after it, and the AramMeta commit it printed.
   { sed -n 1p "$r/sources-after.txt"; grep -m1 '^AramMeta [0-9a-f]\{40\} ' "$r/build.txt"; } > "$r/sources.txt"
@@ -103,29 +119,23 @@ python3 -I scripts/data-action.py classify "$r" scripts/data-accepted.txt > "$r/
 c=$?
 if [[ $c == 0 && $(cat "$r/verdict.txt") == pack ]]; then
   # The play styles stopped and the pack moved: data/ becomes the published copy with the new pack, and goes
-  # through the guards, the coverage check and the tests again as it will be published, so main stays green
-  # after the commit.
+  # through the guards, the summary, the coverage check and the tests again, in the first pass's order, as it
+  # will be published, so main stays green after the commit. The summary checks the list against the pack
+  # (cards are Mayhem augments, linked and split cards) and coverage counts a card as offered where it has tier
+  # data, so a new pack alone can fail the published list.
   # $before keeps the published sources/inputs.json and sources/aramkit.json, so the list's record stays at the
   # seq it was built from.
   hold=$(mktemp -d) && cp data/starter.json data/tags.auto.json "$hold/" || exit 2
   rm -rf data && cp -R "$before" data && cp "$hold/starter.json" "$hold/tags.auto.json" data/ || exit 2
-  listing() { (cd "$1" && find . -type f | sort); }
-  [[ $(listing "$before") == "$(listing data)" ]] || exit 2
-  while IFS= read -r f; do
-    case $f in ./starter.json | ./tags.auto.json) ;; *) cmp -s "$before/$f" "data/$f" || exit 2 ;; esac
-  done < <(listing data)
+  # The checkout was clean at the start, so outside the pack's two files data/ must be HEAD's again; this also
+  # catches a check that wrote into $before, which a comparison with $before can't.
+  [[ -z $(git status --porcelain -- data ':!data/starter.json' ':!data/tags.auto.json') ]] || exit 2
   find data -type f | sort | xargs sha256sum > "$r/manifest.txt"
-  ( scripts/data-guards.sh files "$before" data; a=$?; scripts/data-guards.sh paths "$base"; b=$?; exit $((a | b)) ) > "$r/pack-guards.txt" 2>&1
-  echo $? > "$r/pack-guards.exit"
-  # Coverage reads the tiers (a card is offered where it has tier data), so the published list is checked
-  # again against the new pack; its stops hold both parts here.
-  COVER_DATA="$root/data" COVER_BEFORE="$before" COVER_OUT="$r/pack-coverage.txt" \
-    cargo test --locked -p augur-data --test coverage -- --ignored > "$r/pack-coverage.log" 2>&1
-  echo $? > "$r/pack-coverage.exit"
   snap2=$(mktemp -d) && cp -R data/. "$snap2/" || exit 2
-  { cargo test --locked --workspace && bash scripts/script-tests.sh; } > "$r/pack-tests.txt" 2>&1
-  echo $? > "$r/pack-tests.exit"
-  if diff -r "$snap2" data > /dev/null; then echo same; else echo changed; fi > "$r/pack-same-after-tests.txt"
+  run_guards pack-
+  run_summary pack-
+  run_coverage pack-
+  run_tests pack- "$snap2"
   python3 -I scripts/data-action.py classify "$r" scripts/data-accepted.txt > "$r/classify.txt"
   c=$?
 fi

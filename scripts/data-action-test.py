@@ -1455,6 +1455,8 @@ class Classify(unittest.TestCase):
         # test_every_required_guard_row_s_shown_text_matches_it).
         r.write("pack-guards.txt", "".join(shown + "\n" for _, shown in m.GUARD_REQUIRED))
         r.write("pack-guards.exit", "0\n")
+        r.write("pack-summary.txt", r.read("summary.txt"))  # ends "Checks: all pass"
+        r.write("pack-summary.exit", "0\n")
         r.write("pack-coverage.txt", r.read("coverage.txt"))  # a clean run: every required line, no stop
         r.write("pack-coverage.exit", "0\n")
         r.write("pack-tests.txt", "test result: ok. 1 passed\n" if tests_exit == 0
@@ -1547,6 +1549,8 @@ class Classify(unittest.TestCase):
 
     def test_the_second_pass_s_files_must_all_be_there(self):
         for name, want in (("pack-guards.txt", "the guards on the tiers-only data didn't run"),
+                           ("pack-summary.txt", "the summary on the tiers-only data didn't run"),
+                           ("pack-summary.exit", "the summary on the tiers-only data didn't run"),
                            ("pack-coverage.txt", "the coverage check on the tiers-only data didn't run"),
                            ("pack-coverage.exit", "the coverage check on the tiers-only data didn't run"),
                            ("pack-tests.txt", "the tests on the tiers-only data didn't run"),
@@ -1585,12 +1589,31 @@ class Classify(unittest.TestCase):
         r.write("pack-coverage.exit", "101\n")
         self.stops(r, "the coverage check on the tiers-only data exited 101")
 
+    def test_a_summary_problem_with_the_new_tiers_holds_both(self):
+        # The summary checks the list against the pack (cards are Mayhem augments, linked and split cards): the new
+        # pack alone can fail the live list.
+        r = Report(self)
+        self.second_pass(r, 0)
+        r.append("pack-summary.txt", "PROBLEM: champion Ahri: cards are Mayhem augments")
+        res = self.stops(r, "PROBLEM: champion Ahri: cards are Mayhem augments")
+        self.assertIn("the summary found a problem (pack-summary.txt): PROBLEM: champion Ahri: cards are Mayhem augments",
+                      res.file("reasons.txt"))
+
+    def test_a_second_summary_run_that_failed_holds_both(self):
+        # As data-summary.py fails: its PROBLEM lines in place of "Checks: all pass", and exit 1.
+        r = Report(self)
+        self.second_pass(r, 0)
+        r.replace("pack-summary.txt", "Checks: all pass\n", "PROBLEM: champion Ahri: cards are Mayhem augments\n")
+        r.write("pack-summary.exit", "1\n")
+        self.stops(r, "the summary on the tiers-only data exited 1",
+                   "the summary on the tiers-only data printed no line like this", "Checks: all pass")
+
     def test_a_clean_second_pass_adds_nothing_to_the_report(self):
         # The live list's own rows (NEVER, SHARED [kept], PASS lines) are the published list's: none of them shows.
         r = Report(self)
         self.second_pass(r, 0)
         res = self.packs(r)
-        self.assertNotRegex(res.file("report.md"), r"pack-(coverage|guards|tests)\.txt")
+        self.assertNotRegex(res.file("report.md"), r"pack-(coverage|guards|summary|tests)\.txt")
         self.assertEqual(res.file("reasons.txt"), "a skip_auto id no auto chain has (build.txt): " + SKIP_AUTO + "\n")
 
     def test_a_failed_test_on_the_tiers_only_data_is_named(self):

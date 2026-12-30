@@ -200,12 +200,14 @@ SKIP='FAKE_BUILD_EXTRA=skip_auto: no auto entry is called auto-x any more'
 mk tiers && mkdir "$tmp/tiers/tmpdir" && run tiers FAKE_PACK=1 TMPDIR="$tmp/tiers/tmpdir" "$SKIP"
 expect "tiers alone: exit 0" "$(code tiers)" 0 "$(cat "$tmp/tiers/err.txt")"
 expect "tiers alone: pack" "$(verdict tiers)" pack "$(cat "$tmp/tiers/report/report.md" 2> /dev/null)"
+# The fake build writes tags.auto.json in other bytes under FAKE_PACK, so it shows here only if it was carried.
 expect "tiers alone: only the pack changed" \
-  "$(cd "$tmp/tiers/repo" && git status --porcelain -- data | awk '{print $2}' | tr '\n' ' ')" "data/starter.json "
+  "$(cd "$tmp/tiers/repo" && git status --porcelain -- data | awk '{print $2}' | tr '\n' ' ')" \
+  "data/starter.json data/tags.auto.json "
 check "tiers alone: the manifest is the published copy's" \
   bash -c "cd '$tmp/tiers/repo' && sha256sum -c --quiet '$tmp/tiers/report/manifest.txt'"
-check "tiers alone: the second pass passed" \
-  bash -c "[[ \$(cat '$tmp/tiers/report/pack-guards.exit') == 0 && \$(cat '$tmp/tiers/report/pack-coverage.exit') == 0 && \$(cat '$tmp/tiers/report/pack-tests.exit') == 0 ]]"
+check "tiers alone: the second pass passed" bash -c "
+  for f in guards summary coverage tests; do [[ \$(cat '$tmp/tiers/report/pack-'\$f.exit) == 0 ]] || exit 1; done"
 expect "tiers alone: two workspace test runs" "$(grep -c '^test --locked --workspace' "$tmp/tiers/cargo.log")" 2
 # Coverage counts a card as offered where it has tier data: the second run reads the published list, on the new pack.
 pub=$(cd "$tmp/tiers/repo" && git show HEAD:data/styles.json | sha256sum | cut -c1-64)
@@ -216,6 +218,17 @@ check "tiers alone: pack-coverage.txt is the second coverage run's" cmp "$fix/co
 check "tiers alone: the subject" bash -c "head -1 '$tmp/tiers/report/body.txt' | grep -q '^Data: tiers for patch '"
 check "tiers alone: the list's record stays" bash -c "cd '$tmp/tiers/repo' && git diff --quiet -- data/sources"
 expect "tiers alone: no temp dir left" "$(ls -A "$tmp/tiers/tmpdir")" ""
+
+# 13b. DATA_TESTS=crates: the tiers-only pass runs the same two crates' tests as the first pass.
+mk tierscrates && run tierscrates FAKE_PACK=1 DATA_TESTS=crates "$SKIP"
+expect "tiers, crates: pack" "$(verdict tierscrates)" pack "$(cat "$tmp/tierscrates/report/report.md" 2> /dev/null)"
+# -x: the coverage run's line names augur-data too.
+expect "tiers, crates: augur-core's tests in both passes" \
+  "$(grep -cx 'test --locked -p augur-core' "$tmp/tierscrates/cargo.log")" 2
+expect "tiers, crates: augur-data's tests in both passes" \
+  "$(grep -cx 'test --locked -p augur-data' "$tmp/tierscrates/cargo.log")" 2
+check "tiers, crates: no workspace tests, no script suites" \
+  bash -c "! grep -q -e '--workspace' -e '^script-tests\$' '$tmp/tierscrates/cargo.log'"
 
 # 14. The second pass's tests fail: nothing publishes.
 mk tiers2 && run tiers2 FAKE_PACK=1 FAKE_TESTS_FAIL_SECOND=1 "$SKIP"
@@ -229,6 +242,68 @@ check "tiers, second coverage fails: named" grep -q 'the coverage check on the t
   "$tmp/tiers3/report/reasons.txt"
 check "tiers, second coverage fails: its overlap holds the tiers" \
   grep -qxF 'two star styles start on one card (pack-coverage.txt): OVERLAP Ashe: a ~ b' "$tmp/tiers3/report/reasons.txt"
+
+# 14c. The second pass's summary finds a problem with the published list on the new tiers: nothing publishes.
+# Real data/ changes daily, so the failure comes from a wrapper around the real summary, committed in the clone.
+mk tiers4 && (cd "$tmp/tiers4/repo" && git mv scripts/data-summary.py scripts/data-summary-real.py)
+cat > "$tmp/tiers4/repo/scripts/data-summary.py" << 'PY'
+# The real summary, logging the list it read; its second run (the tiers-only pass) fails as the summary does:
+# a PROBLEM line in place of "Checks: all pass", and exit 1.
+import hashlib, os, subprocess, sys
+
+log = os.environ["FAKE_LOG"]
+with open(os.path.join(sys.argv[2], "styles.json"), "rb") as h:
+    sha = hashlib.sha256(h.read()).hexdigest()
+with open(log, "a", encoding="utf-8") as h:
+    h.write(f"summary {sha}\n")
+with open(log, encoding="utf-8") as h:
+    n = sum(1 for x in h if x.startswith("summary "))
+real = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data-summary-real.py")
+out = subprocess.run([sys.executable, "-I", real] + sys.argv[1:], stdout=subprocess.PIPE)
+if n < 2:
+    sys.stdout.buffer.write(out.stdout)
+    sys.exit(out.returncode)
+sys.stdout.buffer.write(out.stdout.replace(b"Checks: all pass\n", b"PROBLEM: champion Ahri: cards are Mayhem augments\n"))
+sys.exit(1)
+PY
+(cd "$tmp/tiers4/repo" && git add scripts && git -c user.name=t -c user.email=t@example.com commit -qm "a summary wrapper")
+run tiers4 FAKE_PACK=1 "$SKIP"
+expect "tiers, second summary fails: stop" "$(verdict tiers4)" stop "$(cat "$tmp/tiers4/err.txt")"
+check "tiers, second summary fails: its problem holds the tiers" grep -qxF \
+  'the summary found a problem (pack-summary.txt): PROBLEM: champion Ahri: cards are Mayhem augments' \
+  "$tmp/tiers4/report/reasons.txt"
+pub=$(cd "$tmp/tiers4/repo" && git show HEAD:data/styles.json | sha256sum | cut -c1-64)
+expect "tiers, second summary fails: two summary runs, the second on the published list" \
+  "$(grep '^summary ' "$tmp/tiers4/cargo.log" | cut -d' ' -f2 | sed "s/^$pub\$/published/; t; s/.*/built/" | tr '\n' ' ')" \
+  "built published "
+
+# 14d. A check that writes into data/ on the tiers-only pass stops it, as in the first pass: the snapshot the
+# tests are compared with is taken before the guards. The write comes from a wrapper around the real guards.
+mk tiers5 && (cd "$tmp/tiers5/repo" && git mv scripts/data-guards.sh scripts/data-guards-real.sh)
+cat > "$tmp/tiers5/repo/scripts/data-guards.sh" << 'SH'
+#!/usr/bin/env bash
+# The real guards; their second files run (the tiers-only pass) also writes into the data/ they check.
+"$(dirname "$0")/data-guards-real.sh" "$@"
+code=$?
+if [[ $1 == files ]]; then
+  echo "guards files" >> "$FAKE_LOG"
+  if [[ $(grep -cx 'guards files' "$FAKE_LOG") -ge 2 ]]; then echo >> "$3/styles.json"; fi
+fi
+exit "$code"
+SH
+chmod +x "$tmp/tiers5/repo/scripts/data-guards.sh"
+(cd "$tmp/tiers5/repo" && git add scripts && git -c user.name=t -c user.email=t@example.com commit -qm "a guards wrapper")
+run tiers5 FAKE_PACK=1 "$SKIP"
+expect "tiers, second guards write data/: stop" "$(verdict tiers5)" stop "$(cat "$tmp/tiers5/err.txt")"
+expect "tiers, second guards write data/: the guards ran twice" "$(grep -cx 'guards files' "$tmp/tiers5/cargo.log")" 2
+check "tiers, second guards write data/: named" \
+  grep -q '^data/ changed during the tests on the tiers-only data' "$tmp/tiers5/report/reasons.txt"
+
+# 14e. A check that wrote into the copy of data/ the build started from: the published copy made from it is no
+# longer HEAD's outside the pack's two files, so the script stops before checking it.
+mk tiers6 && run tiers6 FAKE_PACK=1 FAKE_COVER_WRITES_BEFORE=1 "$SKIP"
+expect "tiers, the copy isn't HEAD's: exit 2" "$(code tiers6)" 2 "$(cat "$tmp/tiers6/err.txt")"
+check "tiers, the copy isn't HEAD's: no second pass" bash -c "[[ ! -e '$tmp/tiers6/report/pack-guards.exit' ]]"
 
 # 15. The same stop with the pack unchanged: a stop, one test run, no second pass.
 mk notiers && run notiers "$SKIP"
