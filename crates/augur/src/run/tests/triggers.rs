@@ -828,6 +828,7 @@ fn a_hide_settled_with_a_pick_owed_gets_no_hidden_card_looks_through_the_deaths_
     let died3 = next_live(&r, t0);
     // The next screen 2 s after that death is learned, still dead.
     looks.extend(looks_until(&mut r, &mut env, t0, hidden + 285_000, died3 + 1_600));
+    assert!(r.game.tracker.hidden(), "still hidden: the next screen ends the hide, nothing before it");
     cards(&mut env, &ocr, &["Sneakerhead", "Symphony of War"]);
     looks.extend(looks_until(&mut r, &mut env, t0, died3 + 1_600, died3 + 2_000));
     let want = [
@@ -1048,8 +1049,10 @@ fn a_death_while_the_live_client_is_quiet_is_looked_at_while_a_pick_is_owed() {
     let answered = level7 + 6_000;
     tick_until(&mut r, &mut env, t0, first + 6_000, answered);
     env.live = None;
+    // None while it's fresh, 10 s; the loop wakes as it goes stale. An answer just 10 s old is still fresh,
+    // so that's a millisecond past, not the next poll's pass.
     let looks = looks_until(&mut r, &mut env, t0, answered, answered + 15_000);
-    assert_eq!(looks, every(answered + 12_000, answered + 15_001, 500), "none while it's fresh, 10 s");
+    assert_eq!(looks, every(answered + 10_001, answered + 15_000, 500), "none while it's fresh, 10 s");
     // A card shown 15 s on is read.
     cards(&mut env, &ocr, &["Blade Waltz", "Mystic Punch"]);
     tick_until(&mut r, &mut env, t0, answered + 15_000, answered + 15_500);

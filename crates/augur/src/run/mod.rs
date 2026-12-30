@@ -144,8 +144,9 @@ const UNREAD_TEXT_CHARS: usize = 40;
 /// How long hidden cards keep the cards-up pace: the scoreboard, a popup or the shop is usually
 /// shorter. The mouse hook stays on for the whole hide.
 const HIDDEN_WATCH: Duration = Duration::from_secs(20);
-/// While the cards are hidden past the watch at a slow pace, how often the loop checks for a click,
-/// which brings the next look sooner: a pick clicked as they come back is read before they go.
+/// While the cards are hidden past the watch, with no look due or the next one at the heartbeat, how
+/// often the loop checks for a click, which brings the next look sooner: a pick clicked as they come
+/// back is read before they go.
 const CLICK_CHECK: Duration = Duration::from_millis(50);
 /// Outside-click lines a screen; the rest are counted in one line when it closes.
 const OUTSIDE_SAID: usize = 5;
@@ -1293,6 +1294,15 @@ impl<'a> Runner<'a> {
         // A trigger that opens with no answer or look to bring it: the start's first look, a death's.
         if let Some(at) = self.game.triggers.next_open(now) {
             next = next.min(at);
+        }
+        // The last answer going stale: from then Augur can't tell whether you're dead, and the reader looks
+        // as before the triggers. An answer just `BUILD_FRESH` old is still fresh: the wake is 1 ms past it.
+        if self.watcher.game().is_some()
+            && !self.reading_off
+            && self.dead(now).is_some()
+            && let Some((_, at)) = &self.game.build
+        {
+            next = next.min(*at + BUILD_FRESH + Duration::from_millis(1));
         }
         if self.champ_select {
             next = next.min(self.next_lobby);

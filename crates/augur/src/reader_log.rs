@@ -154,12 +154,13 @@ mod tests {
         for (t, n) in Trigger::ALL.into_iter().zip([8, 20, 4, 32, 18, 0, 0, 100, 0, 0]) {
             (0..n).for_each(|_| log.look(ms(2), ms(1), false, ScanFor::By(t)));
         }
-        // The screens they found, each this long after its trigger's cause.
+        // The screens they found, each this long after its trigger's cause: to the nearest second, so 2.5 s
+        // and 1.4 s say 1–3 s.
         log.cards(Trigger::Start, s(9));
         log.cards(Trigger::PickLevel, s(1));
         log.cards(Trigger::PickLevel, s(0));
-        log.cards(Trigger::DeathOwed, s(3));
-        log.cards(Trigger::DeathOwed, s(1));
+        log.cards(Trigger::DeathOwed, ms(2_500));
+        log.cards(Trigger::DeathOwed, ms(1_400));
         log.cards(Trigger::AfterPick, s(0));
         (0..347).for_each(|_| log.look(ms(2), ms(1), false, ScanFor::Cards));
         log.look(ms(2), ms(118), true, ScanFor::Cards);

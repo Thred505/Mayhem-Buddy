@@ -1,7 +1,7 @@
 //! The game watcher's rules: what League is doing, when a Mayhem game starts and ends, and your
 //! champion and level; and the card reader's pauses between looks (when it looks is `triggers`').
-//! The requests and the clock belong to the caller, so this runs on Linux. The phase grouping, the
-//! pick levels and the scan pauses are Hexsight's, tuned in real games (adapted from Hexsight
+//! The requests and the clock belong to the caller, so this runs on Linux. The phase grouping and
+//! the scan pauses are Hexsight's, tuned in real games (adapted from Hexsight
 //! (github.com/bard58/hexsight, MIT; see THIRD-PARTY-NOTICES.md)).
 
 use crate::pack::DataPack;

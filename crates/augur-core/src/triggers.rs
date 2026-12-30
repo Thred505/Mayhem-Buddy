@@ -1,7 +1,9 @@
 //! When the card reader looks: only while a trigger holds, or the cards are up. A look costs a capture and the
 //! pixel check; with no cards on screen most looks find none, so they come only when cards can be there: at the
-//! game's start, at a pick level, at a death, after a pick, at a level-up while dead, and after a look that
-//! couldn't be made. While Augur can't tell whether you're dead, they come as they did before these triggers.
+//! game's start, at a pick level, at a death, after a pick, at a level-up while dead, after a look that
+//! couldn't be made, and while cards stay hidden past the hide watch. While Augur can't tell whether you're
+//! dead, they come as they did before these triggers. The levels that owe a pick are Hexsight's pick levels,
+//! with 21 added (adapted from Hexsight (github.com/bard58/hexsight, MIT; see THIRD-PARTY-NOTICES.md)).
 
 use crate::game::{HEARTBEAT, SCAN_CARDS, SCAN_FAST};
 use std::time::{Duration, Instant};
