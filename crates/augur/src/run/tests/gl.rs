@@ -353,3 +353,19 @@ fn drawing_then_quiet_books_the_first_10_s_to_soon() {
     assert!((8.0..=12.0).contains(&secs), "{secs} s soon after drawing: {end}");
     assert_eq!(part(&end, "with the overlay shown ").0, 0, "{end}");
 }
+
+#[test]
+fn the_overlay_look_is_timed_with_the_read() {
+    // Each look takes 3 ms (a sleep never ends early): the game's line says its slowest read took that.
+    let end = a_quiet_game("gl-timed", 30_000, &|r, env, t0| {
+        env.overlay_takes = Duration::from_millis(3);
+        tick_until(r, env, t0, 20_000, 30_000);
+    });
+    let slowest: f64 = end
+        .rsplit("the slowest ")
+        .next()
+        .and_then(|ms| ms.strip_suffix(" ms"))
+        .and_then(|ms| ms.parse().ok())
+        .unwrap_or_else(|| panic!("no slowest in {end}"));
+    assert!(slowest >= 3.0, "{slowest} ms: {end}");
+}
