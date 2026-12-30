@@ -727,8 +727,9 @@ impl Scene<'_> {
 
     /// The expanded tracker's rows, from your champion's item paths (`builds::chosen`): the first is
     /// the active style's items (as `items_left` gives them) when the style has items of its own and
-    /// one is left to buy, else the best path that fits what you own, or the best of the build your
-    /// picks lean to (`builds::leaning`), with the best overall second; else the second is the next path.
+    /// one is left to buy, else the best path that fits what you own; or, when your picks lean to a build
+    /// (`builds::leaning`) whose best fitting path isn't that one, its path, with the best overall
+    /// second; else the second is the next path.
     /// Each path row holds the path's 3 items and a 4th (`builds::measured`), with Weapon of Destiny's
     /// item first on the first row while it shows. Only paths with an item the list names count
     /// (`builds::named_paths`); empty without one. A second row leaving the same items to buy as the

@@ -161,11 +161,12 @@ pub fn named_paths(styles: &StylePack, paths: &[ItemPath]) -> Vec<ItemPath> {
     paths.iter().filter(|p| p.items.iter().any(|id| named(styles, *id))).copied().collect()
 }
 
-/// The paths the two rows show. The first: the first fitting path (with Weapon of Destiny's item
-/// `destiny`, the first fitting one that starts with it); `None` when a style's items take the first
-/// row (`style_first`). The second: the first fitting path that isn't the first, else the first path
-/// that isn't; `None` when there is no other. (`Scene::rows` passes over a second that would repeat
-/// the first.)
+/// The paths the two rows show. Under a lean, `Scene::shown_rows` may put `lean_first`'s path in
+/// row 1 instead, and the first here moves to row 2. The first: the first fitting path (with Weapon
+/// of Destiny's item `destiny`, the first fitting one that starts with it); `None` when a style's
+/// items take the first row (`style_first`). The second: the first fitting path that isn't the first,
+/// else the first path that isn't; `None` when there is no other. (`Scene::rows` passes over a second
+/// that would repeat the first.)
 pub fn chosen<'p>(
     paths: &'p [ItemPath],
     finished: &[i64],
