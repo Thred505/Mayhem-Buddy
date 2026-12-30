@@ -218,6 +218,12 @@ check "tiers alone: pack-coverage.txt is the second coverage run's" cmp "$fix/co
 check "tiers alone: the subject" bash -c "head -1 '$tmp/tiers/report/body.txt' | grep -q '^Data: tiers for patch '"
 check "tiers alone: the list's record stays" bash -c "cd '$tmp/tiers/repo' && git diff --quiet -- data/sources"
 expect "tiers alone: no temp dir left" "$(ls -A "$tmp/tiers/tmpdir")" ""
+# The list that stopped isn't published, so it is kept with the report: the first coverage run's, not HEAD's.
+expect "tiers alone: the built list is kept with the report" \
+  "$(sha256sum "$tmp/tiers/report/data-built/styles.json" 2> /dev/null | cut -c1-64)" \
+  "$(grep -m1 '^cover ' "$tmp/tiers/cargo.log" | cut -d' ' -f2)"
+check "a plain publish and a failed build keep no second copy" \
+  bash -c "[[ ! -e '$tmp/clean/report/data-built' && ! -e '$tmp/fail/report/data-built' ]]"
 
 # 13b. DATA_TESTS=crates: the tiers-only pass runs the same two crates' tests as the first pass.
 mk tierscrates && run tierscrates FAKE_PACK=1 DATA_TESTS=crates "$SKIP"
@@ -310,6 +316,7 @@ mk notiers && run notiers "$SKIP"
 expect "no new pack: stop" "$(verdict notiers)" stop
 check "no new pack: no second pass" bash -c "[[ ! -e '$tmp/notiers/report/pack-guards.exit' ]]"
 expect "no new pack: one workspace test run" "$(grep -c '^test --locked --workspace' "$tmp/notiers/cargo.log")" 1
+check "no new pack: a first-pass stop keeps no second copy" bash -c "[[ ! -e '$tmp/notiers/report/data-built' ]]"
 
 # 16. The key leaves out the pack's files.
 check "the key reads the tree without the pack" bash -c "cd '$tmp/clean/repo' && [[ \$(cat '$tmp/clean/report/key.txt') == \

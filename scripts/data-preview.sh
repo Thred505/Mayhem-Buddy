@@ -250,7 +250,9 @@ fi
 [[ -s $w/report/notice.md ]] && cat "$w/report/notice.md"
 echo "Not run here: the old-loader legs (the run starts them after a publish or pack verdict)."
 echo "Assumed: the run publishes only when DATA_AUTOPUBLISH is true, as it is set now; sources can move by then, and its 7-day staleness is counted at its own time."
-echo "Report: $w/report (report.md is the issue text); the built data: $w/data-built; the build's review files: $w/review"
+held=""
+[[ -d $w/report/data-built ]] && held="; the list this build made, held back: $w/report/data-built"
+echo "Report: $w/report (report.md is the issue text); the built data: $w/data-built; the build's review files: $w/review$held"
 [[ -z $base_note ]] || echo "$base_note"
 if [[ $v == stop && $transient == true ]]; then
   echo "Every reason is a source failing here; this says nothing certain about tomorrow: run it again." >&2

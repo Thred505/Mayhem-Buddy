@@ -8,7 +8,8 @@
 # pack: only the play styles' checks stopped and the build changed the tiers (data/starter.json). data/ then
 # becomes the published copy with the new data/starter.json and data/tags.auto.json, goes through the guards,
 # the summary, the coverage check and the tests again as it will be published (the pack-*.txt files), and a
-# second classify gives the verdict: pack (the tiers publish alone) or stop.
+# second classify gives the verdict: pack (the tiers publish alone) or stop. The data/ the build made, with the
+# list that stopped, is first kept in <report-dir>/data-built/.
 # <report-dir> is an absolute path outside the checkout (a directory inside it would dirty the tree).
 # Env: CARGO_TARGET_DIR, AUGUR_DATA_BIN (the built binary), DECIDE_WHY (written to why.txt), DATA_TESTS: unset or
 # "all", the tests CI runs, as the Data workflow does; "crates", only augur-core's and augur-data's, for a local
@@ -126,6 +127,8 @@ if [[ $c == 0 && $(cat "$r/verdict.txt") == pack ]]; then
   # $before keeps the published sources/inputs.json and sources/aramkit.json, so the list's record stays at the
   # seq it was built from.
   hold=$(mktemp -d) && cp data/starter.json data/tags.auto.json "$hold/" || exit 2
+  # The list that stopped isn't published, but fixing the stop needs it: keep it with the report.
+  cp -R data "$r/data-built" || exit 2
   rm -rf data && cp -R "$before" data && cp "$hold/starter.json" "$hold/tags.auto.json" data/ || exit 2
   # The checkout was clean at the start, so outside the pack's two files data/ must be HEAD's again; this also
   # catches a check that wrote into $before, which a comparison with $before can't.

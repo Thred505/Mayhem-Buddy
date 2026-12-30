@@ -266,6 +266,7 @@ case_moved() {
   has "inputs moved: the legs not run here" "$(out moved)" \
     "Not run here: the old-loader legs (the run starts them after a publish or pack verdict)."
   lacks "inputs moved: not a tiers-only run" "$(out moved)" "Only the tiers would publish"
+  lacks "inputs moved: no list held back" "$(out moved)" "held back"
   has "inputs moved: DATA_AUTOPUBLISH assumed" "$(out moved)" "the run publishes only when DATA_AUTOPUBLISH is true"
   has "inputs moved: the report path" "$(out moved)" "Report: $(wd moved)/report"
   lacks "inputs moved: no Base line" "$(out moved)" "Base:"
@@ -533,6 +534,9 @@ case_pack() {
   has "tiers only: says what publishes" "$(out pack)" \
     "Only the tiers would publish: a check stopped the play styles (the report says why)."
   has "tiers only: the report" "$(out pack)" "skip_auto: no auto entry is called auto-x any more"
+  has "tiers only: names the list it held back" "$(out pack)" \
+    "; the list this build made, held back: $(wd pack)/report/data-built"
+  check "tiers only: that list is there" test -s "$(wd pack)/report/data-built/styles.json"
   has "tiers only: the legs not run here" "$(out pack)" \
     "Not run here: the old-loader legs (the run starts them after a publish or pack verdict)."
   check "tiers only: clean" clean pack
