@@ -75,11 +75,11 @@ impl<'a> Runner<'a> {
         if self.game.dead_said {
             return;
         }
-        if let Some(Some((d, destiny, leans))) =
-            self.with_scene(|s| s.dead().map(|d| (d, s.destiny(), s.leans())))
+        if let Some(Some((d, destiny, leans, off_path))) =
+            self.with_scene(|s| s.dead().map(|d| (d, s.destiny(), s.leans(), s.off_path())))
         {
             self.game.dead_said = true;
-            let line = dead_line(&d, destiny, &leans, |id| self.item_name(id));
+            let line = dead_line(&d, destiny, &leans, off_path, |id| self.item_name(id));
             self.say(&line);
         }
     }
@@ -339,22 +339,29 @@ fn start_items(start: &Combo, more: usize) -> String {
 /// rows, each row's items you don't own (`all owned` when none are left) and a measured row's ±, the
 /// second row after "; or". Weapon of Destiny's item (`destiny`) is marked where the tracker labels
 /// it: in the items, or on the first row. After the title, how your picks lean (`Scene::leans`) when
-/// any does: the counts, and the build that moved row 1.
+/// any does: the counts, and the build that moved row 1; then how many finished items you own when
+/// none is on a path (`Scene::off_path`).
 pub(super) fn dead_line(
     dead: &Dead,
     destiny: Option<i64>,
     leans: &Leans,
+    off_path: usize,
     name: impl Fn(i64) -> String,
 ) -> String {
     let mark = |id, label: String| if destiny == Some(id) { format!("{label} (Destiny)") } else { label };
     let family = augur_core::builds::family_name;
-    let title = if leans.counts.is_empty() {
+    let mut title = if leans.counts.is_empty() {
         dead.title.clone()
     } else {
         let counts: Vec<String> = leans.counts.iter().map(|(f, n)| format!("{} {n}", family(*f))).collect();
         let led = leans.led.map(|f| format!("; row 1 {}", family(f))).unwrap_or_default();
         format!("{} (picks lean {}{led})", dead.title, counts.join(", "))
     };
+    match off_path {
+        0 => {}
+        1 => title.push_str(" (1 item on no path)"),
+        n => title.push_str(&format!(" ({n} items on no path)")),
+    }
     if dead.rows.is_empty() {
         let items: Vec<String> = dead.items.iter().map(|&id| mark(id, name(id))).collect();
         let buy = if items.is_empty() { String::new() } else { format!("; buy {}", items.join(", ")) };

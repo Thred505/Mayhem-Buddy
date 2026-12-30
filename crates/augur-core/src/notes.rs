@@ -862,6 +862,17 @@ impl Scene<'_> {
         Leans { counts: counts.collect(), led: self.shown_rows().lean }
     }
 
+    /// Your finished items when none is on any of your champion's paths (`builds::off_paths`), for the
+    /// `Dead:` line; 0 otherwise, and with no paths.
+    pub fn off_path(&self) -> usize {
+        let Some(data) = self.data() else { return 0 };
+        let paths = builds::named_paths(self.styles, &data.paths);
+        if paths.is_empty() {
+            return 0;
+        }
+        builds::off_paths(&paths, &builds::finished(self.styles, &self.owned()))
+    }
+
     /// While you're dead: with a style started, the style (and goal); with none, the build title
     /// (`title_for`). Then the items to buy next (`next_items`) and the rows (`rows`). `None` with no
     /// style, no items left and no rows.
@@ -2689,6 +2700,19 @@ mod tests {
         destined.champions.get_mut(&6).unwrap().builds[1].cards.push(WEAPON_OF_DESTINY);
         let s = scene(&pack, &destined, 6, &[WEAPON_OF_DESTINY], Some(&none));
         assert_eq!(s.leans(), Leans::default(), "Weapon of Destiny on AD's list isn't counted");
+    }
+
+    #[test]
+    fn a_scene_counts_your_finished_items_off_every_path_and_nothing_without_paths() {
+        let (pack, styles) = (sample_pack(), fixtures::styles());
+        let off = |champion, owned: &[i64]| {
+            scene(&pack, &styles, champion, &[], Some(&dead_owning(owned))).off_path()
+        };
+        assert_eq!(off(6, &[3068, 3075]), 2, "Sunfire and Thornmail: on none of Urgot's paths");
+        assert_eq!(off(6, &[3068, 3083]), 0, "Warmog's is on one");
+        assert_eq!(off(6, &[1031]), 0, "a component isn't finished");
+        assert_eq!(off(6, &[]), 0);
+        assert_eq!(off(48, &[3068]), 0, "Trundle has no paths");
     }
 
     #[test]

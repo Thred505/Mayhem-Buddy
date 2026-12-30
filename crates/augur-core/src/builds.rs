@@ -147,6 +147,13 @@ pub fn fitting<'p>(paths: &'p [ItemPath], finished: &[i64]) -> Vec<&'p ItemPath>
     paths.iter().filter(|p| held(p) == most).collect()
 }
 
+/// How many finished items you own when none of them is on any of `paths`: then every path fits
+/// (`fitting`) and the rows can't follow what you bought. 0 when one is on a path or none is finished.
+pub fn off_paths(paths: &[ItemPath], finished: &[i64]) -> usize {
+    let on = |id: &i64| paths.iter().any(|p| p.items.contains(id));
+    if finished.iter().any(on) { 0 } else { finished.len() }
+}
+
 /// The paths a row can show: those with an item the list names (`named`). A path of only unnamed
 /// items would give a row of its 4th item (or Weapon of Destiny's) alone, or of nothing, under its
 /// lift. A path with one named item still shows.
@@ -501,6 +508,15 @@ mod tests {
         assert_eq!(fit(&[3032, 3036]), vec![34, 12], "none holds both: those holding one");
         assert_eq!(fit(&[3053]), vec![34, 25, 12], "in no path: none holds more than none");
         assert_eq!(fitting(&[], &[3084]), Vec::<&ItemPath>::new());
+    }
+
+    #[test]
+    fn your_finished_items_are_off_every_path_only_when_none_is_on_one() {
+        let paths = [path([3084, 3083, 2501], 59), path([3084, 3748, 3071], 30)];
+        assert_eq!(off_paths(&paths, &[]), 0, "nothing finished");
+        assert_eq!(off_paths(&paths, &[3068]), 1, "Sunfire is on no path");
+        assert_eq!(off_paths(&paths, &[3068, 3075]), 2);
+        assert_eq!(off_paths(&paths, &[3068, 3083]), 0, "Warmog's is on the tank path");
     }
 
     #[test]

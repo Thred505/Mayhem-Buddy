@@ -765,14 +765,14 @@ fn the_dead_line_names_both_rows_with_their_lifts() {
         rows: vec![row((3032, "Yun Tal Wildarrows", false), 34), row((6676, "The Collector", false), 25)],
     };
     assert_eq!(
-        dead_line(&jinx, None, &Leans::default(), unnamed),
+        dead_line(&jinx, None, &Leans::default(), 0, unnamed),
         "Dead: Core build; buy Yun Tal Wildarrows, Runaan's Hurricane, Infinity Edge, Mortal Reminder \
          (+3.4%); or The Collector, Runaan's Hurricane, Infinity Edge, Mortal Reminder (+2.5%)"
     );
     // One row: no "; or". A lift below zero has a true minus.
     let one = Dead { rows: vec![row((3032, "Yun Tal Wildarrows", false), -14)], ..jinx.clone() };
     assert_eq!(
-        dead_line(&one, None, &Leans::default(), unnamed),
+        dead_line(&one, None, &Leans::default(), 0, unnamed),
         "Dead: Core build; buy Yun Tal Wildarrows, Runaan's Hurricane, Infinity Edge, Mortal Reminder \
          (\u{2212}1.4%)"
     );
@@ -790,7 +790,7 @@ fn the_dead_line_leaves_out_what_you_own_and_a_style_row_has_no_lift() {
         ],
     };
     assert_eq!(
-        dead_line(&owned, None, &Leans::default(), unnamed),
+        dead_line(&owned, None, &Leans::default(), 0, unnamed),
         "Dead: Core build; buy all owned (+3.4%); or Luden's Companion (0.0%)"
     );
     let style = Dead {
@@ -802,7 +802,7 @@ fn the_dead_line_leaves_out_what_you_own_and_a_style_row_has_no_lift() {
         ],
     };
     assert_eq!(
-        dead_line(&style, None, &Leans::default(), unnamed),
+        dead_line(&style, None, &Leans::default(), 0, unnamed),
         "Dead: Punch loop · haste 85 / 135; buy Malignance; or Luden's Companion, Rabadon's Deathcap \
          (+2.5%)"
     );
@@ -820,7 +820,7 @@ fn the_dead_line_marks_weapon_of_destiny_s_item_on_the_first_row_only() {
         ],
     };
     assert_eq!(
-        dead_line(&dead, Some(3089), &Leans::default(), unnamed),
+        dead_line(&dead, Some(3089), &Leans::default(), 0, unnamed),
         "Dead: Core build; buy Rabadon's Deathcap (Destiny), Malignance (+3.4%); or Luden's Companion, \
          Rabadon's Deathcap (+2.5%)"
     );
@@ -835,15 +835,15 @@ fn without_rows_the_dead_line_is_as_before() {
     };
     let dead = Dead { title: "Core build".into(), items: vec![3089, 3118], rows: vec![] };
     assert_eq!(
-        dead_line(&dead, None, &Leans::default(), named),
+        dead_line(&dead, None, &Leans::default(), 0, named),
         "Dead: Core build; buy Rabadon's Deathcap, Malignance"
     );
     assert_eq!(
-        dead_line(&dead, Some(3089), &Leans::default(), named),
+        dead_line(&dead, Some(3089), &Leans::default(), 0, named),
         "Dead: Core build; buy Rabadon's Deathcap (Destiny), Malignance"
     );
     let none = Dead { title: "Punch loop".into(), items: vec![], rows: vec![] };
-    assert_eq!(dead_line(&none, None, &Leans::default(), named), "Dead: Punch loop");
+    assert_eq!(dead_line(&none, None, &Leans::default(), 0, named), "Dead: Punch loop");
 }
 
 #[test]
@@ -854,12 +854,28 @@ fn a_dead_line_says_how_your_picks_lean_after_its_title() {
     };
     let dead = Dead { title: "AD build".into(), items: vec![3089], rows: vec![] };
     let led = Leans { counts: vec![(Family::Tank, 1), (Family::Ad, 2)], led: Some(Family::Ad) };
-    let line = dead_line(&dead, None, &led, named);
+    let line = dead_line(&dead, None, &led, 0, named);
     assert_eq!(line, "Dead: AD build (picks lean Tank 1, AD 2; row 1 AD); buy Rabadon's Deathcap");
     let none = Dead { title: "Punch loop".into(), items: vec![], rows: vec![] };
     let one = Leans { counts: vec![(Family::Ap, 1)], led: None };
-    assert_eq!(dead_line(&none, None, &one, named), "Dead: Punch loop (picks lean AP 1)");
-    assert_eq!(dead_line(&none, None, &Leans::default(), named), "Dead: Punch loop");
+    assert_eq!(dead_line(&none, None, &one, 0, named), "Dead: Punch loop (picks lean AP 1)");
+    assert_eq!(dead_line(&none, None, &Leans::default(), 0, named), "Dead: Punch loop");
+}
+
+#[test]
+fn a_dead_line_says_how_many_finished_items_are_on_no_path() {
+    let named = |id: i64| match id {
+        3089 => "Rabadon's Deathcap".to_string(),
+        _ => format!("item {id}"),
+    };
+    let dead = Dead { title: "AP build".into(), items: vec![3089], rows: vec![] };
+    let none = Leans::default();
+    let line = dead_line(&dead, None, &none, 2, named);
+    assert_eq!(line, "Dead: AP build (2 items on no path); buy Rabadon's Deathcap");
+    let tank = Leans { counts: vec![(Family::Tank, 1)], led: None };
+    let line = dead_line(&dead, None, &tank, 1, named);
+    assert_eq!(line, "Dead: AP build (picks lean Tank 1) (1 item on no path); buy Rabadon's Deathcap");
+    assert_eq!(dead_line(&dead, None, &none, 0, named), "Dead: AP build; buy Rabadon's Deathcap");
 }
 
 #[test]
@@ -882,6 +898,32 @@ fn dead_with_item_paths_the_log_names_both_rows() {
         vec![
             "Dead: Core build; buy Rabadon's Deathcap, Zhonya's Hourglass, Void Staff (+3.4%); or \
              Luden's Companion, Rabadon's Deathcap, Zhonya's Hourglass, Void Staff (+2.5%)"
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dead_holding_only_items_on_no_path_the_log_says_so() {
+    let dir = logs_dir("dead-off-path");
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    overlay_game(&mut r, &mut env, false, true);
+    let mut styles = path_styles();
+    // Horizon Focus: on neither path.
+    styles.item_gold.insert(4628, 2700);
+    r.swap_styles(styles, "built in", &[]);
+    env.build_with(3, true, &[(4628, 1)]);
+    tick_at(&mut r, &mut env, t0);
+    let game = this_game(&dir);
+    let dead: Vec<&str> = game.lines().filter_map(|l| l.find("Dead:").map(|at| &l[at..])).collect();
+    assert_eq!(
+        dead,
+        vec![
+            "Dead: Core build (1 item on no path); buy Malignance, Rabadon's Deathcap, Zhonya's Hourglass, \
+             Void Staff (+3.4%); or Luden's Companion, Rabadon's Deathcap, Zhonya's Hourglass, Void Staff (+2.5%)"
         ]
     );
     let _ = std::fs::remove_dir_all(&dir);
