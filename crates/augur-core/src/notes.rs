@@ -2459,6 +2459,35 @@ mod tests {
         assert_eq!(marks(&dead.rows)[0], vec![true, false, true, false]);
     }
 
+    /// What the rows cost a pass, on the biggest shape the list has: three builds of 46 lean cards, ten
+    /// paths, six picks, two items owned. Run it with `--ignored`; it prints µs a pass (a debug build).
+    #[test]
+    #[ignore]
+    fn the_rows_cost_little_a_pass() {
+        let pack = sample_pack();
+        let mut styles = fixtures::styles();
+        let urgot = styles.champions.get_mut(&6).unwrap();
+        let mut third = urgot.builds[1].clone();
+        third.family = crate::styles::Family::Ap;
+        urgot.builds.push(third);
+        for (k, b) in urgot.builds.iter_mut().enumerate() {
+            b.cards = (0..46).map(|i| 20_000 + 100 * k as i64 + i).collect();
+        }
+        let thirds = [3071, 2501, 3083, 6333, 2502, 6665, 3053, 3065, 3075, 2517];
+        urgot.paths = (0..10).map(|i| fixtures::path([3084, 3748, thirds[i]], 50 - i as i16)).collect();
+        let picks = [20_000, 20_001, 20_100, 1001, 1002, 1003];
+        let b = dead_owning(&[3084, 3748]);
+        let s = scene(&pack, &styles, 6, &picks, Some(&b));
+        const ROUNDS: u32 = 20_000;
+        let started = std::time::Instant::now();
+        for _ in 0..ROUNDS {
+            std::hint::black_box(s.shown_rows());
+        }
+        let each = started.elapsed().as_secs_f64() * 1e6 / f64::from(ROUNDS);
+        println!("rows: {each:.1} µs a pass ({ROUNDS} rounds)");
+        assert!(each <= 200.0, "{each:.1} µs a pass");
+    }
+
     #[test]
     fn ahri_has_one_build_so_her_title_stays_core_build() {
         let (pack, styles) = (sample_pack(), fixtures::styles());
