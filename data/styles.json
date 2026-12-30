@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 21,
+  "version": 22,
   "patch": "16.24",
   "styles": [
     {
@@ -1890,38 +1890,8 @@
       "source": "auto"
     },
     {
-      "id": "auto-ryze-mind-to-matter-wooglet-s-witchcap",
-      "name": "Wooglet's Witchcap chain",
-      "kind": "champion",
-      "champions": [13],
-      "core": [1056, 1156, 1041],
-      "full": 3,
-      "play": "",
-      "source": "auto"
-    },
-    {
-      "id": "auto-ryze-eureka-mind-to-matter",
-      "name": "Eureka chain",
-      "kind": "champion",
-      "champions": [13],
-      "core": [1030, 1056],
-      "full": 2,
-      "play": "",
-      "source": "auto"
-    },
-    {
-      "id": "auto-ryze-goliath-mad-scientist",
-      "name": "Goliath chain",
-      "kind": "champion",
-      "champions": [13],
-      "core": [1041, 1053],
-      "full": 2,
-      "play": "",
-      "source": "auto"
-    },
-    {
       "id": "auto-ryze-mind-to-matter-lich-brain",
-      "name": "Lich Brain chain",
+      "name": "Mind to Matter chain",
       "kind": "champion",
       "champions": [13],
       "core": [1056, 3094],
@@ -4687,7 +4657,8 @@
       ],
       "wod": [4645, 4646, 3135],
       "destiny": [
-        [4645, 4893, true, false]
+        [4645, 4893, true, false],
+        [3118, null, false, true]
       ],
       "paths": [
         [3118, 4645, 3089, 14],
@@ -7358,8 +7329,7 @@
       ],
       "wod": [2517, 6695],
       "destiny": [
-        [2517, 5936, true, false],
-        [6697, null, false, true]
+        [2517, 5936, true, true]
       ],
       "paths": [
         [6697, 6333, 2517, 59],
@@ -7568,8 +7538,7 @@
       ],
       "wod": [2517],
       "destiny": [
-        [2517, 5151, true, false],
-        [6697, null, false, true]
+        [2517, 5151, true, true]
       ],
       "paths": [
         [6697, 6333, 2517, 55],
@@ -10778,7 +10747,8 @@
       ],
       "wod": [4646, 3137, 4628],
       "destiny": [
-        [4646, 5423, true, false]
+        [4646, 5423, true, false],
+        [6655, null, false, true]
       ],
       "paths": [
         [6655, 4646, 3089, 27],
@@ -11869,7 +11839,8 @@
       ],
       "wod": [3153, 3032, 3036],
       "destiny": [
-        [3153, 5534, true, false]
+        [3153, 5534, true, false],
+        [3032, 5189, false, true]
       ],
       "paths": [
         [3032, 3085, 3031, 39],
@@ -13204,7 +13175,7 @@
       ],
       "wod": [3084],
       "destiny": [
-        [3084, 4705, true, false]
+        [3084, 4705, true, true]
       ],
       "paths": [
         [3050, 3190, 3109, 78],
@@ -14356,8 +14327,7 @@
       ],
       "wod": [6665],
       "destiny": [
-        [6665, 4713, true, false],
-        [3084, null, false, true]
+        [6665, 4713, true, true]
       ],
       "paths": [
         [3084, 3083, 2502, 10],
