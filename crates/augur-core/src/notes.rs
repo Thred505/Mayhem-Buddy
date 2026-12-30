@@ -16,8 +16,8 @@ use crate::pack::{DataPack, Tier};
 use crate::reasons::Reasons;
 use crate::riot::Build;
 use crate::styles::{
-    ChampionData, Damage, Goal, Hold, ItemPath, Kind, MAX_DESTINY, SLOTS, Source, Style, StylePack, Target,
-    WEAPON_OF_DESTINY,
+    ChampionData, Damage, Family, Goal, Hold, ItemPath, Kind, MAX_DESTINY, SLOTS, Source, Style, StylePack,
+    Target, WEAPON_OF_DESTINY,
 };
 use std::collections::BTreeSet;
 
@@ -727,7 +727,8 @@ impl Scene<'_> {
 
     /// The expanded tracker's rows, from your champion's item paths (`builds::chosen`): the first is
     /// the active style's items (as `items_left` gives them) when the style has items of its own and
-    /// one is left to buy, else the best path that fits what you own; the second is the next path.
+    /// one is left to buy, else the best path that fits what you own, or the best of the build your
+    /// picks lean to (`builds::leaning`), with the best overall second; else the second is the next path.
     /// Each path row holds the path's 3 items and a 4th (`builds::measured`), with Weapon of Destiny's
     /// item first on the first row while it shows. Only paths with an item the list names count
     /// (`builds::named_paths`); empty without one. A second row leaving the same items to buy as the
@@ -740,7 +741,7 @@ impl Scene<'_> {
 
     /// `rows`, and the paths their path rows measure (`ShownRows`).
     pub(crate) fn shown_rows(&self) -> ShownRows {
-        let none = || ShownRows { rows: vec![], paths: [None; 2] };
+        let none = || ShownRows { rows: vec![], paths: [None; 2], lean: None };
         let Some(data) = self.data() else { return none() };
         let paths = builds::named_paths(self.styles, &data.paths);
         if paths.is_empty() {
@@ -757,9 +758,22 @@ impl Scene<'_> {
         });
         let destiny = self.destiny();
         let finished = builds::finished(self.styles, &owned);
-        let (first, second) = builds::chosen(&paths, &finished, destiny, style.is_some());
-        let row = |path, destiny| builds::measured(self.styles, path, &data.fourth, &owned, destiny);
         let styled = style.is_some();
+        let (best, next) = builds::chosen(&paths, &finished, destiny, styled);
+        // Your picks' lean gives row 1 to its build's best fitting path, and the best overall moves to
+        // row 2. When that path is the best overall, the rows are as without a lean. Not while a
+        // style's own row shows.
+        let lean = (!styled)
+            .then(|| builds::leaning(&data.builds, self.picks))
+            .flatten()
+            .and_then(|f| Some((f, builds::lean_first(&paths, &finished, destiny, &data.builds, f)?)))
+            .filter(|(_, p)| Some(*p) != best);
+        let (first, second) = match lean {
+            Some((_, p)) => (Some(p), best),
+            None => (best, next),
+        };
+        let lean = lean.map(|(f, _)| f);
+        let row = |path, destiny| builds::measured(self.styles, path, &data.fourth, &owned, destiny);
         // The rows, at most two, and each one's path in its place (a style's row has none).
         let (mut rows, mut measures) = (Vec::with_capacity(2), [None; 2]);
         let picked = (style.map(|r| (r, None)).into_iter())
@@ -803,7 +817,7 @@ impl Scene<'_> {
                 }
             }
         }
-        ShownRows { rows, paths: measures }
+        ShownRows { rows, paths: measures, lean }
     }
 
     /// Up to `ITEMS` items to buy next: the first of `rows` (`Scene::rows`) without what you own, else
@@ -841,7 +855,7 @@ impl Scene<'_> {
     pub fn dead(&self) -> Option<Dead> {
         self.build.filter(|b| b.dead)?;
         let style = self.active();
-        let ShownRows { rows, paths } = self.shown_rows();
+        let ShownRows { rows, paths, .. } = self.shown_rows();
         let title = match (style, self.goal_line()) {
             (Some(style), Some(goal)) => format!("{} · {goal}", style.name),
             (Some(style), None) => style.name.clone(),
@@ -860,6 +874,9 @@ impl Scene<'_> {
 pub(crate) struct ShownRows {
     pub rows: Vec<PathRow>,
     pub paths: [Option<ItemPath>; 2],
+    /// The build your picks lean to, when its path moved row 1 (`builds::leaning`,
+    /// `builds::lean_first`); else `None`.
+    pub lean: Option<Family>,
 }
 
 /// A row's items you don't own, in order: what the `Dead:` line names after "buy", and what two rows
@@ -2486,6 +2503,131 @@ mod tests {
         let each = started.elapsed().as_secs_f64() * 1e6 / f64::from(ROUNDS);
         println!("rows: {each:.1} µs a pass ({ROUNDS} rounds)");
         assert!(each <= 200.0, "{each:.1} µs a pass");
+    }
+
+    #[test]
+    fn picks_that_lean_ad_put_urgot_s_best_ad_path_first_and_the_best_overall_second() {
+        let (pack, styles) = (sample_pack(), fixtures::styles());
+        let none = dead_owning(&[]);
+        let rows = |picks: &[i64], b: &Build| shape(&scene(&pack, &styles, 6, picks, Some(b)).rows());
+        let tank = (vec![3084, 3083, 2501, 6665], Some(59));
+        let bruiser = (vec![3084, 3748, 3071, 6665], Some(30));
+        assert_eq!(rows(&[], &none), vec![tank.clone(), bruiser.clone()], "no lean: today's rows");
+        assert_eq!(
+            rows(&[9002], &none),
+            vec![bruiser.clone(), tank.clone()],
+            "AD's first, the best overall second"
+        );
+        assert_eq!(
+            rows(&[9001], &none),
+            vec![tank.clone(), bruiser.clone()],
+            "Tank's best is the best overall"
+        );
+        assert_eq!(rows(&[9001, 9002], &none), rows(&[], &none), "a tie: today's rows");
+        let warmogs = dead_owning(&[3083]);
+        assert_eq!(rows(&[9002], &warmogs), rows(&[], &warmogs), "no AD path fits Warmog's: today's rows");
+        let lean = |picks: &[i64], b: &Build| scene(&pack, &styles, 6, picks, Some(b)).shown_rows().lean;
+        assert_eq!(lean(&[9002], &none), Some(Family::Ad));
+        assert_eq!(lean(&[9001], &none), None, "Tank's best is row 1 already: the lean moved nothing");
+        assert_eq!((lean(&[], &none), lean(&[9002], &warmogs)), (None, None));
+        let mut before = fixtures::styles();
+        before.champions.get_mut(&6).unwrap().builds.iter_mut().for_each(|b| b.cards.clear());
+        let old = scene(&pack, &before, 6, &[9002], Some(&none));
+        assert_eq!(
+            (shape(&old.rows()), old.shown_rows().lean),
+            (rows(&[], &none), None),
+            "a list from before"
+        );
+    }
+
+    #[test]
+    fn with_weapon_of_destiny_a_lean_s_row_leads_with_its_item() {
+        let pack = sample_pack();
+        let mut styles = fixtures::styles();
+        styles.champions.get_mut(&6).unwrap().wod = vec![3748];
+        let none = dead_owning(&[]);
+        let rows = scene(&pack, &styles, 6, &[WEAPON_OF_DESTINY, 9002], Some(&none)).rows();
+        assert_eq!(
+            shape(&rows),
+            vec![(vec![3748, 3084, 3071, 6665], Some(30)), (vec![3084, 3083, 2501, 6665], Some(59))],
+            "Titanic Hydra moves up in the AD path; the best overall follows without it"
+        );
+    }
+
+    #[test]
+    fn a_lean_moves_the_best_overall_to_row_2_and_never_shows_a_path_twice() {
+        let pack = sample_pack();
+        let none = dead_owning(&[]);
+        // Destiny on Titanic Hydra, a Tank lean: Tank's best is row 1 already, so row 2 stays the bruiser
+        // path, not the tank path again without Destiny's item.
+        let mut styles = fixtures::styles();
+        styles.champions.get_mut(&6).unwrap().wod = vec![3748];
+        let s = scene(&pack, &styles, 6, &[WEAPON_OF_DESTINY, 9001], Some(&none));
+        assert_eq!(
+            (shape(&s.rows()), s.shown_rows().lean),
+            (vec![(vec![3748, 3083, 2501, 3084], Some(59)), (vec![3084, 3748, 3071, 6665], Some(30))], None)
+        );
+        // Three paths, an AD lean: row 2 is the best overall (Bloodmail), not the next (Unending Despair).
+        let mut styles = fixtures::styles();
+        styles.champions.get_mut(&6).unwrap().paths.insert(1, fixtures::path([3084, 3083, 2502], 40));
+        let rows = scene(&pack, &styles, 6, &[9002], Some(&none)).rows();
+        assert_eq!(
+            shape(&rows),
+            vec![(vec![3084, 3748, 3071, 6665], Some(30)), (vec![3084, 3083, 2501, 6665], Some(59))]
+        );
+    }
+
+    #[test]
+    fn a_lean_to_a_build_without_a_path_then_a_tie_keep_today_s_rows() {
+        // A second build that owns no path: the first pick leans to it, the second to the other build,
+        // two lean nowhere, and what he owns is on no path. Both paths are Tank's here, so AD owns none;
+        // Sunfire and Thornmail are on no path.
+        let pack = sample_pack();
+        let mut styles = fixtures::styles();
+        styles.champions.get_mut(&6).unwrap().paths =
+            vec![fixtures::path([3084, 3083, 2501], 59), fixtures::path([3084, 3083, 2502], 40)];
+        let off = dead_owning(&[3068, 3075]);
+        let shown = |picks: &[i64]| scene(&pack, &styles, 6, picks, Some(&off)).shown_rows();
+        let today = vec![(vec![3084, 3083, 2501, 6665], Some(59)), (vec![3084, 3083, 2502, 6665], Some(40))];
+        assert_eq!(shape(&shown(&[]).rows), today, "owning only items on no path: the best two");
+        for picks in [&[9002][..], &[9002, 9001], &[9002, 9001, 7001, 7002]] {
+            let s = shown(picks);
+            assert_eq!((shape(&s.rows), s.lean), (today.clone(), None), "{picks:?}");
+        }
+    }
+
+    #[test]
+    fn under_a_style_s_own_row_the_lean_changes_nothing_and_after_it_the_paths_follow_it() {
+        let pack = sample_pack();
+        let mut styles = fixtures::styles();
+        let urgot = styles.champions[&6].clone();
+        let wukong = styles.champions.get_mut(&62).unwrap();
+        (wukong.builds, wukong.paths, wukong.fourth) = (urgot.builds, urgot.paths, urgot.fourth);
+        let shown = |picks: &[i64], b: &Build| scene(&pack, &styles, 62, picks, Some(b)).shown_rows();
+        let none = dead_owning(&[]);
+        assert_eq!(shape(&shown(&[1002, 9002], &none).rows), shape(&shown(&[1002], &none).rows));
+        assert_eq!(shown(&[1002, 9002], &none).lean, None, "the style's own row shows");
+        let drive = dead_owning(&[4629]);
+        assert_eq!(
+            shape(&shown(&[1002, 9002], &drive).rows),
+            vec![(vec![3084, 3748, 3071, 6665], Some(30)), (vec![3084, 3083, 2501, 6665], Some(59))],
+            "its own items owned: the paths, AD's first"
+        );
+    }
+
+    #[test]
+    fn trundle_s_three_builds_lean_by_the_same_rule() {
+        let pack = sample_pack();
+        let mut styles = fixtures::styles();
+        let ap = fixtures::path([4005, 3118, 6653], 20);
+        let tank = fixtures::path([3084, 3083, 3065], 40);
+        styles.champions.get_mut(&48).unwrap().paths = vec![tank, ap];
+        let none = dead_owning(&[]);
+        let first = |picks: &[i64]| scene(&pack, &styles, 48, picks, Some(&none)).shown_rows().paths[0];
+        assert_eq!(first(&[]), Some(tank));
+        assert_eq!(first(&[9003]), Some(ap), "AP's");
+        assert_eq!(first(&[9003, 9001]), Some(tank), "a tie: today's");
+        assert_eq!(first(&[9002]), Some(tank), "AD owns no path: today's");
     }
 
     #[test]

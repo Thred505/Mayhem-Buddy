@@ -144,7 +144,7 @@ impl Combo {
         if !expanded && track.is_none() {
             return None;
         }
-        let ShownRows { rows, paths } = scene.shown_rows();
+        let ShownRows { rows, paths, .. } = scene.shown_rows();
         let items: Vec<Item> = scene
             .next_items(&rows)
             .into_iter()
