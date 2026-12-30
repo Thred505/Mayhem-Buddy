@@ -647,17 +647,18 @@ fn hidden_cards_past_the_watch_get_a_look_at_a_click_within_the_click_check() {
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
     let mut env = FakeEnv::default();
     let first = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
-    // A screen right after that pick, hidden with no click: nothing is owed, so nothing holds past the watch.
+    // A screen right after that pick, hidden with no click, nothing owed: past the watch, a look each 1.5 s.
     let names = ["Blade Waltz", "Mystic Punch"];
     cards(&mut env, &ocr, &names);
     let up = read_by(&mut r, &mut env, t0, first, first + 1_000);
     let hidden = hide(&mut r, &mut env, &ocr, t0, up);
     assert!(r.game.tracker.hidden());
     let (asked, looks) = passes_until(&mut r, &mut env, t0, hidden, hidden + 30_000);
-    assert!(looks.iter().all(|at| *at < hidden + 20_000), "no look of its own past the watch: {looks:?}");
+    let past: Vec<u64> = looks.into_iter().filter(|at| *at >= hidden + 20_000).collect();
+    assert_eq!(past, every(hidden + 20_000, hidden + 30_001, 1_500), "past the watch");
     let checks: Vec<u64> = asked.into_iter().filter(|at| *at > hidden + 21_000).collect();
-    assert_eq!(gaps(&checks), vec![50; checks.len() - 1], "the click check");
-    // The cards back and clicked: the click brings a look at the next check.
+    assert_eq!(gaps(&checks), vec![50; checks.len() - 1], "the click check between them");
+    // The cards back and clicked: the click brings a look at the next check, before the next of those.
     cards(&mut env, &ocr, &names);
     click_card(&mut env, CLIENT, 1);
     let looks = looks_until(&mut r, &mut env, t0, hidden + 30_050, hidden + 31_000);
@@ -699,8 +700,72 @@ fn hidden_cards_past_the_watch_with_a_pick_owed_are_looked_at_each_half_second_f
     let looks = looks_until(&mut r, &mut env, t0, hidden, hidden + 200_000);
     let past: Vec<u64> = looks.into_iter().filter(|at| *at >= hidden + 20_000).collect();
     assert_eq!(past, every(hidden + 20_000, hidden + 140_000, 500));
-    // With nothing owed, none: the click alone brings one (the test before).
-    assert_eq!(r.game.triggers.holds(ms(t0, hidden + 60_000), 0, Some(false)), None);
+    // With nothing owed, a look each 1.5 s through the same 2 min (the test before), then none.
+    assert_eq!(r.game.triggers.holds(ms(t0, hidden + 60_000), 0, Some(false)), Some(Trigger::HiddenSlow));
+    assert_eq!(r.game.triggers.holds(ms(t0, hidden + 140_000), 0, Some(false)), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn hidden_cards_back_past_the_watch_with_nothing_owed_are_read_before_the_click_that_picks_them() {
+    let dir = logs_dir("triggers-hidden-back");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let first = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    // A second screen, read and hidden with no click, nothing owed: past the watch, a look each 1.5 s.
+    let names = ["Blade Waltz", "Mystic Punch"];
+    cards(&mut env, &ocr, &names);
+    let up = read_by(&mut r, &mut env, t0, first, first + 1_000);
+    let hidden = hide(&mut r, &mut env, &ocr, t0, up);
+    let looks = looks_until(&mut r, &mut env, t0, hidden, hidden + 40_000);
+    let past: Vec<u64> = looks.into_iter().filter(|at| *at >= hidden + 20_000).collect();
+    assert_eq!(past, every(hidden + 20_000, hidden + 40_000, 1_500));
+    // Back 40 s on with no click: read by the next of those looks, as the same screen.
+    cards(&mut env, &ocr, &names);
+    assert_eq!(read_by(&mut r, &mut env, t0, hidden + 40_000, hidden + 41_000), hidden + 41_000);
+    let game = this_game(&dir);
+    assert!(game.contains("The same cards are back") && !game.contains("that close wasn't a pick"), "{game}");
+    // Card 2 clicked with them in view, then closed: Mystic Punch is the pick.
+    pick_at(&mut r, &mut env, &ocr, t0, hidden + 41_000, 1);
+    assert_eq!(r.game.tracker.picks(), &[Pick::Known(3), Pick::Known(1)]);
+    let game = this_game(&dir);
+    assert!(game.lines().any(|l| l.ends_with(" Picked Mystic Punch")), "{game}");
+    assert!(!game.contains("made while they were out of view"), "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_hide_settled_at_the_watch_s_end_gets_no_slow_looks() {
+    let dir = logs_dir("triggers-hidden-settled");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let first = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    // A screen right after that pick, nothing owed: one look without it, then card 1 clicked as it goes.
+    cards(&mut env, &ocr, &["Blade Waltz", "Mystic Punch"]);
+    let up = read_by(&mut r, &mut env, t0, first, first + 1_000);
+    ocr.0.borrow_mut().clear();
+    env.screen = Some(screen_of(&env, false));
+    let away = tick_until_look(&mut r, &mut env, t0, up, up + 1_000);
+    click_card(&mut env, CLIENT, 0);
+    let gone = close_cards(&mut r, &mut env, t0, away);
+    let hidden = after(t0, r.game.hidden_at.expect("hidden"));
+    let game = this_game(&dir);
+    assert!(
+        game.contains("Cards hidden right after a click on card 1: that's the pick unless they come back"),
+        "{game}"
+    );
+    // At the watch's end that click is the pick, and the screen stays hidden.
+    tick_until(&mut r, &mut env, t0, gone, hidden + 20_000);
+    assert_eq!(r.game.tracker.picks(), &[Pick::Known(3), Pick::Known(4)], "{}", this_game(&dir));
+    assert!(this_game(&dir).contains("Picked Blade Waltz (clicked as the cards went out of view)"));
+    assert!(r.game.tracker.hidden());
+    // The pick's 4 s, then no look of its own through the 2 min past the watch.
+    let looks = looks_until(&mut r, &mut env, t0, hidden + 20_000, hidden + 140_000);
+    assert_eq!(looks, every(hidden + 20_500, hidden + 24_000, 500));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -973,7 +1038,8 @@ fn the_game_s_end_logs_the_looks_by_trigger() {
         Some(
             "1.0 min of game: level 3 9 looks, cards 1× after 9 s; pick level 18, cards 1× after 0 s; death \
              with a pick owed 3, cards 1× after 2 s; after a pick 14; level-up while dead 0; after a missed \
-             look 0; hidden cards 0; death check 10; can't tell 0; cards up 18"
+             look 0; hidden cards 0; death check 10; hidden cards with no pick owed 0; can't tell 0; cards \
+             up 18"
         ),
         "{game}"
     );

@@ -23,8 +23,8 @@ impl<'a> Runner<'a> {
         self.game.reader.known(now);
         // While the cards are hidden, a click brings the next look sooner (though never within
         // `click_gap` of the last): if it was on the cards coming back, that look still finds them.
-        // Past the watch it is what makes that look. Not while captures fail: the tries keep their
-        // pace (the heartbeat past `FAILING_SLOW`), and the clicks wait for the next.
+        // Past the watch's 2 min (`HIDDEN_LOOKS`) it is what makes that look. Not while captures fail:
+        // the tries keep their pace (the heartbeat past `FAILING_SLOW`), and the clicks wait for the next.
         if self.listening && self.game.tracker.hidden() && self.game.failing_since.is_none() {
             let clicks = env.clicks();
             if !clicks.is_empty() {

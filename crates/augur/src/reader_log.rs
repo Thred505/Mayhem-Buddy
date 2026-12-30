@@ -151,7 +151,7 @@ mod tests {
         // The level known from 0 s to 18 min 12 s: each trigger's looks, and the cards up for 348 (one of them
         // reads, 120 ms). Then unknown to 20 min.
         log.known(at(0));
-        for (t, n) in Trigger::ALL.into_iter().zip([8, 20, 4, 32, 18, 0, 0, 100, 0]) {
+        for (t, n) in Trigger::ALL.into_iter().zip([8, 20, 4, 32, 18, 0, 0, 100, 0, 0]) {
             (0..n).for_each(|_| log.look(ms(2), ms(1), false, ScanFor::By(t)));
         }
         // The screens they found, each this long after its trigger's cause.
@@ -176,7 +176,7 @@ mod tests {
                 "Card reader in 18.2 min of game: level 3 8 looks, cards 1× after 9 s; pick level 20, \
                  cards 2× after 0–1 s; death with a pick owed 4, cards 2× after 1–3 s; after a pick 32, \
                  cards 1× after 0 s; level-up while dead 18; after a missed look 0; hidden cards 0; death \
-                 check 100; can't tell 0; cards up 348",
+                 check 100; hidden cards with no pick owed 0; can't tell 0; cards up 348",
                 "Card reader time: capture 2.0 ms, check 1.2 ms on average",
             ]
         );

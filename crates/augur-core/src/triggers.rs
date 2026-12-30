@@ -25,8 +25,9 @@ pub const LEVEL_DEAD_LOOKS: Duration = Duration::from_secs(5);
 /// How long the reader looks on once a look that couldn't be made (League behind, Fullscreen, a failed capture)
 /// is made at last: a card shown meanwhile is still up, and may be picked at once.
 pub const MISSED_LOOKS: Duration = Duration::from_secs(5);
-/// How long hidden cards are looked for after the hide watch, while a pick is owed: the scoreboard or the shop held
-/// over them longer than the watch, and they may come back without a click.
+/// How long hidden cards are looked for after the hide watch, each half second while a pick is owed and
+/// each heartbeat while none is: the scoreboard or the shop held over them longer than the watch, and they
+/// may come back without a click.
 pub const HIDDEN_LOOKS: Duration = Duration::from_secs(120);
 
 /// The owed levels reached at `level`.
@@ -53,6 +54,9 @@ pub enum Trigger {
     Hidden,
     /// The death check: `DEATH_CHECK` from `DEATH_FIRST`, whatever is owed.
     DeathCheck,
+    /// Hidden cards past the hide watch, nothing owed: a look each `HEARTBEAT` for `HIDDEN_LOOKS` from the
+    /// watch's end, until a pick.
+    HiddenSlow,
     /// Augur can't tell whether you're dead (no entry for you in the last answer, or none fresh), nothing owed: a
     /// look each `HEARTBEAT`, as before these triggers. With a pick owed, `DeathOwed` holds instead.
     CantTell,
@@ -60,7 +64,7 @@ pub enum Trigger {
 
 impl Trigger {
     /// In declaration order: `t as usize` is `t`'s place here.
-    pub const ALL: [Trigger; 9] = [
+    pub const ALL: [Trigger; 10] = [
         Trigger::Start,
         Trigger::PickLevel,
         Trigger::DeathOwed,
@@ -69,6 +73,7 @@ impl Trigger {
         Trigger::Missed,
         Trigger::Hidden,
         Trigger::DeathCheck,
+        Trigger::HiddenSlow,
         Trigger::CantTell,
     ];
 
@@ -83,6 +88,7 @@ impl Trigger {
             Trigger::Missed => "after a missed look",
             Trigger::Hidden => "hidden cards",
             Trigger::DeathCheck => "death check",
+            Trigger::HiddenSlow => "hidden cards with no pick owed",
             Trigger::CantTell => "can't tell",
         }
     }
@@ -101,7 +107,7 @@ impl ScanFor {
     pub fn pause(self) -> Duration {
         match self {
             ScanFor::Cards => SCAN_CARDS,
-            ScanFor::By(Trigger::CantTell) => HEARTBEAT,
+            ScanFor::By(Trigger::CantTell | Trigger::HiddenSlow) => HEARTBEAT,
             ScanFor::By(_) => SCAN_FAST,
         }
     }
@@ -126,6 +132,8 @@ pub struct Triggers {
     back: Option<Instant>,
     /// The end of the hide watch of the cards hidden now.
     hidden: Option<Instant>,
+    /// A pick was recorded since those cards went: with nothing owed, they get no more looks of their own.
+    hidden_picked: bool,
 }
 
 impl Triggers {
@@ -160,9 +168,9 @@ impl Triggers {
         self.death = Some(now);
     }
 
-    /// A pick is recorded at `now`: the start's looks end with it.
+    /// A pick is recorded at `now`: the start's looks end with it, and the hidden cards' with nothing owed.
     pub fn picked(&mut self, now: Instant) {
-        self.pick = Some(now);
+        (self.pick, self.hidden_picked) = (Some(now), true);
         if let Some((_, _, until)) = self.start.as_mut() {
             *until = (*until).min(now);
         }
@@ -182,12 +190,12 @@ impl Triggers {
 
     /// The cards went from view; the hide watch ends at `watch_end`.
     pub fn hidden(&mut self, watch_end: Instant) {
-        self.hidden = Some(watch_end);
+        (self.hidden, self.hidden_picked) = (Some(watch_end), false);
     }
 
     /// The hidden cards are back, or closed.
     pub fn shown(&mut self) {
-        self.hidden = None;
+        (self.hidden, self.hidden_picked) = (None, false);
     }
 
     /// Whether `Missed` holds at `now`: a look missed and none made since, or within `MISSED_LOOKS` of the first
@@ -218,6 +226,7 @@ impl Triggers {
             Trigger::Missed => self.missed(now),
             Trigger::Hidden => owed > 0 && within(self.hidden, HIDDEN_LOOKS),
             Trigger::DeathCheck => within(first, DEATH_CHECK),
+            Trigger::HiddenSlow => !self.hidden_picked && within(self.hidden, HIDDEN_LOOKS),
             Trigger::CantTell => dead.is_none(),
         })
     }
@@ -240,7 +249,7 @@ impl Triggers {
             Trigger::AfterPick => self.pick,
             Trigger::LevelUpDead => self.level_dead,
             Trigger::Missed => self.back,
-            Trigger::Hidden => self.hidden,
+            Trigger::Hidden | Trigger::HiddenSlow => self.hidden,
             Trigger::CantTell => None,
         };
         cause.map_or(Duration::ZERO, |at| now.saturating_duration_since(at))
@@ -415,7 +424,7 @@ mod tests {
         assert_eq!(l.holds(at(t0, 20_000), 1, Some(false)), Some(Trigger::Hidden));
         assert_eq!(l.holds(at(t0, 139_999), 1, Some(false)), Some(Trigger::Hidden));
         assert_eq!(l.holds(at(t0, 140_000), 1, Some(false)), None, "2 min after the watch");
-        assert_eq!(l.holds(at(t0, 60_000), 0, Some(false)), None, "nothing owed");
+        assert_eq!(l.holds(at(t0, 60_000), 0, Some(false)), Some(Trigger::HiddenSlow), "nothing owed");
         assert_eq!(l.since(Trigger::Hidden, at(t0, 21_000)), Duration::from_secs(1), "from the watch's end");
         l.died(at(t0, 30_000));
         assert_eq!(
@@ -449,11 +458,42 @@ mod tests {
     }
 
     #[test]
-    fn the_cards_look_each_fifth_of_a_second_a_trigger_each_half_can_t_tell_at_the_heartbeat_and_all_is_in_order()
+    fn hidden_cards_past_the_watch_with_nothing_owed_get_a_look_each_heartbeat_for_2_min() {
+        let (t0, mut l) = (Instant::now(), Triggers::default());
+        l.hidden(at(t0, 20_000));
+        assert_eq!(l.holds(at(t0, 19_999), 0, Some(false)), None, "in the watch the cards hold, not this");
+        assert_eq!(l.holds(at(t0, 20_000), 0, Some(false)), Some(Trigger::HiddenSlow));
+        assert_eq!(l.holds(at(t0, 139_999), 0, Some(false)), Some(Trigger::HiddenSlow));
+        assert_eq!(l.holds(at(t0, 140_000), 0, Some(false)), None, "2 min after the watch");
+        assert_eq!(
+            l.since(Trigger::HiddenSlow, at(t0, 21_000)),
+            Duration::from_secs(1),
+            "from the watch's end"
+        );
+        assert_eq!(l.holds(at(t0, 30_000), 1, Some(false)), Some(Trigger::Hidden), "a pick owed");
+        l.died(at(t0, 30_000));
+        assert_eq!(l.holds(at(t0, 31_000), 0, Some(true)), Some(Trigger::DeathCheck), "its half second kept");
+        assert_eq!(l.holds(at(t0, 37_000), 0, Some(true)), Some(Trigger::HiddenSlow), "past the check");
+        assert_eq!(l.holds(at(t0, 40_000), 0, None), Some(Trigger::HiddenSlow), "before can't tell");
+        // A pick ends them: a card clicked as the cards went, recorded at the watch's end.
+        l.picked(at(t0, 50_000));
+        assert_eq!(l.holds(at(t0, 50_000), 0, Some(false)), Some(Trigger::AfterPick));
+        assert_eq!(l.holds(at(t0, 55_000), 0, Some(false)), None, "picked");
+        assert_eq!(l.holds(at(t0, 55_000), 1, Some(false)), Some(Trigger::Hidden), "another pick owed");
+        // A new hide starts them again; the cards back end them.
+        l.hidden(at(t0, 80_000));
+        assert_eq!(l.holds(at(t0, 80_000), 0, Some(false)), Some(Trigger::HiddenSlow), "a new hide");
+        l.shown();
+        assert_eq!(l.holds(at(t0, 81_000), 0, Some(false)), None, "back, or closed");
+    }
+
+    #[test]
+    fn the_cards_look_each_fifth_of_a_second_a_trigger_each_half_can_t_tell_and_hidden_slow_at_the_heartbeat_in_order()
      {
         assert_eq!(ScanFor::Cards.pause(), Duration::from_millis(200));
         assert_eq!(ScanFor::By(Trigger::CantTell).pause(), Duration::from_millis(1_500));
-        let mut fast = Trigger::ALL.iter().filter(|t| **t != Trigger::CantTell);
+        assert_eq!(ScanFor::By(Trigger::HiddenSlow).pause(), Duration::from_millis(1_500));
+        let mut fast = Trigger::ALL.iter().filter(|t| !matches!(t, Trigger::CantTell | Trigger::HiddenSlow));
         assert!(fast.all(|t| ScanFor::By(*t).pause() == Duration::from_millis(500)));
         assert!(Trigger::ALL.iter().enumerate().all(|(k, t)| *t as usize == k), "an index for the end line");
         assert_eq!(
@@ -467,6 +507,7 @@ mod tests {
                 "after a missed look",
                 "hidden cards",
                 "death check",
+                "hidden cards with no pick owed",
                 "can't tell",
             ],
             "the end line's names, as logcheck reads them"
