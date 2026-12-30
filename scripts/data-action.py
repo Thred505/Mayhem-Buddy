@@ -189,7 +189,9 @@ def decide(ix, data, rule, age_days, tree, stopped, force, inputs_now, pack_age_
     newer_list = ah is not None and ah > lhave
     buildable = s.get("bands") and s.get("mode") == "normal"  # a seq with no rank bands can't become a pack
     stale = age_days >= STALE_DAYS and (newer_list or "AramHex" in bad)
-    stale_pack = pack_age_days >= PACK_STALE_DAYS and bool((newer_pack and buildable) or "AramHex" in bad)
+    # A read that failed isn't proof the tiers are behind: it counts only at the list's age.
+    stale_pack = bool((pack_age_days >= PACK_STALE_DAYS and newer_pack and buildable)
+                      or (pack_age_days >= STALE_DAYS and "AramHex" in bad))
     out = {"build": False, "alarm": False, "stale": stale, "stale_pack": stale_pack, "why": "", "sources": "",
            "key": "0" * 64}
     if bad:

@@ -627,14 +627,17 @@ stops() {
   has "$name: the text" "$TEXT" "$text"
   expect "$name: the key" "$(stop_key)" "$key"
 }
-# quiet <name> <summary line> [VAR=value...]: the run raises nothing and writes the line to its summary.
+# quiet <name> <summary line> [VAR=value...]: the run raises nothing, asks to close an alarm that was for an
+# unreadable source, and writes the line to its summary.
+SETTLED='The sources read fine again; nothing else was waiting.'
 quiet() {
   local name=$1 line=$2
   shift 2
   rep "$@"
   expect "$name: exit 0" $rc 0
-  expect "$name: no issue call" "$(calls)" ""
+  expect "$name: one call, settled" "$(cat "$ISSUE_LOG")" "settled"$'\t'"$SETTLED"
   has "$name: the summary line" "$SUMMARY" "$line"
+  lacks "$name: nothing closed, so no line about it" "$SUMMARY" "$SETTLED"
 }
 NOBUILD=(BUILD_RESULT=skipped VERDICT= TRANSIENT= LOADERS=skipped PUBLISH=skipped OUTCOME= COMMIT=)
 NOPUB=(LOADERS=skipped PUBLISH=skipped OUTCOME= COMMIT=)
@@ -757,6 +760,44 @@ stops "report, no outcome, a commit" "Pushed $C; the read-back didn't finish." "
 stops "report, an unknown outcome" \
   "The publish ended without an outcome (sideways); check main for a Data commit before dispatching again." "" \
   OUTCOME=sideways COMMIT=
+
+# An alarm for an unreadable source alone: the run that raised it, then one that reads every source.
+unread=(BUILD_WANTED=false WHY="unreadable: AramHex" "${NOBUILD[@]}")
+good=(BUILD_WANTED=false WHY="nothing moved" "${NOBUILD[@]}")
+rep "${unread[@]}"
+expect "unreadable, not late: exit 0" $rc 0
+expect "unreadable, not late: no issue call" "$(calls)" ""
+# open_issues: how many data-build issues the fake gh holds.
+open_issues() { python3 -I -c 'import json, sys; print(len(json.load(open(sys.argv[1])).get("data-build", [])))' "$GH_STATE"; }
+# settles <name> <issues left open> <summary line, yes or no>: a good quiet run over what gh holds.
+settles() {
+  rep "${good[@]}"
+  expect "$1: exit 0" $rc 0
+  expect "$1: issues left open" "$(open_issues)" "$2"
+  if [[ $3 == yes ]]; then has "$1: the summary line" "$SUMMARY" "$SETTLED"; else lacks "$1: no line" "$SUMMARY" "$SETTLED"; fi
+}
+gh_reset
+rep "${unread[@]}" ALARM=true
+expect "unreadable, late: raised" "$(calls)" stopped
+rep "${unread[@]}"
+expect "unreadable again: the alarm stays" "$(open_issues)" 1
+settles "the next good read" 0 yes
+# The same alarm over an earlier one: the newest text is what counts.
+rep CHECK=failure
+rep "${unread[@]}" ALARM=true
+settles "a good read after a rewritten issue" 0 yes
+rep "${unread[@]}" ALARM=true
+rep CHECK=failure
+settles "a later stop of another kind" 1 no
+gh_reset
+rep VERDICT=stop TRANSIENT=false "${NOPUB[@]}"
+rep "${unread[@]}" ALARM=true
+settles "a stopped key kept from a build stop" 1 no
+gh_reset
+rep "${unread[@]}" ALARM=true
+rep "${good[@]}" GH_FAIL="issue close"
+if [[ $rc -ne 0 ]]; then ok; else not_ok "gh failing: a quiet run's close exits non-zero"; fi
+gh_reset
 
 # Hashes: the same stop gives the same hash whatever the run; a different stop, another.
 alarm=(BUILD_WANTED=false ALARM=true WHY="AramHex went back: 16.23 seq 3 under ours 16.24 seq 27" "${NOBUILD[@]}")

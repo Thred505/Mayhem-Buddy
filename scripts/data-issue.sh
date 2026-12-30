@@ -3,6 +3,8 @@
 #   data-issue.sh stopped <text-file> <reasons-hash> [<stopped-key>]   the data-build issue
 #   data-issue.sh notice <text-file> <reasons-hash>                    the data-notice issue
 #   data-issue.sh published <commit>                                   close the open data-build issue
+#   data-issue.sh settled <comment-text>                               close it if it was raised for an
+#                                                                      unreadable source alone
 #   data-issue.sh stopped-key                                          print the stored stopped key, or nothing
 # Only the Actions bot's own open issue of a label counts; a person's issue is left alone. Markers live only
 # in that issue's body, as its last lines; comments carry only text.
@@ -136,8 +138,18 @@ case ${1:-} in
       gh issue close "$number" --repo "$repo" --comment "Published in $2." > /dev/null \
         || die "gh issue close failed"
     fi ;;
+  settled)
+    [[ $# -eq 2 ]] || die "usage: settled <comment-text>"
+    ensure_label data-build
+    find_issue data-build
+    # A stored key is a build stop's: closing its issue would make the next run build and stop again.
+    [[ -n $number && -z $cur_key ]] || exit 0
+    first=$(awk 'stop && NF { print; exit } /^## Data build stopped$/ { stop = 1 }' "$tmp/body-rest.txt")
+    [[ $first == "Waiting: unreadable: "* ]] || exit 0
+    gh issue close "$number" --repo "$repo" --comment "$2" > /dev/null || die "gh issue close failed"
+    printf '%s\n' "$2" ;;
   stopped-key)
     find_issue data-build
     [[ -z $cur_key ]] || printf '%s\n' "$cur_key" ;;
-  *) die "usage: data-issue.sh stopped|notice|published|stopped-key ..." ;;
+  *) die "usage: data-issue.sh stopped|notice|published|settled|stopped-key ..." ;;
 esac

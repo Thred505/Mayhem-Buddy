@@ -346,11 +346,12 @@ class Decide(unittest.TestCase):
         f.ddragon(["16.25.1"])
         self.check(f, False, True, "waiting for Data Dragon", pack_age=2)
 
-    def test_the_pack_alarm_counts_an_unreadable_aramhex(self):
+    def test_the_pack_alarm_counts_an_unreadable_aramhex_only_after_seven_days(self):
         f = Fixture(self)
         os.remove(os.path.join(f.ix, "aramhex.json"))
-        _, out = f.decide(pack_age=2)
-        self.assertEqual((out["stale_pack"], out["alarm"]), ("true", "true"))
+        for age, want in ((2, "false"), (6, "false"), (7, "true")):
+            _, out = f.decide(pack_age=age)
+            self.assertEqual((out["stale_pack"], out["alarm"]), (want, want), f"pack {age} days old")
 
     def test_the_list_alarm_reads_the_list_s_seq(self):
         f = Fixture(self)

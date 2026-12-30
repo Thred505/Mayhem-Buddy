@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# The report job: one issue for a stop (the next publish closes it), one for a publish's notes. Exits 0
-# unless it breaks; a failed issue call is a break, so the run goes red and GitHub mails the owner.
+# The report job: one issue for a stop (the next publish closes it; a good read also closes one raised for an
+# unreadable source alone), one for a publish's notes. Exits 0 unless it breaks; a failed issue call is a
+# break, so the run goes red and GitHub mails the owner.
 #   data-report-job.sh <report-dir>
 # <report-dir> holds the build's files (key.txt, reasons.txt, report.md, notice.md) and old-loaders/, with
 # each leg's ol-<index>.txt, log-<index>.txt and notes-<index>.txt. Env: EVENT, REF, AUTOPUBLISH,
@@ -85,6 +86,12 @@ quiet() { # <text>: a run that ends without a publish and without a stop
   [[ ${STALE_PACK:-false} == true ]] && late="No tiers published for 2 days or more."
   [[ ${STALE:-false} == true ]] && late+="${late:+ }No play styles published for 7 days or more."
   [[ -n $late ]] && stop "$late This run: $1" true
+  # Every source read: an alarm raised for an unreadable one alone is over.
+  if [[ $WHY != unreadable:* ]]; then
+    local closed
+    closed=$(bash scripts/data-issue.sh settled "The sources read fine again; nothing else was waiting.") || exit 1
+    [[ -z $closed ]] || summary "$closed"
+  fi
   exit 0
 }
 [[ $CHECK == success ]] || stop "The check job failed." true

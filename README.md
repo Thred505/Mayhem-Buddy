@@ -45,10 +45,11 @@ and every Augur takes it at its next start. When anything stops it, nothing is p
 this repo says why; the next publish closes it. When only the play-style checks stop and the tiers
 changed, the tiers publish on their own: the play styles stay as they were and the issue stays open. The
 issue also tells the owner when AramHex has had newer numbers to build from for a while: after 2 days
-without new tiers, or 7 without new play styles. The daily run publishes only while the repository
-variable `DATA_AUTOPUBLISH` is `true`. A run started by hand from the Actions tab only checks, unless
-you tick publish; while `DATA_AUTOPUBLISH` is `false`, nothing publishes, ticked or not. The workflow is
-`.github/workflows/data.yml`.
+without new tiers, or 7 without new play styles. An AramHex it can't read counts only after 7 days for
+either, and an issue raised for an unreadable source alone closes on the next run that reads every source.
+The daily run publishes only while the repository variable `DATA_AUTOPUBLISH` is `true`. A run started
+by hand from the Actions tab only checks, unless you tick publish; while `DATA_AUTOPUBLISH` is `false`,
+nothing publishes, ticked or not. The workflow is `.github/workflows/data.yml`.
 
 ### Tags
 

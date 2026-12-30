@@ -219,6 +219,44 @@ mkissue data-build 7 github-actions[bot] "x\n\n$(marker "$h1")\n"
 run published abc123
 if grep -qF 'issue close 7 --repo o/r --comment Published in abc123.' "$GH_LOG"; then ok; else not_ok "published closes with the commit"; fi
 
+# settled: closes only an issue raised for an unreadable source alone, with no stopped key
+said='The sources read fine again; nothing else was waiting.'
+waiting() { printf '## Data build stopped\\n\\n%s\\n\\nRun: u\\n\\n%s\\n' "$1" "$(marker "$h1")"; }
+for line in 'Waiting: unreadable: AramHex' 'Waiting: unreadable: AramHex, aramkit'; do
+  reset
+  mkissue data-build 7 github-actions[bot] "$(waiting "$line")"
+  run settled "$said"; rc=$?
+  check "settled ($line): exit 0" $rc
+  if grep -qF "issue close 7 --repo o/r --comment $said" "$GH_LOG"; then ok; else not_ok "settled ($line): closes with the text"; fi
+  if [[ $(cat "$tmp/out") == "$said" ]]; then ok; else not_ok "settled ($line): prints the text it closed with"; fi
+done
+# left_open <name> <body>: settled exits 0, closes nothing and prints nothing.
+left_open() {
+  reset
+  mkissue data-build 7 github-actions[bot] "$2"
+  run settled "$said"; rc=$?
+  check "settled, $1: exit 0" $rc
+  if [[ $(calls 'issue close') -eq 0 && ! -s $tmp/out ]]; then ok; else not_ok "settled, $1: left open, nothing printed"; fi
+}
+left_open "a stopped key" "$(waiting 'Waiting: unreadable: AramHex')\n<!-- stopped $k1 -->"
+left_open "a build stop" "$(waiting 'The play styles stopped; the tiers were published alone.')"
+left_open "another wait" "$(waiting 'Waiting: AramHex went back: 16.23 seq 3 under ours 16.24 seq 27')"
+left_open "the words further down" "$(waiting 'A check stopped the publish.\n\nWaiting: unreadable: AramHex')"
+left_open "no heading" "Waiting: unreadable: AramHex\n\n$(marker "$h1")"
+reset
+run settled "$said"; rc=$?
+check "settled, no open issue: exit 0" $rc
+if [[ $(calls 'issue close') -eq 0 && ! -s $tmp/out ]]; then ok; else not_ok "settled, no open issue: nothing"; fi
+reset
+mkissue data-build 7 someone "$(waiting 'Waiting: unreadable: AramHex')"
+run settled "$said"; rc=$?
+check "settled, a person's issue: exit 0" $rc
+if ! grep -qE '^issue (comment|edit|close) ' "$GH_LOG"; then ok; else not_ok "settled: a person's issue is touched"; fi
+reset
+mkissue data-build 7 github-actions[bot] "$(waiting 'Waiting: unreadable: AramHex')"
+GH_FAIL="issue close" run settled "$said"; rc=$?
+if [[ $rc -ne 0 && ! -s $tmp/out ]]; then ok; else not_ok "settled: a failing close exits non-zero and prints nothing"; fi
+
 # notice twice with one hash: one comment (and the first creates)
 reset
 run notice "$tmp/t1.txt" "$h1"
