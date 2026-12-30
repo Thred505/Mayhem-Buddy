@@ -106,43 +106,107 @@ fn a_click_long_into_a_hide_counts_at_the_next_look() {
 }
 
 #[test]
-fn a_click_as_the_cards_go_is_the_pick_after_twenty_seconds_and_their_return_undoes_it() {
-    let dir = logs_dir("run-went");
+fn a_pick_settled_at_the_watch_s_end_closes_its_cards_and_their_return_undoes_it_at_the_next_look() {
+    for late in [false, true] {
+        let dir = logs_dir(if late { "run-went-late" } else { "run-went" });
+        let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+        let t0 = Instant::now();
+        let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
+        env.build(3, false); // alive, as the answers say: no "can't tell" looks
+        // A popup under the cursor: one look without the cards, then a click on card 2.
+        ocr.0.borrow_mut().clear();
+        env.screen = Some(capture_of(&screen_with_cards(false)).0);
+        r.tick(&mut env, ms(t0, 200));
+        env.clicks = vec![(960, 450)];
+        let gone = close_cards(&mut r, &mut env, t0, 200);
+        let game = this_game(&dir);
+        assert!(
+            game.contains(
+                "Cards hidden right after a click on card 2: that's the pick unless they come back"
+            ),
+            "{game}"
+        );
+        assert_eq!(r.game.tracker.picks(), &[]);
+        let hidden = r.game.hidden_at.expect("hidden").saturating_duration_since(t0).as_millis() as u64;
+        // The watch ends with no Back: that click is the pick, and the cards close with it, as a pick's do.
+        // The hook goes off, and the hide's time ends there.
+        tick_until(&mut r, &mut env, t0, gone, hidden + 20_500);
+        assert!(this_game(&dir).contains("Picked Sneakerhead (clicked as the cards went out of view)"));
+        assert_eq!(r.game.tracker.picks(), &[Pick::Known(2)]);
+        assert!(
+            !r.game.tracker.hidden() && !r.game.tracker.cards_up() && !env.listening,
+            "closed, the hook off"
+        );
+        let took = r.game.hidden_for.as_millis();
+        assert!((20_000..20_400).contains(&took), "the hide ends at the settle: {took} ms");
+        let from = if late {
+            // Past the pick's 4 s nothing is owed, so nothing looks: the cards back aren't seen, and the settled
+            // pick stands for now. A click on them counts for nothing. (FakeEnv keeps it while the hook is off, and
+            // it reaches the tracker at the next look, which drops it: no screen is up then. The soak's `Counted`
+            // models a hook that doesn't hear it.)
+            tick_until(&mut r, &mut env, t0, hidden + 20_500, hidden + 28_000);
+            assert_eq!(r.dead(ms(t0, hidden + 28_000)), Some(false), "alive, as the answers say");
+            unhide(&mut env, &ocr);
+            env.clicks = vec![(592, 450)];
+            let before = looks(&env);
+            tick_until(&mut r, &mut env, t0, hidden + 28_000, hidden + 31_000);
+            assert_eq!(looks(&env), before, "no look, and the click unheard");
+            assert_eq!(r.game.tracker.picks(), &[Pick::Known(2)]);
+            // A death: its first look, 1 s after it's learned, reads them.
+            env.build(3, true);
+            let died = r.next_live.saturating_duration_since(t0).as_millis() as u64;
+            tick_until(&mut r, &mut env, t0, hidden + 31_000, died + 1_100);
+            died + 1_100
+        } else {
+            // Back within the pick's 4 s of looks: the next of them reads them.
+            unhide(&mut env, &ocr);
+            tick_until(&mut r, &mut env, t0, hidden + 20_500, hidden + 21_100);
+            hidden + 21_100
+        };
+        let game = this_game(&dir);
+        assert!(game.contains("The same cards are back: that close wasn't a pick"), "late {late}: {game}");
+        if late {
+            assert!(!game.contains("Clicked card 1"), "the click before that look wasn't counted: {game}");
+        }
+        assert!(
+            r.game.tracker.cards_up() && env.listening && r.game.tracker.picks().is_empty(),
+            "late {late}"
+        );
+        // Clicked now, in view: that's the pick.
+        env.clicks = vec![(592, 450)];
+        let at = tick_until_look(&mut r, &mut env, t0, from, from + 1_000);
+        ocr.0.borrow_mut().clear();
+        close_cards(&mut r, &mut env, t0, at);
+        assert_eq!(r.game.tracker.picks(), &[Pick::Known(1)], "late {late}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_hook_turned_off_at_a_settle_is_never_started_again_though_the_mouse_moves() {
+    let dir = logs_dir("run-went-deaf");
     let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
     let t0 = Instant::now();
     let (mut r, mut env) = cards_up_at_t0(&ocr, &dir, t0);
-    // A popup under the cursor: one look without the cards, then a click on card 2.
+    env.build(3, false); // alive, as the answers say: no "can't tell" looks
+    // A popup under the cursor: one look without the cards, then a click on card 2, and the watch's settle.
     ocr.0.borrow_mut().clear();
     env.screen = Some(capture_of(&screen_with_cards(false)).0);
     r.tick(&mut env, ms(t0, 200));
     env.clicks = vec![(960, 450)];
     let gone = close_cards(&mut r, &mut env, t0, 200);
-    let game = this_game(&dir);
-    assert!(
-        game.contains("Cards hidden right after a click on card 2: that's the pick unless they come back"),
-        "{game}"
-    );
-    assert_eq!(r.game.tracker.picks(), &[]);
-    // The watch ends with no Back: that click was the pick, for the notes; the hook stays on.
-    tick_until(&mut r, &mut env, t0, gone, 21_500);
-    assert!(this_game(&dir).contains("Picked Sneakerhead (clicked as the cards went out of view)"));
-    assert_eq!(r.game.tracker.picks(), &[Pick::Known(2)]);
-    assert!(r.game.tracker.hidden() && env.listening, "still hidden, the hook on");
-    // Past the looks after that pick, nothing is owed: the cards back get no look of their own. A
-    // click on them brings one at the click check, 50 ms on.
-    tick_until(&mut r, &mut env, t0, 21_500, 28_000);
-    unhide(&mut env, &ocr);
-    env.clicks = vec![(592, 450)];
-    let at = tick_until_look(&mut r, &mut env, t0, 28_000, 28_100);
-    let game = this_game(&dir);
-    assert!(
-        game.contains("The same cards are back: that close wasn't a pick") && game.contains("Clicked card 1"),
-        "{game}"
-    );
-    assert_eq!(r.game.tracker.picks(), &[]);
-    ocr.0.borrow_mut().clear();
-    close_cards(&mut r, &mut env, t0, at);
-    assert_eq!(r.game.tracker.picks(), &[Pick::Known(1)]);
+    let hidden = r.game.hidden_at.expect("hidden").saturating_duration_since(t0).as_millis() as u64;
+    tick_until(&mut r, &mut env, t0, gone, hidden + 20_500);
+    assert_eq!(r.game.tracker.picks(), &[Pick::Known(2)], "settled");
+    assert!(!env.listening, "the hook off at the settle");
+    // Three minutes of a moving mouse that no hook hears. The hook is off, so nothing restarts it: not at the
+    // pick's looks, and not in the passes without a look.
+    let starts = env.hook_starts;
+    (env.mouse_moving, env.hook_deaf) = (true, true);
+    tick_until(&mut r, &mut env, t0, hidden + 20_500, hidden + 200_000);
+    assert_eq!(env.hook_starts, starts, "never started again");
+    assert!(!env.listening && r.game.hook_restarts == 0);
+    assert!(!this_game(&dir).contains(RESTARTED), "{}", this_game(&dir));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -180,7 +244,19 @@ fn a_pentakill_screen_clicked_as_it_went_stays_the_event_s_at_the_settle_and_at_
             assert!(r.game.tracker.cards_up());
         } else {
             tick_until(&mut r, &mut env, t0, gone, 21_500);
-            assert!(r.game.tracker.hidden(), "settled, still hidden");
+            assert!(!r.game.tracker.hidden() && !env.listening, "settled: its cards closed, the hook off");
+            // The event's pick leaves level 3's owed: the hidden cards' looks go on each half second, as before
+            // the settle.
+            assert_eq!(r.owed(3), 1);
+            assert_eq!(
+                r.scan_for(3, ms(t0, 30_000)),
+                Some(ScanFor::By(augur_core::triggers::Trigger::Hidden)),
+                "past the pick's 4 s, the hidden cards' looks hold"
+            );
+            let before = looks(&env);
+            tick_until(&mut r, &mut env, t0, 26_000, 36_000);
+            let n = looks(&env) - before;
+            assert!((19..=21).contains(&n), "a look each half second after the settle: {n} in 10 s");
         }
         assert_eq!(r.game.tracker.picks(), &[Pick::Known(EVENT_CARDS[2])], "next screen {next_screen}");
         let events: Vec<bool> = r.game.counts.iter().map(|c| matches!(c, Counts::Event)).collect();

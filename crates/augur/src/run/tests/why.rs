@@ -317,7 +317,7 @@ fn a_why_through_a_hide(client: Rect) {
     let o = r.overlay();
     assert!(r.game.tracker.hidden() && o.under.is_empty() && o.pick.is_none(), "{o:?}");
     assert!(r.game.why_now.is_none() && r.game.why_closed.is_some(), "set aside while hidden");
-    // The watch ends: that click is the pick, the cards still hidden.
+    // The watch ends: that click is the pick, and the cards closed with it.
     tick_until(&mut r, &mut env, t0, gone, 21_500);
     assert_eq!(r.game.tracker.picks(), &[Pick::Known(2)]);
     // The same cards back undo it, and their why comes back with them, said once.

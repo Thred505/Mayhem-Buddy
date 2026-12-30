@@ -23,9 +23,8 @@ impl<'a> Runner<'a> {
         self.game.reader.known(now);
         // While the cards are hidden, a click brings the next look sooner (though never within
         // `click_gap` of the last): if it was on the cards coming back, that look still finds them.
-        // Past the watch's 2 min (`HIDDEN_LOOKS`), or once a pick settled the hide with nothing owed, it
-        // is what makes that look. Not while captures fail: the tries keep their pace (the heartbeat past
-        // `FAILING_SLOW`), and the clicks wait for the next.
+        // Past the watch's 2 min (`HIDDEN_LOOKS`), it is what makes that look. Not while captures fail: the
+        // tries keep their pace (the heartbeat past `FAILING_SLOW`), and the clicks wait for the next.
         if self.listening && self.game.tracker.hidden() && self.game.failing_since.is_none() {
             let clicks = env.clicks();
             if !clicks.is_empty() {
@@ -188,15 +187,24 @@ impl<'a> Runner<'a> {
             (self.game.hidden_at, self.game.hides) = (Some(now), self.game.hides + 1);
             self.game.triggers.hidden(now + HIDDEN_WATCH);
         }
-        // The watch is over with no Back: a card clicked as the cards went is the pick.
+        // The watch is over with no Back: a card clicked as the cards went is the pick, and its cards close with
+        // it.
+        let mut settled = false;
         if self.game.hidden_at.is_some() && !self.watching(now) {
-            events.extend(self.game.tracker.settle());
+            let picked = self.game.tracker.settle();
+            settled = !picked.is_empty();
+            events.extend(picked);
         }
         if !self.game.tracker.hidden()
             && let Some(at) = self.game.hidden_at.take()
         {
             self.hide_ended(now.saturating_duration_since(at));
-            self.game.triggers.shown();
+            // Cards back, or another screen, end the hidden cards' looks. A settle doesn't: while a pick is still
+            // owed (an event's pick leaves the level's), their half-second looks keep their 2 min, and with none
+            // owed the pick below ends their slow ones.
+            if !settled {
+                self.game.triggers.shown();
+            }
         }
         self.count_picks(level, now);
         if events
@@ -317,7 +325,8 @@ impl<'a> Runner<'a> {
         self.game.longest_hide = self.game.longest_hide.max(took);
     }
 
-    /// The hook stays on while the cards are up or hidden: a click as they come back counts.
+    /// The hook stays on while the cards are up or hidden, so a click as they come back counts. A settled hide has
+    /// closed them, which turns it off.
     fn hook_wanted(&self) -> bool {
         self.game.tracker.cards_up() || self.game.tracker.hidden()
     }

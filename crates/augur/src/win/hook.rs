@@ -1,6 +1,7 @@
 //! Left clicks while the cards are up, from a low-level mouse hook (`WH_MOUSE_LL`). The hook only
 //! records where the click was; it never blocks, changes or sends input. It lives on its own thread
-//! with a message loop, from when the cards come up until they close, and through a hide.
+//! with a message loop, from when the cards come up until they close, and through a hide until it
+//! settles or ends.
 
 use std::cell::RefCell;
 use std::sync::Arc;

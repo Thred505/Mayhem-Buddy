@@ -1625,15 +1625,17 @@ fn each_state_wakes_the_loop_within_its_budget() {
 }
 
 #[test]
-fn a_settled_hide_through_a_fight_of_clicks_keeps_to_the_hidden_budget() {
-    // A settled screen can stay hidden for minutes. Its click check and the looks the clicks
-    // bring stay within 1,250 wakes and 125 captures a minute in a fight full of left clicks.
+fn a_settled_hide_through_a_fight_of_clicks_costs_only_the_polls() {
+    // A pick settled at the hide watch's end closes its cards: the hook goes off and the click check stops.
+    // Through four minutes of fighting, a left click before every pass (a v0.7.8 PC log's first game had 4.5 min
+    // to the next screen), the loop wakes only for the 2 s polls, and nothing is captured past the pick's 4 s.
     let dir = logs_dir("wakes-settled");
     let ocr = Lines(RefCell::new(three_names()));
     let t0 = Instant::now();
     let mut r = Runner::new(&ocr, pack(), &dir, t0);
     let mut e = like_app();
     in_game(&mut e.env, 77);
+    e.env.build(3, false); // alive, as the answers say: no "can't tell" looks
     e.env.window = Some(SMALL);
     e.env.screen = Some(small_cards());
     let mut at = 0;
@@ -1646,39 +1648,62 @@ fn a_settled_hide_through_a_fight_of_clicks_keeps_to_the_hidden_budget() {
     e.env.clicks = vec![MIDDLE_CARD];
     run_like_app(&mut r, &mut e, t0, &mut at, 22_000);
     assert_eq!(r.game.tracker.picks(), &[Pick::Known(2)], "settled");
-    assert!(r.game.tracker.hidden() && e.hooked);
-    // A minute of fighting: a left click every 250 ms, where the middle card was and elsewhere.
-    let (captures, mut wakes) = (e.captures, 0);
-    for i in 0..240 {
-        e.env.clicks = vec![if i % 2 == 0 { MIDDLE_CARD } else { CORNER }];
-        wakes += run_like_app(&mut r, &mut e, t0, &mut at, 250);
+    assert!(!r.game.tracker.hidden() && !e.hooked, "closed at the settle, the hook off");
+    let starts = e.starts;
+    // Four minutes of fighting, each a real minute of game time: a left click before every pass, where the middle
+    // card was and elsewhere. (`run_like_app` makes at least one pass a call and sleeps the loop's whole wait, so
+    // the minute is driven one pass at a time, as `Noted::to` does.)
+    for minute in 0..4 {
+        let (captures, mut wakes, end) = (e.captures, 0, at + 60_000);
+        while at < end {
+            e.env.clicks = vec![MIDDLE_CARD, CORNER];
+            wakes += run_like_app(&mut r, &mut e, t0, &mut at, 1);
+            assert!(!e.hooked, "minute {minute}: the hook stays off");
+        }
+        let captures = e.captures - captures;
+        println!("settled hide, minute {minute}: {wakes} wakes, {captures} captures");
+        // The first minute has the rest of the pick's 4 s of looks (measured 4).
+        let most = if minute == 0 { 4 } else { 0 };
+        assert!(
+            wakes <= SETTLED_WAKES && captures <= most,
+            "minute {minute}: {wakes} wakes, {captures} captures"
+        );
     }
-    let captures = e.captures - captures;
-    assert!(wakes <= 1_250 && captures <= 125, "settled: {wakes} wakes, {captures} captures");
-    assert!(r.game.tracker.hidden() && e.hooked && r.game.tracker.picks() == [Pick::Known(2)]);
-    // The cards back, and the left card clicked: that close wasn't the pick, this one is.
+    assert_eq!(e.starts, starts, "never started again");
+    // The same cards back, clicked at once. Alive with nothing owed, no look sees them, and the hook is off, so
+    // the click isn't heard: the settled pick stands for now.
     *ocr.0.borrow_mut() = three_names();
     e.env.screen = Some(small_cards());
     e.env.clicks = vec![LEFT_CARD];
-    // The click's look (within half a second) reads them; the pick then makes them go, before a
-    // third read would drop the tentative choice.
-    for _ in 0..20 {
-        if r.game.tracker.cards_up() {
-            break;
-        }
-        run_like_app(&mut r, &mut e, t0, &mut at, 50);
-    }
-    assert!(r.game.tracker.cards_up(), "read within a second of the click");
+    let captures = e.captures;
+    run_like_app(&mut r, &mut e, t0, &mut at, 5_000);
+    assert_eq!((e.captures, r.game.tracker.picks()), (captures, &[Pick::Known(2)][..]));
+    // A death: its first look reads them, and that undoes the settled pick. The left card clicked in view is it.
+    e.env.build(3, true);
+    run_like_app(&mut r, &mut e, t0, &mut at, 4_000);
+    assert!(r.game.tracker.cards_up() && e.hooked && r.game.tracker.picks().is_empty());
+    e.env.clicks = vec![LEFT_CARD];
+    run_like_app(&mut r, &mut e, t0, &mut at, 400);
     ocr.0.borrow_mut().clear();
     e.env.screen = Some(small_no_cards());
     run_like_app(&mut r, &mut e, t0, &mut at, 2_000);
-    assert!(this_game(&dir).contains("The same cards are back: that close wasn't a pick"));
+    let game = this_game(&dir);
+    assert!(game.contains("The same cards are back: that close wasn't a pick"), "{game}");
     assert_eq!(r.game.tracker.picks(), &[Pick::Known(1)]);
+    // The game's end: the hide lasted the watch, to its settle.
+    e.env.session("EndOfGame", 2400, 77);
+    run_like_app(&mut r, &mut e, t0, &mut at, 3_000);
+    let game = this_game(&dir);
+    assert!(game.contains("Cards hidden: 1 time, 20 s in all, the longest 20 s"), "{game}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Wakes in a minute dead: the overlay follows League at its 100 ms tick.
 const DEAD_WAKES: usize = 610;
+/// Wakes in a minute alive with nothing owed and nothing up, after a pick settled at the hide watch's end: the
+/// 2 s polls (measured 30, and 35 in the minute with the last of the pick's looks; plus 20 % of 34, as a pick's
+/// minute alive elsewhere here). Before its cards closed at the settle, the click check made it ~1,200.
+const SETTLED_WAKES: usize = 41;
 /// Overlays published in a minute dead: the panel, once or twice.
 const DEAD_PUBLISHED: usize = 2;
 /// Captures in a minute dead with nothing owed: the death check's 5 s of looks, measured 10; plus 20 %,

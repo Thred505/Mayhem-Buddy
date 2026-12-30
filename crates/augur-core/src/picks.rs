@@ -238,8 +238,6 @@ struct Screen {
     clicks: usize,
     /// Gone from view with no card chosen (`Event::Hidden`).
     hidden: bool,
-    /// Hidden past the watch with `went` set: its pick is recorded (`Tracker::settle`).
-    settled: bool,
     /// The last look's pixel check said no (or, with the marks up, it read fewer than two names):
     /// the cards were out of view, so a click now waits for the next look.
     away: bool,
@@ -279,7 +277,6 @@ impl Screen {
             unread: 0,
             clicks,
             hidden: false,
-            settled: false,
             away: false,
             unread_last: false,
             held: Vec::new(),
@@ -426,9 +423,9 @@ impl Screen {
 #[derive(Debug, Default)]
 pub struct Tracker {
     screen: Option<Screen>,
-    /// The slots and click count of the screen the newest pick came from: set as it closes, or as
-    /// its hide settles. Kept through a new screen shown at the close; taken when cards show after
-    /// none were up, or when the settled screen comes back.
+    /// The slots and click count of the screen the newest pick came from: set as it closes (a hide
+    /// that settles closes too). Kept through a new screen shown at the close; taken when cards
+    /// show after none were up.
     closed: Option<(Vec<Option<i64>>, usize)>,
     picks: Vec<Pick>,
     /// The mouse hook gives no clicks (`clicks_seen`).
@@ -576,7 +573,6 @@ impl Tracker {
             out.extend(s.resolve());
             out.extend(s.moved_look(true));
             let was_hidden = std::mem::take(&mut s.hidden);
-            let settled = std::mem::take(&mut s.settled);
             let held = std::mem::take(&mut s.held);
             (s.misses, s.unread, s.away, s.unread_last, s.went) = (0, 0, false, false, None);
             s.since.read = s.since.read.saturating_add(1);
@@ -591,14 +587,7 @@ impl Tracker {
                 return out;
             }
             if was_hidden {
-                if settled {
-                    // Its pick was recorded when the watch ended: the same cards say it wasn't one.
-                    self.picks.pop();
-                    self.closed = None;
-                    out.push(Event::Reopened);
-                } else {
-                    out.push(Event::Back);
-                }
+                out.push(Event::Back);
                 // Back on one card: a slot this look didn't read may hold another screen's card.
                 if same < SAME_SCREEN {
                     for (k, (old, new)) in s.slots.iter_mut().zip(slots).enumerate() {
@@ -769,25 +758,15 @@ impl Tracker {
         }
     }
 
-    /// The hide outlasted the watch with no Back: the card clicked as the cards went is the pick,
-    /// recorded now for the notes. The screen stays hidden, so the same cards coming back still
-    /// undo it (`Reopened`). Once a hide; nothing without such a click.
+    /// The hide outlasted the watch with no Back: the card clicked as the cards went is the pick, and the cards
+    /// close with it, as a pick's do (`close`). Their slots stay in `closed`, so the same cards back still undo it
+    /// (`Reopened`) at the next look that reads two of them; the mouse hook and the click check stop, as at any
+    /// close. Nothing without such a click: those cards stay hidden.
     pub fn settle(&mut self) -> Vec<Event> {
-        let Some(s) = self.screen.as_mut().filter(|s| s.hidden && !s.settled) else { return vec![] };
-        let Some(k) = s.went else { return vec![] };
-        s.settled = true;
-        // The pick lands now, from this screen: the pick count reads it here.
-        self.closed = Some((s.slots.clone(), s.clicks));
-        match s.name_of(k) {
-            Some(id) => {
-                self.picks.push(Pick::Known(id));
-                vec![Event::PickedGoing(id)]
-            }
-            None => {
-                self.picks.push(Pick::Unknown);
-                vec![Event::UnknownPick { clicks: s.clicks, clicked: Some(k) }]
-            }
+        if !self.screen.as_ref().is_some_and(|s| s.hidden && s.went.is_some()) {
+            return vec![];
         }
+        self.close()
     }
 
     /// The game is over: cards still hidden close as their pick (unknown, or the card clicked as
@@ -797,16 +776,13 @@ impl Tracker {
     }
 
     /// Close the screen that is up or hidden: record its pick, known if the card chosen (or
-    /// clicked as the cards went) was read. A settled screen's pick is recorded already.
+    /// clicked as the cards went) was read.
     fn close(&mut self) -> Vec<Event> {
         let Some(s) = self.screen.take() else { return vec![] };
         let clicked = s.chosen.or(s.went);
         let pick = clicked.and_then(|k| s.name_of(k));
-        let (settled, chosen, clicks) = (s.settled, s.chosen, s.clicks);
+        let (chosen, clicks) = (s.chosen, s.clicks);
         self.closed = Some((s.slots, clicks));
-        if settled {
-            return vec![];
-        }
         match pick {
             Some(id) => {
                 self.picks.push(Pick::Known(id));
@@ -2774,16 +2750,19 @@ mod tests {
     }
 
     #[test]
-    fn a_settled_hide_records_its_pick_and_the_same_cards_back_undo_it() {
+    fn a_settled_hide_closes_its_cards_and_the_same_cards_back_undo_its_pick() {
         let mut t = gone_after_a_click();
         assert_eq!(t.settle(), vec![Event::PickedGoing(2)]);
         assert_eq!(t.picks(), &[Pick::Known(2)], "for the notes, at once");
-        assert!(t.hidden() && !t.cards_up(), "still hidden: the hook and the held clicks carry on");
+        assert!(!t.hidden() && !t.cards_up(), "closed, as a pick's cards are: the hook can stop");
+        assert_eq!(t.closed(), Some(&ABC[..]), "its cards kept, to tell them back");
         assert_eq!(t.settle(), vec![], "once");
-        // They come back after all, clicked as they come: that wasn't the pick, this is.
-        t.click(LEFT.0, LEFT.1);
-        assert_eq!(t.seen(&ABC, frames()), vec![Event::Reopened, chose(0, LEFT, Made::Held)]);
+        // A click before the cards read back counts for nothing: no screen is up.
+        assert_eq!(t.click(LEFT.0, LEFT.1), vec![]);
+        // They come back after all: that wasn't the pick. They're up again, and a click now chooses.
+        assert_eq!(t.seen(&ABC, frames()), vec![Event::Reopened, Event::Shown(ABC.to_vec())]);
         assert_eq!(t.picks(), &[]);
+        assert_eq!(t.click(LEFT.0, LEFT.1), vec![chose(0, LEFT, Made::InView)]);
         assert_eq!(close_cards(&mut t), vec![Event::Picked(1)]);
         // Settled, then another screen: one pick.
         let mut t = gone_after_a_click();
@@ -2795,7 +2774,13 @@ mod tests {
         t.settle();
         assert_eq!(t.finish(), vec![]);
         assert_eq!((t.picks(), t.hidden()), (&[Pick::Known(2)][..], false));
-        // Without a click as they went, settle does nothing.
+        // Settled, then the same game started again: its cards back still undo it.
+        let mut t = gone_after_a_click();
+        t.settle();
+        let mut t = t.for_restart();
+        assert_eq!(t.seen(&ABC, frames()), vec![Event::Reopened, Event::Shown(ABC.to_vec())]);
+        assert_eq!(t.picks(), &[]);
+        // Without a click as they went, settle does nothing: the cards stay hidden.
         let mut t = Tracker::default();
         t.seen(&ABC, frames());
         close_cards(&mut t);
@@ -2803,12 +2788,29 @@ mod tests {
         assert!(t.hidden());
         // A card never read: the unknown pick that names it, undone the same way.
         let mut t = Tracker::default();
-        t.seen(&[Some(1), None, Some(3)], frames());
+        let read = [Some(1), None, Some(3)];
+        t.seen(&read, frames());
         t.missed();
         t.click(MIDDLE.0, MIDDLE.1);
         misses(&mut t, 4);
         assert_eq!(t.settle(), vec![Event::UnknownPick { clicks: 0, clicked: Some(1) }]);
-        assert_eq!(t.seen(&[Some(1), None, Some(3)], frames()), vec![Event::Reopened]);
+        assert!(!t.hidden());
+        assert_eq!(t.seen(&read, frames()), vec![Event::Reopened, Event::Shown(read.to_vec())]);
+        assert_eq!(t.picks(), &[]);
+    }
+
+    #[test]
+    fn a_settled_screen_back_with_one_card_read_is_another_screen_as_after_any_pick() {
+        // After a close the same screen needs two of its cards read (`SAME_SCREEN`). A hide's "one the same and
+        // none changed" ends at the settle.
+        let one = [Some(1), None, None];
+        let mut t = gone_after_a_click();
+        t.settle();
+        assert_eq!(t.seen(&one, frames()), vec![Event::Shown(one.to_vec())]);
+        assert_eq!(t.picks(), &[Pick::Known(2)], "the settled pick stays");
+        // Before the settle, the same read is the hidden cards back.
+        let mut t = gone_after_a_click();
+        assert_eq!(t.seen(&one, frames()), vec![Event::Back]);
         assert_eq!(t.picks(), &[]);
     }
 
@@ -2819,9 +2821,9 @@ mod tests {
         let mut t = gone_after_a_click();
         assert_eq!(t.closed(), None, "nothing closed yet");
         t.settle();
-        assert_eq!(t.closed(), Some(&ABC[..]), "at the settle, the screen still hidden");
+        assert_eq!(t.closed(), Some(&ABC[..]), "at the settle, as the cards close");
         assert_eq!(t.seen(&DEF, frames()), vec![Event::Shown(DEF.to_vec())]);
-        assert_eq!(t.closed(), Some(&ABC[..]), "settled, then another screen");
+        assert_eq!(t.closed(), None, "settled, then another screen: taken, as after any pick with none up");
         let mut t = gone_after_a_click();
         assert_eq!(t.seen(&DEF, frames()), vec![Event::PickedGoing(2), Event::Shown(DEF.to_vec())]);
         assert_eq!(t.closed(), Some(&ABC[..]), "at the next screen, not the new one");
@@ -2831,7 +2833,7 @@ mod tests {
         // The settled screen back: its pick goes, and so does the screen it came from.
         let mut t = gone_after_a_click();
         t.settle();
-        assert_eq!(t.seen(&ABC, frames()), vec![Event::Reopened]);
+        assert_eq!(t.seen(&ABC, frames()), vec![Event::Reopened, Event::Shown(ABC.to_vec())]);
         assert_eq!(t.closed(), None);
     }
 

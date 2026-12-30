@@ -33,6 +33,30 @@ fn looks_until(r: &mut Runner, env: &mut FakeEnv, t0: Instant, from: u64, until:
     passes_until(r, env, t0, from, until).1
 }
 
+/// `passes_until`, each pass noted in `passes` with its time and whether the hook was on after it: the looks.
+fn looks_noting(
+    r: &mut Runner,
+    env: &mut FakeEnv,
+    t0: Instant,
+    from: u64,
+    until: u64,
+    passes: &mut Vec<(u64, bool)>,
+) -> Vec<u64> {
+    let (mut at, mut looked) = (from, Vec::new());
+    loop {
+        let before = looks(env);
+        let next = after(t0, tick_at(r, env, ms(t0, at)));
+        passes.push((at, env.listening));
+        if looks(env) > before {
+            looked.push(at);
+        }
+        if at >= until {
+            return looked;
+        }
+        at = next.clamp(at + 1, until);
+    }
+}
+
 /// The gaps between `looks`, in ms.
 fn gaps(looks: &[u64]) -> Vec<u64> {
     looks.windows(2).map(|w| w[1] - w[0]).collect()
@@ -949,11 +973,11 @@ fn a_hide_settled_at_the_watch_s_end_gets_no_slow_looks() {
         game.contains("Cards hidden right after a click on card 1: that's the pick unless they come back"),
         "{game}"
     );
-    // At the watch's end that click is the pick, and the screen stays hidden.
+    // At the watch's end that click is the pick, and its cards close with it.
     tick_until(&mut r, &mut env, t0, gone, hidden + 20_000);
     assert_eq!(r.game.tracker.picks(), &[Pick::Known(3), Pick::Known(4)], "{}", this_game(&dir));
     assert!(this_game(&dir).contains("Picked Blade Waltz (clicked as the cards went out of view)"));
-    assert!(r.game.tracker.hidden());
+    assert!(!r.game.tracker.hidden() && !env.listening, "closed, the hook off");
     // The pick's 4 s, then no look of its own through the 2 min past the watch.
     let looks = looks_until(&mut r, &mut env, t0, hidden + 20_000, hidden + 140_000);
     assert_eq!(looks, every(hidden + 20_500, hidden + 24_000, 500));
@@ -961,7 +985,7 @@ fn a_hide_settled_at_the_watch_s_end_gets_no_slow_looks() {
 }
 
 #[test]
-fn a_hide_settled_with_a_pick_owed_gets_no_hidden_card_looks_through_the_deaths_and_levels_after() {
+fn a_hide_settled_with_a_pick_owed_gets_no_looks_hook_or_click_check_to_the_next_screen() {
     let dir = logs_dir("triggers-hidden-settled-owed");
     let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
     let t0 = Instant::now();
@@ -988,38 +1012,40 @@ fn a_hide_settled_with_a_pick_owed_gets_no_hidden_card_looks_through_the_deaths_
         "{game}"
     );
     // At the watch's end the hidden cards' look, level 7's pick owed, settles it: that click is the pick,
-    // nothing is owed, and the screen stays hidden.
+    // nothing is owed, and its cards close with it.
     tick_until(&mut r, &mut env, t0, gone, hidden + 20_000);
     assert_eq!(r.game.tracker.picks(), &[Pick::Known(3), Pick::Known(4)], "{}", this_game(&dir));
     assert!(this_game(&dir).contains("Picked Blade Waltz (clicked as the cards went out of view)"));
-    assert!(r.owed(7) == 0 && r.game.tracker.hidden());
-    // Hidden to the next screen: level 8 alive, a death with nothing owed (each lasts 20 s), levels 9 and 10
-    // alive, another such death, level 11 alive (a pick owed again), then a death with that pick owed.
-    let mut looks = looks_until(&mut r, &mut env, t0, hidden + 20_000, hidden + 52_000);
+    // Nothing is owed, and the cards closed with that pick: the hook is off from here.
+    assert_eq!(r.owed(7), 0);
+    let starts = env.hook_starts;
+    // To the next screen: level 8 alive, a death with nothing owed (each lasts 20 s), levels 9 and 10 alive,
+    // another such death, level 11 alive (a pick owed again), then a death with that pick owed.
+    let mut passes = Vec::new();
+    let mut looks = looks_noting(&mut r, &mut env, t0, hidden + 20_000, hidden + 52_000, &mut passes);
     env.build(8, false);
-    looks.extend(looks_until(&mut r, &mut env, t0, hidden + 52_000, hidden + 66_000));
+    looks.extend(looks_noting(&mut r, &mut env, t0, hidden + 52_000, hidden + 66_000, &mut passes));
     env.build(8, true);
     let died = next_live(&r, t0);
-    looks.extend(looks_until(&mut r, &mut env, t0, hidden + 66_000, died + 20_000));
+    looks.extend(looks_noting(&mut r, &mut env, t0, hidden + 66_000, died + 20_000, &mut passes));
     env.build(8, false);
-    looks.extend(looks_until(&mut r, &mut env, t0, died + 20_000, hidden + 118_000));
+    looks.extend(looks_noting(&mut r, &mut env, t0, died + 20_000, hidden + 118_000, &mut passes));
     env.build(9, false);
-    looks.extend(looks_until(&mut r, &mut env, t0, hidden + 118_000, hidden + 176_000));
+    looks.extend(looks_noting(&mut r, &mut env, t0, hidden + 118_000, hidden + 176_000, &mut passes));
     env.build(10, false);
-    looks.extend(looks_until(&mut r, &mut env, t0, hidden + 176_000, hidden + 192_000));
+    looks.extend(looks_noting(&mut r, &mut env, t0, hidden + 176_000, hidden + 192_000, &mut passes));
     env.build(10, true);
     let died2 = next_live(&r, t0);
-    looks.extend(looks_until(&mut r, &mut env, t0, hidden + 192_000, died2 + 20_000));
+    looks.extend(looks_noting(&mut r, &mut env, t0, hidden + 192_000, died2 + 20_000, &mut passes));
     env.build(10, false);
-    looks.extend(looks_until(&mut r, &mut env, t0, died2 + 20_000, hidden + 243_000));
+    looks.extend(looks_noting(&mut r, &mut env, t0, died2 + 20_000, hidden + 243_000, &mut passes));
     env.build(11, false);
     let level11 = next_live(&r, t0);
-    looks.extend(looks_until(&mut r, &mut env, t0, hidden + 243_000, hidden + 285_000));
+    looks.extend(looks_noting(&mut r, &mut env, t0, hidden + 243_000, hidden + 285_000, &mut passes));
     env.build(11, true);
     let died3 = next_live(&r, t0);
     // The next screen 2 s after that death is learned, still dead.
-    looks.extend(looks_until(&mut r, &mut env, t0, hidden + 285_000, died3 + 1_600));
-    assert!(r.game.tracker.hidden(), "still hidden: the next screen ends the hide, nothing before it");
+    looks.extend(looks_noting(&mut r, &mut env, t0, hidden + 285_000, died3 + 1_600, &mut passes));
     cards(&mut env, &ocr, &["Sneakerhead", "Symphony of War"]);
     looks.extend(looks_until(&mut r, &mut env, t0, died3 + 1_600, died3 + 2_000));
     let want = [
@@ -1031,16 +1057,33 @@ fn a_hide_settled_with_a_pick_owed_gets_no_hidden_card_looks_through_the_deaths_
     ]
     .concat();
     assert_eq!(looks, want, "the pick's 4 s, each death's check, level 11's 5 s, the death with it owed");
-    // Read at that look: its cards up, and the hide over.
+    // From the settle to the next screen: no hook and no click check (it would come 50 ms apart), only the polls
+    // (each half second dead, their 0.5 to 2 s grid alive), the triggers' looks, and a pass repeated at each of
+    // this test's segment ends. Measured 308 passes; plus 20 %. With the click check, before this fix, 5,028.
+    // (Each segment ends on the half-second grid, so its repeated pass is 0 ms from the one before: an end
+    // moved off the grid would show here as a gap under half a second.)
+    let span: Vec<(u64, bool)> =
+        passes.iter().copied().filter(|(at, _)| *at > hidden + 20_000 && *at < died3 + 1_600).collect();
+    println!("settled hide to the next screen: {} passes", span.len());
+    assert!(span.iter().all(|(_, hooked)| !hooked), "the hook off from the settle to the next screen");
+    let times: Vec<u64> = span.iter().map(|(at, _)| *at).collect();
+    let checks: Vec<u64> = gaps(&times).into_iter().filter(|gap| *gap > 0 && *gap < 500).collect();
+    assert!(checks.is_empty(), "passes closer than half a second, as the click check's: {checks:?}");
+    const SETTLED_PASSES: usize = 370;
+    assert!(span.len() <= SETTLED_PASSES, "{} passes", span.len());
+    // Read at that look: its cards up, and the hook back on for them.
     let game = this_game(&dir);
     assert!(game.contains("Cards: B Sneakerhead | few games Symphony of War"), "{game}");
-    assert!(r.game.tracker.cards_up() && !r.game.tracker.hidden());
+    assert!(r.game.tracker.cards_up() && !r.game.tracker.hidden() && env.listening);
+    assert_eq!(env.hook_starts, starts + 1, "started once more, for the next screen");
     env.session("EndOfGame", 2400, 77);
     let end = after(t0, r.next_session);
     tick_until(&mut r, &mut env, t0, died3 + 2_000, end);
     assert!(r.watcher.game().is_none(), "the game ended");
     let game = this_game(&dir);
     let line = game.lines().find_map(|l| l.split_once("Card reader in ")).map_or("", |(_, line)| line);
+    // The hide lasted the watch: it ended at its settle, not at the next screen 4.5 min on.
+    assert!(game.contains("Cards hidden: 1 time, 20 s in all, the longest 20 s"), "{game}");
     // Hidden cards 1: the look at the watch's end, level 7's pick owed until it settled; no pick owed: 0.
     assert!(
         line.contains(

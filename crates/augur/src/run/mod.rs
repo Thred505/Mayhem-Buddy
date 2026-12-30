@@ -142,7 +142,8 @@ const UNREAD_SLOT_LINES: u32 = 5;
 const UNREAD_TEXT_LINES: usize = 4;
 const UNREAD_TEXT_CHARS: usize = 40;
 /// How long hidden cards keep the cards-up pace: the scoreboard, a popup or the shop is usually
-/// shorter. The mouse hook stays on for the whole hide.
+/// shorter. The mouse hook stays on through the hide, until it ends or settles (a card clicked as the
+/// cards went: their pick closes them).
 const HIDDEN_WATCH: Duration = Duration::from_secs(20);
 /// While the cards are hidden past the watch, with no look due or the next one at the heartbeat, how
 /// often the loop checks for a click, which brings the next look sooner: a pick clicked as they come
