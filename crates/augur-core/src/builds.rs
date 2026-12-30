@@ -180,7 +180,7 @@ pub fn chosen<'p>(
 /// Row 1 for picks that lean to `family` (`leaning`): the first path that fits what you own (`fitting`)
 /// and is that build's (`family_of`, so a path two builds list alike is the most-played one's); with
 /// Weapon of Destiny's item `destiny`, the first such starting with it, else the first such. `None`
-/// when no fitting path is that build's.
+/// when no fitting path is that build's. `family_of` runs only until the answer is known.
 pub fn lean_first<'p>(
     paths: &'p [ItemPath],
     finished: &[i64],
@@ -188,10 +188,12 @@ pub fn lean_first<'p>(
     builds: &[BuildOption],
     family: Family,
 ) -> Option<&'p ItemPath> {
-    let theirs: Vec<&ItemPath> =
-        fitting(paths, finished).into_iter().filter(|p| family_of(builds, p) == Some(family)).collect();
-    let starts = |p: &&&ItemPath| destiny.is_some_and(|w| p.items[0] == w);
-    theirs.iter().find(starts).or(theirs.first()).copied()
+    let mut theirs = fitting(paths, finished).into_iter().filter(|p| family_of(builds, p) == Some(family));
+    let first = theirs.next()?;
+    match destiny {
+        Some(w) if first.items[0] != w => Some(theirs.find(|p| p.items[0] == w).unwrap_or(first)),
+        _ => Some(first),
+    }
 }
 
 /// A measured row: the path's 3 items in order, then the first of `fourth` you don't own that isn't
