@@ -707,6 +707,7 @@ fn split() -> Memory {
         atlas: Some((16384, 64)),
         overlay: None,
         ram: None,
+        working: None,
         read: Duration::from_millis(3),
     }
 }

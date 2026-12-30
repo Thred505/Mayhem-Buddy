@@ -250,6 +250,9 @@ pub fn memory() -> crate::resources::Memory {
     if read.as_bool() && c.PrivateWorkingSetSize > 0 {
         m.ram = Some(c.PrivateWorkingSetSize as u64);
     }
+    if read.as_bool() && c.WorkingSetSize > 0 {
+        m.working = Some((c.WorkingSetSize as u64, c.PeakWorkingSetSize as u64));
+    }
     m.atlas = crate::resources::atlas();
     m.overlay = overlay::seen();
     m.counts = Some(crate::counts::now());

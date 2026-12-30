@@ -143,6 +143,7 @@ fn with_memory() -> Counted {
         atlas: Some((16384, 64)),
         overlay: None,
         ram: None,
+        working: None,
         read: std::time::Duration::from_millis(3),
     });
     e.env.trim = Some(std::time::Duration::from_millis(1));

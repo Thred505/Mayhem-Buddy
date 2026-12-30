@@ -248,6 +248,9 @@ pub struct Memory {
     pub overlay: Option<OverlaySeen>,
     /// This process's private memory in RAM: Task Manager's figure. `None` when Windows can't say.
     pub ram: Option<u64>,
+    /// This process's working set now and at its peak, shared pages too: what the exe's mapped data
+    /// adds shows here. `None` when Windows can't say.
+    pub working: Option<(u64, u64)>,
     /// How long the reading took.
     pub read: Duration,
 }
@@ -282,6 +285,9 @@ impl Memory {
         }
         if let Some(ram) = self.ram {
             parts.push(format!("Task Manager shows {} MB", mb(ram)));
+        }
+        if let Some((now, most)) = self.working {
+            parts.push(format!("working set {} MB, at most {} MB so far", mb(now), mb(most)));
         }
         if let Some((used, held)) = self.heap {
             parts.push(format!("the heap uses {} MB and holds {} MB", mb(used), mb(held)));
@@ -468,6 +474,7 @@ mod tests {
             atlas: Some((16384, 64)),
             overlay: Some(OverlaySeen { shown: false, w: 1, h: 1 }),
             ram: None,
+            working: None,
             read: Duration::from_micros(3_400),
         }
     }
@@ -638,6 +645,20 @@ mod tests {
             "{}",
             m.line(None)
         );
+    }
+
+    #[test]
+    fn a_memory_line_gives_the_working_set_and_its_peak() {
+        let m = Memory { ram: Some(62 * MB), working: Some((80 * MB, 95 * MB)), ..memory() };
+        let line = m.line_as("Memory before the windows");
+        assert!(
+            line.contains(
+                "; Task Manager shows 62 MB; working set 80 MB, at most 95 MB so far; the heap uses"
+            ),
+            "{line}"
+        );
+        let none = Memory { working: None, ..memory() };
+        assert!(!none.line_as("x").contains("working set"));
     }
 
     #[test]
