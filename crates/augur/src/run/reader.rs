@@ -37,10 +37,12 @@ impl<'a> Runner<'a> {
         let Some(why) = self.scan_for(level, now) else {
             // No look. A floor whose time has passed would wake the loop at every pass.
             self.game.next_scan = self.game.next_scan.filter(|at| *at > now);
+            self.restart_deaf_hook(env);
             return;
         };
         let pause = why.pause();
         if self.game.next_scan.is_some_and(|at| now < at) {
+            self.restart_deaf_hook(env);
             return;
         }
         self.game.next_scan = Some(self.floor(now + pause, now));
@@ -208,23 +210,11 @@ impl<'a> Runner<'a> {
             (self.game.slot_unread, self.game.slot_said, self.game.hook_restarted) =
                 ([None; 4], [false; 4], false);
         }
-        // The hook stays on while the cards are hidden: a click as they come back counts.
-        let want = self.game.tracker.cards_up() || self.game.tracker.hidden();
+        let want = self.hook_wanted();
         if want != self.listening {
             self.listen(env, want);
-        } else if want && !self.game.hook_restarted && !env.hook_hears() {
-            // Windows drops a hook that answers late, and its thread can end: started again, once a
-            // screen, said at the game's first and counted at its end. Clicks it still holds wait
-            // for the next look.
-            self.game.hook_restarted = true;
-            self.game.hook_restarts += 1;
-            if self.game.hook_restarts == 1 {
-                self.say("The mouse hook heard nothing while the mouse moved, so it was started again");
-            }
-            let held = env.clicks();
-            self.game.clicks_waiting.extend(held);
-            env.listen_clicks(false);
-            self.listen(env, true);
+        } else {
+            self.restart_deaf_hook(env);
         }
         // The next look follows what this one found: cards that just came up get the cards-up pace,
         // a pick its looks after. With none due, this look's pause stays the floor.
@@ -318,6 +308,29 @@ impl<'a> Runner<'a> {
     pub(super) fn hide_ended(&mut self, took: Duration) {
         self.game.hidden_for += took;
         self.game.longest_hide = self.game.longest_hide.max(took);
+    }
+
+    /// The hook stays on while the cards are up or hidden: a click as they come back counts.
+    fn hook_wanted(&self) -> bool {
+        self.game.tracker.cards_up() || self.game.tracker.hidden()
+    }
+
+    /// Windows drops a hook that answers late, and its thread can end: while it is on for the cards, started again,
+    /// once a screen, said at the game's first and counted at its end. Clicks it still holds wait for the next look.
+    /// Asked at each pass, a look or not: past the hidden cards' looks, none may come before the click on them.
+    fn restart_deaf_hook(&mut self, env: &mut dyn Env) {
+        if !self.listening || !self.hook_wanted() || self.game.hook_restarted || env.hook_hears() {
+            return;
+        }
+        self.game.hook_restarted = true;
+        self.game.hook_restarts += 1;
+        if self.game.hook_restarts == 1 {
+            self.say("The mouse hook heard nothing while the mouse moved, so it was started again");
+        }
+        let held = env.clicks();
+        self.game.clicks_waiting.extend(held);
+        env.listen_clicks(false);
+        self.listen(env, true);
     }
 
     /// Hidden cards still in `HIDDEN_WATCH`.

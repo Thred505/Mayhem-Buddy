@@ -825,6 +825,61 @@ fn hidden_cards_back_past_the_watch_with_nothing_owed_are_read_before_the_click_
 }
 
 #[test]
+fn a_hook_windows_drops_past_the_hidden_cards_looks_is_started_again_with_no_look_and_hears_their_pick() {
+    let dir = logs_dir("triggers-hidden-hook-dropped");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let first = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    // A second screen, read and hidden with no click, nothing owed: past the watch, 2 min of looks, then none.
+    let names = ["Blade Waltz", "Mystic Punch"];
+    cards(&mut env, &ocr, &names);
+    let up = read_by(&mut r, &mut env, t0, first, first + 1_000);
+    let hidden = hide(&mut r, &mut env, &ocr, t0, up);
+    let seen = looks_until(&mut r, &mut env, t0, hidden, hidden + 150_000);
+    let past: Vec<u64> = seen.into_iter().filter(|at| *at >= hidden + 20_000).collect();
+    assert_eq!(past, every(hidden + 20_000, hidden + 140_000, 1_500));
+    assert!(r.game.tracker.hidden() && r.listening, "still hidden, the hook on");
+    // Windows drops the hook: it counts nothing while the mouse moves. Started again with no look, once.
+    let (before, starts) = (looks(&env), env.hook_starts);
+    (env.mouse_moving, env.hook_deaf) = (true, true);
+    tick_until(&mut r, &mut env, t0, hidden + 150_000, hidden + 151_000);
+    assert_eq!(looks(&env), before, "no look");
+    assert_eq!((env.hook_starts, r.game.hook_restarts), (starts + 1, 1), "started again");
+    let game = this_game(&dir);
+    let restarted = "The mouse hook heard nothing while the mouse moved, so it was started again";
+    assert_eq!(game.matches(restarted).count(), 1, "{game}");
+    // The cards back and card 2 clicked: the click brings a look, and once they close it is the pick.
+    cards(&mut env, &ocr, &names);
+    click_card(&mut env, CLIENT, 1);
+    let clicked = tick_until_look(&mut r, &mut env, t0, hidden + 151_000, hidden + 152_000);
+    ocr.0.borrow_mut().clear();
+    close_cards(&mut r, &mut env, t0, clicked);
+    assert_eq!(r.game.tracker.picks(), &[Pick::Known(3), Pick::Known(1)], "{}", this_game(&dir));
+    let game = this_game(&dir);
+    assert!(game.lines().any(|l| l.ends_with(" Picked Mystic Punch")), "{game}");
+    // The same screen in another game, the hook dropped inside those 2 min, between two of their looks: started
+    // again before the next.
+    let between = logs_dir("triggers-hidden-hook-dropped-between");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let mut r = Runner::new(&ocr, pack(), &between, t0);
+    let mut env = FakeEnv::default();
+    let first = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    cards(&mut env, &ocr, &names);
+    let up = read_by(&mut r, &mut env, t0, first, first + 1_000);
+    let hidden = hide(&mut r, &mut env, &ocr, t0, up);
+    let seen = looks_until(&mut r, &mut env, t0, hidden, hidden + 23_100);
+    assert_eq!(seen.last(), Some(&(hidden + 23_000)), "a look 0.1 s before");
+    let (before, starts) = (looks(&env), env.hook_starts);
+    (env.mouse_moving, env.hook_deaf) = (true, true);
+    tick_until(&mut r, &mut env, t0, hidden + 23_100, hidden + 24_400);
+    assert_eq!((looks(&env), env.hook_starts), (before, starts + 1), "started again before the next look");
+    let _ = std::fs::remove_dir_all(&between);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_hide_settled_at_the_watch_s_end_gets_no_slow_looks() {
     let dir = logs_dir("triggers-hidden-settled");
     let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
