@@ -33,8 +33,11 @@ ix=$(mktemp -d) || exit 1
 trap 'rm -rf "$ix"' EXIT
 bash scripts/data-indexes.sh "$ix" >&2 || true
 now=$(date +%s)
-# The play styles' age: the last commit to data/ outside the pack's two files; the tiers' age: data/starter.json's.
-last=$(git log -1 --format=%ct -- data/ ':(exclude)data/starter.json' ':(exclude)data/tags.auto.json') &&
+# The list is data/ outside the pack's two files. Its age and its pack (below) come from its last commit, so both
+# read this one path filter.
+list=(data/ ':(exclude)data/starter.json' ':(exclude)data/tags.auto.json')
+# The play styles' age: the list's last commit; the tiers' age: data/starter.json's.
+last=$(git log -1 --format=%ct -- "${list[@]}") &&
   [[ $last =~ ^[0-9]+$ ]] || {
   echo "no commit of data/ to date it by" >&2
   exit 1
@@ -56,7 +59,7 @@ tree=$(python3 -I scripts/data-action.py tree) && base=$(git rev-parse HEAD) || 
 # What main's data is built from (data-action.py inputs); decide compares it with the published data's record.
 inputs=$(python3 -I scripts/data-action.py inputs) || exit 1
 # The pack the list's last commit had: the list's seq when the record of what it was built from has none.
-list_commit=$(git log -1 --format=%H -- data/ ':(exclude)data/starter.json' ':(exclude)data/tags.auto.json') || exit 1
+list_commit=$(git log -1 --format=%H -- "${list[@]}") || exit 1
 list_pack=$ix/list-pack.json # in $ix: gone with it however the job ends
 git show "$list_commit:data/starter.json" > "$list_pack" 2> /dev/null || : > "$list_pack"
 d=$(python3 -I scripts/data-action.py decide --indexes "$ix" --data data --rule-file crates/augur-data/src/aramkit.rs \

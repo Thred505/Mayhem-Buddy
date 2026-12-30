@@ -526,6 +526,18 @@ mkrepo 9 && gh_reset
 commit_data 0 starter.json '{"patch": "16.24", "aramhex_seq": 27, "v": 2}'
 check_job
 expect "check, play styles late: stale, stale_pack" "$(out stale) $(out stale_pack)" "true false"
+# A new patch's first seq moves tags.auto.json with the tiers: that commit is still the pack's alone, so it neither
+# renews the play styles' age nor stands for their pack (this record has no seq).
+mkrepo 9 && gh_reset
+commit_data 9 styles.json '{"v": 1}'
+printf '{"v": 2}\n' > "$W/data/tags.auto.json"
+commit_data 0 starter.json '{"patch": "16.24", "aramhex_seq": 28}'
+expect "check, tiers and tags commit: both files in it" "$(git -C "$W" diff --name-only HEAD~1 HEAD | tr '\n' ' ')" \
+  "data/starter.json data/tags.auto.json "
+check_job
+expect "check, tiers and tags commit: stale, stale_pack" "$(out stale) $(out stale_pack)" "true false"
+expect "check, tiers and tags commit: build, why" "$(out build) $(out why)" \
+  "true play styles built from 16.24 seq 27 -> AramHex 16.24 seq 28"
 # A tiers-only commit keeps the stop key.
 mkrepo 1
 check_job
