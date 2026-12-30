@@ -9,9 +9,30 @@ static RESIZES: AtomicU64 = AtomicU64::new(0);
 static PASSES: AtomicU64 = AtomicU64::new(0);
 static CONNECTIONS: AtomicU64 = AtomicU64::new(0);
 
-/// A window (the overlay, the spells window, the Options window, the box window) was made.
-pub fn window_made() {
-    WINDOWS.fetch_add(1, Ordering::Relaxed);
+/// Which window was made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Made {
+    Overlay,
+    Spells,
+    Options,
+    PlaceBox,
+}
+
+/// A window was made: it's counted, and this is its line for augur.log.
+pub fn window_made(which: Made) -> String {
+    let total = WINDOWS.fetch_add(1, Ordering::Relaxed) + 1;
+    made_line(which, total)
+}
+
+/// "Window made: Options; so far 3 windows made": the window and the count with it.
+pub fn made_line(which: Made, total: u64) -> String {
+    let name = match which {
+        Made::Overlay => "the overlay",
+        Made::Spells => "the spells window",
+        Made::Options => "Options",
+        Made::PlaceBox => "the Place on screen box",
+    };
+    format!("Window made: {name}; so far {total} window{} made", if total == 1 { "" } else { "s" })
 }
 /// A window was given a new size (placed over League, or shrunk as it hid).
 pub fn resized() {
@@ -71,10 +92,21 @@ mod tests {
     }
 
     #[test]
+    fn each_window_made_names_itself() {
+        assert_eq!(made_line(Made::Overlay, 1), "Window made: the overlay; so far 1 window made");
+        assert_eq!(made_line(Made::Spells, 2), "Window made: the spells window; so far 2 windows made");
+        assert_eq!(made_line(Made::Options, 3), "Window made: Options; so far 3 windows made");
+        assert_eq!(
+            made_line(Made::PlaceBox, 4),
+            "Window made: the Place on screen box; so far 4 windows made"
+        );
+    }
+
+    #[test]
     fn each_count_climbs_by_its_own_calls() {
         // Only the Windows app counts: on Linux this test is the only caller.
         let before = now();
-        window_made();
+        let line = window_made(Made::Options);
         (0..2).for_each(|_| resized());
         (0..3).for_each(|_| passed());
         (0..4).for_each(|_| connected());
@@ -86,5 +118,13 @@ mod tests {
             after.connections - before.connections,
         );
         assert_eq!(moved, (1, 2, 3, 4));
+        // The line's count is this window's: past the count before it, and no later than the count
+        // after (the counts are this run's, shared with other tests).
+        let total: u64 = line
+            .strip_prefix("Window made: Options; so far ")
+            .and_then(|rest| rest.split(' ').next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("no count in {line:?}"));
+        assert!(before.windows < total && total <= after.windows, "{before:?} {total} {after:?}");
     }
 }

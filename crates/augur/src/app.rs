@@ -321,7 +321,7 @@ impl App {
     fn keep_overlay(&mut self, ctx: &egui::Context) {
         if !self.overlay_made {
             self.overlay_made = true;
-            crate::counts::window_made();
+            let _ = self.log.send(crate::counts::window_made(crate::counts::Made::Overlay));
         }
         // Found, and made safe, while it's still hidden; and a window that never came gets said.
         let now = Instant::now();
@@ -348,7 +348,7 @@ impl App {
         let keep = augur_ui::shell::spells_kept(lobby, found, self.spells_kept);
         if keep {
             if !self.spells_kept {
-                crate::counts::window_made();
+                let _ = self.log.send(crate::counts::window_made(crate::counts::Made::Spells));
             }
             let (shared, spells, icons) = (self.shared.clone(), self.spells.clone(), self.icons.clone());
             ctx.show_viewport_deferred(spells_id(), spells_viewport(), move |ui, _| {
@@ -383,7 +383,7 @@ impl App {
     fn keep_options(&mut self, ctx: &egui::Context) {
         let open = Shared::lock(&self.shared).options_open;
         if open && !self.options_shown {
-            crate::counts::window_made();
+            let _ = self.log.send(crate::counts::window_made(crate::counts::Made::Options));
         }
         self.options_shown = open;
         if !open {
@@ -413,7 +413,7 @@ impl App {
             box_shows(placing, Shared::lock(&self.shared).view.status)
         };
         if shows && !self.place_shown {
-            crate::counts::window_made();
+            let _ = self.log.send(crate::counts::window_made(crate::counts::Made::PlaceBox));
         }
         self.place_shown = shows;
         if shows {
