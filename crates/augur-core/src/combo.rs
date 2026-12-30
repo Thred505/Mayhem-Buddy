@@ -6,9 +6,7 @@
 //! Pure: the overlay paints what this returns.
 
 use crate::builds::{PathRow, RowItem};
-use crate::notes::{
-    DestinyChoice, ITEMS, Scene, ShownRows, amount, base_item, label, same_to_buy, shown, still_to_buy,
-};
+use crate::notes::{DestinyChoice, ITEMS, Scene, amount, base_item, label, same_to_buy, shown, still_to_buy};
 use crate::overlay::Item;
 use crate::start::{self, POTIONS};
 use crate::styles::{Kind, Source, StartSet};
@@ -144,15 +142,15 @@ impl Combo {
         if !expanded && track.is_none() {
             return None;
         }
-        let ShownRows { rows, paths, .. } = scene.shown_rows();
+        let shown = scene.shown_rows();
         let items: Vec<Item> = scene
-            .next_items(&rows)
+            .next_items(&shown.rows)
             .into_iter()
             // `next_items` only gives named ids, so the lookup reads the name.
             .filter_map(|id| Some(Item { id, name: scene.styles.items.get(&id)?.clone() }))
             .collect();
         // With rows, an expanded tracker shows even when you own all of the first.
-        if style.is_none() && items.is_empty() && rows.is_empty() {
+        if style.is_none() && items.is_empty() && shown.rows.is_empty() {
             return None;
         }
         // Only when it's shown first: an owned item the list has no gold for is left out instead.
@@ -162,7 +160,7 @@ impl Combo {
             .map(|s| s.play.split_whitespace().collect::<Vec<_>>().join(" "))
             .filter(|play| !play.is_empty());
         Some(Combo {
-            title: style.map_or_else(|| scene.title_for(&paths), |s| s.name.clone()),
+            title: style.map_or_else(|| scene.title_for(&shown), |s| s.name.clone()),
             star: style.is_some_and(|s| s.fun),
             track,
             // The goal's hold (or a fallback's tip) goes with the goal's numbers; without them, the
@@ -171,7 +169,7 @@ impl Combo {
             tip,
             items,
             // The compact tracker shows the first row's items alone.
-            rows: if expanded { rows } else { vec![] },
+            rows: if expanded { shown.rows } else { vec![] },
             expanded,
             destiny,
             counts: vec![],

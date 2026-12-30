@@ -830,19 +830,22 @@ impl Scene<'_> {
     }
 
     /// `title_for` the path rows that show (`shown_rows`). Tests only: the callers draw the rows too, so
-    /// they call `title_for` with the paths they have.
+    /// they call `title_for` with what `shown_rows` gave.
     #[cfg(test)]
     fn build_title(&self) -> String {
-        self.title_for(&self.shown_rows().paths)
+        self.title_for(&self.shown_rows())
     }
 
-    /// The title with no style started, for the paths `shown_rows` gave: "AD build" (or "AP", "Tank")
-    /// when your champion has two builds or more and each path row that shows is that build's, the build
-    /// listing most of its path (`builds::family_of`); else "Core build", also when the two rows are two
-    /// builds' paths.
-    pub(crate) fn title_for(&self, paths: &[Option<ItemPath>]) -> String {
+    /// The title with no style started, for what `shown_rows` gave. When your picks' lean moved row 1
+    /// (`ShownRows::lean`), that build's name; else "AD build" (or "AP", "Tank") when your champion has
+    /// two builds or more and each path row that shows is that build's, the build listing most of its
+    /// path (`builds::family_of`); else "Core build", also when the two rows are two builds' paths.
+    pub(crate) fn title_for(&self, shown: &ShownRows) -> String {
+        if let Some(f) = shown.lean {
+            return format!("{} build", builds::family_name(f));
+        }
         let family = self.data().filter(|d| d.builds.len() > 1).and_then(|d| {
-            let mut families = paths.iter().flatten().map(|p| builds::family_of(&d.builds, p));
+            let mut families = shown.paths.iter().flatten().map(|p| builds::family_of(&d.builds, p));
             let first = families.next()??;
             families.all(|f| f == Some(first)).then_some(first)
         });
@@ -855,12 +858,13 @@ impl Scene<'_> {
     pub fn dead(&self) -> Option<Dead> {
         self.build.filter(|b| b.dead)?;
         let style = self.active();
-        let ShownRows { rows, paths, .. } = self.shown_rows();
+        let shown = self.shown_rows();
         let title = match (style, self.goal_line()) {
             (Some(style), Some(goal)) => format!("{} · {goal}", style.name),
             (Some(style), None) => style.name.clone(),
-            (None, _) => self.title_for(&paths),
+            (None, _) => self.title_for(&shown),
         };
+        let rows = shown.rows;
         let items = self.next_items(&rows);
         if style.is_none() && items.is_empty() && rows.is_empty() {
             return None;
@@ -2327,7 +2331,11 @@ mod tests {
                         assert!(lead.is_none_or(|id| id == Some(*destiny)), "{}: row 1 leads {lead:?}", at());
                         let data = &with.champions[champion];
                         let paths = |s: &Scene| s.shown_rows().paths;
-                        if on.active().is_some() || data.builds.len() < 2 || paths(&on) == paths(&off) {
+                        let lean = |s: &Scene| s.shown_rows().lean;
+                        if on.active().is_some()
+                            || data.builds.len() < 2
+                            || (paths(&on) == paths(&off) && lean(&on) == lean(&off))
+                        {
                             assert_eq!(on.dead().map(|d| d.title), title, "{}", at());
                         } else {
                             // The title follows the rows, which Weapon of Destiny's item moved.
@@ -2337,8 +2345,9 @@ mod tests {
                                 .flatten()
                                 .map(|p| builds::family_of(&data.builds, p))
                                 .collect();
-                            let want = match families.split_first() {
-                                Some((Some(f), rest)) if rest.iter().all(|g| *g == Some(*f)) => {
+                            let want = match (lean(&on), families.split_first()) {
+                                (Some(f), _) => format!("{} build", builds::family_name(f)),
+                                (None, Some((Some(f), rest))) if rest.iter().all(|g| *g == Some(*f)) => {
                                     format!("{} build", builds::family_name(*f))
                                 }
                                 _ => CORE_BUILD.to_string(),
@@ -2628,6 +2637,22 @@ mod tests {
         assert_eq!(first(&[9003]), Some(ap), "AP's");
         assert_eq!(first(&[9003, 9001]), Some(tank), "a tie: today's");
         assert_eq!(first(&[9002]), Some(tank), "AD owns no path: today's");
+    }
+
+    #[test]
+    fn a_lean_that_moves_row_1_names_its_build_in_the_title_and_the_tracker_follows_row_1() {
+        let (pack, styles) = (sample_pack(), fixtures::styles());
+        let none = dead_owning(&[]);
+        let title = |picks: &[i64]| scene(&pack, &styles, 6, picks, Some(&none)).dead().unwrap().title;
+        assert_eq!(title(&[]), "Core build", "a tank row and an AD row");
+        assert_eq!(title(&[9002]), "AD build");
+        assert_eq!(title(&[9001]), "Core build", "Tank's best leads anyway: the lean moved nothing");
+        assert_eq!(title(&[9001, 9002]), "Core build", "a tie");
+        let s = scene(&pack, &styles, 6, &[9002], Some(&none));
+        let c = Combo::new(&s, true).unwrap();
+        assert_eq!(c.title, "AD build");
+        assert_eq!(c.items.iter().map(|i| i.id).collect::<Vec<_>>(), vec![3084, 3748, 3071, 6665], "row 1's");
+        assert_eq!(s.dead().unwrap().items, vec![3084, 3748, 3071, 6665]);
     }
 
     #[test]
