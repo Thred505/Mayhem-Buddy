@@ -43,7 +43,7 @@ impl<'a> Runner<'a> {
         if self.game.next_scan.is_some_and(|at| now < at) {
             return;
         }
-        self.game.next_scan = Some(now + pause);
+        self.game.next_scan = Some(self.floor(now + pause, now));
         self.game.looked_at = Some(now);
         if self.fullscreen {
             // Clicks in Fullscreen can't be placed on the cards: drop them, and stop the hook until
@@ -229,7 +229,7 @@ impl<'a> Runner<'a> {
         // The next look follows what this one found: cards that just came up get the cards-up pace,
         // a pick its looks after. With none due, this look's pause stays the floor.
         if let Some(next) = self.scan_for(level, now) {
-            self.game.next_scan = Some(now + next.pause());
+            self.game.next_scan = Some(self.floor(now + next.pause(), now));
         }
         self.report(events);
         // After a click, cards this look couldn't read (another screen, or a hover) lost their marks.
@@ -250,6 +250,13 @@ impl<'a> Runner<'a> {
             return Some(ScanFor::Cards);
         }
         self.game.triggers.holds(now, self.owed(level), self.dead(now)).map(ScanFor::By)
+    }
+
+    /// The next look's floor at `at`, or at the next trigger to open when that comes first (a death's first look, the
+    /// start's): a slower look's pause never puts one off. `next_open` gives only opens after `now`, so a floor after
+    /// `now` stays after it.
+    pub(super) fn floor(&self, at: Instant, now: Instant) -> Instant {
+        self.game.triggers.next_open(now).map_or(at, |open| at.min(open))
     }
 
     /// The picks owed at `level`: the owed levels reached less the picks that count for them.
@@ -362,7 +369,7 @@ impl<'a> Runner<'a> {
     fn failed_capture(&mut self, now: Instant, pause: Duration) {
         let since = *self.game.failing_since.get_or_insert(now);
         if now.saturating_duration_since(since) >= FAILING_SLOW {
-            self.game.next_scan = Some(now + pause.max(HEARTBEAT));
+            self.game.next_scan = Some(self.floor(now + pause.max(HEARTBEAT), now));
         }
     }
 

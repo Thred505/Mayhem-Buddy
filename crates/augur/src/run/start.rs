@@ -52,9 +52,10 @@ impl<'a> Runner<'a> {
         // The tracker stays expanded for a while after you respawn: count from the first alive
         // answer after a dead one.
         let was_dead = self.game.build.as_ref().is_some_and(|(b, _)| b.dead);
-        // A death learned: the card reader's looks for it start a second on.
+        // A death learned: the card reader's looks for it start a second on, whatever floor a slower look left.
         if build.dead && !was_dead {
             self.game.triggers.died(now);
+            self.game.next_scan = self.game.next_scan.map(|at| self.floor(at, now));
         }
         if build.dead {
             self.game.respawned = None;

@@ -423,6 +423,94 @@ fn a_death_learned_brings_the_loop_awake_for_its_first_look() {
 }
 
 #[test]
+fn a_death_s_first_look_comes_1_s_after_it_is_learned_whatever_the_slow_look_before_it() {
+    let dir = logs_dir("triggers-death-after-slow");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let first = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    // A screen right after that pick, read and hidden with no click, nothing owed: past the watch, a look each 1.5 s.
+    cards(&mut env, &ocr, &["Blade Waltz", "Mystic Punch"]);
+    let up = read_by(&mut r, &mut env, t0, first, first + 1_000);
+    let hidden = hide(&mut r, &mut env, &ocr, t0, up);
+    let looks = looks_until(&mut r, &mut env, t0, hidden, hidden + 22_000);
+    let past: Vec<u64> = looks.into_iter().filter(|at| *at >= hidden + 20_000).collect();
+    assert_eq!(past, every(hidden + 20_000, hidden + 22_000, 1_500));
+    // A death learned 0.4 s after such a look, whose next would come 1.1 s after it: its check still starts 1 s
+    // after it, the next of those looks once the check is over.
+    env.build(3, true);
+    let died = next_live(&r, t0);
+    let looks = looks_until(&mut r, &mut env, t0, hidden + 22_000, died + 7_500);
+    let want =
+        [vec![died - 400], every(died + 1_000, died + 6_000, 500), every(died + 6_000, died + 7_501, 1_500)]
+            .concat();
+    assert_eq!(looks, want, "the death's check from 1 s after it's learned, past the slow look's floor");
+    // Alive again, and a death learned 0.5 s before such a look: that look comes in the death's first second, and
+    // the check still starts 1 s after the death.
+    env.build(3, false);
+    let alive = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, died + 7_500, alive + 1_200);
+    env.build(3, true);
+    let died = next_live(&r, t0);
+    let looks = looks_until(&mut r, &mut env, t0, alive + 1_200, died + 7_500);
+    let want =
+        [vec![died + 500], every(died + 1_000, died + 6_000, 500), every(died + 6_000, died + 7_501, 1_500)]
+            .concat();
+    assert_eq!(looks, want, "a slow look inside the death's first second sets no floor past its check");
+    // The same with League behind at that slow look: it's missed, and the check still starts 1 s after the death.
+    env.build(3, false);
+    let alive = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, died + 7_500, alive + 1_200);
+    env.build(3, true);
+    let died = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, alive + 1_200, died + 400);
+    env.window = Some(Window { rect: CLIENT, foreground: false });
+    let mut looks = looks_until(&mut r, &mut env, t0, died + 400, died + 600);
+    assert_eq!(r.scan_for(3, ms(t0, died + 600)), Some(ScanFor::By(Trigger::Missed)), "missed");
+    env.window = Some(Window { rect: CLIENT, foreground: true });
+    looks.extend(looks_until(&mut r, &mut env, t0, died + 600, died + 7_500));
+    let want = [every(died + 1_000, died + 6_000, 500), every(died + 6_000, died + 7_501, 1_500)].concat();
+    assert_eq!(looks, want, "a slow look missed in the death's first second sets no floor past its check");
+    // And with the captures failing for over 5 s, a try each 1.5 s: the try in the death's first second, then one
+    // 1 s after the death.
+    env.build(3, false);
+    let alive = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, died + 7_500, alive + 500);
+    env.screen = None;
+    tick_until(&mut r, &mut env, t0, alive + 500, alive + 9_200);
+    env.build(3, true);
+    let died = next_live(&r, t0);
+    let looks = looks_until(&mut r, &mut env, t0, alive + 9_200, died + 7_000);
+    let want: Vec<u64> = [died + 500].into_iter().chain(every(died + 1_000, died + 7_001, 1_500)).collect();
+    assert_eq!(looks, want, "a failed try in the death's first second sets no floor past its check");
+    // Can't tell: a game with level 3 picked, its Live Client quiet after an answer. 10 s on that answer is stale, a
+    // look each 1.5 s; the answer back 12 s on says dead, 0.499 s after such a look.
+    let quiet = logs_dir("triggers-death-after-cant-tell");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let mut r = Runner::new(&ocr, pack(), &quiet, t0);
+    let mut env = FakeEnv::default();
+    let first = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    tick_until(&mut r, &mut env, t0, first, first + 6_000);
+    let answered = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, first + 6_000, answered);
+    env.live = None;
+    let looks = looks_until(&mut r, &mut env, t0, answered, answered + 11_800);
+    assert_eq!(looks, vec![answered + 10_001, answered + 11_501], "can't tell: a look each 1.5 s");
+    env.build(3, true);
+    let died = next_live(&r, t0);
+    assert_eq!(died, answered + 12_000);
+    let looks = looks_until(&mut r, &mut env, t0, answered + 11_800, died + 7_000);
+    assert_eq!(
+        looks,
+        every(died + 1_000, died + 6_000, 500),
+        "the check from 1 s after the death, not 1 ms later"
+    );
+    let _ = std::fs::remove_dir_all(&quiet);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn level_21_owes_a_fifth_pick_and_its_pick_counts() {
     let dir = logs_dir("triggers-21");
     let ocr = Script(std::cell::RefCell::new(Vec::new()));
