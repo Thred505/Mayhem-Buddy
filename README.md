@@ -42,7 +42,10 @@ workflow's own scripts: after a change there, start a run by hand with force tic
 rebuilds `data/`, runs every check and test a rebuild by hand runs, and checks that the last two
 Augur releases still read the new files. Only when all of them pass does it commit the new `data/` to main,
 and every Augur takes it at its next start. When anything stops it, nothing is published and an issue on
-this repo says why; the next publish closes it. The daily run publishes only while the repository
+this repo says why; the next publish closes it. When only the play-style checks stop and the tiers
+changed, the tiers publish on their own: the play styles stay as they were and the issue stays open. The
+issue also tells the owner when AramHex has had newer numbers to build from for a while: after 2 days
+without new tiers, or 7 without new play styles. The daily run publishes only while the repository
 variable `DATA_AUTOPUBLISH` is `true`. A run started by hand from the Actions tab only checks, unless
 you tick publish; while `DATA_AUTOPUBLISH` is `false`, nothing publishes, ticked or not. The workflow is
 `.github/workflows/data.yml`.

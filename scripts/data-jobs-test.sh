@@ -162,7 +162,14 @@ exec bash "$REAL_ISSUE" "$@"
 SH
   (cd "$W" && "${g[@]}" add scripts && "${g[@]}" commit -qm scripts) || return 1
 }
-key_of() { python3 -I "$here/data-action.py" key --sources "$1" --tree "$(git -C "$W" rev-parse 'HEAD^{tree}')"; }
+key_of() { python3 -I "$here/data-action.py" key --sources "$1" --tree "$(python3 -I "$here/data-action.py" tree --repo "$W")"; }
+# commit_data <days ago> <file under data/> <text>: writes the file and commits it, dated that long ago.
+commit_data() {
+  local when
+  when=$(date -u -d "$1 days ago" -R)
+  printf '%s\n' "$3" > "$W/data/$2" &&
+    (cd "$W" && "${g[@]}" add data && GIT_AUTHOR_DATE="$when" GIT_COMMITTER_DATE="$when" "${g[@]}" commit -qm "$2")
+}
 gh_reset() { echo '{}' > "$GH_STATE"; }
 # gh_issue <label> <body>: an open issue of the Actions bot's.
 gh_issue() {
@@ -271,7 +278,7 @@ valid() {
   while IFS= read -r line; do
     k=${line%%=*} v=${line#*=}
     case $k in
-      publish | build | alarm | stale) p=$P_BOOL ;;
+      publish | build | alarm | stale | stale_pack) p=$P_BOOL ;;
       why) p=$P_WHY ;;
       key) p=$P_KEY ;;
       base) p=$P_BASE ;;
@@ -302,10 +309,11 @@ gh_reset
 for v in "" false; do
   check_job AUTOPUBLISH="$v"
   expect "check, HOLD '$v': exit 0" $rc 0
-  expect "check, HOLD '$v': four lines" "$(cat "$tmp/check.out")" "publish=false
+  expect "check, HOLD '$v': five lines" "$(cat "$tmp/check.out")" "publish=false
 build=false
 alarm=false
-stale=false"
+stale=false
+stale_pack=false"
   expect "check, HOLD '$v': no fetch" "$(grep -c . "$CURL_LOG")" 0
   expect "check, HOLD '$v': the summary says held" "$(cat "$CSUM")" "Held: DATA_AUTOPUBLISH is not true"
 done
@@ -322,13 +330,14 @@ expect "check: publish" "$(out publish)" true
 expect "check: build" "$(out build)" true
 expect "check: alarm" "$(out alarm)" false
 expect "check: stale" "$(out stale)" false
+expect "check: stale_pack" "$(out stale_pack)" false
 expect "check: why" "$(out why)" "AramHex 16.24 seq 27 -> 16.24 seq 28"
 expect "check: key" "$(out key)" "$(key_of "$LINE")"
 base=$(git -C "$W" rev-parse HEAD)
 expect "check: base" "$(out base)" "$base"
 expect "check: tags" "$(out tags)" "[\"v0.5.0\",\"v0.6.0\",\"$base\"]"
 expect "check: legs" "$(out legs)" 3
-expect "check: the keys, in order" "$(cut -d= -f1 "$tmp/check.out" | tr '\n' ' ')" "publish build alarm stale why key base tags legs "
+expect "check: the keys, in order" "$(cut -d= -f1 "$tmp/check.out" | tr '\n' ' ')" "publish build alarm stale stale_pack why key base tags legs "
 expect "check: four fetches" "$(grep -c . "$CURL_LOG")" 4
 has "check: read the stopped key" "$ISSUE_LOG" "stopped-key"
 expect "check: the summary line" "$(cat "$CSUM")" "Check: build true: AramHex 16.24 seq 27 -> 16.24 seq 28"
@@ -498,6 +507,45 @@ mkdir -p "$tmp/nogit" && printf '#!/usr/bin/env bash\ncase " $* " in *" ls-tree 
 check_job PATH="$tmp/nogit:$PATH"
 expect "check, inputs unreadable: exit 1" $rc 1
 lacks "check, inputs unreadable: no build line" "$tmp/check.out" "build="
+
+# The tiers and the play styles age apart. The tiers' commit 3 days old, the list's today, AramHex one seq above
+# and the key already stopped on: only the tiers are late.
+mkrepo 1 && mkix && gh_reset
+commit_data 3 starter.json '{"patch": "16.24", "aramhex_seq": 27, "v": 2}' && commit_data 0 styles.json '{"v": 2}'
+gh_issue data-build "Data build stopped
+
+<!-- reasons $H0 -->
+<!-- stopped $(key_of "$LINE") -->"
+check_job
+expect "check, tiers late: exit 0" $rc 0
+valid "check, tiers late"
+expect "check, tiers late: build, alarm, stale, stale_pack" \
+  "$(out build) $(out alarm) $(out stale) $(out stale_pack)" "false false false true"
+# A tiers commit today doesn't make 9-day-old play styles look fresh.
+mkrepo 9 && gh_reset
+commit_data 0 starter.json '{"patch": "16.24", "aramhex_seq": 27, "v": 2}'
+check_job
+expect "check, play styles late: stale, stale_pack" "$(out stale) $(out stale_pack)" "true false"
+# A tiers-only commit keeps the stop key.
+mkrepo 1
+check_job
+k=$(out key)
+commit_data 0 starter.json '{"patch": "16.24", "aramhex_seq": 27, "v": 2}'
+check_job
+expect "check, a tiers commit: the same key" "$(out key)" "$k"
+# A record with no seq: the list's is the pack its last commit had, not the newer tiers published since.
+commit_data 0 starter.json '{"patch": "16.24", "aramhex_seq": 28}'
+check_job
+expect "check, tiers ahead of the list: build, why" "$(out build) $(out why)" \
+  "true play styles built from 16.24 seq 27 -> AramHex 16.24 seq 28"
+# No commit of the tiers to date them by.
+mkrepo 1
+rm -rf "$W/.git"
+(cd "$W" && "${g[@]}" init -q && "${g[@]}" add data/sources scripts crates Cargo.lock Cargo.toml &&"${g[@]}" commit -qm "no tiers" &&
+  "${g[@]}" tag v0.4.1) || not_ok "a repo without the tiers' history"
+check_job
+expect "check, no commit of starter.json: exit 1" $rc 1
+has "check, no commit of starter.json: says so" "$tmp/check.err" "no commit of data/starter.json to date it by"
 mkix
 gh_reset
 
@@ -547,7 +595,7 @@ rep() {
   : > "$SUMMARY"
   rm -f "$ISSUE_DIR"/*.txt
   (cd "$W" && env EVENT=schedule REF=refs/heads/main AUTOPUBLISH=true IN_PUBLISH= CHECK=success BUILD_WANTED=true \
-    ALARM=false STALE=false WHY="AramHex 16.24 seq 27 -> 16.24 seq 28" KEY="$K2" LEGS=3 BUILD_RESULT=success \
+    ALARM=false STALE=false STALE_PACK=false WHY="AramHex 16.24 seq 27 -> 16.24 seq 28" KEY="$K2" LEGS=3 BUILD_RESULT=success \
     VERDICT=publish TRANSIENT=false LOADERS=success PUBLISH=success OUTCOME=published COMMIT="$C" \
     RUN_URL=https://github.com/o/r/actions/runs/1 GITHUB_STEP_SUMMARY="$SUMMARY" "$@" \
     bash scripts/data-report-job.sh "$R" > "$tmp/rep.out" 2> "$tmp/rep.err")
@@ -671,8 +719,20 @@ has "report, published, a leg's note: in the notice" "$ISSUE_DIR/notice.txt" "Al
 mkreport
 
 quiet "report, main moved" "Main moved during the run" OUTCOME=moved COMMIT=
-stops "report, main moved while stale" "No data published for 7 days or more. This run: Main moved during the run" "" \
+stops "report, main moved while stale" "No play styles published for 7 days or more. This run: Main moved during the run" "" \
   OUTCOME=moved COMMIT= STALE=true
+# A tiers-only publish: the issue stays open with the play styles' stop, keyed as the build's; nothing closes it.
+stops "report, tiers alone" "The play styles stopped; the tiers were published alone." "$K" VERDICT=pack
+has "report, tiers alone: the summary" "$SUMMARY" "Published the tiers alone: $C."
+stops "report, tiers alone, transient" "The play styles stopped; the tiers were published alone." "" VERDICT=pack TRANSIENT=true
+stops "report, tiers alone, a leg failed" "An old Augur couldn't read the new data." "" VERDICT=pack LOADERS=failure \
+  PUBLISH=skipped OUTCOME= COMMIT=
+# The two alarms on a quiet run, each named.
+stops "report, tiers late" "No tiers published for 2 days or more. This run: No build: nothing moved" "" \
+  BUILD_WANTED=false WHY="nothing moved" STALE_PACK=true "${NOBUILD[@]}"
+stops "report, both late" \
+  "No tiers published for 2 days or more. No play styles published for 7 days or more. This run: No build: nothing moved" "" \
+  BUILD_WANTED=false WHY="nothing moved" STALE_PACK=true STALE=true "${NOBUILD[@]}"
 quiet "report, data/ already main's" "data/ already equals main's" OUTCOME=unchanged COMMIT=
 stops "report, push refused" "The push to main failed" "$K" PUBLISH=failure OUTCOME=refused COMMIT=
 stops "report, unverified" "Pushed $C, but a raw file didn't read back with its sha256." "" PUBLISH=failure OUTCOME=unverified
@@ -739,12 +799,13 @@ gh_issue data-build "Data build stopped
 <!-- stopped $K_NOW -->"
 check_job
 expect "stale: the check's build, alarm, stale" "$(out build) $(out alarm) $(out stale)" "false false true"
-stale=(BUILD_WANTED="$(out build)" ALARM="$(out alarm)" STALE="$(out stale)" WHY="$(out why)" KEY="$(out key)"
-  LEGS="$(out legs)" "${NOBUILD[@]}")
+stale=(BUILD_WANTED="$(out build)" ALARM="$(out alarm)" STALE="$(out stale)" STALE_PACK="$(out stale_pack)"
+  WHY="$(out why)" KEY="$(out key)" LEGS="$(out legs)" "${NOBUILD[@]}")
 rep "${stale[@]}"
 expect "stale: exit 0" $rc 0
 expect "stale: one comment" "$(grep -c '^issue comment' "$GH_LOG")" 1
-has "stale: the text" "$TEXT" "No data published for 7 days or more. This run: No build: stopped on these sources"
+has "stale: the text" "$TEXT" \
+  "No tiers published for 2 days or more. No play styles published for 7 days or more. This run: No build: stopped on these sources"
 expect "stale: no key passed" "$(stop_key)" ""
 (cd "$W" && bash scripts/data-issue.sh stopped-key > "$tmp/key.out" 2> /dev/null)
 expect "stale: the stored key stays" "$(cat "$tmp/key.out")" "$K_NOW"

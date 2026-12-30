@@ -1,6 +1,7 @@
 # Every day: if a source the data is built from moved, or main's hand files or data code are not the ones it was
 # built from, rebuild data/ and run every check the manual refresh runs;
 # publish to main only when all pass. A stop publishes nothing and keeps one issue open saying why.
+# When only the play-style checks stop and the pack moved, the tiers publish alone.
 # The repository variable DATA_AUTOPUBLISH: "true" lets the schedule publish; "false" stops every publish.
 name: Data
 
@@ -36,6 +37,7 @@ jobs:
       build: ${{ steps.decide.outputs.build }}
       alarm: ${{ steps.decide.outputs.alarm }}
       stale: ${{ steps.decide.outputs.stale }}
+      stale_pack: ${{ steps.decide.outputs.stale_pack }}
       why: ${{ steps.decide.outputs.why }}
       key: ${{ steps.decide.outputs.key }}
       base: ${{ steps.decide.outputs.base }}
@@ -82,7 +84,7 @@ jobs:
         run: |
           r="$RUNNER_TEMP/report"
           bash scripts/data-build-and-check.sh "$r" scripts/data-indexes.sh || exit 1
-          grep -xE 'publish|stop|unchanged' "$r/verdict.txt" | sed 's/^/verdict=/' >> "$GITHUB_OUTPUT"
+          grep -xE 'publish|stop|unchanged|pack' "$r/verdict.txt" | sed 's/^/verdict=/' >> "$GITHUB_OUTPUT"
           grep -xE 'true|false' "$r/transient.txt" | sed 's/^/transient=/' >> "$GITHUB_OUTPUT"
           mkdir -p "$RUNNER_TEMP/new" && cp -r data "$RUNNER_TEMP/new/" && cp scripts/old-loader/old_loader.rs "$RUNNER_TEMP/new/" || exit 1
           { echo '```text'; sed 's/`/'"'"'/g' "$r/report.md"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
@@ -103,7 +105,7 @@ jobs:
 
   old-loaders:
     needs: [check, build]
-    if: needs.build.outputs.verdict == 'publish'
+    if: needs.build.outputs.verdict == 'publish' || needs.build.outputs.verdict == 'pack'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -152,7 +154,7 @@ jobs:
 
   publish:
     needs: [check, build, old-loaders]
-    if: github.ref == 'refs/heads/main' && needs.check.outputs.publish == 'true' && needs.build.outputs.verdict == 'publish' && needs.old-loaders.result == 'success'
+    if: github.ref == 'refs/heads/main' && needs.check.outputs.publish == 'true' && (needs.build.outputs.verdict == 'publish' || needs.build.outputs.verdict == 'pack') && needs.old-loaders.result == 'success'
     runs-on: ubuntu-24.04
     # The read-back's 12 minutes, then up to one 30 s fetch a file on each of two refs, then the setup.
     # Cut short, the job never reports its commit.
@@ -233,6 +235,7 @@ jobs:
           BUILD_WANTED: ${{ needs.check.outputs.build }}
           ALARM: ${{ needs.check.outputs.alarm }}
           STALE: ${{ needs.check.outputs.stale }}
+          STALE_PACK: ${{ needs.check.outputs.stale_pack }}
           WHY: ${{ needs.check.outputs.why }}
           KEY: ${{ needs.check.outputs.key }}
           LEGS: ${{ needs.check.outputs.legs }}

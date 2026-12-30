@@ -4,13 +4,13 @@
 #   data-report-job.sh <report-dir>
 # <report-dir> holds the build's files (key.txt, reasons.txt, report.md, notice.md) and old-loaders/, with
 # each leg's ol-<index>.txt, log-<index>.txt and notes-<index>.txt. Env: EVENT, REF, AUTOPUBLISH,
-# IN_PUBLISH, CHECK, BUILD_WANTED, ALARM, STALE, WHY, KEY, LEGS, BUILD_RESULT, VERDICT, TRANSIENT, LOADERS,
-# PUBLISH, OUTCOME, COMMIT, RUN_URL; GH_TOKEN and GITHUB_REPOSITORY for the issues.
+# IN_PUBLISH, CHECK, BUILD_WANTED, ALARM, STALE, STALE_PACK, WHY, KEY, LEGS, BUILD_RESULT, VERDICT, TRANSIENT,
+# LOADERS, PUBLISH, OUTCOME, COMMIT, RUN_URL; GH_TOKEN and GITHUB_REPOSITORY for the issues.
 # Tests: bash scripts/data-jobs-test.sh
 set -uo pipefail
 r=${1:?usage: data-report-job.sh <report-dir>}
-: "${CHECK:=}" "${BUILD_WANTED:=}" "${ALARM:=}" "${STALE:=}" "${WHY:=}" "${BUILD_RESULT:=}" "${VERDICT:=}" \
-  "${TRANSIENT:=}" "${LOADERS:=}" "${PUBLISH:=}" "${OUTCOME:=}" "${COMMIT:=}" "${KEY:=}" "${LEGS:=}" "${RUN_URL:=}"
+: "${CHECK:=}" "${BUILD_WANTED:=}" "${ALARM:=}" "${STALE:=}" "${STALE_PACK:=}" "${WHY:=}" "${BUILD_RESULT:=}" \
+  "${VERDICT:=}" "${TRANSIENT:=}" "${LOADERS:=}" "${PUBLISH:=}" "${OUTCOME:=}" "${COMMIT:=}" "${KEY:=}" "${LEGS:=}" "${RUN_URL:=}"
 # shellcheck source=scripts/data-intent.sh
 source scripts/data-intent.sh || exit 1
 [[ $(intent) == true ]] || exit 0 # a dry run or the HOLD: no issues
@@ -81,7 +81,10 @@ stop() { # <text> <transient true|false>: the data-build issue; a key only when 
 }
 quiet() { # <text>: a run that ends without a publish and without a stop
   summary "$1"
-  [[ ${STALE:-false} == true ]] && stop "No data published for 7 days or more. This run: $1" true
+  local late=""
+  [[ ${STALE_PACK:-false} == true ]] && late="No tiers published for 2 days or more."
+  [[ ${STALE:-false} == true ]] && late+="${late:+ }No play styles published for 7 days or more."
+  [[ -n $late ]] && stop "$late This run: $1" true
   exit 0
 }
 [[ $CHECK == success ]] || stop "The check job failed." true
@@ -95,7 +98,7 @@ case $BUILD_RESULT in
   *) stop "The build job ended: $BUILD_RESULT." true ;;
 esac
 case $VERDICT in
-  publish) ;;
+  publish | pack) ;;
   unchanged) quiet "The build changed nothing in data/." ;;
   *) stop "A check stopped the publish." "${TRANSIENT:-true}" ;;
 esac
@@ -114,6 +117,11 @@ esac
 # and dispatches with force.
 case ${OUTCOME:-} in
   published)
+    # The issue stays open for the play styles; the commit stays out of its text, so its hash holds from day to day.
+    if [[ $VERDICT == pack ]]; then
+      summary "Published the tiers alone: $COMMIT."
+      stop "The play styles stopped; the tiers were published alone." "${TRANSIENT:-true}"
+    fi
     summary "Published $COMMIT."
     bash scripts/data-issue.sh published "$COMMIT" || exit 1
     python3 -I scripts/data-action.py notes "$r/old-loaders" >> "$r/notice.md" || exit 1

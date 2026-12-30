@@ -191,10 +191,19 @@ case $(cond report) in
   *vars.*) not_ok "report's if: names no vars." "$(cond report)" ;;
   *) ok ;;
 esac
-case $(cond publish) in
-  *"needs.check.outputs.publish == 'true'"*"needs.build.outputs.verdict == 'publish'"*"needs.old-loaders.result == 'success'"*) ok ;;
-  *) not_ok "publish waits for the intent, the verdict and every old loader" "$(cond publish)" ;;
-esac
+# Both verdicts that write data/ (publish, and pack: the tiers alone) take the same path.
+# (The or is in parentheses on publish: it must not slip past the branch, the intent or the old loaders.)
+both="needs.build.outputs.verdict == 'publish' || needs.build.outputs.verdict == 'pack'"
+expect "old-loaders run for both verdicts" "$(cond old-loaders)" "$both"
+expect "publish waits for the intent, the verdict and every old loader" "$(cond publish)" \
+  "github.ref == 'refs/heads/main' && needs.check.outputs.publish == 'true' && ($both) && needs.old-loaders.result == 'success'"
+expect "the build step passes on the four verdicts" \
+  "$(awk -F'\t' '$1 == "build" && $3 == "run" && index($4, "verdict.txt") { sub(/^ +/, "", $4); print $4 }' "$view")" \
+  "grep -xE 'publish|stop|unchanged|pack' \"\$r/verdict.txt\" | sed 's/^/verdict=/' >> \"\$GITHUB_OUTPUT\""
+# keyed <job> <line>: how many of the job's lines are exactly this, but for the indent.
+keyed() { awk -F'\t' -v j="$1" -v w="$2" '$1 == j && $3 == "key" { sub(/^ +/, "", $4); n += ($4 == w) } END { print n + 0 }' "$view"; }
+expect "the check job outputs stale_pack" "$(keyed check "stale_pack: \${{ steps.decide.outputs.stale_pack }}")" 1
+expect "the report reads stale_pack" "$(keyed report "STALE_PACK: \${{ needs.check.outputs.stale_pack }}")" 1
 pub_run=$(awk -F'\t' '$1 == "publish" && $3 == "run" { print $4 }' "$view")
 case $pub_run in
   *"source scripts/data-intent.sh"*"\$(intent)"*) ok ;;
