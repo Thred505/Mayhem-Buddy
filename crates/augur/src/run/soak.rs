@@ -10,6 +10,7 @@ use augur_core::matcher::Line;
 use augur_core::pack::{Augment, Rarity};
 use augur_core::reader::Warm;
 use augur_core::settings::CardLook;
+use augur_core::triggers::Trigger;
 use std::cell::{Cell, RefCell};
 use std::sync::OnceLock;
 
@@ -1676,9 +1677,12 @@ fn a_settled_hide_through_a_fight_of_clicks_keeps_to_the_hidden_budget() {
 const DEAD_WAKES: usize = 610;
 /// Overlays published in a minute dead: the panel, once or twice.
 const DEAD_PUBLISHED: usize = 2;
-/// Captures in a minute dead: a look each half second with a pick owed, measured 120; with nothing
-/// owed, the death's 5 s of looks, measured 10.
-const DEAD_CAPTURES: usize = 125;
+/// Captures in a minute dead with nothing owed: the death check's 5 s of looks, measured 10; plus 20 %,
+/// a look at either end of the check. Looking as before the triggers, it would make 120.
+const DEAD_CAPTURES: usize = 12;
+/// The same with a pick owed: a look each half second, as before the triggers, measured 120; plus 5, a
+/// look the minute's edges can take in and a few to spare.
+const DEAD_OWED_CAPTURES: usize = 125;
 
 #[test]
 fn dead_with_two_path_rows_keeps_to_the_dead_budget() {
@@ -1698,7 +1702,7 @@ fn dead_with_two_path_rows_keeps_to_the_dead_budget() {
     let combo = on_screen(&e).and_then(|o| o.combo.as_ref()).expect("the tracker while dead");
     assert!(combo.expanded && combo.rows.len() == 2, "{combo:?}");
     assert!(
-        wakes <= DEAD_WAKES && published <= DEAD_PUBLISHED && captures <= DEAD_CAPTURES,
+        wakes <= DEAD_WAKES && published <= DEAD_PUBLISHED && captures <= DEAD_OWED_CAPTURES,
         "dead with two rows: {wakes} wakes, {published} published, {captures} captures"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -1707,9 +1711,11 @@ fn dead_with_two_path_rows_keeps_to_the_dead_budget() {
 /// Wakes and captures in a minute alive with the compact tracker up. Measured: 600 wakes a minute
 /// (the overlay's 100 ms tick), 0 overlays and views published, 1 capture (with nothing owed, the
 /// last of the looks after the pick); a pass costs
-/// about 41-44 us in debug and 4 us in release on Linux; +20 %.
+/// about 41-44 us in debug and 4 us in release on Linux; +20 %, rounded up: for the captures, a look
+/// more, as where the minute starts in the pick's 4 s moves it. Looking as before the triggers, they
+/// would be about 40.
 const ALIVE_COMPACT_WAKES: usize = 720;
-const ALIVE_COMPACT_CAPTURES: usize = 48;
+const ALIVE_COMPACT_CAPTURES: usize = 2;
 
 #[test]
 fn alive_with_the_compact_tracker_up_wakes_ten_times_a_second_and_repaints_nothing() {
@@ -1765,7 +1771,7 @@ fn alive_with_the_compact_tracker_up_wakes_ten_times_a_second_and_repaints_nothi
 }
 
 /// Ten seconds into the game, the Start tracker is up within the alive budget: the overlay's tick, no
-/// overlay or view published while it stays the same. Measured: 210 wakes and 13 captures in its
+/// overlay or view published while it stays the same. Measured: 200 wakes and no capture in its
 /// first 20 s, a pass about 32 us in debug and 7 us in release on Linux. The whole start bought
 /// between two answers takes it down with one publish, back to the compact tracker.
 #[test]
@@ -1798,7 +1804,8 @@ fn the_start_tracker_wakes_at_the_overlay_s_tick_and_goes_with_the_last_buy() {
     run_like_app(&mut r, &mut e, t0, &mut at, 8_000);
     let combo = on_screen(&e).and_then(|o| o.combo.clone()).expect("the Start tracker is up");
     assert_eq!((combo.title.as_str(), combo.expanded), ("Start", true));
-    // Twenty seconds up: a third of the alive minute's budget, and nothing repaints.
+    // Twenty seconds up: a third of the alive minute's budget (the captures' rounded up), and nothing
+    // repaints.
     let (published, views, captures) = (e.published.len(), e.views, e.captures);
     let wakes = run_like_app(&mut r, &mut e, t0, &mut at, 20_000);
     assert!(wakes <= ALIVE_COMPACT_WAKES / 3, "the Start tracker up: {wakes} wakes");
@@ -1807,7 +1814,8 @@ fn the_start_tracker_wakes_at_the_overlay_s_tick_and_goes_with_the_last_buy() {
         (0, 0),
         "nothing changed, so nothing repaints"
     );
-    assert!(e.captures - captures <= ALIVE_COMPACT_CAPTURES / 3, "{} captures", e.captures - captures);
+    let taken = e.captures - captures;
+    assert!(taken <= ALIVE_COMPACT_CAPTURES.div_ceil(3), "{taken} captures");
     // The whole start bought between two answers.
     let published = e.published.len();
     e.env.build_with(3, false, &[(1056, 1), (1042, 1), (1042, 1)]);
@@ -1822,6 +1830,195 @@ fn the_start_tracker_wakes_at_the_overlay_s_tick_and_goes_with_the_last_buy() {
     let game = this_game(&dir);
     assert_eq!(game.matches("Start: Doran's Ring, Dagger ×2").count(), 1, "{game}");
     assert_eq!(game.matches("Start gone: all bought").count(), 1, "{game}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// One pass of a scripted game: when, whether it captured, whether the cards were up or hidden before it,
+/// whether you were alive with nothing owed as it looked, and the picks recorded after it.
+struct Pass {
+    at: u64,
+    looked: bool,
+    cards: bool,
+    alive_owing_none: bool,
+    picks: usize,
+}
+
+/// A scripted game's clock, `at` ms after `t0`, and its passes.
+struct Noted {
+    t0: Instant,
+    at: u64,
+    passes: Vec<Pass>,
+}
+
+impl Noted {
+    /// One pass as `run` makes it, noted.
+    fn pass(&mut self, r: &mut Runner, e: &mut Counted) {
+        let (at, captures) = (self.at, e.captures);
+        let cards = r.game.tracker.cards_up() || r.game.tracker.hidden();
+        run_like_app(r, e, self.t0, &mut self.at, 1);
+        let level = r.watcher.game().map_or(0, |g| g.level);
+        let alive_owing_none = r.dead(ms(self.t0, at)) == Some(false) && r.owed(level) == 0;
+        let picks = r.game.tracker.picks().len();
+        self.passes.push(Pass { at, looked: e.captures > captures, cards, alive_owing_none, picks });
+    }
+
+    /// The passes to `until` ms.
+    fn to(&mut self, r: &mut Runner, e: &mut Counted, until: u64) {
+        while self.at < until {
+            self.pass(r, e);
+        }
+    }
+
+    /// The passes until `done` holds, at most to `cap` ms: the time of the pass that made it hold. A game
+    /// that never gets there fails here, with the times, rather than running on.
+    fn until(
+        &mut self,
+        r: &mut Runner,
+        e: &mut Counted,
+        cap: u64,
+        what: &str,
+        done: impl Fn(&Runner) -> bool,
+    ) -> u64 {
+        let from = self.at;
+        while !done(r) {
+            assert!(self.at < cap, "no {what} from {from} ms to {cap} ms");
+            self.pass(r, e);
+        }
+        self.passes.last().map_or(self.at, |p| p.at)
+    }
+
+    /// The card at `click` picked: clicked with the cards up, then the cards gone. The time of the pass that
+    /// recorded the pick.
+    fn picked(&mut self, r: &mut Runner, e: &mut Counted, ocr: &Lines, click: (i32, i32)) -> u64 {
+        assert!(r.game.tracker.cards_up());
+        let picks = r.game.tracker.picks().len();
+        e.env.clicks = vec![click];
+        self.to(r, e, self.at + 500);
+        cards_gone(e, ocr);
+        self.until(r, e, self.at + 3_000, "pick", |r| r.game.tracker.picks().len() > picks)
+    }
+
+    /// The times of the passes that recorded a pick.
+    fn picks(&self) -> Vec<u64> {
+        self.passes.windows(2).filter(|w| w[1].picks > w[0].picks).map(|w| w[1].at).collect()
+    }
+}
+
+/// The small game's cards up, reading `names` from the left.
+fn cards_reading(e: &mut Counted, ocr: &Lines, names: [&str; 3]) {
+    *ocr.0.borrow_mut() = names.iter().zip([0.26, 0.5, 0.74]).map(|(name, x)| line(name, x)).collect();
+    e.env.screen = Some(small_cards());
+}
+
+/// The cards gone from the small game's screen.
+fn cards_gone(e: &mut Counted, ocr: &Lines) {
+    ocr.0.borrow_mut().clear();
+    e.env.screen = Some(small_no_cards());
+}
+
+/// A game's end line's looks, part by part: each trigger's in `Trigger::ALL`'s order, then the cards up.
+fn end_line_looks(line: &str) -> Vec<u32> {
+    let names = Trigger::ALL.map(Trigger::name).into_iter().chain(["cards up"]);
+    let parts = line.split_once(": ").map_or("", |(_, parts)| parts).split("; ");
+    let looks = names.zip(parts).map(|(name, part)| {
+        let n = part.strip_prefix(name).and_then(|n| n.trim_start().split([' ', ',']).next()?.parse().ok());
+        n.unwrap_or_else(|| panic!("no looks for {name} in {line}"))
+    });
+    looks.collect()
+}
+
+#[test]
+fn a_scripted_game_makes_under_250_captures_without_cards_and_reads_every_screen() {
+    let dir = logs_dir("looks");
+    let ocr = Lines(RefCell::new(vec![]));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, soak_pack(), &dir, t0);
+    let mut e = like_app();
+    let mut g = Noted { t0, at: 0, passes: vec![] };
+    // A real start: level 1 at 0 s, alive, League in front with no cards.
+    in_game(&mut e.env, 77);
+    e.env.build(1, false);
+    e.env.window = Some(SMALL);
+    e.env.screen = Some(small_no_cards());
+    g.to(&mut r, &mut e, 10_000);
+    // Level 3 at 10 s, its cards at 19 s, the middle one picked.
+    e.env.build(3, false);
+    g.to(&mut r, &mut e, 19_000);
+    cards_reading(&mut e, &ocr, ["Mystic Punch", "Sneakerhead", "Symphony of War"]);
+    g.until(&mut r, &mut e, 19_600, "read", |r| r.game.tracker.cards_up());
+    let first = g.picked(&mut r, &mut e, &ocr, MIDDLE_CARD);
+    // An extra screen a second after that pick, nothing owed, hidden with no click and back 30 s on: read
+    // within 1.5 s of its return, and its left card picked alive.
+    let extra = ["Blade Waltz", "Goliath", "Firebrand"];
+    g.to(&mut r, &mut e, first + 1_000);
+    cards_reading(&mut e, &ocr, extra);
+    g.until(&mut r, &mut e, first + 2_000, "read", |r| r.game.tracker.cards_up());
+    cards_gone(&mut e, &ocr);
+    g.until(&mut r, &mut e, first + 4_000, "hide", |r| r.game.tracker.hidden());
+    let hidden = r.game.hidden_at.expect("hidden").saturating_duration_since(t0).as_millis() as u64;
+    g.to(&mut r, &mut e, hidden + 30_000);
+    cards_reading(&mut e, &ocr, extra);
+    let read = g.until(&mut r, &mut e, hidden + 32_000, "read", |r| r.game.tracker.cards_up());
+    assert!(read <= hidden + 31_500, "read {} ms after its return", read - hidden - 30_000);
+    g.picked(&mut r, &mut e, &ocr, LEFT_CARD);
+    // The rest of 20 min: levels up alive; pick levels 7, 11 and 15 out of base, each one's cards at the
+    // death after it, 3 s in; 12 deaths of 20 s, with a level-up 10 s into the fourth.
+    let levels = [(70, 4), (120, 5), (170, 6), (225, 7), (300, 8), (420, 9), (475, 10), (600, 11)]
+        .into_iter()
+        .chain([(660, 12), (730, 13), (820, 14), (960, 15), (1_040, 16), (1_120, 17)]);
+    let deaths = [240, 315, 390, 465, 540, 615, 690, 765, 840, 915, 990, 1_065];
+    let screens = [
+        (240, ["Goliath", "Mystic Punch", "Symphony of War"], LEFT_CARD),
+        (615, ["Sneakerhead", "Firebrand", "Blade Waltz"], MIDDLE_CARD),
+        (990, ["Symphony of War", "Blade Waltz", "Mystic Punch"], RIGHT_CARD),
+    ];
+    let mut steps: Vec<(u64, i64, Option<bool>)> =
+        levels.map(|(s, level)| (s * 1_000, level, None)).collect();
+    steps.extend(
+        deaths.into_iter().flat_map(|s| [(s * 1_000, 0, Some(true)), (s * 1_000 + 20_000, 0, Some(false))]),
+    );
+    steps.sort_by_key(|(at, ..)| *at);
+    let (mut level, mut dead) = (3, false);
+    for (at, to, died) in steps {
+        g.to(&mut r, &mut e, at);
+        (level, dead) = (if to > 0 { to } else { level }, died.unwrap_or(dead));
+        e.env.build(level, dead);
+        if let Some((_, names, click)) = screens.iter().find(|(s, ..)| died == Some(true) && s * 1_000 == at)
+        {
+            g.to(&mut r, &mut e, at + 3_000);
+            cards_reading(&mut e, &ocr, *names);
+            g.until(&mut r, &mut e, at + 4_000, "read", |r| r.game.tracker.cards_up());
+            g.picked(&mut r, &mut e, &ocr, *click);
+        }
+    }
+    g.to(&mut r, &mut e, 1_200_000);
+    // Every screen read, each pick recorded, four of them the levels'.
+    let picks = [Pick::Known(2), Pick::Known(4), Pick::Known(5), Pick::Known(6), Pick::Known(1)];
+    assert_eq!((r.game.tracker.picks(), r.regular_picks()), (&picks[..], 4), "{}", this_game(&dir));
+    let captures = e.captures;
+    e.env.session("EndOfGame", 2400, 77);
+    run_like_app(&mut r, &mut e, t0, &mut g.at, 2_100);
+    assert!(r.watcher.game().is_none(), "the game ended");
+    // The looks without cards (all of them but the cards up's) stay under 250, and the end line counts every
+    // capture.
+    let game = this_game(&dir);
+    let line = game.lines().find_map(|l| l.split_once("Card reader in ")).map_or("", |(_, line)| line);
+    let looks = end_line_looks(line);
+    let without = looks[..Trigger::ALL.len()].iter().sum::<u32>();
+    assert!(without < 250, "{without} looks without cards: {line}");
+    assert_eq!(looks.iter().sum::<u32>() as usize, captures, "{line}");
+    assert_eq!(looks[Trigger::CantTell as usize], 0, "Augur could always tell: {line}");
+    assert!(!game.contains("Cards at a death with nothing owed"), "{game}");
+    // Alive with nothing owed and no cards up or hidden, a look comes only in a pick's 4 s.
+    let picked = g.picks();
+    let alive: Vec<u64> =
+        g.passes.iter().filter(|p| p.looked && !p.cards && p.alive_owing_none).map(|p| p.at).collect();
+    let outside: Vec<&u64> =
+        alive.iter().filter(|at| !picked.iter().any(|p| (*p..p + 4_000).contains(at))).collect();
+    assert!(
+        !alive.is_empty() && outside.is_empty(),
+        "looks {alive:?} alive with nothing owed, picks {picked:?}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
