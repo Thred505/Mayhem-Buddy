@@ -1,8 +1,10 @@
 //! The GL driver's memory: the allocation the driver reserves as the windows come (the largest
 //! reservation that first shows at the windows' reading, `ARENA_FROM` or more), read as the windows
 //! work. Each change is booked, with the time it took, to what the windows did since the last read:
-//! a window made, resizes, passes alone, or nothing drawn. A line at each game's start, game's end and
-//! idle mark says the totals since the last. All on the game loop's thread, at its own ticks.
+//! a window made, resizes, passes alone, or nothing drawn. Of the time with nothing drawn, two parts
+//! are booked too: with the overlay shown, and within `SOON` of drawing. A line at each game's start,
+//! game's end and idle mark says the totals since the last. All on the game loop's thread, at its own
+//! ticks.
 
 use crate::counts::Counts;
 use crate::walk::{AllocRead, Allocation};
@@ -17,6 +19,9 @@ pub const GAP: Duration = Duration::from_secs(1);
 pub const EVERY_BUSY: Duration = Duration::from_secs(2);
 /// And otherwise, so idle time is measured too.
 pub const EVERY_IDLE: Duration = Duration::from_secs(30);
+/// A span with nothing drawn that starts this soon after the last read that saw the windows work is
+/// booked as soon after drawing: what the driver commits late for a frame lands there.
+pub const SOON: Duration = Duration::from_secs(10);
 pub const GONE_LINE: &str = "GL driver memory: the followed allocation is gone; no more readings";
 pub const REMADE_LINE: &str =
     "GL driver memory: another allocation is where the followed one was; no more readings";
@@ -40,6 +45,14 @@ struct Booked {
     took: Duration,
 }
 
+impl Booked {
+    fn add(&mut self, bytes: i64, events: u64, took: Duration) {
+        self.bytes += bytes;
+        self.events += events;
+        self.took += took;
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct GlFollow {
     arena: Option<Arena>,
@@ -51,6 +64,12 @@ pub struct GlFollow {
     resizes: Booked,
     passes: Booked,
     nothing: Booked,
+    /// Of `nothing`: the spans read with the overlay shown, and those that started within `SOON` of
+    /// `worked_at`.
+    shown: Booked,
+    soon: Booked,
+    /// The last read that saw the windows work. Kept across lines.
+    worked_at: Option<Instant>,
     reads: u32,
     slowest: Duration,
 }
@@ -115,12 +134,18 @@ impl GlFollow {
         since >= if busy { EVERY_BUSY } else { EVERY_IDLE } || (since >= GAP && work(counts) != work(then))
     }
 
-    /// Take a read. The first read sets where counting starts. A gone, remade or unreadable arena
-    /// stops the following, with its line once.
+    /// Take a read; `shown`: the overlay is up now. The first read sets where counting starts. A gone,
+    /// remade or unreadable arena stops the following, with its line once.
+    ///
+    /// A span with nothing drawn is booked as shown by the state at its read. The overlay is only
+    /// shown or hidden inside a pass, so such a span had one state throughout. The exception is a pass
+    /// that counts itself between the counts read and the `shown` read, then shows or hides: that one
+    /// span (2 s at most in a game) is booked by the state after it.
     pub fn read(
         &mut self,
         now: Instant,
         counts: Counts,
+        shown: bool,
         got: AllocRead,
         took: Duration,
     ) -> Option<&'static str> {
@@ -140,18 +165,25 @@ impl GlFollow {
             let windows = counts.windows.saturating_sub(then.windows);
             let resizes = counts.resizes.saturating_sub(then.resizes);
             let passes = counts.passes.saturating_sub(then.passes);
-            let (into, events) = if windows > 0 {
-                (&mut self.windows, windows)
+            let (grew, span) = (bytes as i64 - before as i64, now.saturating_duration_since(at));
+            if windows > 0 {
+                self.windows.add(grew, windows, span);
             } else if resizes > 0 {
-                (&mut self.resizes, resizes)
+                self.resizes.add(grew, resizes, span);
             } else if passes > 0 {
-                (&mut self.passes, passes)
+                self.passes.add(grew, passes, span);
             } else {
-                (&mut self.nothing, 0)
-            };
-            into.bytes += bytes as i64 - before as i64;
-            into.events += events;
-            into.took += now.saturating_duration_since(at);
+                self.nothing.add(grew, 0, span);
+                if shown {
+                    self.shown.add(grew, 0, span);
+                }
+                if self.worked_at.is_some_and(|w| at.saturating_duration_since(w) < SOON) {
+                    self.soon.add(grew, 0, span);
+                }
+            }
+            if windows + resizes + passes > 0 {
+                self.worked_at = Some(now);
+            }
             self.reads += 1;
             self.slowest = self.slowest.max(took);
         }
@@ -179,8 +211,8 @@ impl GlFollow {
         };
         let line = format!(
             "GL driver memory, {span_name}: {}, {:.1} of {} MB now; with windows made {} ({} in {}), with \
-             resizes {} ({} in {}), with passes alone {} ({passes}), with nothing drawn {} ({}); {} read{}, \
-             the slowest {:.1} ms",
+             resizes {} ({} in {}), with passes alone {} ({passes}), with nothing drawn {} ({}), of that with \
+             the overlay shown {} ({}) and within {} of drawing {} ({}); {} read{}, the slowest {:.1} ms",
             kb(all as f64),
             now as f64 / MB,
             arena.reserved >> 20,
@@ -193,12 +225,17 @@ impl GlFollow {
             kb(p.bytes as f64),
             kb(self.nothing.bytes as f64),
             span(self.nothing.took),
+            kb(self.shown.bytes as f64),
+            span(self.shown.took),
+            span(SOON),
+            kb(self.soon.bytes as f64),
+            span(self.soon.took),
             self.reads,
             if self.reads == 1 { "" } else { "s" },
             self.slowest.as_secs_f64() * 1000.0,
         );
-        let (arena, chose, last) = (self.arena, self.chose, self.last);
-        *self = GlFollow { arena, chose, last, ..GlFollow::default() };
+        let (arena, chose, last, worked_at) = (self.arena, self.chose, self.last, self.worked_at);
+        *self = GlFollow { arena, chose, last, worked_at, ..GlFollow::default() };
         Some(line)
     }
 }
@@ -225,7 +262,7 @@ mod tests {
     fn followed(t0: Instant) -> GlFollow {
         let mut g = GlFollow::default();
         g.choose(&[alloc(0x1000, 31 * MB, 1024 * MB), alloc(0x9000, 10 * MB, 32 * MB)], |_| false);
-        g.read(t0, c(1, 1, 7), held(31 * MB), Duration::ZERO);
+        g.read(t0, c(1, 1, 7), false, held(31 * MB), Duration::ZERO);
         g
     }
 
@@ -278,32 +315,132 @@ mod tests {
         let mut g = followed(t0);
         let s = Duration::from_secs;
         // A window made (with its resizes and passes): windows.
-        g.read(t0 + s(2), c(2, 3, 20), held(31 * MB + 512 * KB), Duration::from_micros(300));
+        g.read(t0 + s(2), c(2, 3, 20), false, held(31 * MB + 512 * KB), Duration::from_micros(300));
         // Resizes with passes: resizes.
-        g.read(t0 + s(4), c(2, 5, 24), held(31 * MB + 612 * KB), Duration::from_micros(200));
+        g.read(t0 + s(4), c(2, 5, 24), false, held(31 * MB + 612 * KB), Duration::from_micros(200));
         // Passes alone: passes, 15 KB each over 64.
-        g.read(t0 + s(6), c(2, 5, 88), held(32 * MB + 548 * KB), Duration::from_micros(100));
+        g.read(t0 + s(6), c(2, 5, 88), false, held(32 * MB + 548 * KB), Duration::from_micros(100));
         // Nothing done for 30 s: nothing drawn, and a give-back is booked as it comes.
-        g.read(t0 + s(36), c(2, 5, 88), held(32 * MB + 448 * KB), Duration::from_micros(100));
+        g.read(t0 + s(36), c(2, 5, 88), false, held(32 * MB + 448 * KB), Duration::from_micros(100));
         assert_eq!(
             g.line("before game 1").as_deref(),
             Some(
                 "GL driver memory, before game 1: +1472 KB, 32.4 of 1024 MB now; with windows made +512 KB \
                  (1 in 2 s), with resizes +100 KB (2 in 2 s), with passes alone +960 KB (64 passes in 2 s, \
-                 +15 KB each), with nothing drawn -100 KB (30 s); 4 reads, the slowest 0.3 ms"
+                 +15 KB each), with nothing drawn -100 KB (30 s), of that with the overlay shown +0 KB (0 s) \
+                 and within 10 s of drawing -100 KB (30 s); 4 reads, the slowest 0.3 ms"
             )
         );
         // The next line counts from here; one pass alone over 90 s.
-        g.read(t0 + s(126), c(2, 5, 89), held(32 * MB + 448 * KB - 1600), Duration::ZERO);
+        g.read(t0 + s(126), c(2, 5, 89), false, held(32 * MB + 448 * KB - 1600), Duration::ZERO);
         assert_eq!(
             g.line("game 1").as_deref(),
             Some(
                 "GL driver memory, game 1: -2 KB, 32.4 of 1024 MB now; with windows made +0 KB (0 in 0 s), \
                  with resizes +0 KB (0 in 0 s), with passes alone -2 KB (1 pass in 1.5 min, -2 KB each), \
-                 with nothing drawn +0 KB (0 s); 1 read, the slowest 0.0 ms"
+                 with nothing drawn +0 KB (0 s), of that with the overlay shown +0 KB (0 s) and within 10 s of \
+                 drawing +0 KB (0 s); 1 read, the slowest 0.0 ms"
             )
         );
         assert_eq!(g.line("game 2"), None, "no read since the last line");
+    }
+
+    /// The clause after "with nothing drawn …": what the line says of the two parts of that time.
+    fn parts(line: &str) -> &str {
+        let from = line.find(", of that ").expect("the clause") + 2;
+        let to = from + line[from..].find("; ").expect("the reads after it");
+        &line[from..to]
+    }
+
+    #[test]
+    fn a_nothing_drawn_span_is_booked_to_shown_by_the_state_at_its_end() {
+        let t0 = Instant::now();
+        let mut g = followed(t0);
+        let s = Duration::from_secs;
+        // Shown when read 30 s on: that span was shown throughout (a show or hide is a pass).
+        g.read(t0 + s(30), c(1, 1, 7), true, held(31 * MB + 128 * KB), Duration::ZERO);
+        g.read(t0 + s(60), c(1, 1, 7), false, held(31 * MB + 192 * KB), Duration::ZERO);
+        assert_eq!(
+            g.line("idle").as_deref(),
+            Some(
+                "GL driver memory, idle: +192 KB, 31.2 of 1024 MB now; with windows made +0 KB (0 in 0 s), with \
+                 resizes +0 KB (0 in 0 s), with passes alone +0 KB (0 passes in 0 s), with nothing drawn +192 KB \
+                 (1.0 min), of that with the overlay shown +128 KB (30 s) and within 10 s of drawing +0 KB (0 s); \
+                 2 reads, the slowest 0.0 ms"
+            )
+        );
+    }
+
+    #[test]
+    fn a_shown_work_span_stays_out_of_shown_and_soon() {
+        let t0 = Instant::now();
+        let mut g = followed(t0);
+        let s = Duration::from_secs;
+        g.read(t0 + s(2), c(1, 1, 8), true, held(31 * MB + 64 * KB), Duration::ZERO);
+        g.read(t0 + s(4), c(1, 2, 9), true, held(31 * MB + 128 * KB), Duration::ZERO);
+        let line = g.line("game 1").expect("a line");
+        assert!(line.contains("with passes alone +64 KB (1 pass in 2 s, +64 KB each)"), "{line}");
+        assert_eq!(
+            parts(&line),
+            "of that with the overlay shown +0 KB (0 s) and within 10 s of drawing +0 KB (0 s)"
+        );
+    }
+
+    /// Work read 2 s in, then nothing drawn, read at `ends` (ms from t0) with 64 KB more at the last:
+    /// the line's two parts.
+    fn soon_after(ends: &[u64]) -> String {
+        let t0 = Instant::now();
+        let mut g = followed(t0);
+        let ms = Duration::from_millis;
+        g.read(t0 + ms(2_000), c(1, 1, 8), false, held(31 * MB), Duration::ZERO);
+        for (i, &end) in ends.iter().enumerate() {
+            let more = if i + 1 == ends.len() { 64 * KB } else { 0 };
+            g.read(t0 + ms(end), c(1, 1, 8), false, held(31 * MB + more), Duration::ZERO);
+        }
+        parts(&g.line("game 1").expect("a line")).to_string()
+    }
+
+    #[test]
+    fn soon_is_measured_from_the_span_start() {
+        let and = |soon: &str| {
+            format!("of that with the overlay shown +0 KB (0 s) and within 10 s of drawing {soon}")
+        };
+        // A span that starts 9.9 s after the work read is soon, whenever it ends.
+        assert_eq!(soon_after(&[11_900, 13_900]), and("+64 KB (12 s)"));
+        // One that starts 10 s after isn't.
+        assert_eq!(soon_after(&[12_000, 14_000]), and("+0 KB (10 s)"));
+        // Starting 9 s after and ending 11 s after: soon.
+        assert_eq!(soon_after(&[11_000, 13_000]), and("+64 KB (11 s)"));
+    }
+
+    #[test]
+    fn worked_at_carries_over_a_line() {
+        let t0 = Instant::now();
+        let mut g = followed(t0);
+        let s = Duration::from_secs;
+        g.read(t0 + s(2), c(1, 1, 8), false, held(31 * MB), Duration::ZERO);
+        assert!(g.line("before game 1").is_some());
+        g.read(t0 + s(6), c(1, 1, 8), false, held(31 * MB + 64 * KB), Duration::ZERO);
+        let line = g.line("game 1").expect("a line");
+        assert_eq!(
+            parts(&line),
+            "of that with the overlay shown +0 KB (0 s) and within 10 s of drawing +64 KB (4 s)"
+        );
+    }
+
+    #[test]
+    fn a_give_back_books_negative_in_its_subsets() {
+        let t0 = Instant::now();
+        let mut g = followed(t0);
+        let s = Duration::from_secs;
+        g.read(t0 + s(2), c(1, 1, 8), false, held(31 * MB), Duration::ZERO);
+        g.read(t0 + s(4), c(1, 1, 8), true, held(31 * MB - 128 * KB), Duration::ZERO);
+        let line = g.line("game 1").expect("a line");
+        assert!(line.contains("with nothing drawn -128 KB (2 s)"), "{line}");
+        assert_eq!(
+            parts(&line),
+            "of that with the overlay shown -128 KB (2 s) and within 10 s of drawing -128 KB (2 s)"
+        );
     }
 
     #[test]
@@ -316,9 +453,9 @@ mod tests {
             (AllocRead::TooMany, TOO_MANY_LINE),
         ] {
             let mut g = followed(t0);
-            assert_eq!(g.read(t0 + s(30), c(1, 1, 7), got, Duration::ZERO), Some(said));
+            assert_eq!(g.read(t0 + s(30), c(1, 1, 7), false, got, Duration::ZERO), Some(said));
             assert!(!g.due(t0 + s(90), c(5, 5, 5), true));
-            assert_eq!(g.read(t0 + s(91), c(5, 5, 5), held(40 * MB), Duration::ZERO), None);
+            assert_eq!(g.read(t0 + s(91), c(5, 5, 5), false, held(40 * MB), Duration::ZERO), None);
             assert_eq!(g.line("game 1"), None);
         }
     }
@@ -329,12 +466,13 @@ mod tests {
         let mut g = GlFollow::default();
         g.choose(&[alloc(0x1000, 31 * MB, 1024 * MB)], |_| false);
         assert!(g.due(t0, c(0, 0, 0), false), "the first read is due at once");
-        g.read(t0, c(1, 1, 7), held(31 * MB), Duration::ZERO);
+        g.read(t0, c(1, 1, 7), false, held(31 * MB), Duration::ZERO);
         assert_eq!(g.line("before game 1"), None);
     }
 
-    /// What a tick pays: `due`, and the read it finds due, with counts that move every round. Run it
-    /// with `--ignored`; it prints ns a round (a debug build here).
+    /// What a tick pays: `due`, and the read it finds due. Rounds are a second apart; the counts move
+    /// every 4th round, so a read follows the work and another one 2 s later finds nothing drawn. Run
+    /// it with `--ignored`; it prints ns a round (a debug build here).
     #[test]
     #[ignore]
     fn the_follower_costs_little_a_tick() {
@@ -344,9 +482,9 @@ mod tests {
         let started = Instant::now();
         for i in 0..ROUNDS {
             let now = t0 + Duration::from_millis(1_000 * (i + 1));
-            let counts = c(1, 1, 8 + i);
+            let counts = c(1, 1, 8 + i / 4);
             if g.due(now, counts, true) {
-                g.read(now, counts, held(31 * MB + i * KB), Duration::ZERO);
+                g.read(now, counts, (i / 4) % 2 == 0, held(31 * MB + i * KB), Duration::ZERO);
             }
         }
         let each = started.elapsed().as_nanos() as f64 / ROUNDS as f64;

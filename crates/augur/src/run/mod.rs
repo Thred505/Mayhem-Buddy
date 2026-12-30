@@ -1220,7 +1220,7 @@ impl<'a> Runner<'a> {
         }
         let started = Instant::now();
         let Some(got) = env.allocation(arena.base) else { return };
-        if let Some(line) = self.gl.read(now, counts, got, started.elapsed()) {
+        if let Some(line) = self.gl.read(now, counts, false, got, started.elapsed()) {
             self.say(line);
         }
     }
