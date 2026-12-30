@@ -207,6 +207,13 @@ pub struct OverlaySeen {
     pub h: i32,
 }
 
+impl OverlaySeen {
+    /// Up over the game: shown, and bigger than the 1x1 it hides at.
+    pub fn is_up(&self) -> bool {
+        self.shown && self.w > 1 && self.h > 1
+    }
+}
+
 /// A private region this big or bigger counts as a big block.
 pub const BIG: u64 = 4 << 20;
 
@@ -540,6 +547,16 @@ mod tests {
         assert!(
             start_line(&at(90 * MB, 152 * MB), Some(&at(104 * MB, 150 * MB)), None).contains("(-14 MB since")
         );
+    }
+
+    #[test]
+    fn the_overlay_is_up_only_shown_and_bigger_than_1x1() {
+        let seen = |shown, w, h| OverlaySeen { shown, w, h }.is_up();
+        assert!(seen(true, 1920, 1081));
+        assert!(!seen(true, 1, 1), "shown at 1x1: as hidden");
+        assert!(!seen(true, 1920, 1), "1 pixel high");
+        assert!(!seen(true, 1, 1081), "1 pixel wide");
+        assert!(!seen(false, 1920, 1081), "hidden at the game's size");
     }
 
     #[test]

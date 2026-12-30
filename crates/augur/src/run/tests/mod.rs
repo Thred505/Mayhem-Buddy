@@ -101,6 +101,9 @@ pub struct FakeEnv {
     /// What `allocation` returns, for any base, and how many times it was asked.
     pub arena: Option<crate::walk::AllocRead>,
     pub arena_reads: u32,
+    /// What `overlay_shown` returns, and how many times it was asked.
+    pub overlay_shown: Option<bool>,
+    pub overlay_reads: u32,
 }
 
 /// A game clock that runs with this PC's: `clock` s into the game at `from`, and what the answers'
@@ -277,6 +280,10 @@ impl Env for FakeEnv {
     fn allocation(&mut self, _base: usize) -> Option<crate::walk::AllocRead> {
         self.arena_reads += 1;
         self.arena
+    }
+    fn overlay_shown(&mut self) -> Option<bool> {
+        self.overlay_reads += 1;
+        self.overlay_shown
     }
 }
 

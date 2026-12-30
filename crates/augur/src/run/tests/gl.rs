@@ -219,7 +219,7 @@ fn no_arena_no_gl_line_and_no_reads() {
         let mut env = gl_env();
         a_champion_select_and_a_game(&mut r, &mut env, t0);
         assert_eq!(gl_lines(&dir), [not], "before the windows: {before}");
-        assert_eq!(env.arena_reads, 0);
+        assert_eq!((env.arena_reads, env.overlay_reads), (0, 0));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -253,6 +253,8 @@ fn reads_follow_the_windows_work_not_requests() {
     run(&mut r, &mut env, 3_000, &|_| {});
     let busy = run(&mut r, &mut env, 10_000, &|_| {});
     assert!((4..=6).contains(&busy), "{busy} reads in champion select");
+    // The overlay is looked at with each read and at no other tick.
+    assert_eq!(env.overlay_reads, env.arena_reads);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -272,4 +274,82 @@ fn a_gone_arena_says_so_once() {
     let gone = gl_lines(&dir).into_iter().filter(|l| l == crate::gl_mem::GONE_LINE).count();
     assert_eq!(gone, 1);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn grow(env: &mut FakeEnv, kb: u64) {
+    if let Some(AllocRead::Held { committed, .. }) = env.arena.as_mut() {
+        *committed += kb * KB;
+    }
+}
+
+/// A part of a GL line's nothing-drawn time, after `name`: its KB and its time in seconds.
+fn part(line: &str, name: &str) -> (i64, f64) {
+    let at = line.find(name).unwrap_or_else(|| panic!("no {name:?} in {line}")) + name.len();
+    let rest = &line[at..];
+    let kb = rest[..rest.find(" KB").expect("KB")].parse().expect("a signed KB figure");
+    let span = &rest[rest.find('(').expect("(") + 1..rest.find(')').expect(")")];
+    let secs = match span.strip_suffix(" min") {
+        Some(min) => min.parse::<f64>().expect("minutes") * 60.0,
+        None => span.strip_suffix(" s").expect("seconds").parse().expect("seconds"),
+    };
+    (kb, secs)
+}
+
+/// A champion select to 3 s, then a game from 3 s to `quiet_to` with nothing drawn but what `inside`
+/// does from 20 s on, and the game's end: the game's GL line.
+fn a_quiet_game(name: &str, quiet_to: u64, inside: &dyn Fn(&mut Runner, &mut FakeEnv, Instant)) -> String {
+    let dir = logs_dir(name);
+    let ocr = FakeOcr(Some(vec![]));
+    let t0 = Instant::now();
+    let mut r = started(&ocr, &dir, t0);
+    let mut env = gl_env();
+    env.session("ChampSelect", 2400, 0);
+    tick_until(&mut r, &mut env, t0, 0, 3_000);
+    env.session("InProgress", 2400, 77);
+    tick_until(&mut r, &mut env, t0, 3_000, 20_000);
+    inside(&mut r, &mut env, t0);
+    env.session("EndOfGame", 2400, 77);
+    tick_until(&mut r, &mut env, t0, quiet_to, quiet_to + 4_000);
+    let end = line_after(&dir, "Memory after the trim");
+    let _ = std::fs::remove_dir_all(&dir);
+    end
+}
+
+#[test]
+fn a_game_shown_for_part_of_its_time_says_it_on_its_gl_line() {
+    // A minute with the overlay not known (+64 KB), a minute shown (+128 KB), a minute hidden.
+    let end = a_quiet_game("gl-shown", 200_000, &|r, env, t0| {
+        env.overlay_shown = None;
+        grow(env, 64);
+        tick_until(r, env, t0, 20_000, 80_000);
+        env.overlay_shown = Some(true);
+        tick_until(r, env, t0, 80_000, 81_000);
+        grow(env, 128);
+        tick_until(r, env, t0, 81_000, 140_000);
+        env.overlay_shown = Some(false);
+        tick_until(r, env, t0, 140_000, 200_000);
+    });
+    assert!(end.contains("with nothing drawn +192 KB ("), "{end}");
+    let (kb, secs) = part(&end, "with the overlay shown ");
+    assert_eq!(kb, 128, "not known counts as hidden: {end}");
+    assert!((58.0..=62.0).contains(&secs), "{secs} s shown: {end}");
+    assert_eq!(part(&end, " of drawing ").0, 0, "{end}");
+}
+
+#[test]
+fn drawing_then_quiet_books_the_first_10_s_to_soon() {
+    // Passes at 20 s, then 64 KB 3 s on and 64 KB more 30 s on, with nothing drawn.
+    let end = a_quiet_game("gl-soon", 60_000, &|r, env, t0| {
+        work(env, 0, 3, 0);
+        tick_until(r, env, t0, 20_000, 23_000);
+        grow(env, 64);
+        tick_until(r, env, t0, 23_000, 50_000);
+        grow(env, 64);
+        tick_until(r, env, t0, 50_000, 60_000);
+    });
+    assert!(end.contains("with nothing drawn +128 KB ("), "{end}");
+    let (kb, secs) = part(&end, " of drawing ");
+    assert_eq!(kb, 64, "{end}");
+    assert!((8.0..=12.0).contains(&secs), "{secs} s soon after drawing: {end}");
+    assert_eq!(part(&end, "with the overlay shown ").0, 0, "{end}");
 }

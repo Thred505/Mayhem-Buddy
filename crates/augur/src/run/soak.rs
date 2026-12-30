@@ -233,6 +233,9 @@ impl Env for Counted {
         let committed = (31 << 20) + gl.counts.passes * (16 << 10);
         Some(crate::walk::AllocRead::Held { committed, reserved: 1024 << 20 })
     }
+    fn overlay_shown(&mut self) -> Option<bool> {
+        self.env.overlay_shown()
+    }
 }
 
 const FRONT: Window = Window { rect: Rect { x: 0, y: 0, w: 1920, h: 1080 }, foreground: true };
@@ -1379,9 +1382,10 @@ fn fifty_games_with_restarts_stay_bounded() {
     // after the game's end` (628, 117, 186, 174, 581 and 580 measured, each walk with its five
     // largest allocations and the counts so far), 220 for `Memory holders` (217 measured, with
     // nothing grown), 160 for `Cards hidden: …` and `Mouse hook: …`, measured on their short
-    // forms (no hide, no mouse events: 40 and 58), and 280 for `GL driver memory, before game N`
-    // and 280 for `GL driver memory, game N` (273 and 269 measured, the arena past 100 MB).
-    let most = 2304 + 80 + 170 + 80 + 630 + 120 + 190 + 210 + 590 + 590 + 220 + 160 + 280 + 280;
+    // forms (no hide, no mouse events: 40 and 58), and 360 for `GL driver memory, before game N`
+    // and 360 for `GL driver memory, game N` (356 and 352 measured, the arena past 100 MB, with the
+    // overlay shown and soon after drawing parts).
+    let most = 2304 + 80 + 170 + 80 + 630 + 120 + 190 + 210 + 590 + 590 + 220 + 160 + 360 + 360;
     for restart in [false, true] {
         let kind: Vec<(u64, u64)> =
             growth.iter().copied().filter(|(g, _)| (g % 10 == 0) == restart).collect();
@@ -2511,8 +2515,8 @@ fn the_loop_s_heap_is_flat_over_twelve_games_with_champion_select_swaps_and_opti
 /// lines only; each hour keeps the lobby's pace; and nothing is captured or published. It would
 /// catch the loop keeping something per pass, per read or per idle mark, idle lines off their
 /// schedule, and augur.log growing in an idle client. Measured: 0 B more at every hour's end, two
-/// lines an hour (725 and 302 bytes), 1,800 wakes an hour (a debug build, 0.3 s). 64 B kept a mark
-/// is 512 B by 8 h.
+/// lines an hour (725 and 385 bytes, 1,107 to 1,110 in all), 1,800 wakes an hour (a debug build,
+/// 0.3 s). 64 B kept a mark is 512 B by 8 h.
 #[test]
 fn eight_hours_in_the_lobby_hold_nothing_new_and_say_nine_idle_lines() {
     let dir = logs_dir("soak-eight-hours");
@@ -2557,6 +2561,9 @@ fn eight_hours_in_the_lobby_hold_nothing_new_and_say_nine_idle_lines() {
         "augur.log after the 1st hour: {after:?}"
     );
     gl_lines_say_their_reads(&dir);
+    // And those two lines only, in bytes: 1,110 an hour at most measured.
+    let bytes: Vec<usize> = log.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(bytes.iter().all(|&b| b <= 1_120), "augur.log bytes an hour: {bytes:?}");
     assert!(wakes[..8].iter().all(|&n| n <= 60 * 31), "wakes an hour: {wakes:?}");
     assert_eq!(e.captures, 0);
     let grew = held[8] - held[0];

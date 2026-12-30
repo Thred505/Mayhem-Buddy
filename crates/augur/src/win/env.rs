@@ -103,6 +103,9 @@ impl Env for WinEnv {
     fn allocation(&mut self, base: usize) -> Option<crate::walk::AllocRead> {
         Some(super::allocation(base))
     }
+    fn overlay_shown(&mut self) -> Option<bool> {
+        super::overlay::seen().map(|seen| seen.is_up())
+    }
     fn trim_heaps(&mut self) -> Result<std::time::Duration, String> {
         super::trim_heaps()
     }

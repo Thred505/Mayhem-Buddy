@@ -283,6 +283,12 @@ pub trait Env {
     fn allocation(&mut self, _base: usize) -> Option<crate::walk::AllocRead> {
         None
     }
+
+    /// Whether the overlay is up over the game now (`OverlaySeen::is_up`); `None` before it was found,
+    /// when Windows can't say, and off Windows.
+    fn overlay_shown(&mut self) -> Option<bool> {
+        None
+    }
 }
 
 /// What the startup update sends the game loop, in this order: the data pack as soon as it's
@@ -1218,9 +1224,11 @@ impl<'a> Runner<'a> {
         if !force && !self.gl.due(now, counts, busy) {
             return;
         }
+        // The overlay's look is timed with the read, so its cost is in the GL lines' slowest.
         let started = Instant::now();
+        let shown = env.overlay_shown().unwrap_or(false);
         let Some(got) = env.allocation(arena.base) else { return };
-        if let Some(line) = self.gl.read(now, counts, false, got, started.elapsed()) {
+        if let Some(line) = self.gl.read(now, counts, shown, got, started.elapsed()) {
             self.say(line);
         }
     }
