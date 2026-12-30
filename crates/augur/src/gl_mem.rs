@@ -414,6 +414,23 @@ mod tests {
     }
 
     #[test]
+    fn a_window_made_or_a_resize_alone_counts_as_drawing_for_soon() {
+        for (work, after) in [("a window made", c(2, 1, 7)), ("a resize", c(1, 2, 7))] {
+            let t0 = Instant::now();
+            let mut g = followed(t0);
+            let s = Duration::from_secs;
+            g.read(t0 + s(2), after, false, held(31 * MB), Duration::ZERO);
+            g.read(t0 + s(4), after, false, held(31 * MB + 64 * KB), Duration::ZERO);
+            let line = g.line("game 1").expect("a line");
+            assert_eq!(
+                parts(&line),
+                "of that with the overlay shown +0 KB (0 s) and within 10 s of drawing +64 KB (2 s)",
+                "after {work}"
+            );
+        }
+    }
+
+    #[test]
     fn worked_at_carries_over_a_line() {
         let t0 = Instant::now();
         let mut g = followed(t0);
