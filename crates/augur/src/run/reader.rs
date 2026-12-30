@@ -45,7 +45,7 @@ impl<'a> Runner<'a> {
             self.restart_deaf_hook(env);
             return;
         }
-        self.game.next_scan = Some(self.floor(now + pause, now));
+        self.game.next_scan = Some(self.floor_after(why, now));
         self.game.looked_at = Some(now);
         if self.fullscreen {
             // Clicks in Fullscreen can't be placed on the cards: drop them, and stop the hook until
@@ -219,7 +219,7 @@ impl<'a> Runner<'a> {
         // The next look follows what this one found: cards that just came up get the cards-up pace,
         // a pick its looks after. With none due, this look's pause stays the floor.
         if let Some(next) = self.scan_for(level, now) {
-            self.game.next_scan = Some(self.floor(now + next.pause(), now));
+            self.game.next_scan = Some(self.floor_after(next, now));
         }
         self.report(events);
         // After a click, cards this look couldn't read (another screen, or a hover) lost their marks.
@@ -247,6 +247,13 @@ impl<'a> Runner<'a> {
     /// `now` stays after it.
     pub(super) fn floor(&self, at: Instant, now: Instant) -> Instant {
         self.game.triggers.next_open(now).map_or(at, |open| at.min(open))
+    }
+
+    /// The floor a look for `why` at `now` leaves: its pause on, cut at the next trigger to open (`floor`) unless the
+    /// cards are why. Their 0.2 s pace looks sooner than any trigger's, so a cut would only add a look.
+    fn floor_after(&self, why: ScanFor, now: Instant) -> Instant {
+        let at = now + why.pause();
+        if why == ScanFor::Cards { at } else { self.floor(at, now) }
     }
 
     /// The picks owed at `level`: the owed levels reached less the picks that count for them.
@@ -380,10 +387,15 @@ impl<'a> Runner<'a> {
     /// A failed capture with League in front. The hook stays: clicks still count against the cards'
     /// last frames. After `FAILING_SLOW` of these, the reader looks at the heartbeat's pace.
     fn failed_capture(&mut self, now: Instant, pause: Duration) {
-        let since = *self.game.failing_since.get_or_insert(now);
-        if now.saturating_duration_since(since) >= FAILING_SLOW {
-            self.game.next_scan = Some(self.floor(now + pause.max(HEARTBEAT), now));
+        self.game.failing_since.get_or_insert(now);
+        if self.failing_slow(now) {
+            self.game.next_scan = Some(now + pause.max(HEARTBEAT));
         }
+    }
+
+    /// Captures have failed for `FAILING_SLOW`: their tries come at the heartbeat's pace.
+    pub(super) fn failing_slow(&self, now: Instant) -> bool {
+        self.game.failing_since.is_some_and(|since| now.saturating_duration_since(since) >= FAILING_SLOW)
     }
 
     /// Start or stop recording clicks; say once a game when Windows refuses.

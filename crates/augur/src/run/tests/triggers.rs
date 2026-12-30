@@ -472,8 +472,8 @@ fn a_death_s_first_look_comes_1_s_after_it_is_learned_whatever_the_slow_look_bef
     looks.extend(looks_until(&mut r, &mut env, t0, died + 600, died + 7_500));
     let want = [every(died + 1_000, died + 6_000, 500), every(died + 6_000, died + 7_501, 1_500)].concat();
     assert_eq!(looks, want, "a slow look missed in the death's first second sets no floor past its check");
-    // And with the captures failing for over 5 s, a try each 1.5 s: the try in the death's first second, then one
-    // 1 s after the death.
+    // And with the captures failing for over 5 s, a try each 1.5 s: a failing capture keeps the heartbeat across a
+    // death.
     env.build(3, false);
     let alive = next_live(&r, t0);
     tick_until(&mut r, &mut env, t0, died + 7_500, alive + 500);
@@ -482,8 +482,7 @@ fn a_death_s_first_look_comes_1_s_after_it_is_learned_whatever_the_slow_look_bef
     env.build(3, true);
     let died = next_live(&r, t0);
     let looks = looks_until(&mut r, &mut env, t0, alive + 9_200, died + 7_000);
-    let want: Vec<u64> = [died + 500].into_iter().chain(every(died + 1_000, died + 7_001, 1_500)).collect();
-    assert_eq!(looks, want, "a failed try in the death's first second sets no floor past its check");
+    assert_eq!(looks, every(died + 500, died + 7_001, 1_500), "the heartbeat through the death");
     // Can't tell: a game with level 3 picked, its Live Client quiet after an answer. 10 s on that answer is stale, a
     // look each 1.5 s; the answer back 12 s on says dead, 0.499 s after such a look.
     let quiet = logs_dir("triggers-death-after-cant-tell");
@@ -507,6 +506,55 @@ fn a_death_s_first_look_comes_1_s_after_it_is_learned_whatever_the_slow_look_bef
         "the check from 1 s after the death, not 1 ms later"
     );
     let _ = std::fs::remove_dir_all(&quiet);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_cards_up_keep_their_pace_through_a_death_learned_while_they_show() {
+    let dir = logs_dir("triggers-death-cards-up");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let first = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    // A screen right after that pick, read: a look each 0.2 s while it shows.
+    cards(&mut env, &ocr, &["Blade Waltz", "Mystic Punch"]);
+    let up = read_by(&mut r, &mut env, t0, first, first + 1_000);
+    let polled = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, up, polled);
+    // A death learned at the next answer. A pass late by up to 0.2 s (a long look) puts a look 50 ms before it, so
+    // one comes 50 ms before the death's first look.
+    env.build(3, true);
+    let died = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, polled, died - 250);
+    let looks = looks_until(&mut r, &mut env, t0, died - 50, died + 3_000);
+    assert_eq!(looks, every(died - 50, died + 3_000, 200), "a look each 0.2 s: gaps {:?}", gaps(&looks));
+    assert!(r.game.tracker.cards_up(), "still read");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn captures_failing_keep_the_heartbeat_through_a_death_learned_just_after_a_try() {
+    let dir = logs_dir("triggers-death-failing");
+    let ocr = Script(std::cell::RefCell::new(Vec::new()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    // Level 3 owed alive, and every capture failing: the start's tries each half second, then each 1.5 s once
+    // they've failed for 5 s.
+    game_from(&mut r, &mut env, t0, 1);
+    env.build(3, false);
+    let level3 = next_live(&r, t0);
+    env.screen = None;
+    let tries = looks_until(&mut r, &mut env, t0, 0, level3 + 11_000);
+    assert_eq!(tries, every(level3 + 5_000, level3 + 10_001, 500));
+    assert_eq!(r.game.next_scan.map(|at| after(t0, at)), Some(level3 + 11_500), "then the heartbeat's");
+    // A death learned at the next answer, 0.4 s after a try (its pass 0.1 s late): the next try still 1.5 s on.
+    env.build(3, true);
+    let died = next_live(&r, t0);
+    assert_eq!(died, level3 + 12_000);
+    let tries = looks_until(&mut r, &mut env, t0, died - 400, died + 6_000);
+    assert_eq!(tries, every(died - 400, died + 6_000, 1_500), "the heartbeat: gaps {:?}", gaps(&tries));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
