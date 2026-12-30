@@ -2616,6 +2616,36 @@ mod tests {
     }
 
     #[test]
+    fn after_a_lean_moves_row_1_a_best_path_that_leaves_the_same_items_gives_way_to_the_next() {
+        // Owning Heartsteel and Titanic Hydra: the AD path (Black Cleaver, then Bloodmail 4th) and the best
+        // path (Bloodmail, then Black Cleaver 4th) leave the same two to buy, so row 2 is the next path.
+        let pack = sample_pack();
+        let mut styles = fixtures::styles();
+        let urgot = styles.champions.get_mut(&6).unwrap();
+        urgot.paths = vec![
+            fixtures::path([3084, 3748, 2501], 50),
+            fixtures::path([3084, 3748, 3071], 40),
+            fixtures::path([3084, 3748, 6333], 30),
+        ];
+        urgot.fourth = fixtures::fourth(&[(2501, 20), (3071, 10)]);
+        let owned = dead_owning(&[3084, 3748]);
+        let shown = |picks: &[i64]| scene(&pack, &styles, 6, picks, Some(&owned)).shown_rows();
+        let ad = shown(&[9002]);
+        assert_eq!(
+            (shape(&ad.rows), ad.lean),
+            (
+                vec![(vec![3084, 3748, 3071, 2501], Some(40)), (vec![3084, 3748, 6333, 2501], Some(30))],
+                Some(Family::Ad)
+            )
+        );
+        assert_eq!(
+            shape(&shown(&[]).rows),
+            vec![(vec![3084, 3748, 2501, 3071], Some(50)), (vec![3084, 3748, 6333, 2501], Some(30))],
+            "without a lean the same rule gives way after the best path"
+        );
+    }
+
+    #[test]
     fn a_lean_to_a_build_without_a_path_then_a_tie_keep_today_s_rows() {
         // A second build that owns no path: the first pick leans to it, the second to the other build,
         // two lean nowhere, and what he owns is on no path. Both paths are Tank's here, so AD owns none;

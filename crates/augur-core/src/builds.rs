@@ -653,5 +653,12 @@ mod tests {
         let with = [tank, bruiser, led];
         assert_eq!(lean_first(&with, &[], Some(3748), &urgot, Ad), Some(&led));
         assert_eq!(lean_first(&with, &[], Some(3083), &urgot, Ad), Some(&bruiser));
+        // Two of the build's paths lead with Destiny's item: the first of them.
+        assert_eq!(lean_first(&[led, path([3748, 3071, 3084], 5)], &[], Some(3748), &urgot, Ad), Some(&led));
+        // A Destiny-led path of the other build (a 3-3 tie goes to Tank) is passed over.
+        assert_eq!(
+            lean_first(&[path([3748, 3083, 2501], 40), bruiser], &[], Some(3748), &urgot, Ad),
+            Some(&bruiser)
+        );
     }
 }
