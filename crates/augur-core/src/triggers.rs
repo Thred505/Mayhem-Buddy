@@ -190,6 +190,12 @@ impl Triggers {
         self.hidden = None;
     }
 
+    /// Whether `Missed` holds at `now`: a look missed and none made since, or within `MISSED_LOOKS` of the first
+    /// look back.
+    pub fn missed(&self, now: Instant) -> bool {
+        self.missed || self.back.is_some_and(|at| now >= at && now < at + MISSED_LOOKS)
+    }
+
     /// The trigger that holds a look at `now` with `owed` picks owed, `dead` as the last answer said; `None` when
     /// Augur can't tell (no entry for you in it, or it isn't fresh): no death can be learned then.
     pub fn holds(&self, now: Instant, owed: usize, dead: Option<bool>) -> Option<Trigger> {
@@ -209,7 +215,7 @@ impl Triggers {
             }
             Trigger::AfterPick => within(self.pick, PICK_LOOKS),
             Trigger::LevelUpDead => within(self.level_dead, LEVEL_DEAD_LOOKS),
-            Trigger::Missed => self.missed || within(self.back, MISSED_LOOKS),
+            Trigger::Missed => self.missed(now),
             Trigger::Hidden => owed > 0 && within(self.hidden, HIDDEN_LOOKS),
             Trigger::DeathCheck => within(first, DEATH_CHECK),
             Trigger::CantTell => dead.is_none(),
@@ -343,11 +349,15 @@ mod tests {
         let (t0, mut l) = (Instant::now(), Triggers::default());
         l.looked(t0);
         assert_eq!(l.holds(at(t0, 1), 0, Some(false)), None, "a look with none missed opens nothing");
+        assert!(!l.missed(at(t0, 1)));
         l.look_missed();
         assert_eq!(l.holds(at(t0, 60_000), 0, Some(false)), Some(Trigger::Missed), "until a look is made");
+        assert!(l.missed(at(t0, 60_000)));
         l.looked(at(t0, 60_000));
         assert_eq!(l.holds(at(t0, 64_999), 0, Some(false)), Some(Trigger::Missed));
+        assert!(l.missed(at(t0, 64_999)), "the 5 s after the look back");
         assert_eq!(l.holds(at(t0, 65_000), 0, Some(false)), None);
+        assert!(!l.missed(at(t0, 65_000)));
         assert_eq!(l.since(Trigger::Missed, at(t0, 61_000)), Duration::from_secs(1));
     }
 

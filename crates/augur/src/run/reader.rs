@@ -169,8 +169,13 @@ impl<'a> Runner<'a> {
             && !events.iter().any(|e| matches!(e, Event::Reopened))
         {
             self.game.reader.cards(t, self.game.triggers.since(t, now));
-            // A screen at a death the count owes nothing at: a pick it missed, or an extra screen.
-            if matches!(t, Trigger::DeathCheck | Trigger::LevelUpDead) && self.owed(level) == 0 {
+            // A screen at a death the count owes nothing at: a pick it missed, or an extra screen. Not while a
+            // missed look holds it too: the card may be the one that look was owed. (`DeathCheck` comes after
+            // `Missed` in `Trigger::ALL`, so for it this changes nothing.)
+            if matches!(t, Trigger::DeathCheck | Trigger::LevelUpDead)
+                && self.owed(level) == 0
+                && !self.game.triggers.missed(now)
+            {
                 let n = self.regular_picks();
                 let s = if n == 1 { "" } else { "s" };
                 self.say(&format!("Cards at a death with nothing owed (level {level}, {n} pick{s} counted)"));

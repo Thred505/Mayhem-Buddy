@@ -327,6 +327,56 @@ fn a_level_up_while_dead_looks_5_s_and_alive_it_doesn_t() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Level 3 picked, then dead past the death's check with nothing owed: level 4, with League behind at the pass that
+/// learns it when `behind` (its look is missed), else in front. League in front from the next look, and a screen
+/// up a second after the level-up, read by that look. The game's log, and the end line's looks so far.
+fn level_up_while_dead_read(name: &str, behind: bool) -> (String, String) {
+    let dir = logs_dir(name);
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let picked = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    tick_until(&mut r, &mut env, t0, picked, picked + 6_000);
+    env.build(3, true);
+    let died = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, picked + 6_000, died + 10_000);
+    env.window = Some(Window { rect: CLIENT, foreground: !behind });
+    env.build(4, true);
+    let level4 = next_live(&r, t0);
+    let before = looks(&env);
+    tick_until(&mut r, &mut env, t0, died + 10_000, level4);
+    assert_eq!(looks(&env) - before, usize::from(!behind), "the level-up's pass");
+    env.window = Some(Window { rect: CLIENT, foreground: true });
+    tick_until(&mut r, &mut env, t0, level4, level4 + 500);
+    cards(&mut env, &ocr, &["Blade Waltz", "Mystic Punch"]);
+    assert_eq!(r.scan_for(4, ms(t0, level4 + 1_000)), Some(ScanFor::By(Trigger::LevelUpDead)));
+    assert_eq!(read_by(&mut r, &mut env, t0, level4 + 500, level4 + 1_500), level4 + 1_000);
+    let game = this_game(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    (game, r.game.reader.lines()[1].clone())
+}
+
+#[test]
+fn a_level_up_while_dead_with_a_missed_look_says_no_nothing_owed_line() {
+    let (game, line) = level_up_while_dead_read("triggers-level-dead-missed", true);
+    assert!(game.contains("Cards: A Blade Waltz | S Mystic Punch"), "{game}");
+    assert!(line.contains("; level-up while dead 2, cards 1× after 1 s; "), "{line}");
+    // The card may be the one the missed look was owed.
+    assert!(!game.contains(NOTHING_OWED), "{game}");
+}
+
+#[test]
+fn a_level_up_while_dead_alone_says_the_nothing_owed_line() {
+    let (game, line) = level_up_while_dead_read("triggers-level-dead-alone", false);
+    assert!(line.contains("; level-up while dead 3, cards 1× after 1 s; "), "{line}");
+    assert_eq!(
+        game.matches("Cards at a death with nothing owed (level 4, 1 pick counted)").count(),
+        1,
+        "{game}"
+    );
+}
+
 #[test]
 fn with_nothing_owed_alive_the_reader_makes_no_capture_and_wakes_only_for_the_polls() {
     let dir = logs_dir("triggers-quiet");
