@@ -796,7 +796,17 @@ settles "a stopped key kept from a build stop" 1 no
 gh_reset
 rep "${unread[@]}" ALARM=true
 rep "${good[@]}" GH_FAIL="issue close"
-if [[ $rc -ne 0 ]]; then ok; else not_ok "gh failing: a quiet run's close exits non-zero"; fi
+# Closing it can wait a day: the run stays green, says so, and leaves the alarm for the next one.
+UNSETTLED="Couldn't close any alarm raised for an unreadable source; the next run tries again."
+expect "gh failing: a quiet run's close: exit 0" $rc 0
+has "gh failing: a quiet run's close: the summary warns" "$SUMMARY" "$UNSETTLED"
+has "gh failing: a quiet run's close: the log warns" "$tmp/rep.err" "$UNSETTLED"
+lacks "gh failing: a quiet run's close: no line that it closed" "$SUMMARY" "$SETTLED"
+expect "gh failing: no gh call after the failed one" "$(tail -n 1 "$GH_LOG" | cut -d' ' -f1-2)" "issue close"
+expect "gh failing: the alarm stays" "$(open_issues)" 1
+settles "the good read after a failed close" 0 yes
+rep "${good[@]}" STALE_PACK=true GH_FAIL="issue create"
+if [[ $rc -ne 0 ]]; then ok; else not_ok "gh failing: a late alarm on a quiet run exits non-zero"; fi
 gh_reset
 
 # Hashes: the same stop gives the same hash whatever the run; a different stop, another.

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The report job: one issue for a stop (the next publish closes it; a good read also closes one raised for an
 # unreadable source alone), one for a publish's notes. Exits 0 unless it breaks; a failed issue call is a
-# break, so the run goes red and GitHub mails the owner.
+# break, so the run goes red and GitHub mails the owner. The one exception is that good read's close: it can
+# wait, so a failure only warns.
 #   data-report-job.sh <report-dir>
 # <report-dir> holds the build's files (key.txt, reasons.txt, report.md, notice.md) and old-loaders/, with
 # each leg's ol-<index>.txt, log-<index>.txt and notes-<index>.txt. Env: EVENT, REF, AUTOPUBLISH,
@@ -89,8 +90,13 @@ quiet() { # <text>: a run that ends without a publish and without a stop
   # Every source read: an alarm raised for an unreadable one alone is over.
   if [[ $WHY != unreadable:* ]]; then
     local closed
-    closed=$(bash scripts/data-issue.sh settled "The sources read fine again; nothing else was waiting.") || exit 1
-    [[ -z $closed ]] || summary "$closed"
+    if closed=$(bash scripts/data-issue.sh settled "The sources read fine again; nothing else was waiting."); then
+      [[ -z $closed ]] || summary "$closed"
+    else # it can wait: the next quiet run that reads every source tries again, so no red run and no mail
+      local warn="Couldn't close any alarm raised for an unreadable source; the next run tries again."
+      echo "$warn" >&2
+      summary "$warn"
+    fi
   fi
   exit 0
 }
