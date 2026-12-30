@@ -14,10 +14,10 @@
 #                   set without rank bands)
 #   <work-dir>      a new or empty directory outside the checkout (default: a new temp dir); it keeps the report
 #                   (report/) and the built data (data-built/)
-# Not run here: the old-loader legs, which the run starts only after a publish verdict.
+# Not run here: the old-loader legs, which the run starts only after a publish or pack verdict.
 # Cargo builds in ${CARGO_TARGET_DIR:-target}/data-preview, a target of its own. After a kill -9, run
 # git worktree remove --force <work-dir>/checkout.
-# Exit 0: no build, publish or unchanged; 1: a stop; 2: inconclusive (a source failed here) or it couldn't run.
+# Exit 0: no build, publish, pack or unchanged; 1: a stop; 2: inconclusive (a source failed here) or it couldn't run.
 # Tests: bash scripts/data-preview-test.sh
 set -uo pipefail
 usage() {
@@ -197,6 +197,11 @@ have=$(rustc --version 2> /dev/null | cut -d' ' -f2)
 }
 out() { sed -n "s/^$1=//p" "$w/check.txt"; }
 why=$(out why)
+# The run's alarms, in the words of its issue.
+alarms() {
+  [[ $(out stale_pack) == true ]] && echo "No tiers published for 2 days or more."
+  [[ $(out stale) == true ]] && echo "No play styles published for 7 days or more."
+}
 if grep -q '^could not read the stopped key' "$w/check.log"; then
   echo "An open stop issue's key isn't read here (the preview makes no GitHub call): a stop on these very sources and this commit would build once more."
 fi
@@ -206,12 +211,12 @@ if [[ $why == unreadable:* ]]; then
 fi
 if [[ $(out build) != true ]]; then
   echo "Tomorrow's run would not build: $why$([[ $(out alarm) == true ]] && echo ' (an alarm: the run raises an issue)')"
-  [[ $(out stale) == true ]] && echo "No data published for 7 days or more."
+  alarms
   [[ -z $base_note ]] || echo "$base_note"
   exit 0
 fi
 echo "Check: the run would build: $why"
-[[ $(out stale) == true ]] && echo "No data published for 7 days or more."
+alarms
 start=$SECONDS
 (cd "$co" && env -u AUGUR_DATA_BIN DECIDE_WHY="$why" DATA_TESTS="$tests" \
   bash scripts/data-build-and-check.sh "$w/report" scripts/data-indexes.sh > "$w/run.txt" 2>&1)
@@ -228,7 +233,7 @@ if [[ $code == 2 && -s $w/report/compile.txt && ! -e $w/report/build.exit ]]; th
   echo "augur-data didn't compile; see $w/report/compile.txt" >&2
   exit 2
 fi
-if [[ $code != 0 || ! $v =~ ^(publish|stop|unchanged)$ ]]; then
+if [[ $code != 0 || ! $v =~ ^(publish|stop|unchanged|pack)$ ]]; then
   echo "the build script stopped (exit $code); see $w/run.txt" >&2
   exit 2
 fi
@@ -236,13 +241,14 @@ echo "Built and checked in $(((SECONDS - start + 30) / 60)) min."
 [[ $tests == crates ]] && echo "tests: augur-core and augur-data only; the run also tests the whole workspace and runs the script suites"
 transient=$(cat "$w/report/transient.txt")
 echo "Verdict: $v"
+[[ $v == pack ]] && echo "Only the tiers would publish: a check stopped the play styles (the report says why)."
 cat "$w/report/report.md"
 if [[ -s $w/report/accept-keys.txt ]]; then
   echo "Accept keys (exactly as they go in scripts/data-accepted.txt):"
   sed 's/^/  /' "$w/report/accept-keys.txt"
 fi
 [[ -s $w/report/notice.md ]] && cat "$w/report/notice.md"
-echo "Not run here: the old-loader legs (the run starts them after a publish verdict)."
+echo "Not run here: the old-loader legs (the run starts them after a publish or pack verdict)."
 echo "Assumed: the run publishes only when DATA_AUTOPUBLISH is true, as it is set now; sources can move by then, and its 7-day staleness is counted at its own time."
 echo "Report: $w/report (report.md is the issue text); the built data: $w/data-built; the build's review files: $w/review"
 [[ -z $base_note ]] || echo "$base_note"

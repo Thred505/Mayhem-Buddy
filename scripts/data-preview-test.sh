@@ -236,6 +236,16 @@ no_fetch() {
 
 # --- the cases: each a function on its own clone(s), named after its first one --------------------------
 
+# alarms <name>: the run's alarm lines, in the order printed.
+alarms() { grep '^No .* published for ' "$(out "$1")" | tr '\n' ' '; }
+tiers_alarm="No tiers published for 2 days or more. "
+list_alarm="No play styles published for 7 days or more. "
+# dated <name> <file> <days back>: appends an empty line to a file in the clone and commits it, dated then.
+dated() {
+  echo >> "$tmp/$1/repo/$2" &&
+    GIT_COMMITTER_DATE="$(date -d "$3 days ago" -R)" "${g[@]}" -C "$tmp/$1/repo" commit -qam "$2, $3 days back"
+}
+
 # 1. Inputs moved: it builds and publishes, prints the Action's report, and leaves no trace in the clone.
 # It also proves the preview's no-push rules: no push, commit or tag on its path, no gh call, and a push
 # tried from inside it goes nowhere. The fixture is shallow, so an empty repo a push could reach takes shallow
@@ -253,7 +263,9 @@ case_moved() {
   has "inputs moved: the check's why" "$(out moved)" "Check: the run would build: hand files or data code changed"
   has "inputs moved: publish" "$(out moved)" "Verdict: publish"
   has "inputs moved: the Action's report" "$(out moved)" "### Data build: publish"
-  has "inputs moved: the legs not run here" "$(out moved)" "Not run here: the old-loader legs"
+  has "inputs moved: the legs not run here" "$(out moved)" \
+    "Not run here: the old-loader legs (the run starts them after a publish or pack verdict)."
+  lacks "inputs moved: not a tiers-only run" "$(out moved)" "Only the tiers would publish"
   has "inputs moved: DATA_AUTOPUBLISH assumed" "$(out moved)" "the run publishes only when DATA_AUTOPUBLISH is true"
   has "inputs moved: the report path" "$(out moved)" "Report: $(wd moved)/report"
   lacks "inputs moved: no Base line" "$(out moved)" "Base:"
@@ -479,21 +491,51 @@ case_back() {
   has "AramHex went back: the why" "$(out back)" "Tomorrow's run would not build: AramHex went back"
 }
 case_stale() {
-  mk stale && echo >> "$tmp/stale/repo/data/sources/inputs.json" &&
-    GIT_COMMITTER_DATE="$(date -d '8 days ago' -R)" "${g[@]}" -C "$tmp/stale/repo" commit -qam "data, 8 days back"
+  mk stale && dated stale data/sources/inputs.json 8 && dated stale data/starter.json 0
   mkix "$tmp/stale/ix" "$base" 1
   # The same build shows a scratch checkout that doesn't come off: said, removed by hand, the verdict stands.
   run stale FAKE_IX="$tmp/stale/ix" FAKE_GIT_FAIL=worktree-remove -- --tests crates
-  has "stale, a build: the stale line" "$(out stale)" "No data published for 7 days or more."
+  expect "stale play styles, a build: their line alone" "$(alarms stale)" "$list_alarm" "$(cat "$(out stale)")"
   has "stale, a build: it builds" "$(out stale)" "Check: the run would build:"
   expect "a failed scratch removal: the verdict's exit" "$(code stale)" 0 "$(cat "$(out stale)")"
   has "a failed scratch removal: says so" "$(out stale)" "the scratch checkout didn't come off cleanly"
   check "a failed scratch removal: gone anyway" clean stale
   has "a failed scratch removal: git's own line is kept" "$(wd stale)/worktree.txt" "fatal: failing on purpose"
+  dated stale data/starter.json 3
+  run stale FAKE_IX="$tmp/stale/ix" -- --tests crates
+  expect "both stale, a build: the tiers' line first" "$(alarms stale)" "$tiers_alarm$list_alarm" "$(cat "$(out stale)")"
+  has "both stale, a build: it builds" "$(out stale)" "Check: the run would build:"
+  # A version wait: AramHex has a newer pack to build, and the run doesn't build.
+  mkix "$tmp/stale/wait" "$base" 1 && printf '{"version": "99.1.1+branch.test"}' > "$tmp/stale/wait/cdragon.json"
+  run stale FAKE_IX="$tmp/stale/wait"
+  has "both stale, a wait: no build" "$(out stale)" "Tomorrow's run would not build: waiting for Data Dragon"
+  expect "both stale, no build: the tiers' line first" "$(alarms stale)" "$tiers_alarm$list_alarm" "$(cat "$(out stale)")"
+  # With no rank bands nothing can become a pack, so only the play styles are late.
   mkix "$tmp/stale/ix2" "$base" 1 false
   run stale FAKE_IX="$tmp/stale/ix2"
   has "stale, no bands: no build" "$(out stale)" "has no rank bands yet"
-  has "stale, no bands: the stale line" "$(out stale)" "No data published for 7 days or more."
+  expect "stale, no bands: the play styles' line alone" "$(alarms stale)" "$list_alarm" "$(cat "$(out stale)")"
+}
+case_stalepack() {
+  mk stalepack && dated stalepack data/sources/inputs.json 0 && dated stalepack data/starter.json 3
+  mkix "$tmp/stalepack/ix" "$base" 1
+  run stalepack FAKE_IX="$tmp/stalepack/ix" -- --tests crates
+  has "stale tiers: it builds" "$(out stalepack)" "Check: the run would build:"
+  expect "stale tiers: their line alone" "$(alarms stalepack)" "$tiers_alarm" "$(cat "$(out stalepack)")"
+}
+
+# A stop on the play styles alone, with a new pack: the tiers would publish alone.
+case_pack() {
+  mk pack && run pack FAKE_PACK=1 FAKE_BUILD_EXTRA='skip_auto: no auto entry is called auto-x any more' \
+    -- --force --tests crates
+  expect "tiers only: exit 0" "$(code pack)" 0 "$(cat "$(out pack)")"
+  has "tiers only: verdict" "$(out pack)" "Verdict: pack"
+  has "tiers only: says what publishes" "$(out pack)" \
+    "Only the tiers would publish: a check stopped the play styles (the report says why)."
+  has "tiers only: the report" "$(out pack)" "skip_auto: no auto entry is called auto-x any more"
+  has "tiers only: the legs not run here" "$(out pack)" \
+    "Not run here: the old-loader legs (the run starts them after a publish or pack verdict)."
+  check "tiers only: clean" clean pack
 }
 
 # 15. The build script's own answers, from stubs committed in the clone.
@@ -654,8 +696,8 @@ lane() {
   ) < /dev/null > "$tmp/lane.$k" 2>&1 &
   set +m
 }
-lane 1 stop compile dirty rewrite away
-lane 2 same stale nolock wdir partial back
+lane 1 stop compile dirty rewrite away pack
+lane 2 same stale stalepack nolock wdir partial back
 lane 3 moved lock rev ssh alias
 lane 4 ahead stubs term hup int pushurl unread
 wait
