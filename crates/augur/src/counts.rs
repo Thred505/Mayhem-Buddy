@@ -104,9 +104,10 @@ mod tests {
 
     #[test]
     fn each_count_climbs_by_its_own_calls() {
-        // Only the Windows app counts: on Linux this test is the only caller.
+        // Only the Windows app counts, and the counts are process-wide: this test asserts bounds.
         let before = now();
-        let line = window_made(Made::Options);
+        let overlay = window_made(Made::Overlay);
+        let place = window_made(Made::PlaceBox);
         (0..2).for_each(|_| resized());
         (0..3).for_each(|_| passed());
         (0..4).for_each(|_| connected());
@@ -117,14 +118,19 @@ mod tests {
             after.passes - before.passes,
             after.connections - before.connections,
         );
-        assert_eq!(moved, (1, 2, 3, 4));
-        // The line's count is this window's: past the count before it, and no later than the count
-        // after (the counts are this run's, shared with other tests).
-        let total: u64 = line
-            .strip_prefix("Window made: Options; so far ")
-            .and_then(|rest| rest.split(' ').next())
-            .and_then(|n| n.parse().ok())
-            .unwrap_or_else(|| panic!("no count in {line:?}"));
-        assert!(before.windows < total && total <= after.windows, "{before:?} {total} {after:?}");
+        assert_eq!(moved, (2, 2, 3, 4));
+        // Each line names its own window, with its count: past the one before it, and no later than
+        // the count after.
+        let total = |line: &str, name: &str| -> u64 {
+            line.strip_prefix(&format!("Window made: {name}; so far "))
+                .and_then(|rest| rest.split(' ').next())
+                .and_then(|n| n.parse().ok())
+                .unwrap_or_else(|| panic!("no {name} count in {line:?}"))
+        };
+        let (first, second) = (total(&overlay, "the overlay"), total(&place, "the Place on screen box"));
+        assert!(
+            before.windows < first && first < second && second <= after.windows,
+            "{before:?} {first} {second} {after:?}"
+        );
     }
 }
