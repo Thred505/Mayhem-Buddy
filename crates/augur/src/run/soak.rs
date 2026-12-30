@@ -1924,7 +1924,10 @@ fn end_line_looks(line: &str) -> Vec<u32> {
         let n = part.strip_prefix(name).and_then(|n| n.trim_start().split([' ', ',']).next()?.parse().ok());
         n.unwrap_or_else(|| panic!("no looks for {name} in {line}"))
     });
-    looks.collect()
+    let looks: Vec<u32> = looks.collect();
+    // A part missing at the end: the zip stops at the shorter list.
+    assert_eq!(looks.len(), Trigger::ALL.len() + 1, "{line}");
+    looks
 }
 
 #[test]
