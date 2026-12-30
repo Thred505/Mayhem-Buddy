@@ -146,13 +146,16 @@ check "the markers pair up" bash -c "[[ \$(grep -c '^::stop-commands::' '$tmp/cm
 
 # 8. A good build writes the record of what it was made from, before the manifest; a failed one doesn't.
 want=$(cd "$tmp/clean/repo" && python3 -I scripts/data-action.py inputs)
-expect "the build wrote the inputs record" "$(cat "$tmp/clean/repo/data/sources/inputs.json")" "{\"inputs\": \"$want\"}"
+patch=$(jq -r .patch "$tmp/clean/repo/data/starter.json")
+seq=$(jq .aramhex_seq "$tmp/clean/repo/data/starter.json")
+expect "the build wrote the inputs record, with its pack's patch and seq" "$(cat "$tmp/clean/repo/data/sources/inputs.json")" \
+  "{\"inputs\": \"$want\", \"patch\": \"$patch\", \"aramhex_seq\": $seq}"
 check "the manifest has the record as written" grep -qx "$(cd "$tmp/clean/repo" && sha256sum data/sources/inputs.json)" "$tmp/clean/report/manifest.txt"
 check "a failed build leaves the record as committed" bash -c "cd '$tmp/fail/repo' && git diff --quiet -- data/sources/inputs.json"
 
 # 9. A build that changes nothing: with the record already right it is unchanged; with an old record the
 # record alone changes, and that publishes (the check would otherwise build again every day).
-mk settled && (cd "$tmp/settled/repo" && python3 -I scripts/data-action.py inputs --write data/sources/inputs.json &&
+mk settled && (cd "$tmp/settled/repo" && python3 -I scripts/data-action.py inputs --write data/sources/inputs.json --pack data/starter.json &&
   git add data && git -c user.name=t -c user.email=t@example.com commit -qm record --allow-empty)
 run settled FAKE_BUILD_SAME=1
 expect "nothing new, record right: same" "$(cat "$tmp/settled/report/same-as-before.txt")" same
@@ -171,6 +174,10 @@ run noseed
 expect "no record before the build: stop" "$(verdict noseed)" stop
 check "no record before the build: guard 5 names it" \
   grep -qx 'FAIL 5 only known files: new: ./sources/inputs.json' "$tmp/noseed/report/guards.txt"
+# A FAIL in the files mode doesn't keep the paths mode from running, and the guards' exit is still the FAIL's.
+check "no record before the build: the paths rows still print" bash -c "
+  grep -q '^PASS 5 only data/' '$tmp/noseed/report/guards.txt' && grep -q '^PASS 4 no deletion (git)' '$tmp/noseed/report/guards.txt'"
+expect "no record before the build: the guards exit 1" "$(cat "$tmp/noseed/report/guards.exit")" 1
 
 # 11. A script suite that fails on the new data stops the run, and the issue names the suite.
 mk suites && run suites FAKE_SUITES_EXIT=1
@@ -186,6 +193,52 @@ mk cargo && run cargo FAKE_TESTS_FAIL=1
 expect "failing Rust tests say stop" "$(verdict cargo)" stop
 check "the tests exit is cargo's" bash -c "[[ \$(cat '$tmp/cargo/report/tests.exit') == 101 ]]"
 check "the script suites didn't run" bash -c "! grep -qx script-tests '$tmp/cargo/cargo.log'"
+
+# 13. A judge stop on the play styles alone, with a new pack: the tiers publish alone, checked again as published.
+# Its temp dirs go in a TMPDIR of its own, which must be empty after (the EXIT trap runs on exit 0 too).
+SKIP='FAKE_BUILD_EXTRA=skip_auto: no auto entry is called auto-x any more'
+mk tiers && mkdir "$tmp/tiers/tmpdir" && run tiers FAKE_PACK=1 TMPDIR="$tmp/tiers/tmpdir" "$SKIP"
+expect "tiers alone: exit 0" "$(code tiers)" 0 "$(cat "$tmp/tiers/err.txt")"
+expect "tiers alone: pack" "$(verdict tiers)" pack "$(cat "$tmp/tiers/report/report.md" 2> /dev/null)"
+expect "tiers alone: only the pack changed" \
+  "$(cd "$tmp/tiers/repo" && git status --porcelain -- data | awk '{print $2}' | tr '\n' ' ')" "data/starter.json "
+check "tiers alone: the manifest is the published copy's" \
+  bash -c "cd '$tmp/tiers/repo' && sha256sum -c --quiet '$tmp/tiers/report/manifest.txt'"
+check "tiers alone: the second pass passed" \
+  bash -c "[[ \$(cat '$tmp/tiers/report/pack-guards.exit') == 0 && \$(cat '$tmp/tiers/report/pack-coverage.exit') == 0 && \$(cat '$tmp/tiers/report/pack-tests.exit') == 0 ]]"
+expect "tiers alone: two workspace test runs" "$(grep -c '^test --locked --workspace' "$tmp/tiers/cargo.log")" 2
+# Coverage counts a card as offered where it has tier data: the second run reads the published list, on the new pack.
+pub=$(cd "$tmp/tiers/repo" && git show HEAD:data/styles.json | sha256sum | cut -c1-64)
+expect "tiers alone: two coverage runs, the second on the published list" \
+  "$(grep '^cover ' "$tmp/tiers/cargo.log" | cut -d' ' -f2 | sed "s/^$pub\$/published/; t; s/.*/built/" | tr '\n' ' ')" \
+  "built published "
+check "tiers alone: pack-coverage.txt is the second coverage run's" cmp "$fix/coverage.txt" "$tmp/tiers/report/pack-coverage.txt"
+check "tiers alone: the subject" bash -c "head -1 '$tmp/tiers/report/body.txt' | grep -q '^Data: tiers for patch '"
+check "tiers alone: the list's record stays" bash -c "cd '$tmp/tiers/repo' && git diff --quiet -- data/sources"
+expect "tiers alone: no temp dir left" "$(ls -A "$tmp/tiers/tmpdir")" ""
+
+# 14. The second pass's tests fail: nothing publishes.
+mk tiers2 && run tiers2 FAKE_PACK=1 FAKE_TESTS_FAIL_SECOND=1 "$SKIP"
+expect "tiers, second tests fail: stop" "$(verdict tiers2)" stop
+check "tiers, second tests fail: named" grep -q 'the tests on the tiers-only data' "$tmp/tiers2/report/reasons.txt"
+
+# 14b. The second pass's coverage finds the published list overlapping on the new tiers: nothing publishes.
+mk tiers3 && run tiers3 FAKE_PACK=1 FAKE_COVER_FAIL_SECOND=1 "$SKIP"
+expect "tiers, second coverage fails: stop" "$(verdict tiers3)" stop
+check "tiers, second coverage fails: named" grep -q 'the coverage check on the tiers-only data exited' \
+  "$tmp/tiers3/report/reasons.txt"
+check "tiers, second coverage fails: its overlap holds the tiers" \
+  grep -qxF 'two star styles start on one card (pack-coverage.txt): OVERLAP Ashe: a ~ b' "$tmp/tiers3/report/reasons.txt"
+
+# 15. The same stop with the pack unchanged: a stop, one test run, no second pass.
+mk notiers && run notiers "$SKIP"
+expect "no new pack: stop" "$(verdict notiers)" stop
+check "no new pack: no second pass" bash -c "[[ ! -e '$tmp/notiers/report/pack-guards.exit' ]]"
+expect "no new pack: one workspace test run" "$(grep -c '^test --locked --workspace' "$tmp/notiers/cargo.log")" 1
+
+# 16. The key leaves out the pack's files.
+check "the key reads the tree without the pack" bash -c "cd '$tmp/clean/repo' && [[ \$(cat '$tmp/clean/report/key.txt') == \
+  \$(python3 -I scripts/data-action.py key --sources \"\$(cat '$tmp/clean/report/sources-before.txt')\" --tree \"\$(python3 -I scripts/data-action.py tree)\") ]]"
 
 printf 'data-build-and-check-test: %d passed, %d failed\n' "$passed" "$failed"
 ((failed == 0))

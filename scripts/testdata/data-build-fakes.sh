@@ -4,9 +4,12 @@
 #   data_build_fakes <dir> <fixture-dir>
 # The fake cargo logs each call to FAKE_LOG. On build: FAKE_MARKER (touched first), FAKE_CARGO_HOLD (waits
 # up to 30 s for that file), FAKE_COMPILE_FAIL, FAKE_PLACE_BIN (the fake build copied to
-# $CARGO_TARGET_DIR/release/augur-data). The fake build: FAKE_BUILD_EXTRA (a line), FAKE_BUILD_MARKER,
-# FAKE_BUILD_SLEEP, FAKE_REVIEW_FILE (target/card-text.md), FAKE_PUSH_PROBE with FAKE_PUSH_URL and FAKE_PUSH_OTHER
-# (pushes tried with REAL_GIT), FAKE_URL_DUMP, FAKE_BUILD_EXIT, FAKE_BUILD_FAIL, FAKE_BUILD_SAME.
+# $CARGO_TARGET_DIR/release/augur-data). On the coverage test it also logs "cover <sha256 of the styles.json it
+# read>"; FAKE_COVER_FAIL_SECOND (the second coverage run prints an overlap and fails). On the tests:
+# FAKE_TESTS_FAIL_SECOND (the second --workspace run fails), FAKE_TOUCH, FAKE_TESTS_FAIL. The fake build:
+# FAKE_BUILD_EXTRA (a line), FAKE_BUILD_MARKER, FAKE_BUILD_SLEEP, FAKE_REVIEW_FILE (target/card-text.md),
+# FAKE_PUSH_PROBE with FAKE_PUSH_URL and FAKE_PUSH_OTHER (pushes tried with REAL_GIT), FAKE_URL_DUMP,
+# FAKE_BUILD_EXIT, FAKE_BUILD_FAIL, FAKE_BUILD_SAME, FAKE_PACK (the pack's AramHex seq and version one up).
 data_build_fakes() {
   local fakes=$1 fix=$2
   mkdir -p "$fakes" || return 1
@@ -29,8 +32,14 @@ build)
   ;;
 test)
   if [[ \$* == *"--test coverage"* ]]; then
+    # The list this run read, so a case can tell which data/ each coverage run saw.
+    echo "cover \$(sha256sum < "\$COVER_DATA/styles.json" | cut -c1-64)" >> "\$FAKE_LOG"
     cp "$fix/coverage.txt" "\$COVER_OUT"
+    n=\$(grep -c -- '--test coverage' "\$FAKE_LOG")
+    if [[ -n \${FAKE_COVER_FAIL_SECOND:-} && \$n -ge 2 ]]; then echo "  OVERLAP Ashe: a ~ b" >> "\$COVER_OUT"; exit 101; fi
   elif [[ \$* == *"--workspace"* || \$* == *"-p augur-core"* || \$* == *"-p augur-data"* ]]; then
+    n=\$(grep -c -- '--workspace' "\$FAKE_LOG")
+    if [[ -n \${FAKE_TESTS_FAIL_SECOND:-} && \$n -ge 2 ]]; then echo "test result: FAILED. 0 passed; 1 failed"; exit 101; fi
     [[ -n \${FAKE_TOUCH:-} ]] && echo >> data/styles.json
     if [[ -n \${FAKE_TESTS_FAIL:-} ]]; then echo "test result: FAILED. 0 passed; 1 failed"; exit 101; fi
     echo "test result: ok. 1 passed"
@@ -100,6 +109,12 @@ open("data/styles.json", "w", encoding="utf-8").write(json.dumps(s, ensure_ascii
 b = bytearray(open("data/icons.bin", "rb").read())
 b[4:12] = struct.pack("<Q", v)
 open("data/icons.bin", "wb").write(b)
+import os
+if os.environ.get("FAKE_PACK"):
+    p = json.load(open("data/starter.json", encoding="utf-8"))
+    p["aramhex_seq"] += 1
+    p["version"] = p.get("version", 0) + 1
+    open("data/starter.json", "w", encoding="utf-8").write(json.dumps(p, indent=2) + "\n")
 PY
 FAKE
 cat > "$fakes/indexes.sh" << FAKE
