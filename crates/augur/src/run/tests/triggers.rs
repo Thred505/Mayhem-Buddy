@@ -672,6 +672,29 @@ fn hidden_cards_in_the_watch_keep_their_pace_through_a_death_learned_then() {
 }
 
 #[test]
+fn a_click_on_hidden_cards_just_before_a_death_s_first_look_leaves_that_look_at_1_s() {
+    let dir = logs_dir("triggers-click-before-death");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let past = hidden_past_their_looks(&mut r, &mut env, &ocr, t0);
+    env.build(3, true);
+    let died = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, past, died + 550);
+    // A click 0.6 s after the death is learned: a look at once, whose 0.2 s floor then goes with nothing
+    // holding.
+    env.clicks = vec![AWAY];
+    assert_eq!(looks_until(&mut r, &mut env, t0, died + 600, died + 850), vec![died + 600]);
+    assert_eq!(r.game.next_scan, None, "its floor gone");
+    // Another 0.9 s on, which the click's gap would hold to 1.1 s: the death's check still starts at 1 s.
+    env.clicks = vec![AWAY];
+    let seen = looks_until(&mut r, &mut env, t0, died + 900, died + 7_000);
+    assert_eq!(seen, every(died + 1_000, died + 6_000, 500), "gaps {:?}", gaps(&seen));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn level_21_owes_a_fifth_pick_and_its_pick_counts() {
     let dir = logs_dir("triggers-21");
     let ocr = Script(std::cell::RefCell::new(Vec::new()));
