@@ -331,7 +331,7 @@ fn start_row(scene: &Scene, set: &StartSet, held: &[i64], popular: bool) -> Opti
         built.push(id);
         let copy = built.iter().filter(|b| base_item(**b) == base_item(id)).count();
         if copies(held, id) < copy {
-            items.push(RowItem { item: Item { id, name: name.clone() }, owned: false });
+            items.push(RowItem { item: Item { id, name: name.clone() }, fourth: built.len() == 4 });
         }
     }
     items.truncate(ITEMS);
@@ -1052,6 +1052,24 @@ mod tests {
         let styles = starts_of(&[1036, 1042, 1056, 2022, 1052], &[1036, 1042, 1056, 2022, 3177]);
         let (c, more) = start_with_more(&scene(&pack, &styles, 1, &[1003], Some(&b)), &[]).unwrap();
         assert_eq!((c.rows.is_empty(), ids(&c.items), more), (true, vec![1036, 1042, 1056, 2022], 1));
+    }
+
+    #[test]
+    fn a_start_row_marks_the_copy_built_4th_as_the_copies_before_it_are_held() {
+        let (pack, b) = (sample_pack(), build(0.0, false));
+        // A hand-made list's popular set of five: two Daggers, Long Sword, Glowing Mote, Amplifying Tome.
+        let styles = starts_of(&[1042, 1042, 1036, 2022, 1052], &[1036, 3177]);
+        let s = scene(&pack, &styles, 1, &[1003], Some(&b));
+        let popular = |held: &[i64]| -> Vec<(i64, bool)> {
+            let c = start(&s, held).unwrap();
+            c.rows[1].items.iter().map(|i| (i.item.id, i.fourth)).collect()
+        };
+        assert_eq!(popular(&[]), vec![(1042, false), (1042, false), (1036, false), (2022, true)]);
+        assert_eq!(
+            popular(&[1042]),
+            vec![(1042, false), (1036, false), (2022, true), (1052, false)],
+            "a Dagger held: the Tome comes into view, the Mote keeps its gap"
+        );
     }
 
     #[test]

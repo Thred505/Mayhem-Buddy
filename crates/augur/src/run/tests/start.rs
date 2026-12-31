@@ -741,28 +741,24 @@ fn a_destiny_item_from_the_best_alone_is_marked_on_the_dead_and_start_lines() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A path row of `items`, each (id, name, owned), with `lift`.
-fn path_row(items: &[(i64, &str, bool)], lift: Option<i16>) -> PathRow {
-    let items =
-        items.iter().map(|&(id, name, owned)| RowItem { item: Item { id, name: name.into() }, owned });
+/// A path row of `items`, each (id, name), the one in 4th place built 4th, with `lift`.
+fn path_row(items: &[(i64, &str)], lift: Option<i16>) -> PathRow {
+    let items = (items.iter().enumerate())
+        .map(|(k, &(id, name))| RowItem { item: Item { id, name: name.into() }, fourth: k == 3 });
     PathRow { items: items.collect(), lift, popular: false }
 }
 
 #[test]
 fn the_dead_line_names_both_rows_with_their_lifts() {
     let unnamed = |id: i64| format!("item {id}");
-    let tail = [
-        (3085, "Runaan's Hurricane", false),
-        (3031, "Infinity Edge", false),
-        (3033, "Mortal Reminder", false),
-    ];
-    let row = |first: (i64, &'static str, bool), lift| {
+    let tail = [(3085, "Runaan's Hurricane"), (3031, "Infinity Edge"), (3033, "Mortal Reminder")];
+    let row = |first: (i64, &'static str), lift| {
         path_row(&[first].into_iter().chain(tail).collect::<Vec<_>>(), Some(lift))
     };
     let jinx = Dead {
         title: "Core build".into(),
         items: vec![3032, 3085, 3031, 3033],
-        rows: vec![row((3032, "Yun Tal Wildarrows", false), 34), row((6676, "The Collector", false), 25)],
+        rows: vec![row((3032, "Yun Tal Wildarrows"), 34), row((6676, "The Collector"), 25)],
     };
     assert_eq!(
         dead_line(&jinx, None, &Leans::default(), 0, unnamed),
@@ -770,7 +766,7 @@ fn the_dead_line_names_both_rows_with_their_lifts() {
          (+3.4%); or The Collector, Runaan's Hurricane, Infinity Edge, Mortal Reminder (+2.5%)"
     );
     // One row: no "; or". A lift below zero has a true minus.
-    let one = Dead { rows: vec![row((3032, "Yun Tal Wildarrows", false), -14)], ..jinx.clone() };
+    let one = Dead { rows: vec![row((3032, "Yun Tal Wildarrows"), -14)], ..jinx.clone() };
     assert_eq!(
         dead_line(&one, None, &Leans::default(), 0, unnamed),
         "Dead: Core build; buy Yun Tal Wildarrows, Runaan's Hurricane, Infinity Edge, Mortal Reminder \
@@ -779,26 +775,24 @@ fn the_dead_line_names_both_rows_with_their_lifts() {
 }
 
 #[test]
-fn the_dead_line_leaves_out_what_you_own_and_a_style_row_has_no_lift() {
+fn the_dead_line_says_all_owned_for_a_row_with_nothing_left_and_a_style_row_has_no_lift() {
     let unnamed = |id: i64| format!("item {id}");
-    let owned = Dead {
+    // A row with nothing left never shows; the log keeps "all owned" to flag one if it does.
+    let empty = Dead {
         title: "Core build".into(),
         items: vec![],
-        rows: vec![
-            path_row(&[(3118, "Malignance", true), (3089, "Rabadon's Deathcap", true)], Some(34)),
-            path_row(&[(6655, "Luden's Companion", false), (3089, "Rabadon's Deathcap", true)], Some(0)),
-        ],
+        rows: vec![path_row(&[], Some(34)), path_row(&[(6655, "Luden's Companion")], Some(0))],
     };
     assert_eq!(
-        dead_line(&owned, None, &Leans::default(), 0, unnamed),
+        dead_line(&empty, None, &Leans::default(), 0, unnamed),
         "Dead: Core build; buy all owned (+3.4%); or Luden's Companion (0.0%)"
     );
     let style = Dead {
         title: "Punch loop · haste 85 / 135".into(),
         items: vec![3118],
         rows: vec![
-            path_row(&[(3118, "Malignance", false)], None),
-            path_row(&[(6655, "Luden's Companion", false), (3089, "Rabadon's Deathcap", false)], Some(25)),
+            path_row(&[(3118, "Malignance")], None),
+            path_row(&[(6655, "Luden's Companion"), (3089, "Rabadon's Deathcap")], Some(25)),
         ],
     };
     assert_eq!(
@@ -815,8 +809,8 @@ fn the_dead_line_marks_weapon_of_destiny_s_item_on_the_first_row_only() {
         title: "Core build".into(),
         items: vec![3089, 3118],
         rows: vec![
-            path_row(&[(3089, "Rabadon's Deathcap", false), (3118, "Malignance", false)], Some(34)),
-            path_row(&[(6655, "Luden's Companion", false), (3089, "Rabadon's Deathcap", false)], Some(25)),
+            path_row(&[(3089, "Rabadon's Deathcap"), (3118, "Malignance")], Some(34)),
+            path_row(&[(6655, "Luden's Companion"), (3089, "Rabadon's Deathcap")], Some(25)),
         ],
     };
     assert_eq!(

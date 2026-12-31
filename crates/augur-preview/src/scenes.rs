@@ -429,7 +429,7 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
     // Corki after his first pick: the better-winning start, then the most played, popular.
     let start_rows = {
         let row = |items: &[(i64, &str)], lift: i16, popular: bool| PathRow {
-            items: items.iter().map(|(id, n)| RowItem { item: item(*id, n), owned: false }).collect(),
+            items: items.iter().map(|(id, n)| RowItem { item: item(*id, n), fourth: false }).collect(),
             lift: Some(lift),
             popular,
         };
@@ -525,29 +525,37 @@ pub fn combos(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
 }
 
 /// The expanded tracker with item path rows, dead at the shop: a style's items then a path; two
-/// paths; one path; owned items done; a lift near zero and a negative one; and Weapon of Destiny's
-/// item glowing, with its label, on a "+10.0%" row; its two items, the second glowing where it leads
-/// row 2. Every case at 1080p, and the two-path, owned and Destiny cases at 150 % and at 1440p too;
-/// Destiny's also at 1024x576, the floor, where only its ring fits. Returns how many.
+/// paths; one path; the rows after a buy, the 4th still set apart; a lift near zero and a negative
+/// one; and Weapon of Destiny's item glowing, with its label, on a "+10.0%" row; its two items, the
+/// second glowing where it leads row 2. Every case at 1080p, and the two-path, bought and Destiny
+/// cases at 150 % and at 1440p too; Destiny's also at 1024x576, the floor, where only its ring fits.
+/// Returns how many.
 pub fn paths(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
     let icons = Icons::decode(ICONS).expect("the built-in icons are valid");
-    let row = |items: &[(i64, bool)], lift: Option<i16>| PathRow {
-        items: items
-            .iter()
-            .map(|(id, owned)| RowItem { item: Item { id: *id, name: String::new() }, owned: *owned })
-            .collect(),
-        lift,
-        popular: false,
+    // Each item `n(id)`, or `f(id)` for the one built 4th; a row without an `f` built its 4th in 4th
+    // place.
+    let row = |items: &[(i64, bool)], lift: Option<i16>| {
+        let marked = items.iter().any(|(_, f)| *f);
+        PathRow {
+            items: (items.iter().enumerate())
+                .map(|(k, &(id, f))| RowItem {
+                    item: Item { id, name: String::new() },
+                    fourth: f || (k == 3 && !marked),
+                })
+                .collect(),
+            lift,
+            popular: false,
+        }
     };
-    let (n, d) = (|id| (id, false), |id| (id, true));
+    let (n, f) = (|id| (id, false), |id| (id, true));
     let block = |title: &str, rows: Vec<PathRow>| Combo {
         title: title.into(),
         star: false,
         track: None,
         condition: None,
         tip: None,
-        // The first row's items you don't own, as the model gives them.
-        items: rows[0].items.iter().filter(|i| !i.owned).map(|i| i.item.clone()).collect(),
+        // The first row's items, as the model gives them.
+        items: rows[0].items.iter().map(|i| i.item.clone()).collect(),
         rows,
         expanded: true,
         destiny: false,
@@ -600,13 +608,10 @@ pub fn paths(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
         ),
         ("one", block("Core build", vec![row(&[n(2503), n(4645), n(3089), n(3135)], Some(20))])),
         (
-            "owned",
+            "bought",
             block(
                 "Core build",
-                vec![
-                    row(&[d(3084), d(3083), n(2501), n(6665)], Some(59)),
-                    row(&[d(3084), n(3748), n(3071), n(3053)], Some(30)),
-                ],
+                vec![row(&[n(2501), f(6665)], Some(59)), row(&[n(3748), n(3071), f(3053)], Some(30))],
             ),
         ),
         (
@@ -614,8 +619,8 @@ pub fn paths(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
             block(
                 "Core build",
                 vec![
-                    row(&[d(6672), n(3085), n(3031), n(2523)], Some(6)),
-                    row(&[d(6672), n(3031), n(3036), n(2523)], Some(-14)),
+                    row(&[n(3085), n(3031), f(2523)], Some(6)),
+                    row(&[n(3031), n(3036), f(2523)], Some(-14)),
                 ],
             ),
         ),
@@ -632,7 +637,7 @@ pub fn paths(out: &Path, faces: impl Fn() -> UiFaces) -> usize {
     let mut shown = 0;
     for (name, combo) in &cases {
         for (size, w, h, ppp) in sizes {
-            if !size.is_empty() && !matches!(*name, "two" | "owned" | "destiny" | "destiny-two") {
+            if !size.is_empty() && !matches!(*name, "two" | "bought" | "destiny" | "destiny-two") {
                 continue;
             }
             if size == "-576p" && !matches!(*name, "destiny" | "destiny-two") {

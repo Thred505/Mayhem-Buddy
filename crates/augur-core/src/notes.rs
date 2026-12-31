@@ -755,7 +755,8 @@ impl Scene<'_> {
         let style = self.active().filter(left).map(|_| {
             let items = (self.items_left().into_iter())
                 .filter_map(|id| Some(Item { id, name: self.styles.items.get(&id)?.clone() }))
-                .map(|item| RowItem { item, owned: false });
+                .enumerate()
+                .map(|(k, item)| RowItem { item, fourth: k == 3 });
             PathRow { items: items.collect(), lift: None, popular: false }
         });
         let destiny = self.destiny();
@@ -929,10 +930,9 @@ pub struct Leans {
     pub led: Option<Family>,
 }
 
-/// A row's items you don't own, in order: what the `Dead:` line names after "buy", and what two rows
-/// are compared by (`same_to_buy`).
+/// A row's items, all of them to buy (a row holds nothing you own).
 pub(crate) fn still_to_buy(row: &PathRow) -> impl Iterator<Item = i64> + '_ {
-    row.items.iter().filter(|i| !i.owned).map(|i| i.item.id)
+    row.items.iter().map(|i| i.item.id)
 }
 
 /// Whether two rows leave the same items to buy (`still_to_buy`) in any order, each copy counted: one
@@ -2904,6 +2904,22 @@ mod tests {
     }
 
     #[test]
+    fn a_style_s_row_of_four_marks_its_4th_as_a_path_row_does() {
+        let pack = sample_pack();
+        let mut styles = fixtures::styles();
+        let jinx = styles.champions[&222].clone();
+        let wukong = styles.champions.get_mut(&62).unwrap();
+        (wukong.paths, wukong.fourth, wukong.core_items) = (jinx.paths, jinx.fourth, vec![3118, 4005, 4628]);
+        let rows = scene(&pack, &styles, 62, &[1002], Some(&dead_owning(&[]))).rows();
+        let marks: Vec<(i64, bool)> = rows[0].items.iter().map(|i| (i.item.id, i.fourth)).collect();
+        assert_eq!(
+            marks,
+            vec![(4629, false), (3118, false), (4005, false), (4628, true)],
+            "Cosmic Drive, his style's own, then his core build"
+        );
+    }
+
+    #[test]
     fn a_style_whose_own_items_are_all_owned_gives_the_first_row_to_the_best_path() {
         let pack = sample_pack();
         let mut styles = fixtures::styles();
@@ -3282,25 +3298,22 @@ mod tests {
 
     #[test]
     fn rows_say_the_same_with_the_same_items_left_in_any_order_each_copy_counted() {
-        let row = |items: &[(i64, bool)]| PathRow {
-            items: (items.iter())
-                .map(|&(id, owned)| RowItem { item: Item { id, name: String::new() }, owned })
+        let row = |ids: &[i64]| PathRow {
+            items: (ids.iter())
+                .map(|&id| RowItem { item: Item { id, name: String::new() }, fourth: false })
                 .collect(),
             lift: None,
             popular: false,
         };
-        let abc = row(&[(1, false), (2, false), (3, false)]);
-        assert!(same_to_buy(&abc, &row(&[(3, false), (1, false), (2, false)])), "another order");
-        let owned = row(&[(9, true), (1, false), (2, false)]);
-        assert!(same_to_buy(&owned, &row(&[(2, false), (1, false)])), "what you own is left out");
-        let (two_ones, two_twos) =
-            (row(&[(1, false), (1, false), (2, false)]), row(&[(1, false), (2, false), (2, false)]));
+        let abc = row(&[1, 2, 3]);
+        assert!(same_to_buy(&abc, &row(&[3, 1, 2])), "another order");
+        let (two_ones, two_twos) = (row(&[1, 1, 2]), row(&[1, 2, 2]));
         assert!(!same_to_buy(&two_ones, &two_twos), "each copy counts");
-        assert!(same_to_buy(&two_ones, &row(&[(1, false), (2, false), (1, false)])));
-        assert!(!same_to_buy(&row(&[(1, false), (2, false)]), &abc), "one item fewer");
-        assert!(!same_to_buy(&abc, &row(&[(1, false), (2, false)])), "one item more");
-        assert!(same_to_buy(&row(&[(1, true)]), &row(&[])), "both all owned");
-        let (one_four, two_three) = (row(&[(1, false), (4, false)]), row(&[(2, false), (3, false)]));
+        assert!(same_to_buy(&two_ones, &row(&[1, 2, 1])));
+        assert!(!same_to_buy(&row(&[1, 2]), &abc), "one item fewer");
+        assert!(!same_to_buy(&abc, &row(&[1, 2])), "one item more");
+        assert!(same_to_buy(&row(&[]), &row(&[])), "both empty");
+        let (one_four, two_three) = (row(&[1, 4]), row(&[2, 3]));
         assert!(!same_to_buy(&one_four, &two_three), "as many items with the same sum: other items");
     }
 

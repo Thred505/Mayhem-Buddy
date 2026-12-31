@@ -2,7 +2,7 @@
 //! then sans lines (how far along you are with the number a size up in the state's color, the rank
 //! to hold in violet italic beside a margin rule, a style's tip), then the items as icons, or
 //! expanded one per row with its name (a quiet "×2" after a starting item to buy twice), or as item
-//! path rows (four icons, an owned one dimmed with a ✓, and the path's ± after them, a quiet "popular"
+//! path rows (four icons of the items you don't own yet, and the path's ± after them, a quiet "popular"
 //! after the Start's most-played row). On the death screen the Weapon of Destiny item's icon (the
 //! first, or row 1's first) glows red, with "Destiny" under it in red; on the Start, quiet.
 //! On an edgeless elliptical shade; every effect is plain egui, with no blur.
@@ -66,13 +66,6 @@ const LEAD_RATE_GAP: f32 = 6.0;
 const GLOW: [u8; 3] = [255, 82, 43];
 /// A path row's ± is teal from +1.0, red from −1.0 and quiet between, in tenths of a point.
 const NEAR_ZERO: i16 = 10;
-/// An owned item on a path row: the icon under black at 150 / 255, and a ✓ 12 px across, 2 px inside
-/// its lower-right corner, drawn as a 4 px outline-ink stroke under a 2 px teal one.
-const DONE_DIM: u8 = 150;
-const CHECK: f32 = 12.0;
-const CHECK_IN: f32 = 2.0;
-const CHECK_POINTS: [Vec2; 3] = [vec2(0.0, 0.55), vec2(0.38, 0.92), vec2(1.0, 0.12)];
-const CHECK_WIDTH: (f32, f32) = (4.0, 2.0);
 /// The word before row 2.
 const OR: &str = "or";
 /// A pip's underlay reaches this far past it all round (1080p px, kept at its size as outlines are).
@@ -83,8 +76,8 @@ const PIP_DROP: f32 = 2.0;
 const PIP_RING: f32 = 2.2;
 /// After the Start's most-played row's ±, beside a better-winning row.
 const POPULAR: &str = " popular";
-/// The item icons' corners, an owned item's dimming under them, and the glow's (each step out, one
-/// more: exact at 1 pixel per point, as egui rounds corners to whole points).
+/// The item icons' corners, and the glow's (each step out, one more: exact at 1 pixel per point, as
+/// egui rounds corners to whole points).
 const CORNER: f32 = 3.0;
 
 /// Paint `combo` on `painter`, the overlay window's, at the scale of the game under it, at today's
@@ -248,8 +241,8 @@ fn glow(painter: &Painter, icon: Rect, step: f32, ks: std::ops::Range<usize>, s:
     }
 }
 
-/// A path row: its icons (an owned one done; with `glow_first`, the first glowing: its ring drawn
-/// before the next icon, its halo after the row's icons, short of the next icon's picture), its ±
+/// A path row: its icons (with `glow_first`, the first glowing: its ring drawn before the next
+/// icon, its halo after the row's icons, short of the next icon's picture), its ±
 /// ("+3.4%", the "%" quiet, then a quiet "popular"
 /// on the Start's most-played row) and, on row 2, a quiet
 /// "or" against its box's right edge. No plate, box or keyline.
@@ -263,16 +256,13 @@ fn path_row(
 ) {
     let mut halo = None;
     for (k, (item, rect)) in row.items.iter().zip(&at.icons).enumerate() {
-        // An item without an icon leaves its slot blank, owned or not.
+        // An item without an icon leaves its slot blank.
         if let Some(texture) = icons.texture(painter.ctx(), item.item.id) {
             icon(painter, *rect, texture, CORNER, s);
-            if k == 0 && glow_first && !item.owned {
+            if k == 0 && glow_first {
                 let (step, n) = glow_steps(*rect, at.icons.get(1).copied(), s);
                 glow(painter, *rect, step, 0..1, s);
                 halo = Some((*rect, step, n));
-            }
-            if item.owned {
-                done(painter, *rect, s);
             }
         }
     }
@@ -306,18 +296,6 @@ fn lift_color(tenths: i16) -> Color32 {
     } else {
         QUIET
     }
-}
-
-/// An owned item's mark over its icon in `rect`: the icon dimmed, and a ✓ inside its lower-right
-/// corner.
-fn done(painter: &Painter, rect: Rect, s: Scale) {
-    painter.add(RectShape::filled(rect, s.len(CORNER), Color32::from_black_alpha(DONE_DIM)));
-    let side = s.len(CHECK);
-    let at = rect.right_bottom() - Vec2::splat(side + s.len(CHECK_IN));
-    let points: Vec<Pos2> = CHECK_POINTS.iter().map(|p| at + *p * side).collect();
-    let (under, over) = CHECK_WIDTH;
-    painter.add(Shape::line(points.clone(), Stroke::new(s.len(under), OUTLINE)));
-    painter.add(Shape::line(points, Stroke::new(s.len(over), REACHED)));
 }
 
 /// A sans section: `font` in `color`, on rows `row` high.
@@ -1645,17 +1623,10 @@ mod tests {
         let mut named = ashe(true);
         named.destiny = true;
         named.items[0] = horizon;
-        let mut owned = jinx();
-        owned.destiny = true;
-        owned.rows[0].items[0].owned = true;
-        for c in [paths, named, owned] {
+        for c in [paths, named] {
             let shapes = painted(&c, 1.0);
             let p = place::combo(&c, 0, Scale::new(1080, 1.0));
-            assert!(
-                glows(&shapes).is_empty(),
-                "{} rows: no glow on a blank slot or an owned item",
-                c.rows.len()
-            );
+            assert!(glows(&shapes).is_empty(), "{} rows: no glow on a blank slot", c.rows.len());
             let label = line(&shapes, "Destiny");
             assert_eq!((label.pos, label.override_text_color), (p.destiny.unwrap().min, Some(INK)));
         }
@@ -1836,12 +1807,11 @@ mod tests {
         );
     }
 
-    /// A path row of `ids` (each with whether you own it) and its lift.
-    fn row(items: &[(i64, bool)], lift: Option<i16>) -> PathRow {
+    /// A path row of `ids`, the one in 4th place built 4th, and its lift.
+    fn row(ids: &[i64], lift: Option<i16>) -> PathRow {
         use augur_core::builds::RowItem;
-        let items = items
-            .iter()
-            .map(|(id, owned)| RowItem { item: Item { id: *id, name: String::new() }, owned: *owned });
+        let items = (ids.iter().enumerate())
+            .map(|(k, id)| RowItem { item: Item { id: *id, name: String::new() }, fourth: k == 3 });
         PathRow { items: items.collect(), lift, popular: false }
     }
 
@@ -1849,29 +1819,8 @@ mod tests {
     fn jinx() -> Combo {
         let mut c = ashe(true);
         (c.title, c.track, c.condition) = ("Core build".into(), None, None);
-        let first = [(3032, false), (3085, false), (3031, false), (2523, false)];
-        let second = [(6676, false), (3085, false), (3031, false), (2523, false)];
-        c.rows = vec![row(&first, Some(34)), row(&second, Some(25))];
+        c.rows = vec![row(&[3032, 3085, 3031, 2523], Some(34)), row(&[6676, 3085, 3031, 2523], Some(25))];
         c
-    }
-
-    /// A stroke's one colour.
-    fn solid(mode: &egui::epaint::ColorMode) -> Color32 {
-        match mode {
-            egui::epaint::ColorMode::Solid(c) => *c,
-            _ => Color32::TRANSPARENT,
-        }
-    }
-
-    /// The ✓ strokes: the line paths, in paint order.
-    fn checks(shapes: &[Shape]) -> Vec<&egui::epaint::PathShape> {
-        shapes
-            .iter()
-            .filter_map(|s| match s {
-                Shape::Path(p) if !p.closed => Some(p),
-                _ => None,
-            })
-            .collect()
     }
 
     #[test]
@@ -1884,7 +1833,27 @@ mod tests {
         assert!(pictures(&shapes).iter().all(|r| r.corner_radius.nw == CORNER as u8));
         let texts: Vec<&str> = lines(&shapes).iter().map(|t| t.galley.text()).collect();
         assert_eq!(texts, vec!["Core build", "+3.4%", "+2.5%", "or"], "no item names");
-        assert!(checks(&shapes).is_empty(), "nothing owned, nothing done");
+    }
+
+    #[test]
+    fn no_path_row_draws_a_dark_cover_over_an_icon() {
+        // Every icon has a dark drop shadow under it; a cover is the icon's own rect, untextured, drawn
+        // after its picture.
+        let mut found = 0;
+        for c in fight_combos() {
+            let shapes = painted(&c, 1.0);
+            let p = place::combo(&c, 0, Scale::new(1080, 1.0));
+            for icon in p.rows.iter().flat_map(|r| &r.icons) {
+                let rect = |s: &Shape, textured: bool| match s {
+                    Shape::Rect(r) => r.rect == *icon && r.brush.is_some() == textured,
+                    _ => false,
+                };
+                let Some(at) = shapes.iter().position(|s| rect(s, true)) else { continue };
+                found += 1;
+                assert!(!shapes[at + 1..].iter().any(|s| rect(s, false)), "{}: a cover on {icon:?}", c.title);
+            }
+        }
+        assert!(found > 0, "the rows' pictures are found");
     }
 
     #[test]
@@ -1927,7 +1896,7 @@ mod tests {
     #[test]
     fn a_style_row_draws_its_icons_and_no_number() {
         let mut c = jinx();
-        c.rows[0] = row(&[(4629, false), (3118, false)], None);
+        c.rows[0] = row(&[4629, 3118], None);
         let shapes = painted(&c, 1.0);
         let texts: Vec<&str> = lines(&shapes).iter().map(|t| t.galley.text()).collect();
         assert_eq!(texts, vec!["Core build", "+2.5%", "or"]);
@@ -1935,38 +1904,6 @@ mod tests {
             let p = place::combo(&c, 0, Scale::new(1080, 1.0));
             p.rows[0].icons.clone()
         });
-    }
-
-    #[test]
-    fn an_owned_item_is_dimmed_with_a_teal_check_inside_its_lower_right_corner() {
-        let mut c = jinx();
-        c.rows[0].items[1].owned = true;
-        let shapes = painted(&c, 1.0);
-        let at = place::combo(&c, 0, Scale::new(1080, 1.0)).rows[0].icons[1];
-        let dims: Vec<&RectShape> = shapes
-            .iter()
-            .filter_map(|s| match s {
-                Shape::Rect(r) if r.brush.is_none() && r.fill == Color32::from_black_alpha(150) => Some(r),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(dims.len(), 1);
-        assert_eq!((dims[0].rect, dims[0].corner_radius.nw), (at, CORNER as u8));
-        let strokes: Vec<(f32, Color32)> =
-            checks(&shapes).iter().map(|p| (p.stroke.width, solid(&p.stroke.color))).collect();
-        let (under, over) = CHECK_WIDTH;
-        assert_eq!(strokes, vec![(under, OUTLINE), (over, REACHED)], "the underlay, then the teal");
-        let corner = at.right_bottom() - Vec2::splat(CHECK + CHECK_IN);
-        let expect = CHECK_POINTS.map(|v| corner + v * CHECK);
-        for (got, want) in checks(&shapes)[1].points.iter().zip(expect) {
-            assert!((*got - want).length() < 0.01, "{got:?} {want:?}");
-        }
-        for check in checks(&shapes) {
-            assert!(
-                at.expand(0.01).contains_rect(Shape::Path(check.clone()).visual_bounding_rect()),
-                "inside"
-            );
-        }
     }
 
     #[test]
@@ -1990,10 +1927,7 @@ mod tests {
     fn start_two() -> Combo {
         let mut c = jinx();
         c.title = "Start".into();
-        c.rows = vec![
-            row(&[(1036, false), (3177, false)], Some(28)),
-            row(&[(1042, false), (1042, false)], Some(4)),
-        ];
+        c.rows = vec![row(&[1036, 3177], Some(28)), row(&[1042, 1042], Some(4))];
         c.rows[1].popular = true;
         c
     }
@@ -2018,7 +1952,7 @@ mod tests {
     fn popular_fits_its_line_box_after_four_icons_at_any_lift() {
         for ppp in [1.0, 1.5] {
             let mut c = start_two();
-            c.rows[1] = row(&[(1036, false), (1036, false), (1042, false), (3177, false)], Some(-327));
+            c.rows[1] = row(&[1036, 1036, 1042, 3177], Some(-327));
             c.rows[1].popular = true;
             let shapes = painted(&c, ppp);
             let t = line(&shapes, "\u{2212}32.7% popular");
@@ -2054,21 +1988,6 @@ mod tests {
     }
 
     #[test]
-    fn an_owned_item_without_an_icon_gets_no_done_mark_on_its_blank_slot() {
-        let mut c = jinx();
-        c.rows[0].items[1].item = Item { id: 4628, name: "Horizon Focus".into() };
-        c.rows[0].items[1].owned = true;
-        let shapes = painted(&c, 1.0);
-        assert!(checks(&shapes).is_empty(), "no ✓");
-        let dims = shapes.iter().filter(|s| {
-            matches!(s, Shape::Rect(r) if r.brush.is_none() && r.fill == Color32::from_black_alpha(DONE_DIM))
-        });
-        assert_eq!(dims.count(), 0, "no dim square");
-        c.rows[0].items[1].item.id = 3085;
-        assert_eq!(checks(&painted(&c, 1.0)).len(), 2, "with its icon, the ✓ and its underlay");
-    }
-
-    #[test]
     fn the_widest_lift_fits_its_box_and_destiny_sits_under_row_ones_first_icon() {
         for ppp in [1.0, 1.5] {
             let mut c = jinx();
@@ -2084,7 +2003,7 @@ mod tests {
     #[test]
     fn the_type_is_70_percent_and_no_text_is_under_12_px_at_1080p() {
         assert_eq!((TITLE, BODY, NUMBER, LABEL), (20.0, 13.0, 16.0, 12.0), "before: 28, 18, 23, 16");
-        assert_eq!((STAR, CHECK, CHECK_IN, CHECK_WIDTH, CORNER), (12.0, 12.0, 2.0, (4.0, 2.0), 3.0));
+        assert_eq!((STAR, CORNER), (12.0, 3.0));
         let mut paths = jinx();
         (paths.destiny, paths.star, paths.rows[1].lift) = (true, true, Some(-14));
         let mut chain = ashe(false);
@@ -2107,7 +2026,8 @@ mod tests {
         };
         let mut icons = icons();
         let mut combo = jinx();
-        combo.rows[1].items[0].owned = true;
+        // Row 2 after Runaan's Hurricane is bought: the same five items' icons, its 4th still set apart.
+        combo.rows[1].items.remove(1);
         let mut frame = || {
             let mut out = ctx
                 .run_ui(input.clone(), |ui| paint(ui.painter(), &combo, Scale::new(1080, 1.0), &mut icons));
@@ -2267,7 +2187,7 @@ mod tests {
     /// Every shape the fight's tracker takes: compact and expanded, a chain cut after its last
     /// whole pick, one whose first pick fits only without its "…", and one with no picks, a ✦
     /// with Destiny, a tip on two rows and on one, a title too long, every colour, the Start (also
-    /// Weapon of Destiny's), path rows with an owned item and an empty slot.
+    /// Weapon of Destiny's), path rows after a buy and with an empty slot.
     fn fight_combos() -> Vec<Combo> {
         let needs = |picks: &[&str], progress| {
             Some(Track::Needs { picks: picks.iter().map(|p| p.to_string()).collect(), progress })
@@ -2298,8 +2218,9 @@ mod tests {
             target: "255".into(),
             progress: Progress::Reached,
         });
-        let mut owned = jinx();
-        (owned.rows[0].items[1].owned, owned.destiny, owned.rows[1].lift) = (true, true, Some(-14));
+        let mut bought = jinx();
+        bought.rows[0].items.remove(1);
+        (bought.destiny, bought.rows[1].lift) = (true, Some(-14));
         let mut blank = jinx();
         blank.rows[0].items[1].item = Item { id: 4628, name: "Horizon Focus".into() };
         let part = Item { id: 3032, name: "Yun Tal Wildarrows".into() };
@@ -2320,7 +2241,7 @@ mod tests {
             start_two(),
             destiny_start,
             jinx(),
-            owned,
+            bought,
             blank,
         ]
     }
@@ -2476,7 +2397,7 @@ mod tests {
         // Its type is floored at 10 px below 85 %, so the box shrinks faster than the line: 75 % is
         // the tightest.
         let mut c = start_two();
-        c.rows[1] = row(&[(1036, false), (1036, false), (1042, false), (3177, false)], Some(-327));
+        c.rows[1] = row(&[1036, 1036, 1042, 3177], Some(-327));
         c.rows[1].popular = true;
         for size in (75..=145).step_by(5) {
             let s = Scale::new(1080, 1.0).sized(size);

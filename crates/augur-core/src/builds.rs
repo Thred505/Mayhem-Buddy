@@ -44,14 +44,14 @@ pub fn named(styles: &StylePack, id: i64) -> bool {
     styles.items.contains_key(&id) && !BOOTS.contains(&base_item(id))
 }
 
-/// One item of a path row, and whether you own it (the expanded tracker draws it done).
+/// An item of a path row, one you don't own yet.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RowItem {
     /// The item, with its name from the list.
     pub item: Item,
-    /// Whether you own it (by `list_id`: a copy or a transformed item is the one you bought): the
-    /// expanded tracker draws it done.
-    pub owned: bool,
+    /// It was built into the row's 4th place (names only, before what you own dropped out), so the
+    /// expanded tracker keeps the wider gap before it.
+    pub fourth: bool,
 }
 
 /// One row of the expanded tracker: a measured path (its 3 items in order, then a 4th) or a
@@ -233,10 +233,11 @@ pub fn measured(
         .into_iter()
         .chain(last)
         .filter(shows)
-        .filter(|id| !owned.contains(id))
-        .filter_map(|id| {
+        .enumerate()
+        .filter(|(_, id)| !owned.contains(id))
+        .filter_map(|(k, id)| {
             let item = Item { id, name: styles.items.get(&id)?.clone() };
-            Some(RowItem { item, owned: false })
+            Some(RowItem { item, fourth: k == 3 })
         })
         .collect();
     PathRow { items, lift: Some(path.lift), popular: false }
@@ -576,6 +577,23 @@ mod tests {
         let all = row(&[3032, 3085, 3031, 2523, 3033, 3036]);
         assert!(all.items.is_empty(), "the path and every 4th owned: nothing left");
         assert_eq!(all.lift, Some(34), "the path keeps its lift");
+    }
+
+    fn fourths(row: &PathRow) -> Vec<bool> {
+        row.items.iter().map(|i| i.fourth).collect()
+    }
+
+    #[test]
+    fn the_4th_stays_marked_as_the_items_before_it_are_bought() {
+        let styles = styles();
+        let jinx = &styles.champions[&222];
+        let row = |owned: &[i64]| measured(&styles, &jinx.paths[0], &jinx.fourth, owned, None);
+        assert_eq!(fourths(&row(&[])), vec![false, false, false, true]);
+        assert_eq!(fourths(&row(&[3032, 2523])), vec![false, false, true], "Mortal Reminder, now 3rd");
+        assert_eq!(fourths(&row(&[3032, 3085, 3031])), vec![true], "alone");
+        let nameless = fixtures::fourth(&[(2523, 22)]);
+        let row = measured(&styles, &path([3032, 9999, 3031], 34), &nameless, &[], None);
+        assert_eq!(fourths(&row), vec![false, false, false], "built 3rd (a nameless item): no gap, as today");
     }
 
     #[test]

@@ -25,7 +25,7 @@ its items your starting gold buys.
 
 **Items to buy.** While you're dead, the tracker shows two item paths for your champion (three
 finished items, then a fourth), each with how much more its games win than the champion's average,
-and follows what you've bought. When your picks lean to one of the champion's builds (AP, AD or Tank),
+and follows what you've bought, leaving out what you own. When your picks lean to one of the champion's builds (AP, AD or Tank),
 that build's best path comes first; a play style's own items come first while any are left to buy. With
 Weapon of Destiny, its item leads: the item built most with it and AramMeta's best item held with it
 are both offered, once when they're the same.

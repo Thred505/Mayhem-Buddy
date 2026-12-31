@@ -179,13 +179,12 @@ fn tracker_scene(item_ids: &[i64], haste: u32, expanded: bool) -> Overlay {
     }
 }
 
-/// The tracker while dead with two path rows of `item_ids`, +3.4 and −1.4, the first row's first item
-/// owned.
+/// The tracker while dead with two path rows of `item_ids`, +3.4 and −1.4.
 fn paths_scene(item_ids: &[i64]) -> Overlay {
     let mut overlay = tracker_scene(item_ids, 85, true);
     let row = |lift: i16| PathRow {
         items: (item_ids.iter().enumerate())
-            .map(|(k, id)| RowItem { item: Item { id: *id, name: String::new() }, owned: k == 0 && lift > 0 })
+            .map(|(k, id)| RowItem { item: Item { id: *id, name: String::new() }, fourth: k == 3 })
             .collect(),
         lift: Some(lift),
         popular: false,

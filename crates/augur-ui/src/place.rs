@@ -304,7 +304,7 @@ pub const COMBO_DESTINY_ROW: f32 = COMBO_DESTINY.1;
 const PART_ICON: f32 = 22.0;
 const PART_NAME_GAP: f32 = 6.0;
 /// Path rows: the first 1 px under where the first item row would be, 7 px apart; icons 4 px apart,
-/// the 4th 10 px after the 3rd.
+/// 10 px before the row's 4th (`RowItem::fourth`), wherever it sits.
 const COMBO_ROW_GAP: f32 = 7.0;
 const COMBO_ROW_FIRST: f32 = 1.0;
 const COMBO_ROW_ICON_GAP: f32 = 4.0;
@@ -424,10 +424,10 @@ fn stack_combo(c: &Combo, tip_lines: usize, s: Scale, spot: Pos2, title: f32, fr
             let side = s.len(COMBO_ICON);
             let mut x = inset;
             let mut row_icons = Vec::new();
-            for (i, _) in path.items.iter().enumerate() {
-                x += s.len(match i {
-                    0 => 0.0,
-                    3 => COMBO_ROW_FOURTH_GAP,
+            for (i, item) in path.items.iter().enumerate() {
+                x += s.len(match (i, item.fourth) {
+                    (0, _) => 0.0,
+                    (_, true) => COMBO_ROW_FOURTH_GAP,
                     _ => COMBO_ROW_ICON_GAP,
                 });
                 row_icons.push(Rect::from_min_size(pos2(x, r.top()), Vec2::splat(side)));
@@ -610,7 +610,7 @@ pub(crate) static LARGEST: LazyLock<[Combo; 2]> = LazyLock::new(|| {
         destiny_ids: vec![],
     };
     let row = || PathRow {
-        items: (0..ITEMS as i64).map(|id| RowItem { item: item(id), owned: false }).collect(),
+        items: (0..ITEMS as i64).map(|id| RowItem { item: item(id), fourth: id == 3 }).collect(),
         lift: Some(0),
         popular: false,
     };
@@ -1325,12 +1325,12 @@ mod tests {
         Rect::from_min_max(pos2(left, middle - h / 2.0), pos2(right, middle + h / 2.0))
     }
 
-    /// A path row of `ids`, none owned.
+    /// A path row of `ids`, the one in 4th place built 4th.
     fn path_row(ids: &[i64], lift: Option<i16>) -> augur_core::builds::PathRow {
         use augur_core::builds::{PathRow, RowItem};
         use augur_core::overlay::Item;
-        let items =
-            ids.iter().map(|id| RowItem { item: Item { id: *id, name: String::new() }, owned: false });
+        let items = (ids.iter().enumerate())
+            .map(|(k, id)| RowItem { item: Item { id: *id, name: String::new() }, fourth: k == 3 });
         PathRow { items: items.collect(), lift, popular: false }
     }
 
@@ -1400,6 +1400,18 @@ mod tests {
         assert_eq!((p.rows[1].icons.len(), p.rows[1].icons[2].right()), (3, third));
         assert_eq!(p.rows[1].lift.left(), third + COMBO_LIFT_GAP);
         assert_eq!(p.rows[0].lift.left(), p.rows[0].icons[3].right() + COMBO_LIFT_GAP);
+    }
+
+    #[test]
+    fn the_4th_keeps_its_wider_gap_wherever_it_sits_and_nothing_else_gets_one() {
+        let mut c = ashe(true);
+        let mut bought = path_row(&[3031, 2523], Some(34));
+        bought.items[1].fourth = true;
+        c.rows = vec![bought, path_row(&[3085, 3031], Some(25))];
+        let p = combo(&c, 0, Scale::new(1080, 1.0));
+        let gap = |r: &RowPlace| r.icons[1].left() - r.icons[0].right();
+        assert!((gap(&p.rows[0]) - COMBO_ROW_FOURTH_GAP).abs() < 1e-3, "the 4th, 2nd now");
+        assert!((gap(&p.rows[1]) - COMBO_ROW_ICON_GAP).abs() < 1e-3, "two path items");
     }
 
     #[test]

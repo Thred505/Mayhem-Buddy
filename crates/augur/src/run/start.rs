@@ -293,13 +293,14 @@ fn game_clock(into: Duration) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-/// Path rows as the logs write them: each row's items you don't own (`all owned` when none are left),
-/// with a measured row's ± ("(+3.4%)", or "(+0.4%, popular)" for the Start's popular row), the second
-/// row after "; or". `item` names each item, given its row.
+/// Path rows as the logs write them: each row's items, all of them to buy (`all owned` for a row with
+/// none, which never shows: the log keeps the words to flag one if it does), with a measured row's ±
+/// ("(+3.4%)", or "(+0.4%, popular)" for the Start's popular row), the second row after "; or". `item`
+/// names each item, given its row.
 fn rows_text(rows: &[PathRow], item: impl Fn(usize, &RowItem) -> String) -> String {
     let rows: Vec<String> = (rows.iter().enumerate())
         .map(|(k, row)| {
-            let left: Vec<String> = row.items.iter().filter(|i| !i.owned).map(|i| item(k, i)).collect();
+            let left: Vec<String> = row.items.iter().map(|i| item(k, i)).collect();
             let items = if left.is_empty() { "all owned".to_string() } else { left.join(", ") };
             match (row.lift, row.popular) {
                 (Some(lift), true) => format!("{items} ({}%, popular)", lift_number(lift)),
@@ -336,7 +337,7 @@ fn start_items(start: &Combo, more: usize) -> String {
 }
 
 /// The `Dead:` line: the title, then what to buy. Without rows, `dead.items`, named by `name`. With
-/// rows, each row's items you don't own (`all owned` when none are left) and a measured row's ±, the
+/// rows, each row's items (`rows_text`: `all owned` for a row with none) and a measured row's ±, the
 /// second row after "; or". Weapon of Destiny's item (`destiny`) is marked where the tracker labels
 /// it: in the items, or on the first row. After the title, how your picks lean (`Scene::leans`) when
 /// any does: the counts, and the build that moved row 1; then how many finished items you own when

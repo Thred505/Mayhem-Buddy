@@ -297,32 +297,23 @@ mod tests {
         }
     }
 
-    /// The expanded tracker with two path rows: Weapon of Destiny's item first on the first, two of
-    /// its items owned and the widest ± ("+10.0%"); the second with three items and a ± below zero.
-    /// Then the same with a play style's own items, which have no ±, on the first row. Then the
-    /// first again with row two led by Weapon of Destiny's other candidate, not yet held, so both
-    /// rows' first icons glow.
+    /// The expanded tracker with two path rows: Weapon of Destiny's item first on the first, its four
+    /// icons (nothing finished is owned while it shows) and the widest ± ("+10.0%"); the second with
+    /// three items and a ± below zero. Then the same with a play style's own items, which have no ±,
+    /// on the first row. Then the first again with row two led by Weapon of Destiny's other candidate,
+    /// not yet held, so both rows' first icons glow.
     fn with_rows(c: Rect) -> [Overlay; 3] {
-        let row = |items: &[(i64, &str, bool)], lift| PathRow {
-            items: items
-                .iter()
-                .map(|&(id, name, owned)| RowItem { item: Item { id, name: name.into() }, owned })
+        let row = |items: &[(i64, &str)], lift| PathRow {
+            items: (items.iter().enumerate())
+                .map(|(k, &(id, name))| RowItem { item: Item { id, name: name.into() }, fourth: k == 3 })
                 .collect(),
             lift,
             popular: false,
         };
-        let first =
-            [(4629, "Cosmic Drive", false), (3118, "Malignance", true), (3089, "Rabadon's Deathcap", true)];
+        let first = [(4629, "Cosmic Drive"), (3118, "Malignance"), (3089, "Rabadon's Deathcap")];
         let paths = vec![
-            row(&[&first[..], &[(3157, "Zhonya's Hourglass", false)]].concat(), Some(100)),
-            row(
-                &[
-                    (3118, "Malignance", true),
-                    (3089, "Rabadon's Deathcap", true),
-                    (3135, "Void Staff", false),
-                ],
-                Some(-14),
-            ),
+            row(&[&first[..], &[(3157, "Zhonya's Hourglass")]].concat(), Some(100)),
+            row(&[(3118, "Malignance"), (3089, "Rabadon's Deathcap"), (3135, "Void Staff")], Some(-14)),
         ];
         let mut destiny = tracker(c, true);
         let combo = destiny.combo.as_mut().unwrap();
@@ -332,7 +323,6 @@ mod tests {
         combo.rows = vec![row(&first, None), paths[0].clone()];
         let mut other = destiny.clone();
         let combo = other.combo.as_mut().unwrap();
-        combo.rows[1].items[0].owned = false;
         combo.destiny_ids = vec![4629, 3118];
         [destiny, style, other]
     }
@@ -450,9 +440,8 @@ mod tests {
     /// its label; and its Start with two items, from two parts and from one part both share.
     fn starts(c: Rect) -> [Overlay; 4] {
         let row = |ids: &[i64], lift, popular| PathRow {
-            items: ids
-                .iter()
-                .map(|&id| RowItem { item: Item { id, name: String::new() }, owned: false })
+            items: (ids.iter().enumerate())
+                .map(|(k, &id)| RowItem { item: Item { id, name: String::new() }, fourth: k == 3 })
                 .collect(),
             lift: Some(lift),
             popular,

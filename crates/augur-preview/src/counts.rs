@@ -25,7 +25,9 @@ const TODAY: &[(&str, usize, usize)] = &[
     ("four-1440", 144, 7528),
     ("cards-1080-150", 111, 6530),
     ("tracker-dead", 111, 7528),
-    ("tracker-paths", 116, 6520),
+    // Re-pinned when owned items left the rows: no ✓ marks (6 shapes fewer), and row 1's first item
+    // glows (3 more).
+    ("tracker-paths", 113, 6744),
     ("bench-1080", 100, 2000),
     ("pick-1080", 178, 10253),
     ("destiny-cards-1080", 119, 3390),
@@ -99,7 +101,11 @@ fn pick() -> Overlay {
 fn tracker(paths: bool) -> Overlay {
     let item = |id, name: &str| Item { id, name: name.into() };
     let row = |ids: [i64; 4], lift| PathRow {
-        items: ids.iter().enumerate().map(|(k, id)| RowItem { item: item(*id, ""), owned: k == 0 }).collect(),
+        items: ids
+            .iter()
+            .enumerate()
+            .map(|(k, id)| RowItem { item: item(*id, ""), fourth: k == 3 })
+            .collect(),
         lift: Some(lift),
         popular: false,
     };
@@ -189,15 +195,11 @@ fn destiny_start() -> Overlay {
     Overlay { client: client(1920, 1080), combo: Some(combo), ..Overlay::default() }
 }
 
-/// The death screen's tracker with two path rows (`tracker(true)`), neither row's first item held
-/// yet: row one's glows, and row two's, led by Weapon of Destiny's other candidate.
+/// The death screen's tracker with two path rows (`tracker(true)`), row two led by Weapon of
+/// Destiny's other candidate: row one's first icon glows, and row two's.
 fn destiny_paths() -> Overlay {
     let mut o = tracker(true);
-    let combo = o.combo.as_mut().expect("a tracker");
-    for row in &mut combo.rows {
-        row.items[0].owned = false;
-    }
-    combo.destiny_ids = vec![4629, 3032];
+    o.combo.as_mut().expect("a tracker").destiny_ids = vec![4629, 3032];
     o
 }
 
