@@ -258,10 +258,13 @@ impl<'a> Runner<'a> {
     }
 
     /// The floor a look for `why` at `now` leaves: its pause on, cut at the next trigger to open (`floor`) unless the
-    /// cards are why. Their 0.2 s pace looks sooner than any trigger's, so a cut would only add a look.
+    /// cards are up or in the hide watch. Their 0.2 s pace looks sooner than any trigger's, so a cut would only add a
+    /// look. A look made because a click waits while they're hidden past the watch has no such pace: cut, so it
+    /// can't put off a death's first look.
     fn floor_after(&self, why: ScanFor, now: Instant) -> Instant {
         let at = now + why.pause();
-        if why == ScanFor::Cards { at } else { self.floor(at, now) }
+        let paced = why == ScanFor::Cards && (self.game.tracker.cards_up() || self.watching(now));
+        if paced { at } else { self.floor(at, now) }
     }
 
     /// The picks owed at `level`: the owed levels reached less the picks that count for them.

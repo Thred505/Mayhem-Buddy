@@ -582,6 +582,95 @@ fn captures_failing_keep_the_heartbeat_through_a_death_learned_just_after_a_try(
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A click away from the cards, on League at `CLIENT`.
+const AWAY: (i32, i32) = (CLIENT.x + 10, CLIENT.y + 10);
+
+/// Level 3 picked, then a second screen read and hidden with no click, nothing owed, and left so past its
+/// 2 min of looks: nothing holds a look, no floor is left, the hook is still on. When that is, in ms after
+/// `t0`.
+fn hidden_past_their_looks(r: &mut Runner, env: &mut FakeEnv, ocr: &Script, t0: Instant) -> u64 {
+    let first = pick_symphony(r, env, ocr, t0, 3, &[]);
+    cards(env, ocr, &["Blade Waltz", "Mystic Punch"]);
+    let up = read_by(r, env, t0, first, first + 1_000);
+    let hidden = hide(r, env, ocr, t0, up);
+    tick_until(r, env, t0, hidden, hidden + 141_000);
+    assert!(r.game.tracker.hidden() && r.listening, "still hidden, the hook on");
+    assert_eq!(r.game.next_scan, None, "no floor left");
+    hidden + 141_000
+}
+
+#[test]
+fn a_click_s_look_just_before_a_death_s_first_look_leaves_that_look_at_1_s() {
+    let dir = logs_dir("triggers-click-look-before-death");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let past = hidden_past_their_looks(&mut r, &mut env, &ocr, t0);
+    // A death learned, then a click 0.9 s on: a look at once, made for the hidden cards. The death's check still
+    // starts 1 s after the death is learned.
+    env.build(3, true);
+    let died = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, past, died + 850);
+    env.clicks = vec![AWAY];
+    let seen = looks_until(&mut r, &mut env, t0, died + 900, died + 7_000);
+    let want = [vec![died + 900], every(died + 1_000, died + 6_000, 500)].concat();
+    assert_eq!(seen, want, "gaps {:?}", gaps(&seen));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_click_a_deaf_hook_still_held_at_a_look_just_before_a_death_s_first_look_leaves_that_look_at_1_s() {
+    let dir = logs_dir("triggers-deaf-hook-click-before-death");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let past = hidden_past_their_looks(&mut r, &mut env, &ocr, t0);
+    env.build(3, true);
+    let died = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, past, died + 800);
+    // The hook goes deaf: the mouse moves and it counts nothing. A pass with no look asks once: not enough.
+    (env.mouse_moving, env.hook_deaf) = (true, true);
+    tick_at(&mut r, &mut env, ms(t0, died + 850));
+    assert_eq!(r.game.hook_restarts, 0, "one ask alone");
+    // A click 0.9 s on brings a look, and the hook holds another as it captures. Started again after that look,
+    // it hands that click on to wait for the next. The death's check still starts 1 s after the death.
+    env.clicks = vec![AWAY];
+    env.click_on_capture = Some((looks(&env) + 1, AWAY));
+    let seen = looks_until(&mut r, &mut env, t0, died + 900, died + 7_000);
+    assert_eq!(r.game.hook_restarts, 1, "started again after that look");
+    let want = [vec![died + 900], every(died + 1_000, died + 6_000, 500)].concat();
+    assert_eq!(seen, want, "gaps {:?}", gaps(&seen));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn hidden_cards_in_the_watch_keep_their_pace_through_a_death_learned_then() {
+    let dir = logs_dir("triggers-death-hidden-watch");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let first = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    // A screen right after that pick, read and hidden with no click: a look each 0.2 s in the watch.
+    cards(&mut env, &ocr, &["Blade Waltz", "Mystic Punch"]);
+    let up = read_by(&mut r, &mut env, t0, first, first + 1_000);
+    let hidden = hide(&mut r, &mut env, &ocr, t0, up);
+    let polled = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, hidden, polled);
+    // A death learned at the next answer, inside the watch. A pass 0.2 s late puts a look 50 ms before it, so
+    // one comes 50 ms before the death's first look: the watch's pace holds through it.
+    env.build(3, true);
+    let died = next_live(&r, t0);
+    assert!(died + 3_000 < hidden + 20_000, "inside the watch");
+    tick_until(&mut r, &mut env, t0, polled, died - 250);
+    let seen = looks_until(&mut r, &mut env, t0, died - 50, died + 3_000);
+    assert_eq!(seen, every(died - 50, died + 3_000, 200), "a look each 0.2 s: gaps {:?}", gaps(&seen));
+    assert!(r.game.tracker.hidden(), "still hidden");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn level_21_owes_a_fifth_pick_and_its_pick_counts() {
     let dir = logs_dir("triggers-21");
