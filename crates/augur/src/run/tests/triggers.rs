@@ -746,6 +746,8 @@ fn captures_failing_keep_the_heartbeat_through_a_pick_level_read_between_two_tri
     assert_eq!(level7, level3 + 14_000);
     let tries = looks_until(&mut r, &mut env, t0, level3 + 13_100, level7 + 6_000);
     assert_eq!(tries, every(level3 + 14_500, level7 + 6_000, 1_500), "gaps {:?}", gaps(&tries));
+    let opened = r.game.triggers.since(Trigger::PickLevel, ms(t0, level7 + 500));
+    assert_eq!(opened, Duration::from_millis(500), "level 7's trigger opened all the same");
     // Another game, captures failing for less than 5 s: a pick level still brings a try in its own pass, as
     // the normal pace does.
     let early = logs_dir("triggers-level-failing-early");
