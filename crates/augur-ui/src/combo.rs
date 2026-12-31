@@ -1840,7 +1840,10 @@ mod tests {
         // Every icon has a dark drop shadow under it; a cover is the icon's own rect, untextured, drawn
         // after its picture.
         let mut found = 0;
-        for c in fight_combos() {
+        // Row 1 down to two items after a buy, both with icons (the Start's two-item rows have none).
+        let mut two = jinx();
+        two.rows[0].items.drain(1..3);
+        for c in fight_combos().into_iter().chain([two]) {
             let shapes = painted(&c, 1.0);
             let p = place::combo(&c, 0, Scale::new(1080, 1.0));
             for icon in p.rows.iter().flat_map(|r| &r.icons) {
