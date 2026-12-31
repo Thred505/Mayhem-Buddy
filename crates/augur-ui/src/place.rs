@@ -1415,6 +1415,19 @@ mod tests {
     }
 
     #[test]
+    fn an_unmarked_4th_place_keeps_the_narrow_gap() {
+        // A Start row with a held copy gone: its built-4th item is 3rd now, and another is 4th.
+        let mut c = ashe(true);
+        let mut row = path_row(&[1042, 1036, 2022, 1052], Some(34));
+        (row.items[2].fourth, row.items[3].fourth) = (true, false);
+        c.rows = vec![row];
+        let p = combo(&c, 0, Scale::new(1080, 1.0));
+        let gap = |k: usize| p.rows[0].icons[k].left() - p.rows[0].icons[k - 1].right();
+        assert!((gap(2) - COMBO_ROW_FOURTH_GAP).abs() < 1e-3, "the marked item, 3rd now");
+        assert!((gap(3) - COMBO_ROW_ICON_GAP).abs() < 1e-3, "4th in the row, unmarked");
+    }
+
+    #[test]
     fn a_row_with_no_items_keeps_its_place_and_its_lift_starts_at_the_icons() {
         let mut c = ashe_paths();
         c.rows[0] = path_row(&[], Some(34));
