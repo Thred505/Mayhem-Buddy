@@ -1,8 +1,8 @@
 //! The main window: the brush wordmark with the gear that opens the Options window, what Augur is
 //! doing (brush-lettered, with your champion in red ink), how to turn card reading on when it's
-//! off, the data it uses, and Quit. Status only: picks and cards belong to the overlay, the spells
-//! to their own window beside the League client, and the options and the logs to the Options
-//! window.
+//! off, where the new augur.exe is when the one that started Augur is older, the data it uses, and
+//! Quit. Status only: picks and cards belong to the overlay, the spells to their own window beside
+//! the League client, and the options and the logs to the Options window.
 
 use crate::theme::{self, DATA, INK, MAIN_WIDTH, SUB, TEXT};
 use crate::{brand, fonts};
@@ -32,6 +32,10 @@ const DATA_ROW: f32 = 14.0;
 /// reading on.
 pub const READING_OFF: &str = "Card reading needs Windows' English language pack: Settings → Time & language → \
     Language → add English (United States), then restart Augur.";
+/// Under the status lines when the augur.exe that started Augur is older than the newest launcher
+/// worth having (`View::old_launcher`).
+pub const OLD_LAUNCHER: &str = "A newer augur.exe is on the Releases page. Download it once, in place of yours, then quit \
+    Augur and start it from the new one.";
 /// The most rows the notice takes: three in egui's own sans, and one more for a wider face.
 const NOTICE_ROWS: usize = 4;
 /// The least space between the notice and the bottom row.
@@ -53,6 +57,9 @@ pub struct View {
     /// Windows has no English OCR, so Augur doesn't read the cards this run: the window says how
     /// to turn it on.
     pub reading_off: bool,
+    /// The augur.exe that started Augur is older than the newest launcher worth having: the window
+    /// says where the new one is, for the whole run.
+    pub old_launcher: bool,
 }
 
 /// What a click asked for.
@@ -130,6 +137,16 @@ fn brushed(ui: &Ui, galley: Arc<Galley>, pos: Pos2, color: Color32, drop: f32) {
     painter.add(Shape::Text(TextShape::new(pos, galley, color).with_angle(angle)));
 }
 
+/// A notice under the status lines: a step apart from what's above, so it reads as a line of its
+/// own, and `NOTICE_GAP` clear of what's below.
+fn notice(ui: &mut Ui, text: &str, color: Color32, width: f32) {
+    ui.add_space(4.0);
+    let galley = theme::lines(ui, text, fonts::ui(13.0), color, width.min(SUB_WIDTH), NOTICE_ROWS);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, galley.size().y), Sense::hover());
+    ui.painter().galley(rect.min, galley, color);
+    ui.add_space(NOTICE_GAP);
+}
+
 /// The baseline of a galley's first row, from its top.
 fn baseline(galley: &Galley) -> f32 {
     galley.rows.first().and_then(|r| r.glyphs.first()).map_or(galley.size().y * 0.8, |g| g.pos.y)
@@ -196,15 +213,13 @@ pub fn draw(ui: &mut Ui, view: &View) -> Action {
             brushed(ui, name, area.min, INK, 2.0);
         }
         ui.painter().galley(area.min + sub.rest_at, sub.rest, SUB);
-        // How to turn card reading on, for the whole run: the window keeps one height.
+        // How to turn card reading on, and where the new augur.exe is: each for the whole run, so
+        // the window keeps one height.
         if view.reading_off {
-            // A step apart from the sub-line, so it reads as a line of its own.
-            ui.add_space(4.0);
-            let notice =
-                theme::lines(ui, READING_OFF, fonts::ui(13.0), INK, width.min(SUB_WIDTH), NOTICE_ROWS);
-            let (rect, _) = ui.allocate_exact_size(vec2(width, notice.size().y), Sense::hover());
-            ui.painter().galley(rect.min, notice, INK);
-            ui.add_space(NOTICE_GAP);
+            notice(ui, READING_OFF, INK, width);
+        }
+        if view.old_launcher {
+            notice(ui, OLD_LAUNCHER, SUB, width);
         }
         ui.allocate_ui_with_layout(
             vec2(width, theme::BUTTON_ROW),
@@ -384,6 +399,7 @@ mod tests {
             logs_on,
             cleared: 0,
             reading_off: false,
+            old_launcher: false,
         }
     }
 
@@ -427,6 +443,9 @@ mod tests {
         /// The reading-off notice: where it is, its colour, whether it was cut, and the width it
         /// wraps at.
         notice: Option<(egui::Rect, Color32, bool, f32)>,
+        /// The launcher notice: where it is, its colour, whether it was cut, and the width it wraps
+        /// at.
+        launcher: Option<(egui::Rect, Color32, bool, f32)>,
     }
 
     /// `draw` for `view` at `ppp` pixels per point, on one context: a frame to settle, then one frame
@@ -446,7 +465,7 @@ mod tests {
             let mut out = ctx.run_ui(frame, |ui| action = draw(ui, view));
             out.textures_delta.clear();
             let (mut quit, mut gear, mut ring, mut data) = (None, None::<(egui::Rect, Color32)>, None, None);
-            let (mut all, mut notice) = (Vec::new(), None);
+            let (mut all, mut notice, mut launcher) = (Vec::new(), None, None);
             let mut ink = |rect: egui::Rect, color: Color32| {
                 gear = Some((gear.map_or(rect, |(g, _)| g.union(rect)), color));
             };
@@ -460,6 +479,10 @@ mod tests {
                         if text == READING_OFF {
                             let color = t.galley.job.sections[0].format.color;
                             notice = Some((rect, color, t.galley.elided, t.galley.job.wrap.max_width));
+                        }
+                        if text == OLD_LAUNCHER {
+                            let color = t.galley.job.sections[0].format.color;
+                            launcher = Some((rect, color, t.galley.elided, t.galley.job.wrap.max_width));
                         }
                         if text.starts_with("Patch") {
                             let rows = t.galley.rows.iter().map(|r| r.text()).collect();
@@ -496,6 +519,7 @@ mod tests {
                 data: data.expect("the data line"),
                 all,
                 notice,
+                launcher,
             });
         }
         last.expect("a frame ran")
@@ -660,6 +684,50 @@ mod tests {
         with_ui(|ui| {
             let notice = theme::lines(ui, READING_OFF, fonts::ui(13.0), INK, SUB_WIDTH - 40.0, NOTICE_ROWS);
             assert!(!notice.elided, "{} rows", notice.rows.len());
+        });
+    }
+
+    #[test]
+    fn with_an_older_augur_exe_the_window_says_where_the_new_one_is() {
+        for status in STATUSES {
+            for ppp in [1.0, 1.5] {
+                let at = format!("{status:?} at {ppp}");
+                let on = View {
+                    status,
+                    champion: Some("Nunu & Willump".into()),
+                    ..view_with(true, "Patch 16.23")
+                };
+                assert!(painted(&on, ppp, Vec::new()).launcher.is_none(), "{at}: today's launcher");
+                let view = View { old_launcher: true, ..on };
+                let p = painted(&view, ppp, Vec::new());
+                let (notice, color, cut, wrap) = p.launcher.unwrap_or_else(|| panic!("{at}: the notice"));
+                assert_eq!(
+                    (color, cut, wrap),
+                    (SUB, false, SUB_WIDTH),
+                    "{at}: whole, quiet, wrapped as the sub-line"
+                );
+                assert_eq!(notice.left(), 28.0, "{at}: at the text column's left");
+                assert!(notice.width() <= SUB_WIDTH, "{at}: {notice:?}");
+                let sub = lines(status, view.champion.as_deref(), false).sub;
+                let sub =
+                    p.all.iter().find(|(t, _)| *t == sub).unwrap_or_else(|| panic!("{at}: the sub-line")).1;
+                assert!(sub.bottom() <= notice.top(), "{at}: {sub:?} over {notice:?}");
+                let row = quit_button(&p).top().min(p.data.0.top());
+                assert!(notice.bottom() + NOTICE_GAP <= row + 0.5, "{at}: {notice:?} reaches {row}");
+                // With card reading off as well: both, the reading-off one first, neither over the other.
+                let both = painted(&View { reading_off: true, ..view.clone() }, ppp, Vec::new());
+                let (reading, ..) = both.notice.unwrap_or_else(|| panic!("{at}: the reading-off notice"));
+                let (launcher, _, cut, _) = both.launcher.unwrap_or_else(|| panic!("{at}: both"));
+                assert!(!cut, "{at}: whole beside the other");
+                assert!(reading.bottom() <= launcher.top(), "{at}: {reading:?} over {launcher:?}");
+                let row = quit_button(&both).top().min(both.data.0.top());
+                assert!(launcher.bottom() + NOTICE_GAP <= row + 0.5, "{at}: {launcher:?} reaches {row}");
+            }
+        }
+        // Segoe UI is wider or narrower than egui's font: whole 40 points short, in three rows at most.
+        with_ui(|ui| {
+            let notice = theme::lines(ui, OLD_LAUNCHER, fonts::ui(13.0), SUB, SUB_WIDTH - 40.0, NOTICE_ROWS);
+            assert!(!notice.elided && notice.rows.len() <= 3, "{} rows", notice.rows.len());
         });
     }
 }

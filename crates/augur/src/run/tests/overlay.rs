@@ -11,6 +11,7 @@ fn the_game_loop_publishes_only_changes() {
         logs_on: true,
         cleared: 0,
         reading_off: false,
+        old_launcher: false,
     };
     let mut shown = None;
     let published = std::cell::RefCell::new(Vec::new());

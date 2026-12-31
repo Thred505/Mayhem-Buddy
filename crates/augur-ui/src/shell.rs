@@ -635,6 +635,7 @@ mod tests {
             logs_on: true,
             cleared: 0,
             reading_off: false,
+            old_launcher: false,
         };
         Arc::new(Mutex::new(Shared {
             startup: Startup::new(now),
@@ -944,6 +945,35 @@ mod tests {
         let [on, off] = heights;
         assert!(off.windows(2).all(|w| w[0] == w[1]), "one height a run: {off:?}");
         assert!(off[0] > on[0], "the notice adds to the window: {off:?} over {on:?}");
+    }
+
+    #[test]
+    fn with_an_older_augur_exe_the_main_window_is_taller_and_still_settles() {
+        let t = Instant::now();
+        let data = shared(t);
+        Shared::lock(&data).startup.skip();
+        let (ctx, mut shell) = (ctx(), Shell::new(data.clone()));
+        // Each pair (card reading off, an older augur.exe): its first status's height.
+        let mut heights = Vec::new();
+        for (reading_off, old_launcher) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut run = Vec::new();
+            for status in [Status::WaitingForLeague, Status::InGame, Status::SetBorderless] {
+                let mut shared = Shared::lock(&data);
+                (shared.view.status, shared.view.reading_off, shared.view.old_launcher) =
+                    (status, reading_off, old_launcher);
+                drop(shared);
+                let size = size_asked(&frame(&ctx, &mut shell, t, None, 0.0)).unwrap();
+                run.push(size.y);
+                let fitted = Rect::from_min_size(Pos2::new(800.0, 400.0), size);
+                let f = frame(&ctx, &mut shell, t, Some(fitted), 32.0);
+                let at = format!("{status:?}, reading off {reading_off}, older {old_launcher}");
+                assert!(f.commands.is_empty(), "{at}: {:?}", f.commands);
+            }
+            assert!(run.windows(2).all(|w| w[0] == w[1]), "one height a run: {run:?}");
+            heights.push(run[0]);
+        }
+        let &[plain, older, reading, both] = heights.as_slice() else { unreachable!() };
+        assert!(older > plain && both > reading && both > older, "{heights:?}");
     }
 
     #[test]

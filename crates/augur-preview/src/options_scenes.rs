@@ -75,6 +75,7 @@ pub fn windows(out: &Path, scale: f32, faces: impl Fn() -> UiFaces) -> usize {
         logs_on: true,
         cleared: 0,
         reading_off: false,
+        old_launcher: false,
     };
     let moved = Choice {
         tracker_at: Some([0.854, 0.22]),

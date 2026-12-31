@@ -512,6 +512,7 @@ impl Lobby {
                 logs_on: true,
                 cleared: 0,
                 reading_off: false,
+                old_launcher: false,
             },
             choice: Choice::default(),
             gear: false,

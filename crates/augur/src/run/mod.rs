@@ -913,6 +913,7 @@ impl<'a> Runner<'a> {
             logs_on: self.log.is_some(),
             cleared: self.cleared,
             reading_off: self.reading_off,
+            old_launcher: false,
         }
     }
 

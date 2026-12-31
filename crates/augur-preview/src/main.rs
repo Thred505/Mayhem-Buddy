@@ -76,16 +76,19 @@ fn main() {
     }
 
     let data = status::data_line("16.23", Some(248));
-    // The last with card reading off: the notice and the Borderless reason that goes with it.
+    // The last three show notices: card reading off (with the Borderless reason that goes with it),
+    // an older augur.exe, and both.
     let mains = [
-        ("main-waiting", Status::WaitingForLeague, false),
-        ("main-league-open", Status::LeagueOpen, false),
-        ("main-in-game", Status::InGame, false),
-        ("main-borderless", Status::SetBorderless, false),
-        ("main-reading-off", Status::SetBorderless, true),
+        ("main-waiting", Status::WaitingForLeague, false, false),
+        ("main-league-open", Status::LeagueOpen, false, false),
+        ("main-in-game", Status::InGame, false, false),
+        ("main-borderless", Status::SetBorderless, false, false),
+        ("main-reading-off", Status::SetBorderless, true, false),
+        ("main-old-launcher", Status::LeagueOpen, false, true),
+        ("main-both-notices", Status::SetBorderless, true, true),
     ];
     let windows = startups.len() + mains.len();
-    for (name, st, reading_off) in mains {
+    for (name, st, reading_off, old_launcher) in mains {
         let view = status::View {
             status: st,
             champion: Some("Senna".into()),
@@ -93,6 +96,7 @@ fn main() {
             logs_on: true,
             cleared: 0,
             reading_off,
+            old_launcher,
         };
         let img =
             raster::render_window(theme::MAIN_WIDTH, scale, theme::BG, faces(fonts_dir.as_deref()), |ui| {

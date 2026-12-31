@@ -71,6 +71,7 @@ pub fn run(
         logs_on: false,
         cleared: 0,
         reading_off: false,
+        old_launcher: false,
     };
     let shared = Arc::new(Mutex::new(Shared {
         startup: Startup::new(Instant::now())

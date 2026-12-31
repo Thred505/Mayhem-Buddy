@@ -984,6 +984,7 @@ mod tests {
             logs_on: true,
             cleared: 0,
             reading_off: false,
+            old_launcher: false,
         }
     }
 
@@ -3240,6 +3241,7 @@ mod life_tests {
             logs_on: true,
             cleared: 0,
             reading_off: false,
+            old_launcher: false,
         }
     }
 
