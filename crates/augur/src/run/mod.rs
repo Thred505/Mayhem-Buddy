@@ -1395,8 +1395,11 @@ impl<'a> Runner<'a> {
                     self.game.low_start |= (1..3).contains(&level);
                     let wait = if self.game.low_start { START_WAIT } else { Duration::ZERO };
                     // A pick level: a look in this pass (the start's after its wait, through the wake); a
-                    // level-up while dead too.
-                    if self.game.triggers.level(level, self.game.due, dead, wait, now) == Some(now) {
+                    // level-up while dead too. Not while captures fail at the heartbeat's pace: a failing try
+                    // keeps it, as at a death.
+                    if self.game.triggers.level(level, self.game.due, dead, wait, now) == Some(now)
+                        && !self.failing_slow(now)
+                    {
                         self.game.next_scan = None;
                     }
                     self.game.due = owed_levels(level);

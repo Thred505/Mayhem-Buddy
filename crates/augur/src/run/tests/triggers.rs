@@ -695,6 +695,49 @@ fn a_click_on_hidden_cards_just_before_a_death_s_first_look_leaves_that_look_at_
 }
 
 #[test]
+fn captures_failing_keep_the_heartbeat_through_a_pick_level_read_between_two_tries() {
+    let dir = logs_dir("triggers-level-failing");
+    let ocr = Script(std::cell::RefCell::new(Vec::new()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    // Level 3 owed alive, every capture failing: the start's tries each half second, then each 1.5 s once
+    // they've failed for 5 s.
+    game_from(&mut r, &mut env, t0, 1);
+    env.build(3, false);
+    let level3 = next_live(&r, t0);
+    env.screen = None;
+    let tries = looks_until(&mut r, &mut env, t0, 0, level3 + 13_100);
+    let want = [every(level3 + 5_000, level3 + 10_001, 500), vec![level3 + 11_500, level3 + 13_000]].concat();
+    assert_eq!(tries, want);
+    // Level 7 read 1 s after a try: the next try still 1.5 s after it, then each 1.5 s.
+    env.build(7, false);
+    let level7 = next_live(&r, t0);
+    assert_eq!(level7, level3 + 14_000);
+    let tries = looks_until(&mut r, &mut env, t0, level3 + 13_100, level7 + 6_000);
+    assert_eq!(tries, every(level3 + 14_500, level7 + 6_000, 1_500), "gaps {:?}", gaps(&tries));
+    // Another game, captures failing for less than 5 s: a pick level still brings a try in its own pass, as
+    // the normal pace does.
+    let early = logs_dir("triggers-level-failing-early");
+    let ocr = Script(std::cell::RefCell::new(Vec::new()));
+    let mut r = Runner::new(&ocr, pack(), &early, t0);
+    let mut env = FakeEnv::default();
+    game_from(&mut r, &mut env, t0, 1);
+    env.build(3, false);
+    let level3 = next_live(&r, t0);
+    let first = looks_until(&mut r, &mut env, t0, 0, level3 + 5_000);
+    assert_eq!(first, vec![level3 + 5_000], "the start's first look");
+    // The next pass 0.2 s late, its capture failing; level 7 at the answer after it, 0.3 s on.
+    env.screen = None;
+    env.build(7, false);
+    assert_eq!(next_live(&r, t0), level3 + 6_000);
+    let tries = looks_until(&mut r, &mut env, t0, level3 + 5_700, level3 + 6_100);
+    assert_eq!(tries, vec![level3 + 5_700, level3 + 6_000], "the pick level's try in its pass");
+    let _ = std::fs::remove_dir_all(&early);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn level_21_owes_a_fifth_pick_and_its_pick_counts() {
     let dir = logs_dir("triggers-21");
     let ocr = Script(std::cell::RefCell::new(Vec::new()));
