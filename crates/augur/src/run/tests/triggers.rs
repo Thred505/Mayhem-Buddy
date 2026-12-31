@@ -738,6 +738,34 @@ fn captures_failing_keep_the_heartbeat_through_a_pick_level_read_between_two_tri
 }
 
 #[test]
+fn captures_failing_before_the_start_s_wait_ends_keep_the_heartbeat_through_its_first_try() {
+    let dir = logs_dir("triggers-start-failing");
+    let ocr = Script(std::cell::RefCell::new(Vec::new()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    // Level 1 with no entry for you: Augur can't tell whether you're dead, so it tries each 1.5 s, and every
+    // capture fails. From the first, the missed look holds: each half second, then each 1.5 s once they've
+    // failed for 5 s.
+    in_mayhem_game(&mut env);
+    no_entry(&mut env, 1);
+    at_client(&mut env, CLIENT, false);
+    env.screen = None;
+    let tries = looks_until(&mut r, &mut env, t0, 0, 9_000);
+    assert_eq!(tries, [vec![0], every(1_500, 5_001, 500), vec![6_500, 8_000]].concat());
+    // Level 3 with your entry at the next answer: the start opens 5 s on, between two tries. Its first try is
+    // the next one, 1.5 s after the last: a failing capture keeps the heartbeat.
+    env.build(3, false);
+    let level3 = next_live(&r, t0);
+    assert_eq!(level3, 10_000);
+    let tries = looks_until(&mut r, &mut env, t0, 9_000, level3 + 10_000);
+    assert_eq!(tries, every(9_500, level3 + 10_001, 1_500), "gaps {:?}", gaps(&tries));
+    let first = tries.iter().find(|at| **at >= level3 + 5_000);
+    assert_eq!(first, Some(&(level3 + 5_500)), "0.5 s after it opens");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn level_21_owes_a_fifth_pick_and_its_pick_counts() {
     let dir = logs_dir("triggers-21");
     let ocr = Script(std::cell::RefCell::new(Vec::new()));
