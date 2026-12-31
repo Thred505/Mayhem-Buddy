@@ -445,9 +445,14 @@ impl Scene<'_> {
         }
         let c = self.champion?;
         let line = match tier {
-            // It names the item to finish first, which is worth knowing whatever the letter says.
+            // It names the item to finish first, which is worth knowing whatever the letter says, until
+            // you own a finished item: that one is the one that grows (`destiny`).
             _ if offer == WEAPON_OF_DESTINY => {
-                self.reasons.strong(c, offer).or_else(|| self.reasons.weak(c, offer))
+                if self.owns_finished() {
+                    None
+                } else {
+                    self.reasons.strong(c, offer).or_else(|| self.reasons.weak(c, offer))
+                }
             }
             Tier::S | Tier::A if !trap => self.reasons.strong(c, offer),
             Tier::D => self.reasons.weak(c, offer),
@@ -636,6 +641,12 @@ impl Scene<'_> {
         self.build.map(|b| b.items.iter().map(|i| builds::list_id(*i)).collect()).unwrap_or_default()
     }
 
+    /// Whether you own a finished item (`builds::finished`): with Weapon of Destiny, the first one
+    /// is the one that grows. Without a fresh answer from the game you own nothing yet.
+    pub(crate) fn owns_finished(&self) -> bool {
+        !builds::finished(self.styles, &self.owned()).is_empty()
+    }
+
     /// The items `style` names for you: its list for your champion, else its AP or AD list by your
     /// champion's damage.
     fn style_items<'s>(&self, style: &'s Style) -> &'s [i64] {
@@ -696,7 +707,7 @@ impl Scene<'_> {
         }
         // The first finished item you buy is the one that grows: once you own one, it's done its
         // work. Without a fresh answer you own nothing yet, as in `items_left`.
-        if !builds::finished(self.styles, &self.owned()).is_empty() {
+        if self.owns_finished() {
             return None;
         }
         let data = self.data()?;

@@ -220,9 +220,10 @@ pub fn with_why(under: &mut Vec<String>, why: &Why) {
 /// The Weapon of Destiny candidates its card shows in place of `note`: where the note is the line
 /// the data writes for the first one (`notes::first_item_line`) or there's none (AramMeta's item alone
 /// gets no line: it isn't a first item). A hand line, another note, or a list from before the
-/// candidates keep the text.
+/// candidates keep the text. Once you own a finished item, none: it is the one that grows, and the
+/// card names no first item.
 fn destiny_in_place_of(scene: &Scene, note: Option<&Note>) -> Vec<DestinyChoice> {
-    if !scene.destiny_listed() {
+    if !scene.destiny_listed() || scene.owns_finished() {
         return vec![];
     }
     let choices = scene.destiny_choices();
@@ -561,5 +562,28 @@ mod tests {
         assert_eq!(candidates(&cards[1]), vec![(3089, Some(5290)), (3118, Some(5140))], "its line left out");
         let (pack, styles, reasons) = destiny_offer('S', vec![], None);
         assert_eq!(offered(&pack, &styles, &reasons)[1].destiny, vec![], "an older list, no note");
+    }
+
+    #[test]
+    fn with_a_finished_item_owned_the_weapon_of_destiny_card_names_no_first_item() {
+        let (pack, mut styles, reasons) = destiny_offer('S', two(), AUTO);
+        styles.item_gold.extend([(3157, 3250), (1026, 1250)]);
+        let card = |styles: &StylePack, items: &[i64]| {
+            let owns = Build { items: items.to_vec(), ..build(false) };
+            let s = Scene { reasons: &reasons, ..scene(&pack, styles, Some(1), &[], Some(&owns)) };
+            let slots = [Some(1001), Some(WEAPON_OF_DESTINY), Some(1002)];
+            Overlay::new(&s, Some(&slots), CLIENT, false).cards.remove(1)
+        };
+        let wand = card(&styles, &[1026]);
+        assert_eq!(
+            (candidates(&wand), wand.note.as_deref()),
+            (vec![(3089, Some(5290)), (3118, Some(5140))], AUTO),
+            "a Blasting Wand is only a component"
+        );
+        let zhonyas = card(&styles, &[3157]);
+        assert_eq!((zhonyas.destiny, zhonyas.note), (vec![], None), "Zhonya's is the one that grows");
+        styles.styles[0].core.push(WEAPON_OF_DESTINY);
+        let style = card(&styles, &[3157]);
+        assert_eq!(style.note.as_deref(), Some("Unlocks Missile loop"), "a style's note isn't a first item");
     }
 }
