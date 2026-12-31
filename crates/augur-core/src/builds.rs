@@ -49,7 +49,8 @@ pub fn named(styles: &StylePack, id: i64) -> bool {
 pub struct RowItem {
     /// The item, with its name from the list.
     pub item: Item,
-    /// It was built into the row's 4th place (names only, before what you own dropped out), so the
+    /// It was built into the row's 4th place, counting only the items the list names (a path's or a
+    /// Start set's before what you own dropped out; a style's row counts its items left), so the
     /// expanded tracker keeps the wider gap before it.
     pub fourth: bool,
 }

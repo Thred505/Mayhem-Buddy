@@ -365,9 +365,10 @@ impl Scene<'_> {
     /// One note for an offered augment, the first that applies: goal progress, a chain you've
     /// started, a strong pair with a pick, a pick it feeds or that feeds it, a style it unlocks,
     /// then why it's strong (S, A) or weak (D) on your champion; Weapon of Destiny's line, the item
-    /// to finish first, shows at any tier. A trap on your champion gets no chain, pair, feed, unlock
-    /// or strong line (a D card keeps its weak line, Weapon of Destiny its line), and a D card no
-    /// pair or feed, so a note never argues with the letter.
+    /// to finish first, shows at any tier until you own a finished item (`owns_finished`). A trap on
+    /// your champion gets no chain, pair, feed, unlock or strong line (a D card keeps its weak line,
+    /// Weapon of Destiny its line until then), and a D card no pair or feed, so a note never argues
+    /// with the letter.
     pub fn note(&self, offer: i64) -> Option<Note> {
         self.noted(offer).map(|(note, _)| note)
     }
