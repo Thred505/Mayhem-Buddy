@@ -41,6 +41,7 @@ use augur_ui::shell::{ClientAt, Lobby, spells_where};
 use augur_ui::status::{View, data_line};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -400,6 +401,9 @@ pub struct Runner<'a> {
     frame: Vec<u8>,
     /// Windows has no English OCR: the reader never captures this run.
     reading_off: bool,
+    /// The augur.exe that started Augur is older than the newest launcher worth having: the main
+    /// window says so.
+    old_launcher: bool,
     /// The League window as last read, while in a game: where the overlay goes.
     game_window: Option<Window>,
     /// This pass has read the League window already.
@@ -594,6 +598,7 @@ impl<'a> Runner<'a> {
             ink: Ink::default(),
             frame: Vec::new(),
             reading_off: false,
+            old_launcher: false,
             game_window: None,
             window_read: false,
             listening: false,
@@ -913,7 +918,20 @@ impl<'a> Runner<'a> {
             logs_on: self.log.is_some(),
             cleared: self.cleared,
             reading_off: self.reading_off,
-            old_launcher: false,
+            old_launcher: self.old_launcher,
+        }
+    }
+
+    /// The launcher that started the app, from `AUGUR_LAUNCHER`: its line in augur.log, and when
+    /// it's older than `LAUNCHER_WANTED`, the main window's notice and one line more.
+    pub fn say_launcher(&mut self, var: Option<OsString>) {
+        self.say(&crate::launcher_line(var.clone()));
+        self.old_launcher = crate::old_launcher(crate::launcher_version(var));
+        if self.old_launcher {
+            self.say(&format!(
+                "Launcher notice: the main window asks for augur.exe v{} or later",
+                crate::LAUNCHER_WANTED
+            ));
         }
     }
 

@@ -160,7 +160,7 @@ pub fn run(
     };
     let mut runner = Runner::new(engine, pack, logs, Instant::now());
     runner.say(&following_line(logs));
-    runner.say(&crate::launcher_line(std::env::var_os(augur_sign::contract::LAUNCHER_VERSION)));
+    runner.say_launcher(std::env::var_os(augur_sign::contract::LAUNCHER_VERSION));
     if let Some(v) = crate::held_back() {
         runner.say(&format!("Update held back: {v} didn't start here last time"));
     }

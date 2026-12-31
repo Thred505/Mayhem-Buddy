@@ -240,10 +240,27 @@ fn held_back_in(dir: &Path) -> Option<String> {
     (skipped > this).then(|| format!("v{skipped}"))
 }
 
+/// The oldest augur.exe with every launcher change a player should have. A release that changes
+/// the launcher (`crates/augur-launcher`, what it uses of `crates/augur-sign`, or their
+/// dependencies) sets this to its own version in its version commit, so players on older ones are
+/// asked for the new augur.exe.
+const LAUNCHER_WANTED: augur_sign::Version = augur_sign::Version { major: 0, minor: 6, patch: 11 };
+
+/// The version of the launcher that started the app, from `AUGUR_LAUNCHER`. Launchers before
+/// v0.6.5 don't say, and neither does a start from anything else.
+fn launcher_version(var: Option<OsString>) -> Option<augur_sign::Version> {
+    var.and_then(|v| v.into_string().ok()).and_then(|v| augur_sign::Version::parse(&v).ok())
+}
+
+/// The launcher that started the app said a version older than `LAUNCHER_WANTED`. One that
+/// didn't say isn't asked about.
+fn old_launcher(version: Option<augur_sign::Version>) -> bool {
+    version.is_some_and(|v| v < LAUNCHER_WANTED)
+}
+
 /// augur.log's line on the launcher that started the app. Launchers before this one don't say.
-#[cfg_attr(not(windows), allow(dead_code))]
 fn launcher_line(var: Option<OsString>) -> String {
-    match var.and_then(|v| v.into_string().ok()).and_then(|v| augur_sign::Version::parse(&v).ok()) {
+    match launcher_version(var) {
         Some(v) => format!("Launcher: v{v}"),
         None => "Launcher: an older augur.exe, or none".into(),
     }
@@ -412,6 +429,36 @@ mod tests {
         // Only a version: anything else would be someone's own text in the log, or a line of its own.
         assert_eq!(launcher_line(Some("x".into())), "Launcher: an older augur.exe, or none");
         assert_eq!(launcher_line(Some("0.6.5\nfake".into())), "Launcher: an older augur.exe, or none");
+    }
+
+    #[test]
+    fn an_augur_exe_older_than_the_wanted_one_is_old_and_one_that_doesn_t_say_is_not() {
+        let old = |var: Option<OsString>| old_launcher(launcher_version(var));
+        assert!(!old(None), "no version, no line");
+        #[cfg(unix)]
+        let odd = {
+            use std::os::unix::ffi::OsStringExt;
+            OsString::from_vec(vec![b'0', 0xff])
+        };
+        #[cfg(windows)]
+        let odd = {
+            use std::os::windows::ffi::OsStringExt;
+            OsString::from_wide(&[u16::from(b'0'), 0xD800])
+        };
+        assert!(!old(Some(odd)), "not Unicode");
+        for text in ["", "x", "0.6.10\nfake", "0.6.11", "0.7.10", "9.0.0"] {
+            assert!(!old(Some(text.into())), "{text:?}");
+        }
+        for text in ["0.6.5", "0.6.10"] {
+            assert!(old(Some(text.into())), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_wanted_launcher_is_never_past_this_release() {
+        // Past it, every player would be asked for an augur.exe that doesn't exist yet.
+        let this = augur_sign::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+        assert!(LAUNCHER_WANTED <= this, "v{LAUNCHER_WANTED} is past v{this}");
     }
 
     #[test]

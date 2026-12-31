@@ -43,6 +43,10 @@ shows the progress, with Skip), checks it against the signed manifest, installs 
 It never updates while a game or Augur is running, and if a new app won't start, it goes back to the
 one before. To uninstall, delete `%LOCALAPPDATA%\Augur` and `augur.exe`.
 
+`augur.exe` doesn't update itself. When a release changes it, the main window says so while you run
+an older one: download the new `augur.exe` from the Releases page once, in place of yours, then quit
+Augur and start it from the new one.
+
 If you have Augur 0.4 or older, that `augur.exe` is the app itself and never updates: download the new
 `augur.exe` by hand once, in its place. From then on it keeps Augur up to date.
 

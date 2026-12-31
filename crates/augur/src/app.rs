@@ -71,7 +71,11 @@ pub fn run(
         logs_on: false,
         cleared: 0,
         reading_off: false,
-        old_launcher: false,
+        // Known before the window exists, so the main view starts at its one height: the game
+        // loop's first publish gives the same answer.
+        old_launcher: crate::old_launcher(crate::launcher_version(std::env::var_os(
+            augur_sign::contract::LAUNCHER_VERSION,
+        ))),
     };
     let shared = Arc::new(Mutex::new(Shared {
         startup: Startup::new(Instant::now())

@@ -180,6 +180,14 @@ the signature against the key built into the launcher (`crates/augur-sign/src/li
 publishes anything. The tag must be `v` plus the version in Cargo.toml. It must also be on main:
 a tag on any other commit publishes nothing.
 
+A release that changes the launcher (`crates/augur-launcher`, what it uses of `crates/augur-sign`,
+or their dependencies in `Cargo.lock`) sets `LAUNCHER_WANTED` in `crates/augur/src/main.rs` to its
+own version, and moves the version rows of the two tests that pin it (in `main.rs` and
+`run/tests/reader.rs`), in its version commit. Players on an older `augur.exe` (v0.6.5 or later;
+earlier ones don't say their version) then see a line in the main window saying where the new one
+is. A test fails while it is past the version in Cargo.toml, so it can't go in before the version
+bump. Changes to tests or build scripts alone don't count.
+
 ## Card reader checks
 
 On Windows, with League in Borderless or Windowed mode:

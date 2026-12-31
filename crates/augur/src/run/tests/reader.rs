@@ -1038,6 +1038,26 @@ fn with_card_reading_off_augur_follows_the_game_without_capturing() {
 }
 
 #[test]
+fn an_older_augur_exe_sets_the_main_window_s_notice_and_says_one_line_for_it() {
+    let ocr = three_cards();
+    let t0 = Instant::now();
+    let told =
+        format!("Launcher notice: the main window asks for augur.exe v{} or later", crate::LAUNCHER_WANTED);
+    for (i, (var, old)) in
+        [(None, false), (Some("0.6.10"), true), (Some("0.7.10"), false)].into_iter().enumerate()
+    {
+        let dir = logs_dir(&format!("run-launcher-notice-{i}"));
+        let mut r = Runner::new(&ocr, pack(), &dir, t0);
+        assert!(!r.view().old_launcher, "{var:?}: nothing until it's told");
+        r.say_launcher(var.map(OsString::from));
+        assert_eq!(r.view().old_launcher, old, "{var:?}");
+        let augur = read_log(&dir, "augur.log");
+        assert_eq!(augur.matches("Launcher: ").count(), 1, "{var:?}: {augur}");
+        assert_eq!(augur.matches(&told).count(), usize::from(old), "{var:?}: {augur}");
+    }
+}
+
+#[test]
 fn a_full_read_that_finds_nothing_counts_as_reading_text() {
     // No cards for 30 s: the full read runs OCR and finds nothing.
     let dir = logs_dir("run-full-read-count");
