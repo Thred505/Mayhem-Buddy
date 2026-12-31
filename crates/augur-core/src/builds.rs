@@ -208,7 +208,7 @@ pub fn lean_first<'p>(
 /// one of them. With Weapon of Destiny's item `destiny` when the path doesn't start with it, that
 /// item comes first: the items before it in the path move back one, or, when the path doesn't hold
 /// it, the path's first item moves to 4th in the candidate's place. `owned` holds list ids (`list_id`).
-/// Items the list has no name for, and boots, are left out.
+/// Items the list has no name for, boots and items you own are left out: a row is what's left to buy.
 pub fn measured(
     styles: &StylePack,
     path: &ItemPath,
@@ -233,9 +233,10 @@ pub fn measured(
         .into_iter()
         .chain(last)
         .filter(shows)
+        .filter(|id| !owned.contains(id))
         .filter_map(|id| {
             let item = Item { id, name: styles.items.get(&id)?.clone() };
-            Some(RowItem { item, owned: owned.contains(&id) })
+            Some(RowItem { item, owned: false })
         })
         .collect();
     PathRow { items, lift: Some(path.lift), popular: false }
@@ -442,10 +443,6 @@ mod tests {
         row.items.iter().map(|i| i.item.id).collect()
     }
 
-    fn owned(row: &PathRow) -> Vec<bool> {
-        row.items.iter().map(|i| i.owned).collect()
-    }
-
     #[test]
     fn a_lift_reads_signed_to_a_tenth_with_a_true_minus() {
         assert_eq!(lift_number(34), "+3.4");
@@ -560,10 +557,25 @@ mod tests {
         assert_eq!((ids(&row), row.lift), (vec![3032, 3085, 3031, 2523], Some(34)), "IE is in the path");
         assert_eq!(row.items[3].item.name, "Hexoptics C44");
         let row = measured(&styles, &jinx.paths[0], &jinx.fourth, &[3032, 2523], None);
-        assert_eq!(ids(&row), vec![3032, 3085, 3031, 3033], "Hexoptics is owned");
-        assert_eq!(owned(&row), vec![true, false, false, false]);
+        assert_eq!(ids(&row), vec![3085, 3031, 3033], "Yun Tal owned: gone; Hexoptics owned: the next 4th");
         let row = measured(&styles, &jinx.paths[0], &jinx.fourth, &[2523, 3033, 3036], None);
         assert_eq!(ids(&row), vec![3032, 3085, 3031], "no 4th left: three items");
+    }
+
+    #[test]
+    fn a_measured_row_leaves_out_what_you_own_and_its_4th_refills() {
+        let styles = styles();
+        let jinx = &styles.champions[&222];
+        let row = |owned: &[i64]| measured(&styles, &jinx.paths[0], &jinx.fourth, owned, None);
+        assert_eq!(
+            ids(&row(&[3032, 2523])),
+            vec![3085, 3031, 3033],
+            "Yun Tal and Hexoptics owned: the next 4th"
+        );
+        assert_eq!(ids(&row(&[3032, 3085, 3031])), vec![2523], "the path owned: its 4th alone");
+        let all = row(&[3032, 3085, 3031, 2523, 3033, 3036]);
+        assert!(all.items.is_empty(), "the path and every 4th owned: nothing left");
+        assert_eq!(all.lift, Some(34), "the path keeps its lift");
     }
 
     #[test]

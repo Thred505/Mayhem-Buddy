@@ -6,7 +6,7 @@
 //! Pure: the overlay paints what this returns.
 
 use crate::builds::{PathRow, RowItem};
-use crate::notes::{DestinyChoice, ITEMS, Scene, amount, base_item, label, same_to_buy, shown, still_to_buy};
+use crate::notes::{DestinyChoice, ITEMS, Scene, amount, base_item, label, same_to_buy, shown};
 use crate::overlay::Item;
 use crate::start::{self, POTIONS};
 use crate::styles::{Kind, Source, StartSet};
@@ -144,12 +144,12 @@ impl Combo {
         }
         let shown = scene.shown_rows();
         let items: Vec<Item> = scene
-            .next_items(&shown.rows)
+            .next_items(&shown)
             .into_iter()
             // `next_items` only gives named ids, so the lookup reads the name.
             .filter_map(|id| Some(Item { id, name: scene.styles.items.get(&id)?.clone() }))
             .collect();
-        // With rows, an expanded tracker shows even when you own all of the first.
+        // With rows, an expanded tracker shows; with nothing left on any (`ShownRows::done`), nothing does.
         if style.is_none() && items.is_empty() && shown.rows.is_empty() {
             return None;
         }
@@ -215,12 +215,13 @@ impl Combo {
 /// to buy and parts of them that starting gold buys, those parts alone, each once, marked, until you
 /// hold one of them (`start::scene_sets`).
 /// One set: its items you don't hold yet, in buying order, a repeated one once with how many copies
-/// are left, at most `ITEMS` at a time. Two: two path rows, the better-winning set first with its ±,
-/// then the most-played one, "popular"; two rows down to the same items left, in any order (each copy
-/// counted), show as the better-winning set alone. Never a potion (`start::POTIONS`); expanded, with
-/// nothing to track. `held` is, per id, the most copies held at once since the game's start, one entry
-/// per copy; ids match by `notes::base_item`. `None` without a fresh answer from the game, or with no
-/// starting item left that the list has a name for.
+/// are left, at most `ITEMS` at a time. Two: two path rows of the copies you don't hold yet, the
+/// better-winning set first with its ±, then the most-played one, "popular"; two rows down to the same
+/// items left, in any order (each copy counted), show as the better-winning set alone, and a set with
+/// nothing left gives no row: the other shows alone, as one set. Never a potion (`start::POTIONS`);
+/// expanded, with nothing to track. `held` is, per id, the most copies held at once since the game's
+/// start, one entry per copy; ids match by `notes::base_item`. `None` without a fresh answer from the
+/// game, or with no starting item left that the list has a name for.
 pub fn start(scene: &Scene, held: &[i64]) -> Option<Combo> {
     start_with_more(scene, held).map(|(c, _)| c)
 }
@@ -241,13 +242,11 @@ pub fn start_with_more(scene: &Scene, held: &[i64]) -> Option<(Combo, usize)> {
             match (start_row(scene, best, held, false), start_row(scene, popular, held, true)) {
                 // Two rows down to the same items left, in any order (each copy counted), say one set
                 // twice: starting gold buys the set at once, so the order adds nothing. The
-                // better-winning set shows alone, as one set. Both with nothing left stay rows: holding
-                // either set whole ends the Start.
-                (Some(b), Some(p)) if still_to_buy(&b).next().is_some() && same_to_buy(&b, &p) => {
-                    one_start(scene, &best.items, held)
-                }
+                // better-winning set shows alone, as one set.
+                (Some(b), Some(p)) if same_to_buy(&b, &p) => one_start(scene, &best.items, held),
                 (Some(b), Some(p)) => Some((Combo { rows: vec![b, p], ..start_combo() }, 0)),
-                // A set the list names nothing of (or only potions of): the other shows alone, as one set.
+                // A set with nothing left gives no row: the other shows alone, as one set; both, no Start
+                // (holding a set whole ends the window too).
                 (Some(_), None) => one_start(scene, &best.items, held),
                 _ => one_start(scene, &popular.items, held),
             }
@@ -323,14 +322,17 @@ fn one_start(scene: &Scene, starters: &[i64], held: &[i64]) -> Option<(Combo, us
     (!items.is_empty()).then(|| (Combo { items, counts, ..start_combo() }, more))
 }
 
-/// One set's row: its named items without potions, once per copy, at most `notes::ITEMS`; a copy is
-/// owned while you've held that many. `None` when the list names none of them.
+/// One set's row: its named items without potions, once per copy, leaving out the copies you've held,
+/// at most `notes::ITEMS` of the rest. `None` when none is left (or the list names none of them).
 fn start_row(scene: &Scene, set: &StartSet, held: &[i64], popular: bool) -> Option<PathRow> {
-    let mut items: Vec<RowItem> = Vec::new();
+    let (mut items, mut built) = (Vec::<RowItem>::new(), Vec::<i64>::new());
     for &id in set.items.iter().filter(|id| !POTIONS.contains(&base_item(**id))) {
         let Some(name) = scene.styles.items.get(&id) else { continue };
-        let copy = 1 + items.iter().filter(|i| base_item(i.item.id) == base_item(id)).count();
-        items.push(RowItem { item: Item { id, name: name.clone() }, owned: copies(held, id) >= copy });
+        built.push(id);
+        let copy = built.iter().filter(|b| base_item(**b) == base_item(id)).count();
+        if copies(held, id) < copy {
+            items.push(RowItem { item: Item { id, name: name.clone() }, owned: false });
+        }
     }
     items.truncate(ITEMS);
     (!items.is_empty()).then_some(PathRow { items, lift: Some(set.lift), popular })
@@ -930,14 +932,11 @@ mod tests {
         styles
     }
 
-    /// A row as the tests read it: its (id, owned) items, its lift and whether it's the popular row.
-    type SeenRow = (Vec<(i64, bool)>, Option<i16>, bool);
+    /// A row as the tests read it: its item ids, its lift and whether it's the popular row.
+    type SeenRow = (Vec<i64>, Option<i16>, bool);
 
     fn start_rows(c: &Combo) -> Vec<SeenRow> {
-        c.rows
-            .iter()
-            .map(|r| (r.items.iter().map(|i| (i.item.id, i.owned)).collect(), r.lift, r.popular))
-            .collect()
+        c.rows.iter().map(|r| (r.items.iter().map(|i| i.item.id).collect(), r.lift, r.popular)).collect()
     }
 
     #[test]
@@ -952,22 +951,34 @@ mod tests {
         );
         assert_eq!(
             start_rows(&c),
-            vec![
-                (vec![(1036, false), (3177, false)], Some(28), false),
-                (vec![(1042, false), (1042, false)], Some(4), true),
-            ],
+            vec![(vec![1036, 3177], Some(28), false), (vec![1042, 1042], Some(4), true)],
             "the potion is left out; Dagger twice"
         );
         let c = start_of(&[1042, 1036]);
         assert_eq!(
             start_rows(&c),
-            vec![
-                (vec![(1036, true), (3177, false)], Some(28), false),
-                (vec![(1042, true), (1042, false)], Some(4), true),
-            ],
-            "one Dagger held: its first copy owned"
+            vec![(vec![3177], Some(28), false), (vec![1042], Some(4), true)],
+            "Long Sword and one Dagger held: gone"
         );
-        assert_eq!(start_of(&[1036, 3177, 1042, 1042]).rows.len(), 2, "the window ends it, not the tracker");
+        assert_eq!(start(&scene(&pack, &styles, 1, &[1003], Some(&b)), &[1036, 3177, 1042, 1042]), None);
+    }
+
+    #[test]
+    fn a_start_row_with_nothing_left_goes_and_the_other_set_shows_alone_as_one_set() {
+        let (pack, b) = (sample_pack(), build(0.0, false));
+        let styles = two_starts();
+        let s = scene(&pack, &styles, 1, &[1003], Some(&b));
+        let c = start(&s, &[1036, 3177]).unwrap();
+        assert_eq!(
+            (c.rows.is_empty(), counted(&c)),
+            (true, names(&[("Dagger", 2)])),
+            "the better set held whole"
+        );
+        assert_eq!(
+            start(&s, &[1036, 3177, 1042, 1042]),
+            None,
+            "both whole: nothing left (the window ends it too)"
+        );
     }
 
     /// `two_starts` with other sets: the most played `popular` (+0.4) and a better-winning `best` (+2.8),
@@ -998,8 +1009,8 @@ mod tests {
             2,
             "Long Sword left on one, Long Sword and Dagger on the other"
         );
-        // Both whole: the window ends the Start; the tracker keeps both rows.
-        assert_eq!(start_of(&[1036, 1042, 3177]).0.rows.len(), 2, "the window ends it, not the tracker");
+        // Both whole: nothing left (the window ends the Start too).
+        assert_eq!(start(&scene(&pack, &styles, 1, &[1003], Some(&b)), &[1036, 1042, 3177]), None);
     }
 
     #[test]
@@ -1055,7 +1066,7 @@ mod tests {
         let whole = |set: &[i64], held: &[i64]| set.iter().all(|id| copies(held, *id) >= copies(set, *id));
         // The items a row leaves, in any order.
         let left = |r: &PathRow| {
-            let mut ids: Vec<i64> = r.items.iter().filter(|i| !i.owned).map(|i| i.item.id).collect();
+            let mut ids: Vec<i64> = r.items.iter().map(|i| i.item.id).collect();
             ids.sort_unstable();
             ids
         };
@@ -1402,13 +1413,17 @@ mod tests {
     }
 
     #[test]
-    fn with_rows_the_tracker_shows_when_you_own_everything_on_the_first() {
+    fn with_a_full_build_on_its_only_path_the_tracker_has_nothing_to_show_while_dead() {
         let pack = sample_pack();
         let mut styles = crate::builds::fixtures::styles();
-        styles.champions.get_mut(&103).unwrap().paths.truncate(1);
+        let ahri = styles.champions.get_mut(&103).unwrap();
+        ahri.paths.truncate(1);
+        ahri.core_items = vec![3118];
         let all = Build { items: vec![2503, 4645, 3089, 3135], ..build(0.0, true) };
-        let c = Combo::new(&scene(&pack, &styles, 103, &[], Some(&all)), true).unwrap();
-        assert!(c.items.is_empty() && c.rows[0].items.iter().all(|i| i.owned), "all done");
+        assert_eq!(Combo::new(&scene(&pack, &styles, 103, &[], Some(&all)), true), None);
+        let three = Build { items: vec![2503, 4645, 3089], ..build(0.0, true) };
+        let c = Combo::new(&scene(&pack, &styles, 103, &[], Some(&three)), true).unwrap();
+        assert_eq!((ids_of(&c.rows[0]), ids(&c.items)), (vec![3135], vec![3135]), "the 4th alone");
     }
 
     #[test]
@@ -1424,7 +1439,6 @@ mod tests {
         let s = scene(&pack, &styles, 62, &picks, Some(&dead));
         let row = &s.rows()[0];
         assert_eq!((ids_of(row), row.lift), (vec![3036, 4629, 3118], None), "Destiny, style, core");
-        assert!(row.items.iter().all(|i| !i.owned));
         let dead_panel = s.dead().unwrap();
         assert_eq!((dead_panel.items, dead_panel.title.as_str()), (vec![3036, 4629, 3118], "Waltz Wukong"));
         let c = Combo::new(&s, true).unwrap();

@@ -735,14 +735,15 @@ impl Scene<'_> {
     /// (`builds::named_paths`); empty without one. A second row leaving the same items to buy as the
     /// first, in any order (`same_to_buy`), doesn't show, unless it leads with the other Weapon of
     /// Destiny candidate: the next path with other items left takes its place, else one row shows;
-    /// under a style's own row, the path's row shows alone.
+    /// under a style's own row, the path's row shows alone. Each row holds only what you don't own; a
+    /// row with nothing left doesn't show.
     pub fn rows(&self) -> Vec<PathRow> {
         self.shown_rows().rows
     }
 
     /// `rows`, and the paths their path rows measure (`ShownRows`).
     pub(crate) fn shown_rows(&self) -> ShownRows {
-        let none = || ShownRows { rows: vec![], paths: [None; 2], lean: None };
+        let none = || ShownRows { rows: vec![], paths: [None; 2], lean: None, done: false };
         let Some(data) = self.data() else { return none() };
         let paths = builds::named_paths(self.styles, &data.paths);
         if paths.is_empty() {
@@ -818,14 +819,27 @@ impl Scene<'_> {
                 }
             }
         }
-        ShownRows { rows, paths: measures, lean }
+        // A row with nothing left to buy (its path and every 4th owned: a full build) doesn't show; the
+        // others keep their order, each with its path, so the title names only what shows. A lean whose
+        // row went names nothing. With none left, nothing is left to buy (`done`).
+        let done = !rows.is_empty() && rows.iter().all(|r| r.items.is_empty());
+        let lean = lean.filter(|_| rows.first().is_some_and(|r| !r.items.is_empty()));
+        let (mut kept, mut paths) = (Vec::with_capacity(2), [None; 2]);
+        for (r, path) in rows.into_iter().zip(measures) {
+            if !r.items.is_empty() {
+                paths[kept.len()] = path;
+                kept.push(r);
+            }
+        }
+        ShownRows { rows: kept, paths, lean, done }
     }
 
-    /// Up to `ITEMS` items to buy next: the first of `rows` (`Scene::rows`) without what you own, else
-    /// `items_left`.
-    pub fn next_items(&self, rows: &[PathRow]) -> Vec<i64> {
-        match rows.first() {
+    /// Up to `ITEMS` items to buy next: the first of the rows that show (`shown_rows`), else, when every
+    /// path row had nothing left (`ShownRows::done`), none, else `items_left`.
+    pub(crate) fn next_items(&self, shown: &ShownRows) -> Vec<i64> {
+        match shown.rows.first() {
             Some(row) => still_to_buy(row).take(ITEMS).collect(),
+            None if shown.done => vec![],
             None => self.items_left(),
         }
     }
@@ -886,8 +900,8 @@ impl Scene<'_> {
             (Some(style), None) => style.name.clone(),
             (None, _) => self.title_for(&shown),
         };
+        let items = self.next_items(&shown);
         let rows = shown.rows;
-        let items = self.next_items(&rows);
         if style.is_none() && items.is_empty() && rows.is_empty() {
             return None;
         }
@@ -903,6 +917,8 @@ pub(crate) struct ShownRows {
     /// The build your picks lean to, when its path moved row 1 (`builds::leaning`,
     /// `builds::lean_first`); else `None`.
     pub lean: Option<Family>,
+    /// Every path row had nothing left to buy: the tracker shows no items either.
+    pub done: bool,
 }
 
 /// How your picks lean (`Scene::leans`): each build's leaning picks by family, in the builds' order,
@@ -2470,11 +2486,6 @@ mod tests {
         rows.iter().map(|r| (r.items.iter().map(|i| i.item.id).collect(), r.lift)).collect()
     }
 
-    /// Each row's owned marks.
-    fn marks(rows: &[PathRow]) -> Vec<Vec<bool>> {
-        rows.iter().map(|r| r.items.iter().map(|i| i.owned).collect()).collect()
-    }
-
     #[test]
     fn jinx_starts_on_yun_tal_and_after_the_collector_its_path_leads_and_yun_tal_is_gone() {
         let (pack, styles) = (sample_pack(), fixtures::styles());
@@ -2491,9 +2502,9 @@ mod tests {
         let dead = scene(&pack, &styles, 222, &[], Some(&collector)).dead().unwrap();
         assert_eq!(
             shape(&dead.rows),
-            vec![(vec![6676, 3085, 3031, 2523], Some(25)), (vec![6676, 3031, 3036, 2523], Some(12))]
+            vec![(vec![3085, 3031, 2523], Some(25)), (vec![3031, 3036, 2523], Some(12))],
+            "The Collector owned: gone"
         );
-        assert_eq!(marks(&dead.rows), vec![vec![true, false, false, false]; 2], "The Collector is done");
         assert_eq!(dead.items, vec![3085, 3031, 2523], "the first row's items you don't own");
     }
 
@@ -2509,10 +2520,9 @@ mod tests {
         assert_eq!(dead.title, "Core build", "the bruiser row first, the tank one after");
         assert_eq!(
             shape(&dead.rows),
-            vec![(vec![3084, 3748, 3071, 6665], Some(30)), (vec![3084, 3083, 2501, 6665], Some(59))],
+            vec![(vec![3748, 6665], Some(30)), (vec![3083, 2501, 6665], Some(59))],
             "only the bruiser path fits; the tank path is still the other"
         );
-        assert_eq!(marks(&dead.rows)[0], vec![true, false, true, false]);
     }
 
     /// What the rows cost a pass, on the biggest shape the list has: three builds of 46 lean cards, ten
@@ -2634,14 +2644,11 @@ mod tests {
         let ad = shown(&[9002]);
         assert_eq!(
             (shape(&ad.rows), ad.lean),
-            (
-                vec![(vec![3084, 3748, 3071, 2501], Some(40)), (vec![3084, 3748, 6333, 2501], Some(30))],
-                Some(Family::Ad)
-            )
+            (vec![(vec![3071, 2501], Some(40)), (vec![6333, 2501], Some(30))], Some(Family::Ad))
         );
         assert_eq!(
             shape(&shown(&[]).rows),
-            vec![(vec![3084, 3748, 2501, 3071], Some(50)), (vec![3084, 3748, 6333, 2501], Some(30))],
+            vec![(vec![2501, 3071], Some(50)), (vec![6333, 2501], Some(30))],
             "without a lean the same rule gives way after the best path"
         );
     }
@@ -2765,9 +2772,9 @@ mod tests {
         let rows = scene(&pack, &styles, 222, &[], Some(&both)).rows();
         assert_eq!(
             shape(&rows),
-            vec![(vec![3032, 3085, 3031, 2523], Some(34)), (vec![6676, 3031, 3036, 2523], Some(12))]
+            vec![(vec![3085, 3031, 2523], Some(34)), (vec![6676, 3031, 2523], Some(12))],
+            "Yun Tal and Lord Dominik's owned: gone"
         );
-        assert_eq!(marks(&rows), vec![vec![true, false, false, false], vec![false, false, true, false]]);
     }
 
     #[test]
@@ -2776,7 +2783,7 @@ mod tests {
         // Lord Dominik's twice: counted twice, the Collector path holding it would win alone.
         let stacked = dead_owning(&[3032, 3036, 3036, 2003, 2003]);
         let rows = scene(&pack, &styles, 222, &[], Some(&stacked)).rows();
-        assert_eq!(shape(&rows)[0], (vec![3032, 3085, 3031, 2523], Some(34)), "one each: a tie, best lift");
+        assert_eq!(shape(&rows)[0], (vec![3085, 3031, 2523], Some(34)), "one each: a tie, best lift");
     }
 
     #[test]
@@ -2790,7 +2797,7 @@ mod tests {
         let dead = jinx.dead().unwrap();
         assert_eq!(
             shape(&dead.rows),
-            vec![(vec![3032, 3085, 3031, 2523], Some(34)), (vec![6676, 3031, 3036, 2523], Some(12))]
+            vec![(vec![3085, 3031, 2523], Some(34)), (vec![3031, 3036, 2523], Some(12))]
         );
         assert_eq!(dead.items, vec![3085, 3031, 2523], "the items to buy are the first row's, as before");
         assert_eq!(
@@ -2811,13 +2818,13 @@ mod tests {
             shape(&scene(&pack, &styles, 222, &[], Some(&both)).rows())
         };
         let (yun_tal, collector) = (([3032, 3085, 3031], 34), ([6676, 3085, 3031], 25));
-        let first = (vec![3032, 3085, 3031, 2523], Some(34));
+        let first = (vec![3085, 3031, 2523], Some(34));
         // No other path: one row.
         assert_eq!(rows_with(&[yun_tal, collector]), vec![first.clone()], "no other path");
         // A third that repeats them too is passed over for the next with other items.
         assert_eq!(
             rows_with(&[yun_tal, collector, ([6676, 3085, 3031], 20), ([6676, 3031, 3036], 12)]),
-            vec![first.clone(), (vec![6676, 3031, 3036, 2523], Some(12))],
+            vec![first.clone(), (vec![3031, 3036, 2523], Some(12))],
             "a third that repeats"
         );
         // No other path fits: the next path, as row 2 is chosen anyway.
@@ -2829,7 +2836,7 @@ mod tests {
         // A path that fits comes before one that doesn't, whatever their order in the list.
         assert_eq!(
             rows_with(&[yun_tal, collector, ([3085, 3031, 3036], 20), ([6676, 3031, 3036], 12)]),
-            vec![first, (vec![6676, 3031, 3036, 2523], Some(12))],
+            vec![first, (vec![3031, 3036, 2523], Some(12))],
             "fitting first"
         );
     }
@@ -2847,12 +2854,12 @@ mod tests {
         // nothing new, so the next path takes row 2.
         assert_eq!(
             rows_with([6676, 3031, 3085]),
-            vec![(vec![3032, 3085, 3031, 2523], Some(34)), (vec![6676, 3031, 3036, 2523], Some(12))]
+            vec![(vec![3085, 3031, 2523], Some(34)), (vec![3031, 3036, 2523], Some(12))]
         );
         // Runaan's first on both, then other items: not the same.
         assert_eq!(
             rows_with([6676, 3085, 3036]),
-            vec![(vec![3032, 3085, 3031, 2523], Some(34)), (vec![6676, 3085, 3036, 3031], Some(25))]
+            vec![(vec![3085, 3031, 2523], Some(34)), (vec![3085, 3036, 3031], Some(25))]
         );
     }
 
@@ -2886,7 +2893,7 @@ mod tests {
         );
         let paths = scene(&pack, &styles, 62, &[1002], Some(&none)).shown_rows().paths;
         assert_eq!(paths, [None, Some(fixtures::path([3032, 3085, 3031], 34))], "the style's row has none");
-        assert_eq!((dead.items, marks(&dead.rows)[0].clone()), (vec![4629], vec![false]));
+        assert_eq!(dead.items, vec![4629]);
         let drive = dead_owning(&[4629]);
         let dead = scene(&pack, &styles, 62, &[1002], Some(&drive)).dead().unwrap();
         assert_eq!(dead.title, "Waltz Wukong", "its items all owned: the paths, under its name");
@@ -2909,7 +2916,7 @@ mod tests {
         let rows = s.rows();
         assert_eq!(shape(&rows)[0], (vec![3032, 3085, 3031, 2523], Some(34)), "the best path, measured");
         assert_eq!(s.dead().unwrap().title, "Waltz Wukong");
-        assert_eq!(s.next_items(&rows), vec![3032, 3085, 3031, 2523], "the compact shows that row");
+        assert_eq!(s.next_items(&s.shown_rows()), vec![3032, 3085, 3031, 2523], "the compact shows that row");
     }
 
     #[test]
@@ -2954,11 +2961,7 @@ mod tests {
             (vec![3031, 3032, 3085, 2523], Some(34)),
             "the best path holds it later: it moves up"
         );
-        assert_eq!(
-            first(&styles, 3036, &[3032])[0],
-            (vec![3032, 3085, 3031, 2523], Some(34)),
-            "a finished item"
-        );
+        assert_eq!(first(&styles, 3036, &[3032])[0], (vec![3085, 3031, 2523], Some(34)), "a finished item");
         styles.champions.get_mut(&222).unwrap().paths.insert(0, fixtures::path([3036, 9902, 9903], 50));
         assert_eq!(
             first(&styles, 3036, &[])[0],
@@ -2986,12 +2989,40 @@ mod tests {
     }
 
     #[test]
-    fn with_rows_the_dead_panel_shows_even_when_you_own_the_whole_first_row() {
-        let (pack, mut styles) = (sample_pack(), fixtures::styles());
-        styles.champions.get_mut(&103).unwrap().paths.truncate(1);
+    fn a_row_with_nothing_left_to_buy_goes_and_the_other_shows_alone() {
+        let (pack, styles) = (sample_pack(), fixtures::styles());
         let all = dead_owning(&[2503, 4645, 3089, 3135]);
-        let dead = scene(&pack, &styles, 103, &[], Some(&all)).dead().unwrap();
-        assert_eq!((dead.items, marks(&dead.rows)), (vec![], vec![vec![true; 3]]), "all owned, drawn done");
+        let s = scene(&pack, &styles, 103, &[], Some(&all));
+        let dead = s.dead().unwrap();
+        assert_eq!(shape(&dead.rows), vec![(vec![3118], Some(8))], "row 1 all owned: row 2 alone, first");
+        assert_eq!(dead.items, vec![3118]);
+        let shown = s.shown_rows();
+        assert_eq!((shown.paths, shown.done), ([Some(fixtures::path([3118, 4645, 3089], 8)), None], false));
+    }
+
+    #[test]
+    fn with_nothing_left_on_any_row_the_dead_panel_has_nothing_to_show() {
+        let (pack, mut styles) = (sample_pack(), fixtures::styles());
+        let ahri = styles.champions.get_mut(&103).unwrap();
+        ahri.paths.truncate(1);
+        ahri.core_items = vec![3118];
+        let all = dead_owning(&[2503, 4645, 3089, 3135]);
+        let s = scene(&pack, &styles, 103, &[], Some(&all));
+        let shown = s.shown_rows();
+        assert!(shown.rows.is_empty() && shown.done && shown.paths == [None, None]);
+        assert_eq!(s.next_items(&shown), Vec::<i64>::new(), "not the core build's Malignance");
+        assert_eq!(s.dead(), None);
+    }
+
+    #[test]
+    fn a_lean_whose_row_empties_names_nothing() {
+        // Urgot, picks leaning AD: the bruiser path leads. Everything on both paths and every 4th
+        // owned: no rows.
+        let (pack, styles) = (sample_pack(), fixtures::styles());
+        let all = dead_owning(&[3084, 3748, 3071, 3083, 2501, 6665, 3053]);
+        let shown = scene(&pack, &styles, 6, &[9002], Some(&all)).shown_rows();
+        assert!(shown.rows.is_empty() && shown.done);
+        assert_eq!(shown.lean, None, "the row it led is gone");
     }
 
     #[test]
@@ -3000,7 +3031,10 @@ mod tests {
         let rows = |items: &[i64]| scene(&pack, &styles, 222, &[], Some(&dead_owning(items))).rows();
         // 226676 is a mode copy of The Collector (`base_item` 6676).
         assert_eq!(rows(&[226676]), rows(&[6676]));
-        assert!(rows(&[226676])[0].items[0].owned, "drawn done");
+        assert!(
+            rows(&[226676])[0].items.iter().all(|i| base_item(i.item.id) != 6676),
+            "its copy owned: gone"
+        );
     }
 
     #[test]
@@ -3042,7 +3076,7 @@ mod tests {
                             let view = |items: &[i64]| {
                                 let b = dead_owning(items);
                                 let s = scene(&pack, &styles, champion, picks, Some(&b));
-                                (s.dead(), s.next_items(&s.rows()), s.destiny())
+                                (s.dead(), s.next_items(&s.shown_rows()), s.destiny())
                             };
                             assert_eq!(
                                 view(&turned),
@@ -3406,16 +3440,14 @@ mod tests {
                     // A stacked potion with the items, as the game lists two.
                     let owned: Vec<i64> = path.items[..n].iter().copied().chain([2003, 2003]).collect();
                     let b = dead_owning(&owned);
-                    let rows = scene(&pack, &styles, *champion, &[], Some(&b)).rows();
-                    let first: Vec<i64> = rows[0].items.iter().map(|i| i.item.id).collect();
+                    let shown = scene(&pack, &styles, *champion, &[], Some(&b)).shown_rows();
+                    let rows = &shown.rows;
                     for id in builds::finished(&styles, &owned) {
-                        let done = rows[0].items.iter().any(|i| i.item.id == id && i.owned);
-                        assert!(
-                            done,
-                            "champion {champion}: {owned:?} leaves {id} off the first row {first:?}"
-                        );
+                        let gone =
+                            rows.iter().flat_map(|r| &r.items).all(|i| builds::list_id(i.item.id) != id);
+                        assert!(gone, "champion {champion}: {owned:?} still shows {id}");
                     }
-                    let here = first[..3.min(first.len())] == path.items[..];
+                    let here = shown.paths[0] == Some(*path);
                     assert!(!on || here, "champion {champion}: off {:?} again at {owned:?}", path.items);
                     on |= here;
                     // One row only when every path would say the first row again (`rows`); else two, and
@@ -3432,7 +3464,7 @@ mod tests {
                     );
                     let repeats = rows.len() == 2 && left(&rows[0]) == left(&rows[1]);
                     assert!(!repeats, "champion {champion}: row 2 says row 1's items again at {owned:?}");
-                    for row in &rows {
+                    for row in rows {
                         let ids: Vec<i64> = row.items.iter().map(|i| base_item(i.item.id)).collect();
                         assert!(
                             ids.iter().all(|id| !BOOTS.contains(id)),
