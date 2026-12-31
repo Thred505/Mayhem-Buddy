@@ -672,6 +672,36 @@ fn hidden_cards_in_the_watch_keep_their_pace_through_a_death_learned_then() {
 }
 
 #[test]
+fn a_click_on_hidden_cards_in_the_watch_keeps_their_pace_through_a_death_s_first_look() {
+    let dir = logs_dir("triggers-death-hidden-watch-click");
+    let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
+    let t0 = Instant::now();
+    let mut r = Runner::new(&ocr, pack(), &dir, t0);
+    let mut env = FakeEnv::default();
+    let first = pick_symphony(&mut r, &mut env, &ocr, t0, 3, &[]);
+    // A screen right after that pick, read and hidden with no click: a look each 0.2 s in the watch.
+    cards(&mut env, &ocr, &["Blade Waltz", "Mystic Punch"]);
+    let up = read_by(&mut r, &mut env, t0, first, first + 1_000);
+    let hidden = hide(&mut r, &mut env, &ocr, t0, up);
+    let polled = next_live(&r, t0);
+    tick_until(&mut r, &mut env, t0, hidden, polled);
+    // A death learned at the next answer, inside the watch, its looks 50 ms off the death's first look (as in
+    // the test before). A click at a pass between two of them, 25 ms before that first look, takes the watch's
+    // next look no sooner: in the watch the click's gap is the watch's pace.
+    env.build(3, true);
+    let died = next_live(&r, t0);
+    assert!(died + 3_000 < hidden + 20_000, "inside the watch");
+    tick_until(&mut r, &mut env, t0, polled, died - 250);
+    let mut seen = looks_until(&mut r, &mut env, t0, died - 50, died + 950);
+    env.clicks = vec![AWAY];
+    tick_at(&mut r, &mut env, ms(t0, died + 975));
+    seen.extend(looks_until(&mut r, &mut env, t0, died + 1_000, died + 3_000));
+    assert_eq!(seen, every(died - 50, died + 3_000, 200), "a look each 0.2 s: gaps {:?}", gaps(&seen));
+    assert!(r.game.tracker.hidden(), "still hidden");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_click_on_hidden_cards_just_before_a_death_s_first_look_leaves_that_look_at_1_s() {
     let dir = logs_dir("triggers-click-before-death");
     let ocr = Script(std::cell::RefCell::new(three_cards().0.unwrap()));
